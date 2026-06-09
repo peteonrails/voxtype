@@ -1665,7 +1665,7 @@ mod tests {
         let chain: Vec<Box<dyn TextOutput>> = vec![Box::new(Sink)];
         let tp = crate::text::TextProcessor::new(&crate::config::TextConfig::default());
         let mut reconciler = Reconciler::default();
-        let mut session = StreamingSession::new();
+        let mut session = StreamingSession::new(0);
         for raw in [
             r#"{"tokens":[{"text":"hello","is_final":true}]}"#,
             r#"{"tokens":[{"text":" world","is_final":true}]}"#,
