@@ -717,6 +717,12 @@ fn read_trimmed_nonempty(path: &std::path::Path) -> Option<String> {
 /// sync with the `value_parser` list on `MeetingAction::Start::diarization`.
 const ALLOWED_DIARIZATION_OVERRIDES: &[&str] = &["simple", "ml", "hybrid"];
 
+/// How long to wait for a resuming input device to deliver real samples
+/// before starting anyway. Suspended PipeWire/ALSA sources take ~0.5s to
+/// warm up; sources that emit exact digital silence (noise suppressors in
+/// a quiet room) would otherwise stall forever.
+const DEVICE_WARMUP_TIMEOUT: Duration = Duration::from_millis(1500);
+
 /// Validate a diarization backend override against the allowlist.
 ///
 /// The CLI's clap `value_parser` already rejects bad values at parse time, but
@@ -2199,7 +2205,22 @@ impl Daemon {
         let capture = audio::create_capture(&self.config.audio);
         match capture {
             Ok(mut capture) => match capture.start().await {
-                Ok(chunk_rx) => {
+                Ok(mut chunk_rx) => {
+                    // Hold back the "listening" cues (start sound, OSD,
+                    // state change — all downstream of this return) until
+                    // the device delivers real samples, so users don't
+                    // speak into a suspended source's warm-up silence.
+                    // The transcript does not depend on the consumed chunks:
+                    // CpalCapture accumulates every sample in its internal
+                    // buffer independently of this channel. The chunk that
+                    // proved the device warm still goes to the chunk pump
+                    // below, so the OSD, the silence tracker and the
+                    // dead-input guard see the first real samples.
+                    let warm_chunk = if self.config.audio.wait_for_device {
+                        audio::wait_for_signal(&mut chunk_rx, DEVICE_WARMUP_TIMEOUT).await
+                    } else {
+                        None
+                    };
                     self.is_external_trigger = track_silence;
                     let speech_tracker = self.new_speech_tracker(track_silence);
                     self.silence_tracker = speech_tracker.clone();
@@ -2219,6 +2240,7 @@ impl Daemon {
                     ) {
                         self.level_emitter_task = Some(audio::levels::spawn_chunk_pump(
                             chunk_rx,
+                            warm_chunk,
                             sink,
                             None,
                             speech_tracker,
@@ -3370,7 +3392,15 @@ impl Daemon {
         let capture = audio::create_capture(&self.config.audio);
         match capture {
             Ok(mut capture) => match capture.start().await {
-                Ok(chunk_rx) => {
+                Ok(mut chunk_rx) => {
+                    // Same warm-up gate as start_recording_capture; also
+                    // keeps a resuming device's leading zeros out of the
+                    // streaming backend.
+                    let warm_chunk = if self.config.audio.wait_for_device {
+                        audio::wait_for_signal(&mut chunk_rx, DEVICE_WARMUP_TIMEOUT).await
+                    } else {
+                        None
+                    };
                     // Bounded; backed-up streaming backend drops chunks
                     // rather than back-pressuring the capture.
                     let (streaming_tx, streaming_rx) =
@@ -3384,8 +3414,14 @@ impl Daemon {
                     self.silence_tracker = speech_tracker.clone();
                     let guard = self.start_dead_input_guard();
                     let sink = self.level_hub.as_ref().map(|hub| hub.frame_sink());
+                    // Unlike the batch path, the streaming tap IS the
+                    // transcriber's audio input, and the chunk that proved
+                    // the device warm may already hold the onset of speech
+                    // (user talking during warm-up). The pump hands it on
+                    // first so nothing is clipped.
                     self.level_emitter_task = Some(audio::levels::spawn_chunk_pump(
                         chunk_rx,
+                        warm_chunk,
                         sink,
                         Some(streaming_tx),
                         speech_tracker,

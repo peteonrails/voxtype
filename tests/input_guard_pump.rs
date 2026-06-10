@@ -14,7 +14,7 @@ async fn guard_only_pump_reports_dead_input() {
     };
     let (guard, mut reports) = DeadInputGuard::new(1_000, &config);
     let (samples_tx, samples_rx) = mpsc::channel(1);
-    let pump = spawn_chunk_pump(samples_rx, None, None, None, Some(guard));
+    let pump = spawn_chunk_pump(samples_rx, None, None, None, None, Some(guard));
 
     samples_tx.send(vec![0.0; 400]).await.unwrap();
 
@@ -40,7 +40,14 @@ async fn live_input_closes_the_report_channel_and_keeps_streaming() {
     let (guard, mut reports) = DeadInputGuard::new(1_000, &config);
     let (samples_tx, samples_rx) = mpsc::channel(2);
     let (streaming_tx, mut streaming_rx) = mpsc::channel(2);
-    let pump = spawn_chunk_pump(samples_rx, None, Some(streaming_tx), None, Some(guard));
+    let pump = spawn_chunk_pump(
+        samples_rx,
+        None,
+        None,
+        Some(streaming_tx),
+        None,
+        Some(guard),
+    );
     let first: Vec<f32> = (0..200)
         .map(|index| if index % 2 == 0 { -0.01 } else { 0.01 })
         .collect();

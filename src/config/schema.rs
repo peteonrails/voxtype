@@ -1150,6 +1150,15 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         "Milliseconds to fade media volume down and back up. 0 is instant.",
     ),
     spec(
+        "audio.wait_for_device",
+        "audio",
+        "wait_for_device",
+        KeyType::Bool,
+        "Audio",
+        "Wait for device warm-up",
+        "Hold the start cue and OSD until the microphone delivers real audio, up to 1.5 s, so the first word is not lost.",
+    ),
+    spec(
         "audio.dead_input.enabled",
         "audio.dead_input",
         "enabled",
@@ -3496,6 +3505,7 @@ pub fn resolve(key: &str, cfg: &Config) -> Option<Json> {
         "audio.duck_media" => json!(cfg.audio.duck_media),
         "audio.duck_media_volume_percent" => json!(cfg.audio.duck_media_volume_percent),
         "audio.duck_media_fade_ms" => json!(cfg.audio.duck_media_fade_ms),
+        "audio.wait_for_device" => json!(cfg.audio.wait_for_device),
         "audio.dead_input.enabled" => json!(cfg.audio.dead_input.enabled),
         "audio.dead_input.window_ms" => json!(cfg.audio.dead_input.window_ms),
         "audio.dead_input.threshold_dbfs" => f32_json(cfg.audio.dead_input.threshold_dbfs),

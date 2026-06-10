@@ -364,6 +364,11 @@ pub(crate) fn apply_cli_overrides(config: &mut config::Config, cli: &Cli) -> Opt
     if let Some(threshold) = cli.dead_input_threshold {
         config.audio.dead_input.threshold_dbfs = threshold;
     }
+    apply_bool_override(
+        &mut config.audio.wait_for_device,
+        cli.wait_for_device,
+        cli.no_wait_for_device,
+    );
 
     // Output overrides
     if let Some(ref append_text) = cli.append_text {
