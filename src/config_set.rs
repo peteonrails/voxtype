@@ -114,6 +114,7 @@ pub const ENGINE_NAMES: &[&str] = &[
     "cohere",
     "gguf",
     "openvino",
+    "xai",
 ];
 
 /// Is the engine name one we recognize at all?
@@ -147,6 +148,7 @@ pub fn engine_feature_compiled(name: &str) -> bool {
     match engine {
         TranscriptionEngine::Whisper => true,
         TranscriptionEngine::Soniox => true,
+        TranscriptionEngine::Xai => true,
         TranscriptionEngine::Parakeet => {
             cfg!(any(feature = "parakeet", feature = "parakeet-gguf"))
         }

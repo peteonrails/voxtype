@@ -198,6 +198,7 @@ pub fn engine_icon(engine: crate::config::TranscriptionEngine) -> &'static str {
         crate::config::TranscriptionEngine::Cohere => "\u{1F4DD}",   // 📝
         crate::config::TranscriptionEngine::Gguf => "\u{2699}\u{FE0F}", // ⚙️
         crate::config::TranscriptionEngine::Soniox => "\u{2601}\u{FE0F}", // ☁️
+        crate::config::TranscriptionEngine::Xai => "\u{26A1}",
         crate::config::TranscriptionEngine::OpenVino => "\u{1F9E0}", // 🧠
     }
 }

@@ -34,7 +34,7 @@ pub use default_config::{
 pub use engines::{
     openvino_driver_packages, CohereConfig, DolphinConfig, GgufConfig, MoonshineConfig,
     OmnilingualConfig, OpenVinoConfig, ParaformerConfig, ParakeetConfig, ParakeetModelType,
-    SenseVoiceConfig, SonioxConfig, TranscriptionEngine, SONIOX_REGIONS,
+    SenseVoiceConfig, SonioxConfig, TranscriptionEngine, XaiConfig, SONIOX_REGIONS,
 };
 pub use history::{
     parse_app_list as parse_history_app_list, HistoryConfig, HistoryOverrides,

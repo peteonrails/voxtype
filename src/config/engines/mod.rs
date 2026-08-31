@@ -12,6 +12,7 @@ mod paraformer;
 mod parakeet;
 mod sensevoice;
 mod soniox;
+mod xai;
 
 pub use cohere::CohereConfig;
 pub use dolphin::DolphinConfig;
@@ -23,6 +24,7 @@ pub use paraformer::ParaformerConfig;
 pub use parakeet::{ParakeetConfig, ParakeetModelType};
 pub use sensevoice::SenseVoiceConfig;
 pub use soniox::{SonioxConfig, SONIOX_REGIONS};
+pub use xai::XaiConfig;
 
 /// Transcription engine selection (which ASR technology to use)
 #[derive(
@@ -74,6 +76,8 @@ pub enum TranscriptionEngine {
     OpenVino,
     /// Use Soniox (cloud streaming WebSocket STT).
     Soniox,
+    /// Use xAI Grok Speech-to-Text (cloud batch REST `/v1/stt`).
+    Xai,
 }
 
 impl TranscriptionEngine {

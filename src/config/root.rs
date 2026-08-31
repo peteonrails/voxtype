@@ -3,7 +3,7 @@ use super::{
     MoonshineConfig, OmnilingualConfig, OpenVinoConfig, OutputConfig, ParaformerConfig,
     ParakeetConfig, ParakeetModelType, Profile, SenseVoiceConfig, SonioxConfig, StatusConfig,
     StreamingConfig, StreamingRecoveryConfig, TextConfig, TranscriptionEngine, VadConfig,
-    WhisperConfig,
+    WhisperConfig, XaiConfig,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -94,6 +94,10 @@ pub struct Config {
     /// (optional, only used when engine = "soniox")
     #[serde(default)]
     pub soniox: Option<SonioxConfig>,
+
+    /// xAI Grok STT (optional, used when engine = "xai")
+    #[serde(default)]
+    pub xai: Option<XaiConfig>,
 
     /// Shared sliding-window streaming engine tuning, used by every batch
     /// backend wrapped in `transcribe::sliding_window` (currently `whisper`
@@ -224,6 +228,7 @@ impl Default for Config {
             gguf: None,
             openvino: None,
             soniox: None,
+            xai: None,
             streaming: None,
             streaming_recovery: None,
             text: TextConfig::default(),
@@ -606,8 +611,8 @@ impl Config {
                 .as_ref()
                 .map(|o| o.on_demand_loading)
                 .unwrap_or(false),
-            // Soniox is a cloud backend; nothing to load on demand.
-            TranscriptionEngine::Soniox => false,
+            // Cloud backends have no local model to load on demand.
+            TranscriptionEngine::Soniox | TranscriptionEngine::Xai => false,
         }
     }
 
@@ -663,6 +668,7 @@ impl Config {
                     EngineLanguage::OneOf(hints.iter().map(String::as_str).collect())
                 };
             }
+            TranscriptionEngine::Xai => self.xai.as_ref().and_then(|x| x.language.as_deref()),
             // Parakeet, Moonshine, Paraformer, Dolphin and Omnilingual have
             // no language setting: they detect it, or their model is fixed
             // to one. `model_language` knows which.
@@ -690,6 +696,7 @@ impl Config {
             TranscriptionEngine::SenseVoice => "sensevoice.language",
             TranscriptionEngine::OpenVino => "openvino.language",
             TranscriptionEngine::Soniox => "soniox.language_hints",
+            TranscriptionEngine::Xai => "xai.language",
             TranscriptionEngine::Parakeet
             | TranscriptionEngine::Moonshine
             | TranscriptionEngine::Paraformer
@@ -752,6 +759,9 @@ impl Config {
             }
             TranscriptionEngine::OpenVino => {
                 self.openvino.get_or_insert_with(Default::default).language = one_code()?;
+            }
+            TranscriptionEngine::Xai => {
+                self.xai.get_or_insert_with(Default::default).language = Some(one_code()?);
             }
             TranscriptionEngine::Soniox => {
                 self.soniox
@@ -987,6 +997,8 @@ impl Config {
                 .as_ref()
                 .map(|s| s.model.as_str())
                 .unwrap_or("soniox (not configured)"),
+            // xAI serves one speech-to-text model; there is nothing to pick.
+            TranscriptionEngine::Xai => "grok-stt",
         }
     }
 
@@ -1072,6 +1084,10 @@ impl Config {
             }
             TranscriptionEngine::Soniox => {
                 self.soniox.get_or_insert_with(Default::default).model = model
+            }
+            // xAI has no model setting; selecting the engine is enough.
+            TranscriptionEngine::Xai => {
+                self.xai.get_or_insert_with(Default::default);
             }
         }
     }

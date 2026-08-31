@@ -165,6 +165,8 @@ pub fn engine_model_check(config: &Config, models_dir: &Path, soniox_env_key: bo
         TranscriptionEngine::Gguf => config.gguf.is_none(),
         TranscriptionEngine::OpenVino => config.openvino.is_none(),
         TranscriptionEngine::Soniox => config.soniox.is_none(),
+        // A missing [xai] table means the defaults.
+        TranscriptionEngine::Xai => false,
     };
     if section_missing {
         return Check::error(

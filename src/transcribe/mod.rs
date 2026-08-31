@@ -30,6 +30,7 @@ pub mod whisper;
 /// Deliberately not feature-gated: see the module docs.
 pub mod window;
 pub mod worker;
+pub mod xai;
 
 pub use sliding_window::{SlidingWindowConfig, SlidingWindowStreamingTranscriber};
 pub use streaming::{SegmentId, StreamHandle, StreamingEvent, StreamingTranscriber};
@@ -424,6 +425,10 @@ pub fn create_transcriber(config: &Config) -> Result<Box<dyn Transcriber>, Trans
                 )
             })?;
             Ok(Box::new(soniox::SonioxTranscriber::new(cfg.clone())?))
+        }
+        TranscriptionEngine::Xai => {
+            let cfg = config.xai.clone().unwrap_or_default();
+            Ok(Box::new(xai::XaiTranscriber::new(&cfg)?))
         }
         #[cfg(feature = "openvino-whisper")]
         TranscriptionEngine::OpenVino => {
