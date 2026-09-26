@@ -18,6 +18,11 @@
 //! 3. pbcopy - Native macOS clipboard
 //!
 //! Paste mode (clipboard + Ctrl+V) helps with system with non US keyboard layouts.
+//!
+//! The `focus` submodule implements `output.return_to_start_window`: it
+//! remembers the window that had keyboard focus when recording started and
+//! re-focuses it right before text output (fail-safe; inactive on compositors
+//! with no supported focused-window query).
 
 pub mod active_window;
 #[cfg(target_os = "macos")]
@@ -29,6 +34,7 @@ pub mod dotool;
 pub mod eitype;
 pub mod fallback;
 pub mod hyprland;
+pub mod focus;
 // modifier_guard is evdev-based; macOS has its own osascript modifier handling.
 #[cfg(target_os = "linux")]
 pub mod modifier_guard;
