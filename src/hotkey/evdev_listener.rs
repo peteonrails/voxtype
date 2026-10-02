@@ -11,13 +11,15 @@
 //! fallback to compositor keybindings, not the default recommendation.
 
 use super::{HotkeyEvent, HotkeyListener};
-use crate::config::HotkeyConfig;
+use crate::config::{ActivationMode, HotkeyConfig};
 use crate::error::HotkeyError;
 use evdev::{Device, EventType, KeyCode as Key};
 use inotify::{Inotify, WatchMask};
 use std::collections::{HashMap, HashSet};
 use std::os::unix::io::{AsRawFd, RawFd};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, oneshot};
 
@@ -36,6 +38,10 @@ pub struct EvdevListener {
     secondary_model: Option<String>,
     /// Modifier keys that activate named profiles for post-processing
     profile_modifiers: HashMap<Key, String>,
+    /// Double-tap latch enabled (push_to_talk only)
+    double_tap_latch: bool,
+    /// Whether the daemon is recording, set through `set_recording`
+    recording: Arc<AtomicBool>,
     /// Signal to stop the listener task
     stop_signal: Option<oneshot::Sender<()>>,
 }
@@ -111,6 +117,8 @@ impl EvdevListener {
             model_modifier,
             secondary_model: None, // Set later via set_secondary_model
             profile_modifiers,
+            double_tap_latch: config.double_tap_latch && config.mode == ActivationMode::PushToTalk,
+            recording: Arc::new(AtomicBool::new(false)),
             stop_signal: None,
         })
     }
@@ -134,6 +142,8 @@ impl HotkeyListener for EvdevListener {
         let model_modifier = self.model_modifier;
         let secondary_model = self.secondary_model.clone();
         let profile_modifiers = self.profile_modifiers.clone();
+        let tap_latch = self.double_tap_latch.then(TapLatch::default);
+        let recording = Arc::clone(&self.recording);
 
         // Open the keyboards here rather than in the task, so a daemon with
         // no usable keyboard (most often a missing 'input' group) gets the
@@ -165,6 +175,8 @@ impl HotkeyListener for EvdevListener {
                 model_modifier,
                 secondary_model,
                 profile_modifiers,
+                tap_latch,
+                recording,
                 tx,
                 stop_rx,
             ) {
@@ -180,6 +192,10 @@ impl HotkeyListener for EvdevListener {
             let _ = stop.send(());
         }
         Ok(())
+    }
+
+    fn set_recording(&self, recording: bool) {
+        self.recording.store(recording, Ordering::Relaxed);
     }
 }
 
@@ -550,6 +566,92 @@ fn target_key_action(value: i32, is_pressed: bool, modifiers_satisfied: bool) ->
     }
 }
 
+/// What the double-tap latch does with a hotkey press or release.
+#[derive(Debug, PartialEq, Eq)]
+enum TapAction {
+    /// Handle the event as usual.
+    Pass,
+    /// Drop the event; the recording keeps running.
+    Swallow,
+    /// Drop the event and stop the latched recording.
+    Stop,
+}
+
+/// Double-tap latch for push-to-talk (`hotkey.double_tap_latch`).
+///
+/// A short tap doesn't stop the recording straight away: it leaves it running
+/// for `WINDOW`. A second press within the window latches the recording on
+/// until the next press. No second press means it was a single tap, and the
+/// recording is cancelled.
+///
+/// A latched recording can also end without the hotkey: the cancel key,
+/// `voxtype record cancel` or `stop`, `max_duration_secs`. So the press after
+/// a latch stops the recording only if the daemon is still recording, and
+/// otherwise starts a new one like any press.
+#[derive(Debug, Default)]
+struct TapLatch {
+    pressed_at: Option<Instant>,
+    tap_deadline: Option<Instant>,
+    latched: bool,
+    swallow_release: bool,
+}
+
+impl TapLatch {
+    /// Longest press that still counts as a tap.
+    const TAP_MAX: Duration = Duration::from_millis(250);
+    /// How long after a tap a second press latches.
+    const WINDOW: Duration = Duration::from_millis(300);
+
+    fn press(&mut self, now: Instant, recording: bool) -> TapAction {
+        if self.tap_deadline.take().is_some() {
+            self.latched = true;
+            self.swallow_release = true;
+            return TapAction::Swallow;
+        }
+        if std::mem::take(&mut self.latched) && recording {
+            self.swallow_release = true;
+            return TapAction::Stop;
+        }
+        self.pressed_at = Some(now);
+        TapAction::Pass
+    }
+
+    /// Something other than the hotkey cancelled the recording. Forgets the
+    /// press in progress too, since its release may never get here.
+    fn cancel(&mut self) {
+        *self = Self::default();
+    }
+
+    fn release(&mut self, now: Instant) -> TapAction {
+        if std::mem::take(&mut self.swallow_release) {
+            return TapAction::Swallow;
+        }
+        if self
+            .pressed_at
+            .take()
+            .is_some_and(|t| now.duration_since(t) < Self::TAP_MAX)
+        {
+            self.tap_deadline = Some(now + Self::WINDOW);
+            return TapAction::Swallow;
+        }
+        TapAction::Pass
+    }
+
+    /// How long until a tap's window closes, while one is open.
+    fn time_left(&self, now: Instant) -> Option<Duration> {
+        self.tap_deadline.map(|d| d.saturating_duration_since(now))
+    }
+
+    /// True once, when a tap's window passes without a second press.
+    fn single_tap_expired(&mut self, now: Instant) -> bool {
+        if self.tap_deadline.is_some_and(|d| now >= d) {
+            self.tap_deadline = None;
+            return true;
+        }
+        false
+    }
+}
+
 /// Main listener loop running in a blocking task
 #[allow(clippy::too_many_arguments)]
 fn evdev_listener_loop(
@@ -561,6 +663,8 @@ fn evdev_listener_loop(
     model_modifier: Option<Key>,
     secondary_model: Option<String>,
     profile_modifiers: HashMap<Key, String>,
+    mut tap_latch: Option<TapLatch>,
+    recording: Arc<AtomicBool>,
     tx: mpsc::Sender<HotkeyEvent>,
     mut stop_rx: oneshot::Receiver<()>,
 ) -> Result<(), HotkeyError> {
@@ -661,6 +765,15 @@ fn evdev_listener_loop(
             continue;
         }
 
+        if let Some(latch) = tap_latch.as_mut() {
+            if latch.single_tap_expired(Instant::now()) {
+                tracing::debug!("Single tap, discarding the recording");
+                if tx.blocking_send(HotkeyEvent::Cancel).is_err() {
+                    return Ok(()); // Channel closed
+                }
+            }
+        }
+
         // Poll all devices for events
         for (key, value) in manager.poll_events() {
             // Track modifier state
@@ -730,6 +843,9 @@ fn evdev_listener_loop(
                 if key == cancel && value == 1 {
                     // Cancel key pressed (ignore repeats and releases)
                     tracing::debug!("Cancel key pressed");
+                    if let Some(latch) = tap_latch.as_mut() {
+                        latch.cancel();
+                    }
                     if tx.blocking_send(HotkeyEvent::Cancel).is_err() {
                         return Ok(()); // Channel closed
                     }
@@ -745,6 +861,25 @@ fn evdev_listener_loop(
                 match target_key_action(value, is_pressed, modifiers_satisfied) {
                     TargetKeyAction::Press => {
                         is_pressed = true;
+
+                        let daemon_recording = recording.load(Ordering::Relaxed);
+                        match tap_latch
+                            .as_mut()
+                            .map(|l| l.press(Instant::now(), daemon_recording))
+                        {
+                            Some(TapAction::Swallow) => {
+                                tracing::debug!("Double tap, recording latched");
+                                continue;
+                            }
+                            Some(TapAction::Stop) => {
+                                tracing::debug!("Hotkey pressed while latched, stopping");
+                                if tx.blocking_send(HotkeyEvent::Released).is_err() {
+                                    return Ok(()); // Channel closed
+                                }
+                                continue;
+                            }
+                            Some(TapAction::Pass) | None => {}
+                        }
 
                         // Determine model override based on model_modifier state
                         let model_override = if model_modifier_held {
@@ -779,6 +914,11 @@ fn evdev_listener_loop(
                     }
                     TargetKeyAction::Release => {
                         is_pressed = false;
+                        if tap_latch.as_mut().map(|l| l.release(Instant::now()))
+                            == Some(TapAction::Swallow)
+                        {
+                            continue;
+                        }
                         tracing::debug!("Hotkey released");
                         if tx.blocking_send(HotkeyEvent::Released).is_err() {
                             return Ok(()); // Channel closed
@@ -790,8 +930,14 @@ fn evdev_listener_loop(
         }
 
         // Sleep until a key event or a device change. The timeout bounds how
-        // late the stop signal and the periodic validation are noticed.
-        manager.wait_for_input(Duration::from_millis(100));
+        // late the stop signal and the periodic validation are noticed, and
+        // ends the wait when a single tap's window closes.
+        let mut timeout = Duration::from_millis(100);
+        if let Some(left) = tap_latch.as_ref().and_then(|l| l.time_left(Instant::now())) {
+            // Rounded up: poll() takes whole milliseconds.
+            timeout = timeout.min(left + Duration::from_micros(999));
+        }
+        manager.wait_for_input(timeout);
     }
 }
 
@@ -1263,6 +1409,89 @@ mod tests {
         assert_eq!(parse_key_name("leftalt").unwrap(), Key::KEY_LEFTALT);
     }
     use super::*;
+
+    #[test]
+    fn test_tap_latch_double_tap_latches_until_next_press() {
+        let t0 = Instant::now();
+        let ms = |n| t0 + Duration::from_millis(n);
+        let mut latch = TapLatch::default();
+        assert_eq!(latch.press(t0, true), TapAction::Pass);
+        assert_eq!(latch.release(ms(100)), TapAction::Swallow);
+        assert_eq!(latch.press(ms(250), true), TapAction::Swallow);
+        assert_eq!(latch.release(ms(300)), TapAction::Swallow);
+        assert!(!latch.single_tap_expired(ms(10_000)));
+        assert_eq!(latch.press(ms(10_000), true), TapAction::Stop);
+        assert_eq!(latch.release(ms(10_100)), TapAction::Swallow);
+        // Back to plain push-to-talk.
+        assert_eq!(latch.press(ms(20_000), true), TapAction::Pass);
+        assert_eq!(latch.release(ms(25_000)), TapAction::Pass);
+    }
+
+    #[test]
+    fn test_tap_latch_single_tap_expires() {
+        let t0 = Instant::now();
+        let mut latch = TapLatch::default();
+        latch.press(t0, true);
+        assert_eq!(
+            latch.release(t0 + Duration::from_millis(100)),
+            TapAction::Swallow
+        );
+        assert_eq!(
+            latch.time_left(t0 + Duration::from_millis(200)),
+            Some(Duration::from_millis(200))
+        );
+        assert!(!latch.single_tap_expired(t0 + Duration::from_millis(200)));
+        assert!(latch.single_tap_expired(t0 + Duration::from_millis(400)));
+        assert!(!latch.single_tap_expired(t0 + Duration::from_millis(500)));
+        assert_eq!(
+            latch.press(t0 + Duration::from_millis(600), true),
+            TapAction::Pass
+        );
+    }
+
+    #[test]
+    fn test_tap_latch_long_press_is_plain_push_to_talk() {
+        let t0 = Instant::now();
+        let mut latch = TapLatch::default();
+        assert_eq!(latch.press(t0, true), TapAction::Pass);
+        assert_eq!(latch.release(t0 + Duration::from_secs(3)), TapAction::Pass);
+        assert!(!latch.single_tap_expired(t0 + Duration::from_secs(10)));
+    }
+
+    #[test]
+    fn test_tap_latch_press_after_recording_ended_starts_a_new_one() {
+        let t0 = Instant::now();
+        let ms = |n| t0 + Duration::from_millis(n);
+        let mut latch = TapLatch::default();
+        latch.press(t0, true);
+        latch.release(ms(100));
+        assert_eq!(latch.press(ms(250), true), TapAction::Swallow);
+        assert_eq!(latch.release(ms(300)), TapAction::Swallow);
+        // `voxtype record cancel` or max_duration_secs ended it.
+        assert_eq!(latch.press(ms(10_000), false), TapAction::Pass);
+        assert_eq!(latch.release(ms(15_000)), TapAction::Pass);
+        assert_eq!(latch.press(ms(20_000), true), TapAction::Pass);
+    }
+
+    #[test]
+    fn test_tap_latch_cancel_key_ends_the_window() {
+        let t0 = Instant::now();
+        let ms = |n| t0 + Duration::from_millis(n);
+        let mut latch = TapLatch::default();
+        latch.press(t0, true);
+        latch.release(ms(100));
+        latch.cancel();
+        assert!(!latch.single_tap_expired(ms(1_000)));
+        assert_eq!(latch.press(ms(1_000), false), TapAction::Pass);
+        assert_eq!(latch.release(ms(4_000)), TapAction::Pass);
+        // Cancelled while the second press of a double tap is held.
+        latch.press(ms(5_000), true);
+        latch.release(ms(5_100));
+        assert_eq!(latch.press(ms(5_200), true), TapAction::Swallow);
+        latch.cancel();
+        assert_eq!(latch.press(ms(6_000), false), TapAction::Pass);
+        assert_eq!(latch.release(ms(9_000)), TapAction::Pass);
+    }
 
     /// #556: a device change while the hotkey is held must synthesize a
     /// release. Without it the real key-up is dropped by the `0 if is_pressed`

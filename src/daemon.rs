@@ -8131,6 +8131,10 @@ impl Daemon {
         loop {
             self.apply_pending_language(state.is_idle());
             self.refresh_setups_when_idle(state.is_idle());
+            #[cfg(target_os = "linux")]
+            if let Some(listener) = &hotkey_listener {
+                listener.set_recording(state.is_recording());
+            }
             tokio::select! {
                 Some(language) = async {
                     #[cfg(target_os = "linux")]
