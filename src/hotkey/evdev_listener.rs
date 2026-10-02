@@ -94,6 +94,8 @@ pub struct EvdevListener {
     recording: Arc<AtomicBool>,
     /// Cancel when another key is pressed with the hotkey held
     cancel_on_other_key: bool,
+    /// Modifier keys that pick the Whisper language for one recording
+    language_modifiers: HashMap<Key, String>,
     /// Signal to stop the listener task
     stop_signal: Option<Arc<StopSignal>>,
 }
@@ -144,6 +146,12 @@ impl EvdevListener {
             .map(|(k, v)| Ok((parse_key_name(k)?, v.clone())))
             .collect::<Result<HashMap<Key, String>, HotkeyError>>()?;
 
+        let language_modifiers = config
+            .language_modifiers
+            .iter()
+            .map(|(k, v)| Ok((parse_key_name(k)?, v.clone())))
+            .collect::<Result<HashMap<Key, String>, HotkeyError>>()?;
+
         // Warn if profile modifier keys overlap with required modifiers or model modifier
         for (key, profile_name) in &profile_modifiers {
             if modifier_keys.contains(key) {
@@ -186,6 +194,7 @@ impl EvdevListener {
                 }),
             recording: Arc::new(AtomicBool::new(false)),
             cancel_on_other_key: config.cancel_on_other_key,
+            language_modifiers,
             stop_signal: None,
         })
     }
@@ -219,6 +228,7 @@ impl HotkeyListener for EvdevListener {
             .map(|(tap_max, window)| TapLatch::new(tap_max, window));
         let recording = Arc::clone(&self.recording);
         let cancel_on_other_key = self.cancel_on_other_key;
+        let language_modifiers = self.language_modifiers.clone();
 
         // Open the keyboards here rather than in the task, so a daemon with
         // no usable keyboard (most often a missing 'input' group) gets the
@@ -237,6 +247,7 @@ impl HotkeyListener for EvdevListener {
         }
         watched_keys.extend(model_modifier);
         watched_keys.extend(profile_modifiers.keys().copied());
+        watched_keys.extend(language_modifiers.keys().copied());
         let manager = DeviceManager::new(watched_keys)?;
 
         // Spawn the listener task
@@ -253,6 +264,7 @@ impl HotkeyListener for EvdevListener {
                 tap_latch,
                 recording,
                 cancel_on_other_key,
+                language_modifiers,
                 tx,
                 stop,
             ) {
@@ -769,11 +781,13 @@ fn is_shortcut_key(
     target_key: Key,
     model_modifier: Option<Key>,
     profile_modifiers: &HashMap<Key, String>,
+    language_modifiers: &HashMap<Key, String>,
 ) -> bool {
     !(key == target_key
         || (0x100..0x160).contains(&key.code())
         || model_modifier == Some(key)
         || profile_modifiers.contains_key(&key)
+        || language_modifiers.contains_key(&key)
         || matches!(
             key,
             Key::KEY_LEFTCTRL
@@ -801,6 +815,7 @@ fn evdev_listener_loop(
     mut tap_latch: Option<TapLatch>,
     recording: Arc<AtomicBool>,
     cancel_on_other_key: bool,
+    language_modifiers: HashMap<Key, String>,
     tx: mpsc::Sender<HotkeyEvent>,
     stop: Arc<StopSignal>,
 ) -> Result<(), HotkeyError> {
@@ -820,6 +835,15 @@ fn evdev_listener_loop(
     // Track if we're currently "pressed" (to handle repeat events)
     let mut is_pressed = false;
     let mut pressed_at = Instant::now();
+
+    // Language picked by a held language modifier; applied when the hotkey
+    // goes down, or straight away if it goes down during a recording.
+    let mut held_language: Option<String> = None;
+    let set_language = |lang: Option<String>| {
+        if let Ok(mut guard) = crate::transcribe::whisper::LANGUAGE_OVERRIDE.lock() {
+            *guard = lang;
+        }
+    };
 
     if let Some(cancel) = cancel_key {
         tracing::info!(
@@ -972,11 +996,31 @@ fn evdev_listener_loop(
                 }
             }
 
+            if let Some(lang) = language_modifiers.get(&key) {
+                match value {
+                    1 => {
+                        held_language = Some(lang.clone());
+                        if is_pressed {
+                            tracing::debug!("Language {} picked during recording", lang);
+                            set_language(Some(lang.clone()));
+                        }
+                    }
+                    0 => held_language = None,
+                    _ => {}
+                }
+            }
+
             if cancel_on_other_key
                 && is_pressed
                 && value == 1
                 && pressed_at.elapsed() < SHORTCUT_WINDOW
-                && is_shortcut_key(key, target_key, model_modifier, &profile_modifiers)
+                && is_shortcut_key(
+                    key,
+                    target_key,
+                    model_modifier,
+                    &profile_modifiers,
+                    &language_modifiers,
+                )
             {
                 tracing::debug!(
                     "{:?} pressed with the hotkey; cancelling the recording",
@@ -1032,6 +1076,8 @@ fn evdev_listener_loop(
                             }
                             Some(TapAction::Pass) | None => {}
                         }
+
+                        set_language(held_language.clone());
 
                         // Determine model override based on model_modifier state
                         let model_override = if model_modifier_held {
@@ -1667,13 +1713,23 @@ mod tests {
     #[test]
     fn test_is_shortcut_key() {
         let profiles = HashMap::from([(Key::KEY_RIGHTALT, "formal".to_string())]);
-        let shortcut = |k| is_shortcut_key(k, Key::KEY_RIGHTCTRL, Some(Key::KEY_F13), &profiles);
+        let languages = HashMap::from([(Key::KEY_F14, "pt".to_string())]);
+        let shortcut = |k| {
+            is_shortcut_key(
+                k,
+                Key::KEY_RIGHTCTRL,
+                Some(Key::KEY_F13),
+                &profiles,
+                &languages,
+            )
+        };
         assert!(shortcut(Key::KEY_C));
         assert!(shortcut(Key::KEY_ENTER));
         assert!(!shortcut(Key::KEY_RIGHTCTRL));
         assert!(!shortcut(Key::KEY_LEFTSHIFT));
         assert!(!shortcut(Key::KEY_RIGHTALT));
         assert!(!shortcut(Key::KEY_F13));
+        assert!(!shortcut(Key::KEY_F14));
         assert!(!shortcut(Key::BTN_LEFT));
         assert!(!shortcut(Key::BTN_RIGHT));
     }

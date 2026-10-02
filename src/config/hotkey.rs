@@ -86,6 +86,13 @@ pub struct HotkeyConfig {
     /// key = "RIGHTCTRL") doesn't start a dictation. Modifier keys don't count.
     #[serde(default)]
     pub cancel_on_other_key: bool,
+
+    /// Modifier keys that pick the Whisper language for one recording,
+    /// skipping language detection. Held when the hotkey goes down, or
+    /// pressed any time before the recording stops.
+    /// Example: { "RIGHTSHIFT" = "pt" }
+    #[serde(default)]
+    pub language_modifiers: HashMap<String, String>,
 }
 
 impl Default for HotkeyConfig {
@@ -103,6 +110,7 @@ impl Default for HotkeyConfig {
             double_tap_max_tap_ms: default_double_tap_max_tap_ms(),
             double_tap_window_ms: default_double_tap_window_ms(),
             cancel_on_other_key: false,
+            language_modifiers: HashMap::new(),
         }
     }
 }
@@ -263,5 +271,39 @@ mod tests {
 
         let config: Config = toml::from_str(toml_str).unwrap();
         assert!(config.hotkey.profile_modifiers.is_empty());
+    }
+
+    #[test]
+    fn test_parse_language_modifiers() {
+        let toml_str = r#"
+            [hotkey]
+            key = "RIGHTCTRL"
+
+            [hotkey.language_modifiers]
+            RIGHTSHIFT = "pt"
+
+            [audio]
+            device = "default"
+            sample_rate = 16000
+            max_duration_secs = 60
+
+            [whisper]
+            model = "base.en"
+            language = "en"
+
+            [output]
+            mode = "type"
+        "#;
+
+        let config: Config = toml::from_str(toml_str).unwrap();
+        assert_eq!(
+            config
+                .hotkey
+                .language_modifiers
+                .get("RIGHTSHIFT")
+                .map(String::as_str),
+            Some("pt")
+        );
+        assert!(HotkeyConfig::default().language_modifiers.is_empty());
     }
 }
