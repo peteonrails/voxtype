@@ -33,6 +33,7 @@ mod meeting_recover;
 mod meeting_soundcheck;
 mod meeting_watch;
 mod migrate;
+mod osd;
 mod overrides;
 mod record;
 pub(crate) mod sigpipe;

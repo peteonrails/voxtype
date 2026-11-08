@@ -2170,6 +2170,24 @@ These apply when `[osd] frontend = "quickshell"`. See the
 [configuration guide](CONFIGURATION.md#quickshell-osd-customization) for the
 full set of style, palette, layout, and recipe options.
 
+### `voxtype osd preview` fails or shows nothing
+
+The preview starts the frontend directly, so it reports problems the
+`voxtype-osd` launcher would hide by switching frontends:
+
+- `the '<name>' OSD frontend was not found`: install that frontend, or pass
+  `--frontend gtk4`, `native` or `quickshell`. Source builds need the matching
+  feature (`osd-gtk4`, `osd-native`) or the `voxtype-osd-quickshell` binary.
+- `failed to resolve OSD style`: the preview reads your current `[osd]` section,
+  so a style or package that cannot load blocks it too. Preview a known-good
+  one with `--style default`, and check `voxtype info styles`.
+- The Quickshell sample stays hidden: the installed QML may predate the preview.
+  Run `voxtype setup quickshell --force` to refresh it.
+
+The preview needs a Wayland session. Run with `RUST_LOG=debug` for the
+frontend's own output. It is safe to interrupt at any time: stopping it removes
+its temporary directory and the frontend's helper processes.
+
 ### OSD exits with "OSD style '...' not found"
 
 The `[osd] style` value names a package that isn't installed. The error lists

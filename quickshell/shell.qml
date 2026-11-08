@@ -120,30 +120,42 @@ ShellRoot {
         }
     }
 
-    EnginePicker {
-        id: enginePicker
+    // `voxtype osd preview` runs this shell as a second, private instance
+    // fed by a synthetic waveform. It must show only the OSD: the engine
+    // picker and meeting controls watch the live session's flag files, so a
+    // preview instance would open duplicates of them.
+    readonly property bool previewOnly: Quickshell.env("VOXTYPE_OSD_PREVIEW") === "1"
+
+    LazyLoader {
+        id: enginePickerLoader
+        active: !shell.previewOnly
+        EnginePicker {}
     }
 
-    MeetingControls {
-        id: meetingControls
+    LazyLoader {
+        id: meetingControlsLoader
+        active: !shell.previewOnly
+        MeetingControls {}
     }
 
     // Open the keyboard-driven popups on the focused output. Updated only
     // while closed so a popup never jumps monitors under the user, and
     // RestoreNone keeps the last value when the binding pauses.
     Binding {
-        target: enginePicker
+        target: enginePickerLoader.item
         property: "screen"
         value: shell.focusedScreen
-        when: shell.focusedScreen !== null && !enginePicker.open
+        when: enginePickerLoader.item !== null && shell.focusedScreen !== null
+            && !enginePickerLoader.item.open
         restoreMode: Binding.RestoreNone
     }
 
     Binding {
-        target: meetingControls
+        target: meetingControlsLoader.item
         property: "screen"
         value: shell.focusedScreen
-        when: shell.focusedScreen !== null && !meetingControls.open
+        when: meetingControlsLoader.item !== null && shell.focusedScreen !== null
+            && !meetingControlsLoader.item.open
         restoreMode: Binding.RestoreNone
     }
 }

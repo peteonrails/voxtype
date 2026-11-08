@@ -915,6 +915,38 @@ voxtype config unset osd.plugin_path
 See [CONFIGURATION.md](CONFIGURATION.md#quickshell-osd-customization) for the
 full recipe and package reference.
 
+### `voxtype osd preview`
+
+Show the on-screen display without recording, so a style can be judged on
+screen before it is saved. The command starts the OSD frontend and feeds it a
+synthetic, looping waveform that includes a short silent gap, then runs until
+the OSD closes, you press Ctrl-C, or `--duration` elapses.
+
+```bash
+voxtype osd preview                                   # your current [osd] settings
+voxtype osd preview --frontend quickshell --layout orb --position top-right
+voxtype osd preview --frontend quickshell --style aegis-hud --duration 10
+voxtype osd preview --frontend gtk4 --width-px 600 --opacity 0.8
+```
+
+A preview never touches your setup. It opens no microphone, does not talk to
+the daemon, and writes nothing to `config.toml`: the waveform comes from a
+private socket in a temporary directory under `$XDG_RUNTIME_DIR/voxtype/`,
+which is removed when the preview ends. Settings you do not pass come from your
+current `[osd]` section, which is only read. The preview draws even when
+`[osd] enabled = false`.
+
+The options are `--frontend`, `--layout`, `--position`, `--palette`, `--style`,
+`--width-px`, `--height-px`, `--margin-px`, `--opacity`, `--gain` and
+`--duration`. Layout, palette and style apply to the Quickshell frontend; the
+gtk4 and native frontends use position, size, margin, opacity and gain. Unlike
+the `voxtype-osd` launcher, the preview does not substitute another frontend
+when the one you asked for is missing, and tells you so instead.
+
+The Quickshell preview needs the QML tree from this version. After upgrading a
+source build, run `voxtype setup quickshell --force` so the installed QML knows
+to read the preview's private state file.
+
 ### `voxtype record`
 
 Control recording from external sources (compositor keybindings, scripts).
