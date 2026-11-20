@@ -179,6 +179,29 @@ pub struct Live {
     /// The newest record heard and its source, for `meeting status`
     last_heard: Option<(f64, Option<String>, bool)>,
     named_people: usize,
+    /// Where the events are appended as they are read, in the meeting's
+    /// folder
+    journal: Option<Journal>,
+}
+
+/// Appends a meeting's events and clock anchors to [`JOURNAL_FILE`] as they
+/// arrive, so a meeting that never stopped cleanly (a crash, a killed
+/// daemon) can still be named again by `meeting retranscribe`. Nothing is
+/// written until the first event arrives, so a meeting without the
+/// extension leaves no file.
+#[derive(Debug)]
+struct Journal {
+    path: PathBuf,
+    /// Anchors not written yet, in the order they were added
+    anchors: Vec<(f64, i64)>,
+    /// Records already written
+    records: usize,
+}
+
+/// One journal line that is not a record: a clock anchor.
+#[derive(Debug, Serialize, Deserialize)]
+struct AnchorLine {
+    anchor: (f64, i64),
 }
 
 impl Live {
@@ -198,12 +221,70 @@ impl Live {
             rule: LineRule::default(),
             last_heard: None,
             named_people: 0,
+            journal: None,
         }
+    }
+
+    /// Append the events to [`JOURNAL_FILE`] in `folder` as they are read.
+    pub fn keep_in(&mut self, folder: &Path) {
+        self.journal = Some(Journal {
+            path: folder.join(JOURNAL_FILE),
+            anchors: self.clock.anchors().to_vec(),
+            records: 0,
+        });
+        self.flush_journal();
     }
 
     /// The meeting was at `meeting_ms` at wall time `epoch_ms`.
     pub fn anchor(&mut self, epoch_ms: f64, meeting_ms: i64) {
         self.clock.add(epoch_ms, meeting_ms);
+        if let Some(journal) = self.journal.as_mut() {
+            journal.anchors.push((epoch_ms, meeting_ms));
+        }
+        self.flush_journal();
+    }
+
+    /// Append what the journal lacks, in one write to a file opened for
+    /// appending, so a crash leaves at most a torn last line, which reading
+    /// skips. A write that fails stops the journal (the meeting's stop
+    /// still saves everything).
+    fn flush_journal(&mut self) {
+        let Some(journal) = self.journal.as_mut() else {
+            return;
+        };
+        if self.records.is_empty() {
+            return;
+        }
+        let mut text = String::new();
+        for &anchor in &journal.anchors {
+            if let Ok(line) = serde_json::to_string(&AnchorLine { anchor }) {
+                text.push_str(&line);
+                text.push('\n');
+            }
+        }
+        for rec in &self.records[journal.records..] {
+            if let Ok(line) = serde_json::to_string(rec) {
+                text.push_str(&line);
+                text.push('\n');
+            }
+        }
+        if text.is_empty() {
+            return;
+        }
+        match append_private(&journal.path, text.as_bytes()) {
+            Ok(()) => {
+                journal.anchors.clear();
+                journal.records = self.records.len();
+            }
+            Err(e) => {
+                tracing::warn!(
+                    "Cannot keep speaker events in {}: {}; they are saved when the meeting stops",
+                    journal.path.display(),
+                    e
+                );
+                self.journal = None;
+            }
+        }
     }
 
     /// Read what the host appended since the last call.
@@ -229,6 +310,9 @@ impl Live {
         }
         if before == 0 && !self.records.is_empty() {
             tracing::info!("Speaker names: the browser extension is sending events");
+        }
+        if self.records.len() > before {
+            self.flush_journal();
         }
     }
 
@@ -290,6 +374,25 @@ impl Live {
 /// The file in a meeting's folder that holds its speaker events.
 pub const SAVED_FILE: &str = "speaker-events.json";
 
+/// The file a running meeting appends its speaker events to, one JSON
+/// object per line: a record, or `{"anchor":[epoch_ms, meeting_ms]}`. Read
+/// when [`SAVED_FILE`] is missing because the meeting never stopped.
+pub const JOURNAL_FILE: &str = "speaker-events.ndjson";
+
+/// Participants' names: readable by the user alone, like the host's own
+/// file.
+fn private_options() -> std::fs::OpenOptions {
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut options = std::fs::OpenOptions::new();
+    options.create(true).mode(0o600);
+    options
+}
+
+fn append_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    private_options().append(true).open(path)?.write_all(bytes)
+}
+
 /// A meeting's speaker events, as kept in its folder.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct SavedEvents {
@@ -330,31 +433,63 @@ impl Serialize for Record {
 }
 
 impl SavedEvents {
+    /// Write [`SAVED_FILE`] whole (through a temporary file, so a crash
+    /// never leaves half of it), then drop the journal it replaces.
     pub fn write(&self, folder: &Path) -> std::io::Result<()> {
-        let path = folder.join(SAVED_FILE);
-        let json = serde_json::to_vec(self)?;
-        // Participants' names: readable by the user alone, like the
-        // host's own file.
         use std::io::Write;
-        use std::os::unix::fs::OpenOptionsExt;
-        let mut file = std::fs::OpenOptions::new()
-            .create(true)
-            .write(true)
-            .truncate(true)
-            .mode(0o600)
-            .open(&path)?;
-        file.write_all(&json)
+        let path = folder.join(SAVED_FILE);
+        let tmp = folder.join(format!("{SAVED_FILE}.tmp"));
+        let json = serde_json::to_vec(self)?;
+        {
+            let mut file = private_options().write(true).truncate(true).open(&tmp)?;
+            file.write_all(&json)?;
+            file.sync_all()?;
+        }
+        std::fs::rename(&tmp, &path)?;
+        remove_journal(folder);
+        Ok(())
     }
 
+    /// The meeting's events: [`SAVED_FILE`], or the journal a meeting that
+    /// never stopped left behind.
     pub fn read(folder: &Path) -> Option<Self> {
-        let text = std::fs::read_to_string(folder.join(SAVED_FILE)).ok()?;
-        serde_json::from_str(&text)
-            .map_err(|e| tracing::warn!("Ignoring {}: {}", SAVED_FILE, e))
-            .ok()
+        match std::fs::read_to_string(folder.join(SAVED_FILE)) {
+            Ok(text) => serde_json::from_str(&text)
+                .map_err(|e| tracing::warn!("Ignoring {}: {}", SAVED_FILE, e))
+                .ok(),
+            Err(_) => Self::read_journal(folder),
+        }
+    }
+
+    /// The events a running meeting appended to [`JOURNAL_FILE`]. Lines
+    /// that do not parse (the torn end of a crash) are skipped. `None`
+    /// when it holds no event.
+    pub fn read_journal(folder: &Path) -> Option<Self> {
+        let text = std::fs::read_to_string(folder.join(JOURNAL_FILE)).ok()?;
+        let mut saved = Self::default();
+        for line in text.lines() {
+            if let Ok(a) = serde_json::from_str::<AnchorLine>(line) {
+                saved.anchors.push(a.anchor);
+            } else if let Some(rec) = Record::parse(line).filter(Record::is_state) {
+                saved.records.push(rec);
+            }
+        }
+        (!saved.records.is_empty()).then_some(saved)
     }
 
     pub fn events(&self) -> Vec<SpeakerEvent> {
         feed::load_events(&self.records, &Clock::new(&self.anchors))
+    }
+}
+
+/// Remove a meeting's journal once [`SAVED_FILE`] holds everything, or the
+/// meeting heard nothing worth keeping.
+pub fn remove_journal(folder: &Path) {
+    let path = folder.join(JOURNAL_FILE);
+    if let Err(e) = std::fs::remove_file(&path) {
+        if e.kind() != std::io::ErrorKind::NotFound {
+            tracing::debug!("Cannot remove {}: {}", path.display(), e);
+        }
     }
 }
 
@@ -647,6 +782,64 @@ mod tests {
             .describe(70_000)
             .starts_with("zoom-web left the call 1m ago"));
         assert!(Status::off().describe(0).starts_with("off"));
+    }
+
+    /// Events reach the meeting's folder as they are read, so a crash
+    /// loses none, and a clean stop replaces the journal.
+    #[test]
+    fn events_are_kept_in_the_meeting_folder_as_they_arrive() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let events = dir.path().join("events.ndjson");
+        let folder = dir.path().join("meeting");
+        std::fs::create_dir_all(&folder).unwrap();
+        let journal = folder.join(JOURNAL_FILE);
+        let mut live = Live::start(events.clone(), vec![]);
+        live.keep_in(&folder);
+        live.anchor(1000.0, 0);
+        live.poll();
+        assert!(!journal.exists(), "nothing heard, nothing written");
+
+        append_private(
+            &events,
+            concat!(
+                r#"{"kind":"speaker","source":"zoom-web","t":1500,"active":["Ana"],"meeting":"85173157171","tab":3}"#,
+                "\n",
+                r#"{"kind":"probe","source":"zoom-web","t":1600}"#,
+                "\n",
+            )
+            .as_bytes(),
+        )
+        .unwrap();
+        live.poll();
+        live.anchor(31_000.0, 30_000);
+        append_private(
+            &events,
+            concat!(
+                r#"{"kind":"heartbeat","source":"zoom-web","t":32000,"active":["Ben"],"meeting":"85173157171","tab":3}"#,
+                "\n"
+            )
+            .as_bytes(),
+        )
+        .unwrap();
+        live.poll();
+        assert_eq!(
+            std::fs::metadata(&journal).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+
+        // A crash tears the last line; what came before reads back whole.
+        append_private(&journal, br#"{"kind":"speak"#).unwrap();
+        let back = SavedEvents::read(&folder).unwrap();
+        assert_eq!(back, live.saved().unwrap());
+        let evs = back.events();
+        assert_eq!(evs.len(), 2);
+        assert_eq!((evs[0].t_ms, evs[1].t_ms), (500, 31_000));
+
+        live.saved().unwrap().write(&folder).unwrap();
+        assert!(!journal.exists());
+        assert!(!folder.join(format!("{SAVED_FILE}.tmp")).exists());
+        assert_eq!(SavedEvents::read(&folder).unwrap(), live.saved().unwrap());
     }
 
     #[test]

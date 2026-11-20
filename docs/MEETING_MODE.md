@@ -727,7 +727,7 @@ What you do always wins. A speaker you named with `voxtype meeting label` keeps 
 
 The browser's names outrank [names from the title](#naming-speakers-from-the-title). Once the call shows more than one other person talking, the title's name for every remote voice is taken back, because a title like "Pete <> Andrew" describes a two-person call; your own side keeps the title's name.
 
-The events are kept with the meeting (`speaker-events.json` in its folder), so `voxtype meeting retranscribe` names the new transcript's lines from them again, keeping your own names and moves.
+The events are kept with the meeting (`speaker-events.json` in its folder), so `voxtype meeting retranscribe` names the new transcript's lines from them again, keeping your own names and moves. While the meeting records they are appended to `speaker-events.ndjson` in the same folder as they arrive, so a meeting that never stopped cleanly (the daemon crashed or was killed) can still be named again by `meeting retranscribe`.
 
 Reloading the call page, or opening the call in a new tab, does not lose the names: voxtype follows the call by its Zoom meeting ID or Meet code, not by the tab. If two different calls send events during one recording, the one where people were seen talking more is used.
 

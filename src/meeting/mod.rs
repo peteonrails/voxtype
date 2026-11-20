@@ -511,7 +511,15 @@ impl MeetingDaemon {
             }
             exclude.sort();
             exclude.dedup();
-            speaker_names::Live::start(settings.events_path.clone(), exclude)
+            let mut live = speaker_names::Live::start(settings.events_path.clone(), exclude);
+            if let Some(dir) = self
+                .current_meeting
+                .as_ref()
+                .and_then(|m| m.metadata.storage_path.as_deref())
+            {
+                live.keep_in(dir);
+            }
+            live
         });
 
         self.emit(MeetingEvent::Started {
@@ -571,9 +579,14 @@ impl MeetingDaemon {
         // Keep the call's speaker events with the meeting, so naming can
         // run again if the transcript is redone.
         if let (Some(live), Some(meeting)) = (self.speaker_names.take(), &self.current_meeting) {
-            if let (Some(saved), Some(dir)) = (live.saved(), &meeting.metadata.storage_path) {
-                if let Err(e) = saved.write(dir) {
-                    tracing::warn!("Failed to keep the meeting's speaker events: {}", e);
+            if let Some(dir) = &meeting.metadata.storage_path {
+                match live.saved() {
+                    Some(saved) => {
+                        if let Err(e) = saved.write(dir) {
+                            tracing::warn!("Failed to keep the meeting's speaker events: {}", e);
+                        }
+                    }
+                    None => speaker_names::live::remove_journal(dir),
                 }
             }
         }
@@ -3086,6 +3099,44 @@ mod tests {
         h.pair(&[], &[(2.0, 7.0), (10.0, 15.0)]).await;
         assert_eq!(line_at(&h, 34).speaker_display(), "Cleo");
         assert_eq!(line_at(&h, 42).speaker_display(), "Ben");
+    }
+
+    /// A meeting that never stops (the daemon crashed) has its events in
+    /// its folder all the same, so `meeting retranscribe` can name its
+    /// lines again.
+    #[tokio::test]
+    async fn a_meeting_that_never_stopped_keeps_its_speaker_events() {
+        let dir = tempfile::tempdir().unwrap();
+        let events = dir.path().join("meeting-speakers.ndjson");
+        let mut h = naming_harness(events.clone()).await;
+        for (at, who) in [(2_640.0, "Ana"), (10_640.0, "Ben"), (18_640.0, "Cleo")] {
+            speaker_event(&events, at, &[who]);
+        }
+        h.pair(&[], &[(2.0, 7.0), (10.0, 15.0), (18.0, 23.0)]).await;
+        let folder = h.folder();
+        assert!(folder.join(speaker_names::live::JOURNAL_FILE).exists());
+        assert!(!folder.join(speaker_names::live::SAVED_FILE).exists());
+
+        // The daemon dies here. What it named live is undone, as a
+        // retranscribe's fresh lines would be.
+        let cli = MeetingStorage::open(h.config.storage.clone()).unwrap();
+        let id = cli.resolve_meeting_id("latest").unwrap();
+        for seg in h.saved().transcript.segments {
+            cli.set_auto_segment_speaker(&id, seg.id, None, NameSource::SpeakerEvents)
+                .unwrap();
+        }
+        assert_ne!(line_at(&h, 12).speaker_display(), "Ben");
+
+        let again = speaker_names::rerun_stored(&cli, &id, &[]).unwrap();
+        assert!(again.is_some_and(|a| a.any()));
+        assert_eq!(line_at(&h, 4).speaker_display(), "Ana");
+        assert_eq!(line_at(&h, 12).speaker_display(), "Ben");
+        assert_eq!(line_at(&h, 20).speaker_display(), "Cleo");
+
+        // A clean stop replaces the journal with the whole file.
+        h.daemon.stop().await.unwrap();
+        assert!(folder.join(speaker_names::live::SAVED_FILE).exists());
+        assert!(!folder.join(speaker_names::live::JOURNAL_FILE).exists());
     }
 
     /// No extension, no file: nothing is named and nothing fails, and once
