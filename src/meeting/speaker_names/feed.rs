@@ -52,6 +52,15 @@ pub struct Record {
     pub tab: Option<serde_json::Value>,
     #[serde(default)]
     pub frame: Option<serde_json::Value>,
+    /// A screen share is on screen
+    #[serde(default)]
+    pub share: Option<bool>,
+    /// The user pinned or spotlit a tile
+    #[serde(default)]
+    pub pinned: Option<bool>,
+    /// The extension thinks the selector that decided `active` misfired
+    #[serde(default)]
+    pub suspect: Option<bool>,
 }
 
 impl Record {
@@ -123,9 +132,12 @@ pub fn load_events(records: &[Record], clock: &Clock) -> Vec<SpeakerEvent> {
         .into_iter()
         .filter_map(|rec| {
             let t = clock.to_meeting_ms(rec.t?)?;
+            // A state the extension itself doubts lights nobody.
+            let doubted = rec.suspect == Some(true);
             let mut active: Vec<String> = rec
                 .active
                 .clone()
+                .filter(|_| !doubted)
                 .unwrap_or_default()
                 .into_iter()
                 .map(|n| n.trim().to_string())
@@ -144,6 +156,7 @@ pub fn load_events(records: &[Record], clock: &Clock) -> Vec<SpeakerEvent> {
                     .filter(|n| !n.is_empty())
                     .map(String::from),
                 heartbeat: rec.kind() == "heartbeat",
+                held: rec.share == Some(true) || rec.pinned == Some(true),
             })
         })
         .collect();
@@ -334,6 +347,32 @@ mod tests {
         let evs = load_events(&records, &c);
         assert_eq!(evs.len(), 2);
         assert!(evs.iter().all(|e| e.active == vec!["Ana".to_string()]));
+    }
+
+    #[test]
+    fn doubted_shared_and_pinned_states_are_marked() {
+        let c = Clock::new(&[(0.0, 0)]);
+        let records: Vec<Record> = [
+            r#"{"kind":"speaker","source":"zoom-web","t":10,"active":["Ana"],"share":true,"matched":["class:.x"]}"#,
+            r#"{"kind":"speaker","source":"zoom-web","t":20,"active":["Ben"],"pinned":true}"#,
+            r#"{"kind":"speaker","source":"zoom-web","t":30,"active":["Cleo"],"suspect":true}"#,
+            r#"{"kind":"heartbeat","source":"zoom-web","t":40,"active":["Ana"],"stats":{"selectors":{},"suspect":0}}"#,
+        ]
+        .iter()
+        .filter_map(|l| Record::parse(l))
+        .collect();
+        let evs = load_events(&records, &c);
+        let got: Vec<(Vec<String>, bool)> =
+            evs.iter().map(|e| (e.active.clone(), e.held)).collect();
+        assert_eq!(
+            got,
+            vec![
+                (vec!["Ana".to_string()], true),
+                (vec!["Ben".to_string()], true),
+                (vec![], false),
+                (vec!["Ana".to_string()], false),
+            ]
+        );
     }
 
     #[test]

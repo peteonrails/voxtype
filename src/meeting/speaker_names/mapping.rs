@@ -71,6 +71,9 @@ pub struct SpeakerEvent {
     pub self_name: Option<String>,
     /// The state is unchanged; the event only proves the stream is alive
     pub heartbeat: bool,
+    /// A screen share or a pinned or spotlit tile is on screen, so the
+    /// client may keep one tile lit whoever talks
+    pub held: bool,
 }
 
 impl SpeakerEvent {
@@ -84,6 +87,7 @@ impl SpeakerEvent {
             confidence: 1.0,
             self_name: None,
             heartbeat: false,
+            held: false,
         }
     }
 }
@@ -181,6 +185,8 @@ pub struct Lit {
     pub end: i64,
     pub names: BTreeSet<String>,
     pub confidence: f64,
+    /// Some of it was lit under a screen share or a pinned tile
+    pub held: bool,
 }
 
 /// Turn indicator events into intervals, with flicker folded away.
@@ -202,6 +208,7 @@ pub fn lit_intervals(events: &[SpeakerEvent], params: &Params) -> Vec<Lit> {
                 end,
                 names: ev.active.iter().cloned().collect(),
                 confidence: ev.confidence,
+                held: ev.held,
             });
         }
     }
@@ -212,6 +219,7 @@ pub fn lit_intervals(events: &[SpeakerEvent], params: &Params) -> Vec<Lit> {
             Some(prev) if prev.names == lit.names && prev.end >= lit.start => {
                 prev.end = prev.end.max(lit.end);
                 prev.confidence = prev.confidence.min(lit.confidence);
+                prev.held |= lit.held;
             }
             _ => merged.push(lit),
         }
@@ -227,6 +235,7 @@ pub fn lit_intervals(events: &[SpeakerEvent], params: &Params) -> Vec<Lit> {
             Some(prev) if prev.names == lit.names && prev.end >= lit.start => {
                 prev.end = lit.end;
                 prev.confidence = prev.confidence.min(lit.confidence);
+                prev.held |= lit.held;
             }
             _ => out.push(lit),
         }
@@ -632,7 +641,8 @@ impl Default for LineRule {
 /// `lits` are on the voice's timeline (lag already applied, see [`shift`]),
 /// sorted by start. Only intervals with a single name lit count, and never
 /// an `excluded` name: time where two names are lit, or the user is, says
-/// nothing about who this line is.
+/// nothing about who this line is. Neither does time under a screen share
+/// or a pinned tile, when the client can keep one tile lit whoever talks.
 pub fn name_line(
     line: &Line,
     lits: &[Lit],
@@ -645,7 +655,7 @@ pub fn name_line(
     let (a, b) = (line.start_ms, line.end_ms);
     let mut cover: BTreeMap<&str, i64> = BTreeMap::new();
     for lit in overlapping(lits, a, b, longest(lits)) {
-        if lit.names.len() != 1 {
+        if lit.names.len() != 1 || lit.held {
             continue;
         }
         let name = lit.names.iter().next().unwrap();
@@ -1345,6 +1355,20 @@ pub(crate) mod tests {
             SpeakerEvent::new(4000, &[]),
         ];
         let lits = lits_for(&evs, 0);
+        let line = seg("Remote 1", 1000, 6000);
+        assert_eq!(
+            name_line(&line, &lits, &BTreeSet::new(), &LineRule::default()),
+            None
+        );
+    }
+
+    #[test]
+    fn a_line_under_a_screen_share_or_pinned_tile_is_not_named() {
+        let held = SpeakerEvent {
+            held: true,
+            ..SpeakerEvent::new(0, &["Ana"])
+        };
+        let lits = lits_for(&[held], 0);
         let line = seg("Remote 1", 1000, 6000);
         assert_eq!(
             name_line(&line, &lits, &BTreeSet::new(), &LineRule::default()),

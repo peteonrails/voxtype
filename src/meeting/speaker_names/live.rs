@@ -305,7 +305,7 @@ impl Serialize for Record {
     fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
         use serde::ser::SerializeMap;
         let mut m = s.serialize_map(None)?;
-        let fields: [(&str, Option<serde_json::Value>); 9] = [
+        let fields: [(&str, Option<serde_json::Value>); 12] = [
             ("kind", self.kind.clone().map(Into::into)),
             ("source", self.source.clone().map(Into::into)),
             ("t", self.t.map(Into::into)),
@@ -315,6 +315,9 @@ impl Serialize for Record {
             ("self", self.self_name.clone().map(Into::into)),
             ("tab", self.tab.clone()),
             ("frame", self.frame.clone()),
+            ("share", self.share.map(Into::into)),
+            ("pinned", self.pinned.map(Into::into)),
+            ("suspect", self.suspect.map(Into::into)),
         ];
         for (k, v) in fields {
             if let Some(v) = v {
@@ -649,7 +652,7 @@ mod tests {
     fn saved_events_read_back() {
         let dir = tempfile::tempdir().unwrap();
         let rec = Record::parse(
-            r#"{"kind":"speaker","source":"zoom-web","t":1500,"active":["Ana"],"self":"Pete","tab":3}"#,
+            r#"{"kind":"speaker","source":"zoom-web","t":1500,"active":["Ana"],"self":"Pete","tab":3,"share":true}"#,
         )
         .unwrap();
         let saved = SavedEvents {
