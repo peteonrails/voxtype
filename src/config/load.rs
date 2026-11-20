@@ -379,6 +379,20 @@ pub fn load_config(path: Option<&Path>) -> Result<Config, VoxtypeError> {
             Err(e) => tracing::warn!("Ignoring VOXTYPE_MEETING_ANNOUNCEMENT_VOLUME: {}", e),
         }
     }
+    if let Ok(val) = std::env::var("VOXTYPE_MEETING_SPEAKER_NAMES") {
+        let mode = val.trim().to_lowercase();
+        if crate::meeting::speaker_names::MODES.contains(&mode.as_str()) {
+            config.meeting.speaker_names = mode;
+        } else {
+            tracing::warn!(
+                "Ignoring VOXTYPE_MEETING_SPEAKER_NAMES={:?}: use auto or off",
+                val
+            );
+        }
+    }
+    if let Ok(path) = std::env::var("VOXTYPE_MEETING_SPEAKER_EVENTS") {
+        config.meeting.speaker_events_path = path.trim().to_string();
+    }
     if let Ok(path) = std::env::var("VOXTYPE_MEETING_ANNOUNCEMENT_FILE") {
         config.meeting.announcement_file = Some(path).filter(|p| !p.trim().is_empty());
     }

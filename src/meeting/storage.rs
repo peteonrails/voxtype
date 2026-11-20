@@ -62,6 +62,11 @@ pub enum StorageError {
 
     #[error("Meeting ID '{0}' matches more than one meeting; give more of it")]
     AmbiguousId(String),
+
+    /// A programming error: automatic names are written with an automatic
+    /// source, hand edits through `label_speaker` and `reassign_segment`.
+    #[error("internal: an automatic name was written as the user's")]
+    HandSource,
 }
 
 fn segment_range(first: Option<u32>, last: Option<u32>) -> String {
@@ -336,6 +341,21 @@ impl MeetingStorage {
         if !has_echo_cancel {
             self.conn
                 .execute_batch("ALTER TABLE meeting_context ADD COLUMN echo_cancel TEXT;")?;
+        }
+        // Who made a speaker name or a line move: NULL for the user (and
+        // everything before the column existed), else a `NameSource`
+        // column value. Automatic names give way to the user's.
+        for table in ["speaker_name_labels", "segment_speaker_overrides"] {
+            let has_source = self
+                .conn
+                .prepare(&format!(
+                    "SELECT 1 FROM pragma_table_info('{table}') WHERE name = 'source'"
+                ))?
+                .exists([])?;
+            if !has_source {
+                self.conn
+                    .execute_batch(&format!("ALTER TABLE {table} ADD COLUMN source TEXT;"))?;
+            }
         }
         self.conn.execute_batch(super::search::SCHEMA)?;
         Ok(())
@@ -1248,18 +1268,21 @@ impl MeetingStorage {
     }
 
     /// Name `speaker_key` unless it already has a name, so a name the user
-    /// gave by hand is never replaced. Returns whether it was named.
+    /// gave by hand is never replaced. `source` says what named it, so a
+    /// better automatic source can replace it later. Returns whether it was
+    /// named.
     pub fn label_speaker_if_unlabeled(
         &self,
         meeting_id: &MeetingId,
         speaker_key: &str,
         label: &str,
+        source: NameSource,
     ) -> Result<bool, StorageError> {
         let before = self.get_speaker_labels(meeting_id)?;
         let inserted = self.conn.execute(
-            "INSERT OR IGNORE INTO speaker_name_labels (meeting_id, speaker_key, label) \
-             VALUES (?1, ?2, ?3)",
-            params![meeting_id.to_string(), speaker_key, label],
+            "INSERT OR IGNORE INTO speaker_name_labels (meeting_id, speaker_key, label, source) \
+             VALUES (?1, ?2, ?3, ?4)",
+            params![meeting_id.to_string(), speaker_key, label, source.column()],
         )?;
         if inserted > 0 {
             let from = self.shown_name(&before, speaker_key);
@@ -1283,6 +1306,13 @@ impl MeetingStorage {
     ) -> Result<usize, StorageError> {
         let id = meeting_id.to_string();
         let before = self.get_speaker_labels(meeting_id)?;
+        // A name the user gave `from` beats an automatic one on `to`.
+        self.conn.execute(
+            "DELETE FROM speaker_name_labels WHERE meeting_id = ?1 AND speaker_key = ?3 \
+             AND source IS NOT NULL AND EXISTS (SELECT 1 FROM speaker_name_labels \
+             WHERE meeting_id = ?1 AND speaker_key = ?2 AND source IS NULL)",
+            params![id, from, to],
+        )?;
         self.conn.execute(
             "UPDATE OR IGNORE speaker_name_labels SET speaker_key = ?3 \
              WHERE meeting_id = ?1 AND speaker_key = ?2",
@@ -1367,10 +1397,34 @@ impl MeetingStorage {
         rewrite: bool,
     ) -> Result<TranscriptSegment, StorageError> {
         let mut transcript = self.transcript_with_segment(meeting_id, segment_id)?;
-        self.conn.execute(
-            "DELETE FROM segment_speaker_overrides WHERE meeting_id = ?1 AND segment_id = ?2",
-            params![meeting_id.to_string(), segment_id],
-        )?;
+        let automatic = self
+            .get_speaker_overrides_sourced(meeting_id)?
+            .get(&segment_id)
+            .is_some_and(|(_, source)| *source != NameSource::Hand);
+        if automatic {
+            // A line an automatic source moved stays with the diarizer's
+            // speaker by hand from now on, or the next pass would move it
+            // straight back.
+            let line = transcript
+                .segments
+                .iter()
+                .find(|s| s.id == segment_id)
+                .expect("checked by transcript_with_segment");
+            let diarized = line
+                .original_speaker
+                .clone()
+                .unwrap_or_else(|| line.speaker_key());
+            self.conn.execute(
+                "INSERT OR REPLACE INTO segment_speaker_overrides (meeting_id, segment_id, speaker_key) \
+                 VALUES (?1, ?2, ?3)",
+                params![meeting_id.to_string(), segment_id, diarized],
+            )?;
+        } else {
+            self.conn.execute(
+                "DELETE FROM segment_speaker_overrides WHERE meeting_id = ?1 AND segment_id = ?2",
+                params![meeting_id.to_string(), segment_id],
+            )?;
+        }
         self.finish_segment_change(meeting_id, &mut transcript, segment_id, rewrite)
     }
 
@@ -1786,6 +1840,132 @@ impl MeetingStorage {
         Ok(overrides)
     }
 
+    /// [`Self::get_speaker_overrides`] with who made each move.
+    pub fn get_speaker_overrides_sourced(
+        &self,
+        meeting_id: &MeetingId,
+    ) -> Result<std::collections::HashMap<u32, (String, NameSource)>, StorageError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT segment_id, speaker_key, source FROM segment_speaker_overrides \
+             WHERE meeting_id = ?1",
+        )?;
+        let overrides = stmt
+            .query_map(params![meeting_id.to_string()], |row| {
+                Ok((
+                    row.get::<_, u32>(0)?,
+                    (
+                        row.get::<_, String>(1)?,
+                        NameSource::from_column(row.get::<_, Option<String>>(2)?.as_deref()),
+                    ),
+                ))
+            })?
+            .collect::<Result<std::collections::HashMap<_, _>, _>>()?;
+        Ok(overrides)
+    }
+
+    /// Move a line to `speaker_key` for `source`, or take that source's move
+    /// back with `None`. A move the user made is never touched. Returns
+    /// whether anything changed.
+    pub fn set_auto_segment_speaker(
+        &self,
+        meeting_id: &MeetingId,
+        segment_id: u32,
+        speaker_key: Option<&str>,
+        source: NameSource,
+    ) -> Result<bool, StorageError> {
+        let Some(column) = source.column() else {
+            return Err(StorageError::HandSource);
+        };
+        let changed = match speaker_key {
+            Some(key) => self.conn.execute(
+                "INSERT INTO segment_speaker_overrides (meeting_id, segment_id, speaker_key, source) \
+                 VALUES (?1, ?2, ?3, ?4) \
+                 ON CONFLICT(meeting_id, segment_id) DO UPDATE SET \
+                 speaker_key = excluded.speaker_key, source = excluded.source \
+                 WHERE segment_speaker_overrides.source IS NOT NULL \
+                 AND (segment_speaker_overrides.speaker_key != excluded.speaker_key \
+                 OR segment_speaker_overrides.source != excluded.source)",
+                params![meeting_id.to_string(), segment_id, key, column],
+            )?,
+            None => self.conn.execute(
+                "DELETE FROM segment_speaker_overrides \
+                 WHERE meeting_id = ?1 AND segment_id = ?2 AND source = ?3",
+                params![meeting_id.to_string(), segment_id, column],
+            )?,
+        };
+        Ok(changed > 0)
+    }
+
+    /// [`Self::get_speaker_labels`] with who gave each name.
+    pub fn get_speaker_labels_sourced(
+        &self,
+        meeting_id: &MeetingId,
+    ) -> Result<std::collections::HashMap<String, (String, NameSource)>, StorageError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT speaker_key, label, source FROM speaker_name_labels WHERE meeting_id = ?1",
+        )?;
+        let labels = stmt
+            .query_map(params![meeting_id.to_string()], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    (
+                        row.get::<_, String>(1)?,
+                        NameSource::from_column(row.get::<_, Option<String>>(2)?.as_deref()),
+                    ),
+                ))
+            })?
+            .collect::<Result<std::collections::HashMap<_, _>, _>>()?;
+        Ok(labels)
+    }
+
+    /// Name `speaker_key` for an automatic `source`, replacing a name another
+    /// automatic source gave, or take this source's name back with `None`.
+    /// A name the user gave is never touched. Action-item owners follow the
+    /// name shown. Returns whether anything changed.
+    pub fn set_auto_speaker_label(
+        &self,
+        meeting_id: &MeetingId,
+        speaker_key: &str,
+        label: Option<&str>,
+        source: NameSource,
+    ) -> Result<bool, StorageError> {
+        let Some(column) = source.column() else {
+            return Err(StorageError::HandSource);
+        };
+        let before = self.get_speaker_labels(meeting_id)?;
+        let changed = match label {
+            Some(label) => self.conn.execute(
+                "INSERT INTO speaker_name_labels (meeting_id, speaker_key, label, source) \
+                 VALUES (?1, ?2, ?3, ?4) \
+                 ON CONFLICT(meeting_id, speaker_key) DO UPDATE SET \
+                 label = excluded.label, source = excluded.source \
+                 WHERE speaker_name_labels.source IS NOT NULL \
+                 AND (speaker_name_labels.label != excluded.label \
+                 OR speaker_name_labels.source != excluded.source)",
+                params![meeting_id.to_string(), speaker_key, label, column],
+            )?,
+            None => self.conn.execute(
+                "DELETE FROM speaker_name_labels \
+                 WHERE meeting_id = ?1 AND speaker_key = ?2 AND source = ?3",
+                params![meeting_id.to_string(), speaker_key, column],
+            )?,
+        };
+        if changed > 0 {
+            let after = self.get_speaker_labels(meeting_id)?;
+            let (from, to) = (
+                self.shown_name(&before, speaker_key),
+                self.shown_name(&after, speaker_key),
+            );
+            if from != to {
+                self.follow_owner_renames_logged(
+                    meeting_id,
+                    &[(speaker_key.to_string(), from, to)],
+                );
+            }
+        }
+        Ok(changed > 0)
+    }
+
     /// The meeting's transcript, or an error naming the valid segment IDs
     /// when it has no segment `segment_id`.
     fn transcript_with_segment(
@@ -1896,6 +2076,42 @@ impl MeetingStorage {
             .collect::<Result<std::collections::HashMap<_, _>, _>>()?;
 
         Ok(labels)
+    }
+}
+
+/// Who gave a speaker its name, or moved a line to another speaker.
+///
+/// The user's own edits always win: automatic sources only ever replace
+/// each other's work, and only where the user has not stepped in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum NameSource {
+    /// `meeting label`, `meeting reassign` and anything stored before
+    /// sources were recorded
+    Hand,
+    /// The meeting's title, as in "Pete <> Andrew standup"
+    Title,
+    /// The browser extension's speaker events
+    SpeakerEvents,
+}
+
+impl NameSource {
+    /// The `source` column's value; `None` (NULL) for the user.
+    pub fn column(self) -> Option<&'static str> {
+        match self {
+            NameSource::Hand => None,
+            NameSource::Title => Some("title"),
+            NameSource::SpeakerEvents => Some("speaker-events"),
+        }
+    }
+
+    fn from_column(column: Option<&str>) -> Self {
+        match column {
+            None => NameSource::Hand,
+            Some("title") => NameSource::Title,
+            // An unknown automatic source, from a newer voxtype, is still
+            // automatic: never treat it as the user's.
+            Some(_) => NameSource::SpeakerEvents,
+        }
     }
 }
 

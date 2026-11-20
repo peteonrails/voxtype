@@ -70,6 +70,9 @@ pub(crate) const DIARIZATION_BACKENDS: &[&str] = &["simple", "ml", "hybrid"];
 /// it lives here because `build.rs` includes this module standalone.
 pub(crate) const ANNOUNCEMENT_VOICES: &[&str] = &["kokoro", "jessica"];
 
+/// Values of `meeting start --speaker-names` and `[meeting] speaker_names`.
+pub(crate) const SPEAKER_NAME_MODES: &[&str] = &["auto", "off"];
+
 /// Parse `meeting start --announcement-volume`: a number from 0.0 to 1.0,
 /// refused with the range otherwise. `crate::meeting::announce::parse_volume`
 /// is this function; it lives here because `build.rs` includes this module

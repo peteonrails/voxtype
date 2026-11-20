@@ -13,7 +13,7 @@
 use std::collections::{HashMap, HashSet};
 
 use super::data::{AudioSource, TranscriptSegment};
-use super::storage::{MeetingStorage, StorageError};
+use super::storage::{MeetingStorage, NameSource, StorageError};
 use super::MeetingId;
 
 /// Words between the two names: "Pete <> Andrew", "Pete / Chris",
@@ -330,6 +330,11 @@ impl Me {
         })
     }
 
+    /// The names the user goes by, first the one to label with.
+    pub fn names(&self) -> &[String] {
+        &self.names
+    }
+
     /// A user known by these names, the first being what to label with.
     pub fn named(names: &[&str]) -> Self {
         Self {
@@ -556,7 +561,7 @@ pub fn label_stored(
     let transcript = storage.load_transcript_all(meeting_id)?;
     let mut named = Vec::new();
     for (key, label) in assignments(&labels, &transcript.segments) {
-        if storage.label_speaker_if_unlabeled(meeting_id, &key, &label)? {
+        if storage.label_speaker_if_unlabeled(meeting_id, &key, &label, NameSource::Title)? {
             named.push(key);
         }
     }
