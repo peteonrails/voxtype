@@ -1,0 +1,25 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Voxtype Meeting Speakers</title>
+<style>
+  body { font: 14px system-ui, sans-serif; margin: 24px; max-width: 520px; }
+  code { font-size: 13px; }
+  .row { margin: 12px 0; }
+</style>
+</head>
+<body>
+<h1>Voxtype Meeting Speakers</h1>
+<p>Tells Voxtype who the meeting client shows as speaking, so meeting
+transcripts can name remote speakers. Names go to the Voxtype host on this
+machine and nowhere else.</p>
+<div class="row">Native host: <span id="status">checking...</span></div>
+<div class="row">Zoom web client (app.zoom.us): on</div>
+<div class="row">Google Meet: <span id="meet">off</span>
+  <button id="meet-toggle">Turn on</button></div>
+<div class="row"><button id="probe">Write a DOM probe of the open meeting tabs</button></div>
+<div class="row"><button id="verbose">Toggle verbose events (report every layer)</button></div>
+<script src="options.js"></script>
+</body>
+</html>
