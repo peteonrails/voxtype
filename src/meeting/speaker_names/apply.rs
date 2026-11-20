@@ -280,6 +280,37 @@ mod tests {
         );
     }
 
+    /// The user names a diarized key that holds two people (Remote 2 has
+    /// Ben's line and Cleo's). Their name stands for the key, but a line
+    /// the call clearly shows as someone else still moves to that person;
+    /// a line the user moved themselves stays where they put it.
+    #[test]
+    fn a_hand_label_on_a_mixed_key_still_lets_named_lines_move() {
+        let (storage, _dir, id) = storage();
+        storage.set_speaker_label(&id, "Remote 2", "Ben").unwrap();
+        let d = decisions(&[], &[(2, "Ben"), (3, "Cleo")]);
+        apply(&storage, &id, &lines(), &d).unwrap();
+        assert_eq!(
+            shown(&storage, &id),
+            ["Remote 1", "Remote 1", "Ben", "Cleo"]
+        );
+        assert_eq!(storage.get_speaker_labels(&id).unwrap()["Remote 2"], "Ben");
+
+        // The user puts Cleo's line back on Remote 2 by hand: it stays.
+        storage.reassign_segment(&id, 3, "Remote 2", true).unwrap();
+        assert!(!apply(&storage, &id, &lines(), &d).unwrap().any());
+        assert_eq!(shown(&storage, &id), ["Remote 1", "Remote 1", "Ben", "Ben"]);
+
+        // A hand label naming someone the call never showed changes
+        // nothing about where the call's named lines go.
+        storage.set_speaker_label(&id, "Remote 2", "Dana").unwrap();
+        apply(&storage, &id, &lines(), &d).unwrap();
+        assert_eq!(
+            shown(&storage, &id),
+            ["Remote 1", "Remote 1", "Ben", "Dana"]
+        );
+    }
+
     #[test]
     fn a_line_the_user_gave_back_is_not_moved_again() {
         let (storage, _dir, id) = storage();
