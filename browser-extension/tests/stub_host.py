@@ -7,7 +7,8 @@ followed by that many bytes of UTF-8 JSON. The host appends every event it
 receives as one line of NDJSON, adding `rt`, its own receive time in epoch
 milliseconds, so lag between the page and the host can be measured.
 
-Output file: $VOXTYPE_MEETING_SPEAKER_LOG, else
+Output file: $VOXTYPE_MEETING_SPEAKER_EVENTS (the real host's variable),
+then $VOXTYPE_MEETING_SPEAKER_LOG (the spike's), else
 $XDG_RUNTIME_DIR/voxtype/meeting-speakers.ndjson. The directory is created
 0700 and the file 0600: the events hold participant names.
 
@@ -25,7 +26,7 @@ MAX_MESSAGE = 8 * 1024 * 1024  # Chromium allows 64 MiB; nothing we send nears 1
 
 
 def output_path():
-    explicit = os.environ.get("VOXTYPE_MEETING_SPEAKER_LOG")
+    explicit = os.environ.get("VOXTYPE_MEETING_SPEAKER_EVENTS") or os.environ.get("VOXTYPE_MEETING_SPEAKER_LOG")
     if explicit:
         return explicit
     runtime = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"

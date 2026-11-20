@@ -27,7 +27,7 @@ class HostTest(unittest.TestCase):
                     + frame([1, 2])
                     + frame({"kind": "heartbeat", "t": 2}))
             p = subprocess.run([sys.executable, str(HOST), "chrome-extension://x/"], input=data,
-                               capture_output=True, env=dict(os.environ, VOXTYPE_MEETING_SPEAKER_LOG=str(log)))
+                               capture_output=True, env=dict(os.environ, VOXTYPE_MEETING_SPEAKER_EVENTS=str(log)))
             self.assertEqual(p.returncode, 0, p.stderr)
             (n,) = struct.unpack("=I", p.stdout[:4])
             self.assertEqual(json.loads(p.stdout[4:4 + n]), {"ready": True})
@@ -46,7 +46,7 @@ class HostTest(unittest.TestCase):
             log = Path(d) / "events.ndjson"
             data = struct.pack("=I", 64 * 1024 * 1024)
             p = subprocess.run([sys.executable, str(HOST)], input=data, capture_output=True,
-                               env=dict(os.environ, VOXTYPE_MEETING_SPEAKER_LOG=str(log)))
+                               env=dict(os.environ, VOXTYPE_MEETING_SPEAKER_EVENTS=str(log)))
             self.assertEqual(p.returncode, 0)
             self.assertIn(b"too large", p.stderr)
             kinds = [json.loads(x)["kind"] for x in log.read_text().splitlines()]

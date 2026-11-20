@@ -244,7 +244,9 @@ def run_scenario(name, spec, args, port, work: Path, ext: Path, host_cmd: list):
         if p.exists():
             p.unlink()
     install_host(profile, host_cmd, log, work / "profiles" / name)
-    env = dict(os.environ, VOXTYPE_MEETING_SPEAKER_LOG=str(log))
+    # Both names: the real host reads _EVENTS, the spike's _LOG. Without
+    # them a real host would write into the live runtime file.
+    env = dict(os.environ, VOXTYPE_MEETING_SPEAKER_EVENTS=str(log), VOXTYPE_MEETING_SPEAKER_LOG=str(log))
     url = f"http://127.0.0.1:{port}/{spec['page']}"
     cmd = [
         args.chromium, "--headless=new", f"--user-data-dir={profile}",
@@ -311,6 +313,17 @@ def check(name, spec, events, done):
         problems.append(f"self did not hold: last event says {speaker[-1].get('self') if speaker else None}")
     if "flag" in spec and not all(e.get(spec["flag"]) for e in speaker if e["active"]):
         problems.append(f"events with a speaker lack {spec['flag']}: true")
+    if "flag" in spec:
+        # The whole scenario is pinned or shared once it starts, so every
+        # heartbeat after the first flagged event must repeat the flag.
+        first = next((e["t"] for e in speaker if e.get(spec["flag"])), None)
+        beats = [e for e in events if e.get("kind") == "heartbeat" and first is not None and e["t"] > first]
+        if not beats:
+            problems.append("no heartbeat during the flagged stretch")
+        elif not all(b.get(spec["flag"]) for b in beats):
+            problems.append(f"a heartbeat dropped {spec['flag']} while it still held")
+        if any("confidence" not in b for b in beats):
+            problems.append("heartbeat without confidence")
     if "max_confidence" in spec and any(e["confidence"] > spec["max_confidence"] for e in speaker):
         problems.append(f"confidence above {spec['max_confidence']} in a sticky layout")
     if spec.get("suspect") and not any(e.get("suspect") and e["active"] == [] for e in speaker):

@@ -120,8 +120,11 @@ is muted and never shows a window.
 ### Event format
 
 This is the contract with the daemon (`voxtype meeting speaker-host`
-appends each event to `$XDG_RUNTIME_DIR/voxtype/meeting-speakers.ndjson`
+appends each event to `$XDG_RUNTIME_DIR/voxtype/meeting-speakers.ndjson`,
+or `[meeting] speaker_events_path` / `VOXTYPE_MEETING_SPEAKER_EVENTS`,
 with `rt`, its receive time). Add fields only; never rename or remove one.
+The daemon treats each event as the state until the next one, so a flag
+must appear on every event, heartbeats included, for as long as it holds.
 
 ```json
 {"kind":"speaker","source":"zoom-web","t":1795120448713,
@@ -151,7 +154,9 @@ with `rt`, its receive time). Add fields only; never rename or remove one.
   what is sent, so a new value does not cause an event.
 - `tab` and `frame` are added by the service worker.
 
-Other kinds: `heartbeat` every 30 s in a meeting (state plus `stats`,
+Other kinds: `heartbeat` every 30 s in a meeting (`active`, `view`,
+`layer`, `confidence`, the `pinned`/`share`/`suspect` flags that still hold,
+and `stats`,
 including `stats.selectors`, a count of scans in which each selector
 matched), `bye`, `probe` (a DOM survey for re-tuning selectors), `mode`,
 `hello`. A probe carries `tileStyles`: the computed border, outline and

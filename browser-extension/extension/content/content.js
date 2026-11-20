@@ -35,7 +35,8 @@
 
   const DEBOUNCE_MS = 60;     // let a React commit finish before reading
   const MAX_WAIT_MS = 200;    // but never sit on a change longer than this
-  const HEARTBEAT_MS = 30_000;
+  // Tests shorten it so a fixture run sees heartbeats at all.
+  const HEARTBEAT_MS = TEST ? 2_000 : 30_000;
   const AUTO_PROBE_AFTER_MS = 60_000;
   // Zoom empties the video area for a moment when it pages through the
   // gallery or switches view. An empty page has to stay empty this long
@@ -238,10 +239,17 @@
 
   const heartbeat = setInterval(() => {
     if (!lastState || (!lastState.active.length && !lastState.roster.length)) return;
-    send({
+    // The daemon treats each event as the state until the next one, so a
+    // heartbeat repeats the flags that still hold.
+    const ev = {
       kind: 'heartbeat', t: Math.round(now()), active: lastState.active, view: lastState.view,
-      layer: lastState.layer, stats: { ...stats, scanMs: Math.round(stats.scanMs) },
-    });
+      layer: lastState.layer, confidence: lastState.confidence,
+      stats: { ...stats, scanMs: Math.round(stats.scanMs) },
+    };
+    if (lastState.pinned) ev.pinned = true;
+    if (lastState.share) ev.share = true;
+    if (lastState.suspect) ev.suspect = true;
+    send(ev);
   }, HEARTBEAT_MS);
 
   addEventListener('pagehide', () => {
