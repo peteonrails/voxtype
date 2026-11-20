@@ -75,6 +75,11 @@
     hits[key] = (hits[key] || 0) + 1;
   }
 
+  // Which selector lit which layer's names, for the event's `matched` field.
+  function because(why, layer, key) {
+    (why[layer] = why[layer] || new Set()).add(`${layer}:${key}`);
+  }
+
   // ------------------------------------------------------------ names
 
   // The one short text leaf inside `el` that looks like a name, preferring a
@@ -197,7 +202,7 @@
       lists.push(...found);
     }
     const rows = [...new Set(lists.flatMap(l => [...l.querySelectorAll(ZOOM.rosterRows)]))];
-    const out = { present: rows.length > 0, names: [], speaking: [], self: null };
+    const out = { present: rows.length > 0, names: [], speaking: [], self: null, why: new Set() };
     for (const row of rows) {
       const nameEl = row.querySelector(ZOOM.rosterRowName);
       const raw = row.getAttribute('aria-label') ? splitRowLabel(row.getAttribute('aria-label'))
@@ -206,7 +211,22 @@
       if (!name) continue;
       out.names.push(name);
       if (ME.test(raw) || ME.test(nameEl ? nameEl.parentElement.textContent : '')) out.self = name;
-      if (ZOOM.rosterSpeaking.some(({ sel }) => row.querySelector(sel))) out.speaking.push(name);
+      const icon = ZOOM.rosterSpeaking.find(({ sel }) => row.querySelector(sel));
+      if (icon) {
+        out.speaking.push(name);
+        out.why.add(icon.sel);
+      }
+    }
+    return out;
+  }
+
+  // Visible elements matching a semantic hook, noting which hook matched.
+  function semantic(docs, list, layer, why) {
+    const out = [];
+    for (const { sel } of list) {
+      const found = each(docs, sel).filter(visible);
+      if (found.length) because(why, layer, sel);
+      out.push(...found);
     }
     return out;
   }
@@ -234,19 +254,20 @@
     return false;
   }
 
-  function zoomLayers(docs, hits) {
+  function zoomLayers(docs, hits, why) {
     const layers = {};
     const roster = zoomRoster(docs, hits);
     if (roster.present) layers.roster = roster.speaking;
+    for (const sel of roster.why) because(why, 'roster', sel);
 
     const pinned = markerIn(docs, ZOOM.pinMarkers, ZOOM.videoArea, hits, 'pin');
     const share = markerIn(docs, ZOOM.shareMarkers, ZOOM.videoArea, hits, 'share');
     const sticky = pinned || share;
 
-    const aria = ZOOM.ariaSpeaking.flatMap(({ sel }) => each(docs, sel)).filter(visible);
+    const aria = semantic(docs, ZOOM.ariaSpeaking, 'aria', why);
     if (aria.length) layers.aria = aria.map(el => nameFromAria(el.getAttribute('aria-label')) || zoomTileName(el)?.name).filter(Boolean);
 
-    const data = ZOOM.dataSpeaking.flatMap(({ sel }) => each(docs, sel)).filter(visible);
+    const data = semantic(docs, ZOOM.dataSpeaking, 'data', why);
     if (data.length) layers.data = data.map(el => zoomTileName(el)?.name).filter(Boolean);
 
     const gallery = each(docs, ZOOM.galleryFrames).filter(visible);
@@ -259,6 +280,7 @@
         if (sticky && marks === 'main') continue;
         const found = each(docs, sel).filter(visible);
         if (found.length) hit(hits, `class:${sel}`);
+        if (found.some(el => zoomTileName(el))) because(why, 'class', sel);
         lit.push(...found);
       }
       layers.class = lit.map(el => zoomTileName(el)?.name).filter(Boolean);
@@ -266,9 +288,15 @@
 
     const sTiles = structuralTiles(docs);
     const dominant = dominantOf(sTiles);
-    if (dominant && !sticky) layers.structure = [dominant.name];
+    if (dominant && !sticky) {
+      layers.structure = [dominant.name];
+      because(why, 'structure', 'dominant-tile');
+    }
 
-    if (sTiles.length >= 2) layers.visual = sTiles.filter(t => tileIsGreen(t.el)).map(t => t.name);
+    if (sTiles.length >= 2) {
+      layers.visual = sTiles.filter(t => tileIsGreen(t.el)).map(t => t.name);
+      if (layers.visual.length) because(why, 'visual', 'green-edge');
+    }
 
     let view = 'unknown';
     if (gallery.length >= 2) view = 'gallery';
@@ -324,7 +352,7 @@
     return leaf ? { name: leaf, raw: leaf } : null;
   }
 
-  function meetLayers(docs, ctx, hits) {
+  function meetLayers(docs, ctx, hits, why) {
     const layers = {};
     const tiles = meetTiles(docs);
     let self = null;
@@ -364,12 +392,12 @@
     if (markerIn(docs, MEET.presenting, MEET.tiles, hits, 'share')) presenting = true;
     const pinned = markerIn(docs, MEET.pinMarkers, MEET.tiles, hits, 'pin');
 
-    const aria = MEET.ariaSpeaking.flatMap(({ sel }) => each(docs, sel)).filter(visible);
+    const aria = semantic(docs, MEET.ariaSpeaking, 'aria', why);
     if (aria.length) {
       layers.aria = aria.map(el => nameFromAria(el.getAttribute('aria-label'))
         || named.find(t => t.el.contains(el) || el.contains(t.el))?.name).filter(Boolean);
     }
-    const data = MEET.dataSpeaking.flatMap(({ sel }) => each(docs, sel)).filter(visible);
+    const data = semantic(docs, MEET.dataSpeaking, 'data', why);
     if (data.length) {
       layers.data = data.map(el => named.find(t => t.el.contains(el) || el.contains(t.el))?.name).filter(Boolean);
     }
@@ -384,6 +412,7 @@
         if (t.el.classList.contains(cls) || t.el.querySelector('.' + cls)) {
           classPresent = true;
           hit(hits, `class:.${cls}`);
+          because(why, 'class', '.' + cls);
           marked.push(t.name);
         }
       }
@@ -392,6 +421,7 @@
 
     if (ctx && ctx.activity && named.length >= 2) {
       layers.activity = named.filter(t => (ctx.activity.get(t.id) || 0) >= ACTIVITY_SLOTS).map(t => t.name);
+      if (layers.activity.length) because(why, 'activity', 'meter-rate');
     }
 
     // Spotlight and sidebar layouts show one tile large. In Meet that is
@@ -411,7 +441,8 @@
   // ctx: { activity: Map<participant id, busy 100 ms slots> } for Meet.
   function detect(docs, platform, ctx) {
     const hits = {};
-    const r = platform === 'meet' ? meetLayers(docs, ctx, hits) : zoomLayers(docs, hits);
+    const why = {};
+    const r = platform === 'meet' ? meetLayers(docs, ctx, hits, why) : zoomLayers(docs, hits, why);
     const roster = [...new Set(r.roster)].sort();
     const order = ORDER[platform === 'meet' ? 'meet' : 'zoom'];
     const present = order.filter(l => r.layers[l] !== undefined);
@@ -446,6 +477,8 @@
       pinned: !!r.pinned,
       share: !!r.share,
       suspect,
+      // The selectors behind the deciding layer's answer (diagnostic).
+      matched: layer && (active.length || suspect) ? [...(why[layer] || [])].sort() : [],
       hits,
     };
   }
@@ -483,9 +516,39 @@
     };
   }
 
+  // How a tile is drawn: what the visual layer would have to recognise.
+  function edgeStyle(el) {
+    const view = el.ownerDocument.defaultView;
+    const one = (pseudo) => {
+      const s = view.getComputedStyle(el, pseudo);
+      return { border: `${s.borderTopWidth} ${s.borderTopStyle} ${s.borderTopColor}`,
+        outline: `${s.outlineWidth} ${s.outlineStyle} ${s.outlineColor}`, shadow: s.boxShadow,
+        content: pseudo ? s.content : undefined };
+    };
+    return { tag: el.tagName.toLowerCase(), cls: [...el.classList].join(' ').slice(0, 160),
+      self: one(null), before: one('::before'), after: one('::after') };
+  }
+
+  // The lit tile next to an unlit one, with their parents and empty
+  // overlay children, so the green-border heuristic can be checked against
+  // what the client really draws.
+  function tileStyles(docs, platform) {
+    if (platform === 'meet') return [];
+    const lit = ZOOM.activeFrames.filter(f => f.marks === 'lit')
+      .flatMap(({ sel }) => each(docs, sel)).filter(visible).slice(0, 2);
+    const unlit = each(docs, ZOOM.galleryFrames).filter(visible).filter(el => !lit.includes(el)).slice(0, 1);
+    return [...lit.map(el => ['lit', el]), ...unlit.map(el => ['unlit', el])].map(([state, el]) => ({
+      state,
+      tile: edgeStyle(el),
+      parent: el.parentElement ? edgeStyle(el.parentElement) : null,
+      overlays: [...el.children].filter(c => !c.textContent.trim()).slice(0, 4).map(edgeStyle),
+    }));
+  }
+
   function probe(docs, platform, ctx) {
     return {
       documents: docs.map((d, i) => probeDocument(d, i === 0 ? 'page' : 'pip')),
+      tileStyles: tileStyles(docs, platform),
       detected: detect(docs, platform, ctx),
       frames: [...document.querySelectorAll('iframe')].map(f => ({ id: f.id, path: (f.src || '').replace(/^https?:\/\/[^/]+/, '').slice(0, 60) })),
     };

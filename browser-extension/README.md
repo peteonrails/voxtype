@@ -143,12 +143,21 @@ with `rt`, its receive time). Add fields only; never rename or remove one.
 - Optional, present only when true: `pinned` (a tile is pinned or
   spotlit), `share` (a screen share or presentation is on screen),
   `suspect` (a layer lit most of the room, so `active` was emptied).
+- Optional diagnostic `matched`: the selectors behind the deciding layer's
+  answer, as `layer:selector` (for example
+  `["class:.gallery-video-container__video-frame--active"]`, or
+  `["activity:meter-rate"]`). Present when someone is active, or on a
+  `suspect` event to name the selector that misfired. It never changes
+  what is sent, so a new value does not cause an event.
 - `tab` and `frame` are added by the service worker.
 
 Other kinds: `heartbeat` every 30 s in a meeting (state plus `stats`,
 including `stats.selectors`, a count of scans in which each selector
 matched), `bye`, `probe` (a DOM survey for re-tuning selectors), `mode`,
-`hello`.
+`hello`. A probe carries `tileStyles`: the computed border, outline and
+shadow of a lit tile next to an unlit one, their parents and empty overlay
+children, for checking the green-border layer against what the client
+really draws.
 
 ### Detection
 
@@ -167,10 +176,13 @@ classes, 0.5). When a pin, spotlight or screen share marker is visible in
 the video area, the big speaker-view frame and the structure layer are
 ignored: only frames with an explicit `--active` modifier count.
 
-The live call (2026-11-20, two hours) decided on the `class` layer
-throughout, top-level page (not the `#webclient` iframe), with scans
-averaging about 4 ms. `stats.selectors` in the heartbeats now records
-which class matched.
+The live call (2026-11-20, two hours) decided on the `class` layer in 376
+of 391 events, on the top-level page (not the `#webclient` iframe), with
+scans averaging about 4 ms. The `structure` and `visual` layers matched
+only a handful of times, so they are unproven on Zoom's real page: the
+green-border check did not recognise Zoom's actual highlight. A probe now
+records the lit tile's styles to fix that. Each event's `matched` field
+and `stats.selectors` in the heartbeats say which class decided.
 
 **Meet** (in order): `roster`, `aria`, `data`, `class` (Meet's obfuscated
 speaking classes, present only while one exists on a tile, 0.75),

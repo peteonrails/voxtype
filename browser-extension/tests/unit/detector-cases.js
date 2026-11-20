@@ -45,6 +45,7 @@
     expect('roster', r.roster, ['Ana', 'Ben', 'Pete']);
     expect('flags', [r.pinned, r.share, r.suspect], [false, false, false]);
     expect('hit recorded', !!r.hits['class:.gallery-video-container__video-frame--active'], true);
+    expect('matched', r.matched, ['class:.gallery-video-container__video-frame--active']);
   });
 
   check('zoom gallery: nobody lit keeps the class layer deciding', (expect) => {
@@ -52,6 +53,7 @@
     const r = detect([document], 'zoom');
     expect('active', r.active, []);
     expect('layer', r.layer, 'class');
+    expect('matched', r.matched, []);
   });
 
   check('zoom gallery: every tile lit is a broken selector, not a conversation', (expect) => {
@@ -60,6 +62,7 @@
     expect('active', r.active, []);
     expect('suspect', r.suspect, true);
     expect('confidence', r.confidence, 0);
+    expect('matched names the misfiring selector', r.matched, ['class:.gallery-video-container__video-frame--active']);
   });
 
   check('zoom gallery: two of five lit is allowed (crosstalk)', (expect) => {
@@ -83,6 +86,7 @@
     const r = detect([document], 'zoom');
     expect('active', r.active, ['Ben']);
     expect('pinned', r.pinned, true);
+    expect('matched', r.matched, ['class:.speaker-bar-container__video-frame--active']);
     expect('no structure layer', r.layers.structure, undefined);
     expect('confidence lowered', r.confidence < 0.75, true);
   });
@@ -118,6 +122,7 @@
     expect('active', r.active, ['Ben']);
     expect('agree', r.agree, true);
     expect('confidence', r.confidence, 0.95);
+    expect('matched', r.matched, ['roster:.participants-icon__voip-speaking-icon']);
   });
 
   check('zoom tile footer with "(me)" marks the user', (expect) => {
@@ -133,6 +138,7 @@
     const r = detect([document], 'zoom');
     expect('layer', r.layer, 'visual');
     expect('active', r.active, ['Ana']);
+    expect('matched', r.matched, ['visual:green-edge']);
     expect('confidence', r.confidence, 0.5);
   });
 
@@ -174,6 +180,7 @@
     const r = detect([document], 'meet', { activity: new Map() });
     expect('layer', r.layer, 'class');
     expect('active', r.active, ['Ana']);
+    expect('matched', r.matched, ['class:.Oaajhc']);
   });
 
   check('meet: rotated speaking classes fall through to activity', (expect) => {
@@ -181,6 +188,7 @@
     const r = detect([document], 'meet', { activity: act([[2, 9], [3, 1]]) });
     expect('layer', r.layer, 'activity');
     expect('active', r.active, ['Ana']);
+    expect('matched', r.matched, ['activity:meter-rate']);
   });
 
   check('meet: a meter just under the threshold is not speech', (expect) => {
@@ -233,6 +241,14 @@
     stage.innerHTML = '<div>Ready to join?</div>';
     const r = detect([document], 'meet', { activity: new Map() });
     expect('state', [r.active, r.roster, r.view, r.layer, r.confidence], [[], [], 'unknown', null, 0]);
+  });
+
+  check('probe: lit and unlit tile styles for re-tuning the green border', (expect) => {
+    stage.innerHTML = zGallery(['Pete', 'Ana', 'Ben'], ['Ana']).replace('tile gallery-video-container__video-frame gallery-video-container__video-frame--active', 'tile gallery-video-container__video-frame gallery-video-container__video-frame--active green');
+    const p = globalThis.VoxtypeSpeakerDetect.probe([document], 'zoom', {});
+    expect('states', p.tileStyles.map(t => t.state), ['lit', 'unlit']);
+    expect('lit shadow is green', hasGreen(p.tileStyles[0].tile.self.shadow), true);
+    expect('unlit shadow is not', hasGreen(p.tileStyles[1].tile.self.shadow), false);
   });
 
   // ------------------------------------------------------------ helpers

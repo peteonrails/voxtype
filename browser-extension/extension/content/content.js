@@ -157,6 +157,7 @@
       if (state.pinned) ev.pinned = true;
       if (state.share) ev.share = true;
       if (state.suspect) ev.suspect = true;
+      if (state.matched.length) ev.matched = state.matched;
       send(ev);
     }
     lastKey = key;

@@ -73,6 +73,16 @@ and the laptop ("Test Laptop"), and start the Voxtype meeting recording.
    nothing was pinned or shared means a marker fires falsely: note which.
 6. Press Ctrl+Shift+Y during the pin and during the share, so the probes
    show what Zoom draws for them.
+7. **Gallery probe for the green border.** In gallery view, while the
+   phone talks and its tile is lit, press Ctrl+Shift+Y. Then:
+   ```bash
+   jq -c 'select(.kind=="probe") | .probe.tileStyles' $LOG | tail -1
+   ```
+   The `lit` entry shows how Zoom draws the speaking highlight (border,
+   outline, box-shadow, or a pseudo-element on the tile or an overlay
+   child). The last call showed the extension's green-border check doesn't
+   recognise it; this is what fixes it.
+8. **Which class decided.** `jq -r 'select(.kind=="speaker") | .matched[]?' $LOG | sort | uniq -c`
 
 ## Part 2: Google Meet (35 minutes)
 

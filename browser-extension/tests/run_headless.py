@@ -47,6 +47,7 @@ EXPECT = {
         "page": "zoom.html?scenario=gallery&probe=1",
         "probe": "gallery-video-container__video-frame",
         "active": [["Ana"], ["Ben"], ["Cleo"], ["Ana"], []],
+        "matched": "class:.gallery-video-container__video-frame--active",
         "view": {"gallery"},
         "layer": {"class"},
         "rosters": [["Ana", "Ben", "Pete"], ["Ana", "Ben", "Cleo", "Pete"], ["Ana", "Cleo", "Pete"]],
@@ -69,6 +70,7 @@ EXPECT = {
         "active": [["Ana"], ["Ben"], []],
         "view": {"gallery"},
         "layer": {"visual"},
+        "matched": "visual:green-edge",
     },
     "iframe": {
         "page": "shell.html",
@@ -83,6 +85,7 @@ EXPECT = {
         "view": {"speaker"},
         "layer": {"class"},
         "flag": "pinned",
+        "matched": "class:.speaker-bar-container__video-frame--active",
         "max_confidence": 0.75,
     },
     "share": {
@@ -134,6 +137,7 @@ EXPECT = {
         "view": {"gallery"},
         "layer": {"activity"},
         "self": "Pete",
+        "matched": "activity:meter-rate",
     },
     "meet-broken": {
         "page": "meet.html?scenario=broken",
@@ -315,6 +319,10 @@ def check(name, spec, events, done):
         problems.append(f"an event reported view {spec['never_view']}")
     if "never_active" in spec and any(spec["never_active"] in e["active"] for e in speaker):
         problems.append(f"{spec['never_active']} was reported speaking")
+    if "matched" in spec and not all(spec["matched"] in e.get("matched", []) for e in speaker if e["active"]):
+        problems.append(f"events with a speaker lack matched {spec['matched']}")
+    if any(e.get("matched") and not e["active"] and not e.get("suspect") for e in speaker):
+        problems.append("matched set on an event with nobody active")
     if spec.get("subframe") and not all(e.get("frame", 0) != 0 for e in speaker):
         problems.append("events came from the top frame, expected the #webclient iframe")
     if spec.get("probe"):
@@ -322,6 +330,10 @@ def check(name, spec, events, done):
         classes = {c for p in probes for d in p["probe"]["documents"] for c, _n in d["classes"]}
         if spec["probe"] not in classes:
             problems.append("no probe, or the probe missed the tiles")
+        # The fixture ends with nobody lit, so the probe sees unlit tiles;
+        # the unit cases cover a lit one.
+        if not any(p["probe"].get("tileStyles") for p in probes):
+            problems.append("the probe has no tile styles")
     if spec.get("meeting_code") and not all(e.get("meeting") is None or isinstance(e["meeting"], str) for e in speaker):
         problems.append("meeting is not a string or null")
     if any("layers" not in e for e in speaker):
