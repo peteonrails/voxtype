@@ -1,6 +1,7 @@
 // Drives zoom.html through a scenario: tiles light up, people join and
-// leave, the view changes. Each step is recorded with the time of the DOM
-// change so the test can compare it with the event timestamps.
+// leave, the view changes, a tile is pinned, a screen is shared. Each step
+// is recorded with the time of the DOM change so the test can compare it
+// with the event timestamps.
 
 (() => {
   const params = new URLSearchParams(location.search);
@@ -21,6 +22,10 @@
   const steps = [];
   let people = [];
   let view = 'gallery';
+  // Speaker view: who has the big frame (pinned, spotlit) and what else
+  // fills the main area.
+  let main = null;
+  let marker = null;
 
   function el(tag, cls, attrs = {}, kids = []) {
     const e = document.createElement(tag);
@@ -47,16 +52,25 @@
     left.replaceChildren(el('div', C.wrap, {}, people.map(p => galleryFrame(p.name))));
   }
 
+  // The big frame shows `main` when something holds it (a pin, spotlight
+  // or share), else whoever talks; the strip marks whoever talks.
   function renderSpeaker(activeName) {
-    const main = el('div', 'speaker-active-container__wrap', {}, [
-      el('div', 'speaker-active-container__video-frame', {}, [avatar(activeName)]),
-    ]);
-    const bar = el('div', 'speaker-bar-container__wrap', {}, people.map(p => {
+    const kids = [];
+    if (marker === 'share') {
+      kids.push(el('div', 'sharee-container', { id: 'sharee-container' }, [
+        el('canvas', 'sharee-container__canvas', { width: 640, height: 360 }),
+      ]));
+    }
+    const big = main || activeName;
+    const frame = el('div', 'speaker-active-container__video-frame', {}, big ? [avatar(big)] : []);
+    if (marker === 'pin') frame.append(el('div', 'video-avatar__pinned-icon', {}, [el('svg', '')]));
+    kids.push(el('div', 'speaker-active-container__wrap', {}, [frame]));
+    kids.push(el('div', 'speaker-bar-container__wrap', {}, people.map(p => {
       const cls = 'speaker-bar-container__video-frame' +
         (p.name === activeName ? ' speaker-bar-container__video-frame--active' : '');
       return el('div', cls, { 'data-fixture-name': p.name }, [avatar(p.name)]);
-    }));
-    left.replaceChildren(main, bar);
+    })));
+    left.replaceChildren(...kids);
   }
 
   function renderRoster() {
@@ -86,6 +100,10 @@
     }
   }
 
+  function setAllActive() {
+    for (const f of left.querySelectorAll('[data-fixture-name]')) f.classList.add(C.active);
+  }
+
   function setSpeaking(names) {
     for (const row of right.querySelectorAll('[data-fixture-name]')) {
       const slot = row.querySelector('.participants-item__mic');
@@ -112,6 +130,12 @@
     f.classList.remove(C.active);
     void f.offsetWidth;
     f.classList.add(C.active);
+  }
+
+  // Zoom empties the video area for a moment when paging the gallery.
+  function page(lit) {
+    left.replaceChildren();
+    setTimeout(() => { renderGallery(); setActive(lit); }, 300);
   }
 
   const SCENARIOS = {
@@ -144,9 +168,42 @@
       () => setActive('Ben'),
       () => setActive(null),
     ],
+    // Ana is pinned: the big frame stays hers while Ben talks.
+    pinned: [
+      () => { view = 'speaker'; main = 'Ana'; marker = 'pin'; renderSpeaker('Ana'); },
+      () => setActive('Ben'),
+      () => setActive('Ana'),
+      () => setActive('Ben'),
+    ],
+    // Cleo shares her screen; the big frame keeps showing Ana.
+    share: [
+      () => { view = 'speaker'; main = 'Ana'; marker = 'share'; renderSpeaker('Ana'); },
+      () => setActive('Ben'),
+      () => setActive('Ana'),
+    ],
+    paging: [
+      () => setActive('Ana'),
+      () => page('Ana'),
+      () => setActive('Ben'),
+      () => page('Ben'),
+      () => setActive(null),
+    ],
+    // The pane shows "(me)" once and is closed; the name holds.
+    self: [
+      () => renderRoster(),
+      () => right.replaceChildren(),
+      () => setActive('Ana'),
+      () => setActive('Ben'),
+    ],
+    // A selector that suddenly matches every tile must name nobody.
+    broken: [
+      () => setAllActive(),
+      () => setActive('Ana'),
+    ],
   };
 
   people = [{ name: 'Pete', self: true }, { name: 'Ana' }, { name: 'Ben' }];
+  if (scenario === 'share') people.push({ name: 'Cleo' });
   renderGallery();
 
   const STEP_MS = Number(params.get('step') || 1000);
@@ -164,7 +221,7 @@
       document.dispatchEvent(new CustomEvent('voxtype-fixture', {
         detail: JSON.stringify({ done: true, scenario, steps }),
       }));
-    }, 500 + timeline.length * STEP_MS + 500);
+    }, 500 + timeline.length * STEP_MS + 2000);
   }
 
   // Start once the content script is listening, so no step is missed.

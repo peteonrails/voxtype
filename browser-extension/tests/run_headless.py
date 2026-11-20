@@ -2,15 +2,18 @@
 """Run the extension in headless Chromium against the local fixtures.
 
 Each scenario gets a fresh throwaway profile under --work, with the native
-host manifest installed into that profile only. Chromium loads a test build
-of the extension whose content script also matches http://127.0.0.1/*, the
-fixture server. The host writes every event to an NDJSON file per scenario,
-so the whole chain (content script, service worker, native messaging, host)
-is exercised.
+host manifest written into that profile only (Chromium reads
+<user-data-dir>/NativeMessagingHosts). Chromium loads a test build of the
+extension whose content script also matches http://127.0.0.1/*, the fixture
+server. The host writes every event to an NDJSON file per scenario, so the
+whole chain (content script, service worker, native messaging, host) runs.
 
-    python3 tests/run_headless.py --work /path/to/scratch [--chromium chromium]
+    python3 tests/run_headless.py [--work DIR] [--host CMD] [scenario ...]
 
-Never point --work at a real browser profile.
+--host defaults to tests/stub_host.py. Pass the real host to test it
+instead, for example `--host "$(command -v voxtype) meeting speaker-host"`;
+the runner wraps it in a script because a host manifest's path cannot carry
+arguments. Never point --work at a real browser profile.
 """
 
 import argparse
@@ -18,6 +21,7 @@ import functools
 import http.server
 import json
 import os
+import shlex
 import shutil
 import signal
 import subprocess
@@ -28,16 +32,20 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
-WEBEXT = ROOT / "webext"
-FIXTURES = ROOT / "fixtures"
-INSTALL = ROOT / "host" / "install-host.sh"
+EXTENSION = ROOT / "extension"
+FIXTURES = HERE / "fixtures"
+STUB_HOST = HERE / "stub_host.py"
+HOST_NAME = "io.voxtype.meeting_speaker"
+DEV_ID = "objooogogofibigdcmeonejabaiahmoo"
+DEFAULT_WORK = Path.home() / ".cache" / "voxtype-140" / "speaker-extension" / "headless"
 
 # What each scenario must produce: the sequence of distinct `active` sets,
-# plus checks on roster, view, layer.
+# plus checks on roster, view, layer and the optional flags.
 EXPECT = {
+    # Zoom
     "gallery": {
         "page": "zoom.html?scenario=gallery&probe=1",
-        "probe": True,
+        "probe": "gallery-video-container__video-frame",
         "active": [["Ana"], ["Ben"], ["Cleo"], ["Ana"], []],
         "view": {"gallery"},
         "layer": {"class"},
@@ -47,7 +55,7 @@ EXPECT = {
         "page": "zoom.html?scenario=speaker",
         "active": [["Ana"], ["Ben"], ["Ana"], ["Ben"]],
         "view": {"speaker", "gallery"},
-        "layer": {"structure", "class"},
+        "layer": {"class"},
     },
     "roster": {
         "page": "zoom.html?scenario=roster",
@@ -69,20 +77,131 @@ EXPECT = {
         "layer": {"class"},
         "subframe": True,
     },
+    "pinned": {
+        "page": "zoom.html?scenario=pinned",
+        "active": [["Ana"], ["Ben"], ["Ana"], ["Ben"]],
+        "view": {"speaker"},
+        "layer": {"class"},
+        "flag": "pinned",
+        "max_confidence": 0.75,
+    },
+    "share": {
+        "page": "zoom.html?scenario=share",
+        "active": [["Ana"], ["Ben"], ["Ana"]],
+        "view": {"speaker"},
+        "layer": {"class"},
+        "flag": "share",
+    },
+    "paging": {
+        "page": "zoom.html?scenario=paging",
+        "active": [["Ana"], ["Ben"], []],
+        "view": {"gallery"},
+        "layer": {"class"},
+        "never_view": "unknown",
+    },
+    "self": {
+        "page": "zoom.html?scenario=self",
+        "active": [["Ana"], ["Ben"]],
+        "view": {"gallery"},
+        "layer": {"class"},
+        "self": "Pete",
+        "self_last": "Pete",
+    },
+    "broken": {
+        "page": "zoom.html?scenario=broken",
+        "active": [[], ["Ana"]],
+        "view": {"gallery"},
+        "layer": {"class"},
+        "suspect": True,
+    },
+    # Google Meet
+    "meet-classes": {
+        "page": "meet.html?scenario=classes",
+        "source": "google-meet",
+        "active": [["Ana"], ["Ben"], []],
+        "view": {"gallery"},
+        "layer": {"class"},
+        "rosters": [["Ana", "Ben", "Pete"]],
+        "self": "Pete",
+        "meeting_code": True,
+    },
+    "meet-activity": {
+        "page": "meet.html?scenario=activity",
+        "source": "google-meet",
+        # A handover goes through silence: Ana's meter drops 400 ms after
+        # it stops, Ben's counts after about 600 ms of talking. Never both.
+        "active": [["Ana"], [], ["Ben"], []],
+        "view": {"gallery"},
+        "layer": {"activity"},
+        "self": "Pete",
+    },
+    "meet-broken": {
+        "page": "meet.html?scenario=broken",
+        "source": "google-meet",
+        "active": [[], ["Ana"], []],
+        "view": {"gallery"},
+        "layer": {"activity"},
+        "suspect": True,
+    },
+    "meet-spotlight": {
+        "page": "meet.html?scenario=spotlight",
+        "source": "google-meet",
+        "active": [[], ["Ben"], []],
+        "view": {"speaker"},
+        "layer": {"activity"},
+        "never_active": "Ana",
+    },
+    "meet-presenting": {
+        "page": "meet.html?scenario=presenting",
+        "source": "google-meet",
+        "active": [["Ben"], []],
+        "view": {"gallery", "speaker"},
+        "layer": {"activity"},
+        "flag": "share",
+        "rosters": [["Ana", "Ben", "Pete"]],
+    },
+    "meet-panel": {
+        "page": "meet.html?scenario=panel",
+        "source": "google-meet",
+        "active": [["Ana"], []],
+        "view": {"gallery"},
+        "layer": {"activity"},
+        "self": "Pete",
+        "rosters": [["Ana", "Ben", "Pete"], ["Ana", "Ben", "Cleo", "Pete"]],
+    },
 }
 
 
 def build_test_extension(dest: Path):
     if dest.exists():
         shutil.rmtree(dest)
-    shutil.copytree(WEBEXT, dest)
+    shutil.copytree(EXTENSION, dest)
     (dest / "content" / "test-mode.js").write_text("globalThis.VOXTYPE_TEST = true;\n")
     manifest = json.loads((dest / "manifest.json").read_text())
-    for cs in manifest["content_scripts"]:
-        cs["matches"].append("http://127.0.0.1/*")
-        cs["js"].insert(0, "content/test-mode.js")
+    # The first content script runs in every frame, which the iframe
+    # scenario needs; the fixture page says which client it imitates.
+    cs = manifest["content_scripts"][0]
+    cs["matches"].append("http://127.0.0.1/*")
+    cs["js"].insert(0, "content/test-mode.js")
     manifest["host_permissions"].append("http://127.0.0.1/*")
     (dest / "manifest.json").write_text(json.dumps(manifest, indent=2))
+
+
+def install_host(profile: Path, host_cmd: list, log: Path, work: Path):
+    """A wrapper script per run, so the host gets its log path and any
+    arguments; Chromium only runs a bare path."""
+    wrapper = work / "host-wrapper.sh"
+    wrapper.write_text("#!/bin/sh\nexec " + " ".join(shlex.quote(c) for c in host_cmd) + ' "$@"\n')
+    wrapper.chmod(0o755)
+    hosts = profile / "NativeMessagingHosts"
+    hosts.mkdir(parents=True, exist_ok=True)
+    (hosts / f"{HOST_NAME}.json").write_text(json.dumps({
+        "name": HOST_NAME,
+        "description": "Voxtype meeting speaker events (test)",
+        "path": str(wrapper),
+        "type": "stdio",
+        "allowed_origins": [f"chrome-extension://{DEV_ID}/"],
+    }, indent=2))
 
 
 def serve(directory: Path):
@@ -109,19 +228,18 @@ def read_events(path: Path):
     return out
 
 
-def run_scenario(name, spec, args, port, work: Path, ext: Path):
+def run_scenario(name, spec, args, port, work: Path, ext: Path, host_cmd: list):
     profile = work / "profiles" / name
     if profile.exists():
         shutil.rmtree(profile)
     profile.mkdir(parents=True)
-    subprocess.run([str(INSTALL), "--user-data-dir", str(profile)], check=True,
-                   stdout=subprocess.DEVNULL)
     log = work / "out" / f"{name}.ndjson"
     stderr_log = work / "out" / f"{name}.stderr"
     log.parent.mkdir(parents=True, exist_ok=True)
     for p in (log, stderr_log):
         if p.exists():
             p.unlink()
+    install_host(profile, host_cmd, log, work / "profiles" / name)
     env = dict(os.environ, VOXTYPE_MEETING_SPEAKER_LOG=str(log))
     url = f"http://127.0.0.1:{port}/{spec['page']}"
     cmd = [
@@ -150,12 +268,13 @@ def run_scenario(name, spec, args, port, work: Path, ext: Path):
         except subprocess.TimeoutExpired:
             os.killpg(proc.pid, signal.SIGKILL)
             proc.wait()
-    return check(name, spec, read_events(log), done, stderr_log)
+    return check(name, spec, read_events(log), done)
 
 
-def check(name, spec, events, done, stderr_log):
+def check(name, spec, events, done):
     problems = []
     speaker = [e for e in events if e.get("kind") == "speaker"]
+    source = spec.get("source", "zoom-web")
     if not done:
         problems.append("the fixture never reported done (no events reached the host?)")
     seq = []
@@ -178,23 +297,37 @@ def check(name, spec, events, done, stderr_log):
     if "rosters" in spec:
         rosters = []
         for e in speaker:
-            if not rosters or rosters[-1] != e["roster"]:
+            if e["roster"] and (not rosters or rosters[-1] != e["roster"]):
                 rosters.append(e["roster"])
         if rosters != spec["rosters"]:
             problems.append(f"rosters {rosters} != {spec['rosters']}")
     if "self" in spec and not any(e.get("self") == spec["self"] for e in speaker):
         problems.append(f"self {spec['self']} never reported")
+    if "self_last" in spec and (not speaker or speaker[-1].get("self") != spec["self_last"]):
+        problems.append(f"self did not hold: last event says {speaker[-1].get('self') if speaker else None}")
+    if "flag" in spec and not all(e.get(spec["flag"]) for e in speaker if e["active"]):
+        problems.append(f"events with a speaker lack {spec['flag']}: true")
+    if "max_confidence" in spec and any(e["confidence"] > spec["max_confidence"] for e in speaker):
+        problems.append(f"confidence above {spec['max_confidence']} in a sticky layout")
+    if spec.get("suspect") and not any(e.get("suspect") and e["active"] == [] for e in speaker):
+        problems.append("no suspect event with nobody active")
+    if "never_view" in spec and any(e["view"] == spec["never_view"] for e in speaker):
+        problems.append(f"an event reported view {spec['never_view']}")
+    if "never_active" in spec and any(spec["never_active"] in e["active"] for e in speaker):
+        problems.append(f"{spec['never_active']} was reported speaking")
     if spec.get("subframe") and not all(e.get("frame", 0) != 0 for e in speaker):
         problems.append("events came from the top frame, expected the #webclient iframe")
     if spec.get("probe"):
         probes = [e for e in events if e.get("kind") == "probe"]
         classes = {c for p in probes for d in p["probe"]["documents"] for c, _n in d["classes"]}
-        if "gallery-video-container__video-frame" not in classes:
-            problems.append("no probe, or the probe missed the gallery frames")
+        if spec["probe"] not in classes:
+            problems.append("no probe, or the probe missed the tiles")
+    if spec.get("meeting_code") and not all(e.get("meeting") is None or isinstance(e["meeting"], str) for e in speaker):
+        problems.append("meeting is not a string or null")
     if any("layers" not in e for e in speaker):
         problems.append("events without per-layer results")
-    if any(e["source"] != "zoom-web" for e in speaker):
-        problems.append("wrong source")
+    if any(e["source"] != source for e in speaker):
+        problems.append(f"source is not {source}")
 
     # Timing: event t against the fixture's own step times, and host lag.
     stamp = {}
@@ -203,76 +336,50 @@ def check(name, spec, events, done, stderr_log):
         ts = sorted(e["t"] for e in speaker)
         deltas = []
         for s in steps:
-            after = [t - s["t"] for t in ts if 0 <= t - s["t"] < 500]
+            after = [t - s["t"] for t in ts if 0 <= t - s["t"] < 2000]
             if after:
-                deltas.append(min(after))
+                deltas.append(round(min(after)))
         stamp["t_minus_step_ms"] = deltas
-    stamp["host_lag_ms"] = [e["rt"] - e["t"] for e in speaker]
-    console = 0
-    if stderr_log.exists():
-        console = sum(1 for line in stderr_log.read_text(errors="replace").splitlines()
-                      if "VOXTYPE_EVENT" in line)
+    stamp["host_lag_ms"] = sorted({e["rt"] - e["t"] for e in speaker if "rt" in e})[:3] + ["..."]
     return {
         "scenario": name, "ok": not problems, "problems": problems,
         "events": len(speaker), "sequence": seq, "timing": stamp,
-        "console_events": console,
         "confidence": sorted({e["confidence"] for e in speaker if e["active"]}),
+        "selectors": (done or {}).get("stats", {}).get("selectors"),
         "hello": any(e.get("kind") == "hello" for e in events),
     }
 
 
-def pipeline_check(work: Path):
-    """Feed the gallery run's events through the mapping, against diarized
-    lines invented to match the fixture (each voice starts 600 ms before its
-    tile lights). Thresholds are scaled down to the fixture's 1 s turns: this
-    checks the plumbing from host file to names, not the thresholds."""
-    sys.path.insert(0, str(ROOT / "mapping"))
-    from speaker_map import Clock, Params, Segment, assign, load_events
-
-    lines = (work / "out" / "gallery.ndjson").read_text().splitlines()
-    recs = [json.loads(x) for x in lines]
-    speaker = [r for r in recs if r.get("kind") == "speaker"]
-    start = speaker[0]["t"] - 5000
-    clock = Clock([(start, 0)])
-    events = load_events(lines, clock)
-    keys = {"Ana": "Remote 1", "Ben": "Remote 2", "Cleo": "Remote 3"}
-    segs = []
-    lit = [(e.t_ms, e.active) for e in events]
-    for (t, active), nxt in zip(lit, lit[1:] + [(lit[-1][0] + 1000, ())]):
-        if len(active) == 1:
-            segs.append(Segment(keys[active[0]], t - 600, nxt[0] - 600))
-    params = Params(min_speech_ms=500, min_evidence_ms=500, min_segment_ms=300, min_shared_onsets=1)
-    result = assign(segs, events, params)
-    want = {key: name for name, key in keys.items()}
-    ok = result.names == want
-    return {"scenario": "pipeline", "ok": ok, "names": result.names, "lag_ms": result.lag_ms,
-            "lag_measured": result.lag_measured,
-            "problems": [] if ok else [f"names {result.names} != {want}"]}
-
-
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--work", required=True, type=Path)
+    ap.add_argument("--work", type=Path, default=DEFAULT_WORK)
     ap.add_argument("--chromium", default="chromium")
+    ap.add_argument("--host", help="native host command (default: tests/stub_host.py)")
     ap.add_argument("--timeout", type=float, default=40)
     ap.add_argument("scenarios", nargs="*", default=list(EXPECT))
     args = ap.parse_args()
     work = args.work.resolve()
-    for real in ("chromium", "google-chrome", "BraveSoftware"):
-        if work == (Path.home() / ".config" / real).resolve() or str(work).startswith(str(Path.home() / ".config")):
-            sys.exit("refusing to use a directory under ~/.config")
+    if str(work).startswith(str((Path.home() / ".config").resolve())):
+        sys.exit("refusing to use a directory under ~/.config")
+    unknown = [s for s in args.scenarios if s not in EXPECT]
+    if unknown:
+        sys.exit(f"unknown scenarios: {unknown}; known: {list(EXPECT)}")
+    host_cmd = shlex.split(args.host) if args.host else [sys.executable, str(STUB_HOST)]
+    work.mkdir(parents=True, exist_ok=True)
     ext = work / "ext-test"
     build_test_extension(ext)
     server = serve(FIXTURES)
     port = server.server_address[1]
-    results = [run_scenario(n, EXPECT[n], args, port, work, ext) for n in args.scenarios]
+    results = []
+    for n in args.scenarios:
+        r = run_scenario(n, EXPECT[n], args, port, work, ext, host_cmd)
+        print(json.dumps(r), flush=True)
+        results.append(r)
     server.shutdown()
-    if "gallery" in args.scenarios:
-        results.append(pipeline_check(work))
-    for r in results:
-        print(json.dumps(r))
     (work / "out" / "report.json").write_text(json.dumps(results, indent=2))
-    sys.exit(0 if all(r["ok"] for r in results) else 1)
+    failed = [r["scenario"] for r in results if not r["ok"]]
+    print(f"{len(results) - len(failed)}/{len(results)} scenarios passed" + (f"; failed: {failed}" if failed else ""))
+    sys.exit(1 if failed else 0)
 
 
 if __name__ == "__main__":

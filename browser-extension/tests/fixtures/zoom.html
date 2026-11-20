@@ -2,7 +2,8 @@
 <!-- A stand-in for the Zoom web client's meeting DOM, built from the
      structure recorded by the projects listed in README.md. It is not a copy
      of Zoom's markup: only the hooks the extension reads are reproduced.
-     ?scenario=gallery|speaker|roster|renamed picks a timeline in fixture.js. -->
+     ?scenario=gallery|speaker|roster|renamed|pinned|share|paging|self|broken
+     picks a timeline in zoom.js. -->
 <html data-voxtype-fixture="zoom">
 <head>
 <meta charset="utf-8">
@@ -24,11 +25,13 @@
   .video-avatar__avatar canvas, .x7av canvas { width: 100%; height: 100%; }
   .video-avatar__avatar-img { position: absolute; left: 8px; top: 8px; width: 24px; height: 24px; }
   .video-avatar__avatar-footer, .x7ft { position: absolute; left: 4px; bottom: 4px; }
+  .sharee-container { width: 640px; height: 360px; background: #222; }
+  .sharee-container canvas { width: 100%; height: 100%; }
   .participants-li { list-style: none; padding: 4px; }
 </style>
 </head>
 <body>
 <div id="root"><div id="wc-container-left"></div><div id="wc-container-right"></div></div>
-<script src="fixture.js"></script>
+<script src="zoom.js"></script>
 </body>
 </html>
