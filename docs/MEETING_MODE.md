@@ -729,6 +729,8 @@ The browser's names outrank [names from the title](#naming-speakers-from-the-tit
 
 The events are kept with the meeting (`speaker-events.json` in its folder), so `voxtype meeting retranscribe` names the new transcript's lines from them again, keeping your own names and moves.
 
+Reloading the call page, or opening the call in a new tab, does not lose the names: voxtype follows the call by its Zoom meeting ID or Meet code, not by the tab. If two different calls send events during one recording, the one where people were seen talking more is used.
+
 Without the extension nothing is read and nothing changes. To turn it off, or to point voxtype at another event file:
 
 ```bash

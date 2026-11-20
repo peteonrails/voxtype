@@ -48,6 +48,9 @@ pub struct Record {
     pub confidence: Option<f64>,
     #[serde(default, rename = "self")]
     pub self_name: Option<String>,
+    /// Zoom's numeric meeting ID or Meet's code, from the page's URL
+    #[serde(default)]
+    pub meeting: Option<serde_json::Value>,
     #[serde(default)]
     pub tab: Option<serde_json::Value>,
     #[serde(default)]
@@ -86,10 +89,22 @@ impl Record {
         self.active.as_ref().is_some_and(|a| !a.is_empty())
     }
 
-    fn stream(&self) -> (Option<String>, String, String) {
-        let id =
-            |v: &Option<serde_json::Value>| v.as_ref().map(|v| v.to_string()).unwrap_or_default();
-        (self.source.clone(), id(&self.tab), id(&self.frame))
+    /// The page that sent the record: one frame of one tab.
+    fn page(&self) -> Page {
+        (self.source.clone(), id_of(&self.tab), id_of(&self.frame))
+    }
+
+    fn tab_of(&self) -> (Option<String>, String) {
+        (self.source.clone(), id_of(&self.tab))
+    }
+
+    /// The meeting's ID or code, when the page's URL showed one.
+    pub fn meeting_code(&self) -> Option<String> {
+        match self.meeting.as_ref()? {
+            serde_json::Value::String(s) if !s.trim().is_empty() => Some(s.trim().to_string()),
+            serde_json::Value::Number(n) => Some(n.to_string()),
+            _ => None,
+        }
     }
 
     /// When the record was made, epoch ms: the page's time when it has one.
@@ -98,31 +113,129 @@ impl Record {
     }
 }
 
-/// The records of the stream that is the meeting: several tabs or frames
-/// may report, and the one with the most lit events wins (ties go to the
-/// first heard). Probes and diagnostics are skipped.
-pub fn meeting_stream(records: &[Record]) -> Vec<&Record> {
-    let mut order: Vec<(Option<String>, String, String)> = Vec::new();
-    let mut streams: std::collections::HashMap<(Option<String>, String, String), Vec<&Record>> =
-        Default::default();
-    for rec in records.iter().filter(|r| r.is_state()) {
-        let key = rec.stream();
-        if !streams.contains_key(&key) {
-            order.push(key.clone());
+fn id_of(v: &Option<serde_json::Value>) -> String {
+    v.as_ref().map(|v| v.to_string()).unwrap_or_default()
+}
+
+/// One frame of one tab: source, tab, frame.
+type Page = (Option<String>, String, String);
+
+/// What a record is grouped by: the call it belongs to, or, when no page of
+/// its tab ever showed a meeting code, the page alone.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+enum Stream {
+    Call(Option<String>, String),
+    Page(Page),
+}
+
+/// The call each state record belongs to. A record carries its page's
+/// meeting code when the URL showed one. One without (a frame whose URL has
+/// none, or a page before its URL settled) takes the code its frame, else
+/// its tab, last showed, or failing that the first one either shows later.
+fn streams(states: &[&Record]) -> Vec<Stream> {
+    use std::collections::HashMap;
+    let mut first_page: HashMap<Page, String> = HashMap::new();
+    let mut first_tab: HashMap<(Option<String>, String), String> = HashMap::new();
+    for rec in states {
+        if let Some(code) = rec.meeting_code() {
+            first_page.entry(rec.page()).or_insert_with(|| code.clone());
+            first_tab.entry(rec.tab_of()).or_insert(code);
         }
-        streams.entry(key).or_default().push(rec);
     }
+    let mut last_page: HashMap<Page, String> = HashMap::new();
+    let mut last_tab: HashMap<(Option<String>, String), String> = HashMap::new();
+    states
+        .iter()
+        .map(|rec| {
+            let code = match rec.meeting_code() {
+                Some(code) => {
+                    last_page.insert(rec.page(), code.clone());
+                    last_tab.insert(rec.tab_of(), code.clone());
+                    Some(code)
+                }
+                None => last_page
+                    .get(&rec.page())
+                    .or_else(|| last_tab.get(&rec.tab_of()))
+                    .or_else(|| first_page.get(&rec.page()))
+                    .or_else(|| first_tab.get(&rec.tab_of()))
+                    .cloned(),
+            };
+            match code {
+                Some(code) => Stream::Call(rec.source.clone(), code),
+                None => Stream::Page(rec.page()),
+            }
+        })
+        .collect()
+}
+
+/// The records of the stream that is the meeting, in time order.
+///
+/// Records are grouped by call (source and meeting code), so a page reloaded
+/// into a new tab or frame mid-call carries on the same stream. When
+/// several calls (or pages with no code) report, the one with the most lit
+/// events wins, ties going to the first heard.
+///
+/// Within the call, pages that report at the same time do not mix: a
+/// second frame or a forgotten tab that sees nothing lit would otherwise
+/// clear the indicator between the real page's events. The page with the
+/// most lit events owns the time from its first record to its last; each
+/// other page, in the same order, fills only the time no page took before
+/// it. Probes and diagnostics are skipped.
+pub fn meeting_stream(records: &[Record]) -> Vec<&Record> {
+    let states: Vec<&Record> = records.iter().filter(|r| r.is_state()).collect();
+    let keys = streams(&states);
+
+    let mut calls: Vec<(Stream, Vec<&Record>)> = Vec::new();
+    for (rec, key) in states.iter().zip(keys) {
+        match calls.iter_mut().find(|(k, _)| *k == key) {
+            Some((_, recs)) => recs.push(rec),
+            None => calls.push((key, vec![rec])),
+        }
+    }
+    let lit = |recs: &[&Record]| recs.iter().filter(|r| r.lit()).count();
     let mut best: Option<&Vec<&Record>> = None;
     let mut best_lit = 0;
-    for key in &order {
-        let recs = &streams[key];
-        let lit = recs.iter().filter(|r| r.lit()).count();
-        if best.is_none() || lit > best_lit {
+    for (_, recs) in &calls {
+        let n = lit(recs);
+        if best.is_none() || n > best_lit {
             best = Some(recs);
-            best_lit = lit;
+            best_lit = n;
         }
     }
-    best.cloned().unwrap_or_default()
+    let Some(call) = best else {
+        return Vec::new();
+    };
+
+    let mut pages: Vec<(Page, Vec<&Record>)> = Vec::new();
+    for rec in call {
+        match pages.iter_mut().find(|(p, _)| *p == rec.page()) {
+            Some((_, recs)) => recs.push(rec),
+            None => pages.push((rec.page(), vec![rec])),
+        }
+    }
+    // Most lit first; the sort is stable, so ties keep the first heard.
+    pages.sort_by_key(|(_, recs)| std::cmp::Reverse(lit(recs)));
+    let mut taken: Vec<(f64, f64)> = Vec::new();
+    let mut out: Vec<&Record> = Vec::new();
+    for (_, recs) in pages {
+        let free: Vec<&Record> = recs
+            .into_iter()
+            .filter(|r| {
+                r.when()
+                    .is_none_or(|t| !taken.iter().any(|&(a, b)| a <= t && t <= b))
+            })
+            .collect();
+        let times = free.iter().filter_map(|r| r.when());
+        if let (Some(a), Some(b)) = (times.clone().reduce(f64::min), times.reduce(f64::max)) {
+            taken.push((a, b));
+        }
+        out.extend(free);
+    }
+    out.sort_by(|a, b| {
+        let t = |r: &Record| r.when().unwrap_or(f64::INFINITY);
+        t(a).total_cmp(&t(b))
+    });
+    out
 }
 
 /// The meeting stream's records as indicator events on the meeting clock,
@@ -331,6 +444,127 @@ mod tests {
         assert_eq!(evs[0].self_name.as_deref(), Some("Pete"));
         assert!((evs[0].confidence - 0.8).abs() < 1e-9);
         assert!(evs[1].heartbeat);
+    }
+
+    fn parse_all(lines: &[String]) -> Vec<Record> {
+        lines.iter().filter_map(|l| Record::parse(l)).collect()
+    }
+
+    /// An event as the host writes it, from `tab`/`frame` showing `meeting`.
+    fn ev(kind: &str, t: f64, active: &[&str], tab: u32, frame: u32, meeting: &str) -> String {
+        let meeting = match meeting {
+            "" => serde_json::Value::Null,
+            m => m.into(),
+        };
+        serde_json::json!({
+            "kind": kind, "source": "zoom-web", "t": t, "active": active,
+            "tab": tab, "frame": frame, "meeting": meeting,
+        })
+        .to_string()
+    }
+
+    fn timeline(records: &[Record]) -> Vec<(i64, Vec<String>)> {
+        load_events(records, &Clock::new(&[(0.0, 0)]))
+            .into_iter()
+            .map(|e| (e.t_ms, e.active))
+            .collect()
+    }
+
+    fn names(active: &[&str]) -> Vec<String> {
+        active.iter().map(|s| s.to_string()).collect()
+    }
+
+    /// Zoom reloaded mid-call into a new tab and frame: the new page's
+    /// events carry on the same call, before and after its URL shows the
+    /// meeting ID, though the old page had more lit events.
+    #[test]
+    fn a_reload_into_a_new_tab_keeps_the_call() {
+        let m = "85173157171";
+        let records = parse_all(&[
+            ev("speaker", 1000.0, &["Ana"], 4, 0, m),
+            ev("speaker", 2000.0, &["Ben"], 4, 0, m),
+            ev("speaker", 3000.0, &["Ana"], 4, 0, m),
+            ev("bye", 3500.0, &[], 4, 0, m),
+            // The reloaded page, before its URL settled.
+            ev("speaker", 5000.0, &["Cleo"], 9, 2, ""),
+            ev("speaker", 6000.0, &["Ben"], 9, 2, m),
+            ev("heartbeat", 7000.0, &["Ben"], 9, 2, m),
+        ]);
+        assert_eq!(
+            timeline(&records),
+            vec![
+                (1000, names(&["Ana"])),
+                (2000, names(&["Ben"])),
+                (3000, names(&["Ana"])),
+                (3500, vec![]),
+                (5000, names(&["Cleo"])),
+                (6000, names(&["Ben"])),
+                (7000, names(&["Ben"])),
+            ]
+        );
+    }
+
+    /// Two pages of one call reporting at once (a second frame, a tab left
+    /// open): the one with the most lit events holds its time, so the
+    /// other's empty heartbeats never clear the speaker between its events.
+    #[test]
+    fn pages_of_one_call_reporting_at_once_do_not_mix() {
+        let m = "abc-defg-hij";
+        let records = parse_all(&[
+            ev("heartbeat", 500.0, &[], 1, 3, m),
+            ev("speaker", 1000.0, &["Ana"], 1, 0, m),
+            ev("heartbeat", 1500.0, &[], 1, 3, m),
+            ev("speaker", 2000.0, &["Ben"], 1, 0, m),
+            ev("heartbeat", 2500.0, &[], 1, 3, m),
+            ev("speaker", 3000.0, &["Ana"], 1, 0, m),
+            ev("heartbeat", 4000.0, &[], 1, 3, m),
+        ]);
+        assert_eq!(
+            timeline(&records),
+            vec![
+                (500, vec![]),
+                (1000, names(&["Ana"])),
+                (2000, names(&["Ben"])),
+                (3000, names(&["Ana"])),
+                (4000, vec![]),
+            ]
+        );
+    }
+
+    /// Two different meetings: the one with more lit events is the call,
+    /// and on a tie the first heard.
+    #[test]
+    fn of_two_meetings_the_busier_one_wins_then_the_first_heard() {
+        let records = parse_all(&[
+            ev("speaker", 1000.0, &["Old"], 1, 0, "111111111"),
+            ev("speaker", 2000.0, &["Ana"], 2, 0, "222222222"),
+            ev("speaker", 3000.0, &["Ben"], 2, 0, "222222222"),
+            // No code on the page now, but it showed the old meeting's.
+            ev("speaker", 3500.0, &["Old"], 1, 0, ""),
+            ev("speaker", 4000.0, &["Ana"], 2, 0, "222222222"),
+        ]);
+        assert_eq!(
+            timeline(&records),
+            vec![
+                (2000, names(&["Ana"])),
+                (3000, names(&["Ben"])),
+                (4000, names(&["Ana"]))
+            ]
+        );
+        let tie = parse_all(&[
+            ev("speaker", 1000.0, &["Ana"], 1, 0, "111111111"),
+            ev("speaker", 2000.0, &["Zed"], 2, 0, "222222222"),
+        ]);
+        assert_eq!(timeline(&tie), vec![(1000, names(&["Ana"]))]);
+    }
+
+    #[test]
+    fn a_numeric_meeting_id_counts_as_its_code() {
+        let a = Record::parse(r#"{"source":"zoom-web","meeting":85173157171}"#).unwrap();
+        let b = Record::parse(r#"{"source":"zoom-web","meeting":"85173157171"}"#).unwrap();
+        assert_eq!(a.meeting_code(), b.meeting_code());
+        let none = Record::parse(r#"{"source":"zoom-web","meeting":null}"#).unwrap();
+        assert_eq!(none.meeting_code(), None);
     }
 
     #[test]

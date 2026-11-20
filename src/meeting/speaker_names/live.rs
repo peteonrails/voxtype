@@ -305,7 +305,7 @@ impl Serialize for Record {
     fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
         use serde::ser::SerializeMap;
         let mut m = s.serialize_map(None)?;
-        let fields: [(&str, Option<serde_json::Value>); 12] = [
+        let fields: [(&str, Option<serde_json::Value>); 13] = [
             ("kind", self.kind.clone().map(Into::into)),
             ("source", self.source.clone().map(Into::into)),
             ("t", self.t.map(Into::into)),
@@ -313,6 +313,7 @@ impl Serialize for Record {
             ("active", self.active.clone().map(Into::into)),
             ("confidence", self.confidence.map(Into::into)),
             ("self", self.self_name.clone().map(Into::into)),
+            ("meeting", self.meeting.clone()),
             ("tab", self.tab.clone()),
             ("frame", self.frame.clone()),
             ("share", self.share.map(Into::into)),

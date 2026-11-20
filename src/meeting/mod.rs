@@ -2928,11 +2928,22 @@ mod tests {
     /// Append one indicator event as the native messaging host writes it:
     /// `at_ms` after capture started, the names lit, the user marked.
     fn speaker_event(path: &std::path::Path, at_ms: f64, active: &[&str]) {
+        speaker_event_on(path, at_ms, active, (7, 0, None));
+    }
+
+    /// [`speaker_event`] from a given tab and frame, showing a meeting code.
+    fn speaker_event_on(
+        path: &std::path::Path,
+        at_ms: f64,
+        active: &[&str],
+        (tab, frame, meeting): (u32, u32, Option<&str>),
+    ) {
         use std::io::Write;
         let line = serde_json::json!({
             "kind": "speaker", "source": "zoom-web", "t": CAPTURE_EPOCH + at_ms,
             "active": active, "roster": ["Ana", "Ben", "Cleo", "Pete"], "self": "Pete",
-            "confidence": 0.85, "tab": 7, "frame": 0, "rt": CAPTURE_EPOCH + at_ms + 60.0,
+            "confidence": 0.85, "tab": tab, "frame": frame, "meeting": meeting,
+            "rt": CAPTURE_EPOCH + at_ms + 60.0,
         });
         let mut f = std::fs::OpenOptions::new()
             .create(true)
@@ -3051,6 +3062,30 @@ mod tests {
         let again = speaker_names::rerun_stored(&cli, &id, &[]).unwrap();
         assert!(again.is_some());
         assert_eq!(shown_lines(&h), before);
+    }
+
+    /// Zoom reloads mid-call into a new tab and frame. The new page's events
+    /// carry on the same call, so the rest of the call is still named
+    /// though the old page sent more.
+    #[tokio::test]
+    async fn names_survive_a_reload_of_the_call_page() {
+        let dir = tempfile::tempdir().unwrap();
+        let events = dir.path().join("meeting-speakers.ndjson");
+        let mut h = naming_harness(events.clone()).await;
+        let call = Some("85173157171");
+        for (at, who) in [(2_640.0, "Ana"), (10_640.0, "Ben"), (18_640.0, "Cleo")] {
+            speaker_event_on(&events, at, &[who], (7, 0, call));
+        }
+        h.pair(&[], &[(2.0, 7.0), (10.0, 15.0), (18.0, 23.0)]).await;
+        assert_eq!(line_at(&h, 12).speaker_display(), "Ben");
+
+        // The reloaded page: a new tab, its first event before the URL
+        // shows the meeting ID.
+        speaker_event_on(&events, 32_640.0, &["Cleo"], (9, 3, None));
+        speaker_event_on(&events, 40_640.0, &["Ben"], (9, 3, call));
+        h.pair(&[], &[(2.0, 7.0), (10.0, 15.0)]).await;
+        assert_eq!(line_at(&h, 34).speaker_display(), "Cleo");
+        assert_eq!(line_at(&h, 42).speaker_display(), "Ben");
     }
 
     /// No extension, no file: nothing is named and nothing fails, and once
