@@ -697,6 +697,48 @@ To turn this off:
 voxtype config set meeting.auto_label_from_title false
 ```
 
+### Naming Speakers from the Browser
+
+When the call runs in a browser (Zoom on the web, or Google Meet), the voxtype browser extension can tell voxtype who the call shows as talking, and voxtype names the remote lines as they are transcribed. The diarizer only hears voices, so it can split one person into `Remote 1` and `Remote 3`, or put a dozen people into one `Remote 2`. The call knows everyone's name and lights the tile of whoever is talking; voxtype lines that indicator up with the lines it transcribed.
+
+Set it up once:
+
+```bash
+voxtype setup browser-extension            # every Chromium-family browser with a profile
+voxtype setup browser-extension --browser chrome
+voxtype setup browser-extension --status   # what is set up, and whether events have arrived
+```
+
+This writes the small manifest Chrome, Chromium, Brave, Edge and Vivaldi need to let the extension reach voxtype, and prints where to get the extension. Restart the browser if it was open. Then join the call in the browser and start a meeting as usual. `voxtype meeting status` has a line saying whether the extension is sending events:
+
+```
+Speaker names: connected to zoom-web, last event 4s ago; 3 people named
+```
+
+How lines get their names:
+
+- Each remote line is judged once, when its chunk is transcribed. A line of at least 1.5 seconds gets a name when one person was lit for at least 70% of it and three times as long as anyone else. Shorter or unclear lines keep their speaker's name.
+- Each remote speaker also gets a name once the indicator clearly agrees with it over everything heard so far. That name can change as the meeting goes on and the evidence grows.
+- A line moves away from its speaker's name only when the call switched to the other person around that line. A call that keeps one person's tile lit while someone else talks (a pinned video, a screen share) never moves anyone's lines.
+- You are never named after yourself. The extension marks your own tile, and your `my_name` and account name are excluded too.
+- Lines moved to a person show where the diarizer had them, as `(was Remote 2)`, the same as a line you moved by hand.
+
+What you do always wins. A speaker you named with `voxtype meeting label` keeps that name, and a line you moved with `voxtype meeting reassign` (or gave back with `--reset`) stays where you put it. Renaming a person the browser named, as in `voxtype meeting label latest Ana "Ana Smith"`, carries the new name to every speaker and line the browser gives to Ana for the rest of the meeting.
+
+The browser's names outrank [names from the title](#naming-speakers-from-the-title). Once the call shows more than one other person talking, the title's name for every remote voice is taken back, because a title like "Pete <> Andrew" describes a two-person call; your own side keeps the title's name.
+
+The events are kept with the meeting (`speaker-events.json` in its folder), so `voxtype meeting retranscribe` names the new transcript's lines from them again, keeping your own names and moves.
+
+Without the extension nothing is read and nothing changes. To turn it off, or to point voxtype at another event file:
+
+```bash
+voxtype config set meeting.speaker_names off
+voxtype meeting start --speaker-names off          # this meeting only
+voxtype config set meeting.speaker_events_path ~/meeting-speakers.ndjson
+```
+
+Names stay on your machine. The extension has no network access of its own: it hands what it sees to `voxtype meeting speaker-host`, which appends it to `meeting-speakers.ndjson` in voxtype's runtime directory (`$XDG_RUNTIME_DIR/voxtype/`, readable only by you and gone at logout).
+
 ### Searching Meetings
 
 ```bash
