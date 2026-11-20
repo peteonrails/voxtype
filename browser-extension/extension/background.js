@@ -1,9 +1,10 @@
-// Forwards events from the content scripts to the native host, which
-// writes them where Voxtype reads them. Nothing goes anywhere else.
+// Forwards events from the content scripts to the native host, which is
+// voxtype itself (`voxtype meeting speaker-host`). Nothing goes anywhere
+// else: the extension makes no network requests of its own.
 
 const HOST = 'io.voxtype.meeting_speaker';
 const QUEUE_MAX = 1000;
-const MEET = 'https://meet.google.com/*';
+const MEETING_URLS = ['https://app.zoom.us/*', 'https://meet.google.com/*'];
 
 let port = null;
 let ready = false;
@@ -30,7 +31,7 @@ function connect() {
       lastError = null;
       flush();
     } else if (msg && msg.cmd === 'probe') {
-      requestProbe();
+      toMeetingTabs('probe');
     }
   });
   port.onDisconnect.addListener(() => {
@@ -71,7 +72,9 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
   if (msg.cmd === 'status') {
     if (!port && !retryTimer) connect();
     // Give a fresh connection a moment to say it is ready.
-    setTimeout(() => reply({ connected: !!port && ready, lastError, queued: queue.length }), 300);
+    setTimeout(() => reply({
+      connected: !!port && ready, lastError, queued: queue.length, id: chrome.runtime.id,
+    }), 300);
     return true;
   }
   if (msg.cmd === 'probe' || msg.cmd === 'verbose') {
@@ -86,38 +89,19 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
 // probe button is, is the active tab when it is pressed, and a web-app
 // window may not pass shortcuts on.
 async function toMeetingTabs(cmd) {
-  const tabs = await chrome.tabs.query({ url: ['https://app.zoom.us/*', MEET] });
+  const tabs = await chrome.tabs.query({ url: MEETING_URLS });
   for (const tab of tabs) {
     chrome.tabs.sendMessage(tab.id, { cmd }).catch(() => {});
   }
 }
 
-const requestProbe = () => toMeetingTabs('probe');
-
 chrome.commands.onCommand.addListener((command) => {
-  if (command === 'probe') requestProbe();
-  if (command === 'verbose') toMeetingTabs('verbose');
+  if (command === 'probe' || command === 'verbose') toMeetingTabs(command);
 });
-
-// Google Meet is opt-in: its content script is registered only after the
-// user grants the meet.google.com permission from the options page.
-async function syncMeet() {
-  const granted = await chrome.permissions.contains({ origins: [MEET] });
-  const registered = await chrome.scripting.getRegisteredContentScripts({ ids: ['meet'] });
-  if (granted && !registered.length) {
-    await chrome.scripting.registerContentScripts([{
-      id: 'meet', matches: [MEET], runAt: 'document_idle', allFrames: false,
-      js: ['content/selectors.js', 'content/detector.js', 'content/content.js'],
-    }]);
-  } else if (!granted && registered.length) {
-    await chrome.scripting.unregisterContentScripts({ ids: ['meet'] });
-  }
-}
 
 chrome.runtime.onInstalled.addListener(() => {
-  syncMeet();
   send({ kind: 'hello', source: 'extension', t: Date.now(), version: chrome.runtime.getManifest().version });
 });
-chrome.runtime.onStartup.addListener(syncMeet);
-chrome.permissions.onAdded.addListener(syncMeet);
-chrome.permissions.onRemoved.addListener(syncMeet);
+
+// The toolbar button opens the status page.
+chrome.action.onClicked.addListener(() => chrome.runtime.openOptionsPage());

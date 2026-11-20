@@ -11,7 +11,8 @@ Output file: $VOXTYPE_MEETING_SPEAKER_LOG, else
 $XDG_RUNTIME_DIR/voxtype/meeting-speakers.ndjson. The directory is created
 0700 and the file 0600: the events hold participant names.
 
-This is a spike. Voxtype itself would own this end, see README.md.
+A test stub: voxtype itself is the real host (`voxtype meeting speaker-host`).
+The headless tests use this one so they run without a voxtype build.
 """
 
 import json

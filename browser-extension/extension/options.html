@@ -4,22 +4,28 @@
 <meta charset="utf-8">
 <title>Voxtype Meeting Speakers</title>
 <style>
-  body { font: 14px system-ui, sans-serif; margin: 24px; max-width: 520px; }
+  body { font: 14px system-ui, sans-serif; margin: 24px; max-width: 560px; }
   code { font-size: 13px; }
   .row { margin: 12px 0; }
+  .hint { color: #666; }
+  [hidden] { display: none; }
 </style>
 </head>
 <body>
 <h1>Voxtype Meeting Speakers</h1>
-<p>Tells Voxtype who the meeting client shows as speaking, so meeting
-transcripts can name remote speakers. Names go to the Voxtype host on this
-machine and nowhere else.</p>
-<div class="row">Native host: <span id="status">checking...</span></div>
-<div class="row">Zoom web client (app.zoom.us): on</div>
-<div class="row">Google Meet: <span id="meet">off</span>
-  <button id="meet-toggle">Turn on</button></div>
-<div class="row"><button id="probe">Write a DOM probe of the open meeting tabs</button></div>
-<div class="row"><button id="verbose">Toggle verbose events (report every layer)</button></div>
+<p>Tells Voxtype who the Zoom web client or Google Meet shows as speaking,
+so meeting transcripts can name the people on the call. Names go to the
+Voxtype program on this computer and nowhere else.</p>
+<div class="row">Voxtype: <span id="status">checking...</span></div>
+<p class="hint" id="setup" hidden>Install Voxtype 1.4.0 or later, then run
+<code>voxtype setup browser-extension</code> and reload this page.</p>
+<div class="row">Works on: Zoom in the browser (app.zoom.us) and Google Meet (meet.google.com)</div>
+<div class="row hint">Extension ID: <code id="id"></code></div>
+<h2>Troubleshooting</h2>
+<div class="row"><button id="probe">Record the layout of open meeting tabs</button>
+  <div class="hint">Writes a description of the meeting page to Voxtype's local log, for
+  fixing the extension after Zoom or Meet changes. It can contain participant names.</div></div>
+<div class="row"><button id="verbose">Toggle verbose events</button></div>
 <script src="options.js"></script>
 </body>
 </html>
