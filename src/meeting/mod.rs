@@ -261,6 +261,22 @@ pub struct MeetingDaemon {
     received: HashMap<AudioSource, u64>,
     /// The browser extension showed more than one other person talking
     several_people: bool,
+    /// Who the call's participant list shows, as of the last chunk named
+    roster: speaker_names::roster::Roster,
+    /// What a re-run already knows about the call's participant list, from
+    /// the events the meeting kept
+    known_roster: Option<speaker_names::roster::Roster>,
+    /// Lines put on the one remote voice of a 1:1, with the speaker the
+    /// diarizer gave them, so they can go back if a third person joins
+    kept_whole: HashMap<u32, String>,
+}
+
+/// Whether two names for the other person of a 1:1 are one person: the
+/// same name, or the same first name ("Andrew" in a title, "Andrew Smith"
+/// on the call).
+fn same_person(a: &str, b: &str) -> bool {
+    let first = |s: &str| s.split_whitespace().next().unwrap_or("").to_lowercase();
+    a.eq_ignore_ascii_case(b) || (!first(a).is_empty() && first(a) == first(b))
 }
 
 /// Who the title names as the user, when titles name speakers at all:
@@ -377,6 +393,9 @@ impl MeetingDaemon {
             capture_epoch_ms: None,
             received: HashMap::new(),
             several_people: false,
+            roster: Default::default(),
+            known_roster: None,
+            kept_whole: HashMap::new(),
         })
     }
 
@@ -418,6 +437,9 @@ impl MeetingDaemon {
             capture_epoch_ms: None,
             received: HashMap::new(),
             several_people: false,
+            roster: Default::default(),
+            known_roster: None,
+            kept_whole: HashMap::new(),
         }
     }
 
@@ -503,6 +525,9 @@ impl MeetingDaemon {
         self.track_changes.clear();
         self.received.clear();
         self.several_people = false;
+        self.roster = Default::default();
+        self.known_roster = None;
+        self.kept_whole.clear();
         self.capture_epoch_ms.get_or_insert_with(epoch_ms_now);
         self.speaker_names = self.config.speaker_names.as_ref().map(|settings| {
             let mut exclude = settings.exclude.clone();
@@ -1162,13 +1187,13 @@ impl MeetingDaemon {
             .flat_map(|(_, segments)| segments)
             .map(|s| s.id)
             .collect();
-        let lines: Vec<speaker_names::mapping::Line> = meeting
+        let mut lines: Vec<speaker_names::mapping::Line> = meeting
             .transcript
             .segments
             .iter()
             .map(speaker_names::line_of)
             .collect();
-        let decisions = live.decide(&lines, &new_ids);
+        let mut decisions = live.decide(&lines, &new_ids);
         if !live.heard() {
             return;
         }
@@ -1177,6 +1202,27 @@ impl MeetingDaemon {
         }
         self.several_people |= decisions.several_people;
         let id = meeting.metadata.id;
+        if decisions.roster != self.roster {
+            self.note_roster(&decisions.roster);
+            self.roster = decisions.roster.clone();
+            // Lines kept on the one remote voice after a third person joined
+            // go back to the diarizer's speakers, and every key is judged
+            // again without them.
+            if self.split_after_the_pair(done, &new_ids) {
+                let (Some(live), Some(meeting)) =
+                    (self.speaker_names.as_mut(), &self.current_meeting)
+                else {
+                    return;
+                };
+                lines = meeting
+                    .transcript
+                    .segments
+                    .iter()
+                    .map(speaker_names::line_of)
+                    .collect();
+                decisions = live.decide(&lines, &Default::default());
+            }
+        }
         match speaker_names::apply::apply(&self.storage, &id, &lines, &decisions) {
             Ok(applied) if applied.any() => tracing::info!(
                 "Speaker names from the call: {} name(s) and {} line move(s) updated (lag {} ms)",
@@ -1201,6 +1247,227 @@ impl MeetingDaemon {
                 seg.original_speaker = now.original_speaker.clone();
             }
         }
+    }
+
+    /// Log what the participant list now says, and when it names someone
+    /// other than the title's other person, that it wins.
+    fn note_roster(&self, roster: &speaker_names::roster::Roster) {
+        use speaker_names::roster::Roster;
+        match roster {
+            Roster::Pair { other, until_ms } => {
+                tracing::info!(
+                    "Speaker names: the participant list shows a 1:1 with {:?}{}; \
+                     every remote voice is named after them",
+                    other,
+                    until_ms
+                        .map(|t| format!(" until a third person joined at {} s", t / 1000))
+                        .unwrap_or_default()
+                );
+                if let Some(title) = self
+                    .title_labels
+                    .as_ref()
+                    .filter(|t| !same_person(&t.other, other))
+                {
+                    tracing::info!(
+                        "Speaker names: the title names {:?} but the participant list shows \
+                         {:?}; naming from the participant list",
+                        title.other,
+                        other
+                    );
+                }
+            }
+            Roster::Crowd => {
+                tracing::info!(
+                    "Speaker names: the participant list shows more than one other person"
+                )
+            }
+            Roster::Unknown => {}
+        }
+    }
+
+    /// Who the one remote voice is, and up to when (meeting ms): a call the
+    /// participant list shows as a 1:1, until anyone else joined, or, when
+    /// the list says nothing, a 1:1 title on a call where nobody else was
+    /// seen talking. `None` when the call is not known to be a 1:1.
+    fn one_remote_voice(&self) -> Option<(String, i64)> {
+        use speaker_names::roster::Roster;
+        let roster = self
+            .known_roster
+            .as_ref()
+            .filter(|r| **r != Roster::Unknown)
+            .unwrap_or(&self.roster);
+        match roster {
+            Roster::Pair { other, until_ms } => Some((other.clone(), until_ms.unwrap_or(i64::MAX))),
+            Roster::Crowd => None,
+            Roster::Unknown => self
+                .title_labels
+                .as_ref()
+                .filter(|_| !self.several_people)
+                .map(|t| (t.other.clone(), i64::MAX)),
+        }
+    }
+
+    /// What the call's kept events say about its participant list, for a
+    /// re-run (`meeting retranscribe`) to split the remote side as the
+    /// first run would have.
+    pub fn assume_roster(&mut self, roster: speaker_names::roster::Roster) {
+        self.known_roster = Some(roster);
+    }
+
+    /// In a call known to be a 1:1, the loopback is one person, so the
+    /// diarizer's split of it is noise: `segments`, this chunk's lines, go
+    /// to the remote speaker with the most speech so far, and any other
+    /// remote speaker heard only while the call was the pair is merged into
+    /// it, with its name carried over. A speaker whose name differs from
+    /// that speaker's (the user told them apart) is left alone, and so is
+    /// anything after a third person joined. The microphone is untouched.
+    fn keep_one_remote_voice(&mut self, segments: &mut [TranscriptSegment]) {
+        use speaker_names::roster;
+        let Some((other, until)) = self.one_remote_voice() else {
+            return;
+        };
+        let Some(ref meeting) = self.current_meeting else {
+            return;
+        };
+        let id = meeting.metadata.id;
+        let before: Vec<speaker_names::mapping::Line> = meeting
+            .transcript
+            .segments
+            .iter()
+            .filter(|s| !s.deleted)
+            .map(speaker_names::line_of)
+            .collect();
+        // A remote voice the user named someone else: the call is not the
+        // 1:1 it looks like, and the user's word wins.
+        let hand = self
+            .storage
+            .get_speaker_labels_sourced(&id)
+            .unwrap_or_default();
+        let remote_keys: std::collections::HashSet<&str> = before
+            .iter()
+            .filter(|l| !l.mic)
+            .map(|l| l.key.as_str())
+            .collect();
+        if hand.iter().any(|(key, (label, source))| {
+            *source == NameSource::Hand
+                && remote_keys.contains(key.as_str())
+                && !same_person(label, &other)
+        }) {
+            return;
+        }
+        let remote = |s: &TranscriptSegment| {
+            s.source == AudioSource::Loopback && (s.start_ms as i64) < until
+        };
+        let Some(voice) = roster::speech(&before)
+            .into_iter()
+            .filter(|(_, s)| s.remote())
+            .max_by(|a, b| {
+                a.1.loopback_ms
+                    .cmp(&b.1.loopback_ms)
+                    .then_with(|| b.0.cmp(&a.0))
+            })
+            .map(|(k, _)| k)
+            .or_else(|| {
+                segments
+                    .iter()
+                    .filter(|s| remote(s))
+                    .map(TranscriptSegment::speaker_key)
+                    .find(|k| k != data::MY_SPEAKER_KEY)
+            })
+        else {
+            return;
+        };
+        for seg in segments.iter_mut().filter(|s| remote(s)) {
+            if seg.speaker_key() != voice {
+                self.kept_whole.insert(seg.id, seg.speaker_key());
+                seg.speaker_id = Some(voice.clone());
+            }
+        }
+
+        let now: Vec<speaker_names::mapping::Line> = segments
+            .iter()
+            .map(speaker_names::line_of)
+            .chain(before)
+            .collect();
+        let labels = self.storage.get_speaker_labels(&id).unwrap_or_default();
+        let same_name = |a: &str, b: &str| match (labels.get(a), labels.get(b)) {
+            (Some(x), Some(y)) => x.eq_ignore_ascii_case(y),
+            _ => true,
+        };
+        let merge: Vec<String> = roster::speech(&now)
+            .into_iter()
+            .filter(|(k, s)| {
+                *k != voice && s.remote() && s.last_start_ms < until && same_name(k, &voice)
+            })
+            .map(|(k, _)| k)
+            .collect();
+        for key in merge {
+            tracing::info!(
+                "The call is a 1:1, so {} is the same remote voice as {}",
+                key,
+                voice
+            );
+            self.rename_speaker(&key, &voice);
+        }
+    }
+
+    /// Give the lines [`Self::keep_one_remote_voice`] moved back to the
+    /// diarizer's speakers when they come after the 1:1 ended (or the call
+    /// turned out never to be one). `done` is the chunk in hand, whose lines
+    /// (`unpublished`) go out later; earlier lines are published again.
+    /// Returns whether any line moved.
+    fn split_after_the_pair(
+        &mut self,
+        done: &mut [(u32, Vec<TranscriptSegment>)],
+        unpublished: &std::collections::HashSet<u32>,
+    ) -> bool {
+        let until = self.one_remote_voice().map_or(i64::MIN, |(_, until)| until);
+        let Some(ref mut meeting) = self.current_meeting else {
+            return false;
+        };
+        let mut events = Vec::new();
+        let mut restored = 0;
+        for seg in &mut meeting.transcript.segments {
+            if (seg.start_ms as i64) < until {
+                continue;
+            }
+            let Some(key) = self.kept_whole.remove(&seg.id) else {
+                continue;
+            };
+            restored += 1;
+            match seg.original_speaker {
+                // Moved by hand: only the speaker it came from changes.
+                Some(ref mut original) => *original = key,
+                None => {
+                    seg.speaker_id = Some(key);
+                    seg.speaker_label = None;
+                }
+            }
+            if let Some(copy) = done
+                .iter_mut()
+                .flat_map(|(_, segments)| segments)
+                .find(|c| c.id == seg.id)
+            {
+                copy.speaker_id = seg.speaker_id.clone();
+                copy.speaker_label = seg.speaker_label.clone();
+                copy.original_speaker = seg.original_speaker.clone();
+            }
+            if !unpublished.contains(&seg.id) {
+                events.push(MeetingEvent::SegmentUpdated {
+                    segment: seg.clone(),
+                });
+            }
+        }
+        if restored > 0 {
+            tracing::info!(
+                "Speaker names: the call is no longer a 1:1; {} remote line(s) go back to the diarizer's speakers",
+                restored
+            );
+        }
+        for event in events {
+            self.emit(event);
+        }
+        restored > 0
     }
 
     /// Name the speakers the title names (see [`title_labels`]) among
@@ -1442,6 +1709,7 @@ impl MeetingDaemon {
                 }
                 self.rename_speaker(&from, &to);
             }
+            self.keep_one_remote_voice(&mut result.segments);
         }
 
         self.label_from_title(&result.segments).await;
@@ -3205,6 +3473,179 @@ mod tests {
         assert_eq!(line_at(&h, 55).speaker_display(), "Pete Jackson");
     }
 
+    /// Append one state event as the extension sends it while a screen
+    /// share holds Zoom's frame: nobody lit, `share` set, and only
+    /// `speaker` events carrying the roster.
+    fn shared_event(path: &std::path::Path, at_ms: f64, roster: Option<&[&str]>) {
+        use std::io::Write;
+        let mut line = serde_json::json!({
+            "kind": if roster.is_some() { "speaker" } else { "heartbeat" },
+            "source": "zoom-web", "t": CAPTURE_EPOCH + at_ms, "active": [],
+            "share": true, "view": "speaker", "confidence": 0.85, "tab": 7, "frame": 0,
+            "meeting": "85173157171", "rt": CAPTURE_EPOCH + at_ms + 60.0,
+        });
+        if let Some(roster) = roster {
+            line["roster"] = serde_json::json!(roster);
+        }
+        let mut f = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+            .unwrap();
+        writeln!(f, "{line}").unwrap();
+    }
+
+    /// A meeting that names speakers from `events` with the user as Pete
+    /// Jackson, hybrid-diarized with a new remote voice every chunk: the
+    /// diarizer over-splitting one remote voice, as on the 2026-11-21 call.
+    async fn oversplit_harness(events: std::path::PathBuf, title: &str) -> Harness {
+        let mut h = harness_with(|c| {
+            c.speaker_names = Some(speaker_names::Settings {
+                events_path: events,
+                exclude: vec!["Pete Jackson".into()],
+            })
+        })
+        .await;
+        h.daemon.diarizer = Some(Box::new(diarization::hybrid::HybridDiarizer::new(
+            Box::new(NewVoicePerChunk(AtomicU32::new(0))),
+        )));
+        h.daemon.me = Some(title_labels::Me::named(&["Pete Jackson"]));
+        assert!(h.daemon.retitle(title, None).await);
+        h.daemon.set_capture_epoch(CAPTURE_EPOCH);
+        h
+    }
+
+    /// Each saved line as (source, speaker key, name shown).
+    fn saved_speakers(h: &Harness) -> Vec<(AudioSource, String, String)> {
+        h.saved()
+            .transcript
+            .segments
+            .iter()
+            .map(|s| (s.source, s.speaker_key(), s.speaker_display()))
+            .collect()
+    }
+
+    /// The 2026-11-21 call: a 1:1 where the other person shared their
+    /// screen all along, so nobody was ever lit and the title names nobody.
+    /// The participant list alone names every remote line, and the remote
+    /// voice the diarizer kept splitting ends up as one speaker.
+    #[tokio::test]
+    async fn a_shared_one_on_one_is_named_and_kept_whole_from_the_roster() {
+        let dir = tempfile::tempdir().unwrap();
+        let events = dir.path().join("meeting-speakers.ndjson");
+        let mut h = oversplit_harness(events.clone(), "TPI checkpoint").await;
+        let pair: &[&str] = &["Ana Lee (she/her)", "Pete Jackson"];
+        shared_event(&events, 500.0, Some(pair));
+        for chunk in 0..4 {
+            let start = chunk as f64 * 30_000.0;
+            shared_event(&events, start + 29_000.0, None);
+            if chunk == 2 {
+                // A name shown for 5 s, as Zoom did four times that call.
+                shared_event(
+                    &events,
+                    start + 10_000.0,
+                    Some(&[pair[0], pair[1], "Tooltip"]),
+                );
+                shared_event(&events, start + 15_000.0, Some(pair));
+            }
+            h.pair(&[(1.0, 3.0)], &[(5.0, 7.0), (12.0, 16.0)]).await;
+        }
+        h.daemon.stop().await.unwrap();
+
+        let saved = saved_speakers(&h);
+        let remote: Vec<_> = saved
+            .iter()
+            .filter(|(src, _, _)| *src == AudioSource::Loopback)
+            .collect();
+        assert_eq!(remote.len(), 8, "{saved:?}");
+        for (_, key, shown) in &remote {
+            assert_eq!(key, "Remote 1", "{saved:?}");
+            assert_eq!(shown, "Ana Lee", "{saved:?}");
+        }
+        for (_, key, _) in saved
+            .iter()
+            .filter(|(s, _, _)| *s == AudioSource::Microphone)
+        {
+            assert_eq!(key, "You");
+        }
+
+        // Named again from the kept events, as `meeting retranscribe` does,
+        // nothing changes, and a name the user gives wins.
+        let cli = MeetingStorage::open(h.config.storage.clone()).unwrap();
+        let id = cli.resolve_meeting_id("latest").unwrap();
+        cli.set_speaker_label(&id, "Remote 1", "Ana").unwrap();
+        speaker_names::rerun_stored(&cli, &id, &["Pete Jackson".to_string()]).unwrap();
+        let again = saved_speakers(&h);
+        assert!(again
+            .iter()
+            .filter(|(s, _, _)| *s == AudioSource::Loopback)
+            .all(|(_, k, n)| k == "Remote 1" && n == "Ana"));
+        assert_eq!(
+            speaker_names::stored_roster(&h.folder(), &["Pete Jackson".to_string()]).other(),
+            Some("Ana Lee")
+        );
+    }
+
+    /// The participant list outranks a title naming someone else.
+    #[tokio::test]
+    async fn the_roster_outranks_a_title_naming_someone_else() {
+        let dir = tempfile::tempdir().unwrap();
+        let events = dir.path().join("meeting-speakers.ndjson");
+        let mut h = oversplit_harness(events.clone(), "Pete <> Chris").await;
+        shared_event(&events, 500.0, Some(&["Ana Lee", "Pete Jackson"]));
+        for chunk in 0..3 {
+            shared_event(&events, chunk as f64 * 30_000.0 + 29_000.0, None);
+            h.pair(&[(1.0, 3.0)], &[(5.0, 7.0)]).await;
+        }
+        h.daemon.stop().await.unwrap();
+        let saved = saved_speakers(&h);
+        for (src, key, shown) in &saved {
+            match src {
+                AudioSource::Loopback => {
+                    assert_eq!((key.as_str(), shown.as_str()), ("Remote 1", "Ana Lee"))
+                }
+                _ => assert_eq!((key.as_str(), shown.as_str()), ("You", "Pete Jackson")),
+            }
+        }
+    }
+
+    /// A third person who stays ends the 1:1: their voice is split off and
+    /// not named after the other person.
+    #[tokio::test]
+    async fn a_third_person_joining_ends_the_one_on_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let events = dir.path().join("meeting-speakers.ndjson");
+        let mut h = oversplit_harness(events.clone(), "TPI checkpoint").await;
+        shared_event(&events, 500.0, Some(&["Ana Lee", "Pete Jackson"]));
+        for chunk in 0..4 {
+            let start = chunk as f64 * 30_000.0;
+            if chunk == 3 {
+                shared_event(
+                    &events,
+                    start + 1_000.0,
+                    Some(&["Ana Lee", "Ben Ode", "Pete Jackson"]),
+                );
+            }
+            shared_event(&events, start + 29_000.0, None);
+            h.pair(&[], &[(5.0, 7.0)]).await;
+        }
+        h.daemon.stop().await.unwrap();
+        let saved = saved_speakers(&h);
+        let shown: Vec<(&str, &str)> = saved
+            .iter()
+            .map(|(_, k, n)| (k.as_str(), n.as_str()))
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                ("Remote 1", "Ana Lee"),
+                ("Remote 1", "Ana Lee"),
+                ("Remote 1", "Ana Lee"),
+                ("Remote 4", "Remote 4"),
+            ]
+        );
+    }
+
     /// Clusters each loopback chunk as the next new voice: Auto(0), then
     /// Auto(1), standing in for ECAPA hearing a second remote speaker.
     struct NewVoicePerChunk(AtomicU32);
@@ -3452,7 +3893,8 @@ mod tests {
     }
 
     /// In a 1:1 every remote voice is the other person, so a voice the
-    /// diarizer first hears mid-meeting is named on arrival.
+    /// diarizer first hears mid-meeting is named on arrival, and kept on
+    /// the one remote speaker rather than split off as a new one.
     #[tokio::test]
     async fn a_one_to_one_title_names_every_remote_voice_as_it_appears() {
         let mut h = titled_harness("Chris <> Pete weekly").await;
@@ -3466,8 +3908,8 @@ mod tests {
                 "You: Pete Jackson",
                 "Remote: Chris",
                 "You: Pete Jackson",
-                "Remote 2: Chris",
-                "Remote 3: Chris",
+                "Remote 1: Chris",
+                "Remote 1: Chris",
             ]
         );
         h.daemon.stop().await.unwrap();
@@ -3489,8 +3931,8 @@ mod tests {
                 ("You", "Pete Jackson"),
                 ("Remote 1", "Chris"),
                 ("You", "Pete Jackson"),
-                ("Remote 2", "Chris"),
-                ("Remote 3", "Chris"),
+                ("Remote 1", "Chris"),
+                ("Remote 1", "Chris"),
             ])
         );
     }
@@ -3512,7 +3954,7 @@ mod tests {
         h.pair(&[(1.0, 3.0)], &[(5.0, 7.0)]).await;
         assert_eq!(
             live_names(&mut h.events),
-            ["You: Pete Jackson", "Remote 2: Chad"]
+            ["You: Pete Jackson", "Remote 1: Chad"]
         );
         h.daemon.stop().await.unwrap();
         let saved = h.saved();

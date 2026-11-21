@@ -669,7 +669,7 @@ Every meeting then shows your side as "Pete": the live view, exports, `transcrip
 
 ### Naming Speakers from the Title
 
-A two-person meeting usually says who is in it: "Pete <> Andrew standup", "Andrew <> Pete Standup", "Pete / Chris", "Pete x Chris", "Pete & Chris", "Pete and Chris 1:1", "1:1 Pete/Chris" or "Chris - Pete sync". When a meeting's title reads like that, voxtype names the speakers for you. The side of the title that is you names your microphone, and the other side names every remote voice. In a 1:1 every remote voice is the same person, so this also tidies up a diarizer that heard one person as `Remote 1`, `Remote 2` and `Remote 3`.
+A two-person meeting usually says who is in it: "Pete <> Andrew standup", "Andrew <> Pete Standup", "Pete / Chris", "Pete x Chris", "Pete & Chris", "Pete and Chris 1:1", "1:1 Pete/Chris" or "Chris - Pete sync". When a meeting's title reads like that, voxtype names the speakers for you. The side of the title that is you names your microphone, and the other side names every remote voice. In a 1:1 every remote voice is the same person, so the remote side is kept as one speaker: a diarizer that would hear one person as `Remote 1`, `Remote 2` and `Remote 3` puts every remote line on one of them, and speakers it already split are merged back. This only happens while nobody else is seen talking, and not once you name a remote speaker someone else.
 
 You are recognized by [your name](#your-name) (`meeting.my_name`) when it is set, and otherwise, or as well, by your account's full name (the GECOS field, as `getent passwd $USER` shows it). Matching ignores case, and a first name is enough: an account named "Pete Jackson" matches a title that says "Pete". Your microphone is labelled with `my_name` when it is set, and otherwise with your full name.
 
@@ -726,6 +726,17 @@ How lines get their names:
 What you do always wins. A speaker you named with `voxtype meeting label` keeps that name, and a line you moved with `voxtype meeting reassign` (or gave back with `--reset`) stays where you put it. Renaming a person the browser named, as in `voxtype meeting label latest Ana "Ana Smith"`, carries the new name to every speaker and line the browser gives to Ana for the rest of the meeting.
 
 The browser's names outrank [names from the title](#naming-speakers-from-the-title). Once the call shows more than one other person talking, the title's name for every remote voice is taken back, because a title like "Pete <> Andrew" describes a two-person call; your own side keeps the title's name.
+
+#### A 1:1 from the participant list
+
+During a screen share the call keeps the shared screen in the big frame and lights nobody, so for a call that is one long share, the indicator names no one. The extension still reports everyone the call shows. When that is you and one other person for at least a minute, and for most of the call, voxtype treats the call as a 1:1 with that person, as a two-person title does:
+
+- Every remote speaker the indicator left unnamed is named after the other person, whatever the meeting's title says. If the title names someone else, the call's list wins, and the log says so.
+- The remote side is kept as one speaker, as for a [1:1 title](#naming-speakers-from-the-title).
+- A name shown for a few seconds (Zoom briefly shows names that are not participants) does not count. Someone who stays 20 seconds, or a minute in all, has joined: from then on the call is not a 1:1. Remote speakers heard before they joined keep the name, and remote lines after it go back to the diarizer's speakers.
+- Your own side is never named after the other person, and neither is a speaker heard mostly on your microphone. You are recognized in the list by the extension's own mark, your `my_name`, or your account's full name; if voxtype cannot tell which entry is you, it reads nothing from the list.
+
+In order of precedence: names you give, then lines the indicator named, then speakers the indicator named, then the 1:1 from the participant list, then the title. `voxtype meeting retranscribe` uses the participant list kept with the meeting the same way. Meetings recorded before this kept no participant list, so they are named only from the title and indicator.
 
 The events are kept with the meeting (`speaker-events.json` in its folder), so `voxtype meeting retranscribe` names the new transcript's lines from them again, keeping your own names and moves. While the meeting records they are appended to `speaker-events.ndjson` in the same folder as they arrive, so a meeting that never stopped cleanly (the daemon crashed or was killed) can still be named again by `meeting retranscribe`.
 
