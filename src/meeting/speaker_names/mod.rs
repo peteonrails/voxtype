@@ -10,6 +10,9 @@
 //! * [`mapping`]: the pure joins of indicator time and diarized lines.
 //! * [`feed`]: reading the event file and choosing the call's stream.
 //! * [`live`]: the per-meeting state and the decision for each chunk.
+//! * [`roster`]: a two-person call read from who the page shows, which
+//!   names every remote voice when the indicator names nobody (a screen
+//!   share held the whole call).
 //! * [`apply`]: writing decisions as automatic names and line moves, which
 //!   the user's own edits always override.
 //!
@@ -21,6 +24,7 @@ pub mod feed;
 pub mod host;
 pub mod live;
 pub mod mapping;
+pub mod roster;
 
 use crate::meeting::storage::{MeetingStorage, StorageError};
 use crate::meeting::{AudioSource, MeetingId, TranscriptSegment};
@@ -120,6 +124,22 @@ pub fn rerun_stored(
         );
     }
     Ok(Some(applied))
+}
+
+/// What the events kept in a stored meeting's `folder` say about who was
+/// on the call, with `exclude` the names the user goes by.
+pub fn stored_roster(folder: &std::path::Path, exclude: &[String]) -> roster::Roster {
+    let Some(saved) = SavedEvents::read(folder) else {
+        return roster::Roster::default();
+    };
+    let events = saved.events();
+    let me: std::collections::BTreeSet<String> = exclude
+        .iter()
+        .filter(|n| !n.trim().is_empty())
+        .cloned()
+        .chain(events.iter().filter_map(|e| e.self_name.clone()))
+        .collect();
+    roster::read(&events, &me)
 }
 
 #[cfg(test)]

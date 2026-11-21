@@ -74,6 +74,9 @@ pub struct SpeakerEvent {
     /// A screen share or a pinned or spotlit tile is on screen, so the
     /// client may keep one tile lit whoever talks
     pub held: bool,
+    /// Everyone the client shows in the call, sorted, when the event says;
+    /// `None` leaves the roster as the last event that gave one
+    pub roster: Option<Vec<String>>,
 }
 
 impl SpeakerEvent {
@@ -88,6 +91,7 @@ impl SpeakerEvent {
             self_name: None,
             heartbeat: false,
             held: false,
+            roster: None,
         }
     }
 }

@@ -11,6 +11,7 @@
 
 use super::feed::{self, Feed, Record};
 use super::mapping::{self, Assignment, Clock, Line, LineRule, Lit, Params, SpeakerEvent};
+use super::roster::{self, Roster};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
@@ -36,6 +37,8 @@ pub struct Decisions {
     /// call is not the two-person meeting a title like "Pete <> Andrew"
     /// describes
     pub several_people: bool,
+    /// What the roster says about who is on the call
+    pub roster: Roster,
     pub lag_ms: i64,
 }
 
@@ -96,15 +99,29 @@ pub fn decide(
         .filter(|(_, n)| !assignment.excluded.contains(*n))
         .map(|(id, n)| (*id, n.clone()))
         .collect();
+    let mut key_names: BTreeMap<String, String> = assignment
+        .names
+        .iter()
+        .filter(|(_, n)| !assignment.excluded.contains(*n))
+        .map(|(k, n)| (k.clone(), n.clone()))
+        .collect();
+    let several_people = people(&lits, &assignment.excluded) >= 2;
+    let roster = roster::read(events, &assignment.excluded);
+    // A two-person call names every remote voice the indicator left
+    // unnamed after the other person; the indicator's own names, and the
+    // line rule's, come first.
+    if let Some(other) = roster.other().filter(|_| !several_people) {
+        if !assignment.excluded.contains(other) {
+            for key in roster::keys_named(lines, &roster) {
+                key_names.entry(key).or_insert_with(|| other.to_string());
+            }
+        }
+    }
     Decisions {
-        key_names: assignment
-            .names
-            .iter()
-            .filter(|(_, n)| !assignment.excluded.contains(*n))
-            .map(|(k, n)| (k.clone(), n.clone()))
-            .collect(),
+        key_names,
         line_names,
-        several_people: people(&lits, &assignment.excluded) >= 2,
+        several_people,
+        roster,
         lag_ms: assignment.lag_ms,
         excluded: assignment.excluded,
     }
@@ -408,7 +425,7 @@ impl Serialize for Record {
     fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
         use serde::ser::SerializeMap;
         let mut m = s.serialize_map(None)?;
-        let fields: [(&str, Option<serde_json::Value>); 13] = [
+        let fields: [(&str, Option<serde_json::Value>); 14] = [
             ("kind", self.kind.clone().map(Into::into)),
             ("source", self.source.clone().map(Into::into)),
             ("t", self.t.map(Into::into)),
@@ -422,6 +439,7 @@ impl Serialize for Record {
             ("share", self.share.map(Into::into)),
             ("pinned", self.pinned.map(Into::into)),
             ("suspect", self.suspect.map(Into::into)),
+            ("roster", self.roster.clone().map(Into::into)),
         ];
         for (k, v) in fields {
             if let Some(v) = v {
@@ -752,6 +770,181 @@ mod tests {
         let d = run(&lines, &events);
         assert!(!d.line_names.values().any(|n| n == "Pete"));
         assert!(!d.several_people);
+    }
+
+    /// A share holds the frame all call: nobody is ever lit, and every
+    /// event carries `share`. Only the roster shows who is there.
+    fn shared_call(
+        roster_at: &[(i64, &[&str])],
+        end_ms: i64,
+        me: Option<&str>,
+    ) -> Vec<SpeakerEvent> {
+        let mut evs: Vec<SpeakerEvent> = (0..=end_ms)
+            .step_by(30_000)
+            .map(|t| SpeakerEvent {
+                heartbeat: true,
+                held: true,
+                self_name: me.map(String::from),
+                ..SpeakerEvent::new(t, &[])
+            })
+            .collect();
+        for (t, names) in roster_at {
+            let mut roster: Vec<String> = names.iter().map(|n| n.to_string()).collect();
+            roster.sort();
+            evs.push(SpeakerEvent {
+                held: true,
+                roster: Some(roster),
+                self_name: me.map(String::from),
+                ..SpeakerEvent::new(*t, &[])
+            });
+        }
+        evs.sort_by_key(|e| e.t_ms);
+        evs
+    }
+
+    /// One remote voice the diarizer split four ways, a minute a key, and
+    /// the user on the mic.
+    fn split_voice() -> Vec<Line> {
+        let mut lines = Vec::new();
+        for i in 0..40u32 {
+            let start = 5_000 + i as i64 * 15_000;
+            let key = format!("Remote {}", 1 + (i / 10));
+            lines.push(Line {
+                id: i * 2,
+                key,
+                start_ms: start,
+                end_ms: start + 6_000,
+                mic: false,
+            });
+            lines.push(Line {
+                id: i * 2 + 1,
+                key: "You".into(),
+                start_ms: start + 7_000,
+                end_ms: start + 12_000,
+                mic: true,
+            });
+        }
+        lines
+    }
+
+    fn decide_with(lines: &[Line], events: &[SpeakerEvent], exclude: &[&str]) -> Decisions {
+        let exclude: Vec<String> = exclude.iter().map(|n| n.to_string()).collect();
+        decide(
+            lines,
+            events,
+            &Params::default(),
+            &LineRule::default(),
+            &exclude,
+            &mut Memo::default(),
+            |_| true,
+        )
+    }
+
+    fn all_named(d: &Decisions, name: &str) -> bool {
+        (1..=4).all(|n| d.key_names.get(&format!("Remote {n}")).map(String::as_str) == Some(name))
+    }
+
+    #[test]
+    fn a_two_person_roster_names_every_remote_key_under_a_share() {
+        let lines = split_voice();
+        let evs = shared_call(&[(0, &["Pete Jackson", "Ana Lee"])], 620_000, None);
+        let d = decide_with(&lines, &evs, &["Pete Jackson"]);
+        assert!(all_named(&d, "Ana Lee"), "{:?}", d.key_names);
+        assert!(!d.key_names.contains_key("You"));
+        assert!(d.line_names.is_empty());
+        assert_eq!(d.roster.other(), Some("Ana Lee"));
+    }
+
+    /// The client's own mark is enough to find the user.
+    #[test]
+    fn the_user_is_found_by_the_clients_mark() {
+        let lines = split_voice();
+        let evs = shared_call(
+            &[(0, &["Pete Jackson", "Ana Lee"])],
+            620_000,
+            Some("Pete Jackson"),
+        );
+        assert!(all_named(&decide_with(&lines, &evs, &[]), "Ana Lee"));
+        // Without any way to find the user, nothing is named.
+        let evs = shared_call(&[(0, &["Pete Jackson", "Ana Lee"])], 620_000, None);
+        assert!(decide_with(&lines, &evs, &[]).key_names.is_empty());
+    }
+
+    #[test]
+    fn a_third_person_names_only_the_keys_heard_before_they_joined() {
+        let lines = split_voice();
+        // Ben joins at 5 min: Remote 1 (0-2.5 min) and Remote 2 (2.5-5 min)
+        // are before; Remote 3 and 4 after.
+        let evs = shared_call(
+            &[
+                (0, &["Pete Jackson", "Ana Lee"]),
+                (305_000, &["Pete Jackson", "Ana Lee", "Ben Ode"]),
+            ],
+            620_000,
+            None,
+        );
+        let d = decide_with(&lines, &evs, &["Pete Jackson"]);
+        assert_eq!(
+            d.key_names.get("Remote 1").map(String::as_str),
+            Some("Ana Lee")
+        );
+        assert_eq!(
+            d.key_names.get("Remote 2").map(String::as_str),
+            Some("Ana Lee")
+        );
+        assert!(!d.key_names.contains_key("Remote 3"));
+        assert!(!d.key_names.contains_key("Remote 4"));
+    }
+
+    /// The line rule and the indicator outrank the roster: a line lit for
+    /// someone else keeps that name, and a key the indicator named keeps
+    /// its name.
+    #[test]
+    fn line_names_outrank_the_roster() {
+        let mut lines = split_voice();
+        let cleo = Line {
+            id: 1000,
+            key: "Remote 1".into(),
+            start_ms: 700_000,
+            end_ms: 706_000,
+            mic: false,
+        };
+        lines.push(cleo.clone());
+        let mut evs = shared_call(&[(0, &["Pete Jackson", "Ana Lee"])], 720_000, None);
+        evs.push(SpeakerEvent::new(700_600, &["Cleo"]));
+        evs.push(SpeakerEvent::new(706_600, &[]));
+        evs.sort_by_key(|e| e.t_ms);
+        let d = decide_with(&lines, &evs, &["Pete Jackson"]);
+        assert_eq!(d.line_names.get(&cleo.id).map(String::as_str), Some("Cleo"));
+        assert_eq!(
+            d.key_names.get("Remote 2").map(String::as_str),
+            Some("Ana Lee")
+        );
+    }
+
+    /// Two people seen talking: the call is not a 1:1, whatever the roster
+    /// showed when the events began.
+    #[test]
+    fn several_people_talking_stop_roster_naming() {
+        let turns = alternating(&["Ana Lee", "Ben Ode"], 12, 8000, 400);
+        let lines = conversation(&turns, |_, _| "Remote 1".to_string());
+        let mut evs = indicator(&turns, 600, 0, 1);
+        evs.push(SpeakerEvent {
+            roster: Some(vec!["Ana Lee".into(), "Pete Jackson".into()]),
+            ..SpeakerEvent::new(0, &[])
+        });
+        evs.sort_by_key(|e| e.t_ms);
+        let d = decide_with(&lines, &evs, &["Pete Jackson"]);
+        assert!(d.several_people);
+        assert_eq!(
+            d.roster.other(),
+            Some("Ana Lee"),
+            "the roster alone says 1:1"
+        );
+        assert_ne!(
+            d.key_names.get("Remote 1").map(String::as_str),
+            Some("Ana Lee")
+        );
     }
 
     #[test]

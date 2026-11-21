@@ -64,6 +64,9 @@ pub struct Record {
     /// The extension thinks the selector that decided `active` misfired
     #[serde(default)]
     pub suspect: Option<bool>,
+    /// Everyone the page shows in the call: participant list and tiles
+    #[serde(default)]
+    pub roster: Option<Vec<String>>,
 }
 
 impl Record {
@@ -247,34 +250,50 @@ pub fn load_events(records: &[Record], clock: &Clock) -> Vec<SpeakerEvent> {
             let t = clock.to_meeting_ms(rec.t?)?;
             // A state the extension itself doubts lights nobody.
             let doubted = rec.suspect == Some(true);
-            let mut active: Vec<String> = rec
-                .active
-                .clone()
-                .filter(|_| !doubted)
-                .unwrap_or_default()
-                .into_iter()
-                .map(|n| n.trim().to_string())
-                .filter(|n| !n.is_empty())
-                .collect();
-            active.sort();
-            active.dedup();
+            let active = names(rec.active.clone().filter(|_| !doubted).unwrap_or_default());
             Some(SpeakerEvent {
                 t_ms: t,
                 active,
                 confidence: rec.confidence.unwrap_or(1.0),
-                self_name: rec
-                    .self_name
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|n| !n.is_empty())
-                    .map(String::from),
+                self_name: rec.self_name.as_deref().and_then(clean_name),
                 heartbeat: rec.kind() == "heartbeat",
                 held: rec.share == Some(true) || rec.pinned == Some(true),
+                roster: rec.roster.clone().map(names),
             })
         })
         .collect();
     out.sort_by_key(|e| e.t_ms);
     out
+}
+
+/// Names as the call shows them, cleaned, sorted and without repeats.
+fn names(raw: Vec<String>) -> Vec<String> {
+    let mut out: Vec<String> = raw.iter().filter_map(|n| clean_name(n)).collect();
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// A display name without the pronouns Zoom appends to it ("Ana Smith
+/// (she/her)"), so one person carries one name whichever part of the page
+/// reported it. `None` when nothing is left.
+pub fn clean_name(raw: &str) -> Option<String> {
+    let name = raw.trim();
+    let name = match name.strip_suffix(')').and_then(|n| n.rsplit_once('(')) {
+        Some((before, inside)) if pronouns(inside) => before.trim_end(),
+        _ => name,
+    };
+    (!name.is_empty()).then(|| name.to_string())
+}
+
+/// "she/her", "they/them/theirs", "he/him/his": short words split by
+/// slashes.
+fn pronouns(inside: &str) -> bool {
+    let words: Vec<&str> = inside.split('/').map(str::trim).collect();
+    words.len() >= 2
+        && words
+            .iter()
+            .all(|w| (1..=6).contains(&w.len()) && w.chars().all(char::is_alphabetic))
 }
 
 /// Where the host writes events unless configured otherwise:
@@ -444,6 +463,41 @@ mod tests {
         assert_eq!(evs[0].self_name.as_deref(), Some("Pete"));
         assert!((evs[0].confidence - 0.8).abs() < 1e-9);
         assert!(evs[1].heartbeat);
+    }
+
+    /// The roster comes through cleaned, and only on the events that carry
+    /// one; a heartbeat without it leaves the roster unsaid.
+    #[test]
+    fn the_roster_is_read_and_pronouns_are_dropped() {
+        let c = Clock::new(&[(1000.0, 0)]);
+        let records: Vec<Record> = [
+            r#"{"kind":"speaker","source":"zoom-web","t":2000,"active":["Ana Lee (she/her)"],"roster":["Pete Jackson","Ana Lee (she/her)"," Ana Lee "],"self":"Pete Jackson (he/him/his)"}"#,
+            r#"{"kind":"heartbeat","source":"zoom-web","t":3000,"active":[],"share":true}"#,
+        ]
+        .iter()
+        .filter_map(|l| Record::parse(l))
+        .collect();
+        let evs = load_events(&records, &c);
+        assert_eq!(evs[0].active, vec!["Ana Lee".to_string()]);
+        assert_eq!(
+            evs[0].roster,
+            Some(vec!["Ana Lee".to_string(), "Pete Jackson".to_string()])
+        );
+        assert_eq!(evs[0].self_name.as_deref(), Some("Pete Jackson"));
+        assert_eq!(evs[1].roster, None);
+        assert!(evs[1].held);
+    }
+
+    #[test]
+    fn only_pronouns_are_cut_from_a_name() {
+        assert_eq!(clean_name("Ana (she/they)").as_deref(), Some("Ana"));
+        assert_eq!(clean_name("Ana (Sales)").as_deref(), Some("Ana (Sales)"));
+        assert_eq!(
+            clean_name("Ana (a/very-long)").as_deref(),
+            Some("Ana (a/very-long)")
+        );
+        assert_eq!(clean_name("  "), None);
+        assert_eq!(clean_name("(he/him)"), None);
     }
 
     fn parse_all(lines: &[String]) -> Vec<Record> {
