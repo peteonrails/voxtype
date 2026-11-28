@@ -4,6 +4,8 @@ use serde::{Deserialize, Serialize};
 
 use super::super::default_true;
 use super::credentials::{ApiKey, KeyError, KeySpec};
+use super::section::one_code;
+use super::{EngineLanguage, EngineSection};
 
 /// The endpoint a config without `endpoint` uses.
 pub const XAI_DEFAULT_ENDPOINT: &str = "https://api.x.ai/v1/stt";
@@ -20,6 +22,7 @@ pub const XAI_KEY: KeySpec = KeySpec {
     provider: "xAI",
     section: "xai",
     env_vars: &XAI_API_KEY_ENV_VARS,
+    credential: None,
 };
 
 /// xAI Grok speech-to-text: a cloud batch engine. The finished recording is
@@ -68,6 +71,12 @@ impl Default for XaiConfig {
 }
 
 impl XaiConfig {
+    /// The settings a config without an `[xai]` table runs on.
+    pub fn defaults() -> &'static Self {
+        static DEFAULTS: std::sync::OnceLock<XaiConfig> = std::sync::OnceLock::new();
+        DEFAULTS.get_or_init(Self::default)
+    }
+
     /// The API key the engine uses, and where it came from. The transcriber,
     /// `voxtype doctor` and `voxtype info engines` all decide through this.
     pub fn resolve_api_key(&self) -> Result<ApiKey, KeyError> {
@@ -104,6 +113,26 @@ impl XaiConfig {
             .map(str::trim)
             .filter(|url| !url.is_empty())
             .unwrap_or(XAI_DEFAULT_ENDPOINT)
+    }
+}
+
+impl EngineSection for XaiConfig {
+    fn model(&self) -> &str {
+        XaiConfig::model(self)
+    }
+    fn set_model(&mut self, _model: &str) {}
+    fn language(&self) -> EngineLanguage<'_> {
+        match XaiConfig::language(self) {
+            Some(code) => EngineLanguage::Fixed(code),
+            None => EngineLanguage::Open,
+        }
+    }
+    fn set_language(&mut self, language: &str, key: &str) -> Result<(), String> {
+        self.language = Some(one_code(language, "xai", key)?);
+        Ok(())
+    }
+    fn api_key_file(&self) -> Option<&str> {
+        XaiConfig::api_key_file(self)
     }
 }
 

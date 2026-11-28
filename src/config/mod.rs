@@ -32,11 +32,13 @@ pub use default_config::{
     default_config_content, generated_config_content, new_config_content, DEFAULT_CONFIG,
 };
 pub use engines::credentials;
+pub(crate) use engines::EngineLanguage;
 pub use engines::{
-    openvino_driver_packages, CohereConfig, DolphinConfig, GgufConfig, MoonshineConfig,
-    OmnilingualConfig, OpenVinoConfig, ParaformerConfig, ParakeetConfig, ParakeetModelType,
-    SenseVoiceConfig, SonioxConfig, TranscriptionEngine, XaiConfig, SONIOX_REGIONS,
-    XAI_API_KEY_ENV_VARS, XAI_DEFAULT_ENDPOINT, XAI_KEY, XAI_MODEL_NAME,
+    openvino_driver_packages, CohereConfig, DolphinConfig, EngineInfo, EngineLocation,
+    EngineSection, GgufConfig, MoonshineConfig, OmnilingualConfig, OpenVinoConfig,
+    ParaformerConfig, ParakeetConfig, ParakeetModelType, SenseVoiceConfig, SonioxConfig,
+    TranscriptionEngine, XaiConfig, SONIOX_REGIONS, XAI_API_KEY_ENV_VARS, XAI_DEFAULT_ENDPOINT,
+    XAI_KEY, XAI_MODEL_NAME,
 };
 pub use history::{
     parse_app_list as parse_history_app_list, HistoryConfig, HistoryOverrides,
@@ -59,7 +61,6 @@ pub use output::{
     OutputMode,
 };
 pub use profile::{PostProcessConfig, Profile, VocabularyConfig};
-pub(crate) use root::EngineLanguage;
 pub use root::{ActiveGguf, Config, OmarchyConfig, TextLanguageSource, TrayConfig};
 pub use status::{ResolvedIcons, StatusConfig, StatusIconOverrides};
 pub use streaming::{StreamingConfig, StreamingRecoveryConfig};
