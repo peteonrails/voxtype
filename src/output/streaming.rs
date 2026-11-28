@@ -233,7 +233,7 @@ impl StreamingSession {
     /// (file output, or after a stop took the typing surface away):
     /// accumulate the delta into the partial buffer without typing anything.
     /// Such a session has no cursor to type into, but the delta still has to
-    /// be held until the next commit — partials are deltas, not a cumulative
+    /// be held until the next commit: partials are deltas, not a cumulative
     /// transcript (see `type_partial_delta`), so dropping this would silently
     /// lose whatever text was only ever seen as an unfinalized partial.
     pub fn observe_partial_delta(&mut self, new_partial: &str) {
@@ -560,7 +560,7 @@ impl StreamingSession {
     /// Counterpart to `replace_and_commit` for a session that types nothing
     /// (file output, or after a stop took the typing surface away): no real
     /// cursor to send backspace keystrokes to, but `backspace` still means
-    /// the same thing — trim that many trailing chars off the accumulated
+    /// the same thing; trim that many trailing chars off the accumulated
     /// `partial` (a plain string edit, not a keystroke) before folding the
     /// (now-truncated) partial tail plus `text` into `finalized_text`.
     ///
