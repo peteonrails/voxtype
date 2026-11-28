@@ -70,6 +70,14 @@ reqwest = { version = "0.12", default-features = false, features = ["json", "mul
 # JSON parsing (for CLI backend)
 serde_json = "1"
 
+# Local OpenAI-compatible speech-to-text API ([api]). hyper and its helpers
+# are already in the tree through reqwest; multer parses the multipart upload.
+hyper = { version = "1", features = ["server", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+http-body-util = "0.1"
+bytes = "1"
+multer = "3"
+
 # Version comparison for update checking
 semver = "1"
 
@@ -326,6 +334,8 @@ clap_mangen = "0.2"
 
 [dev-dependencies]
 dirs = "5.0"
+# Streamed request bodies in the local API tests (tests/stt_api.rs).
+reqwest = { version = "0.12", default-features = false, features = ["multipart", "stream"] }
 # Paused clock for timer tests (meeting level events).
 tokio = { version = "1", features = ["test-util"] }
 
