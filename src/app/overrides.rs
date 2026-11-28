@@ -191,7 +191,7 @@ pub(crate) fn apply_cli_overrides(config: &mut config::Config, cli: &Cli) -> Opt
                 eprintln!(
                     "Error: Invalid engine '{}'. Valid options: {}",
                     engine,
-                    voxtype::cli::ENGINE_NAMES_CSV
+                    voxtype::cli::engine_names_csv()
                 );
                 std::process::exit(1);
             }

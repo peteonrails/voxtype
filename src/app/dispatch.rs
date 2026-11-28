@@ -135,7 +135,7 @@ pub(crate) async fn dispatch(
                         eprintln!(
                             "Error: Invalid engine '{}'. Valid options: {}",
                             engine_name,
-                            voxtype::cli::ENGINE_NAMES_CSV
+                            voxtype::cli::engine_names_csv()
                         );
                         std::process::exit(1);
                     }

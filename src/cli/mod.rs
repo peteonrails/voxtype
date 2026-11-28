@@ -35,26 +35,24 @@ pub use setup::{CompositorType, SetupAction};
 /// git such as the AUR source tarball, and this module's inclusion in the
 /// build script itself — this degrades to the bare crate version.
 ///
-/// This constant lives in the CLI module for the same reason as
-/// `ENGINE_NAMES_CSV` below: `build.rs` includes this module standalone for
-/// man-page generation and cannot reach into the rest of the crate.
+/// This constant lives in the CLI module because `build.rs` includes this
+/// module standalone for man-page generation and cannot reach into the rest
+/// of the crate.
 pub const VERSION: &str = match option_env!("VOXTYPE_BUILD_VERSION") {
     Some(v) => v,
     None => env!("CARGO_PKG_VERSION"),
 };
 
 /// Comma-separated list of every transcription engine name as it appears in
-/// CLI help text.
+/// CLI help text, derived from the `TranscriptionEngine` enum.
 ///
-/// This constant lives in the CLI module — rather than being derived from
-/// `crate::config::TranscriptionEngine::names_csv()` at use sites — because
-/// `build.rs` includes this module via `#[path = "src/cli/mod.rs"] mod cli;`
-/// for man-page generation and cannot reach into `crate::config` from that
-/// context. The constant is pinned to the enum by a test in
-/// `src/config/engines/mod.rs` so a new engine variant forces this string
-/// to update or the build breaks.
-pub const ENGINE_NAMES_CSV: &str =
-    "whisper, parakeet, moonshine, sensevoice, paraformer, dolphin, omnilingual, cohere, gguf, openvino, soniox";
+/// `build.rs` and `xtask` include this module standalone for man-page
+/// generation, so `crate::TranscriptionEngine` must resolve in each of them:
+/// the library re-exports it at its root, and both of those include
+/// `src/config/engines/variants.rs` with `#[path]` next to this module.
+pub fn engine_names_csv() -> &'static str {
+    crate::TranscriptionEngine::names_csv()
+}
 
 /// Diarization backends the daemon dispatches on. Used by the CLI's
 /// `value_parser` for `--diarization` so unknown values are rejected at

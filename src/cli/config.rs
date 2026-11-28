@@ -46,7 +46,7 @@ pub enum ConfigAction {
     ///
     /// Comments and unrelated fields are preserved. Most keys need a daemon
     /// restart to take effect; the command says so when they do.
-    // Deliberately no engine list here: `ENGINE_NAMES_CSV` enumerates every
+    // Deliberately no engine list here: `engine_names_csv()` enumerates every
     // TranscriptionEngine variant, including ones `config set engine` does
     // not accept. `voxtype info engines` reports what this binary can
     // actually switch to.
