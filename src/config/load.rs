@@ -465,6 +465,24 @@ pub fn load_config(path: Option<&Path>) -> Result<Config, VoxtypeError> {
             .get_or_insert_with(AssemblyAiConfig::default)
             .endpoint = endpoint;
     }
+    if let Ok(prompt) = std::env::var("VOXTYPE_ASSEMBLYAI_STT_PROMPT") {
+        config
+            .assemblyai
+            .get_or_insert_with(AssemblyAiConfig::default)
+            .stt_prompt = Some(prompt);
+    }
+    if let Ok(instruction) = std::env::var("VOXTYPE_ASSEMBLYAI_LLM_INSTRUCTION") {
+        config
+            .assemblyai
+            .get_or_insert_with(AssemblyAiConfig::default)
+            .llm_instruction = Some(instruction);
+    }
+    if let Ok(mode) = std::env::var("VOXTYPE_ASSEMBLYAI_REWRITE_MODE") {
+        config
+            .assemblyai
+            .get_or_insert_with(AssemblyAiConfig::default)
+            .rewrite_mode = Some(mode);
+    }
     if let Ok(val) = std::env::var("VOXTYPE_RESTORE_CLIPBOARD") {
         config.output.restore_clipboard = parse_bool_env(&val);
     }

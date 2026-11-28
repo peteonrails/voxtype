@@ -334,6 +334,38 @@ pub struct Cli {
     )]
     pub assemblyai_endpoint: Option<String>,
 
+    /// Context for AssemblyAI's transcription, such as the topic or how
+    /// names are spelled, up to 6000 characters (or use
+    /// VOXTYPE_ASSEMBLYAI_STT_PROMPT)
+    #[arg(
+        long,
+        value_name = "TEXT",
+        help_heading = "AssemblyAI",
+        hide_short_help = true
+    )]
+    pub assemblyai_stt_prompt: Option<String>,
+
+    /// Replace AssemblyAI's default cleanup task, e.g. "Rewrite as a bulleted
+    /// list" (or use VOXTYPE_ASSEMBLYAI_LLM_INSTRUCTION)
+    #[arg(
+        long,
+        value_name = "TEXT",
+        help_heading = "AssemblyAI",
+        hide_short_help = true
+    )]
+    pub assemblyai_llm_instruction: Option<String>,
+
+    /// How AssemblyAI cleans up the transcript: smart (its default) or fast
+    /// (or use VOXTYPE_ASSEMBLYAI_REWRITE_MODE)
+    #[arg(
+        long,
+        value_name = "MODE",
+        value_parser = ["smart", "fast"],
+        help_heading = "AssemblyAI",
+        hide_short_help = true
+    )]
+    pub assemblyai_rewrite_mode: Option<String>,
+
     // -- Hotkey --
     /// Override hotkey (e.g., SCROLLLOCK, PAUSE, F13, MEDIA, WEV_234, EVTEST_226)
     #[arg(long, value_name = "KEY", help_heading = "Hotkey")]

@@ -341,6 +341,24 @@ pub(crate) fn apply_cli_overrides(config: &mut config::Config, cli: &Cli) -> Opt
             .get_or_insert_with(config::AssemblyAiConfig::default)
             .endpoint = endpoint.clone();
     }
+    if let Some(ref prompt) = cli.assemblyai_stt_prompt {
+        config
+            .assemblyai
+            .get_or_insert_with(config::AssemblyAiConfig::default)
+            .stt_prompt = Some(prompt.clone());
+    }
+    if let Some(ref instruction) = cli.assemblyai_llm_instruction {
+        config
+            .assemblyai
+            .get_or_insert_with(config::AssemblyAiConfig::default)
+            .llm_instruction = Some(instruction.clone());
+    }
+    if let Some(ref mode) = cli.assemblyai_rewrite_mode {
+        config
+            .assemblyai
+            .get_or_insert_with(config::AssemblyAiConfig::default)
+            .rewrite_mode = Some(mode.clone());
+    }
 
     // Audio overrides
     if let Some(ref device) = cli.audio_device {

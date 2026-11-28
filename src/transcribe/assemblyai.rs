@@ -1,11 +1,18 @@
 //! AssemblyAI Dictation API (`POST https://dictation.assemblyai.com/v1/transcribe`).
 //!
 //! A batch engine: the finished recording goes in one multipart request
-//! when recording stops. The answer carries `text`, the words as spoken,
-//! and `llm_response`, the same words with filler words and
-//! self-corrections removed and punctuation fixed. Voxtype types
+//! when recording stops. `/v1/transcribe` takes a recording held in full
+//! (up to 20 minutes, any order of parts); `/v1/transcribe/live` is for
+//! audio uploaded while it is still being recorded (up to 120 s, WAV or PCM,
+//! config first), which voxtype does not do. The answer carries `text`, the
+//! words as spoken, and `llm_response`, the same words with filler words
+//! and self-corrections removed and punctuation fixed. Voxtype types
 //! `llm_response` unless `[assemblyai] cleanup = false`, and falls back to
-//! `text` when the cleaned-up answer is empty.
+//! `text` when the rewrite failed (`llm_response` is null) or came back
+//! empty.
+//!
+//! The `config` part carries only fields the API documents: AssemblyAI
+//! refuses an unknown field with HTTP 400.
 
 use super::Transcriber;
 use crate::config::AssemblyAiConfig;
@@ -18,15 +25,18 @@ use std::time::Duration;
 /// Longest error detail from the server that reaches a message or the log.
 const DETAIL_LIMIT: usize = 300;
 
-/// Keyterms sent with one request. The Dictation API documents no limit of
-/// its own here; AssemblyAI's other APIs take up to 1000, so this stays
-/// well inside that.
-const KEYTERM_LIMIT: usize = 200;
+/// Keyterms sent with one request: the Dictation API takes up to 100
+/// terms, 8000 characters in all.
+const KEYTERM_LIMIT: usize = 100;
+const KEYTERM_CHAR_LIMIT: usize = 8000;
 
 pub struct AssemblyAiTranscriber {
     endpoint: String,
     cleanup: bool,
     language_codes: Vec<String>,
+    stt_prompt: Option<String>,
+    llm_instruction: Option<String>,
+    rewrite_mode: Option<String>,
     timeout: Duration,
     api_key: String,
     /// Vocabulary for the next request, set per recording by the daemon.
@@ -39,15 +49,20 @@ impl std::fmt::Debug for AssemblyAiTranscriber {
             .field("endpoint", &self.endpoint)
             .field("cleanup", &self.cleanup)
             .field("language_codes", &self.language_codes)
+            .field("rewrite_mode", &self.rewrite_mode)
             .field("timeout", &self.timeout)
             .finish_non_exhaustive()
     }
 }
 
 /// Check an `[assemblyai]` config the way the engine does at startup: the
-/// endpoint and the API key. Logs nothing, so `voxtype doctor` can call it.
+/// endpoint, the settings AssemblyAI would refuse, and the API key. Logs
+/// nothing, so `voxtype doctor` can call it.
 pub fn check_config(config: &AssemblyAiConfig) -> Result<(), TranscribeError> {
     checked_endpoint(&config.endpoint)?;
+    config
+        .check_settings()
+        .map_err(TranscribeError::ConfigError)?;
     config
         .resolve_api_key()
         .map(|_| ())
@@ -91,6 +106,9 @@ fn checked_endpoint(endpoint: &str) -> Result<String, TranscribeError> {
 impl AssemblyAiTranscriber {
     pub fn new(config: &AssemblyAiConfig) -> Result<Self, TranscribeError> {
         let endpoint = checked_endpoint(&config.endpoint)?;
+        config
+            .check_settings()
+            .map_err(TranscribeError::ConfigError)?;
         let api_key = config
             .resolve_api_key()
             .map_err(|e| TranscribeError::ConfigError(e.to_string()))?;
@@ -113,6 +131,9 @@ impl AssemblyAiTranscriber {
             endpoint,
             cleanup: config.cleanup,
             language_codes,
+            stt_prompt: config.stt_prompt().map(str::to_string),
+            llm_instruction: config.llm_instruction().map(str::to_string),
+            rewrite_mode: config.rewrite_mode().map(str::to_string),
             timeout: Duration::from_secs(config.timeout_secs.max(5)),
             api_key: api_key.expose().to_string(),
             active_vocabulary: Mutex::new(Vec::new()),
@@ -142,22 +163,44 @@ impl AssemblyAiTranscriber {
         Ok(buffer.into_inner())
     }
 
-    /// The optional `config` part: keyterms from the profile vocabulary and
-    /// the expected languages. `None` when there is nothing to say.
-    fn request_config(&self) -> Option<serde_json::Value> {
-        let mut terms = self
+    /// Profile vocabulary as keyterms, blanks dropped and cut to the API's
+    /// limits (100 terms, 8000 characters in all) with a warning.
+    fn keyterms(&self) -> Vec<String> {
+        let vocabulary = self
             .active_vocabulary
             .lock()
             .map(|terms| terms.clone())
             .unwrap_or_default();
-        terms.retain(|term| !term.trim().is_empty());
-        if terms.len() > KEYTERM_LIMIT {
+        let wanted = vocabulary.iter().filter(|t| !t.trim().is_empty()).count();
+        let mut terms = Vec::new();
+        let mut chars = 0;
+        for term in vocabulary
+            .iter()
+            .map(|t| t.trim())
+            .filter(|t| !t.is_empty())
+        {
+            let length = term.chars().count();
+            if terms.len() == KEYTERM_LIMIT || chars + length > KEYTERM_CHAR_LIMIT {
+                break;
+            }
+            chars += length;
+            terms.push(term.to_string());
+        }
+        if terms.len() < wanted {
             tracing::warn!(
-                "AssemblyAI: sending the first {KEYTERM_LIMIT} of {} vocabulary terms",
+                "AssemblyAI takes {KEYTERM_LIMIT} keyterms of {KEYTERM_CHAR_LIMIT} characters in \
+                 all: sending the first {} of {wanted} vocabulary terms",
                 terms.len()
             );
-            terms.truncate(KEYTERM_LIMIT);
         }
+        terms
+    }
+
+    /// The optional `config` part: keyterms from the profile vocabulary,
+    /// the expected languages, and the prompt and rewrite settings. `None`
+    /// when there is nothing to say. Only documented fields go in it.
+    fn request_config(&self) -> Option<serde_json::Value> {
+        let terms = self.keyterms();
         let mut config = serde_json::Map::new();
         if !terms.is_empty() {
             config.insert("keyterms_prompt".into(), serde_json::json!(terms));
@@ -167,6 +210,15 @@ impl AssemblyAiTranscriber {
                 "language_codes".into(),
                 serde_json::json!(self.language_codes),
             );
+        }
+        for (field, value) in [
+            ("stt_prompt", &self.stt_prompt),
+            ("llm_instruction", &self.llm_instruction),
+            ("rewrite_mode", &self.rewrite_mode),
+        ] {
+            if let Some(value) = value {
+                config.insert(field.into(), serde_json::json!(value));
+            }
         }
         (!config.is_empty()).then_some(serde_json::Value::Object(config))
     }
@@ -212,8 +264,9 @@ impl AssemblyAiTranscriber {
             .map_err(Box::new)
     }
 
-    /// The transcript to type: `llm_response` when cleaning up and it is not
-    /// empty, otherwise `text`.
+    /// The transcript to type: `llm_response` when cleaning up and it is
+    /// there, otherwise `text`. A failed rewrite still answers 200, with a
+    /// null `llm_response` and the reason in `llm_error`.
     fn pick_transcript(&self, body: &str) -> Result<String, TranscribeError> {
         let json: serde_json::Value = serde_json::from_str(body).map_err(|e| {
             TranscribeError::RemoteError(format!("Failed to parse AssemblyAI response: {e}"))
@@ -226,6 +279,12 @@ impl AssemblyAiTranscriber {
         if self.cleanup {
             if let Some(cleaned) = field("llm_response").filter(|t| !t.is_empty()) {
                 return Ok(cleaned);
+            }
+            if let Some(reason) = field("llm_error").filter(|r| !r.is_empty()) {
+                tracing::warn!(
+                    "AssemblyAI could not clean up this dictation ({reason}); typing the words \
+                     as spoken"
+                );
             }
         }
         field("text").ok_or_else(|| {
@@ -240,22 +299,56 @@ impl AssemblyAiTranscriber {
 /// A status code as a message that says what to do about it. The server's
 /// own detail is appended, shortened; it never contains the key, which
 /// travels only in the request header.
-fn status_message(code: u16, detail: &str) -> String {
+fn status_message(code: u16, body: &str) -> String {
     let what = match code {
-        400 => "AssemblyAI refused the request (check [assemblyai] language_codes)",
+        400 => {
+            "AssemblyAI refused the request settings (check [assemblyai] language_codes, \
+                stt_prompt, llm_instruction and rewrite_mode)"
+        }
         401 => "AssemblyAI rejected the API key",
         402 => "the AssemblyAI account is out of credit",
         403 => "the AssemblyAI API key has no access to the Dictation API",
-        413 => "the recording is too large for AssemblyAI",
+        413 => "the recording is too long for AssemblyAI (20 minutes at most)",
+        415 => "AssemblyAI cannot read the audio format",
         429 => "AssemblyAI rate limit reached",
+        502 | 504 => "AssemblyAI could not reach its transcription service; try again",
+        503 => "AssemblyAI is over capacity; try again shortly",
         500..=599 => "AssemblyAI had a server error",
         _ => "AssemblyAI returned an error",
     };
-    let detail = truncate(detail.trim());
+    let detail = truncate(error_detail(body).trim());
     if detail.is_empty() {
         format!("{what} (HTTP {code})")
     } else {
         format!("{what} (HTTP {code}): {detail}")
+    }
+}
+
+/// The reason in an error body. AssemblyAI answers with one of two shapes:
+/// `{"error", "error_code"}` for a malformed request and server trouble,
+/// and `{"status", "title", "detail"}` for a refused setting, the key and
+/// limits. Anything else is passed on as it came.
+fn error_detail(body: &str) -> String {
+    let Ok(json) = serde_json::from_str::<serde_json::Value>(body) else {
+        return body.to_string();
+    };
+    let text = |name: &str| {
+        json.get(name)
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+    };
+    if let Some(error) = text("error") {
+        return match text("error_code") {
+            Some(code) => format!("{error} ({code})"),
+            None => error.to_string(),
+        };
+    }
+    match (text("title"), text("detail")) {
+        (Some(title), Some(detail)) if !detail.starts_with(title) => format!("{title}: {detail}"),
+        (_, Some(detail)) => detail.to_string(),
+        (Some(title), None) => title.to_string(),
+        (None, None) => body.to_string(),
     }
 }
 
@@ -594,9 +687,105 @@ mod tests {
         let terms: Vec<String> = (0..500).map(|n| format!("term{n}")).collect();
         t.set_vocabulary(&terms);
         let config = t.request_config().unwrap();
+        assert_eq!(config["keyterms_prompt"].as_array().unwrap().len(), 100);
+
+        // Long terms stop at 8000 characters in all.
+        let long: Vec<String> = (0..50).map(|n| format!("{n:0>500}")).collect();
+        t.set_vocabulary(&long);
+        let config = t.request_config().unwrap();
+        let sent = config["keyterms_prompt"].as_array().unwrap();
+        assert_eq!(sent.len(), 16);
+        let chars: usize = sent.iter().map(|t| t.as_str().unwrap().len()).sum();
+        assert!(chars <= 8000, "{chars}");
+    }
+
+    /// The prompt and rewrite settings go in the config part under their
+    /// documented names, and nothing else is added.
+    #[test]
+    fn prompt_and_rewrite_settings_are_sent_by_their_names() {
+        let t = transcriber_with(AssemblyAiConfig {
+            stt_prompt: Some(" A talk about Hyprland. ".into()),
+            llm_instruction: Some("Rewrite as a bulleted list".into()),
+            rewrite_mode: Some("fast".into()),
+            ..Default::default()
+        });
         assert_eq!(
-            config["keyterms_prompt"].as_array().unwrap().len(),
-            KEYTERM_LIMIT
+            t.request_config().unwrap(),
+            serde_json::json!({
+                "stt_prompt": "A talk about Hyprland.",
+                "llm_instruction": "Rewrite as a bulleted list",
+                "rewrite_mode": "fast",
+            })
         );
+    }
+
+    /// A setting AssemblyAI would refuse stops the engine at startup.
+    #[test]
+    fn settings_assemblyai_refuses_stop_the_engine() {
+        let _guard = env_lock();
+        clear_key_env();
+        let config = AssemblyAiConfig {
+            api_key_file: Some(key_file("aai-test-key")),
+            rewrite_mode: Some("slow".into()),
+            ..Default::default()
+        };
+        let error = AssemblyAiTranscriber::new(&config).unwrap_err();
+        assert!(matches!(error, TranscribeError::ConfigError(_)), "{error}");
+        assert!(check_config(&config).is_err());
+    }
+
+    /// A failed rewrite answers 200 with a null llm_response: the words as
+    /// spoken are typed.
+    #[test]
+    fn a_null_llm_response_types_the_text() {
+        let (url, server) = spawn_server(
+            "200 OK",
+            r#"{"text":"it works","llm_response":null,"llm_error":"timeout"}"#,
+        );
+        let t = transcriber(&url);
+        assert_eq!(t.transcribe(&[0.1_f32; 160]).unwrap(), "it works");
+        server.join().unwrap();
+    }
+
+    /// Both error shapes reach the message: error/error_code and
+    /// status/title/detail.
+    #[test]
+    fn both_error_shapes_are_read() {
+        assert_eq!(
+            error_detail(r#"{"error":"Config must come first","error_code":"bad_request"}"#),
+            "Config must come first (bad_request)"
+        );
+        assert_eq!(
+            error_detail(r#"{"status":413,"title":"Audio Too Large","detail":"Over 20 minutes"}"#),
+            "Audio Too Large: Over 20 minutes"
+        );
+        assert_eq!(
+            error_detail(r#"{"status":401,"title":"Unauthorized","detail":"Invalid API key"}"#),
+            "Unauthorized: Invalid API key"
+        );
+        assert_eq!(error_detail("upstream down"), "upstream down");
+
+        let (url, server) = spawn_server(
+            "400 Bad Request",
+            r#"{"status":400,"title":"Bad Request","detail":"Unknown field 'others'"}"#,
+        );
+        let t = transcriber(&url);
+        let error = t.transcribe(&[0.1_f32; 160]).unwrap_err();
+        assert!(matches!(error, TranscribeError::ConfigError(_)), "{error}");
+        assert!(
+            error.to_string().contains("Unknown field 'others'"),
+            "{error}"
+        );
+        server.join().unwrap();
+
+        let (url, server) = spawn_server(
+            "503 Service Unavailable",
+            r#"{"error":"Try again later","error_code":"capacity_exceeded"}"#,
+        );
+        let t = transcriber(&url);
+        let message = t.transcribe(&[0.1_f32; 160]).unwrap_err().to_string();
+        assert!(message.contains("over capacity"), "{message}");
+        assert!(message.contains("capacity_exceeded"), "{message}");
+        server.join().unwrap();
     }
 }

@@ -1031,7 +1031,8 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
     )
     .for_engine("soniox"),
     // assemblyai. There is no `api_key`: the key comes from
-    // ASSEMBLYAI_API_KEY or the file named here, never from config.toml.
+    // ASSEMBLYAI_API_KEY, a key file or a systemd credential, never from
+    // config.toml.
     spec(
         "assemblyai.api_key_file",
         "assemblyai",
@@ -1040,7 +1041,8 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         "Engine",
         "API key file",
         "A file holding the AssemblyAI API key and nothing else. ASSEMBLYAI_API_KEY or \
-         VOXTYPE_ASSEMBLYAI_API_KEY take precedence. The key never goes in config.toml.",
+         VOXTYPE_ASSEMBLYAI_API_KEY take precedence. Unset, voxtype also reads a systemd \
+         credential and ~/.config/voxtype/keys/assemblyai. The key never goes in config.toml.",
     )
     .for_engine("assemblyai"),
     spec(
@@ -1061,7 +1063,40 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         KeyType::Int { min: 5, max: 3600 },
         "Engine",
         "Timeout",
-        "Seconds to wait for AssemblyAI to transcribe a recording.",
+        "Seconds to wait for AssemblyAI to transcribe a recording. Default 90, as \
+         AssemblyAI recommends.",
+    )
+    .for_engine("assemblyai"),
+    spec(
+        "assemblyai.stt_prompt",
+        "assemblyai",
+        "stt_prompt",
+        KeyType::String,
+        "Engine",
+        "Transcription prompt",
+        "Context for the transcription, such as the topic or how names are spelled \
+         (up to 6000 characters).",
+    )
+    .for_engine("assemblyai"),
+    spec(
+        "assemblyai.llm_instruction",
+        "assemblyai",
+        "llm_instruction",
+        KeyType::String,
+        "Engine",
+        "Cleanup instruction",
+        "Replaces AssemblyAI's default cleanup task, e.g. \"Rewrite as a bulleted list\". \
+         Unset keeps the default cleanup.",
+    )
+    .for_engine("assemblyai"),
+    spec(
+        "assemblyai.rewrite_mode",
+        "assemblyai",
+        "rewrite_mode",
+        closed(super::ASSEMBLYAI_REWRITE_MODES),
+        "Engine",
+        "Rewrite mode",
+        "How the cleanup is done: smart (AssemblyAI's default) or fast.",
     )
     .for_engine("assemblyai"),
     spec(
@@ -3527,6 +3562,9 @@ pub fn resolve(key: &str, cfg: &Config) -> Option<Json> {
         "assemblyai.api_key_file" => opt_str(aai().api_key_file.as_ref()),
         "assemblyai.cleanup" => json!(aai().cleanup),
         "assemblyai.timeout_secs" => json!(aai().timeout_secs),
+        "assemblyai.stt_prompt" => opt_str(aai().stt_prompt.as_ref()),
+        "assemblyai.llm_instruction" => opt_str(aai().llm_instruction.as_ref()),
+        "assemblyai.rewrite_mode" => opt_str(aai().rewrite_mode.as_ref()),
         "assemblyai.endpoint" => json!(aai().endpoint),
 
         "hotkey.enabled" => json!(cfg.hotkey.enabled),

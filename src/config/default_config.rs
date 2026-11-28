@@ -229,13 +229,16 @@ translate = false
 # --- AssemblyAI Dictation (cloud) ---
 # Select with the root setting: engine = "assemblyai"
 # The API key never goes in this file: set ASSEMBLYAI_API_KEY, or put the
-# key alone in a private file (chmod 600) and name it with api_key_file.
+# key alone in ~/.config/voxtype/keys/assemblyai (chmod 600).
 # The finished recording is sent to AssemblyAI when you stop recording.
 # [assemblyai]
-# api_key_file = "~/.config/voxtype/assemblyai.key"
+# api_key_file = "~/.config/voxtype/keys/assemblyai"   # the default
 # cleanup = true          # filler words and self-corrections removed
 # language_codes = []     # e.g. ["en"] or ["en", "es"]; empty lets AssemblyAI decide
-# timeout_secs = 60
+# stt_prompt = "A standup about the Hyprland port"     # context, up to 6000 characters
+# llm_instruction = "Rewrite as a bulleted list"       # replaces the default cleanup
+# rewrite_mode = "smart"  # or "fast"
+# timeout_secs = 90
 
 [output]
 # Primary output mode: "type" or "clipboard"

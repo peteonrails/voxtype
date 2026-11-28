@@ -38,7 +38,7 @@ pub use engines::{
     EngineLocation, EngineSection, GgufConfig, MoonshineConfig, OmnilingualConfig, OpenVinoConfig,
     ParaformerConfig, ParakeetConfig, ParakeetModelType, SenseVoiceConfig, SonioxConfig,
     TranscriptionEngine, ASSEMBLYAI_API_KEY_ENV_VARS, ASSEMBLYAI_DEFAULT_ENDPOINT, ASSEMBLYAI_KEY,
-    ASSEMBLYAI_MODEL_NAME, SONIOX_REGIONS,
+    ASSEMBLYAI_LANGUAGES, ASSEMBLYAI_MODEL_NAME, ASSEMBLYAI_REWRITE_MODES, SONIOX_REGIONS,
 };
 pub use history::{
     parse_app_list as parse_history_app_list, HistoryConfig, HistoryOverrides,

@@ -18,7 +18,7 @@ mod soniox;
 
 pub use assemblyai::{
     AssemblyAiConfig, ASSEMBLYAI_API_KEY_ENV_VARS, ASSEMBLYAI_DEFAULT_ENDPOINT, ASSEMBLYAI_KEY,
-    ASSEMBLYAI_MODEL_NAME,
+    ASSEMBLYAI_LANGUAGES, ASSEMBLYAI_MODEL_NAME, ASSEMBLYAI_REWRITE_MODES,
 };
 pub use cohere::CohereConfig;
 pub use dolphin::DolphinConfig;

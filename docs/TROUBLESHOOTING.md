@@ -1983,14 +1983,16 @@ model = "tiny.en"
 
 ### "AssemblyAI API key required"
 
-The daemon found no key. Either set `ASSEMBLYAI_API_KEY` (or `VOXTYPE_ASSEMBLYAI_API_KEY`) in the daemon's environment, or put the key alone in a private file and name it with `[assemblyai] api_key_file`. The systemd user service does not see variables exported in your shell, which is the usual reason a key that works in a terminal is missing from the service:
+The daemon found no key. The systemd user service does not see variables exported in your shell, which is the usual reason a key that works in a terminal is missing from the service. Put the key in the default key file, which needs no setting:
 
 ```bash
-install -m 600 /dev/null ~/.config/voxtype/assemblyai.key
-$EDITOR ~/.config/voxtype/assemblyai.key        # paste the key, save
-voxtype config set assemblyai.api_key_file "~/.config/voxtype/assemblyai.key"
+mkdir -p ~/.config/voxtype/keys
+install -m 600 /dev/null ~/.config/voxtype/keys/assemblyai
+$EDITOR ~/.config/voxtype/keys/assemblyai        # paste the key, save
 systemctl --user restart voxtype
 ```
+
+[Cloud engine API keys](CONFIGURATION.md#cloud-engine-api-keys) lists the other places voxtype looks, including a systemd credential.
 
 An `api_key` written directly in `[assemblyai]` is not read: keys stay out of `config.toml`.
 
@@ -2002,9 +2004,21 @@ An `api_key` written directly in `[assemblyai]` is not read: keys stay out of `c
 
 HTTP 401 means AssemblyAI did not accept the key, 402 that the account has no credit left, 403 that the key cannot use the Dictation API, and 429 that the account is rate limited. Check the AssemblyAI dashboard.
 
-### "AssemblyAI refused the request"
+### "AssemblyAI refused the request settings"
 
-HTTP 400 usually means a language code AssemblyAI does not support. Check `[assemblyai] language_codes`, or empty it to let AssemblyAI decide.
+HTTP 400 means AssemblyAI would not take one of the settings Voxtype sent. The message ends with AssemblyAI's own reason. Voxtype checks `language_codes`, `rewrite_mode` and the length of `stt_prompt` at startup, so the usual cause left is an `llm_instruction` AssemblyAI cannot use. Empty the setting the reason names.
+
+### "the recording is too long for AssemblyAI" or "cannot read the audio format"
+
+HTTP 413 means the recording is over 20 minutes, the Dictation API's limit. HTTP 415 should not happen, since Voxtype always sends WAV; report it if it does.
+
+### "AssemblyAI is over capacity" or "could not reach its transcription service"
+
+HTTP 503, 502 or 504: AssemblyAI's side is busy or down. Record again in a moment. Voxtype does not retry on its own.
+
+### The cleanup did not happen
+
+When AssemblyAI's cleanup fails, the request still succeeds and Voxtype types the words as spoken, with a warning in the log naming AssemblyAI's reason (`journalctl --user -u voxtype | grep AssemblyAI`).
 
 ### The typed text leaves out words I said
 
