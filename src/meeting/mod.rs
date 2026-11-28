@@ -51,6 +51,7 @@ pub mod search;
 pub mod share;
 pub mod silent_track;
 pub mod soundcheck;
+pub mod speaker_names;
 pub mod start;
 pub mod state;
 pub mod status_notice;
@@ -70,7 +71,7 @@ pub use data::{
 pub use events::{DiarizationInfo, MeetingEventHub, MeetingHudState};
 pub use export::{export_meeting, export_meeting_to_file, ExportFormat, ExportOptions};
 pub use state::{ChunkState, MeetingState};
-pub use storage::{MeetingListEntry, MeetingStorage, StorageConfig, StorageError};
+pub use storage::{MeetingListEntry, MeetingStorage, NameSource, StorageConfig, StorageError};
 
 use crate::error::{MeetingError, Result};
 use crate::output::post_process::PostProcessor;
@@ -101,6 +102,10 @@ pub struct MeetingConfig {
     /// Name the speakers of a two-person meeting from its title
     /// (`meeting.auto_label_from_title`)
     pub auto_label_from_title: bool,
+    /// Name remote speakers from the browser extension's events
+    /// (`meeting.speaker_names`); `None` when off, and for imports and
+    /// retranscriptions, which have no live events
+    pub speaker_names: Option<speaker_names::Settings>,
 }
 
 impl Default for MeetingConfig {
@@ -115,6 +120,7 @@ impl Default for MeetingConfig {
             diarization: None,
             echo_rules: echo::EchoRules::default(),
             auto_label_from_title: true,
+            speaker_names: None,
         }
     }
 }
@@ -186,6 +192,14 @@ pub fn event_channel() -> (MeetingEventSender, MeetingEventReceiver) {
     mpsc::unbounded_channel()
 }
 
+/// Wall time now, epoch ms.
+fn epoch_ms_now() -> f64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs_f64() * 1000.0)
+        .unwrap_or(0.0)
+}
+
 /// Meeting daemon for continuous transcription
 pub struct MeetingDaemon {
     config: MeetingConfig,
@@ -237,6 +251,32 @@ pub struct MeetingDaemon {
     silent_tracks: silent_track::Monitor,
     /// What the watch found since the caller last asked
     track_changes: Vec<silent_track::Change>,
+    /// Names from the browser extension, while a meeting runs with them on
+    speaker_names: Option<speaker_names::Live>,
+    /// Wall time of the first sample captured, epoch ms: zero on the
+    /// audio's own timeline
+    capture_epoch_ms: Option<f64>,
+    /// Samples received per track since the meeting started, paused ones
+    /// included, to tell when each chunk was captured
+    received: HashMap<AudioSource, u64>,
+    /// The browser extension showed more than one other person talking
+    several_people: bool,
+    /// Who the call's participant list shows, as of the last chunk named
+    roster: speaker_names::roster::Roster,
+    /// What a re-run already knows about the call's participant list, from
+    /// the events the meeting kept
+    known_roster: Option<speaker_names::roster::Roster>,
+    /// Lines put on the one remote voice of a 1:1, with the speaker the
+    /// diarizer gave them, so they can go back if a third person joins
+    kept_whole: HashMap<u32, String>,
+}
+
+/// Whether two names for the other person of a 1:1 are one person: the
+/// same name, or the same first name ("Andrew" in a title, "Andrew Smith"
+/// on the call).
+fn same_person(a: &str, b: &str) -> bool {
+    let first = |s: &str| s.split_whitespace().next().unwrap_or("").to_lowercase();
+    a.eq_ignore_ascii_case(b) || (!first(a).is_empty() && first(a) == first(b))
 }
 
 /// Who the title names as the user, when titles name speakers at all:
@@ -349,6 +389,13 @@ impl MeetingDaemon {
             announcement: None,
             silent_tracks: silent_track::Monitor::default(),
             track_changes: Vec::new(),
+            speaker_names: None,
+            capture_epoch_ms: None,
+            received: HashMap::new(),
+            several_people: false,
+            roster: Default::default(),
+            known_roster: None,
+            kept_whole: HashMap::new(),
         })
     }
 
@@ -386,6 +433,13 @@ impl MeetingDaemon {
             announcement: None,
             silent_tracks: silent_track::Monitor::default(),
             track_changes: Vec::new(),
+            speaker_names: None,
+            capture_epoch_ms: None,
+            received: HashMap::new(),
+            several_people: false,
+            roster: Default::default(),
+            known_roster: None,
+            kept_whole: HashMap::new(),
         }
     }
 
@@ -469,6 +523,29 @@ impl MeetingDaemon {
         self.own_voice_ids.clear();
         self.silent_tracks = silent_track::Monitor::new(self.config.vad_threshold);
         self.track_changes.clear();
+        self.received.clear();
+        self.several_people = false;
+        self.roster = Default::default();
+        self.known_roster = None;
+        self.kept_whole.clear();
+        self.capture_epoch_ms.get_or_insert_with(epoch_ms_now);
+        self.speaker_names = self.config.speaker_names.as_ref().map(|settings| {
+            let mut exclude = settings.exclude.clone();
+            if let Some(me) = title_labels::Me::resolve(self.config.storage.my_name.as_deref()) {
+                exclude.extend(me.names().iter().cloned());
+            }
+            exclude.sort();
+            exclude.dedup();
+            let mut live = speaker_names::Live::start(settings.events_path.clone(), exclude);
+            if let Some(dir) = self
+                .current_meeting
+                .as_ref()
+                .and_then(|m| m.metadata.storage_path.as_deref())
+            {
+                live.keep_in(dir);
+            }
+            live
+        });
 
         self.emit(MeetingEvent::Started {
             meeting_id,
@@ -522,6 +599,21 @@ impl MeetingDaemon {
         // their final sizes.
         if let Some(audio) = self.audio.take() {
             audio.finish();
+        }
+
+        // Keep the call's speaker events with the meeting, so naming can
+        // run again if the transcript is redone.
+        if let (Some(live), Some(meeting)) = (self.speaker_names.take(), &self.current_meeting) {
+            if let Some(dir) = &meeting.metadata.storage_path {
+                match live.saved() {
+                    Some(saved) => {
+                        if let Err(e) = saved.write(dir) {
+                            tracing::warn!("Failed to keep the meeting's speaker events: {}", e);
+                        }
+                    }
+                    None => speaker_names::live::remove_journal(dir),
+                }
+            }
         }
 
         // Finalize meeting
@@ -628,6 +720,25 @@ impl MeetingDaemon {
         self.current_meeting.as_ref().map(|m| m.metadata.id)
     }
 
+    /// When the meeting's first sample was captured, epoch ms. The daemon
+    /// starts capturing before the model loads, so this comes before the
+    /// meeting starts; without it the start is used.
+    pub fn set_capture_epoch(&mut self, epoch_ms: f64) {
+        self.capture_epoch_ms = Some(epoch_ms);
+    }
+
+    /// Whether the browser extension's events are reaching this meeting,
+    /// for `meeting status`; `None` with no meeting running.
+    pub fn speaker_names_status(&self) -> Option<speaker_names::Status> {
+        self.current_meeting.as_ref()?;
+        Some(
+            self.speaker_names
+                .as_ref()
+                .map(speaker_names::Live::status)
+                .unwrap_or_else(speaker_names::Status::off),
+        )
+    }
+
     /// Align all per-source timestamp offsets to the furthest-advanced source.
     ///
     /// Call this after dispatching the per-iteration chunks for all sources so
@@ -660,9 +771,12 @@ impl MeetingDaemon {
         samples: Vec<f32>,
         source: AudioSource,
     ) -> Result<Option<Vec<TranscriptSegment>>> {
-        let Some((chunk_id, segments)) = self.transcribe_track(samples, source).await? else {
+        let Some(chunk) = self.transcribe_track(samples, source).await? else {
             return Ok(None);
         };
+        let mut done = [chunk];
+        self.name_from_speaker_events(&mut done).await;
+        let [(chunk_id, segments)] = done;
         self.persist_transcript();
         self.emit(MeetingEvent::ChunkProcessed {
             chunk_id,
@@ -857,6 +971,8 @@ impl MeetingDaemon {
             }
         }
 
+        self.name_from_speaker_events(&mut done).await;
+
         for (source, reading) in readings.into_iter().flatten() {
             let Some(reading) = reading else {
                 continue;
@@ -966,6 +1082,16 @@ impl MeetingDaemon {
     /// just deleted, `SegmentUpdated` for any other change, a restored line
     /// included. Returns how many lines changed.
     pub async fn apply_segment_edits(&mut self) -> usize {
+        self.apply_segment_edits_except(&std::collections::HashSet::new())
+    }
+
+    /// [`Self::apply_segment_edits`], publishing nothing for the lines in
+    /// `unpublished`: lines of the chunk in hand, which go out whole once it
+    /// is done.
+    fn apply_segment_edits_except(
+        &mut self,
+        unpublished: &std::collections::HashSet<u32>,
+    ) -> usize {
         let Some(ref mut meeting) = self.current_meeting else {
             return 0;
         };
@@ -992,13 +1118,24 @@ impl MeetingDaemon {
         // Names given with `meeting label` since a line was sent: without
         // this, lines from before the name keep the bare ID in the saved
         // transcript and in the hello backlog a reopened view starts from.
+        // A name taken back (an automatic one the evidence stopped
+        // supporting) goes from the lines too.
+        for segment in &mut meeting.transcript.segments {
+            segment.speaker_label = None;
+        }
         meeting.transcript.apply_speaker_labels(&labels);
         meeting.transcript.apply_annotations(&annotations);
         meeting.transcript.apply_text_edits(&edits);
         meeting.transcript.apply_deletions(&deletions);
 
         let mut events = Vec::new();
+        let mut changed_lines = 0;
         for (now, was) in meeting.transcript.segments.iter().zip(&before) {
+            if unpublished.contains(&now.id) {
+                changed_lines += (now.speaker_label != was.speaker_label
+                    || now.speaker_id != was.speaker_id) as usize;
+                continue;
+            }
             if now.deleted {
                 if !was.deleted {
                     events.push(MeetingEvent::SegmentDeleted { segment_id: now.id });
@@ -1020,6 +1157,9 @@ impl MeetingDaemon {
         }
 
         if events.is_empty() {
+            if changed_lines > 0 {
+                self.persist_transcript();
+            }
             return 0;
         }
         self.persist_transcript();
@@ -1027,8 +1167,307 @@ impl MeetingDaemon {
         for event in events {
             self.emit(event);
         }
-        tracing::info!("{} transcript line(s) changed by hand", count);
+        tracing::info!("{} transcript line(s) changed", count);
         count
+    }
+
+    /// Name the remote lines of the chunk in hand from the browser
+    /// extension's events, and bring every speaker's name up to date with
+    /// what the events show so far (see [`speaker_names::apply`]). Lines
+    /// already published that change are published again; the chunk's own
+    /// lines go out with their names. Does nothing until the extension has
+    /// sent something.
+    async fn name_from_speaker_events(&mut self, done: &mut [(u32, Vec<TranscriptSegment>)]) {
+        let (Some(live), Some(meeting)) = (self.speaker_names.as_mut(), &self.current_meeting)
+        else {
+            return;
+        };
+        let new_ids: std::collections::HashSet<u32> = done
+            .iter()
+            .flat_map(|(_, segments)| segments)
+            .map(|s| s.id)
+            .collect();
+        let mut lines: Vec<speaker_names::mapping::Line> = meeting
+            .transcript
+            .segments
+            .iter()
+            .map(speaker_names::line_of)
+            .collect();
+        let mut decisions = live.decide(&lines, &new_ids);
+        if !live.heard() {
+            return;
+        }
+        if decisions.several_people && !self.several_people {
+            tracing::info!("Speaker names: the call has more than one other person");
+        }
+        self.several_people |= decisions.several_people;
+        let id = meeting.metadata.id;
+        if decisions.roster != self.roster {
+            self.note_roster(&decisions.roster);
+            self.roster = decisions.roster.clone();
+            // Lines kept on the one remote voice after a third person joined
+            // go back to the diarizer's speakers, and every key is judged
+            // again without them.
+            if self.split_after_the_pair(done, &new_ids) {
+                let (Some(live), Some(meeting)) =
+                    (self.speaker_names.as_mut(), &self.current_meeting)
+                else {
+                    return;
+                };
+                lines = meeting
+                    .transcript
+                    .segments
+                    .iter()
+                    .map(speaker_names::line_of)
+                    .collect();
+                decisions = live.decide(&lines, &Default::default());
+            }
+        }
+        match speaker_names::apply::apply(&self.storage, &id, &lines, &decisions) {
+            Ok(applied) if applied.any() => tracing::info!(
+                "Speaker names from the call: {} name(s) and {} line move(s) updated (lag {} ms)",
+                applied.labels,
+                applied.moves,
+                decisions.lag_ms
+            ),
+            Ok(_) => return,
+            Err(e) => {
+                tracing::warn!("Failed to name speakers from the call: {}", e);
+                return;
+            }
+        }
+        self.apply_segment_edits_except(&new_ids);
+        let Some(ref meeting) = self.current_meeting else {
+            return;
+        };
+        for seg in done.iter_mut().flat_map(|(_, segments)| segments) {
+            if let Some(now) = meeting.transcript.segments.iter().find(|s| s.id == seg.id) {
+                seg.speaker_id = now.speaker_id.clone();
+                seg.speaker_label = now.speaker_label.clone();
+                seg.original_speaker = now.original_speaker.clone();
+            }
+        }
+    }
+
+    /// Log what the participant list now says, and when it names someone
+    /// other than the title's other person, that it wins.
+    fn note_roster(&self, roster: &speaker_names::roster::Roster) {
+        use speaker_names::roster::Roster;
+        match roster {
+            Roster::Pair { other, until_ms } => {
+                tracing::info!(
+                    "Speaker names: the participant list shows a 1:1 with {:?}{}; \
+                     every remote voice is named after them",
+                    other,
+                    until_ms
+                        .map(|t| format!(" until a third person joined at {} s", t / 1000))
+                        .unwrap_or_default()
+                );
+                if let Some(title) = self
+                    .title_labels
+                    .as_ref()
+                    .filter(|t| !same_person(&t.other, other))
+                {
+                    tracing::info!(
+                        "Speaker names: the title names {:?} but the participant list shows \
+                         {:?}; naming from the participant list",
+                        title.other,
+                        other
+                    );
+                }
+            }
+            Roster::Crowd => {
+                tracing::info!(
+                    "Speaker names: the participant list shows more than one other person"
+                )
+            }
+            Roster::Unknown => {}
+        }
+    }
+
+    /// Who the one remote voice is, and up to when (meeting ms): a call the
+    /// participant list shows as a 1:1, until anyone else joined, or, when
+    /// the list says nothing, a 1:1 title on a call where nobody else was
+    /// seen talking. `None` when the call is not known to be a 1:1.
+    fn one_remote_voice(&self) -> Option<(String, i64)> {
+        use speaker_names::roster::Roster;
+        let roster = self
+            .known_roster
+            .as_ref()
+            .filter(|r| **r != Roster::Unknown)
+            .unwrap_or(&self.roster);
+        match roster {
+            Roster::Pair { other, until_ms } => Some((other.clone(), until_ms.unwrap_or(i64::MAX))),
+            Roster::Crowd => None,
+            Roster::Unknown => self
+                .title_labels
+                .as_ref()
+                .filter(|_| !self.several_people)
+                .map(|t| (t.other.clone(), i64::MAX)),
+        }
+    }
+
+    /// What the call's kept events say about its participant list, for a
+    /// re-run (`meeting retranscribe`) to split the remote side as the
+    /// first run would have.
+    pub fn assume_roster(&mut self, roster: speaker_names::roster::Roster) {
+        self.known_roster = Some(roster);
+    }
+
+    /// In a call known to be a 1:1, the loopback is one person, so the
+    /// diarizer's split of it is noise: `segments`, this chunk's lines, go
+    /// to the remote speaker with the most speech so far, and any other
+    /// remote speaker heard only while the call was the pair is merged into
+    /// it, with its name carried over. A speaker whose name differs from
+    /// that speaker's (the user told them apart) is left alone, and so is
+    /// anything after a third person joined. The microphone is untouched.
+    fn keep_one_remote_voice(&mut self, segments: &mut [TranscriptSegment]) {
+        use speaker_names::roster;
+        let Some((other, until)) = self.one_remote_voice() else {
+            return;
+        };
+        let Some(ref meeting) = self.current_meeting else {
+            return;
+        };
+        let id = meeting.metadata.id;
+        let before: Vec<speaker_names::mapping::Line> = meeting
+            .transcript
+            .segments
+            .iter()
+            .filter(|s| !s.deleted)
+            .map(speaker_names::line_of)
+            .collect();
+        // A remote voice the user named someone else: the call is not the
+        // 1:1 it looks like, and the user's word wins.
+        let hand = self
+            .storage
+            .get_speaker_labels_sourced(&id)
+            .unwrap_or_default();
+        let remote_keys: std::collections::HashSet<&str> = before
+            .iter()
+            .filter(|l| !l.mic)
+            .map(|l| l.key.as_str())
+            .collect();
+        if hand.iter().any(|(key, (label, source))| {
+            *source == NameSource::Hand
+                && remote_keys.contains(key.as_str())
+                && !same_person(label, &other)
+        }) {
+            return;
+        }
+        let remote = |s: &TranscriptSegment| {
+            s.source == AudioSource::Loopback && (s.start_ms as i64) < until
+        };
+        let Some(voice) = roster::speech(&before)
+            .into_iter()
+            .filter(|(_, s)| s.remote())
+            .max_by(|a, b| {
+                a.1.loopback_ms
+                    .cmp(&b.1.loopback_ms)
+                    .then_with(|| b.0.cmp(&a.0))
+            })
+            .map(|(k, _)| k)
+            .or_else(|| {
+                segments
+                    .iter()
+                    .filter(|s| remote(s))
+                    .map(TranscriptSegment::speaker_key)
+                    .find(|k| k != data::MY_SPEAKER_KEY)
+            })
+        else {
+            return;
+        };
+        for seg in segments.iter_mut().filter(|s| remote(s)) {
+            if seg.speaker_key() != voice {
+                self.kept_whole.insert(seg.id, seg.speaker_key());
+                seg.speaker_id = Some(voice.clone());
+            }
+        }
+
+        let now: Vec<speaker_names::mapping::Line> = segments
+            .iter()
+            .map(speaker_names::line_of)
+            .chain(before)
+            .collect();
+        let labels = self.storage.get_speaker_labels(&id).unwrap_or_default();
+        let same_name = |a: &str, b: &str| match (labels.get(a), labels.get(b)) {
+            (Some(x), Some(y)) => x.eq_ignore_ascii_case(y),
+            _ => true,
+        };
+        let merge: Vec<String> = roster::speech(&now)
+            .into_iter()
+            .filter(|(k, s)| {
+                *k != voice && s.remote() && s.last_start_ms < until && same_name(k, &voice)
+            })
+            .map(|(k, _)| k)
+            .collect();
+        for key in merge {
+            tracing::info!(
+                "The call is a 1:1, so {} is the same remote voice as {}",
+                key,
+                voice
+            );
+            self.rename_speaker(&key, &voice);
+        }
+    }
+
+    /// Give the lines [`Self::keep_one_remote_voice`] moved back to the
+    /// diarizer's speakers when they come after the 1:1 ended (or the call
+    /// turned out never to be one). `done` is the chunk in hand, whose lines
+    /// (`unpublished`) go out later; earlier lines are published again.
+    /// Returns whether any line moved.
+    fn split_after_the_pair(
+        &mut self,
+        done: &mut [(u32, Vec<TranscriptSegment>)],
+        unpublished: &std::collections::HashSet<u32>,
+    ) -> bool {
+        let until = self.one_remote_voice().map_or(i64::MIN, |(_, until)| until);
+        let Some(ref mut meeting) = self.current_meeting else {
+            return false;
+        };
+        let mut events = Vec::new();
+        let mut restored = 0;
+        for seg in &mut meeting.transcript.segments {
+            if (seg.start_ms as i64) < until {
+                continue;
+            }
+            let Some(key) = self.kept_whole.remove(&seg.id) else {
+                continue;
+            };
+            restored += 1;
+            match seg.original_speaker {
+                // Moved by hand: only the speaker it came from changes.
+                Some(ref mut original) => *original = key,
+                None => {
+                    seg.speaker_id = Some(key);
+                    seg.speaker_label = None;
+                }
+            }
+            if let Some(copy) = done
+                .iter_mut()
+                .flat_map(|(_, segments)| segments)
+                .find(|c| c.id == seg.id)
+            {
+                copy.speaker_id = seg.speaker_id.clone();
+                copy.speaker_label = seg.speaker_label.clone();
+                copy.original_speaker = seg.original_speaker.clone();
+            }
+            if !unpublished.contains(&seg.id) {
+                events.push(MeetingEvent::SegmentUpdated {
+                    segment: seg.clone(),
+                });
+            }
+        }
+        if restored > 0 {
+            tracing::info!(
+                "Speaker names: the call is no longer a 1:1; {} remote line(s) go back to the diarizer's speakers",
+                restored
+            );
+        }
+        for event in events {
+            self.emit(event);
+        }
+        restored > 0
     }
 
     /// Name the speakers the title names (see [`title_labels`]) among
@@ -1076,11 +1515,19 @@ impl MeetingDaemon {
             return;
         };
         let id = meeting.metadata.id;
-        let pairs =
-            title_labels::assignments(labels, meeting.transcript.segments.iter().chain(new));
+        let several = self.several_people;
+        let pairs: Vec<(String, String)> =
+            title_labels::assignments(labels, meeting.transcript.segments.iter().chain(new))
+                .into_iter()
+                // The call has more people than the title names.
+                .filter(|(key, _)| !several || key == data::MY_SPEAKER_KEY)
+                .collect();
         let mut earlier = false;
         for (key, label) in pairs {
-            match self.storage.label_speaker_if_unlabeled(&id, &key, &label) {
+            match self
+                .storage
+                .label_speaker_if_unlabeled(&id, &key, &label, NameSource::Title)
+            {
                 Ok(true) => {
                     tracing::info!("Named {} as {} from the meeting title", key, label);
                     earlier |= meeting
@@ -1130,6 +1577,14 @@ impl MeetingDaemon {
         samples: Vec<f32>,
         source: AudioSource,
     ) -> Result<Option<(u32, Vec<TranscriptSegment>)>> {
+        // When this chunk was captured: its samples follow the ones before
+        // it, paused ones included, from the first sample captured.
+        let received = self.received.entry(source).or_insert(0);
+        let captured_from = self.capture_epoch_ms.map(|epoch| {
+            epoch + *received as f64 * 1000.0 / ChunkConfig::default().sample_rate as f64
+        });
+        *received += samples.len() as u64;
+
         if !self.state.is_active() {
             return Ok(None);
         }
@@ -1159,6 +1614,17 @@ impl MeetingDaemon {
             (samples.len() as f64 / chunk_config.sample_rate as f64 * 1000.0) as u64;
         if let Some(offset) = self.source_offsets.get_mut(&source) {
             *offset += audio_duration_ms;
+        }
+        // The browser's events are read against the loopback's timeline,
+        // which the remote lines are on.
+        if let (Some(live), Some(from), AudioSource::Loopback) =
+            (self.speaker_names.as_mut(), captured_from, source)
+        {
+            live.anchor(from, start_offset_ms as i64);
+            live.anchor(
+                from + audio_duration_ms as f64,
+                (start_offset_ms + audio_duration_ms) as i64,
+            );
         }
 
         let mut processor = ChunkProcessor::new(chunk_config, transcriber.clone())
@@ -1243,6 +1709,7 @@ impl MeetingDaemon {
                 }
                 self.rename_speaker(&from, &to);
             }
+            self.keep_one_remote_voice(&mut result.segments);
         }
 
         self.label_from_title(&result.segments).await;
@@ -2734,6 +3201,451 @@ mod tests {
         assert_eq!(live, saved);
     }
 
+    // ------------------------------------------------ speaker names
+
+    /// The wall time, epoch ms, the tests' meetings started capturing at.
+    const CAPTURE_EPOCH: f64 = 1_800_000_000_000.0;
+
+    /// Append one indicator event as the native messaging host writes it:
+    /// `at_ms` after capture started, the names lit, the user marked.
+    fn speaker_event(path: &std::path::Path, at_ms: f64, active: &[&str]) {
+        speaker_event_on(path, at_ms, active, (7, 0, None));
+    }
+
+    /// [`speaker_event`] from a given tab and frame, showing a meeting code.
+    fn speaker_event_on(
+        path: &std::path::Path,
+        at_ms: f64,
+        active: &[&str],
+        (tab, frame, meeting): (u32, u32, Option<&str>),
+    ) {
+        use std::io::Write;
+        let line = serde_json::json!({
+            "kind": "speaker", "source": "zoom-web", "t": CAPTURE_EPOCH + at_ms,
+            "active": active, "roster": ["Ana", "Ben", "Cleo", "Pete"], "self": "Pete",
+            "confidence": 0.85, "tab": tab, "frame": frame, "meeting": meeting,
+            "rt": CAPTURE_EPOCH + at_ms + 60.0,
+        });
+        let mut f = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+            .unwrap();
+        writeln!(f, "{line}").unwrap();
+    }
+
+    /// A meeting that names speakers from `events`, with every remote voice
+    /// in one diarized cluster ("Remote"), as simple diarization has it.
+    async fn naming_harness(events: std::path::PathBuf) -> Harness {
+        let mut h = harness_with(|c| {
+            c.speaker_names = Some(speaker_names::Settings {
+                events_path: events,
+                exclude: vec![],
+            })
+        })
+        .await;
+        h.daemon.set_capture_epoch(CAPTURE_EPOCH);
+        h
+    }
+
+    fn shown_lines(h: &Harness) -> Vec<(String, String)> {
+        h.saved()
+            .transcript
+            .segments
+            .iter()
+            .map(|s| (s.speaker_display(), s.format_timestamp()))
+            .collect()
+    }
+
+    fn line_at(h: &Harness, secs: u64) -> TranscriptSegment {
+        h.saved()
+            .transcript
+            .segments
+            .into_iter()
+            .find(|s| s.start_ms / 1000 <= secs && secs < s.end_ms.div_ceil(1000))
+            .unwrap_or_else(|| panic!("no line at {secs}s"))
+    }
+
+    /// The whole live path: events from a file, lines named as their chunk
+    /// is finalized, the user's own edits kept, a pause that the clock
+    /// follows, and the events kept with the meeting for a re-run.
+    #[tokio::test]
+    async fn the_browser_extension_names_remote_lines_as_they_arrive() {
+        let dir = tempfile::tempdir().unwrap();
+        let events = dir.path().join("meeting-speakers.ndjson");
+        // From before the meeting: never read.
+        speaker_event(&events, 2_640.0, &["Zed"]);
+        let mut h = naming_harness(events.clone()).await;
+
+        // Chunk 1 (0-30 s): Ana, Ben and Cleo take turns on the loopback,
+        // the user talks on the mic. Zoom lights each ~640 ms in.
+        for (at, who) in [
+            (2_640.0, "Ana"),
+            (10_640.0, "Ben"),
+            (18_640.0, "Cleo"),
+            (24_640.0, "Pete"),
+        ] {
+            speaker_event(&events, at, &[who]);
+        }
+        h.pair(&[(24.0, 28.0)], &[(2.0, 7.0), (10.0, 15.0), (18.0, 23.0)])
+            .await;
+        assert_eq!(line_at(&h, 4).speaker_display(), "Ana");
+        assert_eq!(line_at(&h, 12).speaker_display(), "Ben");
+        assert_eq!(line_at(&h, 20).speaker_display(), "Cleo");
+        assert_eq!(line_at(&h, 25).speaker_key(), "You", "the user stays You");
+        assert!(!shown_lines(&h).iter().any(|(n, _)| n == "Pete"));
+        // The live feed got the names with the lines, not after them.
+        let mut live = Vec::new();
+        while let Ok(event) = h.events.try_recv() {
+            if let MeetingEvent::ChunkProcessed { segments, .. } = event {
+                live.extend(segments.iter().map(|s| s.speaker_display()));
+            }
+        }
+        assert_eq!(live, ["You", "Ana", "Ben", "Cleo"]);
+        let status = h.daemon.speaker_names_status().unwrap();
+        assert_eq!(status.state, speaker_names::live::State::Connected);
+        assert_eq!(status.source.as_deref(), Some("zoom-web"));
+        assert_eq!(status.people, 3);
+
+        // The user moves Ben's line to Dana and renames Cleo.
+        let cli = MeetingStorage::open(h.config.storage.clone()).unwrap();
+        let id = cli.resolve_meeting_id("latest").unwrap();
+        let ben = line_at(&h, 12).id;
+        cli.reassign_segment(&id, ben, "Dana", false).unwrap();
+        cli.set_speaker_label(&id, "Cleo", "Cleo Smith").unwrap();
+        h.daemon.apply_segment_edits().await;
+
+        // Chunk 2 is paused: its audio and the Zed event during it count
+        // for nothing.
+        h.daemon.pause().await.unwrap();
+        speaker_event(&events, 35_000.0, &["Zed"]);
+        h.pair(&[], &[(2.0, 7.0)]).await;
+        h.daemon.resume().await.unwrap();
+
+        // Chunk 3, captured 60-90 s after the start but 30-60 s into the
+        // meeting: Ben, then Cleo again.
+        speaker_event(&events, 62_640.0, &["Ben"]);
+        speaker_event(&events, 70_640.0, &["Cleo"]);
+        h.pair(&[], &[(2.0, 7.0), (10.0, 15.0)]).await;
+        assert_eq!(line_at(&h, 34).speaker_display(), "Ben");
+        assert_eq!(line_at(&h, 42).speaker_display(), "Cleo Smith");
+        // The user's edits held.
+        assert_eq!(line_at(&h, 12).speaker_display(), "Dana");
+        assert_eq!(line_at(&h, 20).speaker_display(), "Cleo Smith");
+        assert!(!shown_lines(&h).iter().any(|(n, _)| n == "Zed"));
+
+        // Stopped, the events stay with the meeting, and naming again (as
+        // after `meeting retranscribe`) changes nothing the user did.
+        h.daemon.stop().await.unwrap();
+        let folder = h.folder();
+        assert!(folder.join(speaker_names::live::SAVED_FILE).exists());
+        let before = shown_lines(&h);
+        let again = speaker_names::rerun_stored(&cli, &id, &[]).unwrap();
+        assert!(again.is_some());
+        assert_eq!(shown_lines(&h), before);
+    }
+
+    /// Zoom reloads mid-call into a new tab and frame. The new page's events
+    /// carry on the same call, so the rest of the call is still named
+    /// though the old page sent more.
+    #[tokio::test]
+    async fn names_survive_a_reload_of_the_call_page() {
+        let dir = tempfile::tempdir().unwrap();
+        let events = dir.path().join("meeting-speakers.ndjson");
+        let mut h = naming_harness(events.clone()).await;
+        let call = Some("85173157171");
+        for (at, who) in [(2_640.0, "Ana"), (10_640.0, "Ben"), (18_640.0, "Cleo")] {
+            speaker_event_on(&events, at, &[who], (7, 0, call));
+        }
+        h.pair(&[], &[(2.0, 7.0), (10.0, 15.0), (18.0, 23.0)]).await;
+        assert_eq!(line_at(&h, 12).speaker_display(), "Ben");
+
+        // The reloaded page: a new tab, its first event before the URL
+        // shows the meeting ID.
+        speaker_event_on(&events, 32_640.0, &["Cleo"], (9, 3, None));
+        speaker_event_on(&events, 40_640.0, &["Ben"], (9, 3, call));
+        h.pair(&[], &[(2.0, 7.0), (10.0, 15.0)]).await;
+        assert_eq!(line_at(&h, 34).speaker_display(), "Cleo");
+        assert_eq!(line_at(&h, 42).speaker_display(), "Ben");
+    }
+
+    /// A meeting that never stops (the daemon crashed) has its events in
+    /// its folder all the same, so `meeting retranscribe` can name its
+    /// lines again.
+    #[tokio::test]
+    async fn a_meeting_that_never_stopped_keeps_its_speaker_events() {
+        let dir = tempfile::tempdir().unwrap();
+        let events = dir.path().join("meeting-speakers.ndjson");
+        let mut h = naming_harness(events.clone()).await;
+        for (at, who) in [(2_640.0, "Ana"), (10_640.0, "Ben"), (18_640.0, "Cleo")] {
+            speaker_event(&events, at, &[who]);
+        }
+        h.pair(&[], &[(2.0, 7.0), (10.0, 15.0), (18.0, 23.0)]).await;
+        let folder = h.folder();
+        assert!(folder.join(speaker_names::live::JOURNAL_FILE).exists());
+        assert!(!folder.join(speaker_names::live::SAVED_FILE).exists());
+
+        // The daemon dies here. What it named live is undone, as a
+        // retranscribe's fresh lines would be.
+        let cli = MeetingStorage::open(h.config.storage.clone()).unwrap();
+        let id = cli.resolve_meeting_id("latest").unwrap();
+        for seg in h.saved().transcript.segments {
+            cli.set_auto_segment_speaker(&id, seg.id, None, NameSource::SpeakerEvents)
+                .unwrap();
+        }
+        assert_ne!(line_at(&h, 12).speaker_display(), "Ben");
+
+        let again = speaker_names::rerun_stored(&cli, &id, &[]).unwrap();
+        assert!(again.is_some_and(|a| a.any()));
+        assert_eq!(line_at(&h, 4).speaker_display(), "Ana");
+        assert_eq!(line_at(&h, 12).speaker_display(), "Ben");
+        assert_eq!(line_at(&h, 20).speaker_display(), "Cleo");
+
+        // A clean stop replaces the journal with the whole file.
+        h.daemon.stop().await.unwrap();
+        assert!(folder.join(speaker_names::live::SAVED_FILE).exists());
+        assert!(!folder.join(speaker_names::live::JOURNAL_FILE).exists());
+    }
+
+    /// No extension, no file: nothing is named and nothing fails, and once
+    /// the file appears mid-meeting its events are used.
+    #[tokio::test]
+    async fn without_the_extension_nothing_changes_until_it_connects() {
+        let dir = tempfile::tempdir().unwrap();
+        let events = dir.path().join("later").join("meeting-speakers.ndjson");
+        let mut h = naming_harness(events.clone()).await;
+        h.pair(&[], &[(2.0, 7.0)]).await;
+        assert_eq!(line_at(&h, 4).speaker_display(), "Remote");
+        let status = h.daemon.speaker_names_status().unwrap();
+        assert_eq!(status.state, speaker_names::live::State::Waiting);
+        assert!(status
+            .describe(0)
+            .contains("waiting for the browser extension"));
+
+        std::fs::create_dir_all(events.parent().unwrap()).unwrap();
+        speaker_event(&events, 32_640.0, &["Ana"]);
+        h.pair(&[], &[(2.0, 7.0)]).await;
+        assert_eq!(line_at(&h, 34).speaker_display(), "Ana");
+        // The line from before the extension connected was judged then and
+        // never moved; it shows Ana only because the one remote voice so
+        // far is Ana's.
+        let early = line_at(&h, 4);
+        assert_eq!(early.speaker_key(), "Remote");
+        assert!(early.original_speaker.is_none());
+    }
+
+    /// `speaker_names = "off"`: the file is never read.
+    #[tokio::test]
+    async fn turned_off_the_extension_is_ignored() {
+        let dir = tempfile::tempdir().unwrap();
+        let events = dir.path().join("meeting-speakers.ndjson");
+        let mut h = harness().await;
+        h.daemon.set_capture_epoch(CAPTURE_EPOCH);
+        speaker_event(&events, 2_640.0, &["Ana"]);
+        h.pair(&[], &[(2.0, 7.0)]).await;
+        assert_eq!(line_at(&h, 4).speaker_display(), "Remote");
+        assert_eq!(
+            h.daemon.speaker_names_status().unwrap().state,
+            speaker_names::live::State::Off
+        );
+    }
+
+    /// With several people on the call, a two-person title stops naming
+    /// every remote voice; the user's side keeps the title's name.
+    #[tokio::test]
+    async fn several_people_on_the_call_outrank_a_two_person_title() {
+        let dir = tempfile::tempdir().unwrap();
+        let events = dir.path().join("meeting-speakers.ndjson");
+        let mut h = naming_harness(events.clone()).await;
+        h.daemon.me = Some(title_labels::Me::named(&["Pete Jackson"]));
+        assert!(h.daemon.retitle("Pete <> Andrew sync", None).await);
+        h.pair(&[(24.0, 28.0)], &[(2.0, 7.0)]).await;
+        assert_eq!(line_at(&h, 4).speaker_display(), "Andrew");
+
+        speaker_event(&events, 32_640.0, &["Ana"]);
+        speaker_event(&events, 40_640.0, &["Ben"]);
+        h.pair(&[(24.0, 28.0)], &[(2.0, 7.0), (10.0, 15.0), (20.0, 21.0)])
+            .await;
+        assert_eq!(line_at(&h, 34).speaker_display(), "Ana");
+        assert_eq!(line_at(&h, 42).speaker_display(), "Ben");
+        // A line too short to judge no longer carries the title's name.
+        assert_eq!(line_at(&h, 50).speaker_display(), "Remote");
+        assert_eq!(line_at(&h, 55).speaker_display(), "Pete Jackson");
+    }
+
+    /// Append one state event as the extension sends it while a screen
+    /// share holds Zoom's frame: nobody lit, `share` set, and only
+    /// `speaker` events carrying the roster.
+    fn shared_event(path: &std::path::Path, at_ms: f64, roster: Option<&[&str]>) {
+        use std::io::Write;
+        let mut line = serde_json::json!({
+            "kind": if roster.is_some() { "speaker" } else { "heartbeat" },
+            "source": "zoom-web", "t": CAPTURE_EPOCH + at_ms, "active": [],
+            "share": true, "view": "speaker", "confidence": 0.85, "tab": 7, "frame": 0,
+            "meeting": "85173157171", "rt": CAPTURE_EPOCH + at_ms + 60.0,
+        });
+        if let Some(roster) = roster {
+            line["roster"] = serde_json::json!(roster);
+        }
+        let mut f = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+            .unwrap();
+        writeln!(f, "{line}").unwrap();
+    }
+
+    /// A meeting that names speakers from `events` with the user as Pete
+    /// Jackson, hybrid-diarized with a new remote voice every chunk: the
+    /// diarizer over-splitting one remote voice, as on the 2026-11-21 call.
+    async fn oversplit_harness(events: std::path::PathBuf, title: &str) -> Harness {
+        let mut h = harness_with(|c| {
+            c.speaker_names = Some(speaker_names::Settings {
+                events_path: events,
+                exclude: vec!["Pete Jackson".into()],
+            })
+        })
+        .await;
+        h.daemon.diarizer = Some(Box::new(diarization::hybrid::HybridDiarizer::new(
+            Box::new(NewVoicePerChunk(AtomicU32::new(0))),
+        )));
+        h.daemon.me = Some(title_labels::Me::named(&["Pete Jackson"]));
+        assert!(h.daemon.retitle(title, None).await);
+        h.daemon.set_capture_epoch(CAPTURE_EPOCH);
+        h
+    }
+
+    /// Each saved line as (source, speaker key, name shown).
+    fn saved_speakers(h: &Harness) -> Vec<(AudioSource, String, String)> {
+        h.saved()
+            .transcript
+            .segments
+            .iter()
+            .map(|s| (s.source, s.speaker_key(), s.speaker_display()))
+            .collect()
+    }
+
+    /// The 2026-11-21 call: a 1:1 where the other person shared their
+    /// screen all along, so nobody was ever lit and the title names nobody.
+    /// The participant list alone names every remote line, and the remote
+    /// voice the diarizer kept splitting ends up as one speaker.
+    #[tokio::test]
+    async fn a_shared_one_on_one_is_named_and_kept_whole_from_the_roster() {
+        let dir = tempfile::tempdir().unwrap();
+        let events = dir.path().join("meeting-speakers.ndjson");
+        let mut h = oversplit_harness(events.clone(), "TPI checkpoint").await;
+        let pair: &[&str] = &["Ana Lee (she/her)", "Pete Jackson"];
+        shared_event(&events, 500.0, Some(pair));
+        for chunk in 0..4 {
+            let start = chunk as f64 * 30_000.0;
+            shared_event(&events, start + 29_000.0, None);
+            if chunk == 2 {
+                // A name shown for 5 s, as Zoom did four times that call.
+                shared_event(
+                    &events,
+                    start + 10_000.0,
+                    Some(&[pair[0], pair[1], "Tooltip"]),
+                );
+                shared_event(&events, start + 15_000.0, Some(pair));
+            }
+            h.pair(&[(1.0, 3.0)], &[(5.0, 7.0), (12.0, 16.0)]).await;
+        }
+        h.daemon.stop().await.unwrap();
+
+        let saved = saved_speakers(&h);
+        let remote: Vec<_> = saved
+            .iter()
+            .filter(|(src, _, _)| *src == AudioSource::Loopback)
+            .collect();
+        assert_eq!(remote.len(), 8, "{saved:?}");
+        for (_, key, shown) in &remote {
+            assert_eq!(key, "Remote 1", "{saved:?}");
+            assert_eq!(shown, "Ana Lee", "{saved:?}");
+        }
+        for (_, key, _) in saved
+            .iter()
+            .filter(|(s, _, _)| *s == AudioSource::Microphone)
+        {
+            assert_eq!(key, "You");
+        }
+
+        // Named again from the kept events, as `meeting retranscribe` does,
+        // nothing changes, and a name the user gives wins.
+        let cli = MeetingStorage::open(h.config.storage.clone()).unwrap();
+        let id = cli.resolve_meeting_id("latest").unwrap();
+        cli.set_speaker_label(&id, "Remote 1", "Ana").unwrap();
+        speaker_names::rerun_stored(&cli, &id, &["Pete Jackson".to_string()]).unwrap();
+        let again = saved_speakers(&h);
+        assert!(again
+            .iter()
+            .filter(|(s, _, _)| *s == AudioSource::Loopback)
+            .all(|(_, k, n)| k == "Remote 1" && n == "Ana"));
+        assert_eq!(
+            speaker_names::stored_roster(&h.folder(), &["Pete Jackson".to_string()]).other(),
+            Some("Ana Lee")
+        );
+    }
+
+    /// The participant list outranks a title naming someone else.
+    #[tokio::test]
+    async fn the_roster_outranks_a_title_naming_someone_else() {
+        let dir = tempfile::tempdir().unwrap();
+        let events = dir.path().join("meeting-speakers.ndjson");
+        let mut h = oversplit_harness(events.clone(), "Pete <> Chris").await;
+        shared_event(&events, 500.0, Some(&["Ana Lee", "Pete Jackson"]));
+        for chunk in 0..3 {
+            shared_event(&events, chunk as f64 * 30_000.0 + 29_000.0, None);
+            h.pair(&[(1.0, 3.0)], &[(5.0, 7.0)]).await;
+        }
+        h.daemon.stop().await.unwrap();
+        let saved = saved_speakers(&h);
+        for (src, key, shown) in &saved {
+            match src {
+                AudioSource::Loopback => {
+                    assert_eq!((key.as_str(), shown.as_str()), ("Remote 1", "Ana Lee"))
+                }
+                _ => assert_eq!((key.as_str(), shown.as_str()), ("You", "Pete Jackson")),
+            }
+        }
+    }
+
+    /// A third person who stays ends the 1:1: their voice is split off and
+    /// not named after the other person.
+    #[tokio::test]
+    async fn a_third_person_joining_ends_the_one_on_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let events = dir.path().join("meeting-speakers.ndjson");
+        let mut h = oversplit_harness(events.clone(), "TPI checkpoint").await;
+        shared_event(&events, 500.0, Some(&["Ana Lee", "Pete Jackson"]));
+        for chunk in 0..4 {
+            let start = chunk as f64 * 30_000.0;
+            if chunk == 3 {
+                shared_event(
+                    &events,
+                    start + 1_000.0,
+                    Some(&["Ana Lee", "Ben Ode", "Pete Jackson"]),
+                );
+            }
+            shared_event(&events, start + 29_000.0, None);
+            h.pair(&[], &[(5.0, 7.0)]).await;
+        }
+        h.daemon.stop().await.unwrap();
+        let saved = saved_speakers(&h);
+        let shown: Vec<(&str, &str)> = saved
+            .iter()
+            .map(|(_, k, n)| (k.as_str(), n.as_str()))
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                ("Remote 1", "Ana Lee"),
+                ("Remote 1", "Ana Lee"),
+                ("Remote 1", "Ana Lee"),
+                ("Remote 4", "Remote 4"),
+            ]
+        );
+    }
+
     /// Clusters each loopback chunk as the next new voice: Auto(0), then
     /// Auto(1), standing in for ECAPA hearing a second remote speaker.
     struct NewVoicePerChunk(AtomicU32);
@@ -2981,7 +3893,8 @@ mod tests {
     }
 
     /// In a 1:1 every remote voice is the other person, so a voice the
-    /// diarizer first hears mid-meeting is named on arrival.
+    /// diarizer first hears mid-meeting is named on arrival, and kept on
+    /// the one remote speaker rather than split off as a new one.
     #[tokio::test]
     async fn a_one_to_one_title_names_every_remote_voice_as_it_appears() {
         let mut h = titled_harness("Chris <> Pete weekly").await;
@@ -2995,8 +3908,8 @@ mod tests {
                 "You: Pete Jackson",
                 "Remote: Chris",
                 "You: Pete Jackson",
-                "Remote 2: Chris",
-                "Remote 3: Chris",
+                "Remote 1: Chris",
+                "Remote 1: Chris",
             ]
         );
         h.daemon.stop().await.unwrap();
@@ -3018,8 +3931,8 @@ mod tests {
                 ("You", "Pete Jackson"),
                 ("Remote 1", "Chris"),
                 ("You", "Pete Jackson"),
-                ("Remote 2", "Chris"),
-                ("Remote 3", "Chris"),
+                ("Remote 1", "Chris"),
+                ("Remote 1", "Chris"),
             ])
         );
     }
@@ -3041,7 +3954,7 @@ mod tests {
         h.pair(&[(1.0, 3.0)], &[(5.0, 7.0)]).await;
         assert_eq!(
             live_names(&mut h.events),
-            ["You: Pete Jackson", "Remote 2: Chad"]
+            ["You: Pete Jackson", "Remote 1: Chad"]
         );
         h.daemon.stop().await.unwrap();
         let saved = h.saved();

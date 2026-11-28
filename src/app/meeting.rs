@@ -32,6 +32,7 @@ pub(crate) async fn run_meeting_command(
         diarization: None,
         echo_rules: (&config.meeting.audio).into(),
         auto_label_from_title: config.meeting.auto_label_from_title,
+        speaker_names: None,
     };
 
     match action {
@@ -48,6 +49,8 @@ pub(crate) async fn run_meeting_command(
             announcement_file,
             announcement_voice,
             announcement_volume,
+            speaker_names,
+            speaker_events,
         } => {
             let title_from_window = title.is_none() && window_title.is_some();
             let title = title.or(window_title);
@@ -69,6 +72,8 @@ pub(crate) async fn run_meeting_command(
                 language,
                 url: url.filter(|u| !u.trim().is_empty()),
                 title_from_window,
+                speaker_names,
+                speaker_events: speaker_events.map(|p| p.display().to_string()),
                 ..Default::default()
             };
             if let Err(e) = meeting::start::meeting_transcription_config(config, &options) {
@@ -426,6 +431,11 @@ pub(crate) async fn run_meeting_command(
             } else {
                 Vec::new()
             };
+            // Whether the browser extension's speaker events are arriving.
+            let speaker_names = active
+                .then(|| meeting::speaker_names::live::read_status(&config::Config::runtime_dir()))
+                .flatten();
+            let now_ms = chrono::Utc::now().timestamp_millis();
             if json {
                 let payload = serde_json::json!({
                     "active": active,
@@ -437,6 +447,15 @@ pub(crate) async fn run_meeting_command(
                         .iter()
                         .map(meeting::silent_track::SilentTrack::to_json)
                         .collect::<Vec<_>>(),
+                    "speaker_names": speaker_names.as_ref().map(|s| serde_json::json!({
+                        "state": s.state,
+                        "source": s.source,
+                        "last_event_ms": s.last_event_ms,
+                        "left": s.left,
+                        "people": s.people,
+                        "lines": s.lines,
+                        "summary": s.describe(now_ms),
+                    })),
                 });
                 println!("{}", serde_json::to_string_pretty(&payload)?);
             } else if !active {
@@ -456,6 +475,9 @@ pub(crate) async fn run_meeting_command(
                 }
                 for track in &untranscribed {
                     println!("Not transcribed: {}", track.summary());
+                }
+                if let Some(status) = &speaker_names {
+                    println!("Speaker names: {}", status.describe(now_ms));
                 }
             }
         }
@@ -732,6 +754,18 @@ pub(crate) async fn run_meeting_command(
                     println!("Chunks:   {}", meeting.metadata.chunk_count);
                     if let Some(ref url) = meeting.metadata.url {
                         println!("Link:     {}", url);
+                    }
+                    // For the meeting still recording: whether the browser
+                    // extension is naming its speakers.
+                    if meeting_is_live(&meeting.metadata.id) {
+                        if let Some(status) = meeting::speaker_names::live::read_status(
+                            &config::Config::runtime_dir(),
+                        ) {
+                            println!(
+                                "Names:    {}",
+                                status.describe(chrono::Utc::now().timestamp_millis())
+                            );
+                        }
                     }
                     println!();
                     println!("Transcript:");
@@ -1530,6 +1564,29 @@ pub(crate) async fn run_meeting_command(
             stop,
         } => {
             super::meeting_soundcheck::run_soundcheck(config, seconds, json, stop).await?;
+        }
+
+        MeetingAction::SpeakerHost {
+            events,
+            browser_args,
+        } => {
+            // Chromium passes the caller's origin first; stdout belongs to
+            // the native messaging protocol from here on.
+            let path = events.unwrap_or_else(|| {
+                meeting::speaker_names::events_path_from(&config.meeting.speaker_events_path)
+            });
+            let origin = browser_args
+                .iter()
+                .find(|a| a.starts_with("chrome-extension://"))
+                .map(String::as_str);
+            meeting::speaker_names::host::run(
+                origin,
+                std::io::stdin().lock(),
+                std::io::stdout().lock(),
+                std::io::stderr(),
+                &path,
+            )
+            .map_err(|e| anyhow::anyhow!("speaker events file {}: {}", path.display(), e))?;
         }
 
         MeetingAction::Assistant { action } => {

@@ -598,6 +598,11 @@ install_companion_binary osd-quickshell "$STAGING/usr/lib/voxtype/voxtype-osd-qu
 if [[ -f "$STAGING/usr/lib/voxtype/voxtype-osd" ]]; then
     ln -sf /usr/lib/voxtype/voxtype-osd "$STAGING/usr/bin/voxtype-osd"
 fi
+# Native messaging host for the meeting speaker browser extension: a host
+# manifest cannot pass arguments, so this wrapper runs `voxtype meeting
+# speaker-host`.
+install -Dm755 packaging/scripts/meeting-speaker-host \
+    "$STAGING/usr/lib/voxtype/meeting-speaker-host"
 
 # voxtype-audio-bridge: NDJSON sidecar that streams audio levels over a
 # UNIX socket to the Quickshell OSD. Lives in /usr/bin because the

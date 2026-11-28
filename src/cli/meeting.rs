@@ -107,6 +107,23 @@ pub enum MeetingAction {
         /// (VOXTYPE_MEETING_ANNOUNCEMENT_VOLUME), 0.5 by default.
         #[arg(long, value_name = "0.0-1.0", value_parser = super::parse_announcement_volume)]
         announcement_volume: Option<f32>,
+
+        /// Name remote speakers from the voxtype browser extension in this
+        /// meeting: auto names them whenever the extension reports who Zoom
+        /// or Google Meet on the web shows as talking, and does nothing
+        /// without it; off ignores the extension. Names you give by hand
+        /// always win. Falls back to `[meeting] speaker_names`
+        /// (VOXTYPE_MEETING_SPEAKER_NAMES), auto by default. Set the
+        /// extension up with `voxtype setup browser-extension`.
+        #[arg(long, value_name = "MODE", value_parser = PossibleValuesParser::new(super::SPEAKER_NAME_MODES))]
+        speaker_names: Option<String>,
+
+        /// The browser extension's event file to read in this meeting.
+        /// Falls back to `[meeting] speaker_events_path`
+        /// (VOXTYPE_MEETING_SPEAKER_EVENTS), else
+        /// meeting-speakers.ndjson in voxtype's runtime directory.
+        #[arg(long, value_name = "FILE")]
+        speaker_events: Option<std::path::PathBuf>,
     },
     /// Stop the current meeting
     Stop,
@@ -1053,6 +1070,24 @@ pub enum MeetingAction {
         #[arg(long, conflicts_with_all = ["seconds", "json"])]
         stop: bool,
     },
+    /// Native messaging host for the voxtype browser extension (started by
+    /// the browser, not by hand)
+    ///
+    /// Reads Chrome native messaging frames on stdin and appends each event
+    /// to the speaker events file the meeting daemon follows. Installed by
+    /// `voxtype setup browser-extension`.
+    #[command(hide = true)]
+    SpeakerHost {
+        /// The event file to append to. Falls back to `[meeting]
+        /// speaker_events_path` (VOXTYPE_MEETING_SPEAKER_EVENTS)
+        #[arg(long, value_name = "FILE")]
+        events: Option<std::path::PathBuf>,
+
+        /// What the browser passes: the calling extension's origin, and on
+        /// some platforms a parent window
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        browser_args: Vec<String>,
+    },
     /// Choose and allow the agent that answers questions and writes summaries
     #[command(after_help = "Examples:\n  \
         voxtype meeting assistant status\n  \
@@ -1288,6 +1323,68 @@ mod tests {
             parse(&["--announce", "--announcement-file", "/tmp/de.wav"]),
             (true, false, Some("/tmp/de.wav".into()))
         );
+    }
+
+    #[test]
+    fn meeting_start_speaker_names_flags() {
+        let parse = |args: &[&str]| {
+            let mut argv = vec!["voxtype", "meeting", "start"];
+            argv.extend_from_slice(args);
+            Cli::try_parse_from(argv).map(|cli| match cli.command {
+                Some(Commands::Meeting {
+                    action:
+                        MeetingAction::Start {
+                            speaker_names,
+                            speaker_events,
+                            ..
+                        },
+                }) => (speaker_names, speaker_events),
+                _ => panic!("Expected Meeting Start command"),
+            })
+        };
+        assert_eq!(parse(&[]).unwrap(), (None, None));
+        assert_eq!(
+            parse(&[
+                "--speaker-names",
+                "off",
+                "--speaker-events",
+                "/tmp/e.ndjson"
+            ])
+            .unwrap(),
+            (Some("off".into()), Some("/tmp/e.ndjson".into()))
+        );
+        assert!(parse(&["--speaker-names", "sometimes"]).is_err());
+    }
+
+    #[test]
+    fn the_speaker_host_takes_what_the_browser_passes() {
+        let cli = Cli::try_parse_from([
+            "voxtype",
+            "meeting",
+            "speaker-host",
+            "chrome-extension://objooogogofibigdcmeonejabaiahmoo/",
+            "--parent-window=0",
+        ])
+        .unwrap();
+        match cli.command {
+            Some(Commands::Meeting {
+                action:
+                    MeetingAction::SpeakerHost {
+                        events,
+                        browser_args,
+                    },
+            }) => {
+                assert_eq!(events, None);
+                assert_eq!(
+                    browser_args,
+                    [
+                        "chrome-extension://objooogogofibigdcmeonejabaiahmoo/",
+                        "--parent-window=0"
+                    ]
+                );
+            }
+            _ => panic!("Expected the speaker host"),
+        }
     }
 
     #[test]

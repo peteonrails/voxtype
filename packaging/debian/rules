@@ -100,6 +100,10 @@ override_dh_auto_install:
 		$(PKG)/usr/share/applications/voxtype-configure.desktop
 	install -D -m 755 packaging/scripts/voxtype-configure-launcher \
 		$(PKG)/usr/bin/voxtype-configure-launcher
+	# Native messaging host for the browser extension: a host manifest
+	# cannot pass arguments, so this wrapper adds them
+	install -D -m 755 packaging/scripts/meeting-speaker-host \
+		$(LIB)/meeting-speaker-host
 	# Voxtype Meetings launcher entry, and the icon both entries use
 	install -D -m 644 packaging/voxtype-meetings.desktop \
 		$(PKG)/usr/share/applications/voxtype-meetings.desktop

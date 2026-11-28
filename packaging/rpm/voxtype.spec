@@ -217,6 +217,11 @@ install -D -m 644 packaging/voxtype-configure.desktop \
 install -D -m 755 packaging/scripts/voxtype-configure-launcher \
     %{buildroot}%{_bindir}/voxtype-configure-launcher
 
+# Native messaging host for the browser extension: a host manifest cannot
+# pass arguments, so this wrapper adds them
+install -D -m 755 packaging/scripts/meeting-speaker-host \
+    %{buildroot}%{vt_libdir}/meeting-speaker-host
+
 # Voxtype Meetings launcher entry, and the icon both entries use
 install -D -m 644 packaging/voxtype-meetings.desktop \
     %{buildroot}%{_datadir}/applications/voxtype-meetings.desktop
@@ -338,6 +343,7 @@ fi
 %{vt_libdir}/voxtype-gguf-worker-vulkan
 %{vt_libdir}/voxtype-osd
 %{vt_libdir}/voxtype-osd-quickshell
+%{vt_libdir}/meeting-speaker-host
 # The symlink is created by %%posttrans, mark as ghost so rpm -V doesn't complain
 %ghost %{_bindir}/voxtype
 %{_bindir}/voxtype-osd

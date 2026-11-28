@@ -151,6 +151,12 @@ pub async fn retranscribe(
     let scratch_id = daemon
         .start_at(metadata.title.clone(), None, Some(metadata.started_at))
         .await?;
+    // A call whose participant list showed a 1:1 keeps its remote side on
+    // one speaker, as it did live.
+    let exclude = speaker_name_exclude(config);
+    if let Some(exclude) = &exclude {
+        daemon.assume_roster(crate::meeting::speaker_names::stored_roster(&dir, exclude));
+    }
 
     let total = source
         .duration_ms
@@ -213,6 +219,12 @@ pub async fn retranscribe(
             crate::meeting::title_labels::label_stored(&storage, &id, &me)?;
         }
     }
+    // Lines were renumbered and diarized afresh: name them again from the
+    // call's speaker events, when the meeting kept them. Names and moves
+    // the user made stay.
+    if let Some(exclude) = &exclude {
+        crate::meeting::speaker_names::rerun_stored(&storage, &id, exclude)?;
+    }
 
     let engine = format!("{:?}", effective.engine).to_lowercase();
     let model = effective.model_name().to_string();
@@ -241,6 +253,19 @@ pub async fn retranscribe(
         channels: source.channels.describe(),
         edits,
     })
+}
+
+/// The names the user goes by, for naming speakers from the call's events,
+/// or `None` when that naming is off.
+fn speaker_name_exclude(config: &Config) -> Option<Vec<String>> {
+    let settings = config
+        .meeting
+        .speaker_names_for(&crate::config::MeetingStartOptions::default())?;
+    let mut exclude = settings.exclude;
+    if let Some(me) = crate::meeting::title_labels::Me::resolve(config.meeting.my_name.as_deref()) {
+        exclude.extend(me.names().iter().cloned());
+    }
+    Some(exclude)
 }
 
 #[cfg(test)]
