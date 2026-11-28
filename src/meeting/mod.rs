@@ -1441,6 +1441,60 @@ mod tests {
             .then(|| out.stdout.len() as f32 / 2.0 / 16000.0)
     }
 
+    /// Wait for the audio writer a dropped daemon leaves behind to close
+    /// every retained Opus track. Decodable audio is not enough: on a
+    /// loaded host ffmpeg can still be encoding the last seconds, and a
+    /// file measured then comes up short (#1142). ffmpeg marks the last
+    /// Ogg page end-of-stream only as it closes the file.
+    fn wait_for_closed_tracks(dir: &std::path::Path, deadline: std::time::Instant) {
+        loop {
+            let open: Vec<String> = retained_audio::retained_files(dir)
+                .into_iter()
+                .map(|(_, file)| file)
+                .filter(|file| file.ends_with(".opus") && !ogg_stream_ended(&dir.join(file)))
+                .collect();
+            if open.is_empty() {
+                return;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the encoder never closed {open:?}"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+    }
+
+    /// Whether the last Ogg page in `path` has the end-of-stream flag.
+    fn ogg_stream_ended(path: &std::path::Path) -> bool {
+        let Ok(bytes) = std::fs::read(path) else {
+            return false;
+        };
+        // A page header: "OggS", version 0, then the header type flags.
+        bytes
+            .windows(4)
+            .rposition(|w| w == b"OggS")
+            .filter(|&at| bytes.get(at + 4) == Some(&0))
+            .and_then(|at| bytes.get(at + 5))
+            .is_some_and(|flags| flags & 0x04 != 0)
+    }
+
+    #[test]
+    fn only_a_closed_ogg_stream_has_ended() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("mic.opus");
+        let page = |flags: u8| {
+            let mut page = b"OggS".to_vec();
+            page.extend([0, flags]);
+            page.extend([0u8; 21]);
+            page
+        };
+        assert!(!ogg_stream_ended(&path), "a missing file");
+        std::fs::write(&path, [page(0x02), page(0)].concat()).unwrap();
+        assert!(!ogg_stream_ended(&path), "a stream still being written");
+        std::fs::write(&path, [page(0x02), page(0), page(0x04)].concat()).unwrap();
+        assert!(ogg_stream_ended(&path));
+    }
+
     fn file_names(m: &manifest::Manifest) -> Vec<&str> {
         m.files.iter().map(|f| f.name.as_str()).collect()
     }
@@ -1747,6 +1801,9 @@ mod tests {
             assert!(std::time::Instant::now() < deadline, "audio never landed");
             std::thread::sleep(std::time::Duration::from_millis(50));
         }
+        // The tail pass measures the file; a part-written one leaves the
+        // last seconds counted as untranscribed.
+        wait_for_closed_tracks(&folder, deadline);
 
         let storage = MeetingStorage::open(h.config.storage.clone()).unwrap();
         storage.interrupt_stale_meetings().unwrap();
