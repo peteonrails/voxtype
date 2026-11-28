@@ -2056,6 +2056,22 @@ Every remote setting can also be changed for one run without editing the config,
 >
 > For most users, local transcription with GPU acceleration provides better privacy, lower latency, and no ongoing costs.
 
+### Falling Back to the Local Model When Offline
+
+A remote server you can't reach (no Wi-Fi, a captive portal, a provider outage) normally fails the dictation. Turn on the local fallback to transcribe that recording on your own machine instead:
+
+```toml
+[whisper]
+mode = "remote"
+remote_provider = "groq"     # or remote_endpoint = "..."
+remote_fallback = true
+model = "base.en"            # the local model used as the fallback
+```
+
+Download the local model while you're online with `voxtype setup model`. Voxtype tries the remote server first on every recording and falls back only when it gets no usable answer: no connection, a timeout, a 5xx error, or 408/429 (busy or rate limited). A rejected key or another configuration error still fails, so you see it and can fix it.
+
+The first fallback shows a notification and loads the local model, which takes a moment. Later recordings during the same outage fall back quietly. Once the server answers again, the next outage gets a new notification. Lowering `remote_timeout_secs` (for example to 10) makes a dead connection fall back sooner, at the risk of giving up on a long recording over a slow link.
+
 ### Security Recommendations
 
 1. **Use HTTPS for non-local servers**: Voxtype warns if you configure an HTTP endpoint for non-localhost addresses, as audio would be transmitted unencrypted.

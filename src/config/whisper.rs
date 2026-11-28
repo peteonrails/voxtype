@@ -257,6 +257,15 @@ pub struct WhisperConfig {
     #[serde(default)]
     pub remote_api_key_file: Option<String>,
 
+    /// When the remote server is unreachable, transcribe the recording with
+    /// the local model (`model`) instead of failing (default: false).
+    /// Unreachable means connection, DNS, TLS and timeout failures, 5xx,
+    /// 408 and 429 answers. Other errors, such as a rejected API key, still
+    /// fail so the mistake is not hidden. The local model is loaded on the
+    /// first fallback, and a desktop notification says so once per outage.
+    #[serde(default)]
+    pub remote_fallback: bool,
+
     // --- CLI backend settings ---
     /// Path to whisper-cli binary (optional, searches PATH if not set)
     /// Used when mode = "cli"
@@ -332,6 +341,7 @@ impl Default for WhisperConfig {
             remote_path: None,
             remote_provider: None,
             remote_api_key_file: None,
+            remote_fallback: false,
             whisper_cli_path: None,
         }
     }

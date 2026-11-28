@@ -463,6 +463,16 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
     )
     .for_engine("whisper"),
     spec(
+        "whisper.remote_fallback",
+        "whisper",
+        "remote_fallback",
+        KeyType::Bool,
+        "Engine",
+        "Local fallback",
+        "When the remote server is unreachable (no connection, timeout, 5xx, 408 or 429), transcribe with the local model instead. Other errors, such as a rejected key, still fail. Off by default.",
+    )
+    .for_engine("whisper"),
+    spec(
         "whisper.remote_api_key",
         "whisper",
         "remote_api_key",
@@ -3399,6 +3409,7 @@ pub fn resolve(key: &str, cfg: &Config) -> Option<Json> {
         "whisper.remote_path" => opt_str(cfg.whisper.remote_path.as_ref()),
         "whisper.remote_provider" => opt_str(cfg.whisper.remote_provider.as_ref()),
         "whisper.remote_api_key_file" => opt_str(cfg.whisper.remote_api_key_file.as_ref()),
+        "whisper.remote_fallback" => json!(cfg.whisper.remote_fallback),
         "whisper.remote_api_key" => opt_str(cfg.whisper.remote_api_key.as_ref()),
         "whisper.remote_model" => opt_str(cfg.whisper.remote_model.as_ref()),
         "whisper.gpu_isolation" => json!(cfg.whisper.gpu_isolation),

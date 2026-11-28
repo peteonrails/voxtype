@@ -327,6 +327,11 @@ pub struct Cli {
     #[arg(long, help_heading = "Whisper", hide_short_help = true)]
     pub remote_send_auto_language: bool,
 
+    /// Transcribe locally with [whisper] model when the remote server is
+    /// unreachable (connection, timeout, 5xx, 408, 429), instead of failing
+    #[arg(long, help_heading = "Whisper", hide_short_help = true)]
+    pub remote_fallback: bool,
+
     // -- Soniox --
     /// API key for Soniox (or use SONIOX_API_KEY env var)
     #[arg(

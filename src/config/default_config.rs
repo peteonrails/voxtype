@@ -233,6 +233,11 @@ translate = false
 # endpoints treat as auto-detect. whisper.cpp's server instead falls back to its
 # own -l setting (default "en"); enable this so "auto" is sent explicitly.
 # remote_send_auto_language = true
+#
+# When the remote server can't be reached (no connection, timeout, 5xx, 408
+# or 429), transcribe with the local model set by `model` above instead of
+# failing. A rejected key or other 4xx error still fails. (default: false)
+# remote_fallback = true
 
 # --- Streaming recovery ---
 #

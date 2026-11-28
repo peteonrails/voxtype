@@ -221,6 +221,42 @@ fn read_key_file(
     Ok((key.to_string(), source))
 }
 
+/// A failed remote request, sorted by whether the server could be used at
+/// all. The opt-in local fallback (#843) acts only on [`Unreachable`].
+///
+/// [`Unreachable`]: RemoteFailure::Unreachable
+#[derive(Debug)]
+pub enum RemoteFailure {
+    /// No usable answer: DNS, connection, TLS and timeout failures, a
+    /// connection dropped mid-response, a 5xx answer, or 408 and 429,
+    /// which ask the client to come back later.
+    Unreachable(TranscribeError),
+    /// The server answered and refused the request, or the request was
+    /// never sent: a bad key, model or path (the other 4xx answers), a
+    /// reply without text, or a local audio or config problem. Falling
+    /// back on these would hide a mistake the user has to fix.
+    Refused(TranscribeError),
+}
+
+impl RemoteFailure {
+    pub fn into_error(self) -> TranscribeError {
+        match self {
+            RemoteFailure::Unreachable(e) | RemoteFailure::Refused(e) => e,
+        }
+    }
+}
+
+impl From<TranscribeError> for RemoteFailure {
+    fn from(e: TranscribeError) -> Self {
+        RemoteFailure::Refused(e)
+    }
+}
+
+/// HTTP statuses that mean "not now" rather than "not this request".
+fn status_is_unavailable(code: u16) -> bool {
+    code >= 500 || code == 408 || code == 429
+}
+
 /// What came back for a request.
 enum Reply {
     Json(serde_json::Value),
@@ -529,7 +565,7 @@ impl RemoteTranscriber {
     /// Send `samples` asking for `format`. Transport failures and 5xx
     /// answers are errors; a 4xx answer or a non-JSON body is
     /// [`Reply::Rejected`].
-    fn request(&self, samples: &[f32], format: &str) -> Result<Reply, TranscribeError> {
+    fn request(&self, samples: &[f32], format: &str) -> Result<Reply, RemoteFailure> {
         let wav_data = self.encode_wav(samples)?;
         tracing::debug!("Encoded WAV: {} bytes", wav_data.len());
         let (boundary, body) = self.build_multipart_body_as(&wav_data, format);
@@ -548,22 +584,26 @@ impl RemoteTranscriber {
             Err(ureq::Error::Status(code, resp)) => {
                 let body = resp.into_string().unwrap_or_default();
                 let message = format!("Server returned {}: {}", code, body);
-                return if (400..500).contains(&code) {
-                    Ok(Reply::Rejected(message))
+                return if status_is_unavailable(code) {
+                    Err(RemoteFailure::Unreachable(TranscribeError::RemoteError(
+                        message,
+                    )))
                 } else {
-                    Err(TranscribeError::RemoteError(message))
+                    Ok(Reply::Rejected(message))
                 };
             }
             Err(ureq::Error::Transport(t)) => {
-                return Err(TranscribeError::NetworkError(format!(
-                    "Request failed: {}",
-                    t
+                return Err(RemoteFailure::Unreachable(TranscribeError::NetworkError(
+                    format!("Request failed: {}", t),
                 )))
             }
         };
-        let text = response
-            .into_string()
-            .map_err(|e| TranscribeError::RemoteError(format!("Failed to read response: {}", e)))?;
+        let text = response.into_string().map_err(|e| {
+            RemoteFailure::Unreachable(TranscribeError::RemoteError(format!(
+                "Failed to read response: {}",
+                e
+            )))
+        })?;
         Ok(match serde_json::from_str(&text) {
             Ok(json) => Reply::Json(json),
             Err(e) => Reply::Rejected(format!("Failed to parse response: {}", e)),
@@ -583,10 +623,10 @@ impl RemoteTranscriber {
     }
 
     /// A plain `json` request, the way dictation always asks.
-    fn transcribe_json(&self, samples: &[f32]) -> Result<String, TranscribeError> {
+    fn transcribe_json(&self, samples: &[f32]) -> Result<String, RemoteFailure> {
         match self.request(samples, "json")? {
-            Reply::Json(json) => Self::reply_text(&json),
-            Reply::Rejected(message) => Err(TranscribeError::RemoteError(message)),
+            Reply::Json(json) => Ok(Self::reply_text(&json)?),
+            Reply::Rejected(message) => Err(TranscribeError::RemoteError(message).into()),
         }
     }
 
@@ -648,17 +688,12 @@ fn verbose_segments(json: &serde_json::Value, duration_secs: f32) -> Option<Vec<
     Some(out)
 }
 
-impl Transcriber for RemoteTranscriber {
-    fn set_vocabulary(&self, terms: &[String]) {
-        if let Ok(mut active) = self.active_vocabulary.lock() {
-            active.clear();
-            active.extend_from_slice(terms);
-        }
-    }
-
-    fn transcribe(&self, samples: &[f32]) -> Result<String, TranscribeError> {
+impl RemoteTranscriber {
+    /// [`Transcriber::transcribe`], with the failure sorted for the local
+    /// fallback.
+    pub fn transcribe_reporting(&self, samples: &[f32]) -> Result<String, RemoteFailure> {
         if samples.is_empty() {
-            return Err(TranscribeError::AudioFormat("Empty audio buffer".into()));
+            return Err(TranscribeError::AudioFormat("Empty audio buffer".into()).into());
         }
 
         let duration_secs = samples.len() as f32 / 16000.0;
@@ -677,12 +712,17 @@ impl Transcriber for RemoteTranscriber {
         Ok(text)
     }
 
-    /// Ask for the server's segment timestamps (`verbose_json`), once per
-    /// call while the server is known or presumed to have them. See the
-    /// module docs for how a server without them is detected and remembered.
-    fn transcribe_timed(&self, samples: &[f32]) -> Result<Vec<TimedSegment>, TranscribeError> {
+    /// [`Transcriber::transcribe_timed`], with the failure sorted for the
+    /// local fallback. Asks for the server's segment timestamps
+    /// (`verbose_json`), once per call while the server is known or
+    /// presumed to have them. See the module docs for how a server without
+    /// them is detected and remembered.
+    pub fn transcribe_timed_reporting(
+        &self,
+        samples: &[f32],
+    ) -> Result<Vec<TimedSegment>, RemoteFailure> {
         if samples.is_empty() {
-            return Err(TranscribeError::AudioFormat("Empty audio buffer".into()));
+            return Err(TranscribeError::AudioFormat("Empty audio buffer".into()).into());
         }
         let duration_secs = samples.len() as f32 / 16000.0;
         if self.verbose_supported() == Some(false) {
@@ -719,6 +759,25 @@ impl Transcriber for RemoteTranscriber {
                 Ok(one_segment(text, duration_secs))
             }
         }
+    }
+}
+
+impl Transcriber for RemoteTranscriber {
+    fn set_vocabulary(&self, terms: &[String]) {
+        if let Ok(mut active) = self.active_vocabulary.lock() {
+            active.clear();
+            active.extend_from_slice(terms);
+        }
+    }
+
+    fn transcribe(&self, samples: &[f32]) -> Result<String, TranscribeError> {
+        self.transcribe_reporting(samples)
+            .map_err(RemoteFailure::into_error)
+    }
+
+    fn transcribe_timed(&self, samples: &[f32]) -> Result<Vec<TimedSegment>, TranscribeError> {
+        self.transcribe_timed_reporting(samples)
+            .map_err(RemoteFailure::into_error)
     }
 }
 

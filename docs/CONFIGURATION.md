@@ -1638,6 +1638,43 @@ voxtype --remote-send-auto-language daemon
 
 **Environment variable:** `VOXTYPE_REMOTE_SEND_AUTO_LANGUAGE`
 
+### remote_fallback
+
+**Type:** Boolean
+**Default:** `false`
+**Required:** No
+
+When the remote server can't be reached, transcribe the recording with the local Whisper model set by [`model`](#model) instead of losing it. Off by default: with it off, an unreachable server fails the dictation as before.
+
+What counts as unreachable:
+
+- No connection: DNS failure, connection refused, TLS failure, the network is down
+- A timeout (`remote_timeout_secs`) or a connection dropped mid-answer
+- An HTTP 5xx answer, or 408 (Request Timeout) or 429 (Too Many Requests)
+
+Every other error still fails, so a mistake doesn't hide behind working dictation: a rejected key (401, 403), a wrong model or path (400, 404, 422) and the like. Fix those in the config.
+
+Voxtype tries the remote server first on every recording. The local model is loaded the first time it is needed, so it costs no memory until the first outage, and that first fallback takes as long as loading the model. After that it stays loaded until the daemon restarts, so later outages fall back without the wait. A desktop notification says the local model was used, once per outage: later fallbacks only log, and the next recording the server answers ends the outage, so a later outage is announced again.
+
+Download the local model while you're online (`voxtype setup model`); `voxtype doctor` warns when it is missing. The fallback covers dictation and meeting chunks. It works with `remote_provider` presets and custom endpoints alike.
+
+**Example:**
+```toml
+[whisper]
+mode = "remote"
+remote_provider = "groq"
+remote_fallback = true
+model = "base.en"            # used only when Groq can't be reached
+remote_timeout_secs = 10     # give up on a dead link sooner
+```
+
+**CLI override:**
+```bash
+voxtype --remote-fallback daemon
+```
+
+**Environment variable:** `VOXTYPE_REMOTE_FALLBACK`
+
 ### whisper_cli_path
 
 **Type:** String
@@ -5550,6 +5587,7 @@ Any config file setting can be overridden via environment variable. These are ap
 | `VOXTYPE_REMOTE_MODEL` | string | `whisper.remote_model` |
 | `VOXTYPE_REMOTE_TIMEOUT_SECS` | integer | `whisper.remote_timeout_secs` |
 | `VOXTYPE_REMOTE_SEND_AUTO_LANGUAGE` | bool | `whisper.remote_send_auto_language` |
+| `VOXTYPE_REMOTE_FALLBACK` | bool | `whisper.remote_fallback` |
 | `VOXTYPE_WHISPER_API_KEY` | string | `whisper.remote_api_key` |
 
 **Streaming recovery:**

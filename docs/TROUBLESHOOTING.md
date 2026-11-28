@@ -2051,6 +2051,35 @@ account and that it is the one voxtype picks up: an explicit
 `remote_api_key` or `VOXTYPE_WHISPER_API_KEY` is used before a preset's own
 variables and key files.
 
+### "Voxtype: remote transcription unreachable" notification
+
+`remote_fallback = true` is on and the remote server gave no usable
+answer, so voxtype transcribed the recording with the local model
+(`[whisper] model`) instead. The journal says why:
+
+```bash
+journalctl --user -u voxtype | grep "Remote transcription unreachable"
+```
+
+The notification appears once per outage. Voxtype keeps trying the server
+first, and logs "Remote transcription server reachable again" when it
+answers.
+
+### Dictation fails instead of falling back to the local model
+
+- `remote_fallback` is off by default. Turn it on with
+  `voxtype config set whisper.remote_fallback true` and restart voxtype.
+- Only an unreachable server falls back: no connection, a timeout, 5xx,
+  408 or 429. A 401 or 403 (rejected key), 400, 404 or 422 (wrong model,
+  path or field) still fails, because the config needs fixing. The error
+  names the status.
+- The local model must be downloaded. If it can't load, the original
+  remote error is reported and the journal says "Remote fallback could not
+  load the local model". Run `voxtype setup model` while online, or check
+  `voxtype doctor`.
+- A dead link takes up to `remote_timeout_secs` (30 by default) to fail.
+  Lower it to fall back sooner.
+
 ### Remote transcription ignores `language = "auto"` and always gives English
 
 whisper.cpp's server falls back to its own `-l` setting (English by default)

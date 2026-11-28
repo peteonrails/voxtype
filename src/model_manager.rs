@@ -33,6 +33,9 @@ pub struct ModelManager {
     max_loaded: usize,
     /// Timeout before evicting idle models
     cold_timeout: Duration,
+    /// The remote transcriber with local fallback, kept across recordings
+    /// so its local model and outage notice survive (`remote_fallback`).
+    remote_fallback: Option<Arc<dyn Transcriber>>,
 }
 
 impl ModelManager {
@@ -44,6 +47,7 @@ impl ModelManager {
             loaded_models: HashMap::new(),
             max_loaded: config.max_loaded_models,
             cold_timeout: Duration::from_secs(config.cold_model_timeout_secs),
+            remote_fallback: None,
         }
     }
 
@@ -105,12 +109,28 @@ impl ModelManager {
 
     /// Create a remote transcriber with optional runtime model override
     fn create_remote_transcriber(
-        &self,
+        &mut self,
         model_override: Option<&str>,
     ) -> Result<Arc<dyn Transcriber>, TranscribeError> {
         let mut config = self.config.clone();
         if let Some(model) = model_override {
             config.remote_model = Some(model.to_string());
+        }
+        if config.remote_fallback {
+            if model_override.is_none() {
+                if let Some(cached) = &self.remote_fallback {
+                    return Ok(cached.clone());
+                }
+            }
+            let transcriber: Arc<dyn Transcriber> =
+                Arc::new(transcribe::remote_fallback::RemoteFallbackTranscriber::new(
+                    &config,
+                    self.config_path.clone(),
+                )?);
+            if model_override.is_none() {
+                self.remote_fallback = Some(transcriber.clone());
+            }
+            return Ok(transcriber);
         }
         let transcriber = transcribe::remote::RemoteTranscriber::new(&config)?;
         Ok(Arc::new(transcriber))
@@ -201,8 +221,11 @@ impl ModelManager {
     /// is_primary flag, because the point is to discard a suspect instance
     /// rather than to reclaim memory (#643).
     pub fn drop_loaded_models(&mut self) -> usize {
-        let count = self.loaded_models.len();
+        // The remote fallback holds its own local model, which may be the
+        // one that panicked.
+        let count = self.loaded_models.len() + usize::from(self.remote_fallback.is_some());
         self.loaded_models.clear();
+        self.remote_fallback = None;
         count
     }
 
@@ -499,6 +522,37 @@ mod tests {
         assert_eq!(manager.max_loaded, 2);
         assert_eq!(manager.cold_timeout, Duration::from_secs(300));
         assert!(manager.loaded_models.is_empty());
+    }
+
+    /// The fallback keeps its loaded local model and outage notice across
+    /// recordings, so the manager hands out one instance.
+    #[test]
+    fn remote_fallback_transcriber_is_reused_across_recordings() {
+        let config = WhisperConfig {
+            mode: Some(WhisperMode::Remote),
+            remote_endpoint: Some("http://127.0.0.1:9".to_string()),
+            remote_fallback: true,
+            ..Default::default()
+        };
+        let mut manager = ModelManager::new(&config, None);
+        let first = manager.get_transcriber(None).unwrap();
+        let second = manager.get_transcriber(None).unwrap();
+        assert!(Arc::ptr_eq(&first, &second));
+        assert_eq!(manager.drop_loaded_models(), 1);
+        let third = manager.get_transcriber(None).unwrap();
+        assert!(!Arc::ptr_eq(&first, &third), "dropped after a panic");
+
+        let config = WhisperConfig {
+            remote_fallback: false,
+            ..config
+        };
+        let mut manager = ModelManager::new(&config, None);
+        let first = manager.get_transcriber(None).unwrap();
+        let second = manager.get_transcriber(None).unwrap();
+        assert!(
+            !Arc::ptr_eq(&first, &second),
+            "unchanged without the fallback"
+        );
     }
 
     #[test]

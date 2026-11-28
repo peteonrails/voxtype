@@ -324,6 +324,9 @@ pub(crate) fn apply_cli_overrides(config: &mut config::Config, cli: &Cli) -> Opt
     if cli.remote_send_auto_language {
         config.whisper.remote_send_auto_language = true;
     }
+    if cli.remote_fallback {
+        config.whisper.remote_fallback = true;
+    }
 
     // Soniox overrides
     if let Some(ref key) = cli.soniox_api_key {
@@ -612,12 +615,14 @@ mod tests {
             "--remote-timeout-secs",
             "90",
             "--remote-send-auto-language",
+            "--remote-fallback",
         ]);
         let mut config = config::Config::default();
         apply_cli_overrides(&mut config, &cli);
         assert_eq!(config.whisper.remote_path.as_deref(), Some("/inference"));
         assert_eq!(config.whisper.remote_timeout_secs, Some(90));
         assert!(config.whisper.remote_send_auto_language);
+        assert!(config.whisper.remote_fallback);
     }
 
     #[test]
@@ -630,5 +635,6 @@ mod tests {
         assert_eq!(config.whisper.remote_timeout_secs, Some(45));
         assert!(config.whisper.remote_send_auto_language);
         assert_eq!(config.whisper.remote_path, None);
+        assert!(!config.whisper.remote_fallback);
     }
 }

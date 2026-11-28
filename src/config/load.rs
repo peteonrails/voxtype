@@ -446,6 +446,9 @@ pub fn load_config(path: Option<&Path>) -> Result<Config, VoxtypeError> {
             ),
         }
     }
+    if let Ok(val) = std::env::var("VOXTYPE_REMOTE_FALLBACK") {
+        config.whisper.remote_fallback = parse_bool_env(&val);
+    }
     if let Ok(val) = std::env::var("VOXTYPE_REMOTE_SEND_AUTO_LANGUAGE") {
         config.whisper.remote_send_auto_language = parse_bool_env(&val);
     }

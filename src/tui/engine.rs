@@ -78,6 +78,7 @@ pub struct AllFields {
     pub w_remote_endpoint: Option<String>,
     pub w_remote_api_key: Option<String>,
     pub w_remote_model: Option<String>,
+    pub w_remote_fallback: bool,
 
     // Parakeet
     pub pk_model: String,
@@ -178,6 +179,7 @@ pub enum FieldId {
     WRemoteEndpoint,
     WRemoteApiKey,
     WRemoteModel,
+    WRemoteFallback,
 
     // Parakeet
     PkModel,
@@ -319,6 +321,7 @@ fn rows_for_engine_with_mode(engine: &str, whisper_mode: &str) -> Vec<FieldId> {
                     FieldId::WRemoteEndpoint,
                     FieldId::WRemoteApiKey,
                     FieldId::WRemoteModel,
+                    FieldId::WRemoteFallback,
                 ]);
             }
         }
@@ -417,6 +420,7 @@ impl EngineState {
             w_remote_endpoint: ed.get_string("whisper", "remote_endpoint"),
             w_remote_api_key: ed.get_string("whisper", "remote_api_key"),
             w_remote_model: ed.get_string("whisper", "remote_model"),
+            w_remote_fallback: ed.get_bool("whisper", "remote_fallback").unwrap_or(false),
 
             // Parakeet
             pk_model: ed
@@ -741,6 +745,13 @@ impl EngineState {
         match &f.w_remote_model {
             Some(v) if !v.is_empty() => ed.set_string("whisper", "remote_model", v),
             _ => ed.unset("whisper", "remote_model"),
+        }
+        // Written only when on, so a config that never asked for it keeps
+        // no key.
+        if f.w_remote_fallback {
+            ed.set_bool("whisper", "remote_fallback", true);
+        } else {
+            ed.unset("whisper", "remote_fallback");
         }
 
         // Parakeet — only touch the table if it already existed or the user
@@ -1095,6 +1106,7 @@ impl EngineState {
             FieldId::WFlashAttention => f.w_flash_attention = !f.w_flash_attention,
             FieldId::WOnDemandLoading => f.w_on_demand_loading = !f.w_on_demand_loading,
             FieldId::WGpuIsolation => f.w_gpu_isolation = !f.w_gpu_isolation,
+            FieldId::WRemoteFallback => f.w_remote_fallback = !f.w_remote_fallback,
             FieldId::WRemoteProvider => {
                 f.w_remote_provider = cycle_remote_provider(f.w_remote_provider.as_deref(), delta)
             }
@@ -1491,6 +1503,10 @@ fn field_label_value(state: &EngineState, fid: FieldId) -> (&'static str, String
             yesno(f.w_on_demand_loading),
         ),
         FieldId::WGpuIsolation => ("Whisper · GPU isolation", yesno(f.w_gpu_isolation)),
+        FieldId::WRemoteFallback => (
+            "Whisper · local fallback when offline",
+            yesno(f.w_remote_fallback),
+        ),
         FieldId::WRemoteProvider => (
             "Whisper · remote provider",
             match f.w_remote_provider.as_deref() {
@@ -2273,6 +2289,21 @@ fn field_guidance(state: &EngineState) -> Vec<Line<'_>> {
         FieldId::OvOnDemandLoading => on_demand_guidance("OpenVINO"),
 
         FieldId::WRemoteProvider => remote_provider_guidance(f.w_remote_provider.as_deref()),
+        FieldId::WRemoteFallback => vec![
+            heading("Whisper · local fallback when offline"),
+            Line::from(""),
+            Line::from(format!(
+                "When the remote server can't be reached (no connection, timeout, \
+                 5xx, 408 or 429), transcribe with the local model ({}) instead of \
+                 failing. A rejected key or other 4xx error still fails.",
+                f.w_model
+            )),
+            Line::from(""),
+            Line::from(
+                "The local model loads on the first fallback, and a notification \
+                 says so once per outage. Download the model while online.",
+            ),
+        ],
         FieldId::WRemoteEndpoint => vec![
             heading("Whisper · remote endpoint"),
             Line::from(""),
