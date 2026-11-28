@@ -251,3 +251,83 @@ mod tests {
         assert_eq!(bounded_async(Duration::from_secs(5), || 7).await, Some(7));
     }
 }
+
+/// How a configured device name matched an enumerated one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeviceMatch {
+    Exact,
+    CaseInsensitive,
+    Substring,
+}
+
+impl std::fmt::Display for DeviceMatch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            DeviceMatch::Exact => "exact",
+            DeviceMatch::CaseInsensitive => "case-insensitive",
+            DeviceMatch::Substring => "substring",
+        })
+    }
+}
+
+/// The device `requested` names, in order of preference: an exact match,
+/// then a case-insensitive one, then the first name containing it. The
+/// capture path and `voxtype doctor` both use this, so they agree on which
+/// device a config means.
+pub fn matching_device_index(
+    names: &[Option<String>],
+    requested: &str,
+) -> Option<(usize, DeviceMatch)> {
+    let requested_lower = requested.to_lowercase();
+    let exact = names
+        .iter()
+        .position(|name| name.as_deref() == Some(requested));
+    let insensitive = || {
+        names.iter().position(|name| {
+            name.as_ref()
+                .is_some_and(|name| name.to_lowercase() == requested_lower)
+        })
+    };
+    let substring = || {
+        names.iter().position(|name| {
+            name.as_ref()
+                .is_some_and(|name| name.to_lowercase().contains(&requested_lower))
+        })
+    };
+    exact
+        .map(|i| (i, DeviceMatch::Exact))
+        .or_else(|| insensitive().map(|i| (i, DeviceMatch::CaseInsensitive)))
+        .or_else(|| substring().map(|i| (i, DeviceMatch::Substring)))
+}
+
+#[cfg(test)]
+mod device_matching_tests {
+    use super::{matching_device_index, DeviceMatch};
+
+    #[test]
+    fn selects_exact_then_case_insensitive_then_substring() {
+        let names = vec![Some("USB Mic Pro".into()), None, Some("usb mic".into())];
+        assert_eq!(
+            matching_device_index(&names, "usb mic"),
+            Some((2, DeviceMatch::Exact))
+        );
+        assert_eq!(
+            matching_device_index(&names, "USB MIC"),
+            Some((2, DeviceMatch::CaseInsensitive))
+        );
+        assert_eq!(
+            matching_device_index(&names, "mic pro"),
+            Some((0, DeviceMatch::Substring))
+        );
+        assert_eq!(matching_device_index(&names, "missing"), None);
+    }
+
+    #[test]
+    fn an_exact_match_beats_an_earlier_case_insensitive_one() {
+        let names = vec![Some("USB MIC".into()), Some("usb mic".into())];
+        assert_eq!(
+            matching_device_index(&names, "usb mic"),
+            Some((1, DeviceMatch::Exact))
+        );
+    }
+}
