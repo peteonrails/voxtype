@@ -1131,6 +1131,21 @@ pub struct Cli {
     )]
     pub api_max_queued_requests: Option<u32>,
 
+    /// File holding the bearer key local API clients must send
+    #[arg(
+        long,
+        value_name = "FILE",
+        help_heading = "Local API",
+        hide_short_help = true,
+        long_help = "File holding the bearer key local API clients must send ([api]\n\
+        api_key_file). With a key set, every request except /healthz needs\n\
+        `Authorization: Bearer <key>`. Without one the API needs no key. The\n\
+        key can also come from VOXTYPE_LOCAL_API_KEY, the systemd credential\n\
+        voxtype-local-api-key, or ~/.config/voxtype/keys/local-api.\n\
+        Example: --api-key-file ~/.config/voxtype/keys/local-api"
+    )]
+    pub api_key_file: Option<String>,
+
     #[command(subcommand)]
     pub command: Option<Commands>,
 }
@@ -1302,6 +1317,7 @@ mod tests {
         assert_eq!(cli.api_max_upload_mb, Some(10));
         assert_eq!(cli.api_max_audio_secs, None);
         assert_eq!(cli.api_max_queued_requests, Some(0));
+        assert_eq!(cli.api_key_file, None);
 
         let cli = Cli::parse_from(["voxtype", "--api=false"]);
         assert_eq!(cli.api, Some(false));

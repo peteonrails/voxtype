@@ -17,10 +17,14 @@
 //!   starts is allowed to finish; nothing is cancelled.
 //! - Another API request transcribing: wait in a FIFO queue of at most
 //!   `[api] max_queued_requests`, then 429 with `Retry-After`.
+//!
+//! When a bearer key is configured (see [`key`]), every request except
+//! `GET /healthz` must carry it, or gets 401.
 
 mod audio;
 mod error;
 mod form;
+pub mod key;
 mod response;
 mod server;
 
@@ -33,6 +37,7 @@ use crate::transcribe::Transcriber;
 
 pub use error::ApiError;
 pub use form::ResponseFormat;
+pub use key::{ApiKey, KeyError, KeySource};
 pub use server::{adopt_or_bind, serve, Ffmpeg, ServeOptions, ServerHandle};
 
 /// The model id every client may send, whatever the daemon runs. OpenAI's

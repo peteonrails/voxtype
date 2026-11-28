@@ -12,7 +12,10 @@ use bytes::Bytes;
 use futures_util::StreamExt;
 use http_body_util::{BodyStream, Full};
 use hyper::body::Incoming;
-use hyper::header::{HeaderValue, CONTENT_LENGTH, CONTENT_TYPE, HOST, ORIGIN, RETRY_AFTER};
+use hyper::header::{
+    HeaderValue, AUTHORIZATION, CONTENT_LENGTH, CONTENT_TYPE, HOST, ORIGIN, RETRY_AFTER,
+    WWW_AUTHENTICATE,
+};
 use hyper::{Method, Request, Response, StatusCode};
 use hyper_util::rt::{TokioIo, TokioTimer};
 use serde_json::json;
@@ -20,7 +23,7 @@ use tokio::sync::Semaphore;
 
 use super::form;
 use super::response::{self, Transcript};
-use super::{audio, ApiError, Backend, BusyReason, Lease, ModelInfo, WHISPER_1};
+use super::{audio, ApiError, ApiKey, Backend, BusyReason, Lease, ModelInfo, WHISPER_1};
 use crate::config::ApiConfig;
 use crate::transcribe::{RequestHints, TimedSegment, Transcriber};
 
@@ -48,6 +51,8 @@ pub struct ServeOptions {
     pub loopback_only: bool,
     /// Where ffmpeg comes from, for formats other than WAV.
     pub ffmpeg: Ffmpeg,
+    /// The bearer key every request but `/healthz` must carry, if any.
+    pub api_key: Option<ApiKey>,
 }
 
 impl ServeOptions {
@@ -58,6 +63,9 @@ impl ServeOptions {
             max_queued_requests: api.max_queued_requests as usize,
             loopback_only: api.is_loopback(),
             ffmpeg: Ffmpeg::OnPath,
+            // Resolved by the caller: a key file that cannot be read must
+            // stop the API from starting, which this cannot do.
+            api_key: None,
         }
     }
 }
@@ -240,8 +248,20 @@ async fn handle(request: Request<Incoming>, shared: Arc<Shared>) -> Reply {
     }
     let method = request.method().clone();
     let path = request.uri().path().to_string();
+    if path != "/healthz" {
+        if let Err(error) = authorize(&request, shared.options.api_key.as_ref()) {
+            let mut reply = error_reply(&error);
+            reply
+                .headers_mut()
+                .insert(WWW_AUTHENTICATE, HeaderValue::from_static("Bearer"));
+            return reply;
+        }
+    }
     let result = match (&method, path.as_str()) {
-        (&Method::GET, "/healthz") => Ok(json_reply(StatusCode::OK, json!({ "status": "ok" }))),
+        (&Method::GET, "/healthz") => Ok(json_reply(
+            StatusCode::OK,
+            json!({ "status": "ok", "auth": shared.options.api_key.is_some() }),
+        )),
         (&Method::GET, "/v1/models") => Ok(models(&shared.backend.model())),
         (&Method::GET, p) if p.starts_with("/v1/models/") => {
             model(&shared.backend.model(), &p["/v1/models/".len()..])
@@ -286,6 +306,37 @@ fn guard(request: &Request<Incoming>, options: &ServeOptions) -> Result<(), ApiE
         }
     }
     Ok(())
+}
+
+/// With a key configured, require `Authorization: Bearer <key>`. The
+/// comparison is constant-time; see [`ApiKey::matches`].
+fn authorize(request: &Request<Incoming>, key: Option<&ApiKey>) -> Result<(), ApiError> {
+    let Some(key) = key else {
+        return Ok(());
+    };
+    let unauthorized = |message: &str| {
+        ApiError::invalid(None, "invalid_api_key", message).with_status(StatusCode::UNAUTHORIZED)
+    };
+    let header = request
+        .headers()
+        .get(AUTHORIZATION)
+        .and_then(|value| value.to_str().ok())
+        .ok_or_else(|| {
+            unauthorized(
+                "You didn't provide an API key. This server requires one in an \
+                 `Authorization: Bearer <key>` header.",
+            )
+        })?;
+    let presented = header
+        .split_once(' ')
+        .filter(|(scheme, _)| scheme.eq_ignore_ascii_case("bearer"))
+        .map(|(_, token)| token.trim())
+        .ok_or_else(|| unauthorized("The Authorization header must be `Bearer <key>`."))?;
+    if key.matches(presented) {
+        Ok(())
+    } else {
+        Err(unauthorized("Incorrect API key provided."))
+    }
 }
 
 /// Whether a `Host` header names this machine: `localhost`, a 127/8

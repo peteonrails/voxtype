@@ -6652,6 +6652,22 @@ impl Daemon {
         if !api.enabled {
             return (None, None);
         }
+        // Resolved before binding: a key the user configured but that
+        // cannot be read must keep the API closed, not open it without a key.
+        let api_key = match crate::stt_api::key::resolve(api.api_key_file.as_deref()) {
+            Ok(key) => key,
+            Err(e) => {
+                tracing::error!("Local API not started: {}", e);
+                notification::send_status(
+                    "Voxtype: local API not started",
+                    &e.to_string(),
+                    "normal",
+                    Lifetime::Millis(15000),
+                )
+                .await;
+                return (None, None);
+            }
+        };
         let (listener, adopted) = match crate::stt_api::adopt_or_bind(api) {
             Ok(bound) => bound,
             Err(e) => {
@@ -6682,6 +6698,12 @@ impl Daemon {
         if let Ok(addr) = listener.local_addr() {
             options.loopback_only = addr.ip().is_loopback();
         }
+        match &api_key {
+            Some(key) => tracing::info!("Local API requires a bearer key (from {})", key.source),
+            None => tracing::info!("Local API requires no key"),
+        }
+        let keyed = api_key.is_some();
+        options.api_key = api_key;
         match crate::stt_api::serve(listener, options, backend) {
             Ok(server) => {
                 let addr = server.local_addr();
@@ -6690,10 +6712,17 @@ impl Daemon {
                 } else {
                     tracing::info!("Local API listening on {}/v1", api.base_url());
                 }
-                if !addr.ip().is_loopback() {
+                if !addr.ip().is_loopback() && !keyed {
                     tracing::warn!(
-                        "Local API is reachable from the network at {} with no authentication. \
-                         Set [api] host = \"127.0.0.1\" unless that is intended.",
+                        "Local API is reachable from the network at {} with NO KEY: anyone \
+                         who can reach it can use your model. Set a key (VOXTYPE_LOCAL_API_KEY \
+                         or ~/.config/voxtype/keys/local-api), or [api] host = \"127.0.0.1\".",
+                        addr
+                    );
+                } else if !addr.ip().is_loopback() {
+                    tracing::warn!(
+                        "Local API is reachable from the network at {} over plain HTTP; the \
+                         bearer key is sent unencrypted.",
                         addr
                     );
                 }

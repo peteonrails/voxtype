@@ -3016,6 +3016,15 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         "API queue length",
         "Requests that may wait while another API request is transcribing. Requests past this get HTTP 429.",
     ),
+    spec(
+        "api.api_key_file",
+        "api",
+        "api_key_file",
+        KeyType::String,
+        "Advanced",
+        "API key file",
+        "File holding the bearer key API clients must send. Unset, the key comes from VOXTYPE_LOCAL_API_KEY, the systemd credential voxtype-local-api-key or ~/.config/voxtype/keys/local-api; with none of those the API needs no key.",
+    ),
 ];
 
 // ---------------------------------------------------------------------------
@@ -3803,6 +3812,7 @@ pub fn resolve(key: &str, cfg: &Config) -> Option<Json> {
         "api.max_upload_mb" => json!(cfg.api.max_upload_mb),
         "api.max_audio_secs" => json!(cfg.api.max_audio_secs),
         "api.max_queued_requests" => json!(cfg.api.max_queued_requests),
+        "api.api_key_file" => opt_str(cfg.api.api_key_file.as_ref()),
 
         _ => return None,
     };

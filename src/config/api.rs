@@ -40,6 +40,11 @@ pub struct ApiConfig {
     /// Past this, requests get 429.
     #[serde(default = "default_max_queued_requests")]
     pub max_queued_requests: u32,
+
+    /// File holding the bearer key clients must send. When no key is found
+    /// here or in the other places `stt_api::key` reads, the API needs none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api_key_file: Option<String>,
 }
 
 fn default_host() -> String {
@@ -71,6 +76,7 @@ impl Default for ApiConfig {
             max_upload_mb: default_max_upload_mb(),
             max_audio_secs: default_max_audio_secs(),
             max_queued_requests: default_max_queued_requests(),
+            api_key_file: None,
         }
     }
 }
@@ -122,6 +128,7 @@ pub struct ApiOverrides {
     pub max_upload_mb: Option<u32>,
     pub max_audio_secs: Option<u32>,
     pub max_queued_requests: Option<u32>,
+    pub api_key_file: Option<String>,
 }
 
 impl ApiOverrides {
@@ -143,6 +150,9 @@ impl ApiOverrides {
         }
         if let Some(queued) = self.max_queued_requests {
             config.max_queued_requests = queued;
+        }
+        if let Some(file) = &self.api_key_file {
+            config.api_key_file = Some(file.clone());
         }
     }
 }

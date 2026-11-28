@@ -198,6 +198,9 @@ pub fn load_config(path: Option<&Path>) -> Result<Config, VoxtypeError> {
     env_number("VOXTYPE_API_PORT", &mut config.api.port);
     env_number("VOXTYPE_API_MAX_UPLOAD_MB", &mut config.api.max_upload_mb);
     env_number("VOXTYPE_API_MAX_AUDIO_SECS", &mut config.api.max_audio_secs);
+    if let Ok(value) = std::env::var("VOXTYPE_API_KEY_FILE") {
+        config.api.api_key_file = Some(value.trim().to_string()).filter(|v| !v.is_empty());
+    }
     env_number(
         "VOXTYPE_API_MAX_QUEUED_REQUESTS",
         &mut config.api.max_queued_requests,

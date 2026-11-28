@@ -15,7 +15,8 @@ use reqwest::StatusCode;
 use serde_json::Value;
 use voxtype::error::TranscribeError;
 use voxtype::stt_api::{
-    serve, Backend, BusyReason, Ffmpeg, Lease, ModelInfo, ServeOptions, ServerHandle,
+    serve, ApiKey, Backend, BusyReason, Ffmpeg, KeySource, Lease, ModelInfo, ServeOptions,
+    ServerHandle,
 };
 use voxtype::transcribe::{RequestHints, TimedSegment, Transcriber};
 
@@ -162,6 +163,7 @@ fn options() -> ServeOptions {
         max_queued_requests: 4,
         loopback_only: true,
         ffmpeg: Ffmpeg::Disabled,
+        api_key: None,
     }
 }
 
@@ -606,6 +608,111 @@ async fn a_model_that_cannot_load_is_503() {
     assert_eq!(error["code"], "model_unavailable");
 }
 
+fn keyed_options() -> ServeOptions {
+    ServeOptions {
+        api_key: Some(ApiKey::new("vt-local-s3cret", KeySource::Env("TEST_KEY"))),
+        ..options()
+    }
+}
+
+#[tokio::test]
+async fn without_a_key_configured_any_or_no_authorization_works() {
+    let (server, _) = start(FakeEngine::saying("open")).await;
+    let response = reqwest::Client::new()
+        .post(server.url("/v1/audio/transcriptions"))
+        .bearer_auth("whatever-the-sdk-sends")
+        .multipart(audio_form(wav(1.0, 16_000)))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let health: Value = reqwest::get(server.url("/healthz"))
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(health["auth"], false);
+}
+
+#[tokio::test]
+async fn the_correct_key_is_accepted() {
+    let engine = Arc::new(FakeEngine::saying("keyed"));
+    let server = start_with(Answer::Ready(engine.clone()), keyed_options()).await;
+    let client = reqwest::Client::new();
+    let response = client
+        .post(server.url("/v1/audio/transcriptions"))
+        .bearer_auth("vt-local-s3cret")
+        .multipart(audio_form(wav(1.0, 16_000)))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let body: Value = response.json().await.unwrap();
+    assert_eq!(body["text"], "keyed");
+    // The scheme is case-insensitive.
+    let models = client
+        .get(server.url("/v1/models"))
+        .header("Authorization", "bearer vt-local-s3cret")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(models.status(), StatusCode::OK);
+}
+
+#[tokio::test]
+async fn a_wrong_key_gets_401() {
+    let engine = Arc::new(FakeEngine::saying("unused"));
+    let server = start_with(Answer::Ready(engine.clone()), keyed_options()).await;
+    let client = reqwest::Client::new();
+    for wrong in [
+        "vt-local-s3cre",
+        "vt-local-s3cret-and-more",
+        "",
+        "VT-LOCAL-S3CRET",
+    ] {
+        let response = client
+            .post(server.url("/v1/audio/transcriptions"))
+            .header("Authorization", format!("Bearer {wrong}"))
+            .multipart(audio_form(wav(1.0, 16_000)))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.headers()["www-authenticate"], "Bearer");
+        let (status, error) = error_of(response).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{wrong:?}");
+        assert_eq!(error["code"], "invalid_api_key");
+        assert_eq!(error["type"], "invalid_request_error");
+        assert!(!error["message"].as_str().unwrap().contains("s3cret"));
+    }
+    let response = client
+        .get(server.url("/v1/models"))
+        .basic_auth("user", Some("vt-local-s3cret"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(engine.calls.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn a_missing_header_gets_401_everywhere_but_healthz() {
+    let engine = Arc::new(FakeEngine::saying("unused"));
+    let server = start_with(Answer::Ready(engine.clone()), keyed_options()).await;
+    let (status, error) = error_of(post(&server, audio_form(wav(1.0, 16_000))).await).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert_eq!(error["code"], "invalid_api_key");
+    for path in ["/v1/models", "/v1/models/whisper-1", "/v1/unknown"] {
+        let response = reqwest::get(server.url(path)).await.unwrap();
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED, "{path}");
+    }
+    let health = reqwest::get(server.url("/healthz")).await.unwrap();
+    assert_eq!(health.status(), StatusCode::OK);
+    let health: Value = health.json().await.unwrap();
+    assert_eq!(health["auth"], true);
+    assert_eq!(engine.calls.load(Ordering::SeqCst), 0);
+}
+
 #[tokio::test]
 async fn models_and_health() {
     let (server, _) = start(FakeEngine::saying("x")).await;
@@ -617,6 +724,7 @@ async fn models_and_health() {
         .await
         .unwrap();
     assert_eq!(health["status"], "ok");
+    assert_eq!(health["auth"], false);
 
     let list: Value = reqwest::get(server.url("/v1/models"))
         .await
@@ -779,12 +887,17 @@ async fn other_formats_decode_through_ffmpeg() {
 async fn openai_python_sdk_works_unmodified() {
     let uv = which::which("uv").expect("uv is required for this test");
     let (server, _) = start(FakeEngine::saying("the quick brown fox")).await;
+    let keyed = start_with(
+        Answer::Ready(Arc::new(FakeEngine::saying("with a key"))),
+        keyed_options(),
+    )
+    .await;
     let dir = tempfile::tempdir().unwrap();
     let audio = dir.path().join("speech.wav");
     std::fs::write(&audio, wav(2.0, 16_000)).unwrap();
     let script = r#"
 import sys
-from openai import OpenAI, APIStatusError
+from openai import OpenAI, APIStatusError, AuthenticationError
 client = OpenAI(base_url=sys.argv[1], api_key="unused")
 with open(sys.argv[2], "rb") as f:
     t = client.audio.transcriptions.create(model="whisper-1", file=f)
@@ -806,6 +919,15 @@ try:
     raise SystemExit("expected a 400")
 except APIStatusError as e:
     assert e.status_code == 400 and e.body["code"] == "invalid_language_format", e.body
+keyed = OpenAI(base_url=sys.argv[3], api_key="vt-local-s3cret")
+with open(sys.argv[2], "rb") as f:
+    k = keyed.audio.transcriptions.create(model="whisper-1", file=f)
+assert k.text == "with a key", k
+try:
+    OpenAI(base_url=sys.argv[3], api_key="wrong", max_retries=0).models.list()
+    raise SystemExit("expected a 401")
+except AuthenticationError as e:
+    assert e.status_code == 401 and e.body["code"] == "invalid_api_key", e.body
 print("sdk ok")
 "#;
     let script_path = dir.path().join("sdk.py");
@@ -822,6 +944,7 @@ print("sdk ok")
         .arg(&script_path)
         .arg(server.url("/v1"))
         .arg(&audio)
+        .arg(keyed.url("/v1"))
         .output()
         .await
         .unwrap();
