@@ -70,6 +70,9 @@ pub struct FixEnv {
     /// Whether the `ydotool` binary is on PATH (an unavailable ydotool with
     /// the binary present means ydotoold is not running).
     pub ydotool_installed: bool,
+    /// Whether this is a KDE Plasma Wayland session, the only place kwtype
+    /// can type.
+    pub kde_wayland: bool,
 }
 
 impl FixEnv {
@@ -78,6 +81,7 @@ impl FixEnv {
             session: super::session::detect(),
             os_release: std::fs::read_to_string("/etc/os-release").ok(),
             ydotool_installed: which::which("ydotool").is_ok(),
+            kde_wayland: super::kwtype::is_kde_wayland(),
         }
     }
 }
@@ -163,6 +167,12 @@ fn method_line(skip: &SkippedMethod, env: &FixEnv) -> Option<String> {
                     "xdotool: not installed. Fix: {}",
                     install_command(os, "xdotool")
                 ),
+                "kwtype" if !env.kde_wayland => {
+                    "kwtype: needs a KDE Plasma Wayland session".to_string()
+                }
+                "kwtype" => "kwtype: not installed. Fix: install it from \
+                     https://github.com/Sporif/KWtype (Arch: kwtype-git from the AUR)"
+                    .to_string(),
                 "ydotool" if env.ydotool_installed => {
                     "ydotool: ydotoold is not running. Fix: systemctl --user enable --now ydotool"
                         .to_string()
@@ -583,6 +593,7 @@ mod tests {
             session,
             os_release: Some(ARCH.to_string()),
             ydotool_installed,
+            kde_wayland: false,
         }
     }
 
@@ -604,6 +615,17 @@ mod tests {
             ],
             modifier_skip: false,
         }
+    }
+
+    #[test]
+    fn kwtype_line_names_the_session_or_the_install() {
+        let mut e = env(DisplaySession::Wayland, false);
+        let line = method_line(&unavailable("kwtype"), &e).unwrap();
+        assert_eq!(line, "kwtype: needs a KDE Plasma Wayland session");
+        e.kde_wayland = true;
+        let line = method_line(&unavailable("kwtype"), &e).unwrap();
+        assert!(line.starts_with("kwtype: not installed."), "{line}");
+        assert!(line.contains("github.com/Sporif/KWtype"), "{line}");
     }
 
     #[test]

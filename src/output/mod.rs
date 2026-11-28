@@ -5,13 +5,12 @@
 //! Fallback chain for `mode = "type"`:
 //!
 //! Linux:
-//! 1. kwtype - KDE Plasma Wayland via KWin's Fake Input protocol
-//! 2. wtype - Wayland-native via virtual-keyboard protocol, best Unicode/CJK support, no daemon needed
-//! 3. eitype - Wayland via libei/EI protocol, works on GNOME/KDE (no virtual-keyboard support)
-//! 4. dotool - Works on X11/Wayland/TTY, supports keyboard layouts, no daemon needed
-//! 5. ydotool - Works on X11/Wayland/TTY, requires daemon
-//! 6. clipboard (wl-copy) - Wayland clipboard fallback
-//! 7. xclip - X11 clipboard fallback
+//! 1. wtype - Wayland-native via virtual-keyboard protocol, best Unicode/CJK support, no daemon needed
+//! 2. eitype - Wayland via libei/EI protocol, works on GNOME/KDE (no virtual-keyboard support)
+//! 3. dotool - Works on X11/Wayland/TTY, supports keyboard layouts, no daemon needed
+//! 4. ydotool - Works on X11/Wayland/TTY, requires daemon
+//! 5. clipboard (wl-copy) - Wayland clipboard fallback
+//! 6. xclip - X11 clipboard fallback
 //!
 //! macOS:
 //! 1. cgevent - Native CGEvent API for keyboard simulation (best performance)
@@ -30,8 +29,8 @@ pub mod dotool;
 pub mod eitype;
 pub mod fallback;
 pub mod hyprland;
-pub mod kwtype;
 // modifier_guard is evdev-based; macOS has its own osascript modifier handling.
+pub mod kwtype;
 #[cfg(target_os = "linux")]
 pub mod modifier_guard;
 #[cfg(target_os = "macos")]
@@ -314,12 +313,11 @@ pub trait TextOutput: Send + Sync {
     fn name(&self) -> &'static str;
 }
 
-/// Default driver order for type mode. New drivers (xdotool) are opt-in
+/// Default driver order for type mode. New drivers (xdotool, kwtype) are opt-in
 /// through `driver_order` and never added here, so an upgrade does not
 /// change which driver types a user's text.
 #[cfg(not(target_os = "macos"))]
 const DEFAULT_DRIVER_ORDER: &[OutputDriver] = &[
-    OutputDriver::Kwtype,
     OutputDriver::Wtype,
     OutputDriver::Eitype,
     OutputDriver::Dotool,
@@ -336,11 +334,6 @@ fn create_driver_output(
     pre_type_delay_ms: u32,
 ) -> Option<Box<dyn TextOutput>> {
     Some(match driver {
-        OutputDriver::Kwtype => Box::new(kwtype::KwtypeOutput::new(
-            config.auto_submit,
-            config.append_text.clone(),
-            pre_type_delay_ms,
-        )),
         OutputDriver::Wtype => Box::new(wtype::WtypeOutput::new(
             config.auto_submit,
             config.append_text.clone(),
@@ -368,6 +361,12 @@ fn create_driver_output(
             config.shift_enter_newlines,
         )),
         OutputDriver::Xdotool => Box::new(xdotool::XdotoolOutput::new(
+            config.type_delay_ms,
+            pre_type_delay_ms,
+            config.auto_submit,
+            config.append_text.clone(),
+        )),
+        OutputDriver::Kwtype => Box::new(kwtype::KwtypeOutput::new(
             config.type_delay_ms,
             pre_type_delay_ms,
             config.auto_submit,
@@ -652,8 +651,10 @@ pub struct OutputOptions<'a> {
 /// keybindings when modifiers are held. Used to filter the chain when the
 /// modifier-release wait times out.
 fn is_keystroke_method(name: &str) -> bool {
-    matches!(name, "kwtype" | "wtype" | "eitype" | "dotool" | "xdotool" | "ydotool")
-        || name.starts_with("paste")
+    matches!(
+        name,
+        "wtype" | "eitype" | "dotool" | "xdotool" | "kwtype" | "ydotool"
+    ) || name.starts_with("paste")
 }
 
 /// True when any method in the chain synthesizes keystrokes, so the
@@ -880,8 +881,9 @@ mod tests {
     /// types a user's text.
     #[cfg(not(target_os = "macos"))]
     #[test]
-    fn xdotool_is_opt_in_and_never_in_the_default_chain() {
+    fn opt_in_drivers_are_never_in_the_default_chain() {
         assert!(!DEFAULT_DRIVER_ORDER.contains(&OutputDriver::Xdotool));
+        assert!(!DEFAULT_DRIVER_ORDER.contains(&OutputDriver::Kwtype));
         assert_eq!(
             DEFAULT_DRIVER_ORDER,
             &[
@@ -902,6 +904,7 @@ mod tests {
         assert!(is_keystroke_method("dotool"));
         assert!(is_keystroke_method("ydotool"));
         assert!(is_keystroke_method("xdotool"));
+        assert!(is_keystroke_method("kwtype"));
         assert!(is_keystroke_method("paste (clipboard + keystroke)"));
         assert!(!is_keystroke_method("clipboard (wl-copy)"));
         assert!(!is_keystroke_method("clipboard (xclip/xsel)"));

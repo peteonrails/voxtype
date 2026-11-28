@@ -139,11 +139,11 @@ pub enum OutputError {
     #[error("xdotool not found in PATH. Install via your package manager (e.g. sudo pacman -S xdotool).")]
     XdotoolNotFound,
 
+    #[error("kwtype not found in PATH. Install it from https://github.com/Sporif/KWtype (Arch: kwtype-git from the AUR)")]
+    KwtypeNotFound,
+
     #[error("wtype not found in PATH. Install via your package manager.")]
     WtypeNotFound,
-
-    #[error("kwtype not found in PATH. Install from https://github.com/Sporif/KWtype")]
-    KwtypeNotFound,
 
     #[error("eitype not found in PATH. Install via: cargo install eitype")]
     EitypeNotFound,
@@ -173,7 +173,7 @@ pub enum OutputError {
     CtrlVFailed(String),
 
     #[error(
-        "All output methods failed. Ensure kwtype, wtype, dotool, ydotool, wl-copy, or xclip is available."
+        "All output methods failed. Ensure wtype, dotool, ydotool, wl-copy, or xclip is available."
     )]
     AllMethodsFailed,
 }
