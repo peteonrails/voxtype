@@ -5,8 +5,20 @@ use serde::{Deserialize, Serialize};
 use super::{default_on_demand_loading, LanguageConfig};
 
 /// Whisper execution mode (how whisper runs)
-#[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq, Default)]
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    Deserialize,
+    Serialize,
+    PartialEq,
+    Eq,
+    Default,
+    strum::EnumString,
+    strum::VariantNames,
+)]
 #[serde(rename_all = "lowercase")]
+#[strum(serialize_all = "lowercase", ascii_case_insensitive)]
 pub enum WhisperMode {
     /// Local transcription using whisper.cpp FFI
     #[default]
@@ -369,6 +381,18 @@ fn default_whisper_model() -> String {
 mod tests {
     use super::*;
     use crate::config::{Config, TranscriptionEngine};
+
+    /// `--whisper-mode` parses through `FromStr` and lists `VARIANTS` in its
+    /// error, so this pins both the accepted spellings and the message text.
+    #[test]
+    fn whisper_mode_parses_case_insensitively_and_lists_its_variants() {
+        use strum::VariantNames;
+        assert_eq!("local".parse::<WhisperMode>(), Ok(WhisperMode::Local));
+        assert_eq!("REMOTE".parse::<WhisperMode>(), Ok(WhisperMode::Remote));
+        assert_eq!("Cli".parse::<WhisperMode>(), Ok(WhisperMode::Cli));
+        assert!("bogus".parse::<WhisperMode>().is_err());
+        assert_eq!(WhisperMode::VARIANTS.join(", "), "local, remote, cli");
+    }
 
     #[test]
     fn test_context_window_optimization_default_false() {

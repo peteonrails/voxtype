@@ -5,8 +5,20 @@ use serde::{Deserialize, Serialize};
 /// VAD backend selection
 ///
 /// Determines which voice activity detection algorithm to use.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    Default,
+    PartialEq,
+    Eq,
+    Deserialize,
+    Serialize,
+    strum::EnumString,
+    strum::VariantNames,
+)]
 #[serde(rename_all = "lowercase")]
+#[strum(serialize_all = "lowercase", ascii_case_insensitive)]
 pub enum VadBackend {
     /// Auto-select based on transcription engine (default)
     /// - Whisper engine: uses Whisper VAD (requires model download)
@@ -72,5 +84,22 @@ impl Default for VadConfig {
             min_speech_duration_ms: default_min_speech_duration_ms(),
             model: None,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `--vad-backend` parses through `FromStr` and lists `VARIANTS` in its
+    /// error, so this pins both the accepted spellings and the message text.
+    #[test]
+    fn vad_backend_parses_case_insensitively_and_lists_its_variants() {
+        use strum::VariantNames;
+        assert_eq!("auto".parse::<VadBackend>(), Ok(VadBackend::Auto));
+        assert_eq!("Energy".parse::<VadBackend>(), Ok(VadBackend::Energy));
+        assert_eq!("WHISPER".parse::<VadBackend>(), Ok(VadBackend::Whisper));
+        assert!("bogus".parse::<VadBackend>().is_err());
+        assert_eq!(VadBackend::VARIANTS.join(", "), "auto, energy, whisper");
     }
 }

@@ -449,8 +449,19 @@ impl std::str::FromStr for OutputDriver {
 }
 
 /// File write mode when using file output
-#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq, Default)]
+#[derive(
+    Debug,
+    Clone,
+    Deserialize,
+    Serialize,
+    PartialEq,
+    Eq,
+    Default,
+    strum::EnumString,
+    strum::VariantNames,
+)]
 #[serde(rename_all = "lowercase")]
+#[strum(serialize_all = "lowercase", ascii_case_insensitive)]
 pub enum FileMode {
     /// Overwrite the file on each transcription (default)
     #[default]
@@ -463,6 +474,17 @@ pub enum FileMode {
 mod tests {
     use super::*;
     use crate::config::Config;
+
+    /// `--file-mode` parses through `FromStr` and lists `VARIANTS` in its
+    /// error, so this pins both the accepted spellings and the message text.
+    #[test]
+    fn file_mode_parses_case_insensitively_and_lists_its_variants() {
+        use strum::VariantNames;
+        assert_eq!("overwrite".parse::<FileMode>(), Ok(FileMode::Overwrite));
+        assert_eq!("APPEND".parse::<FileMode>(), Ok(FileMode::Append));
+        assert!("bogus".parse::<FileMode>().is_err());
+        assert_eq!(FileMode::VARIANTS.join(", "), "overwrite, append");
+    }
 
     #[test]
     fn post_process_options_without_a_command_load_and_stay_off() {
