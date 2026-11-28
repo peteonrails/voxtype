@@ -228,10 +228,12 @@ translate = false
 
 # --- Deepgram cloud transcription ---
 # Select with the root setting: engine = "deepgram"
-# Credentials: set DEEPGRAM_API_KEY (recommended), or add api_key here.
+# The API key never goes in this file: set DEEPGRAM_API_KEY, or put the key
+# alone in a private file (chmod 600) and name it with api_key_file.
 # Dictation streams 16 kHz mono audio to Deepgram's realtime API while you
 # speak; with streaming = false, the finished recording is sent as a WAV.
 # [deepgram]
+# api_key_file = "~/.config/voxtype/deepgram.key"
 # model = "nova-3"
 # language = "en"       # BCP-47 code, "auto" (finished recordings only), or "multi"
 # smart_format = true

@@ -10,7 +10,7 @@ Item {
   id: host
   Plugin.Panel { id: panel; manifest: ({__sourceDir: __PLUGIN__}) }
 
-  readonly property string note: "Deepgram runs in the cloud and has no model to download. It reads its API key from DEEPGRAM_API_KEY in the daemon's environment, or [deepgram] api_key; without one the daemon will not start."
+  readonly property string note: "Deepgram runs in the cloud and has no model to download. It reads its API key from DEEPGRAM_API_KEY in the daemon's environment, or the file named by [deepgram] api_key_file; without one the daemon will not start."
   readonly property string switchFailed: "Could not switch to this engine."
   readonly property string modelFailed: "Could not use this model."
 

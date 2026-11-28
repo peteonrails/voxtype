@@ -2039,7 +2039,7 @@ Deepgram is a paid cloud STT provider. No model runs on your machine. With `stre
 
 | Option | Environment Variable | Default | Description |
 |--------|---------------------|---------|-------------|
-| `api_key` | `VOXTYPE_DEEPGRAM_API_KEY`, `DEEPGRAM_API_KEY` (read in that order) | none (required) | Deepgram API key. Either variable takes precedence over the config value |
+| `api_key_file` | `VOXTYPE_DEEPGRAM_API_KEY_FILE` | unset | File holding the API key and nothing else (`~/` is expanded). CLI: `--deepgram-api-key-file` |
 | `model` | - | `"nova-3"` | Deepgram model |
 | `language` | - | `"en"` | BCP-47 code, `"auto"` (finished recordings only; a streamed dictation is English), or `"multi"` |
 | `smart_format` | - | `true` | Punctuation, numerals, dates and related formatting |
@@ -2049,7 +2049,25 @@ Deepgram is a paid cloud STT provider. No model runs on your machine. With `stre
 | `timeout_secs` | - | `30` | Wait for Deepgram: the whole request for a finished recording; the connection and the last transcript when streaming |
 | `endpoint` | - | `"https://api.deepgram.com/v1/listen"` | `/v1/listen` endpoint; streaming uses the same URL over `wss://`. HTTPS is required except for localhost |
 
-Profile vocabulary reaches Deepgram as `keyterm` (nova-3) or `keywords` (older models). See [DEEPGRAM.md](DEEPGRAM.md) for credentials and request behavior.
+### API key
+
+The key never goes in `config.toml`. Voxtype reads it from the first of these that is set:
+
+1. `VOXTYPE_DEEPGRAM_API_KEY`
+2. `DEEPGRAM_API_KEY`
+3. The file named by `api_key_file`
+
+The environment wins over the file, so a key exported for one session overrides the configured one. A configured key file that is missing, unreadable or empty stops the engine with an error that names the file, rather than being skipped. Whitespace around the key is trimmed.
+
+```bash
+install -m 600 /dev/null ~/.config/voxtype/deepgram.key
+$EDITOR ~/.config/voxtype/deepgram.key        # paste the key, save
+voxtype config set deepgram.api_key_file "~/.config/voxtype/deepgram.key"
+```
+
+`voxtype doctor` reports which source the key came from (never the key) and warns when the key file can be read by other users.
+
+Profile vocabulary reaches Deepgram as `keyterm` (nova-3) or `keywords` (older models). See [DEEPGRAM.md](DEEPGRAM.md) for request behavior.
 
 ---
 
@@ -5435,7 +5453,8 @@ Any config file setting can be overridden via environment variable. These are ap
 | `VOXTYPE_ON_DEMAND_LOADING` | bool | `whisper.on_demand_loading` |
 | `VOXTYPE_REMOTE_ENDPOINT` | string | `whisper.remote_endpoint` |
 | `VOXTYPE_WHISPER_API_KEY` | string | `whisper.remote_api_key` |
-| `VOXTYPE_DEEPGRAM_API_KEY` | string | `deepgram.api_key` (also read from `DEEPGRAM_API_KEY`) |
+| `VOXTYPE_DEEPGRAM_API_KEY` | string | Deepgram API key (also read from `DEEPGRAM_API_KEY`); wins over `deepgram.api_key_file` |
+| `VOXTYPE_DEEPGRAM_API_KEY_FILE` | path | `deepgram.api_key_file` |
 
 **Streaming recovery:**
 

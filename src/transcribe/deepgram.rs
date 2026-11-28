@@ -135,24 +135,13 @@ pub fn check_config(config: &DeepgramConfig) -> Result<(), TranscribeError> {
 fn checked(config: &DeepgramConfig) -> Result<(String, Url, Url), TranscribeError> {
     let (rest_url, ws_url) = endpoints(&config.endpoint)?;
     validate_config(config)?;
-    let api_key = config.resolve_api_key().ok_or_else(|| {
-        TranscribeError::ConfigError(
-            "Deepgram API key required: set DEEPGRAM_API_KEY or [deepgram] api_key".into(),
-        )
-    })?;
-    // Both APIs send the key in a header. A Deepgram key is visible ASCII:
-    // the pre-recorded client (ureq) refuses a line break or a typographic
-    // quote in a header, and whitespace inside a key cannot be part of it,
-    // so such a key is refused here, at startup, rather than on the first
-    // request. Whitespace around the key is already trimmed.
-    if !api_key.bytes().all(|b| b.is_ascii_graphic()) {
-        return Err(TranscribeError::ConfigError(
-            "Deepgram API key contains characters that cannot be sent in an HTTP header. \
-             Check VOXTYPE_DEEPGRAM_API_KEY, DEEPGRAM_API_KEY or [deepgram] api_key for \
-             stray quotes, or spaces or line breaks inside the key."
-                .into(),
-        ));
-    }
+    // Both APIs send the key in a header; the resolver refuses a key that
+    // cannot be one, at startup rather than on the first request.
+    let api_key = config
+        .resolve_api_key()
+        .map_err(|e| TranscribeError::ConfigError(e.to_string()))?;
+    tracing::debug!("Deepgram API key from {}", api_key.source);
+    let api_key = api_key.expose().to_string();
     Ok((api_key, rest_url, ws_url))
 }
 
@@ -784,6 +773,24 @@ mod tests {
         DeepgramTranscriber::new(config).unwrap()
     }
 
+    thread_local! {
+        /// Key files for this test's thread, removed when the thread ends.
+        static KEY_DIR: tempfile::TempDir = tempfile::tempdir().unwrap();
+    }
+
+    /// A key file holding `key` exactly, for `[deepgram] api_key_file`.
+    fn key_file(key: &str) -> String {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        KEY_DIR.with(|dir| {
+            let path = dir
+                .path()
+                .join(format!("key-{}", NEXT.fetch_add(1, Ordering::Relaxed)));
+            std::fs::write(&path, key).unwrap();
+            path.display().to_string()
+        })
+    }
+
     fn clear_key_env() {
         for var in crate::config::DEEPGRAM_API_KEY_ENV_VARS {
             std::env::remove_var(var);
@@ -792,7 +799,7 @@ mod tests {
 
     fn config_with_key() -> DeepgramConfig {
         DeepgramConfig {
-            api_key: Some("config-key".into()),
+            api_key_file: Some(key_file("config-key")),
             ..Default::default()
         }
     }
@@ -898,7 +905,7 @@ mod tests {
     }
 
     #[test]
-    fn config_key_is_fallback() {
+    fn key_file_is_fallback() {
         let _guard = env_lock();
         clear_key_env();
         let transcriber = DeepgramTranscriber::new(config_with_key()).unwrap();
@@ -1037,7 +1044,7 @@ mod tests {
     #[test]
     fn ws_request_carries_the_key_in_a_header_only() {
         let transcriber = new_transcriber(DeepgramConfig {
-            api_key: Some("ws-secret".into()),
+            api_key_file: Some(key_file("ws-secret")),
             ..Default::default()
         });
         let request = transcriber.ws_request().unwrap();
@@ -1063,7 +1070,7 @@ mod tests {
         clear_key_env();
         for key in ["abc\n", "abc\r\n", "abc ", " abc"] {
             let transcriber = DeepgramTranscriber::new(DeepgramConfig {
-                api_key: Some(key.into()),
+                api_key_file: Some(key_file(key)),
                 ..Default::default()
             })
             .unwrap();
@@ -1071,7 +1078,7 @@ mod tests {
         }
         for key in ["ab c", "ab\nc", "\u{201c}abc\u{201d}"] {
             let error = DeepgramTranscriber::new(DeepgramConfig {
-                api_key: Some(key.into()),
+                api_key_file: Some(key_file(key)),
                 ..Default::default()
             })
             .unwrap_err();
@@ -1141,7 +1148,7 @@ mod tests {
         let (endpoint, server) = spawn_server("200 OK", body);
         let transcriber = new_transcriber(DeepgramConfig {
             endpoint,
-            api_key: Some("secret-test-key".into()),
+            api_key_file: Some(key_file("secret-test-key")),
             language: "auto".into(),
             ..Default::default()
         });
@@ -1172,7 +1179,7 @@ mod tests {
             spawn_server("429 Too Many Requests", r#"{"err_code":"TooManyRequests"}"#);
         let transcriber = new_transcriber(DeepgramConfig {
             endpoint,
-            api_key: Some("key".into()),
+            api_key_file: Some(key_file("key")),
             ..Default::default()
         });
         let error = transcriber.transcribe(&[0.0; 16]).unwrap_err();
@@ -1191,7 +1198,7 @@ mod tests {
         });
         let transcriber = new_transcriber(DeepgramConfig {
             endpoint,
-            api_key: Some("key".into()),
+            api_key_file: Some(key_file("key")),
             timeout_secs: 1,
             ..Default::default()
         });
@@ -1347,7 +1354,7 @@ mod tests {
         let (endpoint, server) = fake_deepgram(script).await;
         let transcriber = new_transcriber(DeepgramConfig {
             endpoint,
-            api_key: Some("stream-key".into()),
+            api_key_file: Some(key_file("stream-key")),
             timeout_secs,
             ..Default::default()
         });
@@ -1460,7 +1467,7 @@ mod tests {
         let (endpoint, server) = fake_deepgram(Script::Finalize).await;
         let transcriber = new_transcriber(DeepgramConfig {
             endpoint,
-            api_key: Some("stream-key".into()),
+            api_key_file: Some(key_file("stream-key")),
             ..Default::default()
         });
         let (samples_tx, samples_rx) = mpsc::channel(16);

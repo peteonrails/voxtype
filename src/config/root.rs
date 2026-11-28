@@ -277,7 +277,7 @@ impl Config {
             // Same as Soniox: Deepgram types each final while recording.
             // Unlike Soniox, a missing [deepgram] table still runs, on the
             // defaults, so it streams.
-            TranscriptionEngine::Deepgram => self.deepgram.as_ref().is_none_or(|d| d.streaming),
+            TranscriptionEngine::Deepgram => self.deepgram.as_ref().is_none_or(|d| d.streaming()),
             // Same reasoning as Parakeet/Soniox: an absent [openvino] section
             // means the transcriber can't initialize anyway, so don't
             // auto-promote push-to-talk to toggle for a config that can't
@@ -657,8 +657,7 @@ impl Config {
             // "multi" asks Deepgram to code-switch; it pins no one language.
             // A missing table runs on the defaults (see create_transcriber).
             TranscriptionEngine::Deepgram => match self.deepgram.as_ref() {
-                Some(d) if d.language == "multi" => return EngineLanguage::Open,
-                Some(d) => Some(d.language.as_str()),
+                Some(d) => d.language(),
                 None => Some(crate::config::DEEPGRAM_DEFAULT_LANGUAGE),
             },
             TranscriptionEngine::SenseVoice => {
@@ -770,6 +769,10 @@ impl Config {
             }
             TranscriptionEngine::OpenVino => {
                 self.openvino.get_or_insert_with(Default::default).language = one_code()?;
+            }
+            // One BCP-47 code, "auto" or "multi" (code-switching).
+            TranscriptionEngine::Deepgram => {
+                self.deepgram.get_or_insert_with(Default::default).language = one_code()?;
             }
             TranscriptionEngine::Soniox => {
                 self.soniox
@@ -947,7 +950,7 @@ impl Config {
                 .soniox
                 .as_ref()
                 .is_some_and(|s| s.streaming && !s.async_api),
-            TranscriptionEngine::Deepgram => self.deepgram.as_ref().is_none_or(|d| d.streaming),
+            TranscriptionEngine::Deepgram => self.deepgram.as_ref().is_none_or(|d| d.streaming()),
             _ => false,
         }
     }
@@ -1009,7 +1012,7 @@ impl Config {
             TranscriptionEngine::Deepgram => self
                 .deepgram
                 .as_ref()
-                .map_or(crate::config::DEEPGRAM_DEFAULT_MODEL, |d| d.model.as_str()),
+                .map_or(crate::config::DEEPGRAM_DEFAULT_MODEL, |d| d.model()),
         }
     }
 
@@ -1985,7 +1988,8 @@ mod tests {
                 | TranscriptionEngine::Cohere
                 | TranscriptionEngine::Gguf
                 | TranscriptionEngine::SenseVoice
-                | TranscriptionEngine::OpenVino => {
+                | TranscriptionEngine::OpenVino
+                | TranscriptionEngine::Deepgram => {
                     assert_eq!(
                         result,
                         Ok(config.engine_language_key()),

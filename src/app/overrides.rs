@@ -323,6 +323,12 @@ pub(crate) fn apply_cli_overrides(config: &mut config::Config, cli: &Cli) -> Opt
             .get_or_insert_with(config::SonioxConfig::default)
             .region = region.clone();
     }
+    if let Some(ref path) = cli.deepgram_api_key_file {
+        config
+            .deepgram
+            .get_or_insert_with(config::DeepgramConfig::default)
+            .api_key_file = Some(path.clone());
+    }
 
     // Audio overrides
     if let Some(ref device) = cli.audio_device {

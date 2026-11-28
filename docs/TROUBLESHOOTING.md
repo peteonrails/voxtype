@@ -1983,7 +1983,26 @@ model = "tiny.en"
 
 ### "Deepgram API key required"
 
-Set `DEEPGRAM_API_KEY` (or `VOXTYPE_DEEPGRAM_API_KEY`) in the environment of the Voxtype daemon. An optional `[deepgram] api_key` value is supported as a less-safe fallback. The environment variable wins when both are present.
+The daemon found no key. Either set `DEEPGRAM_API_KEY` (or `VOXTYPE_DEEPGRAM_API_KEY`) in the daemon's environment, or put the key alone in a private file and name it with `[deepgram] api_key_file`. The environment wins when both are present.
+
+The systemd user service does not see variables exported in your shell, which is the usual reason a key that works in a terminal is missing from the service. A key file avoids that:
+
+```bash
+install -m 600 /dev/null ~/.config/voxtype/deepgram.key
+$EDITOR ~/.config/voxtype/deepgram.key        # paste the key, save
+voxtype config set deepgram.api_key_file "~/.config/voxtype/deepgram.key"
+systemctl --user restart voxtype
+```
+
+An `api_key` written directly in `[deepgram]` is not read: keys stay out of `config.toml`. Move it to a key file.
+
+### "Deepgram API key file ... cannot be read"
+
+`[deepgram] api_key_file` names a file that is missing, unreadable or empty. Voxtype stops rather than falling back, so a typo in the path is not mistaken for a missing key. Check the path (`~/` is expanded) and that the file holds the key.
+
+### `voxtype doctor` warns the key file is readable by other users
+
+Run the `chmod 600` the warning names. The key file should be readable by you alone.
 
 ### Deepgram authentication, billing, or rate-limit errors
 

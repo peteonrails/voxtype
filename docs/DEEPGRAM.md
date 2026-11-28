@@ -14,6 +14,7 @@ Audio is sent to Deepgram over TLS and processed on Deepgram's servers. With `mi
 engine = "deepgram"
 
 [deepgram]
+api_key_file = "~/.config/voxtype/deepgram.key"
 model = "nova-3"
 language = "en"
 smart_format = true
@@ -26,6 +27,7 @@ endpoint = "https://api.deepgram.com/v1/listen"
 
 | Option | Default | Description |
 |--------|---------|-------------|
+| `api_key_file` | unset | File holding the API key and nothing else. See [Credentials](#credentials) |
 | `model` | `nova-3` | Deepgram model identifier |
 | `language` | `en` | BCP-47 code such as `en`, `en-US` or `fr`; `auto` for language detection; `multi` for multilingual recognition |
 | `smart_format` | `true` | Punctuation, numerals, dates and related formatting |
@@ -41,14 +43,21 @@ With `streaming = true`, the built-in push-to-talk hotkey switches to toggle mod
 
 ## Credentials
 
-Set `DEEPGRAM_API_KEY` (or `VOXTYPE_DEEPGRAM_API_KEY`) in the daemon environment. Either takes precedence over the optional `[deepgram] api_key` fallback:
+The API key never goes in `config.toml`. Voxtype reads it from the first of these that is set:
+
+1. `VOXTYPE_DEEPGRAM_API_KEY`
+2. `DEEPGRAM_API_KEY`
+3. The file named by `[deepgram] api_key_file` (or `--deepgram-api-key-file`, or `VOXTYPE_DEEPGRAM_API_KEY_FILE`)
+
+A key file is the simplest choice for the systemd user service, which does not see variables exported in your shell. Keep it private:
 
 ```bash
-export DEEPGRAM_API_KEY="..."
-voxtype daemon
+install -m 600 /dev/null ~/.config/voxtype/deepgram.key
+$EDITOR ~/.config/voxtype/deepgram.key        # paste the key, save
+voxtype config set deepgram.api_key_file "~/.config/voxtype/deepgram.key"
 ```
 
-Avoid putting the key in shell history or a world-readable config. On Linux, a user service can retrieve it from Secret Service immediately before launching Voxtype:
+To keep the key in Secret Service instead, export it just before launching Voxtype:
 
 ```bash
 key="$(secret-tool lookup application voxtype provider deepgram)"
@@ -56,7 +65,7 @@ export DEEPGRAM_API_KEY="$key"
 exec voxtype daemon
 ```
 
-The configuration TUI reports whether a credential came from the environment or config, but never displays its value. Voxtype does not log the credential or audio.
+`voxtype doctor` and the configuration TUI report where the key came from (the variable or the file) but never display it, and `doctor` warns when the key file can be read by other users. Voxtype does not log the key or audio.
 
 ## Vocabulary
 
@@ -78,4 +87,4 @@ With a key present, record a short sample using the normal hotkey and confirm th
 DEEPGRAM_LIVE_TEST_WAV=/absolute/path/to/short.wav cargo test deepgram_live -- --ignored
 ```
 
-The live test is ignored in normal CI and also requires `DEEPGRAM_API_KEY`.
+The live test is ignored in normal CI and also requires `DEEPGRAM_API_KEY`. It is billed to your Deepgram account. Every other Deepgram test runs against a local mock server.

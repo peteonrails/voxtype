@@ -455,9 +455,20 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         "Model name to request from the remote endpoint (e.g. whisper-1).",
     )
     .for_engine("whisper"),
-    // deepgram. `api_key` is left out so a settings client never shows or
-    // writes the key: it belongs in DEEPGRAM_API_KEY. (Soniox's `api_key`
+    // deepgram. There is no `api_key`: the key comes from DEEPGRAM_API_KEY or
+    // the file named here, never from config.toml. (Soniox's `api_key`
     // predates this and is listed.)
+    spec(
+        "deepgram.api_key_file",
+        "deepgram",
+        "api_key_file",
+        KeyType::String,
+        "Engine",
+        "API key file",
+        "A file holding the Deepgram API key and nothing else. DEEPGRAM_API_KEY or \
+         VOXTYPE_DEEPGRAM_API_KEY take precedence. The key never goes in config.toml.",
+    )
+    .for_engine("deepgram"),
     spec(
         "deepgram.model",
         "deepgram",
@@ -3465,6 +3476,7 @@ pub fn resolve(key: &str, cfg: &Config) -> Option<Json> {
         },
         "whisper.gpu_wait_secs" => json!(cfg.whisper.gpu_wait_secs),
 
+        "deepgram.api_key_file" => opt_str(dg().api_key_file.as_ref()),
         "deepgram.model" => json!(dg().model),
         "deepgram.language" => json!(dg().language),
         "deepgram.smart_format" => json!(dg().smart_format),
@@ -4799,8 +4811,6 @@ mod tests {
         // Lists, which need a hand edit.
         "output.driver_order",
         "soniox.terms",
-        // Left out on purpose; see the deepgram entries.
-        "deepgram.api_key",
     ];
 
     /// Tables of arbitrary keys, also a hand edit.

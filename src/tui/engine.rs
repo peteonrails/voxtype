@@ -154,7 +154,7 @@ pub struct AllFields {
     pub dg_streaming: bool,
     pub dg_timeout_secs: i64,
     pub dg_endpoint: String,
-    pub dg_api_key_in_config: bool,
+    pub dg_api_key_file: Option<String>,
     pub dg_api_key_in_environment: bool,
     pub dg_section_existed: bool,
 }
@@ -568,12 +568,10 @@ impl EngineState {
                 .get_int("deepgram", "timeout_secs")
                 .unwrap_or(dg.timeout_secs as i64),
             dg_endpoint: ed.get_string("deepgram", "endpoint").unwrap_or(dg.endpoint),
-            dg_api_key_in_config: ed
-                .get_string("deepgram", "api_key")
-                .is_some_and(|key| !key.trim().is_empty()),
-            dg_api_key_in_environment: crate::config::DEEPGRAM_API_KEY_ENV_VARS
-                .iter()
-                .any(|var| std::env::var(var).is_ok_and(|key| !key.trim().is_empty())),
+            dg_api_key_file: ed
+                .get_string("deepgram", "api_key_file")
+                .filter(|path| !path.trim().is_empty()),
+            dg_api_key_in_environment: crate::config::DEEPGRAM_KEY.env_key_set(),
             dg_section_existed: ed.get_string("deepgram", "model").is_some(),
         };
         let mut state = Self {
@@ -905,8 +903,8 @@ impl EngineState {
             ed.set_bool("openvino", "on_demand_loading", f.ov_on_demand_loading);
         }
 
-        // Deepgram. Never rewrite api_key: the TUI reports credential source
-        // but intentionally does not expose or edit the secret.
+        // Deepgram. Never rewrite api_key_file: the TUI reports where the
+        // key comes from but does not edit it.
         if self.engine == "deepgram" || f.dg_section_existed {
             ed.set_string("deepgram", "model", &f.dg_model);
             ed.set_string("deepgram", "language", &f.dg_language);
@@ -1738,8 +1736,8 @@ fn field_label_value(state: &EngineState, fid: FieldId) -> (&'static str, String
             "Deepgram · credentials",
             if f.dg_api_key_in_environment {
                 "set in the environment".to_string()
-            } else if f.dg_api_key_in_config {
-                "set in config (plain text)".to_string()
+            } else if let Some(path) = &f.dg_api_key_file {
+                format!("key file {path}")
             } else {
                 "missing".to_string()
             },
@@ -2402,9 +2400,9 @@ fn field_guidance(state: &EngineState) -> Vec<Line<'_>> {
         FieldId::DgCredential => vec![
             heading("Deepgram · credentials"),
             Line::from(""),
-            Line::from("Set DEEPGRAM_API_KEY (or VOXTYPE_DEEPGRAM_API_KEY) in the daemon environment (recommended). The secret is never displayed here."),
+            Line::from("Set DEEPGRAM_API_KEY (or VOXTYPE_DEEPGRAM_API_KEY) in the daemon environment, or put the key alone in a file and name it with [deepgram] api_key_file. The key is never displayed here."),
             Line::from(""),
-            Line::from("An api_key value in [deepgram] is supported as a plain-text fallback."),
+            Line::from("The key never goes in config.toml itself. Keep the key file private: chmod 600."),
         ],
 
         FieldId::WRemoteEndpoint => vec![
@@ -2978,15 +2976,15 @@ mod tests {
         }
     }
 
-    /// The screen never shows the Deepgram key, so it must never write one:
-    /// a key in the config survives opening and saving the Engine section.
+    /// The screen never edits the Deepgram key file setting, so it must
+    /// survive opening and saving the Engine section.
     #[test]
-    fn deepgram_key_survives_tui_open_save() {
+    fn deepgram_key_file_survives_tui_open_save() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("config.toml");
         std::fs::write(
             &path,
-            "engine = \"deepgram\"\n[deepgram]\nmodel = \"nova-3\"\napi_key = \"k\"\n",
+            "engine = \"deepgram\"\n[deepgram]\nmodel = \"nova-3\"\napi_key_file = \"~/k\"\n",
         )
         .unwrap();
         let mut ed = ConfigEditor::load_from_path(path.clone()).unwrap();
@@ -2994,7 +2992,7 @@ mod tests {
         state.fields.dg_streaming = false;
         state.save_to_editor(&mut ed);
         let after: toml::Value = toml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-        assert_eq!(after["deepgram"]["api_key"].as_str(), Some("k"));
+        assert_eq!(after["deepgram"]["api_key_file"].as_str(), Some("~/k"));
         assert_eq!(after["deepgram"]["streaming"].as_bool(), Some(false));
     }
 

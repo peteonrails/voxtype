@@ -18,6 +18,7 @@ mod soniox;
 pub use cohere::CohereConfig;
 pub use deepgram::{
     DeepgramConfig, DEEPGRAM_API_KEY_ENV_VARS, DEEPGRAM_DEFAULT_LANGUAGE, DEEPGRAM_DEFAULT_MODEL,
+    DEEPGRAM_KEY,
 };
 pub use dolphin::DolphinConfig;
 pub use gguf::GgufConfig;

@@ -337,8 +337,8 @@ Inside the panel:
 - An engine with no model to download (Deepgram, which runs in the cloud) has
   no model list. Browsing it shows a **Use Deepgram** button instead, which
   runs `voxtype config set engine deepgram`, and a line saying it reads its API
-  key from `DEEPGRAM_API_KEY` in the daemon's environment, or `[deepgram]
-  api_key`, and that without one the daemon will not start. Once it is the
+  key from `DEEPGRAM_API_KEY` in the daemon's environment, or the file named
+  by `[deepgram] api_key_file`, and that without one the daemon will not start. Once it is the
   configured engine, the row says "configured" and its settings appear below.
   If the switch fails, the error above the card says it could not switch to
   this engine.

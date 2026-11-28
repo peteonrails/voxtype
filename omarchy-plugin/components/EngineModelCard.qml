@@ -75,7 +75,7 @@ Item {
   readonly property string engineTitle: root.engine === "" ? ""
     : root.engine.charAt(0).toUpperCase() + root.engine.slice(1)
   readonly property string cataloglessNote: root.engine === "deepgram"
-    ? "Deepgram runs in the cloud and has no model to download. It reads its API key from DEEPGRAM_API_KEY in the daemon's environment, or [deepgram] api_key; without one the daemon will not start."
+    ? "Deepgram runs in the cloud and has no model to download. It reads its API key from DEEPGRAM_API_KEY in the daemon's environment, or the file named by [deepgram] api_key_file; without one the daemon will not start."
     : root.engineTitle + " has no model to download."
 
   // Walks `length` rather than asking Array.isArray: this list is rebuilt by the

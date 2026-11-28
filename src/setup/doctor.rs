@@ -144,11 +144,33 @@ pub fn path_check(id: &'static str, label: &str, path: &Path, exists: bool) -> C
     }
 }
 
+/// A cloud engine's key file that other users can read. `None` when the
+/// active engine is local, has no key file configured, or the file is
+/// private (or missing, which [`engine_model_check`] reports).
+pub fn cloud_key_file_check(config: &Config) -> Option<Check> {
+    const ID: &str = "transcription.api_key_file";
+    let key_file = match config.engine {
+        TranscriptionEngine::Deepgram => config.deepgram.as_ref()?.api_key_file()?,
+        _ => return None,
+    };
+    let path = crate::config::credentials::configured_path(Some(key_file))?;
+    let mode = crate::config::credentials::loose_permissions(&path)?;
+    Some(Check::warn(
+        ID,
+        format!(
+            "API key file {} is readable by other users (mode {mode:o})",
+            path.display()
+        ),
+        format!("Run: chmod 600 {}", path.display()),
+    ))
+}
+
 /// Is the configured transcription model on disk and intact?
 ///
 /// `soniox_env_key` says whether `SONIOX_API_KEY` is set, the alternative to
 /// `[soniox] api_key`. Deepgram's key is read here through
-/// `DeepgramConfig::resolve_api_key`, as the engine reads it.
+/// `DeepgramConfig::resolve_api_key`, as the engine reads it: from the
+/// environment or `[deepgram] api_key_file`.
 pub fn engine_model_check(config: &Config, models_dir: &Path, soniox_env_key: bool) -> Check {
     const ID: &str = "transcription.model";
     let engine = config.engine;
@@ -197,11 +219,23 @@ pub fn engine_model_check(config: &Config, models_dir: &Path, soniox_env_key: bo
         // The check the engine runs at startup: endpoint, settings and key.
         let deepgram = config.deepgram.clone().unwrap_or_default();
         return match crate::transcribe::deepgram::check_config(&deepgram) {
-            Ok(_) => Check::ok(ID, "Deepgram cloud engine: API key configured"),
+            Ok(_) => {
+                let source = deepgram
+                    .resolve_api_key()
+                    .map(|key| key.source.to_string())
+                    .unwrap_or_default();
+                Check::ok(
+                    ID,
+                    format!(
+                        "Deepgram cloud engine: API key from {source}; audio is sent to Deepgram"
+                    ),
+                )
+            }
             Err(error) => Check::error(
                 ID,
                 format!("Deepgram engine cannot start: {error}"),
-                "Fix the [deepgram] setting named above; the API key goes in DEEPGRAM_API_KEY or [deepgram] api_key",
+                "Fix the [deepgram] setting named above. The API key goes in DEEPGRAM_API_KEY, \
+                 or in a file named by [deepgram] api_key_file",
             ),
         };
     }
@@ -1123,6 +1157,7 @@ pub async fn run(config: &Config, config_path: Option<&Path>, scope: Scope) -> R
         &models_dir,
         env_set("SONIOX_API_KEY"),
     ));
+    checks.extend(cloud_key_file_check(config));
     checks.extend(secondary_model_check(config, &models_dir));
     checks.extend(vad_check(config, &models_dir));
     checks.extend(lard_check(config, super::lard::problem(config).as_ref()));
@@ -1549,9 +1584,14 @@ mod tests {
             };
             engine_model_check(&config, dir, false).severity
         };
-        let with_key = |key: &str| crate::config::DeepgramConfig {
-            api_key: Some(key.into()),
-            ..Default::default()
+        let keys = tempfile::tempdir().unwrap();
+        let with_key = |key: &str| {
+            let path = keys.path().join(format!("key-{}", key.len()));
+            std::fs::write(&path, key).unwrap();
+            crate::config::DeepgramConfig {
+                api_key_file: Some(path.display().to_string()),
+                ..Default::default()
+            }
         };
         assert_eq!(severity(None), Severity::Error);
         assert_eq!(severity(Some(with_key(" "))), Severity::Error);
@@ -1569,6 +1609,43 @@ mod tests {
         assert_eq!(severity(Some(insecure)), Severity::Error);
         std::env::set_var("DEEPGRAM_API_KEY", "key");
         assert_eq!(severity(None), Severity::Ok);
+    }
+
+    /// A key file others can read gets a warning with the chmod to run; a
+    /// private one, a local engine and an unset file get nothing.
+    #[test]
+    fn a_shared_key_file_is_flagged() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("deepgram-key");
+        std::fs::write(&path, "key").unwrap();
+        let config = |file: Option<String>| Config {
+            engine: TranscriptionEngine::Deepgram,
+            deepgram: Some(crate::config::DeepgramConfig {
+                api_key_file: file,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let with_file = config(Some(path.display().to_string()));
+
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let check = cloud_key_file_check(&with_file).expect("a shared file is flagged");
+        assert_eq!(check.severity, Severity::Warn);
+        assert!(check
+            .fix
+            .as_deref()
+            .unwrap_or_default()
+            .contains("chmod 600"));
+
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        assert!(cloud_key_file_check(&with_file).is_none());
+        assert!(cloud_key_file_check(&config(None)).is_none());
+        let local = Config {
+            engine: TranscriptionEngine::Whisper,
+            ..with_file
+        };
+        assert!(cloud_key_file_check(&local).is_none());
     }
 
     #[test]

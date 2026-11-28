@@ -3,6 +3,7 @@
 use serde::{Deserialize, Serialize};
 
 use super::super::default_true;
+use super::credentials::{ApiKey, KeyError, KeySpec};
 
 /// The model a new `[deepgram]` table starts with.
 pub const DEEPGRAM_DEFAULT_MODEL: &str = "nova-3";
@@ -11,20 +12,27 @@ pub const DEEPGRAM_DEFAULT_MODEL: &str = "nova-3";
 pub const DEEPGRAM_DEFAULT_LANGUAGE: &str = "en";
 
 /// Environment variables that hold the API key, in the order they are read.
-/// Either one takes precedence over `[deepgram] api_key`.
+/// Either one takes precedence over `[deepgram] api_key_file`.
 pub const DEEPGRAM_API_KEY_ENV_VARS: [&str; 2] = ["VOXTYPE_DEEPGRAM_API_KEY", "DEEPGRAM_API_KEY"];
+
+/// How the Deepgram engine finds its API key.
+pub const DEEPGRAM_KEY: KeySpec = KeySpec {
+    provider: "Deepgram",
+    section: "deepgram",
+    env_vars: &DEEPGRAM_API_KEY_ENV_VARS,
+};
 
 /// Deepgram speech-to-text configuration.
 ///
-/// Credentials are resolved from `VOXTYPE_DEEPGRAM_API_KEY` or
-/// `DEEPGRAM_API_KEY` first. `api_key` exists as a fallback for environments
-/// where injecting an environment variable is impractical, but storing
-/// secrets in the config file is discouraged.
+/// The API key never lives in config.toml. It comes from
+/// `VOXTYPE_DEEPGRAM_API_KEY` or `DEEPGRAM_API_KEY`, or else from the file
+/// named by `api_key_file`.
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct DeepgramConfig {
-    /// API key fallback. Prefer the DEEPGRAM_API_KEY environment variable.
+    /// File holding the API key and nothing else (`~/` is expanded). The
+    /// environment variables take precedence over it.
     #[serde(default)]
-    pub api_key: Option<String>,
+    pub api_key_file: Option<String>,
 
     /// Deepgram model identifier.
     #[serde(default = "default_model")]
@@ -87,7 +95,7 @@ fn default_endpoint() -> String {
 impl Default for DeepgramConfig {
     fn default() -> Self {
         Self {
-            api_key: None,
+            api_key_file: None,
             model: default_model(),
             language: default_language(),
             smart_format: true,
@@ -101,18 +109,41 @@ impl Default for DeepgramConfig {
 }
 
 impl DeepgramConfig {
-    /// The API key the engine uses: the first non-blank of the
-    /// environment variables, then `api_key`, without the whitespace around
-    /// it, which a pasted key or a key file often carries (a trailing space,
-    /// a `\r\n`). The transcriber and the doctor decide through this; the
-    /// configuration screen reports the source in the same order.
-    pub fn resolve_api_key(&self) -> Option<String> {
-        DEEPGRAM_API_KEY_ENV_VARS
-            .iter()
-            .filter_map(|var| std::env::var(var).ok())
-            .chain(self.api_key.clone())
-            .map(|key| key.trim().to_string())
-            .find(|key| !key.is_empty())
+    /// The API key the engine uses, and where it came from: the first
+    /// non-blank environment variable, then `api_key_file`. The transcriber,
+    /// `voxtype doctor` and `voxtype info engines` all decide through this.
+    pub fn resolve_api_key(&self) -> Result<ApiKey, KeyError> {
+        DEEPGRAM_KEY.resolve(self.api_key_file.as_deref())
+    }
+
+    /// The model this section selects.
+    pub fn model(&self) -> &str {
+        &self.model
+    }
+
+    /// Whether dictation streams over the realtime API, typing text while
+    /// the hotkey is held (so push-to-talk is promoted to toggle).
+    pub fn streaming(&self) -> bool {
+        self.streaming
+    }
+
+    /// The one language this section pins, or `None` for automatic
+    /// detection and for `multi`, which code-switches.
+    pub fn language(&self) -> Option<&str> {
+        match self.language.as_str() {
+            "" | "auto" | "multi" => None,
+            code => Some(code),
+        }
+    }
+
+    /// The config key [`Self::language`] reads.
+    pub fn language_key(&self) -> &'static str {
+        "deepgram.language"
+    }
+
+    /// The configured key file, for status displays and the doctor.
+    pub fn api_key_file(&self) -> Option<&str> {
+        self.api_key_file.as_deref()
     }
 }
 

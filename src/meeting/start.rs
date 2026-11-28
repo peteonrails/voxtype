@@ -174,7 +174,7 @@ mod tests {
     fn deepgram_meetings_need_no_local_model() {
         let mut dictation = resident(TranscriptionEngine::Whisper);
         dictation.deepgram = Some(crate::config::DeepgramConfig {
-            api_key: Some("k".into()),
+            api_key_file: Some("~/deepgram.key".into()),
             ..Default::default()
         });
         let meeting = meeting_transcription_config(&dictation, &opts(Some("deepgram"), None, None));
