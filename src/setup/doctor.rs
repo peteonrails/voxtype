@@ -945,6 +945,80 @@ pub fn systemd_unit_check(unit: &UnitState, daemon_running: bool) -> Check {
     }
 }
 
+/// The local API (`[api]`): off, listening, or enabled but not answering.
+/// `answered` is what `GET /healthz` at the configured address returned,
+/// `None` when it was not probed because the daemon is not running.
+pub fn api_check(
+    api: &crate::config::ApiConfig,
+    daemon_running: bool,
+    answered: Option<Result<(), String>>,
+) -> Check {
+    const ID: &str = "api.server";
+    if !api.enabled {
+        return Check::ok(ID, "Local API is off ([api] enabled = false)");
+    }
+    if api.host_ip().is_none() {
+        return Check::error(
+            ID,
+            format!("[api] host = {:?} is not an IP address", api.host),
+            "Set [api] host = \"127.0.0.1\" (or ::1, or an interface address) and restart the daemon",
+        );
+    }
+    let url = format!("{}/v1", api.base_url());
+    match answered {
+        _ if !daemon_running => Check::ok(
+            ID,
+            format!(
+                "Local API enabled; it listens on {} once the daemon starts",
+                url
+            ),
+        ),
+        Some(Ok(())) if !api.is_loopback() => Check::warn(
+            ID,
+            format!(
+                "Local API listening on {} and reachable from the network with no authentication",
+                url
+            ),
+            "Set [api] host = \"127.0.0.1\" unless other machines are meant to use it",
+        ),
+        Some(Ok(())) => Check::ok(ID, format!("Local API listening on {}", url)),
+        Some(Err(e)) => Check::error(
+            ID,
+            format!("Local API is enabled but nothing answers at {}: {}", url, e),
+            "See why: journalctl --user -u voxtype | grep 'Local API'. If another program \
+             holds the port, set [api] port and restart the daemon",
+        ),
+        None => Check::warn(
+            ID,
+            format!("Local API enabled at {} but was not checked", url),
+            "Run voxtype doctor again while the daemon is running",
+        ),
+    }
+}
+
+/// `GET /healthz` on the configured API address, answered with
+/// `{"status":"ok"}` within two seconds.
+fn probe_api(api: &crate::config::ApiConfig) -> Result<(), String> {
+    let agent = ureq::AgentBuilder::new()
+        .timeout(std::time::Duration::from_secs(2))
+        .build();
+    let response = agent
+        .get(&format!("{}/healthz", api.base_url()))
+        .call()
+        .map_err(|e| match e {
+            ureq::Error::Status(code, _) => format!("HTTP {}", code),
+            ureq::Error::Transport(t) => t.to_string(),
+        })?;
+    let body: serde_json::Value = response
+        .into_json()
+        .map_err(|_| "the answer was not voxtype's".to_string())?;
+    if body["status"] == "ok" {
+        Ok(())
+    } else {
+        Err("the answer was not voxtype's".into())
+    }
+}
+
 /// Turn a configured engine the running binary can't serve into a check.
 pub fn variant_check(mismatch: Option<&super::variant_check::VariantMismatch>) -> Check {
     const ID: &str = "binary.variant";
@@ -1206,6 +1280,19 @@ pub async fn run(config: &Config, config_path: Option<&Path>, scope: Scope) -> R
     }
 
     if scope == Scope::Full {
+        let running = crate::daemon_status::is_daemon_running();
+        let api = config.api.clone();
+        let answered = if api.enabled && running && api.host_ip().is_some() {
+            tokio::task::spawn_blocking(move || probe_api(&api))
+                .await
+                .ok()
+        } else {
+            None
+        };
+        checks.push(api_check(&config.api, running, answered));
+    }
+
+    if scope == Scope::Full {
         checks.extend(skill_check(&super::skill::needs_attention()));
     }
 
@@ -1232,6 +1319,7 @@ fn heading(id: &str) -> &'static str {
         "meeting" => "Meeting mode",
         "omarchy" => "Omarchy local AI",
         "service" => "Service",
+        "api" => "Local API",
         "agents" => "Coding agents",
         _ => "Other",
     }
@@ -1438,6 +1526,38 @@ mod tests {
             |t| tools.contains(&t).then(|| format!("/usr/bin/{t}")),
             true,
         )
+    }
+
+    #[test]
+    fn api_check_reports_each_state() {
+        use crate::config::ApiConfig;
+        let mut api = ApiConfig::default();
+        let check = api_check(&api, true, None);
+        assert_eq!(check.severity, Severity::Ok);
+        assert!(check.message.contains("off"));
+
+        api.enabled = true;
+        let check = api_check(&api, false, None);
+        assert_eq!(check.severity, Severity::Ok);
+        assert!(check.message.contains("once the daemon starts"));
+
+        let check = api_check(&api, true, Some(Ok(())));
+        assert_eq!(check.severity, Severity::Ok);
+        assert!(check.message.contains("http://127.0.0.1:8573/v1"));
+
+        let check = api_check(&api, true, Some(Err("connection refused".into())));
+        assert_eq!(check.severity, Severity::Error);
+        assert!(check.message.contains("connection refused"));
+        assert!(check.fix.is_some());
+
+        api.host = "0.0.0.0".into();
+        let check = api_check(&api, true, Some(Ok(())));
+        assert_eq!(check.severity, Severity::Warn);
+        assert!(check.message.contains("no authentication"));
+
+        api.host = "voxtype.lan".into();
+        assert_eq!(api_check(&api, true, None).severity, Severity::Error);
+        assert_eq!(heading("api.server"), "Local API");
     }
 
     #[test]
