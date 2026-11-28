@@ -220,6 +220,18 @@ impl TranscriptionEngine {
                 always_plain_text: false,
                 key: None,
             },
+            TranscriptionEngine::Deepgram => &EngineInfo {
+                display_name: "Deepgram",
+                location: Cloud,
+                cargo_feature: None,
+                compiled: true,
+                icon: "\u{26A1}", // ⚡
+                local_model: false,
+                language_key: Some("deepgram.language"),
+                unconfigured_model: super::DEEPGRAM_DEFAULT_MODEL,
+                always_plain_text: false,
+                key: Some(&super::DEEPGRAM_KEY),
+            },
             TranscriptionEngine::Xai => &EngineInfo {
                 display_name: "xAI",
                 location: Cloud,

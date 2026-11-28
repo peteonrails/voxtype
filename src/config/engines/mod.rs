@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 
 mod cohere;
 pub mod credentials;
+mod deepgram;
 mod dolphin;
 mod gguf;
 mod moonshine;
@@ -17,6 +18,10 @@ mod soniox;
 mod xai;
 
 pub use cohere::CohereConfig;
+pub use deepgram::{
+    DeepgramConfig, DEEPGRAM_API_KEY_ENV_VARS, DEEPGRAM_DEFAULT_LANGUAGE, DEEPGRAM_DEFAULT_MODEL,
+    DEEPGRAM_KEY,
+};
 pub use dolphin::DolphinConfig;
 pub use gguf::GgufConfig;
 pub use moonshine::MoonshineConfig;
@@ -80,6 +85,8 @@ pub enum TranscriptionEngine {
     OpenVino,
     /// Use Soniox (cloud streaming WebSocket STT).
     Soniox,
+    /// Use Deepgram's cloud speech-to-text API, streaming or pre-recorded.
+    Deepgram,
     /// Use xAI Grok Speech-to-Text (cloud batch REST `/v1/stt`).
     Xai,
 }

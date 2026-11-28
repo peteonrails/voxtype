@@ -1,9 +1,9 @@
 use super::{
-    AudioConfig, CohereConfig, DolphinConfig, EngineLanguage, EngineSection, GgufConfig,
-    HotkeyConfig, MeetingConfig, MoonshineConfig, OmnilingualConfig, OpenVinoConfig, OutputConfig,
-    ParaformerConfig, ParakeetConfig, Profile, SenseVoiceConfig, SonioxConfig, StatusConfig,
-    StreamingConfig, StreamingRecoveryConfig, TextConfig, TranscriptionEngine, VadConfig,
-    WhisperConfig, XaiConfig,
+    AudioConfig, CohereConfig, DeepgramConfig, DolphinConfig, EngineLanguage, EngineSection,
+    GgufConfig, HotkeyConfig, MeetingConfig, MoonshineConfig, OmnilingualConfig, OpenVinoConfig,
+    OutputConfig, ParaformerConfig, ParakeetConfig, Profile, SenseVoiceConfig, SonioxConfig,
+    StatusConfig, StreamingConfig, StreamingRecoveryConfig, TextConfig, TranscriptionEngine,
+    VadConfig, WhisperConfig, XaiConfig,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -101,6 +101,11 @@ pub struct Config {
     /// `[streaming]` so changing recovery cannot override legacy tuning.
     #[serde(default)]
     pub streaming_recovery: Option<StreamingRecoveryConfig>,
+
+    /// Deepgram cloud STT configuration, streaming and batch
+    /// (optional, only used when engine = "deepgram")
+    #[serde(default)]
+    pub deepgram: Option<DeepgramConfig>,
 
     /// Text processing configuration (replacements, spoken punctuation)
     #[serde(default)]
@@ -221,6 +226,7 @@ impl Default for Config {
             xai: None,
             streaming: None,
             streaming_recovery: None,
+            deepgram: None,
             text: TextConfig::default(),
             vad: VadConfig::default(),
             status: StatusConfig::default(),
@@ -546,6 +552,11 @@ impl Config {
             TranscriptionEngine::Gguf => dyn_ref(&self.gguf),
             TranscriptionEngine::OpenVino => dyn_ref(&self.openvino),
             TranscriptionEngine::Soniox => dyn_ref(&self.soniox),
+            // A missing [deepgram] table runs on the defaults.
+            TranscriptionEngine::Deepgram => match &self.deepgram {
+                Some(deepgram) => Some(deepgram),
+                None => Some(DeepgramConfig::defaults()),
+            },
             // A missing [xai] table runs on the defaults.
             TranscriptionEngine::Xai => match &self.xai {
                 Some(xai) => Some(xai),
@@ -589,6 +600,7 @@ impl Config {
             TranscriptionEngine::Gguf => update(&mut self.gguf, change),
             TranscriptionEngine::OpenVino => update(&mut self.openvino, change),
             TranscriptionEngine::Soniox => update(&mut self.soniox, change),
+            TranscriptionEngine::Deepgram => update(&mut self.deepgram, change),
             TranscriptionEngine::Xai => update(&mut self.xai, change),
         }
     }
@@ -1125,7 +1137,7 @@ mod tests {
         language.and_then(|l| l.split(['-', '_']).next()) == Some("en")
     }
 
-    const ENGINES: [TranscriptionEngine; 11] = [
+    const ENGINES: [TranscriptionEngine; 12] = [
         TranscriptionEngine::Whisper,
         TranscriptionEngine::Parakeet,
         TranscriptionEngine::Moonshine,
@@ -1137,6 +1149,7 @@ mod tests {
         TranscriptionEngine::Gguf,
         TranscriptionEngine::OpenVino,
         TranscriptionEngine::Soniox,
+        TranscriptionEngine::Deepgram,
     ];
 
     /// `engine` active with `model`, every other setting at its default.
@@ -1162,6 +1175,12 @@ mod tests {
             }
             TranscriptionEngine::OpenVino => {
                 config.openvino.as_mut().unwrap().language = language.into()
+            }
+            TranscriptionEngine::Deepgram => {
+                config
+                    .deepgram
+                    .get_or_insert_with(Default::default)
+                    .language = language.into()
             }
             other => panic!("{} has no language key", other.name()),
         }
@@ -1221,6 +1240,7 @@ mod tests {
             TranscriptionEngine::Gguf => &["auto", "en", "en-US", "ja", "ru"],
             TranscriptionEngine::SenseVoice => &["auto", "en", "zh", "yue"],
             TranscriptionEngine::OpenVino => &["auto", "en", "fr", "pt"],
+            TranscriptionEngine::Deepgram => &["auto", "multi", "en", "en-US", "fr"],
             _ => &[],
         };
         configs.extend(
@@ -1306,7 +1326,8 @@ mod tests {
             TranscriptionEngine::Whisper
             | TranscriptionEngine::Gguf
             | TranscriptionEngine::SenseVoice
-            | TranscriptionEngine::OpenVino => with_engine_language(config, "auto"),
+            | TranscriptionEngine::OpenVino
+            | TranscriptionEngine::Deepgram => with_engine_language(config, "auto"),
             // Cohere has no automatic setting; the rest have no key.
             _ => config,
         }
@@ -1454,6 +1475,18 @@ mod tests {
                         assert_eq!(before, None, "{context}");
                         continue;
                     }
+                    // Deepgram is newer than the resolution `before` models,
+                    // so it has no old answer: its own language is the answer,
+                    // and "auto" or "multi" pin none.
+                    if engine == TranscriptionEngine::Deepgram {
+                        let own = config.deepgram.as_ref().unwrap().language.as_str();
+                        let expected = match own {
+                            "auto" | "multi" => config.model_language(),
+                            code => Some(code),
+                        };
+                        assert_eq!(now, expected, "{context}");
+                        continue;
+                    }
                     match before {
                         // An engine language that was set is still the answer.
                         Some(code) => assert_eq!(now, Some(code), "{context}"),
@@ -1477,6 +1510,22 @@ mod tests {
             }
         }
         assert!(checked > 300, "{checked} configurations");
+    }
+
+    /// A config with no `[deepgram]` table runs on `DeepgramConfig`'s
+    /// defaults, so its language is the default one, as for the model.
+    #[test]
+    fn deepgram_without_a_table_reports_the_default_language() {
+        let config = Config {
+            engine: TranscriptionEngine::Deepgram,
+            deepgram: None,
+            ..Config::default()
+        };
+        assert_eq!(
+            config.active_language(),
+            Some(crate::config::DEEPGRAM_DEFAULT_LANGUAGE)
+        );
+        assert_eq!(config.model_name(), crate::config::DEEPGRAM_DEFAULT_MODEL);
     }
 
     /// The multilingual defaults, spelled out: automatic detection and
@@ -1717,7 +1766,8 @@ mod tests {
                 | TranscriptionEngine::Cohere
                 | TranscriptionEngine::Gguf
                 | TranscriptionEngine::SenseVoice
-                | TranscriptionEngine::OpenVino => {
+                | TranscriptionEngine::OpenVino
+                | TranscriptionEngine::Deepgram => {
                     assert_eq!(
                         result,
                         Ok(config.engine_language_key()),
