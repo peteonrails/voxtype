@@ -2396,12 +2396,16 @@ install -m 600 /dev/null ~/.config/voxtype/keys/deepgram
 $EDITOR ~/.config/voxtype/keys/deepgram        # paste the key, save
 ```
 
-If your dotfiles track `~/.config/voxtype`, keep `keys/` out of the repository, or use a systemd credential instead. A credential keeps the key outside your home directory and hands it only to the voxtype service. With the key in `/etc/credstore/voxtype-deepgram-api-key` (or encrypted with `systemd-creds encrypt`), add a drop-in to the user service:
+If your dotfiles track `~/.config/voxtype`, keep `keys/` out of the repository, or use a systemd credential instead. An encrypted credential is never stored in plain text and is handed only to the voxtype service (systemd 256 or newer for `--user`):
 
 ```bash
+mkdir -p ~/.config/credstore.encrypted
+# Paste the key, then press Ctrl-D:
+systemd-creds encrypt --user --name=voxtype-deepgram-api-key - \
+    ~/.config/credstore.encrypted/voxtype-deepgram-api-key
 systemctl --user edit voxtype
 #   [Service]
-#   LoadCredential=voxtype-deepgram-api-key:/etc/credstore/voxtype-deepgram-api-key
+#   LoadCredentialEncrypted=voxtype-deepgram-api-key:%h/.config/credstore.encrypted/voxtype-deepgram-api-key
 systemctl --user restart voxtype
 ```
 
