@@ -945,15 +945,22 @@ pub fn systemd_unit_check(unit: &UnitState, daemon_running: bool) -> Check {
     }
 }
 
-/// The local API (`[api]`): off, listening, or enabled but not answering.
-/// `answered` is what `GET /healthz` at the configured address returned,
-/// `None` when it was not probed because the daemon is not running.
+/// The local API (`[api]`): off, listening, or enabled but not answering,
+/// and whether it requires a key. Never shows the key.
+///
+/// `answered` is what `GET /healthz` returned: whether the running daemon
+/// requires a key, or why it did not answer. `None` when not probed. `key`
+/// is what resolving the key from this shell found; the daemon's own
+/// environment can differ, so its answer wins once it is running.
 pub fn api_check(
     api: &crate::config::ApiConfig,
     daemon_running: bool,
-    answered: Option<Result<(), String>>,
+    answered: Option<Result<bool, String>>,
+    key: &Result<Option<crate::stt_api::KeySource>, String>,
 ) -> Check {
     const ID: &str = "api.server";
+    const SET_KEY: &str = "Set a key: put one in ~/.config/voxtype/keys/local-api (chmod 600) \
+                           and restart the daemon, or set [api] host = \"127.0.0.1\"";
     if !api.enabled {
         return Check::ok(ID, "Local API is off ([api] enabled = false)");
     }
@@ -964,24 +971,60 @@ pub fn api_check(
             "Set [api] host = \"127.0.0.1\" (or ::1, or an interface address) and restart the daemon",
         );
     }
+    let key_source = match key {
+        Ok(source) => source,
+        Err(e) => {
+            return Check::error(
+                ID,
+                format!("{}; the local API does not start", e),
+                "Fix the key file, or remove [api] api_key_file to run without a key",
+            )
+        }
+    };
     let url = format!("{}/v1", api.base_url());
+    let exposed = !api.is_loopback();
+    let auth_note = |auth: bool| {
+        if auth {
+            "bearer key required"
+        } else {
+            "no key required"
+        }
+    };
     match answered {
-        _ if !daemon_running => Check::ok(
+        _ if !daemon_running => {
+            let auth = key_source.is_some();
+            let message = format!(
+                "Local API enabled; it listens on {} once the daemon starts ({}{})",
+                url,
+                auth_note(auth),
+                key_source
+                    .as_ref()
+                    .map(|source| format!(", from {}", source))
+                    .unwrap_or_default()
+            );
+            if exposed && !auth {
+                Check::warn(
+                    ID,
+                    format!("{message}. It will be open to the network"),
+                    SET_KEY,
+                )
+            } else {
+                Check::ok(ID, message)
+            }
+        }
+        Some(Ok(false)) if exposed => Check::warn(
             ID,
             format!(
-                "Local API enabled; it listens on {} once the daemon starts",
+                "Local API listening on {} with NO KEY and reachable from the network: anyone \
+                 who can reach this address can use your model",
                 url
             ),
+            SET_KEY,
         ),
-        Some(Ok(())) if !api.is_loopback() => Check::warn(
+        Some(Ok(auth)) => Check::ok(
             ID,
-            format!(
-                "Local API listening on {} and reachable from the network with no authentication",
-                url
-            ),
-            "Set [api] host = \"127.0.0.1\" unless other machines are meant to use it",
+            format!("Local API listening on {} ({})", url, auth_note(auth)),
         ),
-        Some(Ok(())) => Check::ok(ID, format!("Local API listening on {}", url)),
         Some(Err(e)) => Check::error(
             ID,
             format!("Local API is enabled but nothing answers at {}: {}", url, e),
@@ -996,9 +1039,24 @@ pub fn api_check(
     }
 }
 
+/// A key file other users can read.
+pub fn api_key_permissions_check(path: &Path, loose_mode: Option<u32>) -> Option<Check> {
+    let mode = loose_mode?;
+    Some(Check::warn(
+        "api.key_file",
+        format!(
+            "Local API key file {} is readable by other users (mode {:o})",
+            path.display(),
+            mode
+        ),
+        format!("Run: chmod 600 {}", path.display()),
+    ))
+}
+
 /// `GET /healthz` on the configured API address, answered with
-/// `{"status":"ok"}` within two seconds.
-fn probe_api(api: &crate::config::ApiConfig) -> Result<(), String> {
+/// `{"status":"ok"}` within two seconds. Returns whether the daemon
+/// requires a key.
+fn probe_api(api: &crate::config::ApiConfig) -> Result<bool, String> {
     let agent = ureq::AgentBuilder::new()
         .timeout(std::time::Duration::from_secs(2))
         .build();
@@ -1013,7 +1071,7 @@ fn probe_api(api: &crate::config::ApiConfig) -> Result<(), String> {
         .into_json()
         .map_err(|_| "the answer was not voxtype's".to_string())?;
     if body["status"] == "ok" {
-        Ok(())
+        Ok(body["auth"].as_bool().unwrap_or(false))
     } else {
         Err("the answer was not voxtype's".into())
     }
@@ -1289,7 +1347,20 @@ pub async fn run(config: &Config, config_path: Option<&Path>, scope: Scope) -> R
         } else {
             None
         };
-        checks.push(api_check(&config.api, running, answered));
+        let key = if config.api.enabled {
+            crate::stt_api::key::resolve(config.api.api_key_file.as_deref())
+                .map(|key| key.map(|key| key.source))
+                .map_err(|e| e.to_string())
+        } else {
+            Ok(None)
+        };
+        checks.push(api_check(&config.api, running, answered, &key));
+        if let Ok(Some(path)) = key.as_ref().map(|s| s.as_ref().and_then(|s| s.user_file())) {
+            checks.extend(api_key_permissions_check(
+                path,
+                crate::stt_api::key::loose_permissions(path),
+            ));
+        }
     }
 
     if scope == Scope::Full {
@@ -1531,33 +1602,62 @@ mod tests {
     #[test]
     fn api_check_reports_each_state() {
         use crate::config::ApiConfig;
+        use crate::stt_api::KeySource;
+        let no_key: Result<Option<KeySource>, String> = Ok(None);
+        let keyed: Result<Option<KeySource>, String> =
+            Ok(Some(KeySource::Env("VOXTYPE_LOCAL_API_KEY")));
         let mut api = ApiConfig::default();
-        let check = api_check(&api, true, None);
+        let check = api_check(&api, true, None, &no_key);
         assert_eq!(check.severity, Severity::Ok);
         assert!(check.message.contains("off"));
 
         api.enabled = true;
-        let check = api_check(&api, false, None);
+        let check = api_check(&api, false, None, &keyed);
         assert_eq!(check.severity, Severity::Ok);
         assert!(check.message.contains("once the daemon starts"));
+        assert!(check
+            .message
+            .contains("bearer key required, from environment variable"));
 
-        let check = api_check(&api, true, Some(Ok(())));
+        let check = api_check(&api, true, Some(Ok(false)), &no_key);
         assert_eq!(check.severity, Severity::Ok);
-        assert!(check.message.contains("http://127.0.0.1:8573/v1"));
+        assert!(check
+            .message
+            .contains("http://127.0.0.1:8573/v1 (no key required)"));
+        let check = api_check(&api, true, Some(Ok(true)), &no_key);
+        assert!(check.message.contains("(bearer key required)"));
 
-        let check = api_check(&api, true, Some(Err("connection refused".into())));
+        let check = api_check(&api, true, Some(Err("connection refused".into())), &no_key);
         assert_eq!(check.severity, Severity::Error);
         assert!(check.message.contains("connection refused"));
         assert!(check.fix.is_some());
 
+        let broken: Result<Option<KeySource>, String> =
+            Err("local API key file /k cannot be read: not found".into());
+        let check = api_check(&api, true, None, &broken);
+        assert_eq!(check.severity, Severity::Error);
+        assert!(check.message.contains("does not start"));
+
         api.host = "0.0.0.0".into();
-        let check = api_check(&api, true, Some(Ok(())));
+        let check = api_check(&api, true, Some(Ok(false)), &no_key);
         assert_eq!(check.severity, Severity::Warn);
-        assert!(check.message.contains("no authentication"));
+        assert!(check.message.contains("NO KEY"));
+        let check = api_check(&api, false, None, &no_key);
+        assert_eq!(check.severity, Severity::Warn);
+        let check = api_check(&api, true, Some(Ok(true)), &keyed);
+        assert_eq!(check.severity, Severity::Ok);
 
         api.host = "voxtype.lan".into();
-        assert_eq!(api_check(&api, true, None).severity, Severity::Error);
+        assert_eq!(
+            api_check(&api, true, None, &no_key).severity,
+            Severity::Error
+        );
         assert_eq!(heading("api.server"), "Local API");
+
+        assert!(api_key_permissions_check(Path::new("/k"), None).is_none());
+        let check = api_key_permissions_check(Path::new("/k"), Some(0o644)).unwrap();
+        assert_eq!(check.severity, Severity::Warn);
+        assert!(check.fix.unwrap().contains("chmod 600 /k"));
     }
 
     #[test]
