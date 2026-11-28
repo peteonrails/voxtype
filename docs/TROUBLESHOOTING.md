@@ -2005,6 +2005,22 @@ leave `remote_path` unset. For one run, `--remote-path /inference` or
 don't put the path in both. Without `remote_path`, an endpoint that already
 ends in `/v1` is fine: voxtype doesn't add a second `/v1`.
 
+### Remote transcription ignores `language = "auto"` and always gives English
+
+whisper.cpp's server falls back to its own `-l` setting (English by default)
+when a request has no `language` field, and voxtype leaves the field out for
+`language = "auto"` because OpenAI rejects the value `auto`. For a
+whisper.cpp server, send it explicitly:
+
+```toml
+[whisper]
+remote_send_auto_language = true
+```
+
+For one run: `--remote-send-auto-language` or
+`VOXTYPE_REMOTE_SEND_AUTO_LANGUAGE=1`. Leave it off for OpenAI and other
+hosted providers.
+
 ---
 
 ## Soniox Backend Issues

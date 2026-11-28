@@ -2009,6 +2009,8 @@ Set your API key via environment variable (more secure than config file):
 export VOXTYPE_WHISPER_API_KEY="sk-..."
 ```
 
+Every remote setting can also be changed for one run without editing the config, with a flag or an environment variable: `--remote-endpoint` (`VOXTYPE_REMOTE_ENDPOINT`), `--remote-path` (`VOXTYPE_REMOTE_PATH`), `--remote-model` (`VOXTYPE_REMOTE_MODEL`), `--remote-timeout-secs` (`VOXTYPE_REMOTE_TIMEOUT_SECS`) and `--remote-send-auto-language` (`VOXTYPE_REMOTE_SEND_AUTO_LANGUAGE`).
+
 > **Cloud Service Considerations**
 >
 > - **Cost**: OpenAI charges per minute of audio (~$0.006/min)
@@ -2037,6 +2039,9 @@ export VOXTYPE_WHISPER_API_KEY="sk-..."
 - Verify the server is running and listening on the expected port
 - Check firewall rules on both client and server
 - Ensure the endpoint URL includes the protocol (`http://` or `https://`)
+
+**Auto-detect always gives English with a whisper.cpp server**:
+- whisper.cpp's server uses its own `-l` default when the request has no language. Set `remote_send_auto_language = true` (or pass `--remote-send-auto-language`) so voxtype sends `language=auto`.
 
 **Timeout errors**:
 - Increase `remote_timeout_secs` in your config

@@ -428,6 +428,21 @@ pub fn load_config(path: Option<&Path>) -> Result<Config, VoxtypeError> {
     if let Ok(path) = std::env::var("VOXTYPE_REMOTE_PATH") {
         config.whisper.remote_path = Some(path);
     }
+    if let Ok(model) = std::env::var("VOXTYPE_REMOTE_MODEL") {
+        config.whisper.remote_model = Some(model);
+    }
+    if let Ok(val) = std::env::var("VOXTYPE_REMOTE_TIMEOUT_SECS") {
+        match val.trim().parse::<u64>() {
+            Ok(secs) => config.whisper.remote_timeout_secs = Some(secs),
+            Err(_) => tracing::warn!(
+                "VOXTYPE_REMOTE_TIMEOUT_SECS is ignored: {:?} is not a whole number of seconds",
+                val
+            ),
+        }
+    }
+    if let Ok(val) = std::env::var("VOXTYPE_REMOTE_SEND_AUTO_LANGUAGE") {
+        config.whisper.remote_send_auto_language = parse_bool_env(&val);
+    }
     if let Ok(key) = std::env::var("VOXTYPE_WHISPER_API_KEY") {
         config.whisper.remote_api_key = Some(key);
     }

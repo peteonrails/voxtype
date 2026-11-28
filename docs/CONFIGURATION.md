@@ -1468,6 +1468,13 @@ remote_endpoint = "https://api.openai.com"
 remote_model = "whisper-1"
 ```
 
+**CLI override:**
+```bash
+voxtype --remote-model whisper-large-v3-turbo daemon
+```
+
+**Environment variable:** `VOXTYPE_REMOTE_MODEL`
+
 ### remote_api_key
 
 **Type:** String
@@ -1507,6 +1514,13 @@ remote_endpoint = "http://192.168.1.100:8080"
 remote_timeout_secs = 60  # 60 second timeout for long recordings
 ```
 
+**CLI override:**
+```bash
+voxtype --remote-timeout-secs 60 daemon
+```
+
+**Environment variable:** `VOXTYPE_REMOTE_TIMEOUT_SECS`
+
 ### remote_send_auto_language
 
 **Type:** Boolean
@@ -1528,6 +1542,13 @@ remote_endpoint = "http://192.168.1.100:8080"
 language = "auto"
 remote_send_auto_language = true
 ```
+
+**CLI override:**
+```bash
+voxtype --remote-send-auto-language daemon
+```
+
+**Environment variable:** `VOXTYPE_REMOTE_SEND_AUTO_LANGUAGE`
 
 ### whisper_cli_path
 
@@ -5436,6 +5457,9 @@ Any config file setting can be overridden via environment variable. These are ap
 | `VOXTYPE_ON_DEMAND_LOADING` | bool | `whisper.on_demand_loading` |
 | `VOXTYPE_REMOTE_ENDPOINT` | string | `whisper.remote_endpoint` |
 | `VOXTYPE_REMOTE_PATH` | string | `whisper.remote_path` |
+| `VOXTYPE_REMOTE_MODEL` | string | `whisper.remote_model` |
+| `VOXTYPE_REMOTE_TIMEOUT_SECS` | integer | `whisper.remote_timeout_secs` |
+| `VOXTYPE_REMOTE_SEND_AUTO_LANGUAGE` | bool | `whisper.remote_send_auto_language` |
 | `VOXTYPE_WHISPER_API_KEY` | string | `whisper.remote_api_key` |
 
 **Streaming recovery:**

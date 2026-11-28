@@ -292,6 +292,20 @@ pub struct Cli {
     )]
     pub remote_api_key: Option<String>,
 
+    /// Timeout in seconds for remote transcription requests (default: 30)
+    #[arg(
+        long,
+        value_name = "SECS",
+        help_heading = "Whisper",
+        hide_short_help = true
+    )]
+    pub remote_timeout_secs: Option<u64>,
+
+    /// Send language=auto explicitly when language is "auto" (needed by
+    /// whisper.cpp's server, rejected by OpenAI)
+    #[arg(long, help_heading = "Whisper", hide_short_help = true)]
+    pub remote_send_auto_language: bool,
+
     // -- Soniox --
     /// API key for Soniox (or use SONIOX_API_KEY env var)
     #[arg(
