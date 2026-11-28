@@ -93,6 +93,24 @@ pub(super) fn default_hotkey_key() -> String {
     }
 }
 
+impl HotkeyConfig {
+    /// Apply `VOXTYPE_*` environment overrides to this section.
+    pub(crate) fn apply_env(&mut self, env: &crate::config::load::Env) {
+        if let Some(key) = env.var("VOXTYPE_HOTKEY") {
+            self.key = key;
+        }
+        if let Some(val) = env.var("VOXTYPE_HOTKEY_ENABLED") {
+            self.enabled = crate::config::load::parse_bool_env(&val);
+        }
+        if let Some(key) = env.var("VOXTYPE_CANCEL_KEY") {
+            self.cancel_key = Some(key);
+        }
+        if let Some(key) = env.var("VOXTYPE_PASTE_LAST_KEY") {
+            self.paste_last_key = Some(key);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
