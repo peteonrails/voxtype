@@ -3359,8 +3359,9 @@ voxtype doctor        # "Local API listening on http://127.0.0.1:8573/v1"
 `--api` and `VOXTYPE_API_ENABLED=true` turn it on for one run instead. Every
 `[api]` setting is listed in the [configuration reference](CONFIGURATION.md#api).
 
-**Base URL:** `http://127.0.0.1:8573/v1`. No API key is needed; clients that
-insist on one can send any value.
+**Base URL:** `http://127.0.0.1:8573/v1`. Unless you
+[set a key](#requiring-a-key), no API key is needed; clients that insist on
+one can send any value.
 
 ### Examples
 
@@ -3457,7 +3458,7 @@ refused with an error that says so. Uploads are limited to 25 MB
 - **No streaming** (`stream=true` is refused), no `/v1/audio/translations`,
   and no word timestamps. `timestamp_granularities[]` is accepted and
   ignored; `verbose_json` carries segment timings.
-- **No authentication.** See [Security](#security) below.
+- **No key unless you set one.** See [Requiring a key](#requiring-a-key).
 
 ### Security
 
@@ -3469,10 +3470,73 @@ listens on loopback it also refuses requests whose `Host` is not
 
 > **Warning:** Setting `[api] host` to anything other than a loopback
 > address (for example `0.0.0.0` or a LAN address) lets every machine that
-> can reach that address use your transcription model, with no password.
-> Do that only on a network you trust, or put an authenticating proxy in
-> front of it and keep voxtype on 127.0.0.1. The daemon log and
-> `voxtype doctor` both warn while the API is exposed.
+> can reach that address use your transcription model. Without a key it
+> needs no password at all, and with one the key still travels unencrypted
+> over plain HTTP. Do that only on a network you trust, always with a key,
+> or put a TLS proxy in front of it and keep voxtype on 127.0.0.1. The
+> daemon log and `voxtype doctor` both warn loudly while the API is exposed
+> without a key.
+
+#### Requiring a key
+
+The API needs no key by default. Once a key is set, every request except
+`GET /healthz` must send it as `Authorization: Bearer <key>`; a missing or
+wrong key gets HTTP 401 with code `invalid_api_key`. The comparison takes
+the same time whatever the key, so timing reveals nothing about it.
+
+The daemon takes the key from the first of these that is set:
+
+1. the `VOXTYPE_LOCAL_API_KEY` environment variable;
+2. the file named by `[api] api_key_file` (also `--api-key-file` and
+   `VOXTYPE_API_KEY_FILE`);
+3. the systemd credential `voxtype-local-api-key`
+   (`$CREDENTIALS_DIRECTORY/voxtype-local-api-key`);
+4. `~/.config/voxtype/keys/local-api` (under `$XDG_CONFIG_HOME` when set).
+
+Never put the key itself in `config.toml`. The simplest setup is the default
+file:
+
+```bash
+mkdir -p ~/.config/voxtype/keys
+openssl rand -hex 32 > ~/.config/voxtype/keys/local-api
+chmod 600 ~/.config/voxtype/keys/local-api
+systemctl --user restart voxtype
+voxtype doctor        # "Local API listening on ... (bearer key required)"
+```
+
+A key file named in `[api] api_key_file` that is missing, empty or
+unreadable stops the API from starting (the daemon logs why and shows a
+notification) rather than starting it without the key you asked for. The
+key is read when the daemon starts, so restart it after changing the key.
+
+To keep the key out of your files entirely, hand it to the service as a
+systemd credential with a drop-in (`systemctl --user edit voxtype`):
+
+```ini
+[Service]
+LoadCredential=voxtype-local-api-key:%h/.config/voxtype/keys/local-api
+```
+
+Clients send the key the usual OpenAI way:
+
+```bash
+curl http://127.0.0.1:8573/v1/audio/transcriptions \
+  -H "Authorization: Bearer $(cat ~/.config/voxtype/keys/local-api)" \
+  -F file=@recording.wav -F model=whisper-1
+```
+
+```python
+from pathlib import Path
+from openai import OpenAI
+
+key = (Path.home() / ".config/voxtype/keys/local-api").read_text().strip()
+client = OpenAI(base_url="http://127.0.0.1:8573/v1", api_key=key)
+```
+
+The SDKs also read `OPENAI_API_KEY` when `api_key` is not passed.
+`voxtype doctor` says whether a key is required and where it comes from,
+never the key itself, and warns when the key file is readable by other
+users.
 
 ### Running under systemd
 
@@ -3576,7 +3640,8 @@ objects, or 404 `model_not_found`.
 
 #### `GET /healthz`
 
-`{"status": "ok"}` while the daemon is running.
+`{"status": "ok", "auth": false}` while the daemon is running. `auth` says
+whether the other endpoints require a key. This endpoint never does.
 
 #### Errors
 
@@ -3599,6 +3664,7 @@ Every error has OpenAI's shape:
 | 400 | `invalid_request_error` | `invalid_file_format` | The file could not be decoded |
 | 400 | `invalid_request_error` | `audio_too_short` | Under 0.1 seconds of audio |
 | 400 | `invalid_request_error` | `audio_too_long` | Over `max_audio_secs` |
+| 401 | `invalid_request_error` | `invalid_api_key` | A key is set and the request's `Authorization: Bearer` header is missing or wrong |
 | 403 | `invalid_request_error` | `forbidden` | The request came from a web page, or named a non-loopback `Host` |
 | 404 | `invalid_request_error` | `unknown_url` | No such endpoint |
 | 404 | `invalid_request_error` | `model_not_found` | `GET /v1/models/{id}` for an unlisted id |

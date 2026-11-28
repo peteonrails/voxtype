@@ -2553,6 +2553,23 @@ off, listening, or enabled but not answering. Errors from the API carry a
 - `[api] host` must be an IP address. A host name is refused (`voxtype
   doctor` says so).
 
+### HTTP 401 `invalid_api_key`
+
+A key is set (`voxtype doctor` says "bearer key required"), and the request
+sent none or the wrong one. Send `Authorization: Bearer <key>`; with the
+OpenAI SDKs pass `api_key=` or set `OPENAI_API_KEY`. The daemon reads the
+key when it starts, so a key changed since then needs
+`systemctl --user restart voxtype`. Remember that `VOXTYPE_LOCAL_API_KEY` in
+your shell is not the service's environment: check what the service sees
+with `systemctl --user show-environment`, or use the key file.
+
+### "Voxtype: local API not started" about a key file
+
+`[api] api_key_file` names a file that is missing, empty, unreadable or
+holds something that cannot be sent in a header (quotes, spaces). The API
+stays off rather than running without the key you asked for. Fix the file,
+or remove `api_key_file`, and restart the daemon.
+
 ### HTTP 503 `engine_busy` or `meeting_in_progress`
 
 The API does not use the model while you are dictating or while a meeting is

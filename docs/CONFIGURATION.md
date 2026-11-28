@@ -5150,6 +5150,7 @@ port = 8573
 max_upload_mb = 25
 max_audio_secs = 600
 max_queued_requests = 4
+# api_key_file = "~/.config/voxtype/keys/local-api"
 ```
 
 The listener is set up once when the daemon starts, so every change here
@@ -5171,9 +5172,11 @@ Address to listen on. `localhost` means `127.0.0.1`; host names are not
 resolved. Also `VOXTYPE_API_HOST` and `--api-host`.
 
 > **Warning:** Any address other than a loopback address (`127.0.0.1`,
-> `::1`) exposes the API to the network with no authentication, so anyone who
-> can reach it can use your model. Keep the default unless you mean that,
-> and prefer an authenticating proxy in front of a loopback-only voxtype.
+> `::1`) exposes the API to the network. Without a key anyone who can reach
+> it can use your model, and with one the key travels over plain HTTP. Keep
+> the default unless you mean that; if you do, set a key (see
+> [api_key_file](#api_key_file)) or put a TLS proxy in front of a
+> loopback-only voxtype.
 
 ### port
 
@@ -5211,6 +5214,27 @@ API requests run one at a time. This many may wait while another is
 transcribing; more get HTTP 429 with `Retry-After`. `0` refuses a second
 request at once. Also `VOXTYPE_API_MAX_QUEUED_REQUESTS` and
 `--api-max-queued-requests`.
+
+### api_key_file
+
+**Type:** String (a path; `~/` is expanded)
+**Default:** unset
+
+File holding the bearer key clients must send as `Authorization: Bearer
+<key>` on every request except `GET /healthz`. Also `VOXTYPE_API_KEY_FILE`
+and `--api-key-file`.
+
+The key comes from the first of these that is set, and with none of them
+the API needs no key:
+
+1. `VOXTYPE_LOCAL_API_KEY`, the key itself;
+2. `api_key_file`;
+3. the systemd credential `voxtype-local-api-key`;
+4. `~/.config/voxtype/keys/local-api` (under `$XDG_CONFIG_HOME` when set).
+
+Never put the key itself in this file. A configured `api_key_file` that is
+missing, empty or unreadable keeps the API from starting. See
+[Requiring a key](USER_MANUAL.md#requiring-a-key).
 
 ## [status]
 
@@ -5411,6 +5435,7 @@ Most configuration options can be overridden via command line:
 | api.max_upload_mb | `--api-max-upload-mb` |
 | api.max_audio_secs | `--api-max-audio-secs` |
 | api.max_queued_requests | `--api-max-queued-requests` |
+| api.api_key_file | `--api-key-file` |
 | Verbosity | `-v`, `-vv`, `-q` |
 
 **Example:**
@@ -5568,6 +5593,8 @@ Any config file setting can be overridden via environment variable. These are ap
 | `VOXTYPE_API_MAX_UPLOAD_MB` | integer | `api.max_upload_mb` |
 | `VOXTYPE_API_MAX_AUDIO_SECS` | integer | `api.max_audio_secs` |
 | `VOXTYPE_API_MAX_QUEUED_REQUESTS` | integer | `api.max_queued_requests` |
+| `VOXTYPE_API_KEY_FILE` | path | `api.api_key_file` |
+| `VOXTYPE_LOCAL_API_KEY` | string | The bearer key itself (no config equivalent) |
 
 Boolean values: `true`, `1` to enable; `false`, `0` to disable.
 
