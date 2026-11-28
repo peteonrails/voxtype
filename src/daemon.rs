@@ -6638,6 +6638,131 @@ impl Daemon {
     }
 
     /// Run the daemon main loop
+    /// Start the local API when `[api] enabled`. Returns the receiver the
+    /// main loop answers lease requests on, and the server handle, which
+    /// stops the server when dropped. A bind failure is reported and the
+    /// daemon carries on without the API.
+    async fn start_api(
+        &self,
+    ) -> (
+        Option<tokio::sync::mpsc::Receiver<crate::stt_api::DaemonRequest>>,
+        Option<crate::stt_api::ServerHandle>,
+    ) {
+        let api = &self.config.api;
+        if !api.enabled {
+            return (None, None);
+        }
+        let (listener, adopted) = match crate::stt_api::adopt_or_bind(api) {
+            Ok(bound) => bound,
+            Err(e) => {
+                tracing::error!(
+                    "Local API could not listen on {}: {}. Dictation is unaffected; change \
+                     [api] port or host and restart the daemon.",
+                    api.base_url(),
+                    e
+                );
+                notification::send_status(
+                    "Voxtype: local API not started",
+                    &format!("Could not listen on {}: {}", api.base_url(), e),
+                    "normal",
+                    Lifetime::Millis(15000),
+                )
+                .await;
+                return (None, None);
+            }
+        };
+        let (tx, rx) = tokio::sync::mpsc::channel(16);
+        let backend = Arc::new(crate::stt_api::DaemonBackend::new(
+            crate::stt_api::ModelInfo::from_config(&self.config),
+            tx,
+        ));
+        let mut options = crate::stt_api::ServeOptions::from_config(api);
+        // A socket from systemd listens where its unit says, not where
+        // [api] host does.
+        if let Ok(addr) = listener.local_addr() {
+            options.loopback_only = addr.ip().is_loopback();
+        }
+        match crate::stt_api::serve(listener, options, backend) {
+            Ok(server) => {
+                let addr = server.local_addr();
+                if adopted {
+                    tracing::info!("Local API listening on {} (socket from systemd)", addr);
+                } else {
+                    tracing::info!("Local API listening on {}/v1", api.base_url());
+                }
+                if !addr.ip().is_loopback() {
+                    tracing::warn!(
+                        "Local API is reachable from the network at {} with no authentication. \
+                         Set [api] host = \"127.0.0.1\" unless that is intended.",
+                        addr
+                    );
+                }
+                (Some(rx), Some(server))
+            }
+            Err(e) => {
+                tracing::error!("Local API could not start: {}", e);
+                (None, None)
+            }
+        }
+    }
+
+    /// Answer the local API's request for the engine. Refuses while the
+    /// user is dictating or in a meeting: the API never starts work on the
+    /// model then. Never loads a model on this loop; when none is resident
+    /// the API builds its own for the request.
+    fn api_lease(&mut self, state: &State) -> crate::stt_api::Lease {
+        use crate::stt_api::{BusyReason, Lease};
+        let meeting = self.meeting_soundcheck.is_some()
+            || self
+                .meeting_daemon
+                .as_ref()
+                .is_some_and(|d| !matches!(d.state(), meeting::MeetingState::Idle));
+        if meeting {
+            return Lease::Busy(BusyReason::Meeting);
+        }
+        if !state.is_idle()
+            || self.transcription_task.is_some()
+            || !self.eager_chunk_tasks.is_empty()
+        {
+            return Lease::Busy(BusyReason::Dictation);
+        }
+        if self.config.on_demand_loading() {
+            return Lease::Load(Box::new(self.config.clone()));
+        }
+        if self.config.engine == crate::config::TranscriptionEngine::Whisper {
+            return match self
+                .model_manager
+                .as_mut()
+                .map(|mm| mm.resident_transcriber())
+            {
+                Some(Ok(Some(engine))) => Lease::Ready(engine),
+                Some(Ok(None)) | None => Lease::Load(Box::new(self.config.clone())),
+                Some(Err(e)) => Lease::Unavailable(e.to_string()),
+            };
+        }
+        match self.transcriber_preloaded.clone() {
+            Some(engine) => Lease::Ready(engine),
+            None => Lease::Load(Box::new(self.config.clone())),
+        }
+    }
+
+    /// An API transcription panicked inside the engine: discard the
+    /// instances it may have left inconsistent, as after a dictation panic
+    /// (#643). The next dictation or request loads a clean one.
+    fn discard_engine_after_api_panic(&mut self) {
+        let dropped = self
+            .model_manager
+            .as_mut()
+            .map_or(0, |mm| mm.drop_loaded_models());
+        let preloaded = self.transcriber_preloaded.take().is_some();
+        if dropped > 0 || preloaded {
+            tracing::warn!(
+                "Discarded the loaded model after the engine panicked in an API request; \
+                 the next transcription reloads it"
+            );
+        }
+    }
+
     pub async fn run(&mut self) -> Result<()> {
         tracing::info!("Starting voxtype daemon");
 
@@ -6963,6 +7088,10 @@ impl Daemon {
         };
         #[cfg(not(any(target_os = "linux", target_os = "macos")))]
         let mut hotkey_rx: Option<tokio::sync::mpsc::Receiver<HotkeyEvent>> = None;
+
+        // Local speech-to-text API ([api]). Held for the life of the loop;
+        // the server asks this loop for the engine before every request.
+        let (mut api_rx, _api_server) = self.start_api().await;
 
         // Current state
         let mut state = State::Idle;
@@ -8116,6 +8245,23 @@ impl Daemon {
                     }
                 }
 
+                // Local API: lend the engine, or say why not
+                Some(request) = async {
+                    match &mut api_rx {
+                        Some(rx) => rx.recv().await,
+                        None => std::future::pending().await,
+                    }
+                } => {
+                    match request {
+                        crate::stt_api::DaemonRequest::Lease(reply) => {
+                            let _ = reply.send(self.api_lease(&state));
+                        }
+                        crate::stt_api::DaemonRequest::EnginePanicked => {
+                            self.discard_engine_after_api_panic();
+                        }
+                    }
+                }
+
                 // Handle graceful shutdown (SIGINT from Ctrl+C)
                 _ = tokio::signal::ctrl_c() => {
                     tracing::info!("Received SIGINT, shutting down...");
@@ -8337,6 +8483,67 @@ while True:
         assert!(daemon.override_cache.is_none());
         assert!(daemon.model_manager.is_some());
         assert!(!daemon.apply_pending_language(true));
+    }
+
+    /// The local API borrows the engine only while the daemon is idle, and
+    /// never loads a model on the event loop.
+    #[test]
+    fn api_lease_follows_the_daemon_state() {
+        use crate::stt_api::{BusyReason, Lease};
+        struct Resident;
+        impl Transcriber for Resident {
+            fn transcribe(
+                &self,
+                _: &[f32],
+            ) -> std::result::Result<String, crate::error::TranscribeError> {
+                Ok(String::new())
+            }
+        }
+
+        let mut config = crate::config::Config::default();
+        config.engine = crate::config::TranscriptionEngine::Parakeet;
+        let mut daemon = super::Daemon::new(config, None);
+        let resident: Arc<dyn Transcriber> = Arc::new(Resident);
+        daemon.transcriber_preloaded = Some(resident.clone());
+
+        match daemon.api_lease(&State::Idle) {
+            Lease::Ready(engine) => assert!(Arc::ptr_eq(&engine, &resident)),
+            _ => panic!("an idle daemon lends its resident engine"),
+        }
+        let recording = State::Recording {
+            started_at: Instant::now(),
+            model_override: None,
+        };
+        assert!(matches!(
+            daemon.api_lease(&recording),
+            Lease::Busy(BusyReason::Dictation)
+        ));
+        assert!(matches!(
+            daemon.api_lease(&State::Transcribing { audio: Vec::new() }),
+            Lease::Busy(BusyReason::Dictation)
+        ));
+
+        // After a panic discards the engine, the API loads its own.
+        daemon.discard_engine_after_api_panic();
+        assert!(daemon.transcriber_preloaded.is_none());
+        assert!(matches!(daemon.api_lease(&State::Idle), Lease::Load(_)));
+    }
+
+    #[test]
+    fn api_lease_never_loads_whisper_on_the_event_loop() {
+        use crate::stt_api::Lease;
+        let mut config = crate::config::Config::default();
+        config.whisper.model = "/nonexistent/voxtype-api-test.bin".into();
+        config.whisper.on_demand_loading = false;
+        let mut daemon = super::Daemon::new(config.clone(), None);
+        daemon.model_manager = Some(ModelManager::new(&config.whisper, None));
+        // Nothing is loaded, so the API is told to load its own rather than
+        // the loop loading (or failing to load) the model itself.
+        assert!(matches!(daemon.api_lease(&State::Idle), Lease::Load(_)));
+
+        config.whisper.on_demand_loading = true;
+        let mut daemon = super::Daemon::new(config, None);
+        assert!(matches!(daemon.api_lease(&State::Idle), Lease::Load(_)));
     }
 
     /// The startup preload failing used to end the daemon, and systemd
