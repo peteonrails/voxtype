@@ -146,7 +146,7 @@
     // Verbose (a live-test aid) also reports changes in the layers that
     // did not decide, so each layer's own timing can be measured.
     const key = JSON.stringify([state.active, state.roster, state.view, knownSelf,
-      state.pinned, state.share, state.suspect, verbose ? state.layers : null]);
+      state.pinned, state.share, state.follows, state.suspect, verbose ? state.layers : null]);
     if (key !== lastKey && !(lastKey === null && empty)) {
       stats.events++;
       const ev = {
@@ -157,6 +157,7 @@
       };
       if (state.pinned) ev.pinned = true;
       if (state.share) ev.share = true;
+      if (state.follows) ev.follows = true;
       if (state.suspect) ev.suspect = true;
       if (state.matched.length) ev.matched = state.matched;
       send(ev);
@@ -226,12 +227,15 @@
 
   // When the page shows tiles but no layer has found an active speaker for
   // a minute, the client has probably changed its DOM: record what it looks
-  // like now, at most once every ten minutes.
+  // like now, at most once every ten minutes. A share or pin that no
+  // voice-following layer covers counts too, so the probe records how the
+  // client marks the speaker in that layout.
   function maybeAutoProbe(state) {
     const tiles = state.roster.length >= 2;
     if (!tiles) { tilesSince = null; return; }
     if (tilesSince === null) tilesSince = Date.now();
-    const noLayer = state.layer === null || state.layer === 'visual' || state.suspect;
+    const noLayer = state.layer === null || state.layer === 'visual' || state.suspect
+      || ((state.pinned || state.share) && !state.follows);
     if (noLayer && Date.now() - tilesSince > AUTO_PROBE_AFTER_MS && Date.now() - probedAt > 600_000) {
       sendProbe('no active-speaker layer matched for a minute');
     }
@@ -248,6 +252,7 @@
     };
     if (lastState.pinned) ev.pinned = true;
     if (lastState.share) ev.share = true;
+    if (lastState.follows) ev.follows = true;
     if (lastState.suspect) ev.suspect = true;
     send(ev);
   }, HEARTBEAT_MS);

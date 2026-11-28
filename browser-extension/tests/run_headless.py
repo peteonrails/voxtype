@@ -95,6 +95,25 @@ EXPECT = {
         "layer": {"class"},
         "flag": "share",
     },
+    "share-strip": {
+        "page": "zoom.html?scenario=share-strip&probe=1",
+        "active": [["Ana"], ["Ben"], ["Ana"], []],
+        "view": {"speaker", "unknown", "gallery"},
+        "layer": {"strip"},
+        "flag": "share",
+        "follows": True,
+        "matched": 'strip:[class*="video-frame--active"]',
+        "probe_state": "strip-unlit",
+    },
+    "share-green": {
+        "page": "zoom.html?scenario=share-green",
+        "active": [["Ana"], ["Ben"], []],
+        "view": {"speaker", "unknown", "gallery"},
+        "layer": {"strip"},
+        "flag": "share",
+        "follows": False,
+        "matched": "strip:green-edge",
+    },
     "paging": {
         "page": "zoom.html?scenario=paging",
         "active": [["Ana"], ["Ben"], []],
@@ -324,6 +343,19 @@ def check(name, spec, events, done):
             problems.append(f"a heartbeat dropped {spec['flag']} while it still held")
         if any("confidence" not in b for b in beats):
             problems.append("heartbeat without confidence")
+    if spec.get("follows") is True:
+        if not all(e.get("follows") for e in speaker if e["active"]):
+            problems.append("events with a speaker lack follows: true")
+        first = next((e["t"] for e in speaker if e.get("follows")), None)
+        beats = [e for e in events if e.get("kind") == "heartbeat" and first is not None and e["t"] > first and e["active"]]
+        if not all(b.get("follows") for b in beats):
+            problems.append("a heartbeat with a speaker dropped follows")
+    if spec.get("follows") is False and any(e.get("follows") for e in events):
+        problems.append("follows set where only a border colour lit the tile")
+    if "probe_state" in spec:
+        states = {t["state"] for e in events if e.get("kind") == "probe" for t in e["probe"].get("tileStyles", [])}
+        if spec["probe_state"] not in states:
+            problems.append(f"no {spec['probe_state']} tile in the probe's tile styles: {sorted(states)}")
     if "max_confidence" in spec and any(e["confidence"] > spec["max_confidence"] for e in speaker):
         problems.append(f"confidence above {spec['max_confidence']} in a sticky layout")
     if spec.get("suspect") and not any(e.get("suspect") and e["active"] == [] for e in speaker):

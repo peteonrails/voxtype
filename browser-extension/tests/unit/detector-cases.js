@@ -99,6 +99,110 @@
     expect('share', r.share, true);
   });
 
+  check('zoom share with the speaker bar: the lit bar tile follows the voice', (expect) => {
+    stage.innerHTML = zSpeaker('Ana', ['Pete', 'Ana', 'Ben'], 'Ben',
+      '<div id="sharee-container" class="sharee-container" style="width:640px;height:360px"><canvas></canvas></div>');
+    const r = detect([document], 'zoom');
+    expect('layer', r.layer, 'class');
+    expect('strip agrees', r.layers.strip, ['Ben']);
+    expect('follows', r.follows, true);
+  });
+
+  check('zoom pinned: follows only from a voice-following layer', (expect) => {
+    stage.innerHTML = zSpeaker('Ana', ['Pete', 'Ana', 'Ben'], 'Ben', '<div class="video-avatar__pinned-icon"></div>');
+    expect('pinned follows', detect([document], 'zoom').follows, true);
+    stage.innerHTML = zGallery(['Pete', 'Ana', 'Ben'], ['Ana']);
+    expect('no pin, no follows', detect([document], 'zoom').follows, false);
+  });
+
+  // A share layout whose thumbnails sit in a container the class layer does
+  // not know, next to a single big frame. Before the strip layer, the big
+  // frame made the class layer present and empty, so nobody was named for
+  // the whole share (the 2026-11-21 call).
+  const zShareStrip = (people, lit, { green = [], main = 'Ana', cls = 'share-strip-container__video-frame', mark = `${cls}--active` } = {}) =>
+    `<div id="wc-container-left">
+      <div id="sharee-container" class="sharee-container" style="width:640px;height:360px"><canvas></canvas></div>
+      ${main ? `<div class="single-main-container__video-frame tile">${zAvatar(main)}</div>` : ''}
+      <div class="share-strip-container__wrap">${people.map(p => `<div class="tile small ${cls}${lit.includes(p) ? ` ${mark}` : ''}${green.includes(p) ? ' green' : ''}">${zAvatar(p)}</div>`).join('')}</div></div>`;
+
+  check('zoom share strip: an explicit speaking modifier names the speaker', (expect) => {
+    stage.innerHTML = zShareStrip(['Pete', 'Ana', 'Ben', 'Cleo'], ['Ben']);
+    const r = detect([document], 'zoom');
+    expect('share', r.share, true);
+    expect('no class layer', r.layers.class, undefined);
+    expect('layer', r.layer, 'strip');
+    expect('active', r.active, ['Ben']);
+    expect('follows', r.follows, true);
+    expect('matched', r.matched, ['strip:[class*="video-frame--active"]']);
+    expect('confidence: strip, less the disagreeing border and the share', r.confidence, 0.35);
+    expect('roster has the strip', r.roster, ['Ana', 'Ben', 'Cleo', 'Pete']);
+  });
+
+  check('zoom share strip: the big frame is never a strip tile', (expect) => {
+    stage.innerHTML = zShareStrip(['Pete', 'Ana', 'Ben'], ['Pete'], { main: 'Ana' })
+      .replace('single-main-container__video-frame tile', 'single-main-container__video-frame tile share-strip-container__video-frame--active green');
+    const r = detect([document], 'zoom');
+    expect('active', r.active, ['Pete']);
+  });
+
+  check('zoom share strip: nobody lit names nobody', (expect) => {
+    stage.innerHTML = zShareStrip(['Pete', 'Ana', 'Ben'], []);
+    const r = detect([document], 'zoom');
+    expect('layer', r.layer, 'strip');
+    expect('active', r.active, []);
+    expect('matched', r.matched, []);
+  });
+
+  check('zoom share strip: a green border alone names, but does not follow', (expect) => {
+    stage.innerHTML = zShareStrip(['Pete', 'Ana', 'Ben'], [], { green: ['Ana'], cls: 'x9strip__video-frame' });
+    const r = detect([document], 'zoom');
+    expect('layer', r.layer, 'strip');
+    expect('active', r.active, ['Ana']);
+    expect('follows', r.follows, false);
+    expect('matched', r.matched, ['strip:green-edge']);
+    expect('confidence', r.confidence, 0.45);
+  });
+
+  check('zoom share strip: the modifier on an empty overlay counts', (expect) => {
+    stage.innerHTML = zShareStrip(['Pete', 'Ana', 'Ben'], [], { cls: 'x9strip__video-frame' })
+      .replace(/(<div class="tile small x9strip__video-frame">)(<div class="video-avatar__avatar"><canvas><\/canvas>\s*<img class="video-avatar__avatar-img" alt="Ben">)/,
+        '$1<div class="x9strip__overlay is-speaking"></div>$2');
+    const r = detect([document], 'zoom');
+    expect('active', r.active, ['Ben']);
+    expect('follows', r.follows, true);
+  });
+
+  check('zoom share strip: every thumbnail lit is a broken selector', (expect) => {
+    stage.innerHTML = zShareStrip(['Pete', 'Ana', 'Ben'], ['Pete', 'Ana', 'Ben']);
+    const r = detect([document], 'zoom');
+    expect('active', r.active, []);
+    expect('suspect', r.suspect, true);
+    expect('follows', r.follows, false);
+  });
+
+  check('zoom share strip: one thumbnail is not a strip', (expect) => {
+    stage.innerHTML = zShareStrip(['Ben'], ['Ben']);
+    const r = detect([document], 'zoom');
+    expect('no strip layer', r.layers.strip, undefined);
+    expect('active', r.active, []);
+  });
+
+  check('zoom: no strip layer without a share or pin', (expect) => {
+    stage.innerHTML = zShareStrip(['Pete', 'Ana', 'Ben'], ['Ana']).replace(/<div id="sharee-container"[^]*?<\/div>/, '');
+    const r = detect([document], 'zoom');
+    expect('share', r.share, false);
+    expect('no strip layer', r.layers.strip, undefined);
+  });
+
+  check('meet: presenting keeps a speaking class following the voice', (expect) => {
+    stage.innerHTML = `<div class="tile big" data-participant-id="spaces/x/devices/9"><span class="notranslate">Ana (Presentation)</span></div>`
+      + ['Pete', 'Ana', 'Ben'].map((n, i) => `<div class="tile small" data-participant-id="spaces/x/devices/${i + 1}"><img alt=""><span class="notranslate">${n}</span><div class="${n === 'Ben' ? 'Oaajhc' : ''}"></div></div>`).join('');
+    const r = detect([document], 'meet', { activity: new Map() });
+    expect('share', r.share, true);
+    expect('active', r.active, ['Ben']);
+    expect('follows', r.follows, true);
+  });
+
   check('zoom: a "Spotlight" menu item outside the video area is not a spotlight', (expect) => {
     stage.innerHTML = zSpeaker('Ana', ['Pete', 'Ana', 'Ben'], 'Ana') +
       '<div class="footer-menu"><div class="menu-item spotlight-video-menu">Spotlight for everyone</div></div>';
@@ -249,6 +353,13 @@
     expect('states', p.tileStyles.map(t => t.state), ['lit', 'unlit']);
     expect('lit shadow is green', hasGreen(p.tileStyles[0].tile.self.shadow), true);
     expect('unlit shadow is not', hasGreen(p.tileStyles[1].tile.self.shadow), false);
+  });
+
+  check('probe: a share lists the strip thumbnails and the big frame', (expect) => {
+    stage.innerHTML = zShareStrip(['Pete', 'Ana', 'Ben'], ['Ben']);
+    const p = globalThis.VoxtypeSpeakerDetect.probe([document], 'zoom', {});
+    expect('states', p.tileStyles.map(t => t.state), ['strip-unlit', 'strip-unlit', 'strip', 'main']);
+    expect('strip classes recorded', p.tileStyles[2].tile.cls.includes('share-strip-container__video-frame--active'), true);
   });
 
   // ------------------------------------------------------------ helpers

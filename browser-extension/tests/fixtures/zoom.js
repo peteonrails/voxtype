@@ -73,6 +73,23 @@
     left.replaceChildren(...kids);
   }
 
+  // A share whose thumbnails sit in a strip the class layer does not know,
+  // beside a small frame that keeps showing one person. `lit` says how the
+  // strip marks the speaker: Zoom's BEM modifier ('modifier', drawn green
+  // as well) or a green border under an unknown class ('green').
+  function renderShareStrip(activeName, lit) {
+    const frame = 'share-strip-container__video-frame';
+    const on = lit === 'modifier' ? 'share-strip-container__video-frame--active' : 'x9q-on';
+    left.replaceChildren(
+      el('div', 'sharee-container', { id: 'sharee-container' }, [
+        el('canvas', 'sharee-container__canvas', { width: 640, height: 360 }),
+      ]),
+      el('div', 'single-main-container__video-frame', {}, [avatar(main)]),
+      el('div', 'share-strip-container__wrap', {}, people.map(p =>
+        el('div', frame + (p.name === activeName ? ` ${on}` : ''), { 'data-fixture-name': p.name }, [avatar(p.name)]))),
+    );
+  }
+
   function renderRoster() {
     const rows = people.map((p, i) => {
       const label = `${p.name}${p.self ? ' (Host, me)' : ''},computer audio unmuted,video off`;
@@ -91,7 +108,9 @@
   }
 
   function setActive(name) {
-    if (view === 'speaker') {
+    if (view === 'share-modifier' || view === 'share-green') {
+      renderShareStrip(name, view === 'share-modifier' ? 'modifier' : 'green');
+    } else if (view === 'speaker') {
       renderSpeaker(name);
     } else {
       for (const f of left.querySelectorAll('[data-fixture-name]')) {
@@ -181,6 +200,21 @@
       () => setActive('Ben'),
       () => setActive('Ana'),
     ],
+    // Cleo shares; the thumbnails follow the voice through Zoom's modifier
+    // while the small main frame stays on Ana.
+    'share-strip': [
+      () => { view = 'share-modifier'; main = 'Ana'; setActive('Ana'); },
+      () => setActive('Ben'),
+      () => setActive('Ana'),
+      () => setActive(null),
+    ],
+    // The same with a speaking class this detector does not know: only the
+  // green border it draws lights a tile.
+    'share-green': [
+      () => { view = 'share-green'; main = 'Ana'; setActive('Ana'); },
+      () => setActive('Ben'),
+      () => setActive(null),
+    ],
     paging: [
       () => setActive('Ana'),
       () => page('Ana'),
@@ -203,7 +237,7 @@
   };
 
   people = [{ name: 'Pete', self: true }, { name: 'Ana' }, { name: 'Ben' }];
-  if (scenario === 'share') people.push({ name: 'Cleo' });
+  if (scenario.startsWith('share')) people.push({ name: 'Cleo' });
   renderGallery();
 
   const STEP_MS = Number(params.get('step') || 1000);

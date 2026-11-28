@@ -62,8 +62,19 @@ and the laptop ("Test Laptop"), and start the Voxtype meeting recording.
    `active` following the laptop through the lit thumbnail, or `[]` if
    Zoom shows no lit thumbnail while pinned. It must never stay on the
    phone while the laptop talks. Unpin. Repeat with *Spotlight*.
-4. **Screen share.** Share the phone's screen for 30 seconds while the
-   laptop talks. Expect `share: true` and the same rule as the pin.
+4. **Screen share.** Share the phone's screen for 60 seconds while the
+   laptop and the desktop take turns. Expect `share: true` on every event
+   and `active` following whoever talks. Note the `layer`: `class` or
+   `strip` with `follows: true` means the thumbnails' own speaking class
+   was found; `strip` without `follows` (`matched: ["strip:green-edge"]`)
+   means only the green border was. Press Ctrl+Shift+Y while the laptop
+   talks, then:
+   ```bash
+   jq -c 'select(.kind=="probe") | .probe.tileStyles[] | {state, cls: .tile.cls}' $LOG | tail -8
+   ```
+   The `strip` entry's `cls` shows the class Zoom puts on the speaking
+   thumbnail. If `active` stayed empty, the `strip-unlit` entries show
+   what the thumbnails look like instead: send those lines.
 5. **Selectors.** After the call:
    ```bash
    jq -c 'select(.kind=="heartbeat") | .stats.selectors' $LOG | tail -1

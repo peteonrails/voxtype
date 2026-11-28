@@ -61,6 +61,26 @@
     ],
     galleryFrames: '[class*="gallery-video-container__video-frame"]',
     speakerFrames: '.speaker-active-container__video-frame, [class*="single-"][class*="-container__video-frame"]',
+    // Frame families that carry an explicit `--active` modifier. While a
+    // pin or share holds the big frame, the class layer only counts as
+    // present when one of these is on screen: a big frame alone says
+    // nothing about who talks.
+    litFrames: '[class*="gallery-video-container__video-frame"], [class*="speaker-bar-container__video-frame"]',
+
+    // Layer: strip. While a share or pin holds the main area, the
+    // thumbnails beside it still follow the voice. Zoom names its video
+    // frames `<container>__video-frame` in every layout, so any such frame
+    // outside the shared screen and the big frame is a strip tile, whatever
+    // its container is called.
+    stripFrames: '[class*="video-frame"]',
+    // Explicit speaking modifiers on a strip tile (or an empty overlay in
+    // it). The first is Zoom's own BEM modifier, generalised from the
+    // gallery and speaker-bar frames to any container; the rest are probes.
+    stripActive: [
+      { sel: '[class*="video-frame--active"]', src: 'lma,scribe,live (gallery and speaker-bar), generalised' },
+      { sel: '[class*="active-speaker" i]', src: 'guess' },
+      { sel: '[class*="--speaking" i], [class*="is-speaking" i]', src: 'guess' },
+    ],
     // Tile and the name inside it.
     tiles: '.video-avatar__avatar, [class*="video-frame"]',
     tileNames: [
@@ -87,6 +107,8 @@
     // Where pin and share markers count: the meeting's video area, not the
     // menus and toolbars, which name "Spotlight" and "Share" all the time.
     videoArea: '#wc-container-left, .meeting-client-inner, [class*="video-layout" i], [class*="gallery-video-container"], [class*="speaker-active-container"], [class*="speaker-bar-container"]',
+    // The shared screen itself: never a strip tile.
+    shareArea: '#sharee-container, [class*="sharee-container"]',
     // Same-origin iframe that holds the meeting in the PWA shell.
     shellIframe: '#webclient',
   };

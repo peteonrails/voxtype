@@ -2,7 +2,7 @@
 <!-- A stand-in for the Zoom web client's meeting DOM, built from the
      structure recorded by the projects listed in README.md. It is not a copy
      of Zoom's markup: only the hooks the extension reads are reproduced.
-     ?scenario=gallery|speaker|roster|renamed|pinned|share|paging|self|broken
+     ?scenario=gallery|speaker|roster|renamed|pinned|share|share-strip|share-green|paging|self|broken
      picks a timeline in zoom.js. -->
 <html data-voxtype-fixture="zoom">
 <head>
@@ -26,6 +26,10 @@
   .video-avatar__avatar-img { position: absolute; left: 8px; top: 8px; width: 24px; height: 24px; }
   .video-avatar__avatar-footer, .x7ft { position: absolute; left: 4px; bottom: 4px; }
   .sharee-container { width: 640px; height: 360px; background: #222; }
+  .single-main-container__video-frame { position: relative; width: 240px; height: 135px; background: #333; }
+  .share-strip-container__wrap { display: flex; gap: 4px; }
+  .share-strip-container__video-frame { position: relative; width: 160px; height: 90px; background: #333; }
+  .share-strip-container__video-frame--active, .x9q-on { box-shadow: inset 0 0 0 3px rgb(35, 217, 89); }
   .sharee-container canvas { width: 100%; height: 100%; }
   .participants-li { list-style: none; padding: 4px; }
 </style>

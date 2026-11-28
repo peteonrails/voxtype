@@ -6,13 +6,16 @@
 // structure exists in the page, whether or not anyone is lit) answers; the
 // others only raise or lower the confidence by agreeing or not.
 //
-// Zoom:  roster, aria, data, class, structure, visual
+// Zoom:  roster, aria, data, class, strip, structure, visual
 // Meet:  roster, aria, data, class, activity
 //
 //   roster     participants pane rows with the client's speaking icon
 //   aria       aria-label that says someone is speaking (not seen yet)
 //   data       data-* attribute that says so (not seen yet)
 //   class      the client's own classes for the lit tile
+//   strip      (Zoom, only under a share or pin) the thumbnails beside the
+//              shared screen or pinned frame: a speaking modifier on one of
+//              them, else its green border
 //   structure  speaker view by geometry: one tile far larger than the rest
 //   activity   (Meet) a tile whose audio meter keeps changing
 //   visual     (Zoom) a tile drawn with a green border, whatever its classes
@@ -21,19 +24,34 @@
 // looks broken, reports nobody. The daemon names a speaker only from
 // sustained agreement between the voices and these events, so a missing
 // event costs a name, and a wrong one could name the wrong person.
+//
+// Under a share or pin, an event that names someone carries `follows` when
+// the deciding layer still tracks the voice there (a speaking icon or an explicit speaking
+// class, not a frame that holds one person or a border colour). The daemon
+// names single lines only from such events while a share or pin is on.
 
 (() => {
   const { ZOOM, MEET } = globalThis.VoxtypeSelectors;
 
   const BASE_CONFIDENCE = {
-    roster: 0.85, aria: 0.9, data: 0.9, class: 0.75, structure: 0.6, activity: 0.55, visual: 0.5,
+    roster: 0.85, aria: 0.9, data: 0.9, class: 0.75, strip: 0.7, structure: 0.6, activity: 0.55, visual: 0.5,
   };
   const ORDER = {
-    zoom: ['roster', 'aria', 'data', 'class', 'structure', 'visual'],
+    zoom: ['roster', 'aria', 'data', 'class', 'strip', 'structure', 'visual'],
     meet: ['roster', 'aria', 'data', 'class', 'activity'],
   };
   // How much a pinned, spotlit or shared layout lowers trust in every layer.
   const STICKY_PENALTY = 0.15;
+  // A strip answer found by the green border alone: as trusted as the
+  // visual layer, whose test it is.
+  const STRIP_GREEN_CONFIDENCE = 0.5;
+  // Layers that follow the voice even while a share or pin holds the main
+  // area (see `follows` above). Zoom's strip qualifies only when an explicit
+  // speaking class lit it.
+  const FOLLOWS = {
+    zoom: new Set(['roster', 'class', 'strip']),
+    meet: new Set(['class', 'activity']),
+  };
   // A Meet tile counts as talking when its meter changed in at least this
   // many of the last fifteen 100 ms slots (about 7 a second while talking,
   // under 1 when idle). A one-off re-render fills one or two slots.
@@ -254,6 +272,62 @@
     return false;
   }
 
+  // Strip tiles: Zoom video frames outside the shared screen and the big
+  // frame, innermost per frame, each holding one name.
+  function stripTiles(docs) {
+    const shared = each(docs, ZOOM.shareArea);
+    const frames = each(docs, ZOOM.stripFrames).filter(visible)
+      .filter(el => !el.matches(ZOOM.speakerFrames) && !el.closest(ZOOM.speakerFrames))
+      .filter(el => !shared.some(s => s.contains(el) || el.contains(s)));
+    const inner = frames.filter(el => !frames.some(o => o !== el && el.contains(o)));
+    const tiles = [];
+    for (const el of inner) {
+      const n = zoomTileName(el);
+      if (n && nameLeaf(el) !== false) tiles.push({ el, name: n.name });
+    }
+    return tiles;
+  }
+
+  // The speaking modifier that lights a strip tile: on the tile, on an
+  // ancestor that holds no other tile, or on an empty overlay inside it.
+  function stripMark(tile, tiles) {
+    for (const { sel } of ZOOM.stripActive) {
+      if (tile.el.matches(sel)) return sel;
+      for (let a = tile.el.parentElement, up = 0; a && up < 2; a = a.parentElement, up++) {
+        if (tiles.some(o => o !== tile && a.contains(o.el))) break;
+        if (a.matches(sel)) return sel;
+      }
+      for (const c of tile.el.querySelectorAll(sel)) {
+        if (!c.textContent.trim()) return sel;
+      }
+    }
+    return null;
+  }
+
+  // The strip layer: present under a share or pin when at least two named
+  // thumbnails are on screen. `explicit` is false when any lit name was
+  // found by its green border alone.
+  function zoomStrip(docs, hits, why) {
+    const tiles = stripTiles(docs);
+    if (tiles.length < 2) return null;
+    const names = [];
+    let explicit = true;
+    for (const t of tiles) {
+      const sel = stripMark(t, tiles);
+      if (sel) {
+        hit(hits, `strip:${sel}`);
+        because(why, 'strip', sel);
+        names.push(t.name);
+      } else if (tileIsGreen(t.el)) {
+        hit(hits, 'strip:green-edge');
+        because(why, 'strip', 'green-edge');
+        names.push(t.name);
+        explicit = false;
+      }
+    }
+    return { names, explicit, tiles };
+  }
+
   function zoomLayers(docs, hits, why) {
     const layers = {};
     const roster = zoomRoster(docs, hits);
@@ -272,7 +346,10 @@
 
     const gallery = each(docs, ZOOM.galleryFrames).filter(visible);
     const speaker = each(docs, ZOOM.speakerFrames).filter(visible);
-    if (gallery.length || speaker.length) {
+    // Under a pin or share the big frame is skipped below, so it cannot make
+    // the class layer present: an empty answer from it would hide the strip.
+    const classFrames = sticky ? each(docs, ZOOM.litFrames).filter(visible).length : gallery.length + speaker.length;
+    if (classFrames) {
       const lit = [];
       for (const { sel, marks } of ZOOM.activeFrames) {
         // The big frame shows whoever is pinned, spotlit or sharing, not
@@ -284,6 +361,16 @@
         lit.push(...found);
       }
       layers.class = lit.map(el => zoomTileName(el)?.name).filter(Boolean);
+    }
+
+    let stripExplicit = false;
+    let strip = null;
+    if (sticky) {
+      strip = zoomStrip(docs, hits, why);
+      if (strip) {
+        layers.strip = strip.names;
+        stripExplicit = strip.explicit;
+      }
     }
 
     const sTiles = structuralTiles(docs);
@@ -312,8 +399,9 @@
       if (n.me && !self) self = n.name;
     }
     tileNames.push(...sTiles.map(t => t.name));
-    const tiles = Math.max(gallery.length + speaker.length, sTiles.length);
-    return { layers, view, roster: [...roster.names, ...tileNames], self, tiles, pinned, share };
+    if (strip) tileNames.push(...strip.tiles.map(t => t.name));
+    const tiles = Math.max(gallery.length + speaker.length, sTiles.length, strip ? strip.tiles.length : 0);
+    return { layers, view, roster: [...roster.names, ...tileNames], self, tiles, pinned, share, stripExplicit };
   }
 
   // ------------------------------------------------------------ Meet
@@ -449,6 +537,7 @@
     const layer = present[0] || null;
     let active = layer ? [...new Set(r.layers[layer])].sort() : [];
     let confidence = layer ? BASE_CONFIDENCE[layer] : 0;
+    if (layer === 'strip' && !r.stripExplicit) confidence = STRIP_GREEN_CONFIDENCE;
     let agree = null;
     const others = present.slice(1).filter(l => r.layers[l].length || active.length);
     if (layer && others.length) {
@@ -465,6 +554,9 @@
       confidence = 0;
     }
     confidence = !layer || suspect ? 0 : Math.max(0.1, Math.min(0.95, confidence));
+    const sticky = !!(r.pinned || r.share);
+    const follows = sticky && active.length > 0 && FOLLOWS[platform === 'meet' ? 'meet' : 'zoom'].has(layer)
+      && (layer !== 'strip' || r.stripExplicit);
     return {
       active,
       roster,
@@ -476,6 +568,7 @@
       layers: Object.fromEntries(Object.entries(r.layers).map(([k, v]) => [k, [...new Set(v)].sort()])),
       pinned: !!r.pinned,
       share: !!r.share,
+      follows,
       suspect,
       // The selectors behind the deciding layer's answer (diagnostic).
       matched: layer && (active.length || suspect) ? [...(why[layer] || [])].sort() : [],
@@ -532,12 +625,29 @@
   // The lit tile next to an unlit one, with their parents and empty
   // overlay children, so the green-border heuristic can be checked against
   // what the client really draws.
+  //
+  // During a share or pin the strip's thumbnails are listed too (`strip`
+  // when this detector lights one, `strip-unlit` otherwise), with the big
+  // frame (`main`), so a probe taken while someone talks shows which class
+  // or border Zoom uses for the strip's speaker.
   function tileStyles(docs, platform) {
     if (platform === 'meet') return [];
     const lit = ZOOM.activeFrames.filter(f => f.marks === 'lit')
       .flatMap(({ sel }) => each(docs, sel)).filter(visible).slice(0, 2);
     const unlit = each(docs, ZOOM.galleryFrames).filter(visible).filter(el => !lit.includes(el)).slice(0, 1);
-    return [...lit.map(el => ['lit', el]), ...unlit.map(el => ['unlit', el])].map(([state, el]) => ({
+    const entries = [...lit.map(el => ['lit', el]), ...unlit.map(el => ['unlit', el])];
+    const sticky = markerIn(docs, ZOOM.pinMarkers, ZOOM.videoArea, {}, 'pin')
+      || markerIn(docs, ZOOM.shareMarkers, ZOOM.videoArea, {}, 'share');
+    if (sticky) {
+      const tiles = stripTiles(docs);
+      for (const t of tiles.slice(0, 6)) {
+        if (!entries.some(([, el]) => el === t.el)) {
+          entries.push([stripMark(t, tiles) || tileIsGreen(t.el) ? 'strip' : 'strip-unlit', t.el]);
+        }
+      }
+      for (const el of each(docs, ZOOM.speakerFrames).filter(visible).slice(0, 1)) entries.push(['main', el]);
+    }
+    return entries.map(([state, el]) => ({
       state,
       tile: edgeStyle(el),
       parent: el.parentElement ? edgeStyle(el.parentElement) : null,

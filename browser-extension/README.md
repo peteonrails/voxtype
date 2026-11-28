@@ -107,6 +107,8 @@ is muted and never shows a window.
 | roster | participants pane icons; several speakers; self from "(me)" |
 | renamed | every Zoom class scrambled, the green border still works |
 | pinned, share | a pinned tile or a screen share holds the big frame; only the lit strip tile counts, with lower confidence |
+| share-strip | a share whose thumbnails sit in a strip the class layer does not know: Zoom's `--active` modifier names the speaker, with `follows` |
+| share-green | the same strip lit only by a green border: the speaker is named, without `follows` |
 | paging | Zoom emptying the page for a moment sends no empty event |
 | self | the user's name holds after the participants pane closes |
 | broken | every tile lit at once names nobody |
@@ -145,7 +147,12 @@ must appear on every event, heartbeats included, for as long as it holds.
 - `self` is the user's own name once the page has shown it.
 - Optional, present only when true: `pinned` (a tile is pinned or
   spotlit), `share` (a screen share or presentation is on screen),
-  `suspect` (a layer lit most of the room, so `active` was emptied).
+  `suspect` (a layer lit most of the room, so `active` was emptied),
+  `follows` (with `pinned` or `share`, and someone in `active`: the layer
+  that decided still tracks the voice in that layout, see Detection).
+  The daemon names single lines from a pinned or shared stretch only when
+  `follows` is set; without it such events count only towards naming a
+  whole diarized voice, at their lower confidence.
 - Optional diagnostic `matched`: the selectors behind the deciding layer's
   answer, as `layer:selector` (for example
   `["class:.gallery-video-container__video-frame--active"]`, or
@@ -155,14 +162,18 @@ must appear on every event, heartbeats included, for as long as it holds.
 - `tab` and `frame` are added by the service worker.
 
 Other kinds: `heartbeat` every 30 s in a meeting (`active`, `view`,
-`layer`, `confidence`, the `pinned`/`share`/`suspect` flags that still hold,
+`layer`, `confidence`, the `pinned`/`share`/`follows`/`suspect` flags that still hold,
 and `stats`,
 including `stats.selectors`, a count of scans in which each selector
 matched), `bye`, `probe` (a DOM survey for re-tuning selectors), `mode`,
 `hello`. A probe carries `tileStyles`: the computed border, outline and
 shadow of a lit tile next to an unlit one, their parents and empty overlay
 children, for checking the green-border layer against what the client
-really draws.
+really draws. During a share or pin it also lists the strip's thumbnails
+(`strip` when the detector lights one, `strip-unlit` otherwise, each with
+its classes) and the big frame (`main`). A probe is sent on its own, at
+most every ten minutes, when a share or pin has gone a minute without a
+layer that follows the voice.
 
 ### Detection
 
@@ -175,11 +186,26 @@ costs a name, a wrong one could name the wrong person.
 
 **Zoom** (in order): `roster` (participants pane speaking icon, 0.85),
 `aria` and `data` (semantic hooks Zoom does not have yet, 0.9), `class`
-(Zoom's active-frame classes, 0.75), `structure` (one tile 2.5 times
-larger than the rest, 0.6), `visual` (a green border, whatever the
-classes, 0.5). When a pin, spotlight or screen share marker is visible in
-the video area, the big speaker-view frame and the structure layer are
-ignored: only frames with an explicit `--active` modifier count.
+(Zoom's active-frame classes, 0.75), `strip` (under a pin or share only,
+0.7), `structure` (one tile 2.5 times larger than the rest, 0.6), `visual`
+(a green border, whatever the classes, 0.5). When a pin, spotlight or
+screen share marker is visible in the video area, the big speaker-view
+frame and the structure layer are ignored: only frames with an explicit
+`--active` modifier count, and the class layer is present only while the
+gallery or the speaker bar is on screen.
+
+The `strip` layer covers share layouts the class layer does not know.
+Every Zoom frame named `<container>__video-frame` outside the shared
+screen and the big frame is a thumbnail; it needs at least two. A
+thumbnail is lit by a speaking modifier (`*video-frame--active` on any
+container, or a probe such as `is-speaking`) on itself, its own wrapper or
+an empty overlay inside it, and then the event `follows`. A thumbnail lit
+only by its green border is still named, at 0.5, but without `follows`,
+because a border colour has not been seen to track the voice in a share.
+
+Before this layer, a share on the 2026-11-21 call named nobody: a single
+big frame made the class layer present, and its empty answer decided for
+the whole share, while the green-border layer kept seeing someone.
 
 The live call (2026-11-20, two hours) decided on the `class` layer in 376
 of 391 events, on the top-level page (not the `#webclient` iframe), with
@@ -192,7 +218,9 @@ and `stats.selectors` in the heartbeats say which class decided.
 **Meet** (in order): `roster`, `aria`, `data`, `class` (Meet's obfuscated
 speaking classes, present only while one exists on a tile, 0.75),
 `activity` (the tile's audio meter changing classes in at least 5 of the
-last fifteen 100 ms slots, and within the last 400 ms, 0.55). Geometry
+last fifteen 100 ms slots, and within the last 400 ms, 0.55). Both are
+per tile, so a presentation or pin does not stop them following the
+voice, and their events carry `follows` then. Geometry
 picks the view but never a speaker, because every two-person Meet call
 shows the other person large. A presentation tile is never a speaker.
 The Meet detector has not been tried on a real call yet; see
