@@ -1096,12 +1096,12 @@ See [SONIOX.md](SONIOX.md) for the full reference (realtime vs async modes, perf
 
 xAI's Grok speech-to-text runs in the cloud with your own xAI API key. When you stop recording, Voxtype sends the recording to xAI and types the transcript, so it works with push-to-talk and needs no local model or GPU. Audio leaves your machine when it is selected, and Voxtype never selects it on its own.
 
-Keep the key out of `config.toml`: put it alone in a private file, or set `XAI_API_KEY` in the daemon's environment.
+Keep the key out of `config.toml`: put it alone in the default key file, or set `XAI_API_KEY` in the daemon's environment. [Cloud engine API keys](CONFIGURATION.md#cloud-engine-api-keys) lists every place voxtype looks, including a systemd credential.
 
 ```bash
-install -m 600 /dev/null ~/.config/voxtype/xai.key
-$EDITOR ~/.config/voxtype/xai.key        # paste the key, save
-voxtype config set xai.api_key_file "~/.config/voxtype/xai.key"
+mkdir -p ~/.config/voxtype/keys
+install -m 600 /dev/null ~/.config/voxtype/keys/xai
+$EDITOR ~/.config/voxtype/keys/xai        # paste the key, save
 voxtype config set engine xai
 voxtype doctor
 ```
@@ -1110,7 +1110,6 @@ voxtype doctor
 engine = "xai"
 
 [xai]
-api_key_file = "~/.config/voxtype/xai.key"
 language = "en"   # omit or "auto" to detect the language
 ```
 

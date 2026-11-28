@@ -2276,22 +2276,16 @@ xAI is a paid cloud provider: you use your own xAI API key and xAI bills your ac
 
 ### API key
 
-The key never goes in `config.toml`. Voxtype reads it from the first of these that is set:
-
-1. `VOXTYPE_XAI_API_KEY`
-2. `XAI_API_KEY`
-3. The file named by `api_key_file`
-
-The environment wins over the file. A configured key file that is missing, unreadable or empty stops the engine with an error that names the file, rather than being skipped. Whitespace around the key is trimmed.
+The key never goes in `config.toml`. Voxtype reads it from `VOXTYPE_XAI_API_KEY`, `XAI_API_KEY`, the file named by `api_key_file`, the systemd credential `voxtype-xai-api-key`, or the default key file `~/.config/voxtype/keys/xai`, in that order. See [Cloud engine API keys](#cloud-engine-api-keys).
 
 ```bash
-install -m 600 /dev/null ~/.config/voxtype/xai.key
-$EDITOR ~/.config/voxtype/xai.key        # paste the key, save
-voxtype config set xai.api_key_file "~/.config/voxtype/xai.key"
+mkdir -p ~/.config/voxtype/keys
+install -m 600 /dev/null ~/.config/voxtype/keys/xai
+$EDITOR ~/.config/voxtype/keys/xai        # paste the key, save
 voxtype config set engine xai
 ```
 
-`voxtype doctor` reports which source the key came from (never the key) and warns when the key file can be read by other users. See [XAI.md](XAI.md) for more.
+`voxtype doctor` reports which source the key came from (never the key) and warns when the key file can be read by other users.
 
 ---
 

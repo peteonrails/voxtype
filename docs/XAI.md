@@ -11,18 +11,18 @@ Audio is sent to xAI over TLS and processed on xAI's servers. **Use a local engi
 ## Setup
 
 1. Create an API key in the xAI console.
-2. Store it where only you can read it, and point Voxtype at it:
+2. Store it where only you can read it. The default key file needs no setting:
 
 ```bash
-install -m 600 /dev/null ~/.config/voxtype/xai.key
-$EDITOR ~/.config/voxtype/xai.key        # paste the key, save
-voxtype config set xai.api_key_file "~/.config/voxtype/xai.key"
+mkdir -p ~/.config/voxtype/keys
+install -m 600 /dev/null ~/.config/voxtype/keys/xai
+$EDITOR ~/.config/voxtype/keys/xai        # paste the key, save
 voxtype config set engine xai
 voxtype doctor
 systemctl --user restart voxtype
 ```
 
-Instead of a key file you can set `XAI_API_KEY` (or `VOXTYPE_XAI_API_KEY`) in the daemon's environment. The environment wins over the file. The systemd user service does not see variables exported in your shell, which is why a key file is the simpler choice there.
+Voxtype reads the key from the first of these that is set: `VOXTYPE_XAI_API_KEY`, `XAI_API_KEY`, the file named by `[xai] api_key_file`, the systemd credential `voxtype-xai-api-key`, and the default key file above. See [Cloud engine API keys](CONFIGURATION.md#cloud-engine-api-keys) for the systemd credential setup. The systemd user service does not see variables exported in your shell, which is why a key file or credential is the simpler choice there.
 
 The key never goes in `config.toml`. An `api_key` line in `[xai]` is ignored.
 
@@ -32,7 +32,7 @@ The key never goes in `config.toml`. An `api_key` line in `[xai]` is ignored.
 engine = "xai"
 
 [xai]
-api_key_file = "~/.config/voxtype/xai.key"
+# api_key_file = "~/.config/voxtype/keys/xai"   # the default; set it to use another file
 # language = "en"     # unset or "auto" detects the language
 # format = true       # numbers and dates as written; needs a language
 # timeout_secs = 120

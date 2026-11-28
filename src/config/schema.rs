@@ -1040,7 +1040,8 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         "Engine",
         "API key file",
         "A file holding the xAI API key and nothing else. XAI_API_KEY or \
-         VOXTYPE_XAI_API_KEY take precedence. The key never goes in config.toml.",
+         VOXTYPE_XAI_API_KEY take precedence. Unset, voxtype also reads a systemd \
+         credential and ~/.config/voxtype/keys/xai. The key never goes in config.toml.",
     )
     .for_engine("xai"),
     spec(

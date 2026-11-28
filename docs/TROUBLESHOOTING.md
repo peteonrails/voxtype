@@ -1983,14 +1983,16 @@ model = "tiny.en"
 
 ### "xAI API key required"
 
-The daemon found no key. Either set `XAI_API_KEY` (or `VOXTYPE_XAI_API_KEY`) in the daemon's environment, or put the key alone in a private file and name it with `[xai] api_key_file`. The systemd user service does not see variables exported in your shell, which is the usual reason a key that works in a terminal is missing from the service:
+The daemon found no key. The systemd user service does not see variables exported in your shell, which is the usual reason a key that works in a terminal is missing from the service. Put the key in the default key file, which needs no setting:
 
 ```bash
-install -m 600 /dev/null ~/.config/voxtype/xai.key
-$EDITOR ~/.config/voxtype/xai.key        # paste the key, save
-voxtype config set xai.api_key_file "~/.config/voxtype/xai.key"
+mkdir -p ~/.config/voxtype/keys
+install -m 600 /dev/null ~/.config/voxtype/keys/xai
+$EDITOR ~/.config/voxtype/keys/xai        # paste the key, save
 systemctl --user restart voxtype
 ```
+
+[Cloud engine API keys](CONFIGURATION.md#cloud-engine-api-keys) lists the other places voxtype looks, including a systemd credential.
 
 An `api_key` written directly in `[xai]` is not read: keys stay out of `config.toml`.
 

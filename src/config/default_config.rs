@@ -229,10 +229,10 @@ translate = false
 # --- xAI Grok cloud transcription ---
 # Select with the root setting: engine = "xai"
 # The API key never goes in this file: set XAI_API_KEY, or put the key
-# alone in a private file (chmod 600) and name it with api_key_file.
+# alone in ~/.config/voxtype/keys/xai (chmod 600).
 # The finished recording is sent to xAI when you stop recording.
 # [xai]
-# api_key_file = "~/.config/voxtype/xai.key"
+# api_key_file = "~/.config/voxtype/keys/xai"   # the default
 # language = "en"       # ISO 639-1 code; unset or "auto" detects the language
 # format = true         # numbers and dates as written; needs a language
 # timeout_secs = 120
