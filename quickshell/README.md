@@ -209,10 +209,13 @@ and when the style reloads (for example on an Omarchy theme switch).
 ```bash
 cargo test --lib osd::
 bash tests/quickshell-shell-style.sh
+bash tests/quickshell-luddite-package.sh
 ```
 
-The QML checks run in a headless `qs` instance with isolated runtime/cache
-files under `target/`, not the user's running OSD. Quickshell's types need
+The second script loads the shipped `luddite` custom-QML package and drives
+it through recording, quiet input, mute and transcribing. The QML checks run
+in a headless `qs` instance with isolated runtime/cache files under
+`target/`, not the user's running OSD. Quickshell's types need
 `qs`; the plain Qt `qmltestrunner` is not a substitute.
 
 ## Not covered

@@ -5827,6 +5827,10 @@ voxtype config set osd.frame.border accent
 voxtype config schema          # lists every settable key
 ```
 
+The Style field in the `voxtype configure` OSD section and the Omarchy
+Settings panel pick from the same installed list that `voxtype info styles`
+prints, so a shipped package such as `luddite` shows up there by name.
+
 ```toml
 [osd]
 frontend = "quickshell"
