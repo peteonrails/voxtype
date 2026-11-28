@@ -5978,7 +5978,7 @@ ignored.
 until the daemon returns to idle:
 
 ```json
-{"mode":"recording","started_at_ms":1760000000000,"max_duration_secs":60,"engine":"whisper","model":"base.en"}
+{"mode":"recording","started_at_ms":1760000000000,"max_duration_secs":60,"engine":"whisper","model":"base.en","audio_device":"default"}
 ```
 
 | Field | Meaning |
@@ -5988,6 +5988,7 @@ until the daemon returns to idle:
 | `max_duration_secs` | The effective recording limit (config, then `VOXTYPE_MAX_DURATION_SECS`, then `--max-duration`) |
 | `engine` | Engine serving this recording, lowercase |
 | `model` | Model serving this recording, after any `--model` override |
+| `audio_device` | The configured input device (`[audio] device`), `default` for the system default source. Added in 1.4.0; older daemons leave it out |
 
 `outcome.json` is rewritten each time a session ends:
 

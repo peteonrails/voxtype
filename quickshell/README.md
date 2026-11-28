@@ -91,7 +91,7 @@ bind = SUPER, M, exec, mkdir -p $XDG_RUNTIME_DIR/voxtype && touch $XDG_RUNTIME_D
 - **State**: `StateReader` watches `$XDG_RUNTIME_DIR/voxtype/state` with a
   `FileView { watchChanges: true }`, so the UI follows the daemon's state
   machine without polling. It also reads `recording.json` (the session in
-  flight: start time, `max_duration_secs`, engine, model) and `outcome.json`
+  flight: start time, `max_duration_secs`, engine, model, input device) and `outcome.json`
   (how the last session ended) from the same directory. The daemon writes
   both atomically; see [Configuration: OSD runtime files](../docs/CONFIGURATION.md#osd-runtime-files).
 - **Audio**: Quickshell cannot read Unix domain sockets natively, so the

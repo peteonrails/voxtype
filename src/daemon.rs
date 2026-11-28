@@ -2037,6 +2037,7 @@ impl Daemon {
                 max_duration_secs: u64::from(self.config.audio.max_duration_secs),
                 engine,
                 model,
+                audio_device: self.config.audio.device.clone(),
             },
         );
     }
