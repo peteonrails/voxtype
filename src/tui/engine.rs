@@ -19,6 +19,7 @@ use super::common::{
     self, FeedbackLevel as CommonFeedback, FormRowSpec, TextInput, TextInputResult,
 };
 use super::config_editor::{ConfigEditor, EditorError};
+use crate::config::credentials::{KeyError, KeySpec};
 use crate::config::TranscriptionEngine;
 use crate::model_catalog::{
     default_model, installed_models_for, supported_model_catalog as model_catalog,
@@ -145,6 +146,20 @@ pub struct AllFields {
     pub ov_threads: Option<i64>,
     pub ov_on_demand_loading: bool,
     pub ov_section_existed: bool,
+
+    // AssemblyAI (cloud STT)
+    pub aai_cleanup: bool,
+    /// Comma-separated language codes, or `auto` for none.
+    pub aai_languages: String,
+    pub aai_stt_prompt: String,
+    pub aai_llm_instruction: String,
+    /// `default` when unset (AssemblyAI's own, smart), else smart or fast.
+    pub aai_rewrite_mode: String,
+    pub aai_timeout_secs: i64,
+    pub aai_endpoint: String,
+    /// Where the AssemblyAI key would come from, never the key.
+    pub aai_credential: String,
+    pub aai_section_existed: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -231,6 +246,16 @@ pub enum FieldId {
     OvLanguage,
     OvThreads,
     OvOnDemandLoading,
+
+    // AssemblyAI
+    AaiCleanup,
+    AaiLanguages,
+    AaiSttPrompt,
+    AaiLlmInstruction,
+    AaiRewriteMode,
+    AaiTimeout,
+    AaiEndpoint,
+    AaiCredential,
 }
 
 /// Cohere Transcribe officially supports these 14 languages. Token IDs are
@@ -279,6 +304,8 @@ const LANG_CHOICES: &[&str] = &[
     "auto", "en", "fr", "de", "it", "es", "pt", "nl", "pl", "zh", "ja", "ko", "ru", "ar",
 ];
 const SV_LANG_CHOICES: &[&str] = &["auto", "zh", "en", "ja", "ko", "yue"];
+/// `default` leaves `rewrite_mode` unset, so AssemblyAI's own default runs.
+const AAI_REWRITE_CHOICES: &[&str] = &["default", "smart", "fast"];
 const PARAKEET_MODEL_TYPES: &[Option<&str>] = &[None, Some("tdt"), Some("ctc")];
 /// Inference device OpenVINO GenAI tries first; falls back to CPU if the
 /// requested device fails to initialize (see `OpenVinoTranscriber::new`).
@@ -374,6 +401,16 @@ fn rows_for_engine_with_mode(engine: &str, whisper_mode: &str) -> Vec<FieldId> {
             FieldId::OvThreads,
             FieldId::OvOnDemandLoading,
         ]),
+        "assemblyai" => rows.extend_from_slice(&[
+            FieldId::AaiCleanup,
+            FieldId::AaiLanguages,
+            FieldId::AaiSttPrompt,
+            FieldId::AaiLlmInstruction,
+            FieldId::AaiRewriteMode,
+            FieldId::AaiTimeout,
+            FieldId::AaiEndpoint,
+            FieldId::AaiCredential,
+        ]),
         _ => {}
     }
     rows
@@ -391,6 +428,11 @@ impl EngineState {
         let engine = ed
             .get_string("", "engine")
             .unwrap_or_else(|| "whisper".to_string());
+        let aai = crate::config::AssemblyAiConfig::default();
+        let aai_languages = ed
+            .get_string_list("assemblyai", "language_codes")
+            .unwrap_or_default()
+            .join(", ");
         let fields = AllFields {
             // Whisper
             w_model: ed
@@ -517,6 +559,35 @@ impl EngineState {
                 .get_bool("openvino", "on_demand_loading")
                 .unwrap_or(false),
             ov_section_existed: ed.get_string("openvino", "model").is_some(),
+
+            // AssemblyAI
+            aai_cleanup: ed.get_bool("assemblyai", "cleanup").unwrap_or(aai.cleanup),
+            aai_languages: if aai_languages.trim().is_empty() {
+                "auto".to_string()
+            } else {
+                aai_languages
+            },
+            aai_stt_prompt: ed
+                .get_string("assemblyai", "stt_prompt")
+                .unwrap_or_default(),
+            aai_llm_instruction: ed
+                .get_string("assemblyai", "llm_instruction")
+                .unwrap_or_default(),
+            aai_rewrite_mode: ed
+                .get_string("assemblyai", "rewrite_mode")
+                .filter(|mode| !mode.trim().is_empty())
+                .unwrap_or_else(|| "default".to_string()),
+            aai_timeout_secs: ed
+                .get_int("assemblyai", "timeout_secs")
+                .unwrap_or(aai.timeout_secs as i64),
+            aai_endpoint: ed
+                .get_string("assemblyai", "endpoint")
+                .unwrap_or(aai.endpoint),
+            aai_credential: credential_status(
+                &crate::config::ASSEMBLYAI_KEY,
+                ed.get_string("assemblyai", "api_key_file").as_deref(),
+            ),
+            aai_section_existed: ed.raw_table("assemblyai").is_some(),
         };
         let mut state = Self {
             engine,
@@ -552,6 +623,12 @@ impl EngineState {
     fn refresh_binary_match_with_inventory(&mut self, inv: &binary::Inventory) {
         self.pending_variant_switch = None;
         self.binary_switch_blocked = None;
+
+        // Cloud engines are compiled into every binary and do not require a
+        // local model family or variant switch.
+        if matches!(self.engine.as_str(), "assemblyai" | "soniox") {
+            return;
+        }
 
         // A GGUF client can run in the Vulkan/Whisper binary. Engine family
         // alone is not enough: explicit ONNX models still need ONNX binaries.
@@ -841,6 +918,41 @@ impl EngineState {
             ed.set_bool("openvino", "on_demand_loading", f.ov_on_demand_loading);
         }
 
+        // AssemblyAI. Never rewrite api_key_file: the TUI reports where the
+        // key comes from but does not edit it. Empty text settings are
+        // removed rather than written as "", which AssemblyAI would get.
+        if self.engine == "assemblyai" || f.aai_section_existed {
+            ed.set_bool("assemblyai", "cleanup", f.aai_cleanup);
+            let codes: Vec<String> = if f.aai_languages.trim().eq_ignore_ascii_case("auto") {
+                Vec::new()
+            } else {
+                f.aai_languages
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|code| !code.is_empty())
+                    .map(str::to_string)
+                    .collect()
+            };
+            ed.set_string_list("assemblyai", "language_codes", &codes);
+            for (key, value) in [
+                ("stt_prompt", &f.aai_stt_prompt),
+                ("llm_instruction", &f.aai_llm_instruction),
+            ] {
+                if value.trim().is_empty() {
+                    ed.unset("assemblyai", key);
+                } else {
+                    ed.set_string("assemblyai", key, value);
+                }
+            }
+            if f.aai_rewrite_mode == "default" {
+                ed.unset("assemblyai", "rewrite_mode");
+            } else {
+                ed.set_string("assemblyai", "rewrite_mode", &f.aai_rewrite_mode);
+            }
+            ed.set_int("assemblyai", "timeout_secs", f.aai_timeout_secs);
+            ed.set_string("assemblyai", "endpoint", &f.aai_endpoint);
+        }
+
         match ed.save() {
             Ok(()) => {
                 self.dirty_since_load = false;
@@ -967,6 +1079,10 @@ impl EngineState {
                 | FieldId::GgModel
                 | FieldId::GgArchitecture
                 | FieldId::GgLanguage
+                | FieldId::AaiLanguages
+                | FieldId::AaiSttPrompt
+                | FieldId::AaiLlmInstruction
+                | FieldId::AaiEndpoint
         )
     }
 
@@ -983,6 +1099,10 @@ impl EngineState {
             FieldId::GgModel => self.fields.gg_model.clone(),
             FieldId::GgArchitecture => self.fields.gg_architecture.clone(),
             FieldId::GgLanguage => self.fields.gg_language.clone(),
+            FieldId::AaiLanguages => self.fields.aai_languages.clone(),
+            FieldId::AaiSttPrompt => self.fields.aai_stt_prompt.clone(),
+            FieldId::AaiLlmInstruction => self.fields.aai_llm_instruction.clone(),
+            FieldId::AaiEndpoint => self.fields.aai_endpoint.clone(),
             _ => String::new(),
         };
         self.editing = Some(TextEdit {
@@ -1007,6 +1127,16 @@ impl EngineState {
             FieldId::GgModel => self.fields.gg_model = buffer,
             FieldId::GgArchitecture => self.fields.gg_architecture = buffer,
             FieldId::GgLanguage => self.fields.gg_language = buffer,
+            FieldId::AaiLanguages => {
+                self.fields.aai_languages = opt.unwrap_or_else(|| "auto".to_string())
+            }
+            FieldId::AaiSttPrompt => self.fields.aai_stt_prompt = opt.unwrap_or_default(),
+            FieldId::AaiLlmInstruction => self.fields.aai_llm_instruction = opt.unwrap_or_default(),
+            FieldId::AaiEndpoint => {
+                if let Some(value) = opt {
+                    self.fields.aai_endpoint = value;
+                }
+            }
             _ => {}
         }
         self.dirty_since_load = true;
@@ -1166,6 +1296,22 @@ impl EngineState {
             FieldId::OvLanguage => f.ov_language = cycle_str(LANG_CHOICES, &f.ov_language, delta),
             FieldId::OvThreads => f.ov_threads = cycle_threads(f.ov_threads, delta),
             FieldId::OvOnDemandLoading => f.ov_on_demand_loading = !f.ov_on_demand_loading,
+
+            FieldId::AaiLanguages
+            | FieldId::AaiSttPrompt
+            | FieldId::AaiLlmInstruction
+            | FieldId::AaiEndpoint => {
+                self.start_edit_if_text_field();
+                return;
+            }
+            FieldId::AaiCleanup => f.aai_cleanup = !f.aai_cleanup,
+            FieldId::AaiRewriteMode => {
+                f.aai_rewrite_mode = cycle_str(AAI_REWRITE_CHOICES, &f.aai_rewrite_mode, delta)
+            }
+            FieldId::AaiTimeout => {
+                f.aai_timeout_secs = (f.aai_timeout_secs + delta as i64 * 10).clamp(10, 600)
+            }
+            FieldId::AaiCredential => return,
         }
         self.dirty_since_load = true;
         self.feedback = None;
@@ -1180,7 +1326,7 @@ impl EngineState {
 /// skip the on-disk check for Whisper. Returns None for unknown engines.
 fn active_model_for_engine(engine: &str, f: &AllFields) -> Option<String> {
     match engine {
-        "whisper" => None,
+        "whisper" | "assemblyai" | "soniox" => None,
         "parakeet" => Some(f.pk_model.clone()),
         "moonshine" => Some(f.mn_model.clone()),
         "sensevoice" => Some(f.sv_model.clone()),
@@ -1606,6 +1752,45 @@ fn field_label_value(state: &EngineState, fid: FieldId) -> (&'static str, String
             "OpenVINO · on-demand model load",
             yesno(f.ov_on_demand_loading),
         ),
+
+        FieldId::AaiCleanup => ("AssemblyAI · clean up dictation", yesno(f.aai_cleanup)),
+        FieldId::AaiLanguages => (
+            "AssemblyAI · languages",
+            editing_or(state, fid, &f.aai_languages),
+        ),
+        FieldId::AaiSttPrompt => (
+            "AssemblyAI · transcription prompt",
+            editing_or(state, fid, &f.aai_stt_prompt),
+        ),
+        FieldId::AaiLlmInstruction => (
+            "AssemblyAI · cleanup instruction",
+            editing_or(state, fid, &f.aai_llm_instruction),
+        ),
+        FieldId::AaiRewriteMode => ("AssemblyAI · rewrite mode", f.aai_rewrite_mode.clone()),
+        FieldId::AaiTimeout => ("AssemblyAI · timeout", format!("{}s", f.aai_timeout_secs)),
+        FieldId::AaiEndpoint => (
+            "AssemblyAI · endpoint",
+            editing_or(state, fid, &f.aai_endpoint),
+        ),
+        FieldId::AaiCredential => ("AssemblyAI · credentials", f.aai_credential.clone()),
+    }
+}
+
+/// The text being typed into `fid`, or its saved value.
+fn editing_or(state: &EngineState, fid: FieldId, value: &str) -> String {
+    match state.editing.as_ref() {
+        Some(e) if e.field == fid => e.input.caret_string(),
+        _ => value.to_string(),
+    }
+}
+
+/// Where a cloud engine's API key would come from, for its credentials
+/// row: resolved as the engine resolves it, showing only the source.
+fn credential_status(spec: &KeySpec, key_file: Option<&str>) -> String {
+    match spec.resolve(key_file) {
+        Ok(key) => format!("from {}", key.source),
+        Err(KeyError::Missing { .. }) => "missing".to_string(),
+        Err(_) => "unusable (run voxtype doctor)".to_string(),
     }
 }
 
@@ -1706,6 +1891,13 @@ fn engine_guidance(state: &EngineState) -> Vec<Line<'static>> {
             "OpenVINO GenAI Whisper (Intel NPU/GPU/CPU). Included in the \
              x86_64 ONNX release binaries; its runtime and device drivers \
              are loaded only when this engine is selected.",
+        ),
+        (
+            "assemblyai",
+            "AssemblyAI Dictation in the cloud. Sends the finished recording \
+             when you stop and types a cleaned-up transcript; built into \
+             every binary. Needs an AssemblyAI API key and sends audio \
+             off-device.",
         ),
     ] {
         lines.push(Line::from(Span::styled(
@@ -2209,6 +2401,57 @@ fn field_guidance(state: &EngineState) -> Vec<Line<'_>> {
         ],
         FieldId::OvOnDemandLoading => on_demand_guidance("OpenVINO"),
 
+        FieldId::AaiCleanup => vec![
+            heading("AssemblyAI · clean up dictation"),
+            Line::from(""),
+            Line::from("Types AssemblyAI's cleaned-up transcript: filler words and self-corrections removed, punctuation and capitals fixed. Off types the words exactly as spoken."),
+        ],
+        FieldId::AaiLanguages => vec![
+            heading("AssemblyAI · languages"),
+            Line::from(""),
+            Line::from("One code such as en, a comma-separated set such as en, es, or auto to let AssemblyAI decide. AssemblyAI takes 32 codes; voxtype doctor names an unsupported one."),
+            Line::from(""),
+            Line::from(Span::styled("Press Enter to edit.", Style::default().fg(Color::Gray))),
+        ],
+        FieldId::AaiSttPrompt => vec![
+            heading("AssemblyAI · transcription prompt"),
+            Line::from(""),
+            Line::from("Context for the transcription, such as the topic or how names are spelled. Up to 6000 characters. Profile vocabulary is sent separately as key terms."),
+            Line::from(""),
+            Line::from(Span::styled("Press Enter to edit; empty sends none.", Style::default().fg(Color::Gray))),
+        ],
+        FieldId::AaiLlmInstruction => vec![
+            heading("AssemblyAI · cleanup instruction"),
+            Line::from(""),
+            Line::from("Replaces AssemblyAI's default cleanup task, for example: Rewrite as a bulleted list. Empty keeps the default cleanup."),
+            Line::from(""),
+            Line::from(Span::styled("Press Enter to edit.", Style::default().fg(Color::Gray))),
+        ],
+        FieldId::AaiRewriteMode => vec![
+            heading("AssemblyAI · rewrite mode"),
+            Line::from(""),
+            Line::from("How the cleanup is done: smart or fast. default sends nothing, so AssemblyAI uses its own default, smart."),
+        ],
+        FieldId::AaiTimeout => vec![
+            heading("AssemblyAI · timeout"),
+            Line::from(""),
+            Line::from("How long to wait for AssemblyAI to transcribe the finished recording. Ten-second steps; default 90 seconds, as AssemblyAI recommends."),
+        ],
+        FieldId::AaiEndpoint => vec![
+            heading("AssemblyAI · endpoint"),
+            Line::from(""),
+            Line::from("The Dictation API's /v1/transcribe endpoint. HTTPS is required except for localhost testing."),
+            Line::from(""),
+            Line::from("Use dictation.us.assemblyai.com or dictation.eu.assemblyai.com when processing must stay in one region."),
+        ],
+        FieldId::AaiCredential => vec![
+            heading("AssemblyAI · credentials"),
+            Line::from(""),
+            Line::from("Set ASSEMBLYAI_API_KEY (or VOXTYPE_ASSEMBLYAI_API_KEY) in the daemon environment, or put the key alone in ~/.config/voxtype/keys/assemblyai. [assemblyai] api_key_file names another file, and a systemd credential voxtype-assemblyai-api-key also works. The key is never displayed here."),
+            Line::from(""),
+            Line::from("The key never goes in config.toml itself. Keep the key file private: chmod 600."),
+        ],
+
         FieldId::WRemoteEndpoint => vec![
             heading("Whisper · remote endpoint"),
             Line::from(""),
@@ -2383,6 +2626,7 @@ fn display_engine(engine: &str) -> &'static str {
         "cohere" => "Cohere",
         "gguf" => "GGUF",
         "openvino" => "OpenVINO",
+        "assemblyai" => "AssemblyAI",
         _ => "Engine",
     }
 }
@@ -2758,6 +3002,64 @@ mod tests {
         state.fields.pk_model = "/models/parakeet-migraphx".to_string();
         state.refresh_binary_match_with_inventory(&inv);
         assert!(state.binary_switch_blocked.is_some());
+    }
+
+    /// Cloud engines need no ONNX binary: selecting one on a binary with no
+    /// ONNX variant asks for no switch.
+    #[test]
+    fn cloud_engines_need_no_binary_switch() {
+        let dir = tempfile::tempdir().unwrap();
+        let ed = ConfigEditor::load_from_path(dir.path().join("config.toml")).unwrap();
+        let mut state = EngineState::from_editor(&ed);
+        let mut inv = binary::inventory();
+        inv.install_kind = InstallKind::Package;
+        inv.active_variant = Some(Variant::WhisperVulkan);
+        inv.variants.clear();
+        for engine in ["assemblyai", "soniox"] {
+            state.engine = engine.to_string();
+            state.refresh_binary_match_with_inventory(&inv);
+            assert!(state.pending_variant_switch.is_none(), "{engine}");
+            assert!(state.binary_switch_blocked.is_none(), "{engine}");
+        }
+    }
+
+    /// The screen never edits the AssemblyAI key file setting, writes the
+    /// languages as a list, and removes emptied text settings and a
+    /// default rewrite mode rather than sending them.
+    #[test]
+    fn assemblyai_settings_survive_tui_open_save() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(
+            &path,
+            "engine = \"assemblyai\"\n[assemblyai]\napi_key_file = \"~/k\"\n\
+             language_codes = [\"en\", \"es\"]\nstt_prompt = \"old\"\nrewrite_mode = \"fast\"\n",
+        )
+        .unwrap();
+        let mut ed = ConfigEditor::load_from_path(path.clone()).unwrap();
+        let mut state = EngineState::from_editor(&ed);
+        assert_eq!(state.fields.aai_languages, "en, es");
+        assert_eq!(state.fields.aai_rewrite_mode, "fast");
+        assert_eq!(state.fields.aai_timeout_secs, 90);
+        assert!(rows_for_engine_with_mode("assemblyai", "local").contains(&FieldId::AaiCredential));
+        state.fields.aai_languages = "de".into();
+        state.fields.aai_stt_prompt.clear();
+        state.fields.aai_llm_instruction = "Bullet points".into();
+        state.fields.aai_rewrite_mode = "default".into();
+        state.fields.aai_cleanup = false;
+        state.save_to_editor(&mut ed);
+        let after: toml::Value = toml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        let aai = &after["assemblyai"];
+        assert_eq!(aai["api_key_file"].as_str(), Some("~/k"));
+        assert_eq!(aai["language_codes"].as_array().unwrap().len(), 1);
+        assert_eq!(aai["language_codes"][0].as_str(), Some("de"));
+        assert!(aai.get("stt_prompt").is_none());
+        assert!(aai.get("rewrite_mode").is_none());
+        assert_eq!(aai["llm_instruction"].as_str(), Some("Bullet points"));
+        assert_eq!(aai["cleanup"].as_bool(), Some(false));
+        let config: crate::config::Config =
+            toml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(config.assemblyai.unwrap().check_settings(), Ok(()));
     }
 
     #[test]

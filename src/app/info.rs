@@ -345,25 +345,21 @@ fn run_models(json: bool, only: Option<&str>, verify: bool) -> anyhow::Result<()
 /// for a cloud engine whether its API key is set and where from. The key
 /// itself is never read into the output.
 fn cloud_key_status(name: &str, config: &Config) -> Option<String> {
-    match name {
-        "assemblyai" => Some(
-            match config
-                .assemblyai
-                .clone()
-                .unwrap_or_default()
-                .resolve_api_key()
-            {
-                Ok(key) => format!("API key from {}", key.source),
-                Err(_) => "no usable API key (run voxtype doctor)".to_string(),
-            },
-        ),
-        "soniox" => {
-            let set = config.soniox.as_ref().is_some_and(|s| s.api_key.is_some())
-                || std::env::var("SONIOX_API_KEY").is_ok_and(|k| !k.trim().is_empty());
-            Some(if set { "API key set" } else { "no API key" }.to_string())
-        }
-        _ => None,
+    let engine: voxtype::config::TranscriptionEngine = name.parse().ok()?;
+    if let Some(spec) = engine.info().key {
+        let key_file = config.section(engine).and_then(|s| s.api_key_file());
+        return Some(match spec.resolve(key_file) {
+            Ok(key) => format!("API key from {}", key.source),
+            Err(_) => "no usable API key (run voxtype doctor)".to_string(),
+        });
     }
+    // Soniox predates the shared resolver: its key is `[soniox] api_key` or
+    // SONIOX_API_KEY.
+    (engine.info().location == voxtype::config::EngineLocation::Cloud).then(|| {
+        let set = config.soniox.as_ref().is_some_and(|s| s.api_key.is_some())
+            || std::env::var("SONIOX_API_KEY").is_ok_and(|k| !k.trim().is_empty());
+        if set { "API key set" } else { "no API key" }.to_string()
+    })
 }
 
 fn run_engines(json: bool, config: &Config) -> anyhow::Result<()> {
@@ -374,8 +370,12 @@ fn run_engines(json: bool, config: &Config) -> anyhow::Result<()> {
             .iter()
             .map(|name| {
                 let key = cloud_key_status(name, config);
+                let display_name = name
+                    .parse::<voxtype::config::TranscriptionEngine>()
+                    .map_or(*name, |engine| engine.info().display_name);
                 let mut entry = serde_json::json!({
                     "name": name,
+                    "display_name": display_name,
                     "compiled": engine_feature_compiled(name),
                     "active": *name == active,
                     "location": if key.is_some() { "cloud" } else { "local" },
