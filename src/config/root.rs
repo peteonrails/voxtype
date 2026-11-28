@@ -668,7 +668,7 @@ impl Config {
                     EngineLanguage::OneOf(hints.iter().map(String::as_str).collect())
                 };
             }
-            TranscriptionEngine::Xai => self.xai.as_ref().and_then(|x| x.language.as_deref()),
+            TranscriptionEngine::Xai => self.xai.as_ref().and_then(|x| x.language()),
             // Parakeet, Moonshine, Paraformer, Dolphin and Omnilingual have
             // no language setting: they detect it, or their model is fixed
             // to one. `model_language` knows which.
@@ -998,7 +998,7 @@ impl Config {
                 .map(|s| s.model.as_str())
                 .unwrap_or("soniox (not configured)"),
             // xAI serves one speech-to-text model; there is nothing to pick.
-            TranscriptionEngine::Xai => "grok-stt",
+            TranscriptionEngine::Xai => crate::config::XAI_MODEL_NAME,
         }
     }
 
@@ -1925,6 +1925,25 @@ mod tests {
     /// `--language` and `VOXTYPE_LANGUAGE` reach the active engine's own
     /// key, the one `active_language` reads, for every engine that has one
     /// (#860).
+    /// xAI takes one language, detects with none, has one model, and runs
+    /// on the defaults without an [xai] table.
+    #[test]
+    fn xai_language_and_model_follow_its_section() {
+        let mut config = Config {
+            engine: TranscriptionEngine::Xai,
+            ..Config::default()
+        };
+        assert_eq!(config.model_name(), "grok-stt");
+        assert_eq!(config.active_language(), None);
+        assert!(!config.on_demand_loading());
+        assert!(!config.streaming_active());
+        assert_eq!(config.set_engine_language("de"), Ok("xai.language"));
+        assert_eq!(config.active_language(), Some("de"));
+        assert!(config.set_engine_language("de,fr").is_err());
+        assert_eq!(config.set_engine_language("auto"), Ok("xai.language"));
+        assert_eq!(config.active_language(), None);
+    }
+
     #[test]
     fn a_language_override_reaches_every_engine_with_a_language_setting() {
         for engine in ENGINES {

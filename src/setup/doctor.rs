@@ -144,6 +144,27 @@ pub fn path_check(id: &'static str, label: &str, path: &Path, exists: bool) -> C
     }
 }
 
+/// A cloud engine's key file that other users can read. `None` when the
+/// active engine is local, has no key file configured, or the file is
+/// private (or missing, which [`engine_model_check`] reports).
+pub fn cloud_key_file_check(config: &Config) -> Option<Check> {
+    const ID: &str = "transcription.api_key_file";
+    let key_file = match config.engine {
+        TranscriptionEngine::Xai => config.xai.as_ref()?.api_key_file()?,
+        _ => return None,
+    };
+    let path = crate::config::credentials::configured_path(Some(key_file))?;
+    let mode = crate::config::credentials::loose_permissions(&path)?;
+    Some(Check::warn(
+        ID,
+        format!(
+            "API key file {} is readable by other users (mode {mode:o})",
+            path.display()
+        ),
+        format!("Run: chmod 600 {}", path.display()),
+    ))
+}
+
 /// Is the configured transcription model on disk and intact?
 ///
 /// `soniox_env_key` says whether `SONIOX_API_KEY` is set, the alternative to
@@ -189,6 +210,28 @@ pub fn engine_model_check(config: &Config, models_dir: &Path, soniox_env_key: bo
                 "Soniox engine selected but no API key is configured",
                 "Set [soniox] api_key in config.toml or export SONIOX_API_KEY",
             )
+        };
+    }
+
+    if engine == TranscriptionEngine::Xai {
+        // The check the engine runs at startup: endpoint and key.
+        let xai = config.xai.clone().unwrap_or_default();
+        return match crate::transcribe::xai::check_config(&xai) {
+            Ok(()) => {
+                let source = xai
+                    .resolve_api_key()
+                    .map(|key| key.source.to_string())
+                    .unwrap_or_default();
+                Check::ok(
+                    ID,
+                    format!("xAI cloud engine: API key from {source}; audio is sent to xAI"),
+                )
+            }
+            Err(error) => Check::error(
+                ID,
+                format!("xAI engine cannot start: {error}"),
+                "The API key goes in XAI_API_KEY, or in a file named by [xai] api_key_file",
+            ),
         };
     }
 
@@ -1109,6 +1152,7 @@ pub async fn run(config: &Config, config_path: Option<&Path>, scope: Scope) -> R
         &models_dir,
         env_set("SONIOX_API_KEY"),
     ));
+    checks.extend(cloud_key_file_check(config));
     checks.extend(secondary_model_check(config, &models_dir));
     checks.extend(vad_check(config, &models_dir));
     checks.extend(lard_check(config, super::lard::problem(config).as_ref()));
@@ -1510,6 +1554,68 @@ mod tests {
             engine_model_check(&config, dir, true).severity,
             Severity::Ok
         );
+    }
+
+    /// The doctor decides about xAI as the engine does at startup: no key
+    /// is an error, a key file is reported by path, a plain-HTTP endpoint
+    /// off this machine is refused, and a shared key file gets a warning.
+    #[test]
+    fn xai_checks_match_the_transcriber() {
+        use std::os::unix::fs::PermissionsExt;
+        let test = "setup::doctor::tests::xai_checks_match_the_transcriber";
+        if !crate::test_support::own_process(test, |command| {
+            for var in crate::config::XAI_API_KEY_ENV_VARS {
+                command.env_remove(var);
+            }
+        }) {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let key = dir.path().join("xai.key");
+        std::fs::write(&key, "xai-key\n").unwrap();
+        std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let config = |xai: Option<crate::config::XaiConfig>| Config {
+            engine: TranscriptionEngine::Xai,
+            xai,
+            ..Default::default()
+        };
+        let with_file = crate::config::XaiConfig {
+            api_key_file: Some(key.display().to_string()),
+            ..Default::default()
+        };
+        let models = Path::new("/nonexistent");
+
+        assert_eq!(
+            engine_model_check(&config(None), models, false).severity,
+            Severity::Error
+        );
+        let ok = engine_model_check(&config(Some(with_file.clone())), models, false);
+        assert_eq!(ok.severity, Severity::Ok);
+        assert!(ok.message.contains("xai.key"), "{}", ok.message);
+        assert!(!ok.message.contains("xai-key"), "{}", ok.message);
+        let insecure = crate::config::XaiConfig {
+            endpoint: Some("http://example.com/v1/stt".into()),
+            ..with_file.clone()
+        };
+        assert_eq!(
+            engine_model_check(&config(Some(insecure)), models, false).severity,
+            Severity::Error
+        );
+
+        assert!(cloud_key_file_check(&config(Some(with_file.clone()))).is_none());
+        std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o640)).unwrap();
+        let warn = cloud_key_file_check(&config(Some(with_file))).expect("shared file");
+        assert_eq!(warn.severity, Severity::Warn);
+        assert!(warn
+            .fix
+            .as_deref()
+            .unwrap_or_default()
+            .contains("chmod 600"));
+
+        std::env::set_var("XAI_API_KEY", "env-key");
+        let ok = engine_model_check(&config(None), models, false);
+        assert_eq!(ok.severity, Severity::Ok);
+        assert!(ok.message.contains("XAI_API_KEY"), "{}", ok.message);
     }
 
     #[test]

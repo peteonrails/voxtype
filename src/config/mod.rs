@@ -36,6 +36,7 @@ pub use engines::{
     openvino_driver_packages, CohereConfig, DolphinConfig, GgufConfig, MoonshineConfig,
     OmnilingualConfig, OpenVinoConfig, ParaformerConfig, ParakeetConfig, ParakeetModelType,
     SenseVoiceConfig, SonioxConfig, TranscriptionEngine, XaiConfig, SONIOX_REGIONS,
+    XAI_API_KEY_ENV_VARS, XAI_DEFAULT_ENDPOINT, XAI_KEY, XAI_MODEL_NAME,
 };
 pub use history::{
     parse_app_list as parse_history_app_list, HistoryConfig, HistoryOverrides,

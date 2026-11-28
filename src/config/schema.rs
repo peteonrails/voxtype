@@ -1030,6 +1030,60 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         "Seconds to wait for an async transcription before giving up.",
     )
     .for_engine("soniox"),
+    // xai. There is no `api_key`: the key comes from XAI_API_KEY or the
+    // file named here, never from config.toml.
+    spec(
+        "xai.api_key_file",
+        "xai",
+        "api_key_file",
+        KeyType::String,
+        "Engine",
+        "API key file",
+        "A file holding the xAI API key and nothing else. XAI_API_KEY or \
+         VOXTYPE_XAI_API_KEY take precedence. The key never goes in config.toml.",
+    )
+    .for_engine("xai"),
+    spec(
+        "xai.language",
+        "xai",
+        "language",
+        KeyType::String,
+        "Engine",
+        "Language",
+        "ISO 639-1 code such as en or ru. Empty or auto detects the language.",
+    )
+    .for_engine("xai"),
+    spec(
+        "xai.format",
+        "xai",
+        "format",
+        KeyType::Bool,
+        "Engine",
+        "Format numbers and dates",
+        "Write numbers, dates and the like the way they are read. Needs a language.",
+    )
+    .for_engine("xai"),
+    spec(
+        "xai.timeout_secs",
+        "xai",
+        "timeout_secs",
+        KeyType::Int { min: 5, max: 3600 },
+        "Engine",
+        "Timeout",
+        "Seconds to wait for xAI to transcribe a recording.",
+    )
+    .for_engine("xai"),
+    spec(
+        "xai.endpoint",
+        "xai",
+        "endpoint",
+        KeyType::String,
+        "Engine",
+        "Endpoint",
+        "Speech-to-text endpoint. HTTPS is required except on localhost. \
+         Empty uses https://api.x.ai/v1/stt.",
+    )
+    .for_engine("xai"),
     // -- Hotkey -------------------------------------------------------------
     spec(
         "hotkey.enabled",
@@ -3344,6 +3398,7 @@ pub fn resolve(key: &str, cfg: &Config) -> Option<Json> {
     let gg = || cfg.gguf.clone().unwrap_or_default();
     let ov = || cfg.openvino.clone().unwrap_or_default();
     let so = || cfg.soniox.clone().unwrap_or_default();
+    let xai = || cfg.xai.clone().unwrap_or_default();
     // Without a table, post-processing is off; report the values a new
     // table would start with.
     let pp = || cfg.output.post_process.clone().unwrap_or_default();
@@ -3478,6 +3533,12 @@ pub fn resolve(key: &str, cfg: &Config) -> Option<Json> {
         },
         "soniox.async_api" => json!(so().async_api),
         "soniox.async_max_wait_secs" => json!(so().async_max_wait_secs),
+
+        "xai.api_key_file" => opt_str(xai().api_key_file.as_ref()),
+        "xai.language" => opt_str(xai().language.as_ref()),
+        "xai.format" => json!(xai().format),
+        "xai.timeout_secs" => json!(xai().timeout_secs.unwrap_or(120)),
+        "xai.endpoint" => opt_str(xai().endpoint.as_ref()),
 
         "hotkey.enabled" => json!(cfg.hotkey.enabled),
         "hotkey.key" => json!(cfg.hotkey.key),
@@ -4380,8 +4441,8 @@ mod tests {
     fn onnx_engine_keys_are_feature_gated() {
         for s in CONFIG_KEYS {
             let Some(engine) = s.engine else { continue };
-            // Whisper and the Soniox cloud client are always compiled in.
-            if engine == "whisper" || engine == "soniox" {
+            // Whisper and the cloud clients are always compiled in.
+            if matches!(engine, "whisper" | "soniox" | "xai") {
                 assert!(
                     s.requires_feature.is_none(),
                     "{} should not be feature-gated; {} is always compiled in",
@@ -4734,6 +4795,7 @@ mod tests {
             "gguf",
             "openvino",
             "soniox",
+            "xai",
         ]
         .iter()
         .map(|t| format!("[{t}]\nmodel = \"m\"\n"))

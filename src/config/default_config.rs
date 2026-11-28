@@ -226,6 +226,17 @@ translate = false
 # enabled = true
 # stop_timeout_secs = 30
 
+# --- xAI Grok cloud transcription ---
+# Select with the root setting: engine = "xai"
+# The API key never goes in this file: set XAI_API_KEY, or put the key
+# alone in a private file (chmod 600) and name it with api_key_file.
+# The finished recording is sent to xAI when you stop recording.
+# [xai]
+# api_key_file = "~/.config/voxtype/xai.key"
+# language = "en"       # ISO 639-1 code; unset or "auto" detects the language
+# format = true         # numbers and dates as written; needs a language
+# timeout_secs = 120
+
 [output]
 # Primary output mode: "type" or "clipboard"
 # - type: Simulates keyboard input at cursor position (requires ydotool)

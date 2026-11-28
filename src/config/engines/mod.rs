@@ -25,7 +25,7 @@ pub use paraformer::ParaformerConfig;
 pub use parakeet::{ParakeetConfig, ParakeetModelType};
 pub use sensevoice::SenseVoiceConfig;
 pub use soniox::{SonioxConfig, SONIOX_REGIONS};
-pub use xai::XaiConfig;
+pub use xai::{XaiConfig, XAI_API_KEY_ENV_VARS, XAI_DEFAULT_ENDPOINT, XAI_KEY, XAI_MODEL_NAME};
 
 /// Transcription engine selection (which ASR technology to use)
 #[derive(
