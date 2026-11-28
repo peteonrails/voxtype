@@ -720,6 +720,7 @@ How lines get their names:
 - Each remote line is judged once, when its chunk is transcribed. A line of at least 1.5 seconds gets a name when one person was lit for at least 70% of it and three times as long as anyone else. Shorter or unclear lines keep their speaker's name.
 - Each remote speaker also gets a name once the indicator clearly agrees with it over everything heard so far. That name can change as the meeting goes on and the evidence grows.
 - A line moves away from its speaker's name only when the call switched to the other person around that line. A call that keeps one person's tile lit while someone else talks (a pinned video, a screen share) never moves anyone's lines.
+- While a video is pinned or a screen is shared, the big frame can stay on one person whoever talks, so a single line is named only from an indicator that still follows the voice: Zoom's participants pane, or the speaking mark on the thumbnails beside the shared screen. The extension says which events those are. Everything else seen during the share still counts towards naming a whole remote speaker, with less weight.
 - You are never named after yourself. The extension marks your own tile, and your `my_name` and account name are excluded too.
 - Lines moved to a person show where the diarizer had them, as `(was Remote 2)`, the same as a line you moved by hand.
 
@@ -729,7 +730,7 @@ The browser's names outrank [names from the title](#naming-speakers-from-the-tit
 
 #### A 1:1 from the participant list
 
-During a screen share the call keeps the shared screen in the big frame and lights nobody, so for a call that is one long share, the indicator names no one. The extension still reports everyone the call shows. When that is you and one other person for at least a minute, and for most of the call, voxtype treats the call as a 1:1 with that person, as a two-person title does:
+During a screen share the call keeps the shared screen in the big frame. The extension reads the thumbnails beside it, but when the call shows no one else, or marks the speaker in a way the extension does not recognize, the indicator names no one for a call that is one long share. The extension still reports everyone the call shows. When that is you and one other person for at least a minute, and for most of the call, voxtype treats the call as a 1:1 with that person, as a two-person title does:
 
 - Every remote speaker the indicator left unnamed is named after the other person, whatever the meeting's title says. If the title names someone else, the call's list wins, and the log says so.
 - The remote side is kept as one speaker, as for a [1:1 title](#naming-speakers-from-the-title).

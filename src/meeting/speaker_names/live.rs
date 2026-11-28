@@ -425,7 +425,7 @@ impl Serialize for Record {
     fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
         use serde::ser::SerializeMap;
         let mut m = s.serialize_map(None)?;
-        let fields: [(&str, Option<serde_json::Value>); 14] = [
+        let fields: [(&str, Option<serde_json::Value>); 15] = [
             ("kind", self.kind.clone().map(Into::into)),
             ("source", self.source.clone().map(Into::into)),
             ("t", self.t.map(Into::into)),
@@ -439,6 +439,7 @@ impl Serialize for Record {
             ("share", self.share.map(Into::into)),
             ("pinned", self.pinned.map(Into::into)),
             ("suspect", self.suspect.map(Into::into)),
+            ("follows", self.follows.map(Into::into)),
             ("roster", self.roster.clone().map(Into::into)),
         ];
         for (k, v) in fields {
@@ -731,6 +732,51 @@ mod tests {
                 Some("Ben"),
                 "{l:?}"
             );
+        }
+    }
+
+    /// Indicator events as the extension sends them during a screen share,
+    /// read back through the event file's parser.
+    fn shared_records(turns: &[mapping::tests::Turn], follows: Option<bool>) -> Vec<SpeakerEvent> {
+        let records: Vec<Record> = indicator(turns, 640, 100, 5)
+            .iter()
+            .map(|e| Record {
+                kind: Some("speaker".into()),
+                source: Some("zoom-web".into()),
+                t: Some(1000.0 + e.t_ms as f64),
+                active: Some(e.active.clone()),
+                confidence: Some(0.55),
+                share: Some(true),
+                follows,
+                ..Record::default()
+            })
+            .collect();
+        feed::load_events(&records, &Clock::new(&[(1000.0, 0)]))
+    }
+
+    #[test]
+    fn a_share_names_lines_only_from_an_indicator_that_follows_the_voice() {
+        // Ana, Ben and Cleo land in one cluster while someone shares.
+        let turns = alternating(&["Ana", "Ben", "Cleo"], 12, 8000, 400);
+        let lines = conversation(&turns, |_, _| "Remote 1".to_string());
+
+        // The strip's speaking class lit them: each full line is named.
+        let d = run(&lines, &shared_records(&turns, Some(true)));
+        let long: Vec<&Line> = lines.iter().filter(|l| l.duration() >= 1500).collect();
+        for line in &long {
+            let who = turns
+                .iter()
+                .find(|t| t.1 <= line.start_ms && line.start_ms < t.2)
+                .unwrap()
+                .0;
+            assert_eq!(d.line_names.get(&line.id).map(String::as_str), Some(who));
+        }
+
+        // The same indicator without `follows` could be a frame the share
+        // holds on one person: no line is named from it.
+        for follows in [None, Some(false)] {
+            let d = run(&lines, &shared_records(&turns, follows));
+            assert!(d.line_names.is_empty(), "{:?}", d.line_names);
         }
     }
 

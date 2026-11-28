@@ -64,6 +64,11 @@ pub struct Record {
     /// The extension thinks the selector that decided `active` misfired
     #[serde(default)]
     pub suspect: Option<bool>,
+    /// Under a share or pin: the layer that decided `active` still tracks
+    /// the voice there (a speaking icon or class, not a frame that holds one
+    /// person), so the time is not held
+    #[serde(default)]
+    pub follows: Option<bool>,
     /// Everyone the page shows in the call: participant list and tiles
     #[serde(default)]
     pub roster: Option<Vec<String>>,
@@ -257,7 +262,8 @@ pub fn load_events(records: &[Record], clock: &Clock) -> Vec<SpeakerEvent> {
                 confidence: rec.confidence.unwrap_or(1.0),
                 self_name: rec.self_name.as_deref().and_then(clean_name),
                 heartbeat: rec.kind() == "heartbeat",
-                held: rec.share == Some(true) || rec.pinned == Some(true),
+                held: (rec.share == Some(true) || rec.pinned == Some(true))
+                    && rec.follows != Some(true),
                 roster: rec.roster.clone().map(names),
             })
         })
@@ -659,6 +665,33 @@ mod tests {
                 (vec!["Ben".to_string()], true),
                 (vec![], false),
                 (vec!["Ana".to_string()], false),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_share_whose_indicator_follows_the_voice_is_not_held() {
+        let c = Clock::new(&[(0.0, 0)]);
+        let records: Vec<Record> = [
+            r#"{"kind":"speaker","source":"zoom-web","t":10,"active":["Ana"],"share":true,"follows":true,"layer":"strip"}"#,
+            r#"{"kind":"heartbeat","source":"zoom-web","t":20,"active":["Ana"],"pinned":true,"follows":true}"#,
+            r#"{"kind":"speaker","source":"zoom-web","t":30,"active":["Ben"],"share":true,"follows":false}"#,
+            r#"{"kind":"speaker","source":"zoom-web","t":40,"active":["Cleo"],"share":true,"follows":true,"suspect":true}"#,
+        ]
+        .iter()
+        .filter_map(|l| Record::parse(l))
+        .collect();
+        let evs = load_events(&records, &c);
+        let got: Vec<(Vec<String>, bool)> =
+            evs.iter().map(|e| (e.active.clone(), e.held)).collect();
+        assert_eq!(
+            got,
+            vec![
+                (vec!["Ana".to_string()], false),
+                (vec!["Ana".to_string()], false),
+                (vec!["Ben".to_string()], true),
+                // A doubted state still lights nobody.
+                (vec![], false),
             ]
         );
     }
