@@ -33,8 +33,8 @@ pub mod deferred_notice;
 pub mod dotool;
 pub mod eitype;
 pub mod fallback;
-pub mod hyprland;
 pub mod focus;
+pub mod hyprland;
 // modifier_guard is evdev-based; macOS has its own osascript modifier handling.
 #[cfg(target_os = "linux")]
 pub mod modifier_guard;

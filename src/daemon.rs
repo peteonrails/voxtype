@@ -5420,14 +5420,12 @@ impl Daemon {
         }
     }
 
-    /// Reset state to idle and run post_output_command to reset compositor submap
-    /// Call this when exiting from recording/transcribing without normal output flow
     /// Snapshot the currently focused window when recording starts, so text
     /// output can hand focus back to it (output.return_to_start_window).
     ///
     /// Inactive (and cheap) when the config flag is off. When the session
-    /// has no supported focused-window mechanism — GNOME/KDE Wayland, a TTY
-    /// — this logs at debug level and leaves the pin empty; output then
+    /// has no supported focused-window mechanism (GNOME/KDE Wayland, a TTY),
+    /// this logs at debug level and leaves the pin empty; output then
     /// follows focus exactly as before.
     async fn pin_start_window(&mut self) {
         self.pinned_start_window = None;
@@ -5470,6 +5468,8 @@ impl Daemon {
         }
     }
 
+    /// Reset state to idle and run post_output_command to reset compositor submap
+    /// Call this when exiting from recording/transcribing without normal output flow
     async fn reset_to_idle(&mut self, state: &mut State) {
         self.disarm_dead_input_guard();
 

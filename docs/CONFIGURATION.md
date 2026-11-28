@@ -2550,7 +2550,7 @@ This is useful with the default "type into the focused window" behavior: without
 | i3 | `i3-msg` IPC |
 | X11 | `xdotool` |
 | macOS | System Events (frontmost application) |
-| GNOME / KDE / other Wayland | not supported — feature stays inactive |
+| GNOME / KDE / other Wayland | not supported, the feature stays inactive |
 
 The feature is fail-safe: when no supported mechanism is detected (or the compositor helper is missing, or no window has focus), voxtype logs this at debug level and output follows focus exactly as before.
 

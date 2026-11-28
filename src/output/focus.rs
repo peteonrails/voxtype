@@ -16,7 +16,7 @@
 //! | i3                           | `i3-msg -t get_tree` / `[con_id] focus`    |
 //! | X11                          | `xdotool getactivewindow` / `windowactivate` |
 //! | macOS                        | System Events (frontmost application)      |
-//! | GNOME / KDE / other Wayland  | not supported — feature stays inert        |
+//! | GNOME / KDE / other Wayland  | not supported, feature stays inert         |
 //!
 //! Everything here is best-effort and fail-safe: when the session has no
 //! supported focused-window mechanism, capture returns `None` and the caller
@@ -66,7 +66,7 @@ pub enum PinnedWindow {
 
 impl PinnedWindow {
     /// Snapshot the currently focused window, or `None` when the session has
-    /// no supported focused-window mechanism (or the query failed — e.g. no
+    /// no supported focused-window mechanism (or the query failed, e.g. no
     /// window has focus, or the compositor helper is not installed).
     pub async fn capture() -> Option<PinnedWindow> {
         let get_env = |key: &str| std::env::var(key).ok();
@@ -246,7 +246,7 @@ fn select_provider(get_env: &dyn Fn(&str) -> Option<String>) -> Provider {
 
 /// Run a helper command and return its trimmed stdout, or `None` when the
 /// command could not be spawned, failed, or timed out. Failures are logged
-/// at debug level — this whole module is best-effort by contract.
+/// at debug level: this whole module is best-effort by contract.
 async fn run_command(program: &str, args: &[&str]) -> Option<String> {
     let command = Command::new(program)
         .args(args)
@@ -292,7 +292,7 @@ async fn capture_hyprland() -> Option<PinnedWindow> {
 /// Parse `hyprctl activewindow -j` output into a pinned window.
 ///
 /// `hyprctl` prints the non-JSON string `Invalid` when no window has focus,
-/// which fails JSON parsing and yields `None` — exactly the fail-safe we
+/// which fails JSON parsing and yields `None`, exactly the fail-safe we
 /// want.
 fn parse_hyprland_activewindow(raw: &str) -> Option<PinnedWindow> {
     let value: serde_json::Value = serde_json::from_str(raw).ok()?;
@@ -420,7 +420,7 @@ mod tests {
 
     #[test]
     fn test_select_provider_unknown_wayland_is_unsupported() {
-        // GNOME / KDE / river / ... — we must NOT fall through to X11 tools.
+        // GNOME / KDE / river / ...: we must NOT fall through to X11 tools.
         let get_env = env_table(&[("WAYLAND_DISPLAY", "wayland-0")]);
         assert_eq!(select_provider(&get_env), Provider::Unsupported);
 
