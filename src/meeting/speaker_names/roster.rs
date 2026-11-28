@@ -489,6 +489,20 @@ mod tests {
     }
 
     #[test]
+    fn a_remote_voice_has_at_most_a_tenth_of_its_speech_on_the_microphone() {
+        let key = |loopback_ms, mic_ms| KeySpeech {
+            loopback_ms,
+            mic_ms,
+            last_start_ms: 0,
+        };
+        assert!(key(9000, 0).remote());
+        assert!(key(9000, 1000).remote(), "exactly 10% is still remote");
+        assert!(!key(9000, 1001).remote(), "just over 10% is mixed");
+        assert!(!key(0, 1000).remote(), "the microphone alone is the user");
+        assert!(!key(0, 0).remote());
+    }
+
+    #[test]
     fn remote_keys_before_the_third_person_are_named() {
         let lines = vec![
             line(0, "You", 0, true),

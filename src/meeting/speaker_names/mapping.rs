@@ -1367,6 +1367,34 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn the_line_rule_holds_at_its_boundaries() {
+        // A 10 s line. `ana` and `ben` are how long each is lit, in turn,
+        // from the line's start; the rest of the line nobody is lit.
+        let judge = |ana: i64, ben: i64| {
+            let mut evs = vec![SpeakerEvent::new(1000, &["Ana"])];
+            if ben > 0 {
+                evs.push(SpeakerEvent::new(1000 + ana, &["Ben"]));
+            }
+            evs.push(SpeakerEvent::new(1000 + ana + ben, &[]));
+            let lits = lits_for(&evs, 0);
+            name_line(
+                &seg("Remote 1", 1000, 11_000),
+                &lits,
+                &BTreeSet::new(),
+                &LineRule::default(),
+            )
+        };
+        // Exactly 70% with nobody else: named.
+        assert_eq!(judge(7000, 0), Some("Ana".into()));
+        // Just under 70%: not named.
+        assert_eq!(judge(6900, 0), None);
+        // 75% at exactly three times the runner-up: named.
+        assert_eq!(judge(7500, 2500), Some("Ana".into()));
+        // 72% at 2.88 times the runner-up: not named.
+        assert_eq!(judge(7200, 2500), None);
+    }
+
+    #[test]
     fn a_line_under_a_screen_share_or_pinned_tile_is_not_named() {
         let held = SpeakerEvent {
             held: true,
