@@ -3,6 +3,7 @@
 use serde::{Deserialize, Serialize};
 
 mod cohere;
+pub mod credentials;
 mod deepgram;
 mod dolphin;
 mod gguf;

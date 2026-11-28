@@ -31,6 +31,7 @@ pub use audio::{AudioConfig, AudioFeedbackConfig, DeadInputConfig};
 pub use default_config::{
     default_config_content, generated_config_content, new_config_content, DEFAULT_CONFIG,
 };
+pub use engines::credentials;
 pub use engines::{
     openvino_driver_packages, CohereConfig, DeepgramConfig, DolphinConfig, GgufConfig,
     MoonshineConfig, OmnilingualConfig, OpenVinoConfig, ParaformerConfig, ParakeetConfig,
