@@ -164,6 +164,39 @@ Item {
   // A style pick asked for `osd.frontend = auto`; its write result says so.
   property bool osdFrontendSwitchPending: false
 
+  // `osd preview --probe --json`, or null (not read yet, or a CLI without
+  // `osd preview`, which means no live sample and nothing to explain).
+  property var osdPreviewReport: null
+  // Why the style just picked could not be shown as a sample.
+  property string osdPreviewNotice: ""
+  // Styles belong to the Quickshell OSD, so that is what a sample shows.
+  readonly property var osdPreviewQuickshell: {
+    var r = root.osdPreviewReport
+    var list = r && r.frontends ? r.frontends : []
+    for (var i = 0; i < list.length; i++)
+      if (list[i] && String(list[i].name) === "quickshell") return list[i]
+    return null
+  }
+
+  // Show the picked style on screen as a live sample. It writes nothing:
+  // the pick itself is saved by setStyle as before.
+  function previewStyle(value) {
+    root.osdPreviewNotice = ""
+    var qs = root.osdPreviewQuickshell
+    if (qs === null) return
+    if (qs.available !== true) {
+      var reason = String(qs.reason || "The Quickshell OSD is not available.")
+      var remedy = String(qs.remedy || "")
+      root.osdPreviewNotice = "No live sample: " + reason + (remedy === "" ? "" : " " + remedy)
+      return
+    }
+    cli.previewOsd(value)
+  }
+
+  // A sample lasts while the OSD section is in front of the user.
+  onOpenedChanged: if (!root.opened) cli.stopOsdPreview()
+  onActiveSectionChanged: if (root.activeSection !== form.osdSection) cli.stopOsdPreview()
+
   readonly property bool offerQuickshellOsd: root.osdStatus !== null
     && root.osdStatus.offer === true
     && !root.osdDismissedHere
@@ -311,6 +344,7 @@ Item {
     root.upgradeActionError = ""
     root.osdOfferError = ""
     root.osdStyleNotice = ""
+    root.osdPreviewNotice = ""
     root.secretErrors = ({})
     root.secretNotices = ({})
     if (payload.section !== undefined) root.activeSection = root.canonicalSection(payload.section)
@@ -348,6 +382,7 @@ Item {
     cli.fetchUpgrade()
     cli.fetchPluginLink()
     cli.fetchOsdStatus()
+    cli.probeOsdPreview()
     cli.fetchMyName()
   }
 
@@ -512,12 +547,14 @@ Item {
     root.osdStyleNotice = ""
     if (!s || String(s.active || "") === "quickshell") {
       cli.setKey("osd.style", value)
+      root.previewStyle(value)
       return
     }
     if (s.quickshell_available === true) {
       root.osdFrontendSwitchPending = true
       cli.setKey("osd.style", value)
       cli.setKey("osd.frontend", "auto")
+      root.previewStyle(value)
       return
     }
     root.osdStyleNotice = "Not changed: styles need the Quickshell OSD, which is not available on this system."
@@ -816,6 +853,8 @@ Item {
     }
     onPluginLinkLoaded: function(status) { root.pluginLink = status }
     onOsdStatusLoaded: function(status) { root.osdStatus = status }
+    onOsdPreviewProbeLoaded: function(report) { root.osdPreviewReport = report }
+    onOsdPreviewFailed: function(message) { root.osdPreviewNotice = "The live sample failed: " + message }
     onMyNameLoaded: function(answer) { root.myNameSuggestion = answer && answer.suggestion ? String(answer.suggestion) : "" }
     onSecretStatusLoaded: function(key, status) {
       root.secretStatus = root.withEntry(root.secretStatus, key, status)
@@ -1422,7 +1461,8 @@ Item {
             rowNotes: ({ "osd.style": root.osdStyleHelp })
             // An empty "Your name" shows the account's full name to type in.
             rowPlaceholders: ({ "meeting.my_name": root.myNameSuggestion })
-            rowNotices: ({ "osd.style": root.osdStyleNotice })
+            rowNotices: ({ "osd.style": [root.osdStyleNotice, root.osdPreviewNotice]
+              .filter(function(n) { return n !== "" }).join(" ") })
             onReplacementSetRequested: function(from, to) { cli.setReplacement(from, to) }
             onReplacementUnsetRequested: function(from) { cli.unsetReplacement(from) }
           }
