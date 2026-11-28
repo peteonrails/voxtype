@@ -153,6 +153,7 @@ Selects which speech-to-text engine to use for transcription.
 - `dolphin` - Dictation-optimized CTC via ONNX Runtime (Chinese + English)
 - `omnilingual` - FunASR Omnilingual CTC via ONNX Runtime (50+ languages)
 - `cohere` - Cohere Transcribe via transcribe.cpp/GGUF or legacy ONNX Runtime (14 languages)
+- `xai` - xAI Grok speech-to-text in the cloud, with your own xAI API key (see [`[xai]`](#xai))
 
 **Example:**
 ```toml
@@ -2254,6 +2255,43 @@ cargo build --release
 ```
 
 The Soniox backend pulls in a small WebSocket client (tokio-tungstenite + rustls) and an async HTTP client (reqwest) for the async API. They ship in every release binary so the engine surface stays uniform across flavors.
+
+---
+
+## [xai]
+
+Configuration for the xAI Grok speech-to-text engine. This section is only used when `engine = "xai"`, and a missing section runs on the defaults below.
+
+xAI is a paid cloud provider: you use your own xAI API key and xAI bills your account. No model runs on your machine. When recording stops, Voxtype sends the finished recording to `POST https://api.x.ai/v1/stt` in one request and types the transcript. There are no live partials.
+
+**Privacy:** Audio is sent to a third-party service. Use the local engines (Whisper, Parakeet, etc.) if you cannot send dictation off-device. Voxtype never selects a cloud engine on its own.
+
+| Option | CLI flag | Environment variable | Default | Description |
+|--------|----------|---------------------|---------|-------------|
+| `api_key_file` | `--xai-api-key-file` | `VOXTYPE_XAI_API_KEY_FILE` | unset | File holding the API key and nothing else (`~/` is expanded) |
+| `language` | `--language` | `VOXTYPE_LANGUAGE` | unset | ISO 639-1 code such as `en` or `ru`. Unset, empty or `auto` detects the language |
+| `format` | - | - | `true` | Write numbers, dates and the like the way they are read. xAI applies it only with a `language` |
+| `timeout_secs` | - | - | `120` | Seconds to wait for the whole request (at least 5) |
+| `endpoint` | `--xai-endpoint` | `VOXTYPE_XAI_ENDPOINT` | `"https://api.x.ai/v1/stt"` | HTTPS is required except on localhost |
+
+### API key
+
+The key never goes in `config.toml`. Voxtype reads it from the first of these that is set:
+
+1. `VOXTYPE_XAI_API_KEY`
+2. `XAI_API_KEY`
+3. The file named by `api_key_file`
+
+The environment wins over the file. A configured key file that is missing, unreadable or empty stops the engine with an error that names the file, rather than being skipped. Whitespace around the key is trimmed.
+
+```bash
+install -m 600 /dev/null ~/.config/voxtype/xai.key
+$EDITOR ~/.config/voxtype/xai.key        # paste the key, save
+voxtype config set xai.api_key_file "~/.config/voxtype/xai.key"
+voxtype config set engine xai
+```
+
+`voxtype doctor` reports which source the key came from (never the key) and warns when the key file can be read by other users. See [XAI.md](XAI.md) for more.
 
 ---
 

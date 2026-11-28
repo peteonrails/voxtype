@@ -378,6 +378,7 @@ what is wrong instead of showing an empty pane:
   - [Copied to clipboard, paste manually](#copied-to-clipboard-paste-manually-notification)
   - [Transcription not delivered](#transcription-not-delivered-notification)
 - [Performance Issues](#performance-issues)
+- [xAI Backend Issues](#xai-backend-issues)
 - [Soniox Backend Issues](#soniox-backend-issues)
 - [Media Does Not Pause While Recording (Omarchy Quattro)](#media-does-not-pause-while-recording-omarchy-quattro)
 - [Quickshell OSD Issues](#quickshell-osd-issues)
@@ -1975,6 +1976,45 @@ model = "tiny.en"
 1. Ensure voxtype is running with normal priority
 2. Check for other applications using evdev
 3. Try a different hotkey
+
+---
+
+## xAI Backend Issues
+
+### "xAI API key required"
+
+The daemon found no key. Either set `XAI_API_KEY` (or `VOXTYPE_XAI_API_KEY`) in the daemon's environment, or put the key alone in a private file and name it with `[xai] api_key_file`. The systemd user service does not see variables exported in your shell, which is the usual reason a key that works in a terminal is missing from the service:
+
+```bash
+install -m 600 /dev/null ~/.config/voxtype/xai.key
+$EDITOR ~/.config/voxtype/xai.key        # paste the key, save
+voxtype config set xai.api_key_file "~/.config/voxtype/xai.key"
+systemctl --user restart voxtype
+```
+
+An `api_key` written directly in `[xai]` is not read: keys stay out of `config.toml`.
+
+### "xAI API key file ... cannot be read"
+
+`[xai] api_key_file` names a file that is missing, unreadable or empty. Voxtype stops rather than falling back, so a typo in the path is not mistaken for a missing key. Check the path (`~/` is expanded).
+
+### "xAI rejected the API key" or "has no access to speech-to-text"
+
+HTTP 401 means xAI did not accept the key; 403 means the key's team cannot use speech-to-text. Check the key in the xAI console. 429 means a rate or spending limit was reached.
+
+### "xAI refused the request"
+
+HTTP 400 usually means a `language` xAI does not know. Use an ISO 639-1 code such as `en`, or remove `language` to detect it.
+
+### xAI timeout or network error
+
+Confirm the machine can reach `https://api.x.ai`. Raise `[xai] timeout_secs` for long recordings on a slow connection. Voxtype does not retry a failed request.
+
+### `voxtype doctor` warns the key file is readable by other users
+
+Run the `chmod 600` the warning names.
+
+See [XAI.md](XAI.md) for the full engine reference.
 
 ---
 

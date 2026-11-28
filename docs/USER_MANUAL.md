@@ -1092,6 +1092,30 @@ language_hints = ["en"]
 
 See [SONIOX.md](SONIOX.md) for the full reference (realtime vs async modes, performance tips with dotoold, privacy considerations).
 
+### Cloud Backend: xAI Grok STT
+
+xAI's Grok speech-to-text runs in the cloud with your own xAI API key. When you stop recording, Voxtype sends the recording to xAI and types the transcript, so it works with push-to-talk and needs no local model or GPU. Audio leaves your machine when it is selected, and Voxtype never selects it on its own.
+
+Keep the key out of `config.toml`: put it alone in a private file, or set `XAI_API_KEY` in the daemon's environment.
+
+```bash
+install -m 600 /dev/null ~/.config/voxtype/xai.key
+$EDITOR ~/.config/voxtype/xai.key        # paste the key, save
+voxtype config set xai.api_key_file "~/.config/voxtype/xai.key"
+voxtype config set engine xai
+voxtype doctor
+```
+
+```toml
+engine = "xai"
+
+[xai]
+api_key_file = "~/.config/voxtype/xai.key"
+language = "en"   # omit or "auto" to detect the language
+```
+
+See [XAI.md](XAI.md) for language, formatting and error handling.
+
 ### Streaming Recovery
 
 Voxtype retains the capture while streaming. If a backend errors before delivering the dictation or does not finish after stop, it transcribes the retained audio with the configured batch backend and sends a **Dictation Recovered** notification. The default stop deadline is 30 seconds: well above Soniox's five-second drain timeout, and long enough for a slow CPU to finish the last window of local streaming transcription.
