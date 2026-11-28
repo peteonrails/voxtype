@@ -58,7 +58,7 @@ pub enum AudioError {
     #[error("Audio connection failed: {0}")]
     Connection(String),
 
-    #[error("Audio device not found: '{0}'. List devices with: pactl list sources short")]
+    #[error("Audio device not found: '{0}'. List devices with: voxtype info devices")]
     DeviceNotFound(String),
 
     #[error("Audio device not found: '{requested}'.\n{available}")]

@@ -776,10 +776,8 @@ pub fn audio_device_check(configured: &str, devices: Option<&[String]>) -> Check
             format!("Audio input: default ({} devices available)", real.len()),
         );
     }
-    let lower = configured.to_lowercase();
-    let found = real.iter().any(|d| {
-        *d == configured || d.to_lowercase() == lower || d.to_lowercase().contains(&lower)
-    });
+    let names: Vec<Option<String>> = real.iter().map(|d| Some((*d).clone())).collect();
+    let found = crate::audio::devices::matching_device_index(&names, configured).is_some();
     if found {
         Check::ok(ID, format!("Audio input: {configured}"))
     } else {

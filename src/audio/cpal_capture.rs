@@ -71,67 +71,47 @@ impl CpalCapture {
 fn find_audio_device(host: &cpal::Host, device_name: &str) -> Result<cpal::Device, AudioError> {
     use cpal::traits::{DeviceTrait, HostTrait};
 
-    let devices: Vec<cpal::Device> = host
-        .input_devices()
-        .map_err(|e| AudioError::Connection(e.to_string()))?
-        .collect();
+    let enumerate = || {
+        host.input_devices()
+            .map_err(|e| AudioError::Connection(e.to_string()))
+    };
+    select_device(enumerate, |d: &cpal::Device| d.name().ok(), device_name)
+}
 
-    // Collect device names for error message
-    let device_names: Vec<String> = devices.iter().filter_map(|d| d.name().ok()).collect();
+/// Pick the input device `requested` names, opening one device at a time.
+///
+/// cpal's ALSA backend opens each device's PCM while enumerating and keeps
+/// it open for the life of the `Device`. A `hw:` or `plughw:` PCM is
+/// exclusive, so holding the whole list open makes every other name for the
+/// same card fail to open and drop out of the list (#1110). The first pass
+/// therefore reads each name and drops the device before taking the next,
+/// and the second pass opens devices until it reaches the matched name.
+fn select_device<D, I>(
+    mut enumerate: impl FnMut() -> Result<I, AudioError>,
+    name_of: impl Fn(&D) -> Option<String>,
+    requested: &str,
+) -> Result<D, AudioError>
+where
+    I: Iterator<Item = D>,
+{
+    use super::devices::matching_device_index;
 
-    let search_lower = device_name.to_lowercase();
-
-    // 1. Try exact match (case-sensitive)
-    for device in &devices {
-        if let Ok(name) = device.name() {
-            if name == device_name {
-                tracing::debug!("Found audio device by exact match: {}", name);
-                return host
-                    .input_devices()
-                    .map_err(|e| AudioError::Connection(e.to_string()))?
-                    .find(|d| d.name().map(|n| n == device_name).unwrap_or(false))
-                    .ok_or_else(|| AudioError::DeviceNotFound(device_name.to_string()));
-            }
+    let names: Vec<Option<String>> = enumerate()?.map(|device| name_of(&device)).collect();
+    if let Some((index, how)) = matching_device_index(&names, requested) {
+        let wanted = names[index].clone();
+        tracing::debug!(
+            "Found audio device: {} ({how} match for: {requested})",
+            wanted.as_deref().unwrap_or("unknown"),
+        );
+        if let Some(device) = enumerate()?.find(|device| name_of(device) == wanted) {
+            return Ok(device);
         }
+        tracing::warn!(
+            "Audio device {} disappeared between enumeration passes",
+            wanted.as_deref().unwrap_or("unknown")
+        );
     }
-
-    // 2. Try exact match (case-insensitive)
-    for device in &devices {
-        if let Ok(name) = device.name() {
-            if name.to_lowercase() == search_lower {
-                tracing::debug!(
-                    "Found audio device by case-insensitive match: {} (searched for: {})",
-                    name,
-                    device_name
-                );
-                let matched_name = name.clone();
-                return host
-                    .input_devices()
-                    .map_err(|e| AudioError::Connection(e.to_string()))?
-                    .find(|d| d.name().map(|n| n == matched_name).unwrap_or(false))
-                    .ok_or_else(|| AudioError::DeviceNotFound(device_name.to_string()));
-            }
-        }
-    }
-
-    // 3. Try substring match (case-insensitive)
-    for device in &devices {
-        if let Ok(name) = device.name() {
-            if name.to_lowercase().contains(&search_lower) {
-                tracing::debug!(
-                    "Found audio device by substring match: {} (searched for: {})",
-                    name,
-                    device_name
-                );
-                let matched_name = name.clone();
-                return host
-                    .input_devices()
-                    .map_err(|e| AudioError::Connection(e.to_string()))?
-                    .find(|d| d.name().map(|n| n == matched_name).unwrap_or(false))
-                    .ok_or_else(|| AudioError::DeviceNotFound(device_name.to_string()));
-            }
-        }
-    }
+    let device_names: Vec<String> = names.into_iter().flatten().collect();
 
     // No match found - provide helpful error with available devices
     let available = if device_names.is_empty() {
@@ -148,9 +128,123 @@ fn find_audio_device(host: &cpal::Host, device_name: &str) -> Result<cpal::Devic
     };
 
     Err(AudioError::DeviceNotFoundWithList {
-        requested: device_name.to_string(),
+        requested: requested.to_string(),
         available,
     })
+}
+
+#[cfg(test)]
+mod device_selection_tests {
+    use super::select_device;
+    use std::cell::RefCell;
+    use std::collections::HashMap;
+    use std::rc::Rc;
+
+    /// An input device that holds its card open while it lives, like a cpal
+    /// ALSA `Device` with an exclusive `hw:` PCM.
+    struct FakeDevice {
+        name: String,
+        card: String,
+        open: Rc<RefCell<HashMap<String, usize>>>,
+    }
+
+    impl Drop for FakeDevice {
+        fn drop(&mut self) {
+            *self.open.borrow_mut().get_mut(&self.card).unwrap() -= 1;
+        }
+    }
+
+    #[test]
+    fn a_second_name_for_the_same_card_is_found() {
+        static CARD: &[(&str, &str)] = &[
+            ("plughw:CARD=DuoCast,DEV=0", "DuoCast"),
+            ("sysdefault:CARD=DuoCast", "DuoCast"),
+            ("hw:CARD=B100,DEV=0", "B100"),
+        ];
+        for wanted in [
+            "plughw:CARD=DuoCast,DEV=0",
+            "sysdefault:CARD=DuoCast",
+            "hw:CARD=B100,DEV=0",
+        ] {
+            let open = Rc::new(RefCell::new(HashMap::new()));
+            let device = select_device(
+                lazy(CARD, open.clone()),
+                |d: &FakeDevice| Some(d.name.clone()),
+                wanted,
+            )
+            .unwrap_or_else(|e| panic!("{wanted}: {e}"));
+            assert_eq!(device.name, wanted);
+        }
+    }
+
+    /// A lazy enumerator: each device is opened only when the iterator is
+    /// advanced, and closed when the caller drops it.
+    fn lazy(
+        entries: &'static [(&'static str, &'static str)],
+        open: Rc<RefCell<HashMap<String, usize>>>,
+    ) -> impl FnMut() -> Result<LazyDevices, crate::error::AudioError> {
+        move || {
+            Ok(LazyDevices {
+                entries: entries.iter(),
+                open: open.clone(),
+            })
+        }
+    }
+
+    struct LazyDevices {
+        entries: std::slice::Iter<'static, (&'static str, &'static str)>,
+        open: Rc<RefCell<HashMap<String, usize>>>,
+    }
+
+    impl Iterator for LazyDevices {
+        type Item = FakeDevice;
+        fn next(&mut self) -> Option<FakeDevice> {
+            for (name, card) in self.entries.by_ref() {
+                if self.open.borrow().get(*card).copied().unwrap_or(0) > 0 {
+                    continue;
+                }
+                *self.open.borrow_mut().entry(card.to_string()).or_default() += 1;
+                return Some(FakeDevice {
+                    name: name.to_string(),
+                    card: card.to_string(),
+                    open: self.open.clone(),
+                });
+            }
+            None
+        }
+    }
+
+    #[test]
+    fn holding_the_whole_list_open_hides_the_second_name() {
+        // The shape of the old lookup: collect every device, then match.
+        static CARD: &[(&str, &str)] = &[
+            ("plughw:CARD=DuoCast,DEV=0", "DuoCast"),
+            ("sysdefault:CARD=DuoCast", "DuoCast"),
+        ];
+        let open = Rc::new(RefCell::new(HashMap::new()));
+        let held: Vec<FakeDevice> = lazy(CARD, open)().unwrap().collect();
+        let names: Vec<&str> = held.iter().map(|d| d.name.as_str()).collect();
+        assert_eq!(names, ["plughw:CARD=DuoCast,DEV=0"]);
+    }
+
+    #[test]
+    fn an_unknown_name_lists_every_device() {
+        static CARD: &[(&str, &str)] = &[
+            ("plughw:CARD=DuoCast,DEV=0", "DuoCast"),
+            ("sysdefault:CARD=DuoCast", "DuoCast"),
+        ];
+        let open = Rc::new(RefCell::new(HashMap::new()));
+        let err = select_device(
+            lazy(CARD, open),
+            |d: &FakeDevice| Some(d.name.clone()),
+            "missing",
+        )
+        .err()
+        .unwrap()
+        .to_string();
+        assert!(err.contains("sysdefault:CARD=DuoCast"), "{err}");
+        assert!(err.contains("plughw:CARD=DuoCast,DEV=0"), "{err}");
+    }
 }
 
 #[async_trait::async_trait]
