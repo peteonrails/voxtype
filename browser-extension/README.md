@@ -20,8 +20,10 @@ The Zoom desktop app and Firefox are not supported.
 
 1. Install Voxtype 1.4.0 or later.
 2. Install the extension, one of:
-   - **Chrome Web Store** (gets updates on its own, which matters when Zoom
-     or Meet change their pages): search for "Voxtype Meeting Speakers".
+   - **Chrome Web Store**, once it is listed there (gets updates on its
+     own, which matters when Zoom or Meet change their pages): search for
+     "Voxtype Meeting Speakers". `voxtype setup browser-extension` prints
+     the store link when there is one.
    - **From the voxtype package**: open `chrome://extensions`, turn on
      Developer mode, choose *Load unpacked* and pick
      `/usr/share/voxtype/browser-extension`. Updates arrive with voxtype
