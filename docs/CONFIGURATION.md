@@ -1393,11 +1393,73 @@ In meeting mode the remote backend asks for `response_format=verbose_json` to ge
 
 > **Privacy Notice**: Remote transcription sends your audio over the network. This feature was designed for users who self-host Whisper servers on their own hardware. While it can also connect to cloud services like OpenAI, users with privacy concerns should carefully consider the implications. See [User Manual - Remote Whisper Servers](USER_MANUAL.md#remote-whisper-servers) for details.
 
+### remote_provider
+
+**Type:** String
+**Default:** None (no preset)
+**Required:** No
+
+Picks a hosted speech-to-text provider by name, so you don't have to look up its URL and model ids. Accepted values: `groq`, `openai`, `together`, `mistral`. A preset is only used when you set it; leaving it unset keeps remote mode exactly as it was, driven by `remote_endpoint`.
+
+A preset fills in:
+
+| Provider | `remote_provider` | Endpoint | Default model | Key variable | Translation |
+|----------|-------------------|----------|---------------|--------------|-------------|
+| Groq | `groq` | `https://api.groq.com/openai/v1` | `whisper-large-v3-turbo` | `GROQ_API_KEY` | Yes, with `whisper-large-v3` |
+| OpenAI | `openai` | `https://api.openai.com/v1` | `gpt-transcribe` | `OPENAI_API_KEY` | No |
+| Together AI | `together` | `https://api.together.ai/v1` | `openai/whisper-large-v3` | `TOGETHER_API_KEY` | Yes |
+| Mistral (Voxtral) | `mistral` | `https://api.mistral.ai/v1` | `voxtral-mini-transcribe-3` | `MISTRAL_API_KEY` | No |
+
+`remote_endpoint` and `remote_model` override the preset's values when you set them, for example to pick `whisper-large-v3` on Groq or `voxtral-small-transcribe-3` on Mistral.
+
+A preset also sends each request the way that provider documents it:
+
+- **OpenAI** `gpt-transcribe` takes a `languages[]` list instead of `language`, so a language list in `[whisper] language` is sent whole. It returns no segment timestamps. OpenAI shuts down `whisper-1`, `gpt-4o-transcribe` and its translation endpoint on 2027-02-26, so the preset offers no translation.
+- **Together** treats a request without `language` as English, so `language = "auto"` is sent as `language=auto`.
+- **Mistral** rejects `language=auto` and doesn't document `prompt` or `response_format`, so voxtype leaves those fields out. Your `initial_prompt` is not sent to Mistral.
+
+With `translate = true`, a provider without translation is a configuration error at startup rather than a silent transcription.
+
+**API key.** A preset looks for the key in this order and uses the first it finds:
+
+1. `remote_api_key` or `VOXTYPE_WHISPER_API_KEY`, as before presets
+2. `VOXTYPE_<PROVIDER>_API_KEY`, for example `VOXTYPE_GROQ_API_KEY`
+3. The provider's own variable, for example `GROQ_API_KEY`
+4. The file named by [`remote_api_key_file`](#remote_api_key_file)
+5. `$CREDENTIALS_DIRECTORY/voxtype-<provider>-api-key`, from systemd's `LoadCredential=`
+6. `~/.config/voxtype/keys/<provider>` (`$XDG_CONFIG_HOME/voxtype/keys/<provider>`)
+
+The last one needs no other setting, so the easiest way to keep the key out of config.toml is:
+
+```bash
+install -d -m 700 ~/.config/voxtype/keys
+install -m 600 /dev/null ~/.config/voxtype/keys/groq
+$EDITOR ~/.config/voxtype/keys/groq
+```
+
+If no key is found, voxtype reports it at startup and in `voxtype doctor`, before the first dictation.
+
+**Example:**
+```toml
+[whisper]
+mode = "remote"
+remote_provider = "groq"
+```
+
+`voxtype setup remote --provider groq` writes the same two lines. Provider documentation: [Groq](https://console.groq.com/docs/speech-to-text), [OpenAI](https://developers.openai.com/api/docs/guides/speech-to-text), [Together AI](https://docs.together.ai/docs/inference/transcription/overview), [Mistral](https://docs.mistral.ai/studio/audio/speech-to-text).
+
+**CLI override:**
+```bash
+voxtype --whisper-mode remote --remote-provider groq daemon
+```
+
+**Environment variable:** `VOXTYPE_REMOTE_PROVIDER`
+
 ### remote_endpoint
 
 **Type:** String
-**Default:** None
-**Required:** Yes (when `backend = "remote"`)
+**Default:** None, or the preset's endpoint when `remote_provider` is set
+**Required:** Yes (when `backend = "remote"` and no `remote_provider` is set)
 
 The base URL of the remote Whisper server. Must include the protocol (`http://` or `https://`). Voxtype appends `/v1/audio/transcriptions` (or `/v1/audio/translations` when translating). A final `/v1` in the base URL is reused rather than duplicated; trailing slashes are accepted.
 
@@ -1457,7 +1519,8 @@ voxtype --remote-path /inference daemon
 The model name to send to the remote server.
 
 - For **whisper.cpp server**: This is ignored (the server uses whatever model it was started with)
-- For **OpenAI API**: Must be `"whisper-1"`
+- For **OpenAI API**: `"gpt-transcribe"`. OpenAI shuts down `"whisper-1"` and `"gpt-4o-transcribe"` on 2027-02-26.
+- With **`remote_provider`** set: defaults to the preset's model (see [remote_provider](#remote_provider))
 - For **other providers**: Check their documentation
 
 **Example:**
@@ -1497,6 +1560,31 @@ backend = "remote"
 remote_endpoint = "https://api.openai.com"
 remote_api_key = "sk-..."
 ```
+
+### remote_api_key_file
+
+**Type:** String (path)
+**Default:** None
+**Required:** No
+
+A file that holds only the API key, so the key stays out of config.toml. A leading `~/` is expanded and surrounding whitespace is ignored. A missing or empty file is a configuration error.
+
+Without `remote_provider`, the order is `remote_api_key`, then `VOXTYPE_WHISPER_API_KEY`, then this file. With a preset, the provider's environment variables come before this file; see [remote_provider](#remote_provider).
+
+**Example:**
+```toml
+[whisper]
+mode = "remote"
+remote_endpoint = "https://my-server.example"
+remote_api_key_file = "~/.config/voxtype/keys/my-server"
+```
+
+**CLI override:**
+```bash
+voxtype --remote-api-key-file ~/.config/voxtype/keys/my-server daemon
+```
+
+**Environment variable:** `VOXTYPE_REMOTE_API_KEY_FILE`
 
 ### remote_timeout_secs
 
@@ -5457,6 +5545,8 @@ Any config file setting can be overridden via environment variable. These are ap
 | `VOXTYPE_ON_DEMAND_LOADING` | bool | `whisper.on_demand_loading` |
 | `VOXTYPE_REMOTE_ENDPOINT` | string | `whisper.remote_endpoint` |
 | `VOXTYPE_REMOTE_PATH` | string | `whisper.remote_path` |
+| `VOXTYPE_REMOTE_PROVIDER` | string | `whisper.remote_provider` |
+| `VOXTYPE_REMOTE_API_KEY_FILE` | string | `whisper.remote_api_key_file` |
 | `VOXTYPE_REMOTE_MODEL` | string | `whisper.remote_model` |
 | `VOXTYPE_REMOTE_TIMEOUT_SECS` | integer | `whisper.remote_timeout_secs` |
 | `VOXTYPE_REMOTE_SEND_AUTO_LANGUAGE` | bool | `whisper.remote_send_auto_language` |

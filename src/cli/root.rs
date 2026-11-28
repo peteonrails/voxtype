@@ -264,6 +264,17 @@ pub struct Cli {
     )]
     pub remote_endpoint: Option<String>,
 
+    /// Hosted provider preset for remote mode: fills in the endpoint, model
+    /// and API key variable (e.g. GROQ_API_KEY). Explicit --remote-* flags win
+    #[arg(
+        long,
+        value_name = "PROVIDER",
+        value_parser = ["groq", "openai", "together", "mistral"],
+        help_heading = "Whisper",
+        hide_short_help = true
+    )]
+    pub remote_provider: Option<String>,
+
     /// Request path appended to the remote endpoint, for servers that don't
     /// use the OpenAI paths (e.g. /inference for a stock whisper.cpp server)
     #[arg(
@@ -291,6 +302,16 @@ pub struct Cli {
         hide_short_help = true
     )]
     pub remote_api_key: Option<String>,
+
+    /// File holding the remote API key, so it stays out of config.toml and
+    /// shell history
+    #[arg(
+        long,
+        value_name = "FILE",
+        help_heading = "Whisper",
+        hide_short_help = true
+    )]
+    pub remote_api_key_file: Option<String>,
 
     /// Timeout in seconds for remote transcription requests (default: 30)
     #[arg(

@@ -1988,7 +1988,43 @@ remote_timeout_secs = 30
 
 ### Using with Cloud Services (OpenAI, etc.)
 
-While this feature was built for self-hosted servers, it also works with OpenAI's hosted Whisper API and other compatible services:
+While this feature was built for self-hosted servers, it also works with hosted speech-to-text services, using your own account and API key. Voxtype never turns this on by itself.
+
+#### Provider presets
+
+For Groq, OpenAI, Together AI and Mistral (Voxtral), pick the provider by name and voxtype fills in the endpoint, the model and how to find the key:
+
+```bash
+voxtype setup remote --list             # what each preset uses
+voxtype setup remote --provider groq    # switch Whisper to remote mode with Groq
+voxtype setup remote --status           # check the endpoint, model and key
+voxtype setup remote --disable          # back to local transcription
+```
+
+`--provider` writes this to your config, which you can also do by hand or in `voxtype configure` (Engine page, remote provider row):
+
+```toml
+[whisper]
+mode = "remote"
+remote_provider = "groq"
+```
+
+Then give voxtype the key. The simplest way keeps it out of config.toml and needs no other setting:
+
+```bash
+install -d -m 700 ~/.config/voxtype/keys
+install -m 600 /dev/null ~/.config/voxtype/keys/groq
+$EDITOR ~/.config/voxtype/keys/groq
+systemctl --user restart voxtype
+```
+
+Voxtype also takes the key from `VOXTYPE_GROQ_API_KEY` or `GROQ_API_KEY` in the service's environment, from a file named by `remote_api_key_file`, or from a systemd credential. The full order is in [CONFIGURATION.md](CONFIGURATION.md#remote_provider). Set `remote_model` to use another of the provider's models.
+
+Translation (`translate = true`) works with Groq and Together. OpenAI is retiring its translation endpoint on 2027-02-26 and Mistral has none, so voxtype refuses to start with that combination instead of quietly transcribing.
+
+#### Any other OpenAI-compatible service
+
+For a service without a preset, set the endpoint and model yourself:
 
 Use the provider's base URL. Both `https://api.openai.com` and `https://api.openai.com/v1/` work without duplicating `/v1`. For a router with an `/api` prefix, both `https://openrouter.ai/api` and `https://openrouter.ai/api/v1` produce the request path `/api/v1/audio/transcriptions`. Translation uses the matching `/audio/translations` path instead. Trailing slashes are accepted.
 
@@ -1998,8 +2034,8 @@ This only selects the base URL for the audio API. It does not add support for pr
 [whisper]
 backend = "remote"
 language = "en"
-remote_endpoint = "https://api.openai.com"
-remote_model = "whisper-1"
+remote_endpoint = "https://api.example.com"
+remote_model = "whisper-large-v3"
 remote_timeout_secs = 30
 ```
 
@@ -2009,12 +2045,12 @@ Set your API key via environment variable (more secure than config file):
 export VOXTYPE_WHISPER_API_KEY="sk-..."
 ```
 
-Every remote setting can also be changed for one run without editing the config, with a flag or an environment variable: `--remote-endpoint` (`VOXTYPE_REMOTE_ENDPOINT`), `--remote-path` (`VOXTYPE_REMOTE_PATH`), `--remote-model` (`VOXTYPE_REMOTE_MODEL`), `--remote-timeout-secs` (`VOXTYPE_REMOTE_TIMEOUT_SECS`) and `--remote-send-auto-language` (`VOXTYPE_REMOTE_SEND_AUTO_LANGUAGE`).
+Every remote setting can also be changed for one run without editing the config, with a flag or an environment variable: `--remote-provider` (`VOXTYPE_REMOTE_PROVIDER`), `--remote-endpoint` (`VOXTYPE_REMOTE_ENDPOINT`), `--remote-api-key-file` (`VOXTYPE_REMOTE_API_KEY_FILE`), `--remote-path` (`VOXTYPE_REMOTE_PATH`), `--remote-model` (`VOXTYPE_REMOTE_MODEL`), `--remote-timeout-secs` (`VOXTYPE_REMOTE_TIMEOUT_SECS`) and `--remote-send-auto-language` (`VOXTYPE_REMOTE_SEND_AUTO_LANGUAGE`).
 
 > **Cloud Service Considerations**
 >
-> - **Cost**: OpenAI charges per minute of audio (~$0.006/min)
-> - **Privacy**: Your audio is transmitted to and processed by OpenAI's servers
+> - **Cost**: The provider bills your account for the audio you send
+> - **Privacy**: Your audio is transmitted to and processed by the provider's servers
 > - **Latency**: Network round-trip adds delay compared to local processing
 > - **Reliability**: Depends on internet connectivity and service availability
 >
@@ -2024,7 +2060,7 @@ Every remote setting can also be changed for one run without editing the config,
 
 1. **Use HTTPS for non-local servers**: Voxtype warns if you configure an HTTP endpoint for non-localhost addresses, as audio would be transmitted unencrypted.
 
-2. **Prefer environment variables for API keys**: Use `VOXTYPE_WHISPER_API_KEY` instead of putting keys in config files.
+2. **Keep API keys out of config.toml**: Use a key file (`~/.config/voxtype/keys/<provider>` or `remote_api_key_file`) or an environment variable such as `VOXTYPE_WHISPER_API_KEY` instead of `remote_api_key`.
 
 3. **Firewall your self-hosted server**: If running whisper.cpp server, ensure it's only accessible from trusted networks.
 

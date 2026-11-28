@@ -428,6 +428,12 @@ pub fn load_config(path: Option<&Path>) -> Result<Config, VoxtypeError> {
     if let Ok(path) = std::env::var("VOXTYPE_REMOTE_PATH") {
         config.whisper.remote_path = Some(path);
     }
+    if let Ok(provider) = std::env::var("VOXTYPE_REMOTE_PROVIDER") {
+        config.whisper.remote_provider = Some(provider);
+    }
+    if let Ok(file) = std::env::var("VOXTYPE_REMOTE_API_KEY_FILE") {
+        config.whisper.remote_api_key_file = Some(file);
+    }
     if let Ok(model) = std::env::var("VOXTYPE_REMOTE_MODEL") {
         config.whisper.remote_model = Some(model);
     }

@@ -2005,6 +2005,52 @@ leave `remote_path` unset. For one run, `--remote-path /inference` or
 don't put the path in both. Without `remote_path`, an endpoint that already
 ends in `/v1` is fine: voxtype doesn't add a second `/v1`.
 
+### "<Provider> needs an API key" with `remote_provider` set
+
+A provider preset found no key in any of the places it looks. Put the key
+in `~/.config/voxtype/keys/<provider>` (for example
+`~/.config/voxtype/keys/groq`), or give the voxtype service the
+provider's variable. A variable exported in your shell does not reach the
+systemd service:
+
+```bash
+systemctl --user edit voxtype
+# [Service]
+# Environment=GROQ_API_KEY=...
+systemctl --user restart voxtype
+```
+
+`voxtype setup remote --status` shows whether a key is found.
+`voxtype doctor` checks the same thing, with the environment of the shell
+it runs in.
+
+### "remote_api_key_file: Could not read the API key"
+
+The file named by `remote_api_key_file` is missing, unreadable or empty.
+Check the path (a leading `~/` is expanded) and that it holds only the
+key. Unlike the default `~/.config/voxtype/keys/<provider>`, a file you
+name explicitly must exist.
+
+### "Unknown remote_provider"
+
+`[whisper] remote_provider` accepts `groq`, `openai`, `together` and
+`mistral`. To use any other service, unset `remote_provider` and set
+`remote_endpoint` and `remote_model` instead.
+
+### "<Provider> has no translation endpoint"
+
+`translate = true` with the `openai` or `mistral` preset. OpenAI retires
+its translation endpoint on 2027-02-26 and `gpt-transcribe` can't
+translate; Mistral has no translation endpoint. Set `translate = false`, or
+use Groq or Together, which translate to English.
+
+### "Server returned 401" or "Server returned 403" from a hosted provider
+
+The provider refused the key. Check that the key is current in your
+account and that it is the one voxtype picks up: an explicit
+`remote_api_key` or `VOXTYPE_WHISPER_API_KEY` is used before a preset's own
+variables and key files.
+
 ### Remote transcription ignores `language = "auto"` and always gives English
 
 whisper.cpp's server falls back to its own `-l` setting (English by default)

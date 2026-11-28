@@ -19,6 +19,7 @@ mod notification;
 mod output;
 mod parse;
 mod profile;
+mod remote_provider;
 mod root;
 pub mod schema;
 mod status;
@@ -57,6 +58,9 @@ pub use output::{
     OutputMode,
 };
 pub use profile::{PostProcessConfig, Profile, VocabularyConfig};
+pub use remote_provider::{
+    remote_provider, AutoLanguage, RemoteProvider, REMOTE_PROVIDERS, REMOTE_PROVIDER_IDS,
+};
 pub(crate) use root::EngineLanguage;
 pub use root::{ActiveGguf, Config, OmarchyConfig, TextLanguageSource, TrayConfig};
 pub use status::{ResolvedIcons, StatusConfig, StatusIconOverrides};
