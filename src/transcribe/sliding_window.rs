@@ -1757,4 +1757,86 @@ mod tests {
         );
         handle.task.await.unwrap().unwrap();
     }
+
+    /// Fake backend for long sessions: every 0.5 s chunk carries its own
+    /// amplitude, and the transcript is one word per amplitude run still
+    /// in the window, so a trimmed buffer transcribes to only the words
+    /// it still holds, as Whisper would.
+    struct WindowWordsTranscriber;
+
+    const WORD_CHUNK_SAMPLES: usize = 8_000;
+
+    fn word_chunk(id: usize) -> Vec<f32> {
+        let amplitude = 0.02 + id as f32 * 0.001;
+        (0..WORD_CHUNK_SAMPLES)
+            .map(|i| if i % 2 == 0 { amplitude } else { -amplitude })
+            .collect()
+    }
+
+    impl Transcriber for WindowWordsTranscriber {
+        fn transcribe(&self, samples: &[f32]) -> Result<String, TranscribeError> {
+            let mut words = Vec::new();
+            let mut run_start = 0;
+            for i in 1..=samples.len() {
+                let boundary = i == samples.len()
+                    || (samples[i].abs() - samples[run_start].abs()).abs() > 0.0004;
+                if boundary {
+                    // A sliver of a word trimmed off the window's head is
+                    // not heard; most of one is.
+                    if i - run_start >= WORD_CHUNK_SAMPLES / 4 {
+                        let id = ((samples[run_start].abs() - 0.02) / 0.001).round() as usize;
+                        words.push(format!("w{id}"));
+                    }
+                    run_start = i;
+                }
+            }
+            Ok(words.join(" "))
+        }
+    }
+
+    async fn run_long_session(type_partials: bool, words: usize) -> Vec<StreamingEvent> {
+        let config = SlidingWindowConfig {
+            max_buffer_s: 3.0,
+            type_partials,
+            ..streaming_config()
+        };
+        let engine =
+            SlidingWindowStreamingTranscriber::new(Arc::new(WindowWordsTranscriber), config);
+        let (tx, rx) = mpsc::channel::<Vec<f32>>(32);
+        let mut handle = engine.start_stream(rx).expect("start stream");
+        for id in 0..words {
+            tx.send(word_chunk(id)).await.unwrap();
+            tokio::time::sleep(Duration::from_millis(60)).await;
+        }
+        drop(tx);
+        let mut events = Vec::new();
+        while let Some(ev) = handle.events.recv().await {
+            events.push(ev);
+            if matches!(events.last(), Some(StreamingEvent::Ended)) {
+                break;
+            }
+        }
+        handle.task.await.unwrap().expect("task ok");
+        events
+    }
+
+    /// #498: a long streaming dictation, stopped at EOF the way the
+    /// `max_duration_secs` cap stops it, was reported to retype everything
+    /// already typed. Runs far past `max_buffer_s` so the window trims many
+    /// times, then checks the screen holds every word exactly once.
+    #[tokio::test]
+    async fn long_session_past_buffer_trims_types_each_word_once() {
+        for type_partials in [true, false] {
+            let words = 24; // 12 s of audio against a 3 s window
+            let events = run_long_session(type_partials, words).await;
+            assert!(matches!(events.last(), Some(StreamingEvent::Ended)));
+            let screen = reconstruct_typed_text(&events);
+            let expected: Vec<String> = (0..words).map(|id| format!("w{id}")).collect();
+            let typed: Vec<&str> = screen.split_whitespace().collect();
+            assert_eq!(
+                typed, expected,
+                "type_partials={type_partials}: every word once, in order; screen: {screen:?}"
+            );
+        }
+    }
 }
