@@ -6,7 +6,7 @@ import QtQuick
 // elapsed time. While recording, the meter shows the input peak on a
 // -60..0 dBFS scale, the label warns when the input has been very quiet
 // for a second, and the icon and label turn to the theme's error color
-// when the system default microphone is muted. While transcribing, an
+// when the microphone voxtype records from is muted. While transcribing, an
 // hourglass shows and a short bar travels along the meter track.
 //
 // The package's manifest selects the `shell` layout, so the launcher
@@ -32,7 +32,11 @@ Item {
     readonly property bool recording: daemonState === "recording" || daemonState === "streaming"
     readonly property bool busy: daemonState === "transcribing"
     readonly property bool shown: recording || busy
-    readonly property bool muted: recording && _mute !== null && _mute.muted
+    // The input voxtype records from, from recording.json. A daemon older
+    // than 1.4.0 does not publish it, which means the default source.
+    readonly property string audioDevice: session && session.audio_device ? String(session.audio_device) : "default"
+    readonly property var micNode: _mute ? _sourceFor(audioDevice, _mute.sources, _mute.defaultSource) : null
+    readonly property bool muted: recording && micNode !== null && !!micNode.audio && micNode.audio.muted
 
     // Level tracking, written per audio frame.
     property real heldDb: -120
@@ -45,8 +49,10 @@ Item {
         const start = recording && session && session.started_at_ms ? session.started_at_ms : phaseStartMs;
         return Math.max(0, Math.floor((nowMs - start) / 1000));
     }
+    // Only warn while frames are arriving. With no frames at all the audio
+    // feed is down, which says nothing about how loud the input is.
     readonly property bool quiet: recording && !muted && elapsedSecs >= 2
-        && (nowMs - lastFrameMs > 1000 || nowMs - lastLoudMs > 1000)
+        && lastFrameMs > 0 && nowMs - lastFrameMs <= 1000 && nowMs - lastLoudMs > 1000
 
     // Shell chrome resolved by the launcher, with shell defaults.
     readonly property var shell: { _themeRev; return theme && theme.config ? theme.config.shell : null; }
@@ -132,6 +138,32 @@ Item {
         return theme && theme.config && theme.config[key] !== undefined ? theme.config[key] : fallback;
     }
 
+    // The PipeWire source for voxtype's configured input device, or null
+    // when it cannot be told apart, so the popup never shows another
+    // microphone's mute state. `default` (and the ALSA plugins that route to
+    // it) is the default source. An exact node name or description matches
+    // that node. An ALSA name such as `sysdefault:CARD=C920` or
+    // `front:CARD=Audio,DEV=2` matches the source on that card (`alsa.id`)
+    // and, when given, that device (`alsa.device`); a card with several
+    // capture devices and no DEV= is ambiguous.
+    function _sourceFor(device, sources, defaultSource) {
+        const d = String(device || "").trim();
+        if (d === "" || ["default", "pipewire", "pulse", "sysdefault"].indexOf(d) >= 0)
+            return defaultSource || null;
+        const list = sources || [];
+        const exact = list.filter(function(n) { return n && (n.name === d || n.description === d); });
+        if (exact.length === 1) return exact[0];
+        const card = /CARD=([^,]+)/.exec(d);
+        if (!card) return null;
+        const dev = /DEV=(\d+)/.exec(d);
+        const matches = list.filter(function(n) {
+            const p = n && n.properties ? n.properties : {};
+            return String(p["alsa.id"]) === card[1]
+                && (!dev || Number(p["alsa.device"]) === Number(dev[1]));
+        });
+        return matches.length === 1 ? matches[0] : null;
+    }
+
     function _margin() {
         return Math.max(0, Number(_config("margin_px", 24)));
     }
@@ -161,17 +193,20 @@ Item {
         return Math.max(margin, Math.min(maxY, height * topMargin));
     }
 
-    // The default input's mute state, from Quickshell's PipeWire service.
-    // Built from a string so a Quickshell build without PipeWire support
-    // only loses the mute indicator instead of failing the whole package.
+    // Capture sources and the default one, from Quickshell's PipeWire
+    // service; _sourceFor picks the one voxtype records from. Tracking the
+    // sources keeps their properties and mute state current. Built from a
+    // string so a Quickshell build without PipeWire support only loses the
+    // mute indicator instead of failing the whole package.
     property var _mute: null
     Component.onCompleted: {
         try {
             _mute = Qt.createQmlObject(
                 "import QtQuick; import Quickshell.Services.Pipewire; Item { id: watch; "
-                + "readonly property var source: Pipewire.defaultAudioSource; "
-                + "readonly property bool muted: source && source.audio ? source.audio.muted : false; "
-                + "PwObjectTracker { objects: watch.source ? [watch.source] : [] } }",
+                + "readonly property var defaultSource: Pipewire.defaultAudioSource; "
+                + "readonly property var sources: Pipewire.nodes.values.filter(function(n) { "
+                + "return n && n.audio && !n.isSink && !n.isStream; }); "
+                + "PwObjectTracker { objects: watch.sources.concat(watch.defaultSource ? [watch.defaultSource] : []) } }",
                 root, "luddite-osd-mute");
         } catch (e) {
             console.warn("luddite OSD: microphone mute state unavailable:", e);

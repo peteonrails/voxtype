@@ -13,13 +13,20 @@ elapsed time:
   clock counts from the recording's start in `recording.json`. Streaming
   sessions show the same view.
 - **Input is very quiet**: replaces the label, in the theme's error color, once
-  a recording is at least 2 seconds old and no frame has reached -65 dBFS (or
-  no audio has arrived) for a second.
+  a recording is at least 2 seconds old and no frame has reached -65 dBFS for a
+  second. It needs audio frames: when none arrive (the audio feed is down), the
+  popup shows the normal dictating view, since it cannot tell how loud the
+  input is.
 - **Microphone muted**: the icon is crossed out, the icon and label use the
-  theme's error color, and the meter is empty while the system default input is
-  muted. The mute state comes from Quickshell's PipeWire service. On a
-  Quickshell build without it, the package still loads and only the mute
-  indicator is missing.
+  theme's error color, and the meter is empty while the microphone voxtype
+  records from is muted. The mute state comes from Quickshell's PipeWire
+  service. The package finds the microphone from `[audio] device`, which the
+  daemon publishes in `recording.json`: `default` is the default source, and an
+  ALSA name such as `sysdefault:CARD=C920` is matched to the PipeWire source on
+  that card. If the device can't be matched to a single source, no mute state
+  is shown. A daemon older than 1.4.0 doesn't publish the device, so the
+  package follows the default source. On a Quickshell build without PipeWire
+  support, the package still loads and only the mute indicator is missing.
 - **Processing…**: while transcribing, an hourglass shows and a short bar
   travels along the meter track, with its own elapsed time.
 

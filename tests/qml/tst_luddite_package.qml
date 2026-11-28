@@ -63,8 +63,34 @@ ShellRoot {
                     o.lastLoudMs = Date.now() - 1500;
                     o.nowMs = Date.now();
                     tests.check(o.quiet, "a second without a loud frame warns");
-                    o._mute = { muted: true };
-                    tests.check(o.muted && !o.quiet, "mute replaces the quiet warning");
+                    o.lastFrameMs = Date.now() - 1500;
+                    o.nowMs = Date.now();
+                    tests.check(!o.quiet, "no frames at all is not a quiet input");
+                    o.lastFrameMs = Date.now();
+
+                    // Fake PipeWire sources, shaped like Quickshell's PwNode.
+                    const node = function(name, card, dev, muted) {
+                        return { name: name, description: name, audio: { muted: muted },
+                                 properties: { "alsa.id": card, "alsa.device": dev } };
+                    };
+                    const def = node("alsa_input.default", "Audio", 2, false);
+                    const line = node("alsa_input.line", "Audio", 1, false);
+                    const cam = node("alsa_input.c920", "C920", 0, true);
+                    const nodes = [line, def, cam];
+                    tests.check(o._sourceFor("default", nodes, def) === def, "default is the default source");
+                    tests.check(o._sourceFor("pipewire", nodes, def) === def, "the pipewire plugin is the default source");
+                    tests.check(o._sourceFor("sysdefault:CARD=C920", nodes, def) === cam, "an ALSA card name finds its source");
+                    tests.check(o._sourceFor("front:CARD=Audio,DEV=1", nodes, def) === line, "DEV= picks the device on the card");
+                    tests.check(o._sourceFor("sysdefault:CARD=Audio", nodes, def) === null, "a card with two sources is ambiguous");
+                    tests.check(o._sourceFor("alsa_input.line", nodes, def) === line, "a node name matches exactly");
+                    tests.check(o._sourceFor("hw:9", nodes, def) === null, "an unknown device matches nothing");
+
+                    o._mute = { sources: nodes, defaultSource: def };
+                    tests.check(!o.muted, "no device published follows the unmuted default source");
+                    o.session = { started_at_ms: o.session.started_at_ms, audio_device: "sysdefault:CARD=C920" };
+                    tests.check(o.muted && !o.quiet, "the recording mic's mute replaces the quiet warning");
+                    o.session = { started_at_ms: o.session.started_at_ms, audio_device: "sysdefault:CARD=Audio" };
+                    tests.check(!o.muted, "an ambiguous device shows no mute state");
                     o._mute = null;
                     o.daemonState = "streaming";
                     tests.check(o.shown && o.recording, "streaming shows the dictating view");
