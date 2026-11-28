@@ -2,12 +2,13 @@
 //! pass at the top level (e.g. `--clipboard`, `--model`, `--vad-threshold`)
 //! that overrides a config field gets a stanza here.
 //!
-//! This is a Rule-3 hotspot per `docs/REFACTORING.md` — every new top-level
-//! flag adds another `if let Some(...)` block. Don't extract a derive-macro or
-//! builder yet; the axis of variation isn't stable. Land the move first, then
-//! revisit dedup in a follow-up commit once the patterns are visible in one
-//! place.
+//! This is a Rule-3 hotspot per `docs/REFACTORING.md`: every new top-level
+//! flag adds another `if let Some(...)` block. The stanzas are grouped into
+//! one helper per config section, and enum-valued flags parse through the
+//! enum's `FromStr` so their "Valid options" lists cannot drift. Don't
+//! extract a derive-macro or builder yet; the axis of variation isn't stable.
 
+use strum::VariantNames;
 use voxtype::{config, setup, Cli};
 
 /// Parse a comma-separated list of driver names into OutputDriver vec
@@ -78,11 +79,30 @@ fn apply_language(
 /// (a clone of `cli.model`) which is consumed downstream by
 /// `send_record_command` so a subcommand-level `--model` can still defer to
 /// the global flag when the subcommand didn't set its own.
+///
+/// The sections run in this order on purpose: the engine is settled before
+/// the Whisper section routes `--language`, `--threads` and
+/// `--on-demand-loading` to it.
 pub(crate) fn apply_cli_overrides(config: &mut config::Config, cli: &Cli) -> Option<String> {
     let top_level_model = cli.model.clone();
     // The engine the config file and VOXTYPE_ENGINE chose, before --engine
     // or --model can change it. See `apply_language`.
     let engine_from_env = config.engine;
+    apply_general_overrides(config, cli);
+    apply_output_mode_overrides(config, cli);
+    apply_engine_overrides(config, cli);
+    apply_hotkey_overrides(config, cli);
+    apply_whisper_overrides(config, cli, engine_from_env);
+    apply_soniox_overrides(config, cli);
+    apply_audio_overrides(config, cli);
+    apply_output_overrides(config, cli);
+    apply_llm_overrides(config, cli);
+    apply_vad_overrides(config, cli);
+    top_level_model
+}
+
+/// Tray, Omarchy settings plugin, streaming recovery and `[history]`.
+fn apply_general_overrides(config: &mut config::Config, cli: &Cli) {
     if let Some(enabled) = cli.tray {
         config.tray.enabled = enabled;
     }
@@ -117,7 +137,10 @@ pub(crate) fn apply_cli_overrides(config: &mut config::Config, cli: &Cli) -> Opt
     // The daemon re-reads [history] from disk when it changes; these still
     // win over the file afterwards.
     history.set_cli();
+}
 
+/// `--clipboard`, `--paste` and the clipboard-restore flags.
+fn apply_output_mode_overrides(config: &mut config::Config, cli: &Cli) {
     if cli.clipboard {
         config.output.mode = config::OutputMode::Clipboard;
     }
@@ -130,16 +153,19 @@ pub(crate) fn apply_cli_overrides(config: &mut config::Config, cli: &Cli) -> Opt
     if let Some(delay) = cli.restore_clipboard_delay_ms {
         config.output.restore_clipboard_delay_ms = delay;
     }
+}
+
+/// `--whisper-mode`, `--model`, `--engine` and the `--gguf-*` flags.
+fn apply_engine_overrides(config: &mut config::Config, cli: &Cli) {
     // Model admission must see the mode selected for this invocation.
     if let Some(ref mode) = cli.whisper_mode {
-        match mode.to_lowercase().as_str() {
-            "local" => config.whisper.mode = Some(config::WhisperMode::Local),
-            "remote" => config.whisper.mode = Some(config::WhisperMode::Remote),
-            "cli" => config.whisper.mode = Some(config::WhisperMode::Cli),
-            _ => {
+        match mode.parse::<config::WhisperMode>() {
+            Ok(mode) => config.whisper.mode = Some(mode),
+            Err(_) => {
                 eprintln!(
-                    "Error: Invalid whisper mode '{}'. Valid options: local, remote, cli",
-                    mode
+                    "Error: Invalid whisper mode '{}'. Valid options: {}",
+                    mode,
+                    config::WhisperMode::VARIANTS.join(", ")
                 );
                 std::process::exit(1);
             }
@@ -229,8 +255,10 @@ pub(crate) fn apply_cli_overrides(config: &mut config::Config, cli: &Cli) -> Opt
             std::process::exit(1);
         }
     }
+}
 
-    // Hotkey overrides
+/// Hotkey overrides.
+fn apply_hotkey_overrides(config: &mut config::Config, cli: &Cli) {
     if let Some(ref hotkey) = cli.hotkey {
         config.hotkey.key = hotkey.clone();
     }
@@ -249,8 +277,15 @@ pub(crate) fn apply_cli_overrides(config: &mut config::Config, cli: &Cli) -> Opt
     if let Some(ref model_modifier) = cli.model_modifier {
         config.hotkey.model_modifier = Some(model_modifier.clone());
     }
+}
 
-    // Whisper overrides
+/// Whisper overrides, plus the typing delays and `--language`, which
+/// `apply_language` routes to the active engine.
+fn apply_whisper_overrides(
+    config: &mut config::Config,
+    cli: &Cli,
+    engine_from_env: config::TranscriptionEngine,
+) {
     if let Some(delay) = cli.pre_type_delay {
         config.output.pre_type_delay_ms = delay;
     }
@@ -309,8 +344,10 @@ pub(crate) fn apply_cli_overrides(config: &mut config::Config, cli: &Cli) -> Opt
     if let Some(ref key) = cli.remote_api_key {
         config.whisper.remote_api_key = Some(key.clone());
     }
+}
 
-    // Soniox overrides
+/// Soniox overrides.
+fn apply_soniox_overrides(config: &mut config::Config, cli: &Cli) {
     if let Some(ref key) = cli.soniox_api_key {
         config
             .soniox
@@ -323,8 +360,10 @@ pub(crate) fn apply_cli_overrides(config: &mut config::Config, cli: &Cli) -> Opt
             .get_or_insert_with(config::SonioxConfig::default)
             .region = region.clone();
     }
+}
 
-    // Audio overrides
+/// Audio overrides.
+fn apply_audio_overrides(config: &mut config::Config, cli: &Cli) {
     if let Some(ref device) = cli.audio_device {
         config.audio.device = device.clone();
     }
@@ -364,8 +403,10 @@ pub(crate) fn apply_cli_overrides(config: &mut config::Config, cli: &Cli) -> Opt
     if let Some(threshold) = cli.dead_input_threshold {
         config.audio.dead_input.threshold_dbfs = threshold;
     }
+}
 
-    // Output overrides
+/// Output overrides, including the `[text]` processing flags.
+fn apply_output_overrides(config: &mut config::Config, cli: &Cli) {
     if let Some(ref append_text) = cli.append_text {
         config.output.append_text = Some(append_text.clone());
     }
@@ -477,13 +518,13 @@ pub(crate) fn apply_cli_overrides(config: &mut config::Config, cli: &Cli) -> Opt
         config.output.file_path = Some(path.clone());
     }
     if let Some(ref mode) = cli.file_mode {
-        match mode.to_lowercase().as_str() {
-            "overwrite" => config.output.file_mode = config::FileMode::Overwrite,
-            "append" => config.output.file_mode = config::FileMode::Append,
-            _ => {
+        match mode.parse::<config::FileMode>() {
+            Ok(mode) => config.output.file_mode = mode,
+            Err(_) => {
                 eprintln!(
-                    "Error: Invalid file mode '{}'. Valid options: overwrite, append",
-                    mode
+                    "Error: Invalid file mode '{}'. Valid options: {}",
+                    mode,
+                    config::FileMode::VARIANTS.join(", ")
                 );
                 std::process::exit(1);
             }
@@ -506,10 +547,10 @@ pub(crate) fn apply_cli_overrides(config: &mut config::Config, cli: &Cli) -> Opt
     if let Some(ms) = cli.modifier_release_timeout_ms {
         config.output.modifier_release_timeout_ms = ms;
     }
+}
 
-    apply_llm_overrides(config, cli);
-
-    // VAD overrides
+/// VAD overrides.
+fn apply_vad_overrides(config: &mut config::Config, cli: &Cli) {
     if cli.vad {
         config.vad.enabled = true;
     }
@@ -517,14 +558,13 @@ pub(crate) fn apply_cli_overrides(config: &mut config::Config, cli: &Cli) -> Opt
         config.vad.threshold = threshold.clamp(0.0, 1.0);
     }
     if let Some(ref backend) = cli.vad_backend {
-        config.vad.backend = match backend.to_lowercase().as_str() {
-            "auto" => config::VadBackend::Auto,
-            "energy" => config::VadBackend::Energy,
-            "whisper" => config::VadBackend::Whisper,
-            _ => {
+        config.vad.backend = match backend.parse::<config::VadBackend>() {
+            Ok(backend) => backend,
+            Err(_) => {
                 eprintln!(
-                    "Unknown VAD backend '{}'. Valid options: auto, energy, whisper",
-                    backend
+                    "Unknown VAD backend '{}'. Valid options: {}",
+                    backend,
+                    config::VadBackend::VARIANTS.join(", ")
                 );
                 std::process::exit(1);
             }
@@ -533,8 +573,6 @@ pub(crate) fn apply_cli_overrides(config: &mut config::Config, cli: &Cli) -> Opt
     if let Some(min_speech) = cli.vad_min_speech_ms {
         config.vad.min_speech_duration_ms = min_speech;
     }
-
-    top_level_model
 }
 
 /// `--post-process-*` and `--summary-*` (and their VOXTYPE_ variables).
