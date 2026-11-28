@@ -5135,6 +5135,83 @@ email subjects, document names and URLs. Also
   full-disk encryption covers them, and there is no separate encryption at
   rest.
 
+## [api]
+
+The local speech-to-text API: an OpenAI-compatible
+`POST /v1/audio/transcriptions` served by the daemon with the model it
+already has loaded. See the [user manual](USER_MANUAL.md#local-speech-to-text-api)
+for examples, the busy policy and the full request and response reference.
+
+```toml
+[api]
+enabled = false
+host = "127.0.0.1"
+port = 8573
+max_upload_mb = 25
+max_audio_secs = 600
+max_queued_requests = 4
+```
+
+The listener is set up once when the daemon starts, so every change here
+needs `systemctl --user restart voxtype`.
+
+### enabled
+
+**Type:** Boolean
+**Default:** `false`
+
+Serve the API. Also `VOXTYPE_API_ENABLED` and the flag `--api[=BOOL]`.
+
+### host
+
+**Type:** String (an IP address)
+**Default:** `"127.0.0.1"`
+
+Address to listen on. `localhost` means `127.0.0.1`; host names are not
+resolved. Also `VOXTYPE_API_HOST` and `--api-host`.
+
+> **Warning:** Any address other than a loopback address (`127.0.0.1`,
+> `::1`) exposes the API to the network with no authentication, so anyone who
+> can reach it can use your model. Keep the default unless you mean that,
+> and prefer an authenticating proxy in front of a loopback-only voxtype.
+
+### port
+
+**Type:** Integer
+**Default:** `8573`
+
+TCP port to listen on. If another program holds it, the daemon logs an
+error, shows a notification, and keeps running without the API. Also
+`VOXTYPE_API_PORT` and `--api-port`.
+
+### max_upload_mb
+
+**Type:** Integer (1 to 2048)
+**Default:** `25`
+
+Largest upload accepted, in megabytes, OpenAI's own limit. Larger uploads
+get HTTP 413. Also `VOXTYPE_API_MAX_UPLOAD_MB` and `--api-max-upload-mb`.
+
+### max_audio_secs
+
+**Type:** Integer (1 to 86400)
+**Default:** `600`
+
+Longest audio transcribed, in seconds, measured after decoding. Longer audio
+gets HTTP 400 `audio_too_long`. It bounds how long one request keeps the
+model busy and how much memory it needs: some engines hold the whole file in
+memory at once. Also `VOXTYPE_API_MAX_AUDIO_SECS` and `--api-max-audio-secs`.
+
+### max_queued_requests
+
+**Type:** Integer
+**Default:** `4`
+
+API requests run one at a time. This many may wait while another is
+transcribing; more get HTTP 429 with `Retry-After`. `0` refuses a second
+request at once. Also `VOXTYPE_API_MAX_QUEUED_REQUESTS` and
+`--api-max-queued-requests`.
+
 ## [status]
 
 Controls status display icons for Waybar and other tray integrations.
@@ -5328,6 +5405,12 @@ Most configuration options can be overridden via command line:
 | history.exclude_apps | `--history-exclude-apps` |
 | history.record_app | `--history-record-app[=BOOL]` |
 | history.record_window_title | `--history-record-window-title[=BOOL]` |
+| api.enabled | `--api[=BOOL]` |
+| api.host | `--api-host` |
+| api.port | `--api-port` |
+| api.max_upload_mb | `--api-max-upload-mb` |
+| api.max_audio_secs | `--api-max-audio-secs` |
+| api.max_queued_requests | `--api-max-queued-requests` |
 | Verbosity | `-v`, `-vv`, `-q` |
 
 **Example:**
@@ -5474,6 +5557,17 @@ Any config file setting can be overridden via environment variable. These are ap
 | `VOXTYPE_HISTORY_EXCLUDE_APPS` | comma-separated | `history.exclude_apps` |
 | `VOXTYPE_HISTORY_RECORD_APP` | bool | `history.record_app` |
 | `VOXTYPE_HISTORY_RECORD_WINDOW_TITLE` | bool | `history.record_window_title` |
+
+**Local API:**
+
+| Variable | Type | Config equivalent |
+|----------|------|-------------------|
+| `VOXTYPE_API_ENABLED` | bool | `api.enabled` |
+| `VOXTYPE_API_HOST` | string | `api.host` |
+| `VOXTYPE_API_PORT` | integer | `api.port` |
+| `VOXTYPE_API_MAX_UPLOAD_MB` | integer | `api.max_upload_mb` |
+| `VOXTYPE_API_MAX_AUDIO_SECS` | integer | `api.max_audio_secs` |
+| `VOXTYPE_API_MAX_QUEUED_REQUESTS` | integer | `api.max_queued_requests` |
 
 Boolean values: `true`, `1` to enable; `false`, `0` to disable.
 
