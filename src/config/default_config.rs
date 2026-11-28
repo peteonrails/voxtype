@@ -226,6 +226,17 @@ translate = false
 # enabled = true
 # stop_timeout_secs = 30
 
+# --- AssemblyAI Dictation (cloud) ---
+# Select with the root setting: engine = "assemblyai"
+# The API key never goes in this file: set ASSEMBLYAI_API_KEY, or put the
+# key alone in a private file (chmod 600) and name it with api_key_file.
+# The finished recording is sent to AssemblyAI when you stop recording.
+# [assemblyai]
+# api_key_file = "~/.config/voxtype/assemblyai.key"
+# cleanup = true          # filler words and self-corrections removed
+# language_codes = []     # e.g. ["en"] or ["en", "es"]; empty lets AssemblyAI decide
+# timeout_secs = 60
+
 [output]
 # Primary output mode: "type" or "clipboard"
 # - type: Simulates keyboard input at cursor position (requires ydotool)

@@ -303,6 +303,37 @@ pub struct Cli {
     )]
     pub soniox_region: Option<String>,
 
+    // -- AssemblyAI --
+    /// File holding the AssemblyAI API key (or use VOXTYPE_ASSEMBLYAI_API_KEY_FILE).
+    /// ASSEMBLYAI_API_KEY or VOXTYPE_ASSEMBLYAI_API_KEY, when set, take precedence
+    #[arg(
+        long,
+        value_name = "PATH",
+        help_heading = "AssemblyAI",
+        hide_short_help = true
+    )]
+    pub assemblyai_api_key_file: Option<String>,
+
+    /// Type AssemblyAI's cleaned-up transcript (true, the default) or the
+    /// words as spoken (false) (or use VOXTYPE_ASSEMBLYAI_CLEANUP)
+    #[arg(
+        long,
+        value_name = "BOOL",
+        help_heading = "AssemblyAI",
+        hide_short_help = true
+    )]
+    pub assemblyai_cleanup: Option<bool>,
+
+    /// AssemblyAI Dictation API endpoint (or use VOXTYPE_ASSEMBLYAI_ENDPOINT).
+    /// Default: https://dictation.assemblyai.com/v1/transcribe
+    #[arg(
+        long,
+        value_name = "URL",
+        help_heading = "AssemblyAI",
+        hide_short_help = true
+    )]
+    pub assemblyai_endpoint: Option<String>,
+
     // -- Hotkey --
     /// Override hotkey (e.g., SCROLLLOCK, PAUSE, F13, MEDIA, WEV_234, EVTEST_226)
     #[arg(long, value_name = "KEY", help_heading = "Hotkey")]

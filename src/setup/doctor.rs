@@ -144,6 +144,27 @@ pub fn path_check(id: &'static str, label: &str, path: &Path, exists: bool) -> C
     }
 }
 
+/// A cloud engine's key file that other users can read. `None` when the
+/// active engine is local, has no key file configured, or the file is
+/// private (or missing, which [`engine_model_check`] reports).
+pub fn cloud_key_file_check(config: &Config) -> Option<Check> {
+    const ID: &str = "transcription.api_key_file";
+    let key_file = match config.engine {
+        TranscriptionEngine::AssemblyAi => config.assemblyai.as_ref()?.api_key_file()?,
+        _ => return None,
+    };
+    let path = crate::config::credentials::configured_path(Some(key_file))?;
+    let mode = crate::config::credentials::loose_permissions(&path)?;
+    Some(Check::warn(
+        ID,
+        format!(
+            "API key file {} is readable by other users (mode {mode:o})",
+            path.display()
+        ),
+        format!("Run: chmod 600 {}", path.display()),
+    ))
+}
+
 /// Is the configured transcription model on disk and intact?
 ///
 /// `soniox_env_key` says whether `SONIOX_API_KEY` is set, the alternative to
@@ -165,6 +186,8 @@ pub fn engine_model_check(config: &Config, models_dir: &Path, soniox_env_key: bo
         TranscriptionEngine::Gguf => config.gguf.is_none(),
         TranscriptionEngine::OpenVino => config.openvino.is_none(),
         TranscriptionEngine::Soniox => config.soniox.is_none(),
+        // A missing [assemblyai] table means the defaults.
+        TranscriptionEngine::AssemblyAi => false,
     };
     if section_missing {
         return Check::error(
@@ -187,6 +210,31 @@ pub fn engine_model_check(config: &Config, models_dir: &Path, soniox_env_key: bo
                 "Soniox engine selected but no API key is configured",
                 "Set [soniox] api_key in config.toml or export SONIOX_API_KEY",
             )
+        };
+    }
+
+    if engine == TranscriptionEngine::AssemblyAi {
+        // The check the engine runs at startup: endpoint and key.
+        let assemblyai = config.assemblyai.clone().unwrap_or_default();
+        return match crate::transcribe::assemblyai::check_config(&assemblyai) {
+            Ok(()) => {
+                let source = assemblyai
+                    .resolve_api_key()
+                    .map(|key| key.source.to_string())
+                    .unwrap_or_default();
+                Check::ok(
+                    ID,
+                    format!(
+                        "AssemblyAI cloud engine: API key from {source}; audio is sent to AssemblyAI"
+                    ),
+                )
+            }
+            Err(error) => Check::error(
+                ID,
+                format!("AssemblyAI engine cannot start: {error}"),
+                "The API key goes in ASSEMBLYAI_API_KEY, or in a file named by \
+                 [assemblyai] api_key_file",
+            ),
         };
     }
 
@@ -1107,6 +1155,7 @@ pub async fn run(config: &Config, config_path: Option<&Path>, scope: Scope) -> R
         &models_dir,
         env_set("SONIOX_API_KEY"),
     ));
+    checks.extend(cloud_key_file_check(config));
     checks.extend(secondary_model_check(config, &models_dir));
     checks.extend(vad_check(config, &models_dir));
     checks.extend(lard_check(config, super::lard::problem(config).as_ref()));
@@ -1508,6 +1557,59 @@ mod tests {
             engine_model_check(&config, dir, true).severity,
             Severity::Ok
         );
+    }
+
+    /// The doctor decides about AssemblyAI as the engine does at startup,
+    /// reports where the key came from without the key, and warns about a
+    /// key file others can read.
+    #[test]
+    fn assemblyai_checks_match_the_transcriber() {
+        use std::os::unix::fs::PermissionsExt;
+        let test = "setup::doctor::tests::assemblyai_checks_match_the_transcriber";
+        if !crate::test_support::own_process(test, |command| {
+            for var in crate::config::ASSEMBLYAI_API_KEY_ENV_VARS {
+                command.env_remove(var);
+            }
+        }) {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let key = dir.path().join("assemblyai.key");
+        std::fs::write(&key, "aai-key\n").unwrap();
+        std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let config = |assemblyai: Option<crate::config::AssemblyAiConfig>| Config {
+            engine: TranscriptionEngine::AssemblyAi,
+            assemblyai,
+            ..Default::default()
+        };
+        let with_file = crate::config::AssemblyAiConfig {
+            api_key_file: Some(key.display().to_string()),
+            ..Default::default()
+        };
+        let models = Path::new("/nonexistent");
+
+        let missing = engine_model_check(&config(None), models, false);
+        assert_eq!(missing.severity, Severity::Error);
+        let ok = engine_model_check(&config(Some(with_file.clone())), models, false);
+        assert_eq!(ok.severity, Severity::Ok);
+        assert!(ok.message.contains("assemblyai.key"), "{}", ok.message);
+        assert!(!ok.message.contains("aai-key"), "{}", ok.message);
+        let insecure = crate::config::AssemblyAiConfig {
+            endpoint: "http://example.com/v1/transcribe".into(),
+            ..with_file.clone()
+        };
+        let refused = engine_model_check(&config(Some(insecure)), models, false);
+        assert_eq!(refused.severity, Severity::Error);
+
+        assert!(cloud_key_file_check(&config(Some(with_file.clone()))).is_none());
+        std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o604)).unwrap();
+        let warn = cloud_key_file_check(&config(Some(with_file))).expect("shared file");
+        assert_eq!(warn.severity, Severity::Warn);
+
+        std::env::set_var("ASSEMBLYAI_API_KEY", "env-key");
+        let ok = engine_model_check(&config(None), models, false);
+        assert_eq!(ok.severity, Severity::Ok);
+        assert!(ok.message.contains("ASSEMBLYAI_API_KEY"), "{}", ok.message);
     }
 
     #[test]

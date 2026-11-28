@@ -1,9 +1,9 @@
 use super::{
-    AudioConfig, CohereConfig, DolphinConfig, GgufConfig, HotkeyConfig, MeetingConfig,
-    MoonshineConfig, OmnilingualConfig, OpenVinoConfig, OutputConfig, ParaformerConfig,
-    ParakeetConfig, ParakeetModelType, Profile, SenseVoiceConfig, SonioxConfig, StatusConfig,
-    StreamingConfig, StreamingRecoveryConfig, TextConfig, TranscriptionEngine, VadConfig,
-    WhisperConfig,
+    AssemblyAiConfig, AudioConfig, CohereConfig, DolphinConfig, GgufConfig, HotkeyConfig,
+    MeetingConfig, MoonshineConfig, OmnilingualConfig, OpenVinoConfig, OutputConfig,
+    ParaformerConfig, ParakeetConfig, ParakeetModelType, Profile, SenseVoiceConfig, SonioxConfig,
+    StatusConfig, StreamingConfig, StreamingRecoveryConfig, TextConfig, TranscriptionEngine,
+    VadConfig, WhisperConfig,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -94,6 +94,10 @@ pub struct Config {
     /// (optional, only used when engine = "soniox")
     #[serde(default)]
     pub soniox: Option<SonioxConfig>,
+
+    /// AssemblyAI Dictation API (optional, used when engine = "assemblyai")
+    #[serde(default)]
+    pub assemblyai: Option<AssemblyAiConfig>,
 
     /// Shared sliding-window streaming engine tuning, used by every batch
     /// backend wrapped in `transcribe::sliding_window` (currently `whisper`
@@ -224,6 +228,7 @@ impl Default for Config {
             gguf: None,
             openvino: None,
             soniox: None,
+            assemblyai: None,
             streaming: None,
             streaming_recovery: None,
             text: TextConfig::default(),
@@ -606,8 +611,8 @@ impl Config {
                 .as_ref()
                 .map(|o| o.on_demand_loading)
                 .unwrap_or(false),
-            // Soniox is a cloud backend; nothing to load on demand.
-            TranscriptionEngine::Soniox => false,
+            // Cloud backends have no local model to load on demand.
+            TranscriptionEngine::Soniox | TranscriptionEngine::AssemblyAi => false,
         }
     }
 
@@ -663,6 +668,19 @@ impl Config {
                     EngineLanguage::OneOf(hints.iter().map(String::as_str).collect())
                 };
             }
+            // Language codes narrow what AssemblyAI expects; one pins it.
+            TranscriptionEngine::AssemblyAi => {
+                let codes = self
+                    .assemblyai
+                    .as_ref()
+                    .map(|a| a.languages())
+                    .unwrap_or_default();
+                return match codes.as_slice() {
+                    [] => EngineLanguage::Open,
+                    [one] => EngineLanguage::Fixed(one),
+                    _ => EngineLanguage::OneOf(codes),
+                };
+            }
             // Parakeet, Moonshine, Paraformer, Dolphin and Omnilingual have
             // no language setting: they detect it, or their model is fixed
             // to one. `model_language` knows which.
@@ -690,6 +708,7 @@ impl Config {
             TranscriptionEngine::SenseVoice => "sensevoice.language",
             TranscriptionEngine::OpenVino => "openvino.language",
             TranscriptionEngine::Soniox => "soniox.language_hints",
+            TranscriptionEngine::AssemblyAi => "assemblyai.language_codes",
             TranscriptionEngine::Parakeet
             | TranscriptionEngine::Moonshine
             | TranscriptionEngine::Paraformer
@@ -752,6 +771,12 @@ impl Config {
             }
             TranscriptionEngine::OpenVino => {
                 self.openvino.get_or_insert_with(Default::default).language = one_code()?;
+            }
+            // One code or a set; "auto" clears them.
+            TranscriptionEngine::AssemblyAi => {
+                self.assemblyai
+                    .get_or_insert_with(Default::default)
+                    .set_language(language);
             }
             TranscriptionEngine::Soniox => {
                 self.soniox
@@ -987,6 +1012,8 @@ impl Config {
                 .as_ref()
                 .map(|s| s.model.as_str())
                 .unwrap_or("soniox (not configured)"),
+            // The Dictation API has one model; there is nothing to pick.
+            TranscriptionEngine::AssemblyAi => crate::config::ASSEMBLYAI_MODEL_NAME,
         }
     }
 
@@ -1072,6 +1099,10 @@ impl Config {
             }
             TranscriptionEngine::Soniox => {
                 self.soniox.get_or_insert_with(Default::default).model = model
+            }
+            // AssemblyAI has no model setting; selecting the engine is enough.
+            TranscriptionEngine::AssemblyAi => {
+                self.assemblyai.get_or_insert_with(Default::default);
             }
         }
     }
@@ -1909,6 +1940,32 @@ mod tests {
     /// `--language` and `VOXTYPE_LANGUAGE` reach the active engine's own
     /// key, the one `active_language` reads, for every engine that has one
     /// (#860).
+    /// AssemblyAI takes one language or a set, `auto` clears it, it has one
+    /// model, and it runs on the defaults without an [assemblyai] table.
+    #[test]
+    fn assemblyai_language_and_model_follow_its_section() {
+        let mut config = Config {
+            engine: TranscriptionEngine::AssemblyAi,
+            ..Config::default()
+        };
+        assert_eq!(config.model_name(), "dictation");
+        assert_eq!(config.active_language(), None);
+        assert!(!config.on_demand_loading());
+        assert!(!config.streaming_active());
+        assert_eq!(
+            config.set_engine_language("de"),
+            Ok("assemblyai.language_codes")
+        );
+        assert_eq!(config.active_language(), Some("de"));
+        assert!(config.set_engine_language("en,es").is_ok());
+        assert_eq!(config.active_language(), None);
+        assert!(
+            matches!(config.engine_language(), EngineLanguage::OneOf(ref c) if c == &["en", "es"])
+        );
+        assert!(config.set_engine_language("auto").is_ok());
+        assert!(matches!(config.engine_language(), EngineLanguage::Open));
+    }
+
     #[test]
     fn a_language_override_reaches_every_engine_with_a_language_setting() {
         for engine in ENGINES {

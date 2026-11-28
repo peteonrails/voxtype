@@ -51,7 +51,7 @@ pub fn meeting_transcription_config(
 /// rather than a server, a CLI or the cloud.
 fn needs_local_model(config: &Config) -> bool {
     match config.engine {
-        TranscriptionEngine::Soniox => false,
+        TranscriptionEngine::Soniox | TranscriptionEngine::AssemblyAi => false,
         TranscriptionEngine::Whisper => config.whisper.effective_mode() == WhisperMode::Local,
         _ => true,
     }

@@ -323,6 +323,24 @@ pub(crate) fn apply_cli_overrides(config: &mut config::Config, cli: &Cli) -> Opt
             .get_or_insert_with(config::SonioxConfig::default)
             .region = region.clone();
     }
+    if let Some(ref path) = cli.assemblyai_api_key_file {
+        config
+            .assemblyai
+            .get_or_insert_with(config::AssemblyAiConfig::default)
+            .api_key_file = Some(path.clone());
+    }
+    if let Some(cleanup) = cli.assemblyai_cleanup {
+        config
+            .assemblyai
+            .get_or_insert_with(config::AssemblyAiConfig::default)
+            .cleanup = cleanup;
+    }
+    if let Some(ref endpoint) = cli.assemblyai_endpoint {
+        config
+            .assemblyai
+            .get_or_insert_with(config::AssemblyAiConfig::default)
+            .endpoint = endpoint.clone();
+    }
 
     // Audio overrides
     if let Some(ref device) = cli.audio_device {

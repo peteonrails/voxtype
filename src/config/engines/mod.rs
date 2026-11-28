@@ -2,6 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
+mod assemblyai;
 mod cohere;
 pub mod credentials;
 mod dolphin;
@@ -14,6 +15,10 @@ mod parakeet;
 mod sensevoice;
 mod soniox;
 
+pub use assemblyai::{
+    AssemblyAiConfig, ASSEMBLYAI_API_KEY_ENV_VARS, ASSEMBLYAI_DEFAULT_ENDPOINT, ASSEMBLYAI_KEY,
+    ASSEMBLYAI_MODEL_NAME,
+};
 pub use cohere::CohereConfig;
 pub use dolphin::DolphinConfig;
 pub use gguf::GgufConfig;
@@ -75,6 +80,8 @@ pub enum TranscriptionEngine {
     OpenVino,
     /// Use Soniox (cloud streaming WebSocket STT).
     Soniox,
+    /// Use AssemblyAI's Dictation API (cloud batch REST, cleaned-up text).
+    AssemblyAi,
 }
 
 impl TranscriptionEngine {

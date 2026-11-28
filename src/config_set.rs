@@ -114,6 +114,7 @@ pub const ENGINE_NAMES: &[&str] = &[
     "cohere",
     "gguf",
     "openvino",
+    "assemblyai",
 ];
 
 /// Is the engine name one we recognize at all?
@@ -147,6 +148,7 @@ pub fn engine_feature_compiled(name: &str) -> bool {
     match engine {
         TranscriptionEngine::Whisper => true,
         TranscriptionEngine::Soniox => true,
+        TranscriptionEngine::AssemblyAi => true,
         TranscriptionEngine::Parakeet => {
             cfg!(any(feature = "parakeet", feature = "parakeet-gguf"))
         }
@@ -271,12 +273,11 @@ fn select_model_in(
     language: Option<&str>,
     models_dir: &std::path::Path,
 ) -> Result<PathBuf, ConfigSetError> {
-    // Every engine `config set engine` offers has a downloadable model.
-    // Soniox is a cloud engine with no installed model to select.
+    // Cloud engines (Soniox, AssemblyAI) have no installed model to select.
     let Some(parsed) = parse_engine(engine) else {
         return Err(ConfigSetError::UnknownEngine(engine.to_string()));
     };
-    if !ENGINE_NAMES.contains(&engine) {
+    if !crate::model_catalog::CATALOG_ENGINES.contains(&engine) {
         return Err(ConfigSetError::IncompatibleModel(format!(
             "select-model selects a downloaded model, and {engine} has none. Use `voxtype config set engine {engine}`. Config unchanged."
         )));
@@ -802,6 +803,29 @@ gguf_backend = "cpu"
             ConfigSetError::UnknownEngine(n) => assert_eq!(n, "fakeengine"),
             other => panic!("expected UnknownEngine, got {:?}", other),
         }
+    }
+
+    /// A cloud engine has no model catalog, so selecting it needs no model,
+    /// and select-model points at `config set engine` instead.
+    #[test]
+    fn selecting_assemblyai_needs_no_model() {
+        let (_dir, path) = temp_config("");
+        fs::write(&path, crate::config::default_config_content()).unwrap();
+        set_engine(path.clone(), "assemblyai").expect("set assemblyai");
+        let config = crate::config::load_config(Some(&path)).unwrap();
+        assert_eq!(config.engine.name(), "assemblyai");
+        assert_eq!(config.model_name(), "dictation");
+
+        let models = tempfile::tempdir().unwrap();
+        let before = fs::read_to_string(&path).unwrap();
+        let error = select_model_in(path.clone(), "assemblyai", "dictation", None, models.path())
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("voxtype config set engine assemblyai"),
+            "{error}"
+        );
+        assert_eq!(fs::read_to_string(&path).unwrap(), before);
     }
 
     #[test]

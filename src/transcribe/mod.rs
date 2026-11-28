@@ -18,6 +18,7 @@ pub mod cli;
 pub mod lines;
 mod metadata;
 pub use metadata::RuntimeMetadata;
+pub mod assemblyai;
 #[cfg(feature = "parakeet")]
 pub mod parakeet_streaming;
 pub mod remote;
@@ -424,6 +425,10 @@ pub fn create_transcriber(config: &Config) -> Result<Box<dyn Transcriber>, Trans
                 )
             })?;
             Ok(Box::new(soniox::SonioxTranscriber::new(cfg.clone())?))
+        }
+        TranscriptionEngine::AssemblyAi => {
+            let cfg = config.assemblyai.clone().unwrap_or_default();
+            Ok(Box::new(assemblyai::AssemblyAiTranscriber::new(&cfg)?))
         }
         #[cfg(feature = "openvino-whisper")]
         TranscriptionEngine::OpenVino => {

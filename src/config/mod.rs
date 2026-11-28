@@ -33,9 +33,11 @@ pub use default_config::{
 };
 pub use engines::credentials;
 pub use engines::{
-    openvino_driver_packages, CohereConfig, DolphinConfig, GgufConfig, MoonshineConfig,
-    OmnilingualConfig, OpenVinoConfig, ParaformerConfig, ParakeetConfig, ParakeetModelType,
-    SenseVoiceConfig, SonioxConfig, TranscriptionEngine, SONIOX_REGIONS,
+    openvino_driver_packages, AssemblyAiConfig, CohereConfig, DolphinConfig, GgufConfig,
+    MoonshineConfig, OmnilingualConfig, OpenVinoConfig, ParaformerConfig, ParakeetConfig,
+    ParakeetModelType, SenseVoiceConfig, SonioxConfig, TranscriptionEngine,
+    ASSEMBLYAI_API_KEY_ENV_VARS, ASSEMBLYAI_DEFAULT_ENDPOINT, ASSEMBLYAI_KEY,
+    ASSEMBLYAI_MODEL_NAME, SONIOX_REGIONS,
 };
 pub use history::{
     parse_app_list as parse_history_app_list, HistoryConfig, HistoryOverrides,

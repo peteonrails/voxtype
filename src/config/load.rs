@@ -1,5 +1,7 @@
 use super::parse::parse_config_salvaging;
-use super::{Config, OpenVinoConfig, OutputMode, SonioxConfig, TranscriptionEngine};
+use super::{
+    AssemblyAiConfig, Config, OpenVinoConfig, OutputMode, SonioxConfig, TranscriptionEngine,
+};
 use crate::error::VoxtypeError;
 use std::path::{Path, PathBuf};
 
@@ -441,6 +443,27 @@ pub fn load_config(path: Option<&Path>) -> Result<Config, VoxtypeError> {
             .soniox
             .get_or_insert_with(SonioxConfig::default)
             .region = region;
+    }
+
+    // AssemblyAI. The key itself is read from the environment by the
+    // engine; only the file that holds it is a setting.
+    if let Ok(path) = std::env::var("VOXTYPE_ASSEMBLYAI_API_KEY_FILE") {
+        config
+            .assemblyai
+            .get_or_insert_with(AssemblyAiConfig::default)
+            .api_key_file = Some(path);
+    }
+    if let Ok(val) = std::env::var("VOXTYPE_ASSEMBLYAI_CLEANUP") {
+        config
+            .assemblyai
+            .get_or_insert_with(AssemblyAiConfig::default)
+            .cleanup = parse_bool_env(&val);
+    }
+    if let Ok(endpoint) = std::env::var("VOXTYPE_ASSEMBLYAI_ENDPOINT") {
+        config
+            .assemblyai
+            .get_or_insert_with(AssemblyAiConfig::default)
+            .endpoint = endpoint;
     }
     if let Ok(val) = std::env::var("VOXTYPE_RESTORE_CLIPBOARD") {
         config.output.restore_clipboard = parse_bool_env(&val);

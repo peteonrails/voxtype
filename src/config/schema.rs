@@ -1030,6 +1030,50 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         "Seconds to wait for an async transcription before giving up.",
     )
     .for_engine("soniox"),
+    // assemblyai. There is no `api_key`: the key comes from
+    // ASSEMBLYAI_API_KEY or the file named here, never from config.toml.
+    spec(
+        "assemblyai.api_key_file",
+        "assemblyai",
+        "api_key_file",
+        KeyType::String,
+        "Engine",
+        "API key file",
+        "A file holding the AssemblyAI API key and nothing else. ASSEMBLYAI_API_KEY or \
+         VOXTYPE_ASSEMBLYAI_API_KEY take precedence. The key never goes in config.toml.",
+    )
+    .for_engine("assemblyai"),
+    spec(
+        "assemblyai.cleanup",
+        "assemblyai",
+        "cleanup",
+        KeyType::Bool,
+        "Engine",
+        "Clean up dictation",
+        "Type the cleaned-up transcript (filler words and self-corrections removed). \
+         Off types the words as spoken.",
+    )
+    .for_engine("assemblyai"),
+    spec(
+        "assemblyai.timeout_secs",
+        "assemblyai",
+        "timeout_secs",
+        KeyType::Int { min: 5, max: 3600 },
+        "Engine",
+        "Timeout",
+        "Seconds to wait for AssemblyAI to transcribe a recording.",
+    )
+    .for_engine("assemblyai"),
+    spec(
+        "assemblyai.endpoint",
+        "assemblyai",
+        "endpoint",
+        KeyType::String,
+        "Engine",
+        "Endpoint",
+        "Dictation API endpoint. HTTPS is required except on localhost.",
+    )
+    .for_engine("assemblyai"),
     // -- Hotkey -------------------------------------------------------------
     spec(
         "hotkey.enabled",
@@ -3344,6 +3388,7 @@ pub fn resolve(key: &str, cfg: &Config) -> Option<Json> {
     let gg = || cfg.gguf.clone().unwrap_or_default();
     let ov = || cfg.openvino.clone().unwrap_or_default();
     let so = || cfg.soniox.clone().unwrap_or_default();
+    let aai = || cfg.assemblyai.clone().unwrap_or_default();
     // Without a table, post-processing is off; report the values a new
     // table would start with.
     let pp = || cfg.output.post_process.clone().unwrap_or_default();
@@ -3478,6 +3523,11 @@ pub fn resolve(key: &str, cfg: &Config) -> Option<Json> {
         },
         "soniox.async_api" => json!(so().async_api),
         "soniox.async_max_wait_secs" => json!(so().async_max_wait_secs),
+
+        "assemblyai.api_key_file" => opt_str(aai().api_key_file.as_ref()),
+        "assemblyai.cleanup" => json!(aai().cleanup),
+        "assemblyai.timeout_secs" => json!(aai().timeout_secs),
+        "assemblyai.endpoint" => json!(aai().endpoint),
 
         "hotkey.enabled" => json!(cfg.hotkey.enabled),
         "hotkey.key" => json!(cfg.hotkey.key),
@@ -4362,7 +4412,7 @@ mod tests {
     #[test]
     fn feature_gate_agrees_with_config_set() {
         for name in config_set::ENGINE_NAMES {
-            if *name == "whisper" {
+            if matches!(*name, "whisper" | "assemblyai") {
                 continue; // always available, so it has no feature entry
             }
             assert_eq!(
@@ -4380,8 +4430,8 @@ mod tests {
     fn onnx_engine_keys_are_feature_gated() {
         for s in CONFIG_KEYS {
             let Some(engine) = s.engine else { continue };
-            // Whisper and the Soniox cloud client are always compiled in.
-            if engine == "whisper" || engine == "soniox" {
+            // Whisper and the cloud clients are always compiled in.
+            if matches!(engine, "whisper" | "soniox" | "assemblyai") {
                 assert!(
                     s.requires_feature.is_none(),
                     "{} should not be feature-gated; {} is always compiled in",
@@ -4698,6 +4748,7 @@ mod tests {
         // Lists, which need a hand edit.
         "output.driver_order",
         "soniox.terms",
+        "assemblyai.language_codes",
     ];
 
     /// Tables of arbitrary keys, also a hand edit.
@@ -4734,6 +4785,7 @@ mod tests {
             "gguf",
             "openvino",
             "soniox",
+            "assemblyai",
         ]
         .iter()
         .map(|t| format!("[{t}]\nmodel = \"m\"\n"))

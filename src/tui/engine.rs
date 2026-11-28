@@ -1240,6 +1240,8 @@ fn installed_engine_choices() -> std::collections::HashSet<&'static str> {
     // Whisper is always present.
     let inv = binary::inventory();
     out.insert("whisper");
+    // Cloud engines are in every binary.
+    out.insert("assemblyai");
     for f in &inv.compiled_features {
         for engine in [
             "parakeet",
