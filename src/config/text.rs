@@ -192,6 +192,44 @@ pub(crate) fn default_filler_words() -> Vec<String> {
     ]
 }
 
+impl TextConfig {
+    /// Apply `VOXTYPE_*` environment overrides to this section.
+    pub(crate) fn apply_env(&mut self, env: &crate::config::load::Env) {
+        if let Some(val) = env.var("VOXTYPE_SPOKEN_PUNCTUATION") {
+            self.spoken_punctuation = crate::config::load::parse_bool_env(&val);
+        }
+        if let Some(val) = env.var("VOXTYPE_LARD_DISFLUENCY") {
+            self.lard_disfluency = crate::config::load::parse_bool_env(&val);
+        }
+        if let Some(path) = env.var_os("VOXTYPE_LARD_MODEL_PATH") {
+            self.lard_model_path = Some(path.into());
+        }
+        if let Some(language) = env.var("VOXTYPE_TEXT_LANGUAGE") {
+            if let Err(message) = self.set_language(&language) {
+                tracing::warn!("VOXTYPE_TEXT_LANGUAGE is ignored: {message}");
+            }
+        }
+        if let Some(val) = env.var("VOXTYPE_PUNCTUATION_CASING") {
+            self.punctuation_casing = crate::config::load::parse_bool_env(&val);
+        }
+        if let Some(val) = env.var("VOXTYPE_SMART_AUTO_SUBMIT") {
+            self.smart_auto_submit = crate::config::load::parse_bool_env(&val);
+        }
+        if let Some(val) = env.var("VOXTYPE_FILTER_FILLERS") {
+            self.filter_filler_words = crate::config::load::parse_bool_env(&val);
+        }
+        if let Some(val) = env.var("VOXTYPE_COLLAPSE_RESTARTS") {
+            self.collapse_restarts = crate::config::load::parse_bool_env(&val);
+        }
+        if let Some(val) = env.var("VOXTYPE_REPAIR_SENTENCE_BREAKS") {
+            self.repair_sentence_breaks = crate::config::load::parse_bool_env(&val);
+        }
+        if let Some(val) = env.var("VOXTYPE_FORMAT_NUMBERS") {
+            self.format_numbers = crate::config::load::parse_bool_env(&val);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

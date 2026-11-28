@@ -123,3 +123,16 @@ impl Default for SonioxConfig {
         }
     }
 }
+
+impl SonioxConfig {
+    /// Apply environment overrides, creating the section only when one of
+    /// its variables is set.
+    pub(crate) fn apply_env(slot: &mut Option<Self>, env: &crate::config::load::Env) {
+        if let Some(key) = env.var("SONIOX_API_KEY") {
+            slot.get_or_insert_with(SonioxConfig::default).api_key = Some(key);
+        }
+        if let Some(region) = env.var("VOXTYPE_SONIOX_REGION") {
+            slot.get_or_insert_with(SonioxConfig::default).region = region;
+        }
+    }
+}

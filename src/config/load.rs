@@ -1,10 +1,11 @@
 use super::parse::parse_config_salvaging;
-use super::{Config, OpenVinoConfig, OutputMode, SonioxConfig, TranscriptionEngine};
+use super::{Config, GgufConfig, OpenVinoConfig, SonioxConfig, StreamingRecoveryConfig};
 use crate::error::VoxtypeError;
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 /// `VOXTYPE_DRIVER_ORDER`, comma-separated like `--driver`.
-fn parse_driver_order_env(value: &str) -> Result<Vec<super::OutputDriver>, String> {
+pub(crate) fn parse_driver_order_env(value: &str) -> Result<Vec<super::OutputDriver>, String> {
     value
         .split(',')
         .map(str::trim)
@@ -22,8 +23,51 @@ fn parse_driver_order_env(value: &str) -> Result<Vec<super::OutputDriver>, Strin
 
 /// Parse a boolean from an environment variable value.
 /// Only "1" and "true" (case-insensitive) are truthy; everything else is falsy.
-fn parse_bool_env(val: &str) -> bool {
+pub(crate) fn parse_bool_env(val: &str) -> bool {
     val == "1" || val.eq_ignore_ascii_case("true")
+}
+
+/// Where `VOXTYPE_*` overrides are read from: the process environment in
+/// [`load_config`], a fixed table in tests (so they never touch the real
+/// environment other tests read).
+pub(crate) struct Env<'a> {
+    lookup: &'a dyn Fn(&str) -> Option<OsString>,
+}
+
+impl<'a> Env<'a> {
+    pub(crate) fn new(lookup: &'a dyn Fn(&str) -> Option<OsString>) -> Self {
+        Self { lookup }
+    }
+
+    /// Like `std::env::var`: `None` when unset or not valid Unicode.
+    pub(crate) fn var(&self, name: &str) -> Option<String> {
+        (self.lookup)(name)?.into_string().ok()
+    }
+
+    /// Like `std::env::var_os`.
+    pub(crate) fn var_os(&self, name: &str) -> Option<OsString> {
+        (self.lookup)(name)
+    }
+}
+
+/// Apply every environment override, one section at a time. Each section
+/// owns its variables; the order here only matters for the engine and its
+/// language, which come before the engine-specific sections.
+fn apply_env_overrides(config: &mut Config, env: &Env) {
+    config.tray.apply_env(env);
+    config.omarchy.apply_env(env);
+    StreamingRecoveryConfig::apply_env(&mut config.streaming_recovery, env);
+    config.history.apply_env(env);
+    config.hotkey.apply_env(env);
+    config.whisper.apply_env(env);
+    config.apply_engine_env(env);
+    GgufConfig::apply_env(&mut config.gguf, env);
+    OpenVinoConfig::apply_env(&mut config.openvino, env);
+    config.audio.apply_env(env);
+    config.output.apply_env(env);
+    config.text.apply_env(env);
+    config.meeting.apply_env(env);
+    SonioxConfig::apply_env(&mut config.soniox, env);
 }
 
 /// Top-level tables that voxtype only reads nested elsewhere, as
@@ -140,331 +184,7 @@ pub fn load_config(path: Option<&Path>) -> Result<Config, VoxtypeError> {
         tracing::debug!("No config file found at user or system path, using built-in defaults");
     }
 
-    if let Ok(value) = std::env::var("VOXTYPE_TRAY_ENABLED") {
-        config.tray.enabled = parse_bool_env(&value);
-    }
-    if let Ok(value) = std::env::var("VOXTYPE_OMARCHY_LINK_SETTINGS_PLUGIN") {
-        config.omarchy.link_settings_plugin = parse_bool_env(&value);
-    }
-    if let Ok(value) = std::env::var("VOXTYPE_STREAMING_RECOVERY") {
-        config
-            .streaming_recovery
-            .get_or_insert_with(Default::default)
-            .enabled = parse_bool_env(&value);
-    }
-    if let Ok(value) = std::env::var("VOXTYPE_STREAMING_STOP_TIMEOUT_SECS") {
-        if let Ok(timeout_secs) = value.parse::<u64>() {
-            // Same range as --streaming-stop-timeout-secs and `config set`.
-            config
-                .streaming_recovery
-                .get_or_insert_with(Default::default)
-                .stop_timeout_secs = timeout_secs.clamp(1, 120);
-        }
-    }
-
-    // Dictation history
-    if let Ok(value) = std::env::var("VOXTYPE_HISTORY_ENABLED") {
-        config.history.enabled = parse_bool_env(&value);
-    }
-    if let Ok(value) = std::env::var("VOXTYPE_HISTORY_PAUSED") {
-        config.history.paused = parse_bool_env(&value);
-    }
-    if let Ok(value) = std::env::var("VOXTYPE_HISTORY_RETENTION_DAYS") {
-        match value.trim().parse() {
-            Ok(days) => config.history.retention_days = days,
-            Err(_) => tracing::warn!(
-                "VOXTYPE_HISTORY_RETENTION_DAYS must be a whole number of days, ignoring {:?}",
-                value
-            ),
-        }
-    }
-    if let Ok(value) = std::env::var("VOXTYPE_HISTORY_EXCLUDE_APPS") {
-        config.history.exclude_apps = super::parse_history_app_list(&value);
-    }
-    if let Ok(value) = std::env::var("VOXTYPE_HISTORY_RECORD_APP") {
-        config.history.record_app = parse_bool_env(&value);
-    }
-    if let Ok(value) = std::env::var("VOXTYPE_HISTORY_RECORD_WINDOW_TITLE") {
-        config.history.record_window_title = parse_bool_env(&value);
-    }
-
-    // Override from environment variables
-    // Hotkey
-    if let Ok(key) = std::env::var("VOXTYPE_HOTKEY") {
-        config.hotkey.key = key;
-    }
-    if let Ok(val) = std::env::var("VOXTYPE_HOTKEY_ENABLED") {
-        config.hotkey.enabled = parse_bool_env(&val);
-    }
-    if let Ok(key) = std::env::var("VOXTYPE_CANCEL_KEY") {
-        config.hotkey.cancel_key = Some(key);
-    }
-    if let Ok(key) = std::env::var("VOXTYPE_PASTE_LAST_KEY") {
-        config.hotkey.paste_last_key = Some(key);
-    }
-
-    // Whisper / engine
-    if let Ok(model) = std::env::var("VOXTYPE_MODEL") {
-        config.whisper.model = model;
-    }
-    if let Ok(engine) = std::env::var("VOXTYPE_ENGINE") {
-        match engine.parse::<TranscriptionEngine>() {
-            Ok(e) => config.engine = e,
-            Err(_) => tracing::warn!("Unknown VOXTYPE_ENGINE value: {}", engine),
-        }
-    }
-    // The active engine's language, before the engine-specific variables
-    // below so `VOXTYPE_GGUF_LANGUAGE` still wins for GGUF (#860).
-    if let Ok(lang) = std::env::var("VOXTYPE_LANGUAGE") {
-        config.apply_language_override(&lang, "VOXTYPE_LANGUAGE");
-    }
-    if let Ok(model) = std::env::var("VOXTYPE_GGUF_MODEL") {
-        config.gguf.get_or_insert_with(Default::default).model = model;
-    }
-    if let Ok(architecture) = std::env::var("VOXTYPE_GGUF_ARCHITECTURE") {
-        config
-            .gguf
-            .get_or_insert_with(Default::default)
-            .architecture = architecture;
-    }
-    if let Ok(language) = std::env::var("VOXTYPE_GGUF_LANGUAGE") {
-        config.gguf.get_or_insert_with(Default::default).language = language;
-    }
-    if let Ok(backend) = std::env::var("VOXTYPE_GGUF_BACKEND") {
-        config
-            .gguf
-            .get_or_insert_with(Default::default)
-            .gguf_backend = backend;
-    }
-    if let Ok(value) = std::env::var("VOXTYPE_GGUF_THREADS") {
-        if let Ok(threads) = value.parse::<usize>() {
-            config.gguf.get_or_insert_with(Default::default).threads = Some(threads);
-        }
-    }
-    if let Ok(value) = std::env::var("VOXTYPE_GGUF_ON_DEMAND_LOADING") {
-        config
-            .gguf
-            .get_or_insert_with(Default::default)
-            .on_demand_loading = parse_bool_env(&value);
-    }
-    if let Ok(value) = std::env::var("VOXTYPE_GGUF_STREAMING") {
-        config.gguf.get_or_insert_with(Default::default).streaming = parse_bool_env(&value);
-    }
-    if let Ok(val) = std::env::var("VOXTYPE_TRANSLATE") {
-        config.whisper.translate = parse_bool_env(&val);
-    }
-    if let Ok(val) = std::env::var("VOXTYPE_THREADS") {
-        if let Ok(n) = val.parse::<usize>() {
-            config.whisper.threads = Some(n);
-        }
-    }
-    if let Ok(val) = std::env::var("VOXTYPE_GPU_ISOLATION") {
-        config.whisper.gpu_isolation = parse_bool_env(&val);
-    }
-    if let Ok(val) = std::env::var("VOXTYPE_GPU_DEVICE") {
-        if let Ok(n) = val.parse::<i32>() {
-            config.whisper.gpu_device = Some(n);
-        }
-    }
-    if let Ok(val) = std::env::var("VOXTYPE_FLASH_ATTENTION") {
-        config.whisper.flash_attention = parse_bool_env(&val);
-    }
-    if let Ok(val) = std::env::var("VOXTYPE_ON_DEMAND_LOADING") {
-        config.whisper.on_demand_loading = parse_bool_env(&val);
-    }
-    if let Ok(dir) = std::env::var("VOXTYPE_OPENVINO_DIR") {
-        config
-            .openvino
-            .get_or_insert_with(OpenVinoConfig::default)
-            .openvino_dir = Some(dir);
-    }
-
-    // Audio
-    if let Ok(device) = std::env::var("VOXTYPE_AUDIO_DEVICE") {
-        config.audio.device = device;
-    }
-    if let Ok(val) = std::env::var("VOXTYPE_MAX_DURATION_SECS") {
-        if let Ok(n) = val.parse::<u32>() {
-            config.audio.max_duration_secs = n;
-        }
-    }
-    if let Ok(val) = std::env::var("VOXTYPE_AUDIO_FEEDBACK") {
-        config.audio.feedback.enabled = parse_bool_env(&val);
-    }
-    if let Ok(val) = std::env::var("VOXTYPE_KEEP_FAILED_RECORDINGS") {
-        config.audio.keep_failed_recordings = parse_bool_env(&val);
-    }
-    if let Ok(val) = std::env::var("VOXTYPE_PAUSE_MEDIA") {
-        config.audio.pause_media = parse_bool_env(&val);
-    }
-    if let Ok(val) = std::env::var("VOXTYPE_DUCK_MEDIA") {
-        config.audio.duck_media = parse_bool_env(&val);
-    }
-    if let Ok(val) = std::env::var("VOXTYPE_DUCK_MEDIA_VOLUME_PERCENT") {
-        if let Ok(n) = val.parse::<u8>() {
-            config.audio.duck_media_volume_percent = n.min(150);
-        }
-    }
-    if let Ok(val) = std::env::var("VOXTYPE_DUCK_MEDIA_FADE_MS") {
-        if let Ok(n) = val.parse::<u32>() {
-            config.audio.duck_media_fade_ms = n;
-        }
-    }
-    if let Ok(val) = std::env::var("VOXTYPE_DEAD_INPUT_DETECTION") {
-        config.audio.dead_input.enabled = parse_bool_env(&val);
-    }
-    if let Ok(val) = std::env::var("VOXTYPE_DEAD_INPUT_WINDOW_MS") {
-        if let Ok(window_ms) = val.parse::<u32>() {
-            config.audio.dead_input.window_ms = window_ms;
-        }
-    }
-    if let Ok(val) = std::env::var("VOXTYPE_DEAD_INPUT_THRESHOLD_DBFS") {
-        if let Ok(threshold) = val.parse::<f32>() {
-            config.audio.dead_input.threshold_dbfs = threshold;
-        }
-    }
-
-    // Output
-    if let Ok(mode) = std::env::var("VOXTYPE_OUTPUT_MODE") {
-        config.output.mode = match mode.to_lowercase().as_str() {
-            "clipboard" => OutputMode::Clipboard,
-            "paste" => OutputMode::Paste,
-            "file" => OutputMode::File,
-            _ => OutputMode::Type,
-        };
-    }
-    if let Ok(append_text) = std::env::var("VOXTYPE_APPEND_TEXT") {
-        config.output.append_text = Some(append_text);
-    }
-    if std::env::var("VOXTYPE_WTYPE_SHIFT_PREFIX")
-        .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
-        .unwrap_or(false)
-    {
-        config.output.wtype_shift_prefix = true;
-    }
-    if let Ok(val) = std::env::var("VOXTYPE_AUTO_SUBMIT") {
-        config.output.auto_submit = parse_bool_env(&val);
-    }
-    if let Ok(val) = std::env::var("VOXTYPE_SHIFT_ENTER_NEWLINES") {
-        config.output.shift_enter_newlines = parse_bool_env(&val);
-    }
-    if let Ok(val) = std::env::var("VOXTYPE_PRE_TYPE_DELAY") {
-        if let Ok(n) = val.parse::<u32>() {
-            config.output.pre_type_delay_ms = n;
-        }
-    }
-    if let Ok(val) = std::env::var("VOXTYPE_TYPE_DELAY") {
-        if let Ok(n) = val.parse::<u32>() {
-            config.output.type_delay_ms = n;
-        }
-    }
-    if let Ok(val) = std::env::var("VOXTYPE_FALLBACK_TO_CLIPBOARD") {
-        config.output.fallback_to_clipboard = parse_bool_env(&val);
-    }
-    if let Ok(val) = std::env::var("VOXTYPE_KEEP_UNDELIVERED_TEXT") {
-        config.output.keep_undelivered_text = parse_bool_env(&val);
-    }
-    if let Ok(val) = std::env::var("VOXTYPE_SPOKEN_PUNCTUATION") {
-        config.text.spoken_punctuation = parse_bool_env(&val);
-    }
-    if let Ok(val) = std::env::var("VOXTYPE_MEETING_ANNOUNCE_RECORDING") {
-        config.meeting.announce_recording = parse_bool_env(&val);
-    }
-    if let Ok(voice) = std::env::var("VOXTYPE_MEETING_ANNOUNCEMENT_VOICE") {
-        config.meeting.announcement_voice = voice.trim().to_lowercase();
-    }
-    if let Ok(val) = std::env::var("VOXTYPE_MEETING_ANNOUNCEMENT_VOLUME") {
-        match crate::meeting::announce::parse_volume(&val) {
-            Ok(volume) => config.meeting.announcement_volume = volume,
-            Err(e) => tracing::warn!("Ignoring VOXTYPE_MEETING_ANNOUNCEMENT_VOLUME: {}", e),
-        }
-    }
-    if let Ok(path) = std::env::var("VOXTYPE_MEETING_ANNOUNCEMENT_FILE") {
-        config.meeting.announcement_file = Some(path).filter(|p| !p.trim().is_empty());
-    }
-    if let Ok(val) = std::env::var("VOXTYPE_LARD_DISFLUENCY") {
-        config.text.lard_disfluency = parse_bool_env(&val);
-    }
-    if let Some(path) = std::env::var_os("VOXTYPE_LARD_MODEL_PATH") {
-        config.text.lard_model_path = Some(path.into());
-    }
-    if let Ok(language) = std::env::var("VOXTYPE_TEXT_LANGUAGE") {
-        if let Err(message) = config.text.set_language(&language) {
-            tracing::warn!("VOXTYPE_TEXT_LANGUAGE is ignored: {message}");
-        }
-    }
-    if let Ok(val) = std::env::var("VOXTYPE_PUNCTUATION_CASING") {
-        config.text.punctuation_casing = parse_bool_env(&val);
-    }
-    if let Ok(value) = std::env::var("VOXTYPE_DRIVER_ORDER") {
-        match parse_driver_order_env(&value) {
-            Ok(order) => config.output.driver_order = Some(order),
-            Err(e) => tracing::warn!("VOXTYPE_DRIVER_ORDER is ignored: {}", e),
-        }
-    }
-    if let Ok(keys) = std::env::var("VOXTYPE_PASTE_KEYS") {
-        config.output.paste_keys = Some(keys);
-    }
-    if let Ok(keys) = std::env::var("VOXTYPE_PASTE_KEYS_TERMINAL") {
-        config.output.paste_keys_terminal = Some(keys);
-    }
-    if let Ok(layout) = std::env::var("VOXTYPE_DOTOOL_XKB_LAYOUT") {
-        config.output.dotool_xkb_layout = Some(layout);
-    }
-    if let Ok(variant) = std::env::var("VOXTYPE_DOTOOL_XKB_VARIANT") {
-        config.output.dotool_xkb_variant = Some(variant);
-    }
-    if let Ok(layout) = std::env::var("VOXTYPE_EITYPE_XKB_LAYOUT") {
-        config.output.eitype_xkb_layout = Some(layout);
-    }
-    if let Ok(variant) = std::env::var("VOXTYPE_EITYPE_XKB_VARIANT") {
-        config.output.eitype_xkb_variant = Some(variant);
-    }
-
-    // Remote whisper
-    if let Ok(endpoint) = std::env::var("VOXTYPE_REMOTE_ENDPOINT") {
-        config.whisper.remote_endpoint = Some(endpoint);
-    }
-    if let Ok(key) = std::env::var("VOXTYPE_WHISPER_API_KEY") {
-        config.whisper.remote_api_key = Some(key);
-    }
-
-    // Soniox
-    if let Ok(key) = std::env::var("SONIOX_API_KEY") {
-        config
-            .soniox
-            .get_or_insert_with(SonioxConfig::default)
-            .api_key = Some(key);
-    }
-    if let Ok(region) = std::env::var("VOXTYPE_SONIOX_REGION") {
-        config
-            .soniox
-            .get_or_insert_with(SonioxConfig::default)
-            .region = region;
-    }
-    if let Ok(val) = std::env::var("VOXTYPE_RESTORE_CLIPBOARD") {
-        config.output.restore_clipboard = parse_bool_env(&val);
-    }
-    if let Ok(val) = std::env::var("VOXTYPE_RESTORE_CLIPBOARD_DELAY_MS") {
-        if let Ok(ms) = val.parse::<u32>() {
-            config.output.restore_clipboard_delay_ms = ms;
-        }
-    }
-    if let Ok(val) = std::env::var("VOXTYPE_SMART_AUTO_SUBMIT") {
-        config.text.smart_auto_submit = parse_bool_env(&val);
-    }
-    if let Ok(val) = std::env::var("VOXTYPE_FILTER_FILLERS") {
-        config.text.filter_filler_words = parse_bool_env(&val);
-    }
-    if let Ok(val) = std::env::var("VOXTYPE_COLLAPSE_RESTARTS") {
-        config.text.collapse_restarts = parse_bool_env(&val);
-    }
-    if let Ok(val) = std::env::var("VOXTYPE_REPAIR_SENTENCE_BREAKS") {
-        config.text.repair_sentence_breaks = parse_bool_env(&val);
-    }
-    if let Ok(val) = std::env::var("VOXTYPE_FORMAT_NUMBERS") {
-        config.text.format_numbers = parse_bool_env(&val);
-    }
+    apply_env_overrides(&mut config, &Env::new(&|name| std::env::var_os(name)));
 
     Ok(config)
 }
@@ -526,7 +246,328 @@ pub fn save_config(config: &Config, path: &Path) -> Result<(), VoxtypeError> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::OutputMode;
     use super::*;
+
+    /// An environment holding only `vars`.
+    fn env_of(vars: &[(&str, &str)]) -> Config {
+        let vars: Vec<(String, OsString)> = vars
+            .iter()
+            .map(|(k, v)| (k.to_string(), OsString::from(v)))
+            .collect();
+        let lookup = move |name: &str| vars.iter().find(|(k, _)| k == name).map(|(_, v)| v.clone());
+        let mut config = Config::default();
+        apply_env_overrides(&mut config, &Env::new(&lookup));
+        config
+    }
+
+    /// How one variable is checked: a boolean is set both ways, so the
+    /// check holds whatever the default is; any other value is set once.
+    enum Case {
+        Flag(&'static str, fn(&Config) -> bool),
+        Value(&'static str, &'static str, fn(&Config) -> bool),
+    }
+
+    fn env_cases() -> Vec<Case> {
+        use super::super::{LanguageConfig, OutputDriver, TranscriptionEngine};
+        use Case::{Flag, Value};
+        vec![
+            Flag("VOXTYPE_TRAY_ENABLED", |c| c.tray.enabled),
+            Flag("VOXTYPE_OMARCHY_LINK_SETTINGS_PLUGIN", |c| {
+                c.omarchy.link_settings_plugin
+            }),
+            Flag("VOXTYPE_STREAMING_RECOVERY", |c| {
+                c.streaming_recovery.as_ref().unwrap().enabled
+            }),
+            Value("VOXTYPE_STREAMING_STOP_TIMEOUT_SECS", "500", |c| {
+                c.streaming_recovery.as_ref().unwrap().stop_timeout_secs == 120
+            }),
+            Flag("VOXTYPE_HISTORY_ENABLED", |c| c.history.enabled),
+            Flag("VOXTYPE_HISTORY_PAUSED", |c| c.history.paused),
+            Value("VOXTYPE_HISTORY_RETENTION_DAYS", " 45 ", |c| {
+                c.history.retention_days == 45
+            }),
+            Value("VOXTYPE_HISTORY_EXCLUDE_APPS", "firefox, slack", |c| {
+                c.history.exclude_apps == super::super::parse_history_app_list("firefox, slack")
+            }),
+            Flag("VOXTYPE_HISTORY_RECORD_APP", |c| c.history.record_app),
+            Flag("VOXTYPE_HISTORY_RECORD_WINDOW_TITLE", |c| {
+                c.history.record_window_title
+            }),
+            Value("VOXTYPE_HOTKEY", "F13", |c| c.hotkey.key == "F13"),
+            Flag("VOXTYPE_HOTKEY_ENABLED", |c| c.hotkey.enabled),
+            Value("VOXTYPE_CANCEL_KEY", "ESC", |c| {
+                c.hotkey.cancel_key.as_deref() == Some("ESC")
+            }),
+            Value("VOXTYPE_PASTE_LAST_KEY", "F14", |c| {
+                c.hotkey.paste_last_key.as_deref() == Some("F14")
+            }),
+            Value("VOXTYPE_MODEL", "tiny.en", |c| c.whisper.model == "tiny.en"),
+            Value("VOXTYPE_ENGINE", "parakeet", |c| {
+                c.engine == TranscriptionEngine::Parakeet
+            }),
+            Value("VOXTYPE_LANGUAGE", "fr", |c| {
+                c.whisper.language == LanguageConfig::from_comma_separated("fr")
+            }),
+            Value("VOXTYPE_GGUF_MODEL", "custom.gguf", |c| {
+                c.gguf.as_ref().unwrap().model == "custom.gguf"
+            }),
+            Value("VOXTYPE_GGUF_ARCHITECTURE", "parakeet", |c| {
+                c.gguf.as_ref().unwrap().architecture == "parakeet"
+            }),
+            Value("VOXTYPE_GGUF_LANGUAGE", "de", |c| {
+                c.gguf.as_ref().unwrap().language == "de"
+            }),
+            Value("VOXTYPE_GGUF_BACKEND", "vulkan", |c| {
+                c.gguf.as_ref().unwrap().gguf_backend == "vulkan"
+            }),
+            Value("VOXTYPE_GGUF_THREADS", "3", |c| {
+                c.gguf.as_ref().unwrap().threads == Some(3)
+            }),
+            Flag("VOXTYPE_GGUF_ON_DEMAND_LOADING", |c| {
+                c.gguf.as_ref().unwrap().on_demand_loading
+            }),
+            Flag("VOXTYPE_GGUF_STREAMING", |c| {
+                c.gguf.as_ref().unwrap().streaming
+            }),
+            Flag("VOXTYPE_TRANSLATE", |c| c.whisper.translate),
+            Value("VOXTYPE_THREADS", "5", |c| c.whisper.threads == Some(5)),
+            Flag("VOXTYPE_GPU_ISOLATION", |c| c.whisper.gpu_isolation),
+            Value("VOXTYPE_GPU_DEVICE", "1", |c| {
+                c.whisper.gpu_device == Some(1)
+            }),
+            Flag("VOXTYPE_FLASH_ATTENTION", |c| c.whisper.flash_attention),
+            Flag("VOXTYPE_ON_DEMAND_LOADING", |c| c.whisper.on_demand_loading),
+            Value("VOXTYPE_OPENVINO_DIR", "/opt/openvino", |c| {
+                c.openvino.as_ref().unwrap().openvino_dir.as_deref() == Some("/opt/openvino")
+            }),
+            Value("VOXTYPE_REMOTE_ENDPOINT", "http://stt.local:8080", |c| {
+                c.whisper.remote_endpoint.as_deref() == Some("http://stt.local:8080")
+            }),
+            Value("VOXTYPE_WHISPER_API_KEY", "sk-test", |c| {
+                c.whisper.remote_api_key.as_deref() == Some("sk-test")
+            }),
+            Value("VOXTYPE_AUDIO_DEVICE", "hw:1", |c| c.audio.device == "hw:1"),
+            Value("VOXTYPE_MAX_DURATION_SECS", "42", |c| {
+                c.audio.max_duration_secs == 42
+            }),
+            Flag("VOXTYPE_AUDIO_FEEDBACK", |c| c.audio.feedback.enabled),
+            Flag("VOXTYPE_KEEP_FAILED_RECORDINGS", |c| {
+                c.audio.keep_failed_recordings
+            }),
+            Flag("VOXTYPE_PAUSE_MEDIA", |c| c.audio.pause_media),
+            Flag("VOXTYPE_DUCK_MEDIA", |c| c.audio.duck_media),
+            Value("VOXTYPE_DUCK_MEDIA_VOLUME_PERCENT", "200", |c| {
+                c.audio.duck_media_volume_percent == 150
+            }),
+            Value("VOXTYPE_DUCK_MEDIA_FADE_MS", "321", |c| {
+                c.audio.duck_media_fade_ms == 321
+            }),
+            Flag("VOXTYPE_DEAD_INPUT_DETECTION", |c| {
+                c.audio.dead_input.enabled
+            }),
+            Value("VOXTYPE_DEAD_INPUT_WINDOW_MS", "1234", |c| {
+                c.audio.dead_input.window_ms == 1234
+            }),
+            Value("VOXTYPE_DEAD_INPUT_THRESHOLD_DBFS", "-55.5", |c| {
+                c.audio.dead_input.threshold_dbfs == -55.5
+            }),
+            Value("VOXTYPE_OUTPUT_MODE", "Paste", |c| {
+                c.output.mode == OutputMode::Paste
+            }),
+            Value("VOXTYPE_APPEND_TEXT", " ", |c| {
+                c.output.append_text.as_deref() == Some(" ")
+            }),
+            Value("VOXTYPE_WTYPE_SHIFT_PREFIX", "true", |c| {
+                c.output.wtype_shift_prefix
+            }),
+            Flag("VOXTYPE_AUTO_SUBMIT", |c| c.output.auto_submit),
+            Flag("VOXTYPE_SHIFT_ENTER_NEWLINES", |c| {
+                c.output.shift_enter_newlines
+            }),
+            Value("VOXTYPE_PRE_TYPE_DELAY", "77", |c| {
+                c.output.pre_type_delay_ms == 77
+            }),
+            Value("VOXTYPE_TYPE_DELAY", "9", |c| c.output.type_delay_ms == 9),
+            Flag("VOXTYPE_FALLBACK_TO_CLIPBOARD", |c| {
+                c.output.fallback_to_clipboard
+            }),
+            Flag("VOXTYPE_KEEP_UNDELIVERED_TEXT", |c| {
+                c.output.keep_undelivered_text
+            }),
+            Value("VOXTYPE_DRIVER_ORDER", "dotool, clipboard", |c| {
+                c.output.driver_order.as_deref()
+                    == Some(&[OutputDriver::Dotool, OutputDriver::Clipboard][..])
+            }),
+            Value("VOXTYPE_PASTE_KEYS", "ctrl+v", |c| {
+                c.output.paste_keys.as_deref() == Some("ctrl+v")
+            }),
+            Value("VOXTYPE_PASTE_KEYS_TERMINAL", "ctrl+shift+v", |c| {
+                c.output.paste_keys_terminal.as_deref() == Some("ctrl+shift+v")
+            }),
+            Value("VOXTYPE_DOTOOL_XKB_LAYOUT", "de", |c| {
+                c.output.dotool_xkb_layout.as_deref() == Some("de")
+            }),
+            Value("VOXTYPE_DOTOOL_XKB_VARIANT", "nodeadkeys", |c| {
+                c.output.dotool_xkb_variant.as_deref() == Some("nodeadkeys")
+            }),
+            Value("VOXTYPE_EITYPE_XKB_LAYOUT", "ru", |c| {
+                c.output.eitype_xkb_layout.as_deref() == Some("ru")
+            }),
+            Value("VOXTYPE_EITYPE_XKB_VARIANT", "phonetic", |c| {
+                c.output.eitype_xkb_variant.as_deref() == Some("phonetic")
+            }),
+            Flag("VOXTYPE_RESTORE_CLIPBOARD", |c| c.output.restore_clipboard),
+            Value("VOXTYPE_RESTORE_CLIPBOARD_DELAY_MS", "555", |c| {
+                c.output.restore_clipboard_delay_ms == 555
+            }),
+            Flag("VOXTYPE_SPOKEN_PUNCTUATION", |c| c.text.spoken_punctuation),
+            Flag("VOXTYPE_LARD_DISFLUENCY", |c| c.text.lard_disfluency),
+            Value("VOXTYPE_LARD_MODEL_PATH", "/models/lard.onnx", |c| {
+                c.text.lard_model_path.as_deref() == Some(Path::new("/models/lard.onnx"))
+            }),
+            Value("VOXTYPE_TEXT_LANGUAGE", "de", |c| c.text.language == "de"),
+            Flag("VOXTYPE_PUNCTUATION_CASING", |c| c.text.punctuation_casing),
+            Flag("VOXTYPE_SMART_AUTO_SUBMIT", |c| c.text.smart_auto_submit),
+            Flag("VOXTYPE_FILTER_FILLERS", |c| c.text.filter_filler_words),
+            Flag("VOXTYPE_COLLAPSE_RESTARTS", |c| c.text.collapse_restarts),
+            Flag("VOXTYPE_REPAIR_SENTENCE_BREAKS", |c| {
+                c.text.repair_sentence_breaks
+            }),
+            Flag("VOXTYPE_FORMAT_NUMBERS", |c| c.text.format_numbers),
+            Flag("VOXTYPE_MEETING_ANNOUNCE_RECORDING", |c| {
+                c.meeting.announce_recording
+            }),
+            Value("VOXTYPE_MEETING_ANNOUNCEMENT_VOICE", " Alba ", |c| {
+                c.meeting.announcement_voice == "alba"
+            }),
+            Value("VOXTYPE_MEETING_ANNOUNCEMENT_VOLUME", "0.5", |c| {
+                c.meeting.announcement_volume == 0.5
+            }),
+            Value(
+                "VOXTYPE_MEETING_ANNOUNCEMENT_FILE",
+                "/tmp/notice.wav",
+                |c| c.meeting.announcement_file.as_deref() == Some("/tmp/notice.wav"),
+            ),
+            Value("SONIOX_API_KEY", "secret", |c| {
+                c.soniox.as_ref().unwrap().api_key.as_deref() == Some("secret")
+            }),
+            Value("VOXTYPE_SONIOX_REGION", "eu", |c| {
+                c.soniox.as_ref().unwrap().region == "eu"
+            }),
+        ]
+    }
+
+    fn case_name(case: &Case) -> &'static str {
+        match case {
+            Case::Flag(name, _) | Case::Value(name, _, _) => name,
+        }
+    }
+
+    #[test]
+    fn every_env_var_applies_to_its_field() {
+        for case in env_cases() {
+            match case {
+                Case::Flag(name, read) => {
+                    for (value, want) in [("1", true), ("TRUE", true), ("0", false), ("no", false)]
+                    {
+                        let config = env_of(&[(name, value)]);
+                        assert_eq!(read(&config), want, "{name}={value:?}");
+                    }
+                }
+                Case::Value(name, value, holds) => {
+                    assert!(holds(&env_of(&[(name, value)])), "{name}={value:?}");
+                }
+            }
+        }
+    }
+
+    /// Every variable a section reads is in the table above, so a new one
+    /// fails here until it has a case.
+    #[test]
+    fn every_env_var_read_has_a_case() {
+        let sources = [
+            include_str!("root.rs"),
+            include_str!("streaming.rs"),
+            include_str!("history.rs"),
+            include_str!("hotkey.rs"),
+            include_str!("whisper.rs"),
+            include_str!("engines/gguf.rs"),
+            include_str!("engines/openvino.rs"),
+            include_str!("engines/soniox.rs"),
+            include_str!("audio.rs"),
+            include_str!("output.rs"),
+            include_str!("text.rs"),
+            include_str!("meeting.rs"),
+        ];
+        let mut read = std::collections::BTreeSet::new();
+        for source in sources {
+            for prefix in ["env.var(\"", "env.var_os(\"", ".var(\""] {
+                for (i, _) in source.match_indices(prefix) {
+                    let rest = &source[i + prefix.len()..];
+                    read.insert(&rest[..rest.find('"').unwrap()]);
+                }
+            }
+        }
+        let covered: std::collections::BTreeSet<&str> = env_cases().iter().map(case_name).collect();
+        assert_eq!(read, covered);
+    }
+
+    #[test]
+    fn optional_sections_appear_only_when_their_variables_are_set() {
+        let config = env_of(&[]);
+        assert!(config.streaming_recovery.is_none());
+        assert!(config.gguf.is_none());
+        assert!(config.openvino.is_none());
+        assert!(config.soniox.is_none());
+    }
+
+    #[test]
+    fn unparseable_numbers_leave_the_default() {
+        let default = Config::default();
+        let config = env_of(&[
+            ("VOXTYPE_THREADS", "many"),
+            ("VOXTYPE_MAX_DURATION_SECS", "-1"),
+            ("VOXTYPE_HISTORY_RETENTION_DAYS", "a week"),
+            ("VOXTYPE_ENGINE", "bogus"),
+        ]);
+        assert_eq!(config.whisper.threads, default.whisper.threads);
+        assert_eq!(
+            config.audio.max_duration_secs,
+            default.audio.max_duration_secs
+        );
+        assert_eq!(
+            config.history.retention_days,
+            default.history.retention_days
+        );
+        assert_eq!(config.engine, default.engine);
+    }
+
+    /// The engine is chosen before its language is applied, and the GGUF
+    /// language variable still wins over `VOXTYPE_LANGUAGE` (#860).
+    #[test]
+    fn engine_then_language_then_engine_specific_language() {
+        let config = env_of(&[("VOXTYPE_ENGINE", "gguf"), ("VOXTYPE_LANGUAGE", "fr")]);
+        assert_eq!(config.gguf.as_ref().unwrap().language, "fr");
+        let config = env_of(&[
+            ("VOXTYPE_ENGINE", "gguf"),
+            ("VOXTYPE_LANGUAGE", "fr"),
+            ("VOXTYPE_GGUF_LANGUAGE", "de"),
+        ]);
+        assert_eq!(config.gguf.as_ref().unwrap().language, "de");
+    }
+
+    /// The real environment is read through `std::env::var`, so a value
+    /// that is not Unicode is ignored, and `var_os` keeps it for paths.
+    #[test]
+    fn non_unicode_values_are_ignored_except_for_paths() {
+        use std::os::unix::ffi::OsStringExt;
+        let bad = OsString::from_vec(vec![0x66, 0xff, 0x6f]);
+        let lookup = move |_: &str| Some(bad.clone());
+        let env = Env::new(&lookup);
+        assert_eq!(env.var("VOXTYPE_HOTKEY"), None);
+        assert!(env.var_os("VOXTYPE_LARD_MODEL_PATH").is_some());
+    }
 
     #[test]
     fn driver_order_env_parses_like_the_cli_flag() {

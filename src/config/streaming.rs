@@ -131,6 +131,24 @@ impl StreamingConfig {
     }
 }
 
+impl StreamingRecoveryConfig {
+    /// Apply `VOXTYPE_*` environment overrides, creating the section only
+    /// when one of its variables is set.
+    pub(crate) fn apply_env(slot: &mut Option<Self>, env: &crate::config::load::Env) {
+        if let Some(value) = env.var("VOXTYPE_STREAMING_RECOVERY") {
+            slot.get_or_insert_with(Default::default).enabled =
+                crate::config::load::parse_bool_env(&value);
+        }
+        if let Some(value) = env.var("VOXTYPE_STREAMING_STOP_TIMEOUT_SECS") {
+            if let Ok(timeout_secs) = value.parse::<u64>() {
+                // Same range as --streaming-stop-timeout-secs and `config set`.
+                slot.get_or_insert_with(Default::default).stop_timeout_secs =
+                    timeout_secs.clamp(1, 120);
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

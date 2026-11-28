@@ -221,3 +221,52 @@ impl Default for AudioFeedbackConfig {
         }
     }
 }
+
+impl AudioConfig {
+    /// Apply `VOXTYPE_*` environment overrides to this section.
+    pub(crate) fn apply_env(&mut self, env: &crate::config::load::Env) {
+        if let Some(device) = env.var("VOXTYPE_AUDIO_DEVICE") {
+            self.device = device;
+        }
+        if let Some(val) = env.var("VOXTYPE_MAX_DURATION_SECS") {
+            if let Ok(n) = val.parse::<u32>() {
+                self.max_duration_secs = n;
+            }
+        }
+        if let Some(val) = env.var("VOXTYPE_AUDIO_FEEDBACK") {
+            self.feedback.enabled = crate::config::load::parse_bool_env(&val);
+        }
+        if let Some(val) = env.var("VOXTYPE_KEEP_FAILED_RECORDINGS") {
+            self.keep_failed_recordings = crate::config::load::parse_bool_env(&val);
+        }
+        if let Some(val) = env.var("VOXTYPE_PAUSE_MEDIA") {
+            self.pause_media = crate::config::load::parse_bool_env(&val);
+        }
+        if let Some(val) = env.var("VOXTYPE_DUCK_MEDIA") {
+            self.duck_media = crate::config::load::parse_bool_env(&val);
+        }
+        if let Some(val) = env.var("VOXTYPE_DUCK_MEDIA_VOLUME_PERCENT") {
+            if let Ok(n) = val.parse::<u8>() {
+                self.duck_media_volume_percent = n.min(150);
+            }
+        }
+        if let Some(val) = env.var("VOXTYPE_DUCK_MEDIA_FADE_MS") {
+            if let Ok(n) = val.parse::<u32>() {
+                self.duck_media_fade_ms = n;
+            }
+        }
+        if let Some(val) = env.var("VOXTYPE_DEAD_INPUT_DETECTION") {
+            self.dead_input.enabled = crate::config::load::parse_bool_env(&val);
+        }
+        if let Some(val) = env.var("VOXTYPE_DEAD_INPUT_WINDOW_MS") {
+            if let Ok(window_ms) = val.parse::<u32>() {
+                self.dead_input.window_ms = window_ms;
+            }
+        }
+        if let Some(val) = env.var("VOXTYPE_DEAD_INPUT_THRESHOLD_DBFS") {
+            if let Ok(threshold) = val.parse::<f32>() {
+                self.dead_input.threshold_dbfs = threshold;
+            }
+        }
+    }
+}

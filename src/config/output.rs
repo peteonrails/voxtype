@@ -459,6 +459,84 @@ pub enum FileMode {
     Append,
 }
 
+impl OutputConfig {
+    /// Apply `VOXTYPE_*` environment overrides to this section.
+    pub(crate) fn apply_env(&mut self, env: &crate::config::load::Env) {
+        if let Some(mode) = env.var("VOXTYPE_OUTPUT_MODE") {
+            self.mode = match mode.to_lowercase().as_str() {
+                "clipboard" => OutputMode::Clipboard,
+                "paste" => OutputMode::Paste,
+                "file" => OutputMode::File,
+                _ => OutputMode::Type,
+            };
+        }
+        if let Some(append_text) = env.var("VOXTYPE_APPEND_TEXT") {
+            self.append_text = Some(append_text);
+        }
+        if env
+            .var("VOXTYPE_WTYPE_SHIFT_PREFIX")
+            .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+            .unwrap_or(false)
+        {
+            self.wtype_shift_prefix = true;
+        }
+        if let Some(val) = env.var("VOXTYPE_AUTO_SUBMIT") {
+            self.auto_submit = crate::config::load::parse_bool_env(&val);
+        }
+        if let Some(val) = env.var("VOXTYPE_SHIFT_ENTER_NEWLINES") {
+            self.shift_enter_newlines = crate::config::load::parse_bool_env(&val);
+        }
+        if let Some(val) = env.var("VOXTYPE_PRE_TYPE_DELAY") {
+            if let Ok(n) = val.parse::<u32>() {
+                self.pre_type_delay_ms = n;
+            }
+        }
+        if let Some(val) = env.var("VOXTYPE_TYPE_DELAY") {
+            if let Ok(n) = val.parse::<u32>() {
+                self.type_delay_ms = n;
+            }
+        }
+        if let Some(val) = env.var("VOXTYPE_FALLBACK_TO_CLIPBOARD") {
+            self.fallback_to_clipboard = crate::config::load::parse_bool_env(&val);
+        }
+        if let Some(val) = env.var("VOXTYPE_KEEP_UNDELIVERED_TEXT") {
+            self.keep_undelivered_text = crate::config::load::parse_bool_env(&val);
+        }
+        if let Some(value) = env.var("VOXTYPE_DRIVER_ORDER") {
+            match crate::config::load::parse_driver_order_env(&value) {
+                Ok(order) => self.driver_order = Some(order),
+                Err(e) => tracing::warn!("VOXTYPE_DRIVER_ORDER is ignored: {}", e),
+            }
+        }
+        if let Some(keys) = env.var("VOXTYPE_PASTE_KEYS") {
+            self.paste_keys = Some(keys);
+        }
+        if let Some(keys) = env.var("VOXTYPE_PASTE_KEYS_TERMINAL") {
+            self.paste_keys_terminal = Some(keys);
+        }
+        if let Some(layout) = env.var("VOXTYPE_DOTOOL_XKB_LAYOUT") {
+            self.dotool_xkb_layout = Some(layout);
+        }
+        if let Some(variant) = env.var("VOXTYPE_DOTOOL_XKB_VARIANT") {
+            self.dotool_xkb_variant = Some(variant);
+        }
+        if let Some(layout) = env.var("VOXTYPE_EITYPE_XKB_LAYOUT") {
+            self.eitype_xkb_layout = Some(layout);
+        }
+        if let Some(variant) = env.var("VOXTYPE_EITYPE_XKB_VARIANT") {
+            self.eitype_xkb_variant = Some(variant);
+        }
+        if let Some(val) = env.var("VOXTYPE_RESTORE_CLIPBOARD") {
+            self.restore_clipboard = crate::config::load::parse_bool_env(&val);
+        }
+        if let Some(val) = env.var("VOXTYPE_RESTORE_CLIPBOARD_DELAY_MS") {
+            if let Ok(ms) = val.parse::<u32>() {
+                self.restore_clipboard_delay_ms = ms;
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

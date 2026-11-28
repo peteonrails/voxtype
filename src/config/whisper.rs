@@ -365,6 +365,45 @@ fn default_whisper_model() -> String {
     "base.en".to_string()
 }
 
+impl WhisperConfig {
+    /// Apply `VOXTYPE_*` environment overrides to this section.
+    pub(crate) fn apply_env(&mut self, env: &crate::config::load::Env) {
+        if let Some(model) = env.var("VOXTYPE_MODEL") {
+            self.model = model;
+        }
+        if let Some(val) = env.var("VOXTYPE_TRANSLATE") {
+            self.translate = crate::config::load::parse_bool_env(&val);
+        }
+        if let Some(val) = env.var("VOXTYPE_THREADS") {
+            if let Ok(n) = val.parse::<usize>() {
+                self.threads = Some(n);
+            }
+        }
+        if let Some(val) = env.var("VOXTYPE_GPU_ISOLATION") {
+            self.gpu_isolation = crate::config::load::parse_bool_env(&val);
+        }
+        if let Some(val) = env.var("VOXTYPE_GPU_DEVICE") {
+            if let Ok(n) = val.parse::<i32>() {
+                self.gpu_device = Some(n);
+            }
+        }
+        if let Some(val) = env.var("VOXTYPE_FLASH_ATTENTION") {
+            self.flash_attention = crate::config::load::parse_bool_env(&val);
+        }
+        if let Some(val) = env.var("VOXTYPE_ON_DEMAND_LOADING") {
+            self.on_demand_loading = crate::config::load::parse_bool_env(&val);
+        }
+
+        // Remote whisper
+        if let Some(endpoint) = env.var("VOXTYPE_REMOTE_ENDPOINT") {
+            self.remote_endpoint = Some(endpoint);
+        }
+        if let Some(key) = env.var("VOXTYPE_WHISPER_API_KEY") {
+            self.remote_api_key = Some(key);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

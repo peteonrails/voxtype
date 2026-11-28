@@ -1088,6 +1088,41 @@ impl Config {
     }
 }
 
+impl TrayConfig {
+    /// Apply `VOXTYPE_*` environment overrides to this section.
+    pub(crate) fn apply_env(&mut self, env: &crate::config::load::Env) {
+        if let Some(value) = env.var("VOXTYPE_TRAY_ENABLED") {
+            self.enabled = crate::config::load::parse_bool_env(&value);
+        }
+    }
+}
+
+impl OmarchyConfig {
+    /// Apply `VOXTYPE_*` environment overrides to this section.
+    pub(crate) fn apply_env(&mut self, env: &crate::config::load::Env) {
+        if let Some(value) = env.var("VOXTYPE_OMARCHY_LINK_SETTINGS_PLUGIN") {
+            self.link_settings_plugin = crate::config::load::parse_bool_env(&value);
+        }
+    }
+}
+
+impl Config {
+    /// Apply `VOXTYPE_ENGINE` and then `VOXTYPE_LANGUAGE`, which sets the
+    /// language of the engine chosen here. Runs before the engine-specific
+    /// variables so `VOXTYPE_GGUF_LANGUAGE` still wins for GGUF (#860).
+    pub(crate) fn apply_engine_env(&mut self, env: &crate::config::load::Env) {
+        if let Some(engine) = env.var("VOXTYPE_ENGINE") {
+            match engine.parse::<TranscriptionEngine>() {
+                Ok(e) => self.engine = e,
+                Err(_) => tracing::warn!("Unknown VOXTYPE_ENGINE value: {}", engine),
+            }
+        }
+        if let Some(lang) = env.var("VOXTYPE_LANGUAGE") {
+            self.apply_language_override(&lang, "VOXTYPE_LANGUAGE");
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::hotkey::default_hotkey_key;
