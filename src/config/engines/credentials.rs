@@ -6,7 +6,8 @@
 //! 1. `VOXTYPE_<ENGINE>_API_KEY`, then the provider's usual variable;
 //! 2. the file named by `<engine>.api_key_file`;
 //! 3. `$CREDENTIALS_DIRECTORY/voxtype-<engine>-api-key`, a systemd
-//!    credential (`LoadCredential=` in the user service);
+//!    credential (`LoadCredential=` in the user service), or the name in
+//!    [`KeySpec::credential`];
 //! 4. `$XDG_CONFIG_HOME/voxtype/keys/<engine>` (or
 //!    `~/.config/voxtype/keys/<engine>`), the default key file.
 //!
@@ -28,13 +29,17 @@ pub struct KeySpec {
     /// Provider name for messages, such as "Deepgram".
     pub provider: &'static str,
     /// The engine's config table, such as "deepgram". It also names the
-    /// systemd credential (`voxtype-<section>-api-key`) and the default key
-    /// file (`keys/<section>`).
+    /// default key file (`keys/<section>`) and, unless `credential` says
+    /// otherwise, the systemd credential (`voxtype-<section>-api-key`).
     pub section: &'static str,
     /// Environment variables holding the key itself, in the order they are
     /// read. The voxtype-prefixed name comes first so it can override a
     /// provider variable that other tools also read.
     pub env_vars: &'static [&'static str],
+    /// The systemd credential's name when the derived
+    /// `voxtype-<section>-api-key` does not fit. Engines leave it `None`;
+    /// the local API sets `voxtype-local-api-key` for section `local-api`.
+    pub credential: Option<&'static str>,
 }
 
 /// Where a key came from. Names the source, never holds the key.
@@ -190,11 +195,20 @@ impl KeySpec {
         })
     }
 
-    /// `$CREDENTIALS_DIRECTORY/voxtype-<section>-api-key`, when systemd set
-    /// the directory.
+    /// The systemd credential's name: `credential` when set, otherwise
+    /// `voxtype-<section>-api-key`.
+    pub fn credential_name(&self) -> String {
+        match self.credential {
+            Some(name) => name.to_string(),
+            None => format!("voxtype-{}-api-key", self.section),
+        }
+    }
+
+    /// `$CREDENTIALS_DIRECTORY/<credential name>`, when systemd set the
+    /// directory.
     pub fn credential_path(&self, env: &impl Fn(&str) -> Option<String>) -> Option<PathBuf> {
         let dir = env("CREDENTIALS_DIRECTORY").filter(|dir| !dir.trim().is_empty())?;
-        Some(PathBuf::from(dir).join(format!("voxtype-{}-api-key", self.section)))
+        Some(PathBuf::from(dir).join(self.credential_name()))
     }
 
     /// `$XDG_CONFIG_HOME/voxtype/keys/<section>`, or under `~/.config` when
@@ -278,6 +292,7 @@ mod tests {
         provider: "Example",
         section: "example",
         env_vars: &["VOXTYPE_EXAMPLE_API_KEY", "EXAMPLE_API_KEY"],
+        credential: None,
     };
 
     /// A scratch home with a config directory, credentials directory and
@@ -356,6 +371,33 @@ mod tests {
         let key = SPEC.resolve_with(None, s.env(&[])).unwrap();
         assert_eq!(key.expose(), "default-key");
         assert_eq!(key.source, KeySource::Default(s.path(DEFAULT)));
+    }
+
+    #[test]
+    fn a_credential_name_override_replaces_the_derived_one() {
+        let local = KeySpec {
+            provider: "local",
+            section: "local-api",
+            env_vars: &["VOXTYPE_LOCAL_API_KEY"],
+            credential: Some("voxtype-local-api-key"),
+        };
+        assert_eq!(SPEC.credential_name(), "voxtype-example-api-key");
+        assert_eq!(local.credential_name(), "voxtype-local-api-key");
+
+        let s = Scratch::new();
+        s.write("creds/voxtype-local-api-api-key", "derived-key");
+        s.write("creds/voxtype-local-api-key", "override-key");
+        let key = local.resolve_with(None, s.env(&[])).unwrap();
+        assert_eq!(key.expose(), "override-key");
+        assert_eq!(
+            key.source,
+            KeySource::Credential(s.path("creds/voxtype-local-api-key"))
+        );
+        // The default key file still follows the section.
+        std::fs::remove_file(s.path("creds/voxtype-local-api-key")).unwrap();
+        s.write("config/voxtype/keys/local-api", "default-key");
+        let key = local.resolve_with(None, s.env(&[])).unwrap();
+        assert_eq!(key.expose(), "default-key");
     }
 
     #[test]
