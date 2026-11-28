@@ -10955,4 +10955,171 @@ while True:
         // A bare SIGUSR1 carries no stamp and keeps working.
         assert!(!daemon.start_request_predates_idle(None));
     }
+
+    /// Appends every string it is asked to type, so a test can see text
+    /// typed twice (the daemon's other `RecordingOutput` keeps only the
+    /// last string).
+    struct AppendingOutput(Arc<std::sync::Mutex<Vec<String>>>);
+
+    #[async_trait::async_trait]
+    impl TextOutput for AppendingOutput {
+        async fn output(&self, text: &str) -> std::result::Result<(), crate::error::OutputError> {
+            self.0.lock().unwrap().push(text.to_string());
+            Ok(())
+        }
+        async fn is_available(&self) -> bool {
+            true
+        }
+        fn name(&self) -> &'static str {
+            "appending"
+        }
+    }
+
+    /// #498: a toggle-mode streaming dictation that runs into
+    /// `max_duration_secs` was reported to type everything it had already
+    /// typed a second time. Replays the run loop's timeout branch for a
+    /// streaming session (minus its desktop notification) between the
+    /// segments a backend typed live, a trailing Final from the backend's
+    /// flush and its `Ended`, and checks each segment reaches the output
+    /// exactly once and no batch transcription starts behind it.
+    #[tokio::test]
+    async fn streaming_hard_cap_types_each_segment_once() {
+        let scratch = TempDir::new().unwrap();
+        if !crate::test_support::own_process(
+            "daemon::tests::streaming_hard_cap_types_each_segment_once",
+            |child| {
+                child
+                    .env("HOME", scratch.path())
+                    .env("XDG_RUNTIME_DIR", scratch.path().join("runtime"))
+                    .env("XDG_STATE_HOME", scratch.path().join("state"))
+                    .env("XDG_CONFIG_HOME", scratch.path().join("config"))
+                    .env("XDG_DATA_HOME", scratch.path().join("data"))
+                    .env_remove("DBUS_SESSION_BUS_ADDRESS")
+                    .env_remove("WAYLAND_DISPLAY")
+                    .env_remove("DISPLAY");
+            },
+        ) {
+            return;
+        }
+
+        let batch_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let fake = Arc::new(FakeStreamingTranscriber {
+            mode: FakeStreamingMode::NeverEndsAfterStop,
+            recovered_text: "must not be used",
+            batch_calls: batch_calls.clone(),
+        });
+        let config = Config {
+            engine: TranscriptionEngine::Soniox,
+            audio: crate::config::AudioConfig {
+                max_duration_secs: 60,
+                feedback: crate::config::AudioFeedbackConfig {
+                    enabled: false,
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            vad: crate::config::VadConfig {
+                enabled: false,
+                ..Default::default()
+            },
+            state_file: None,
+            output: crate::config::OutputConfig {
+                mode: OutputMode::Type,
+                fallback_to_clipboard: false,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut daemon = Daemon::new(config, None);
+        daemon.transcriber_preloaded = Some(fake.clone());
+
+        let (samples_tx, samples_rx) = tokio::sync::mpsc::channel(1);
+        let mut streaming_handle = Some(fake.start_stream(samples_rx).unwrap());
+        let mut state = State::Streaming {
+            // Past the cap, as the run loop sees it when the branch fires.
+            started_at: Instant::now() - Duration::from_secs(65),
+            model_override: None,
+            partial_buffer: String::new(),
+            finalized_text: String::new(),
+            typed_chars: 0,
+            file_output_path: None,
+        };
+        let typed = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let mut streaming_chain: Option<Vec<Box<dyn TextOutput>>> =
+            Some(vec![Box::new(AppendingOutput(typed.clone()))]);
+        let mut streaming_session = Some(StreamingSession::new());
+        let mut capture: Option<Box<dyn AudioCapture>> =
+            Some(Box::new(FakeCapture(Some(recovery_samples()))));
+
+        // What the event pump's Final arm does for each live segment.
+        let live = ["First segment. ", "Second segment. ", "Third segment. "];
+        for text in live {
+            daemon
+                .commit_live_test_segment(&mut streaming_session, &streaming_chain, text)
+                .await;
+        }
+
+        // The run loop's timeout branch for a streaming session.
+        assert!(state
+            .recording_duration()
+            .is_some_and(|d| d > Duration::from_secs(60)));
+        daemon.osd_limit_reached = true;
+        daemon.end_external_session(state.is_recording()).await;
+        assert!(state.is_streaming());
+        daemon
+            .request_streaming_stop(&mut capture, &mut streaming_chain, false)
+            .await;
+        assert!(capture.is_none(), "the cap closes the microphone");
+        assert!(
+            streaming_chain.is_some(),
+            "the cap keeps the typing surface for the backend's tail"
+        );
+        drop(samples_tx);
+
+        // The backend's flush of the audio it still held, then Ended.
+        daemon
+            .commit_live_test_segment(&mut streaming_session, &streaming_chain, "Tail.")
+            .await;
+        daemon
+            .end_streaming(
+                &mut state,
+                &mut capture,
+                &mut streaming_handle,
+                &mut streaming_session,
+                &mut streaming_chain,
+                StreamingEndReason::Completed,
+            )
+            .await;
+
+        assert!(state.is_idle());
+        assert!(
+            daemon.transcription_task.is_none(),
+            "a capped streaming session must not start batch transcription"
+        );
+        assert_eq!(batch_calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+        let typed = typed.lock().unwrap().join("");
+        assert_eq!(
+            typed, "First segment. Second segment. Third segment. Tail.",
+            "each streamed segment must be typed exactly once"
+        );
+    }
+
+    impl Daemon {
+        /// The event pump's `Final` arm for a session that types live.
+        async fn commit_live_test_segment(
+            &self,
+            session: &mut Option<StreamingSession>,
+            chain: &Option<Vec<Box<dyn TextOutput>>>,
+            text: &str,
+        ) {
+            let session = session.as_mut().unwrap();
+            match chain.as_ref() {
+                Some(chain) => session
+                    .commit_segment(chain, text, Some((&self.text_processor, None)), None, None)
+                    .await
+                    .unwrap(),
+                None => session.commit_segment_silent(text),
+            }
+        }
+    }
 }
