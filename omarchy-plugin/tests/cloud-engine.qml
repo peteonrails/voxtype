@@ -10,7 +10,10 @@ Item {
   id: host
   Plugin.Panel { id: panel; manifest: ({__sourceDir: __PLUGIN__}) }
 
-  readonly property string note: "Deepgram runs in the cloud and has no model to download. It reads its API key from DEEPGRAM_API_KEY in the daemon's environment, or the file named by [deepgram] api_key_file; without one the daemon will not start."
+  readonly property string note: "Deepgram runs in the cloud and has no model to download. Voxtype reads its API key from the environment, a key file or a systemd credential, never from config.toml; without one the daemon will not start. Now: API key from default key file ~/.config/voxtype/keys/deepgram."
+  // Without `info engines` the card cannot tell a cloud engine from any other
+  // engine without models, so it says only that.
+  readonly property string unreadNote: "Deepgram has no model to download."
   readonly property string switchFailed: "Could not switch to this engine."
   readonly property string modelFailed: "Could not use this model."
 
@@ -39,6 +42,7 @@ Item {
           else if (__SCENARIO__ === "engines-unread") tc.driveEnginesUnread()
           else if (__SCENARIO__ === "switch-fails") tc.driveSwitchFails()
           else if (__SCENARIO__ === "model-fails") tc.driveModelFails()
+          else if (__SCENARIO__ === "display-names") tc.driveDisplayNames()
           else tc.check(false, "unknown scenario " + __SCENARIO__)
         } catch (e) {
           if (tc.failure === "") tc.failure = String(e && e.message ? e.message : e)
@@ -110,7 +114,8 @@ Item {
     function expectNote() {
       waitFor(function() { return shownByName("cataloglessNote") }, "the no-model line for Deepgram")
       var text = find(panel.renderTest, "cataloglessNote").text
-      check(text === host.note, "no-model line reads: " + text)
+      var wanted = __SCENARIO__ === "engines-unread" ? host.unreadNote : host.note
+      check(text === wanted, "no-model line reads: " + text)
       check(!shownByName("noModelsText"), "\"This engine reports no downloadable models.\" still shown")
       var header = find(panel.renderTest, "catalogHeader").text
       check(header === "DEEPGRAM", "card header reads: " + header)
@@ -200,6 +205,27 @@ Item {
       expectEngineError(host.switchFailed)
       check(panel.engine === "parakeet", "engine changed to " + panel.engine)
       waitFor(function() { return shownByName("useEngine:deepgram") }, "Use still offered after the failure")
+    }
+
+    // Cloud engines are named as `info engines` names them, not by
+    // capitalizing the config name, and each gets its own Use.
+    function driveDisplayNames() {
+      browse("xai")
+      waitFor(function() { return shownByName("useEngine:xai") }, "Use button for xAI")
+      check(find(panel.renderTest, "useEngine:xai").text === "Use xAI",
+            "Use button reads: " + find(panel.renderTest, "useEngine:xai").text)
+      expectHeader("XAI")
+      var note = find(panel.renderTest, "cataloglessNote").text
+      check(note.indexOf("xAI runs in the cloud") === 0, "no-model line reads: " + note)
+      check(note.indexOf("keys/xai") !== -1, "no-model line names no key source: " + note)
+      browse("assemblyai")
+      waitFor(function() { return shownByName("useEngine:assemblyai") }, "Use button for AssemblyAI")
+      var use = find(panel.renderTest, "useEngine:assemblyai")
+      check(use.text === "Use AssemblyAI", "Use button reads: " + use.text)
+      mouseClick(use, use.width / 2, use.height / 2)
+      waitFor(function() { return panel.engine === "assemblyai" },
+              "AssemblyAI configured after Use (engine " + panel.engine + ")")
+      waitFor(function() { return shownByName("engineInUse:assemblyai") }, "AssemblyAI marked configured")
     }
 
     // Control: a failed model pick keeps the model wording.

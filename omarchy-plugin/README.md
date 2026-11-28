@@ -337,8 +337,9 @@ Inside the panel:
 - An engine with no model to download (Deepgram, which runs in the cloud) has
   no model list. Browsing it shows a **Use Deepgram** button instead, which
   runs `voxtype config set engine deepgram`, and a line saying it reads its API
-  key from `DEEPGRAM_API_KEY` in the daemon's environment, or the file named
-  by `[deepgram] api_key_file`, and that without one the daemon will not start. Once it is the
+  key from the environment, a key file or a systemd credential, never from
+  `config.toml`, where the key comes from now (as `voxtype info engines`
+  reports it), and that without one the daemon will not start. Once it is the
   configured engine, the row says "configured" and its settings appear below.
   If the switch fails, the error above the card says it could not switch to
   this engine.
@@ -569,7 +570,9 @@ start on Deepgram (marked configured, no button), check that engines with
 models keep their model rows and get no engine button, that the button is
 still offered and works when `info engines` fails, and that a failed switch
 says "Could not switch to this engine" while a failed model pick keeps "Could
-not use this model".
+not use this model". The card takes a cloud engine's name, and where its API
+key comes from, from `info engines --json`, so xAI and AssemblyAI get **Use
+xAI** and **Use AssemblyAI** rather than a capitalized config name.
 
 ### Meeting view tests
 

@@ -117,6 +117,9 @@ def status(state):
 
 
 FRONTENDS = ["auto", "gtk4", "native", "quickshell"]
+# EngineInfo::display_name for the cloud engines `info engines` reports.
+CLOUD_DISPLAY_NAMES = {"deepgram": "Deepgram", "xai": "xAI", "assemblyai": "AssemblyAI"}
+
 # model_catalog::CATALOG_ENGINES: the engines the real select-model accepts
 # (select_model_in checks this list).
 SELECTABLE = ("whisper", "parakeet", "moonshine", "sensevoice", "paraformer", "dolphin", "omnilingual",
@@ -437,7 +440,9 @@ def main():
         if "cohere_models" in state:
             engines.append({"name": "cohere", "compiled": True})
         engines += [{"name": name, "compiled": True} for name in state.get("extra_engines", {})]
-        engines += [{"name": name, "compiled": True} for name in state.get("cloud_engines", [])]
+        engines += [{"name": name, "display_name": CLOUD_DISPLAY_NAMES.get(name, name), "compiled": True,
+                     "location": "cloud", "credentials": "API key from default key file ~/.config/voxtype/keys/" + name}
+                    for name in state.get("cloud_engines", [])]
         print(json.dumps(engines))
     elif args[:3] == ["info", "devices", "--json"]:
         print(json.dumps([{"name": "Built-in Microphone", "default": True}]))

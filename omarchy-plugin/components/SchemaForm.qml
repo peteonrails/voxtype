@@ -26,6 +26,7 @@ Item {
   property var engines: ({})
   property var engineChoices: []
   property var engineAvailability: ({})
+  property var engineDetails: ({})
   property var modelOptions: []
   property var deviceOptions: []
   property var styleOptions: []
@@ -469,6 +470,7 @@ Item {
           engine: root.catalogEngine
           activeEngine: root.engine
           engines: root.engines
+          engineDetails: root.engineDetails
           modelKey: root.catalogModelKey
           modelValue: root.catalogEngine === root.engine ? root.modelValue : ""
           language: root.catalogLanguage

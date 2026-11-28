@@ -19,6 +19,11 @@ Item {
   // The engine the config has in effect; `engine` is the one being browsed.
   property string activeEngine: ""
 
+  // { engineName: entry } from `voxtype info engines --json`: display_name,
+  // location ("cloud" or "local") and, for a cloud engine, credentials (where
+  // its API key comes from, never the key).
+  property var engineDetails: ({})
+
   // The `engines` map out of `voxtype info models --json`: per-engine model
   // catalogs with an installed flag on each entry.
   property var engines: ({})
@@ -67,15 +72,20 @@ Item {
   }
 
   // `voxtype info models --json` answered, and lists no catalog for this
-  // engine: it has no model to download (today only Deepgram, a cloud engine).
+  // engine: it has no model to download (a cloud engine).
   // An engine listed with an empty catalog is a different case and keeps its
   // "no downloadable models" line.
   readonly property bool catalogless: root.haveModelInfo && root.engine !== ""
     && root.engines[root.engine] === undefined
+  readonly property var engineDetail: root.engineDetails[root.engine] || ({})
+  // The CLI's display name ("xAI", "AssemblyAI"); capitalized when `info
+  // engines` did not answer.
   readonly property string engineTitle: root.engine === "" ? ""
+    : root.engineDetail.display_name ? String(root.engineDetail.display_name)
     : root.engine.charAt(0).toUpperCase() + root.engine.slice(1)
-  readonly property string cataloglessNote: root.engine === "deepgram"
-    ? "Deepgram runs in the cloud and has no model to download. It reads its API key from DEEPGRAM_API_KEY in the daemon's environment, or the file named by [deepgram] api_key_file; without one the daemon will not start."
+  readonly property string cataloglessNote: root.engineDetail.location === "cloud"
+    ? root.engineTitle + " runs in the cloud and has no model to download. Voxtype reads its API key from the environment, a key file or a systemd credential, never from config.toml; without one the daemon will not start."
+      + (root.engineDetail.credentials ? " Now: " + String(root.engineDetail.credentials) + "." : "")
     : root.engineTitle + " has no model to download."
 
   // Walks `length` rather than asking Array.isArray: this list is rebuilt by the

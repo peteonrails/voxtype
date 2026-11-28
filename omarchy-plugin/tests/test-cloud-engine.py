@@ -20,6 +20,9 @@ Scenarios:
                   this engine", Parakeet still configured, Use still offered.
   model-fails     control: a failed `config select-model` on Omnilingual keeps
                   "Could not use this model".
+  display-names   xAI and AssemblyAI listed too: each card takes its name from
+                  `info engines` ("Use xAI", header "XAI"), and Use on
+                  AssemblyAI runs `config set engine assemblyai`.
 
 Run inside a desktop-isolated sandbox (no WAYLAND_DISPLAY/DISPLAY, private
 XDG_RUNTIME_DIR); it refuses to run with a display in the environment.
@@ -32,7 +35,8 @@ import sys
 
 import panel_harness as h
 
-SCENARIOS = ("use", "current", "with-models", "engines-unread", "switch-fails", "model-fails")
+SCENARIOS = ("use", "current", "with-models", "engines-unread", "switch-fails", "model-fails",
+             "display-names")
 V3 = "parakeet-tdt-0.6b-v3"
 V3_GGUF = "parakeet-tdt-0.6b-v3-Q8_0.gguf"
 
@@ -50,6 +54,9 @@ def run(scenario, shell, evidence):
         state["info_fail"] = {"engines": "engines broke"}
     elif scenario == "switch-fails":
         state["set_engine_fail"] = "Error: could not write the config file"
+    elif scenario == "display-names":
+        state["cloud_engines"] = ["deepgram", "xai", "assemblyai"]
+        expected = [["config", "set", "engine", "assemblyai"]]
     elif scenario == "model-fails":
         state["select_model_fail"] = "Error: could not write the config file"
         expected = [["config", "select-model", "omnilingual", "omnilingual-300m"]]

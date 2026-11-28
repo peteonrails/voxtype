@@ -68,6 +68,10 @@ Item {
   property var engineChoices: []
   property var engines: ({})
   property var engineAvailability: ({})
+  // { engineName: entry } from `voxtype info engines --json`, for what the
+  // engine card says about an engine: its display name, whether it runs in the
+  // cloud, and where its API key comes from.
+  property var engineDetails: ({})
   property var devices: []
   property var styles: []
 
@@ -371,6 +375,7 @@ Item {
     root.engineChoices = []
     root.engines = ({})
     root.engineAvailability = ({})
+    root.engineDetails = ({})
     root.devices = []
     root.styles = []
     root.daemonState = ""
@@ -814,8 +819,10 @@ Item {
       root.noteInfoError(what, message)
       // An empty list is what the panel already survives when a build lacks
       // the reader; a stale one is a claim about a binary that just failed.
-      if (what === "engines") root.engineAvailability = ({})
-      else if (what === "devices") root.devices = []
+      if (what === "engines") {
+        root.engineAvailability = ({})
+        root.engineDetails = ({})
+      } else if (what === "devices") root.devices = []
       else if (what === "styles") root.styles = []
     }
     onPluginLinkLoaded: function(status) { root.pluginLink = status }
@@ -876,11 +883,16 @@ Item {
     onEnginesLoaded: function(list) {
       root.noteInfoError("engines", "")
       var next = ({})
+      var details = ({})
       for (var i = 0; i < list.length; i++) {
         var entry = list[i]
-        if (entry && entry.name !== undefined) next[String(entry.name)] = entry.compiled === true
+        if (entry && entry.name !== undefined) {
+          next[String(entry.name)] = entry.compiled === true
+          details[String(entry.name)] = entry
+        }
       }
       root.engineAvailability = next
+      root.engineDetails = details
     }
     onStatusLoaded: function(state, running) {
       root.daemonState = state
@@ -1354,6 +1366,7 @@ Item {
             engines: root.engines
             engineChoices: root.engineChoices
             engineAvailability: root.engineAvailability
+            engineDetails: root.engineDetails
             modelOptions: root.modelOptions
             deviceOptions: root.deviceOptions
             styleOptions: root.styleOptions
