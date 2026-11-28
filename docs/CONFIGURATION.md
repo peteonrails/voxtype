@@ -2376,6 +2376,39 @@ cargo build --release --features openvino-whisper
 
 ---
 
+## Cloud engine API keys
+
+Cloud engines that use your own provider account need its API key. The key never goes in `config.toml`. Voxtype reads it from the first of these that is set, where `<engine>` is the engine's name (`deepgram`, `xai`, `assemblyai`):
+
+1. `VOXTYPE_<ENGINE>_API_KEY`, for example `VOXTYPE_DEEPGRAM_API_KEY`
+2. The provider's usual variable, for example `DEEPGRAM_API_KEY`
+3. The file named by `[<engine>] api_key_file` (`~/` is expanded)
+4. A systemd credential: `$CREDENTIALS_DIRECTORY/voxtype-<engine>-api-key`
+5. The default key file: `$XDG_CONFIG_HOME/voxtype/keys/<engine>`, which is `~/.config/voxtype/keys/<engine>` on most systems
+
+The environment wins, so a key exported for one session overrides the others. A file holds the key and nothing else; whitespace around it is trimmed. An `api_key_file` that is missing or empty stops the engine with an error naming the file. The systemd credential and the default key file are read only when they exist.
+
+The simplest setup is the default key file, which needs no setting at all:
+
+```bash
+mkdir -p ~/.config/voxtype/keys
+install -m 600 /dev/null ~/.config/voxtype/keys/deepgram
+$EDITOR ~/.config/voxtype/keys/deepgram        # paste the key, save
+```
+
+If your dotfiles track `~/.config/voxtype`, keep `keys/` out of the repository, or use a systemd credential instead. A credential keeps the key outside your home directory and hands it only to the voxtype service. With the key in `/etc/credstore/voxtype-deepgram-api-key` (or encrypted with `systemd-creds encrypt`), add a drop-in to the user service:
+
+```bash
+systemctl --user edit voxtype
+#   [Service]
+#   LoadCredential=voxtype-deepgram-api-key:/etc/credstore/voxtype-deepgram-api-key
+systemctl --user restart voxtype
+```
+
+`voxtype doctor` reports which source the key came from, never the key, and warns when the key file it read can be opened by other users. `voxtype info engines` shows the same for every cloud engine.
+
+---
+
 ## [output]
 
 Controls how transcribed text is delivered.
