@@ -118,61 +118,35 @@ impl DeepgramConfig {
         DEFAULTS.get_or_init(Self::default)
     }
 
-    /// The API key the engine uses, and where it came from: the first
-    /// non-blank environment variable, then `api_key_file`. The transcriber,
-    /// `voxtype doctor` and `voxtype info engines` all decide through this.
+    /// The API key the engine uses, and where it came from, in the shared
+    /// resolver's order (see [`super::credentials`]). The transcriber,
+    /// `voxtype doctor` and `voxtype info engines` all decide through it.
     pub fn resolve_api_key(&self) -> Result<ApiKey, KeyError> {
         DEEPGRAM_KEY.resolve(self.api_key_file.as_deref())
-    }
-
-    /// The model this section selects.
-    pub fn model(&self) -> &str {
-        &self.model
-    }
-
-    /// Whether dictation streams over the realtime API, typing text while
-    /// the hotkey is held (so push-to-talk is promoted to toggle).
-    pub fn streaming(&self) -> bool {
-        self.streaming
-    }
-
-    /// The one language this section pins, or `None` for automatic
-    /// detection and for `multi`, which code-switches.
-    pub fn language(&self) -> Option<&str> {
-        match self.language.as_str() {
-            "" | "auto" | "multi" => None,
-            code => Some(code),
-        }
-    }
-
-    /// The config key [`Self::language`] reads.
-    pub fn language_key(&self) -> &'static str {
-        "deepgram.language"
-    }
-
-    /// The configured key file, for status displays and the doctor.
-    pub fn api_key_file(&self) -> Option<&str> {
-        self.api_key_file.as_deref()
     }
 }
 
 impl EngineSection for DeepgramConfig {
     fn model(&self) -> &str {
-        DeepgramConfig::model(self)
+        &self.model
     }
     fn set_model(&mut self, model: &str) {
         self.model = model.to_string();
     }
+    /// Streaming dictation types text while the hotkey is held, so
+    /// push-to-talk is promoted to toggle.
     fn streaming_active(&self) -> bool {
-        DeepgramConfig::streaming(self)
+        self.streaming
     }
     fn streaming_enabled(&self) -> bool {
-        DeepgramConfig::streaming(self)
+        self.streaming
     }
+    /// `auto` detects, and `multi` code-switches, so neither pins one
+    /// language.
     fn language(&self) -> EngineLanguage<'_> {
-        match DeepgramConfig::language(self) {
-            Some(code) => EngineLanguage::Fixed(code),
-            None => EngineLanguage::Open,
+        match self.language.as_str() {
+            "" | "auto" | "multi" => EngineLanguage::Open,
+            code => EngineLanguage::Fixed(code),
         }
     }
     /// One BCP-47 code, `auto` or `multi` (code-switching).
@@ -181,7 +155,7 @@ impl EngineSection for DeepgramConfig {
         Ok(())
     }
     fn api_key_file(&self) -> Option<&str> {
-        DeepgramConfig::api_key_file(self)
+        self.api_key_file.as_deref()
     }
 }
 

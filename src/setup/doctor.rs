@@ -144,17 +144,16 @@ pub fn path_check(id: &'static str, label: &str, path: &Path, exists: bool) -> C
     }
 }
 
-/// A cloud engine's key file that other users can read. `None` when the
-/// active engine is local, has no key file configured, or the file is
-/// private (or missing, which [`engine_model_check`] reports).
+/// A cloud engine's key file that other users can read: the explicit
+/// `api_key_file` or the default key file, whichever the key came from.
+/// `None` for a local engine, a key from the environment or a systemd
+/// credential, a private file, or no key (which [`engine_model_check`]
+/// reports).
 pub fn cloud_key_file_check(config: &Config) -> Option<Check> {
     const ID: &str = "transcription.api_key_file";
-    let key_file = match config.engine {
-        TranscriptionEngine::Deepgram => config.deepgram.as_ref()?.api_key_file()?,
-        _ => return None,
-    };
-    let path = crate::config::credentials::configured_path(Some(key_file))?;
-    let mode = crate::config::credentials::loose_permissions(&path)?;
+    let key = config.active_api_key()?.ok()?;
+    let path = key.source.user_file()?;
+    let mode = crate::config::credentials::loose_permissions(path)?;
     Some(Check::warn(
         ID,
         format!(
@@ -170,14 +169,16 @@ pub fn cloud_key_file_check(config: &Config) -> Option<Check> {
 /// `soniox_env_key` says whether `SONIOX_API_KEY` is set, the alternative to
 /// `[soniox] api_key`. Deepgram's key is read here through
 /// `DeepgramConfig::resolve_api_key`, as the engine reads it: from the
-/// environment or `[deepgram] api_key_file`.
+/// environment, `[deepgram] api_key_file`, a systemd credential or the
+/// default key file.
 pub fn engine_model_check(config: &Config, models_dir: &Path, soniox_env_key: bool) -> Check {
     const ID: &str = "transcription.model";
     let engine = config.engine;
     let name = engine.name();
 
-    let section_missing = config.section(engine).is_none();
-    if section_missing {
+    // A cloud engine on the shared key resolver runs on its defaults, so
+    // its section is never missing.
+    if config.section(engine).is_none() {
         return Check::error(
             ID,
             format!("Engine is '{name}' but the [{name}] config section is missing"),
@@ -221,7 +222,7 @@ pub fn engine_model_check(config: &Config, models_dir: &Path, soniox_env_key: bo
                 ID,
                 format!("Deepgram engine cannot start: {error}"),
                 "Fix the [deepgram] setting named above. The API key goes in DEEPGRAM_API_KEY, \
-                 or in a file named by [deepgram] api_key_file",
+                 in ~/.config/voxtype/keys/deepgram, or in a file named by [deepgram] api_key_file",
             ),
         };
     }
@@ -1549,15 +1550,22 @@ mod tests {
 
     /// The doctor decides about Deepgram as the engine does at startup: a
     /// missing table is the defaults, a blank key is no key, a key that
-    /// cannot be a header or a plain-HTTP endpoint is refused, and either
-    /// environment variable counts. Runs alone: it reads the environment.
+    /// cannot be a header or a plain-HTTP endpoint is refused, the default
+    /// key file answers without a setting, and either environment variable
+    /// counts. Runs alone: it reads the environment.
     #[test]
     fn deepgram_key_check_matches_the_transcriber() {
         let test = "setup::doctor::tests::deepgram_key_check_matches_the_transcriber";
+        // No key from the machine running the tests: no variables, no
+        // systemd credential, and an empty config home for the default file.
+        let config_home = tempfile::tempdir().unwrap();
         if !crate::test_support::own_process(test, |command| {
             for var in crate::config::DEEPGRAM_API_KEY_ENV_VARS {
                 command.env_remove(var);
             }
+            command
+                .env_remove("CREDENTIALS_DIRECTORY")
+                .env("XDG_CONFIG_HOME", config_home.path());
         }) {
             return;
         }
@@ -1593,15 +1601,39 @@ mod tests {
             ..with_key("key")
         };
         assert_eq!(severity(Some(insecure)), Severity::Error);
+
+        // XDG_CONFIG_HOME is the parent process's config home, not this
+        // process's own `config_home`.
+        let default_file = std::path::PathBuf::from(std::env::var("XDG_CONFIG_HOME").unwrap())
+            .join("voxtype/keys/deepgram");
+        std::fs::create_dir_all(default_file.parent().unwrap()).unwrap();
+        std::fs::write(&default_file, "default-key").unwrap();
+        assert_eq!(severity(None), Severity::Ok);
+        std::fs::remove_file(&default_file).unwrap();
+
         std::env::set_var("DEEPGRAM_API_KEY", "key");
         assert_eq!(severity(None), Severity::Ok);
     }
 
-    /// A key file others can read gets a warning with the chmod to run; a
-    /// private one, a local engine and an unset file get nothing.
+    /// A key file others can read gets a warning with the chmod to run,
+    /// whether it is the configured file or the default one; a private
+    /// file, a key from the environment and a local engine get nothing.
+    /// Runs alone: it reads the environment.
     #[test]
     fn a_shared_key_file_is_flagged() {
         use std::os::unix::fs::PermissionsExt;
+        let test = "setup::doctor::tests::a_shared_key_file_is_flagged";
+        let config_home = tempfile::tempdir().unwrap();
+        if !crate::test_support::own_process(test, |command| {
+            for var in crate::config::DEEPGRAM_API_KEY_ENV_VARS {
+                command.env_remove(var);
+            }
+            command
+                .env_remove("CREDENTIALS_DIRECTORY")
+                .env("XDG_CONFIG_HOME", config_home.path());
+        }) {
+            return;
+        }
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("deepgram-key");
         std::fs::write(&path, "key").unwrap();
@@ -1629,9 +1661,24 @@ mod tests {
         assert!(cloud_key_file_check(&config(None)).is_none());
         let local = Config {
             engine: TranscriptionEngine::Whisper,
-            ..with_file
+            ..with_file.clone()
         };
         assert!(cloud_key_file_check(&local).is_none());
+
+        // XDG_CONFIG_HOME is the parent process's config home, not this
+        // process's own `config_home`.
+        let default_file = std::path::PathBuf::from(std::env::var("XDG_CONFIG_HOME").unwrap())
+            .join("voxtype/keys/deepgram");
+        std::fs::create_dir_all(default_file.parent().unwrap()).unwrap();
+        std::fs::write(&default_file, "default-key").unwrap();
+        std::fs::set_permissions(&default_file, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(cloud_key_file_check(&config(None)).is_some());
+
+        // The environment wins over both files, so neither is read.
+        std::env::set_var("DEEPGRAM_API_KEY", "env-key");
+        assert!(cloud_key_file_check(&config(None)).is_none());
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(cloud_key_file_check(&with_file).is_none());
     }
 
     #[test]
