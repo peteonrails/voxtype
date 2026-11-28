@@ -303,6 +303,14 @@
               find $out/share/voxtype/quickshell -type f -exec chmod 644 {} \;
               find $out/share/voxtype/quickshell -type d -exec chmod 755 {} \;
 
+              # Meeting speaker browser extension, unpacked, for Chrome's
+              # "Load unpacked". `voxtype setup browser-extension` names this
+              # path; the manifest's key pins the ID the native host allows.
+              mkdir -p $out/share/voxtype/browser-extension
+              cp -r browser-extension/extension/. $out/share/voxtype/browser-extension/
+              find $out/share/voxtype/browser-extension -type f -exec chmod 644 {} \;
+              find $out/share/voxtype/browser-extension -type d -exec chmod 755 {} \;
+
               # Omarchy Settings plugin, staged by the script every package
               # uses. Unused without Omarchy, shipped for parity.
               bash scripts/stage-omarchy-plugin.sh omarchy-plugin \

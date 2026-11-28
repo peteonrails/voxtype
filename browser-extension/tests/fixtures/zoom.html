@@ -1,0 +1,41 @@
+<!doctype html>
+<!-- A stand-in for the Zoom web client's meeting DOM, built from the
+     structure recorded by the projects listed in README.md. It is not a copy
+     of Zoom's markup: only the hooks the extension reads are reproduced.
+     ?scenario=gallery|speaker|roster|renamed|pinned|share|share-strip|share-green|paging|self|broken
+     picks a timeline in zoom.js. -->
+<html data-voxtype-fixture="zoom">
+<head>
+<meta charset="utf-8">
+<title>Zoom fixture</title>
+<style>
+  body { margin: 0; font: 13px sans-serif; background: #1a1a1a; color: #fff; }
+  #root { display: flex; }
+  #wc-container-left { flex: 1; }
+  #wc-container-right { width: 300px; }
+  .gallery-video-container__wrap, .x7gw { display: grid; grid-template-columns: repeat(3, 320px); gap: 6px; }
+  .gallery-video-container__video-frame, .x7gf { position: relative; width: 320px; height: 180px; background: #333; box-sizing: border-box; }
+  .gallery-video-container__video-frame--active { box-shadow: inset 0 0 0 3px rgb(35, 217, 89); }
+  .x7ga { box-shadow: inset 0 0 0 3px rgb(35, 217, 89); }
+  .speaker-active-container__video-frame { position: relative; width: 640px; height: 360px; background: #333; }
+  .speaker-bar-container__wrap { display: flex; gap: 4px; }
+  .speaker-bar-container__video-frame { position: relative; width: 160px; height: 90px; background: #333; }
+  .speaker-bar-container__video-frame--active { outline: 2px solid rgb(35, 217, 89); }
+  .video-avatar__avatar, .x7av { position: absolute; inset: 0; }
+  .video-avatar__avatar canvas, .x7av canvas { width: 100%; height: 100%; }
+  .video-avatar__avatar-img { position: absolute; left: 8px; top: 8px; width: 24px; height: 24px; }
+  .video-avatar__avatar-footer, .x7ft { position: absolute; left: 4px; bottom: 4px; }
+  .sharee-container { width: 640px; height: 360px; background: #222; }
+  .single-main-container__video-frame { position: relative; width: 240px; height: 135px; background: #333; }
+  .share-strip-container__wrap { display: flex; gap: 4px; }
+  .share-strip-container__video-frame { position: relative; width: 160px; height: 90px; background: #333; }
+  .share-strip-container__video-frame--active, .x9q-on { box-shadow: inset 0 0 0 3px rgb(35, 217, 89); }
+  .sharee-container canvas { width: 100%; height: 100%; }
+  .participants-li { list-style: none; padding: 4px; }
+</style>
+</head>
+<body>
+<div id="root"><div id="wc-container-left"></div><div id="wc-container-right"></div></div>
+<script src="zoom.js"></script>
+</body>
+</html>

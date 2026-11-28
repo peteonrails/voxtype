@@ -691,6 +691,21 @@ if [[ -d examples/osd-recipes ]]; then
     find "$STAGING/usr/share/voxtype/osd-recipes" -type f -exec chmod 644 {} \;
     find "$STAGING/usr/share/voxtype/osd-recipes" -type d -exec chmod 755 {} \;
 fi
+# Meeting speaker browser extension, unpacked. `voxtype setup
+# browser-extension` points Chrome's "Load unpacked" here; the manifest's
+# key gives this copy the ID the native host manifest allows.
+if [[ -d browser-extension/extension ]]; then
+    mkdir -p "$STAGING/usr/share/voxtype/browser-extension"
+    tar -cf - \
+        --exclude='.git' \
+        --exclude='.gitignore' \
+        --exclude='.*.swp' \
+        --exclude='*~' \
+        --exclude='.DS_Store' \
+        -C browser-extension/extension . | tar -xf - -C "$STAGING/usr/share/voxtype/browser-extension"
+    find "$STAGING/usr/share/voxtype/browser-extension" -type f -exec chmod 644 {} \;
+    find "$STAGING/usr/share/voxtype/browser-extension" -type d -exec chmod 755 {} \;
+fi
 
 # Shell completions (must be world-readable for non-root users)
 cp packaging/completions/voxtype.bash "$STAGING/usr/share/bash-completion/completions/voxtype"

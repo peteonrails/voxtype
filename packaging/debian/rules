@@ -66,8 +66,10 @@ override_dh_auto_install:
 	# `voxtype meeting view` finds the meetings window beside the daemon
 	install -D -m 755 target/release/voxtype-meetings-gtk4 \
 		debian/voxtype-meetings-gtk4/usr/lib/voxtype/voxtype-meetings-gtk4
-	# Quickshell QML tree, OSD style packages and recipes
-	for tree in quickshell:quickshell examples/osd-packages:osd examples/osd-recipes:osd-recipes; do \
+	# Quickshell QML tree, OSD style packages, recipes and the unpacked
+	# meeting speaker browser extension
+	for tree in quickshell:quickshell examples/osd-packages:osd examples/osd-recipes:osd-recipes \
+		browser-extension/extension:browser-extension; do \
 		src=$${tree%%:*}; dest=$(SHARE)/$${tree##*:}; \
 		install -d $$dest && cp -a $$src/. $$dest/ && \
 		find $$dest -mindepth 1 \( -name '.*' -o -name '*~' \) -prune -exec rm -rf {} + && \

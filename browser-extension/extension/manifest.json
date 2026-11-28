@@ -1,0 +1,77 @@
+{
+  "manifest_version": 3,
+  "name": "Voxtype Meeting Speakers",
+  "short_name": "Voxtype Speakers",
+  "version": "1.4.0",
+  "description": "Names the speakers in Voxtype meeting transcripts from Zoom web and Google Meet. Names stay on your computer.",
+  "homepage_url": "https://voxtype.io",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAls5rlHgaW08BrOBf+H3/94bdPc6CWy0z/ngBAU5AvSUa0mqLNs9zv0SfJaztuBbPUL3k01SKnEwz+EEFAO3dD31LrxWRmsul0Xnj5wV1POYsN4hjcfTS2Ro46hcEmd3T5NAc3GDnFSa0aHOba6bqW4FEN4PTg3B2+ucTfDxWZhzvdHTclo1L97PzHBz22Nu570XYpPcNEWW2swgwnuCPISeGB8M97ax+YeXK2zCE8myYMlHV1rdM6jnlvbMAtagY1/QZY6/etePXwRcii3BgIiYfDd8MNOT2M8wMjUEDE8bq6Mo0LCQe1vJsHKFo1vQWNTG7BiJGUh84NXRfqThYsQIDAQAB",
+  "minimum_chrome_version": "116",
+  "icons": {
+    "16": "icons/icon-16.png",
+    "32": "icons/icon-32.png",
+    "48": "icons/icon-48.png",
+    "128": "icons/icon-128.png"
+  },
+  "action": {
+    "default_title": "Voxtype Meeting Speakers",
+    "default_icon": {
+      "16": "icons/icon-16.png",
+      "32": "icons/icon-32.png"
+    }
+  },
+  "permissions": [
+    "nativeMessaging"
+  ],
+  "host_permissions": [
+    "https://app.zoom.us/*",
+    "https://meet.google.com/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "options_ui": {
+    "page": "options.html",
+    "open_in_tab": true
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://app.zoom.us/*"
+      ],
+      "js": [
+        "content/selectors.js",
+        "content/detector.js",
+        "content/content.js"
+      ],
+      "all_frames": true,
+      "run_at": "document_idle"
+    },
+    {
+      "matches": [
+        "https://meet.google.com/*"
+      ],
+      "js": [
+        "content/selectors.js",
+        "content/detector.js",
+        "content/content.js"
+      ],
+      "all_frames": false,
+      "run_at": "document_idle"
+    }
+  ],
+  "commands": {
+    "probe": {
+      "suggested_key": {
+        "default": "Ctrl+Shift+Y"
+      },
+      "description": "Write a DOM probe of the meeting page for re-tuning selectors"
+    },
+    "verbose": {
+      "suggested_key": {
+        "default": "Ctrl+Shift+U"
+      },
+      "description": "Toggle verbose events: report every layer's changes (live-test aid)"
+    }
+  }
+}
