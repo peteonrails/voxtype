@@ -87,7 +87,7 @@ impl Env {
         Self {
             config_home,
             data_dir: crate::config::Config::data_dir(),
-            packaged_host: PathBuf::from(PACKAGED_HOST),
+            packaged_host: packaged_host(),
             voxtype: voxtype_command(),
             events_path,
         }
@@ -116,6 +116,28 @@ impl Env {
             self.user_host()
         }
     }
+}
+
+/// The wrapper a package installed: at [`PACKAGED_HOST`], else under the
+/// running binary's prefix, as a Nix profile (`<prefix>/bin/voxtype` and
+/// `<prefix>/lib/voxtype/`) or a `/usr/local/lib/voxtype` install lays it
+/// out. [`PACKAGED_HOST`] when there is none, which `host_path` then skips.
+fn packaged_host() -> PathBuf {
+    let packaged = PathBuf::from(PACKAGED_HOST);
+    if is_executable(&packaged) {
+        return packaged;
+    }
+    let exe = std::env::current_exe().ok();
+    let dir = exe.as_deref().and_then(Path::parent);
+    let beside = dir.map(|d| d.join("meeting-speaker-host"));
+    let prefix = dir
+        .and_then(Path::parent)
+        .map(|p| p.join("lib/voxtype/meeting-speaker-host"));
+    [beside, prefix]
+        .into_iter()
+        .flatten()
+        .find(|p| is_executable(p))
+        .unwrap_or(packaged)
 }
 
 /// The voxtype the wrapper should run: the one on `PATH`, which survives
@@ -553,6 +575,40 @@ mod tests {
     fn the_wrapper_quotes_its_path() {
         let s = wrapper_script(Path::new("/opt/it's here/voxtype"));
         assert!(s.contains(r"exec '/opt/it'\''s here/voxtype' meeting speaker-host"));
+    }
+
+    /// The wrapper packages ship runs `<prefix>/bin/voxtype` with the
+    /// browser's arguments after `meeting speaker-host`.
+    #[test]
+    fn the_packaged_wrapper_runs_voxtype_under_its_prefix() {
+        let dir = tempfile::tempdir().unwrap();
+        let prefix = dir.path().join("usr");
+        let lib = prefix.join("lib/voxtype");
+        let bin = prefix.join("bin");
+        std::fs::create_dir_all(&lib).unwrap();
+        std::fs::create_dir_all(&bin).unwrap();
+        let host = lib.join("meeting-speaker-host");
+        std::fs::copy(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("packaging/scripts/meeting-speaker-host"),
+            &host,
+        )
+        .unwrap();
+        let fake = bin.join("voxtype");
+        std::fs::write(&fake, "#!/bin/sh\nprintf '%s|' \"$@\"\n").unwrap();
+        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(
+            is_executable(&host),
+            "the in-repo wrapper must be executable"
+        );
+        let out = std::process::Command::new(&host)
+            .arg("chrome-extension://objooogogofibigdcmeonejabaiahmoo/")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout),
+            "meeting|speaker-host|chrome-extension://objooogogofibigdcmeonejabaiahmoo/|"
+        );
     }
 
     #[test]
