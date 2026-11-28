@@ -1078,11 +1078,12 @@ on_transcription = true
 
 Deepgram transcribes in the cloud without running a model on your computer, using your own Deepgram account. It ships in every Voxtype binary and is never selected unless you choose it. Audio leaves your machine when it is selected.
 
-The API key stays out of `config.toml`. Put it alone in a private file, or set `DEEPGRAM_API_KEY` in the daemon's environment:
+The API key stays out of `config.toml`. Put it alone in the default key file, or set `DEEPGRAM_API_KEY` in the daemon's environment. [Cloud engine API keys](CONFIGURATION.md#cloud-engine-api-keys) lists every place voxtype looks, including a systemd credential.
 
 ```bash
-install -m 600 /dev/null ~/.config/voxtype/deepgram.key
-$EDITOR ~/.config/voxtype/deepgram.key        # paste the key, save
+mkdir -p ~/.config/voxtype/keys
+install -m 600 /dev/null ~/.config/voxtype/keys/deepgram
+$EDITOR ~/.config/voxtype/keys/deepgram        # paste the key, save
 ```
 
 Then configure:
@@ -1091,7 +1092,6 @@ Then configure:
 engine = "deepgram"
 
 [deepgram]
-api_key_file = "~/.config/voxtype/deepgram.key"
 model = "nova-3"
 language = "en"
 smart_format = true

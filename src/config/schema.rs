@@ -455,8 +455,8 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         "Model name to request from the remote endpoint (e.g. whisper-1).",
     )
     .for_engine("whisper"),
-    // deepgram. There is no `api_key`: the key comes from DEEPGRAM_API_KEY or
-    // the file named here, never from config.toml. (Soniox's `api_key`
+    // deepgram. There is no `api_key`: the key comes from DEEPGRAM_API_KEY,
+    // a key file or a systemd credential, never from config.toml. (Soniox's `api_key`
     // predates this and is listed.)
     spec(
         "deepgram.api_key_file",
@@ -466,7 +466,8 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         "Engine",
         "API key file",
         "A file holding the Deepgram API key and nothing else. DEEPGRAM_API_KEY or \
-         VOXTYPE_DEEPGRAM_API_KEY take precedence. The key never goes in config.toml.",
+         VOXTYPE_DEEPGRAM_API_KEY take precedence. Unset, voxtype also reads a systemd \
+         credential and ~/.config/voxtype/keys/deepgram. The key never goes in config.toml.",
     )
     .for_engine("deepgram"),
     spec(

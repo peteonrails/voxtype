@@ -19,6 +19,7 @@ use super::common::{
     self, FeedbackLevel as CommonFeedback, FormRowSpec, TextInput, TextInputResult,
 };
 use super::config_editor::{ConfigEditor, EditorError};
+use crate::config::credentials::{KeyError, KeySpec};
 use crate::config::TranscriptionEngine;
 use crate::model_catalog::{
     default_model, installed_models_for, supported_model_catalog as model_catalog,
@@ -154,8 +155,8 @@ pub struct AllFields {
     pub dg_streaming: bool,
     pub dg_timeout_secs: i64,
     pub dg_endpoint: String,
-    pub dg_api_key_file: Option<String>,
-    pub dg_api_key_in_environment: bool,
+    /// Where the Deepgram key would come from, never the key.
+    pub dg_credential: String,
     pub dg_section_existed: bool,
 }
 
@@ -568,10 +569,10 @@ impl EngineState {
                 .get_int("deepgram", "timeout_secs")
                 .unwrap_or(dg.timeout_secs as i64),
             dg_endpoint: ed.get_string("deepgram", "endpoint").unwrap_or(dg.endpoint),
-            dg_api_key_file: ed
-                .get_string("deepgram", "api_key_file")
-                .filter(|path| !path.trim().is_empty()),
-            dg_api_key_in_environment: crate::config::DEEPGRAM_KEY.env_key_set(),
+            dg_credential: credential_status(
+                &crate::config::DEEPGRAM_KEY,
+                ed.get_string("deepgram", "api_key_file").as_deref(),
+            ),
             dg_section_existed: ed.get_string("deepgram", "model").is_some(),
         };
         let mut state = Self {
@@ -1732,16 +1733,17 @@ fn field_label_value(state: &EngineState, fid: FieldId) -> (&'static str, String
                 _ => f.dg_endpoint.clone(),
             },
         ),
-        FieldId::DgCredential => (
-            "Deepgram · credentials",
-            if f.dg_api_key_in_environment {
-                "set in the environment".to_string()
-            } else if let Some(path) = &f.dg_api_key_file {
-                format!("key file {path}")
-            } else {
-                "missing".to_string()
-            },
-        ),
+        FieldId::DgCredential => ("Deepgram · credentials", f.dg_credential.clone()),
+    }
+}
+
+/// Where a cloud engine's API key would come from, for its credentials
+/// row: resolved as the engine resolves it, showing only the source.
+fn credential_status(spec: &KeySpec, key_file: Option<&str>) -> String {
+    match spec.resolve(key_file) {
+        Ok(key) => format!("from {}", key.source),
+        Err(KeyError::Missing { .. }) => "missing".to_string(),
+        Err(_) => "unusable (run voxtype doctor)".to_string(),
     }
 }
 
@@ -2400,7 +2402,7 @@ fn field_guidance(state: &EngineState) -> Vec<Line<'_>> {
         FieldId::DgCredential => vec![
             heading("Deepgram · credentials"),
             Line::from(""),
-            Line::from("Set DEEPGRAM_API_KEY (or VOXTYPE_DEEPGRAM_API_KEY) in the daemon environment, or put the key alone in a file and name it with [deepgram] api_key_file. The key is never displayed here."),
+            Line::from("Set DEEPGRAM_API_KEY (or VOXTYPE_DEEPGRAM_API_KEY) in the daemon environment, or put the key alone in ~/.config/voxtype/keys/deepgram. [deepgram] api_key_file names another file, and a systemd credential voxtype-deepgram-api-key also works. The key is never displayed here."),
             Line::from(""),
             Line::from("The key never goes in config.toml itself. Keep the key file private: chmod 600."),
         ],

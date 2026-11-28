@@ -2051,18 +2051,13 @@ Deepgram is a paid cloud STT provider. No model runs on your machine. With `stre
 
 ### API key
 
-The key never goes in `config.toml`. Voxtype reads it from the first of these that is set:
-
-1. `VOXTYPE_DEEPGRAM_API_KEY`
-2. `DEEPGRAM_API_KEY`
-3. The file named by `api_key_file`
-
-The environment wins over the file, so a key exported for one session overrides the configured one. A configured key file that is missing, unreadable or empty stops the engine with an error that names the file, rather than being skipped. Whitespace around the key is trimmed.
+The key never goes in `config.toml`. Voxtype reads it from `VOXTYPE_DEEPGRAM_API_KEY`, `DEEPGRAM_API_KEY`, the file named by `api_key_file`, the systemd credential `voxtype-deepgram-api-key`, or the default key file `~/.config/voxtype/keys/deepgram`, in that order. See [Cloud engine API keys](#cloud-engine-api-keys).
 
 ```bash
-install -m 600 /dev/null ~/.config/voxtype/deepgram.key
-$EDITOR ~/.config/voxtype/deepgram.key        # paste the key, save
-voxtype config set deepgram.api_key_file "~/.config/voxtype/deepgram.key"
+mkdir -p ~/.config/voxtype/keys
+install -m 600 /dev/null ~/.config/voxtype/keys/deepgram
+$EDITOR ~/.config/voxtype/keys/deepgram        # paste the key, save
+voxtype config set engine deepgram
 ```
 
 `voxtype doctor` reports which source the key came from (never the key) and warns when the key file can be read by other users.

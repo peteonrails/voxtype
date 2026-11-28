@@ -14,7 +14,7 @@ Audio is sent to Deepgram over TLS and processed on Deepgram's servers. With `mi
 engine = "deepgram"
 
 [deepgram]
-api_key_file = "~/.config/voxtype/deepgram.key"
+# api_key_file = "~/.config/voxtype/keys/deepgram"   # the default; set it to use another file
 model = "nova-3"
 language = "en"
 smart_format = true
@@ -48,14 +48,18 @@ The API key never goes in `config.toml`. Voxtype reads it from the first of thes
 1. `VOXTYPE_DEEPGRAM_API_KEY`
 2. `DEEPGRAM_API_KEY`
 3. The file named by `[deepgram] api_key_file` (or `--deepgram-api-key-file`, or `VOXTYPE_DEEPGRAM_API_KEY_FILE`)
+4. The systemd credential `voxtype-deepgram-api-key`
+5. The default key file, `~/.config/voxtype/keys/deepgram`
 
-A key file is the simplest choice for the systemd user service, which does not see variables exported in your shell. Keep it private:
+A key file is the simplest choice for the systemd user service, which does not see variables exported in your shell. The default key file needs no setting. Keep it private:
 
 ```bash
-install -m 600 /dev/null ~/.config/voxtype/deepgram.key
-$EDITOR ~/.config/voxtype/deepgram.key        # paste the key, save
-voxtype config set deepgram.api_key_file "~/.config/voxtype/deepgram.key"
+mkdir -p ~/.config/voxtype/keys
+install -m 600 /dev/null ~/.config/voxtype/keys/deepgram
+$EDITOR ~/.config/voxtype/keys/deepgram        # paste the key, save
 ```
+
+[Cloud engine API keys](CONFIGURATION.md#cloud-engine-api-keys) shows how to load the key as an encrypted systemd credential instead.
 
 To keep the key in Secret Service instead, export it just before launching Voxtype:
 
@@ -65,7 +69,7 @@ export DEEPGRAM_API_KEY="$key"
 exec voxtype daemon
 ```
 
-`voxtype doctor` and the configuration TUI report where the key came from (the variable or the file) but never display it, and `doctor` warns when the key file can be read by other users. Voxtype does not log the key or audio.
+`voxtype doctor` and the configuration TUI report where the key came from (the variable, the file or the credential) but never display it, and `doctor` warns when the key file can be read by other users. Voxtype does not log the key or audio.
 
 ## Vocabulary
 
