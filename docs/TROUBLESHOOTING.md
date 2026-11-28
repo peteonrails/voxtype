@@ -378,6 +378,7 @@ what is wrong instead of showing an empty pane:
   - [Copied to clipboard, paste manually](#copied-to-clipboard-paste-manually-notification)
   - [Transcription not delivered](#transcription-not-delivered-notification)
 - [Performance Issues](#performance-issues)
+- [AssemblyAI Backend Issues](#assemblyai-backend-issues)
 - [Soniox Backend Issues](#soniox-backend-issues)
 - [Media Does Not Pause While Recording (Omarchy Quattro)](#media-does-not-pause-while-recording-omarchy-quattro)
 - [Quickshell OSD Issues](#quickshell-osd-issues)
@@ -1975,6 +1976,47 @@ model = "tiny.en"
 1. Ensure voxtype is running with normal priority
 2. Check for other applications using evdev
 3. Try a different hotkey
+
+---
+
+## AssemblyAI Backend Issues
+
+### "AssemblyAI API key required"
+
+The daemon found no key. Either set `ASSEMBLYAI_API_KEY` (or `VOXTYPE_ASSEMBLYAI_API_KEY`) in the daemon's environment, or put the key alone in a private file and name it with `[assemblyai] api_key_file`. The systemd user service does not see variables exported in your shell, which is the usual reason a key that works in a terminal is missing from the service:
+
+```bash
+install -m 600 /dev/null ~/.config/voxtype/assemblyai.key
+$EDITOR ~/.config/voxtype/assemblyai.key        # paste the key, save
+voxtype config set assemblyai.api_key_file "~/.config/voxtype/assemblyai.key"
+systemctl --user restart voxtype
+```
+
+An `api_key` written directly in `[assemblyai]` is not read: keys stay out of `config.toml`.
+
+### "AssemblyAI API key file ... cannot be read"
+
+`[assemblyai] api_key_file` names a file that is missing, unreadable or empty. Voxtype stops rather than falling back, so a typo in the path is not mistaken for a missing key. Check the path (`~/` is expanded).
+
+### "AssemblyAI rejected the API key", "out of credit" or "rate limit reached"
+
+HTTP 401 means AssemblyAI did not accept the key, 402 that the account has no credit left, 403 that the key cannot use the Dictation API, and 429 that the account is rate limited. Check the AssemblyAI dashboard.
+
+### "AssemblyAI refused the request"
+
+HTTP 400 usually means a language code AssemblyAI does not support. Check `[assemblyai] language_codes`, or empty it to let AssemblyAI decide.
+
+### The typed text leaves out words I said
+
+That is the cleanup: filler words and self-corrections are removed on purpose. Set `[assemblyai] cleanup = false` to type the words exactly as spoken.
+
+### AssemblyAI timeout or network error
+
+Confirm the machine can reach `https://dictation.assemblyai.com`. Raise `[assemblyai] timeout_secs` for long recordings on a slow connection. Voxtype does not retry a failed request, so a repeated hotkey press cannot duplicate text.
+
+### `voxtype doctor` warns the key file is readable by other users
+
+Run the `chmod 600` the warning names.
 
 ---
 

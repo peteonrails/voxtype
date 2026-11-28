@@ -153,6 +153,7 @@ Selects which speech-to-text engine to use for transcription.
 - `dolphin` - Dictation-optimized CTC via ONNX Runtime (Chinese + English)
 - `omnilingual` - FunASR Omnilingual CTC via ONNX Runtime (50+ languages)
 - `cohere` - Cohere Transcribe via transcribe.cpp/GGUF or legacy ONNX Runtime (14 languages)
+- `assemblyai` - AssemblyAI's Dictation API in the cloud, with your own AssemblyAI API key (see [`[assemblyai]`](#assemblyai))
 
 **Example:**
 ```toml
@@ -2254,6 +2255,45 @@ cargo build --release
 ```
 
 The Soniox backend pulls in a small WebSocket client (tokio-tungstenite + rustls) and an async HTTP client (reqwest) for the async API. They ship in every release binary so the engine surface stays uniform across flavors.
+
+---
+
+## [assemblyai]
+
+Configuration for the AssemblyAI Dictation engine. This section is only used when `engine = "assemblyai"`, and a missing section runs on the defaults below.
+
+AssemblyAI is a paid cloud provider: you use your own AssemblyAI API key and AssemblyAI bills your account. No model runs on your machine. When recording stops, Voxtype sends the finished recording to the Dictation API in one request. The answer holds the words as spoken and a cleaned-up version with filler words and self-corrections removed and punctuation fixed. Voxtype types the cleaned-up version unless `cleanup = false`, and falls back to the words as spoken when the cleaned-up version is empty.
+
+**Privacy:** Audio is sent to a third-party service. Use the local engines (Whisper, Parakeet, etc.) if you cannot send dictation off-device. Voxtype never selects a cloud engine on its own.
+
+| Option | CLI flag | Environment variable | Default | Description |
+|--------|----------|---------------------|---------|-------------|
+| `api_key_file` | `--assemblyai-api-key-file` | `VOXTYPE_ASSEMBLYAI_API_KEY_FILE` | unset | File holding the API key and nothing else (`~/` is expanded) |
+| `cleanup` | `--assemblyai-cleanup` | `VOXTYPE_ASSEMBLYAI_CLEANUP` | `true` | Type the cleaned-up transcript; `false` types the words as spoken |
+| `language_codes` | `--language` | `VOXTYPE_LANGUAGE` | `[]` | Languages to expect, such as `["en"]` or `["en", "es"]`. Empty lets AssemblyAI decide. `--language en,es` sets a list and `auto` clears it |
+| `timeout_secs` | - | - | `60` | Seconds to wait for the whole request (at least 5) |
+| `endpoint` | `--assemblyai-endpoint` | `VOXTYPE_ASSEMBLYAI_ENDPOINT` | `"https://dictation.assemblyai.com/v1/transcribe"` | HTTPS is required except on localhost |
+
+Profile vocabulary (`[profiles.<name>.vocabulary]`) is sent as `keyterms_prompt`, so names and jargon come out spelled the way you write them.
+
+### API key
+
+The key never goes in `config.toml`. Voxtype reads it from the first of these that is set:
+
+1. `VOXTYPE_ASSEMBLYAI_API_KEY`
+2. `ASSEMBLYAI_API_KEY`
+3. The file named by `api_key_file`
+
+The environment wins over the file. A configured key file that is missing, unreadable or empty stops the engine with an error that names the file. Whitespace around the key is trimmed.
+
+```bash
+install -m 600 /dev/null ~/.config/voxtype/assemblyai.key
+$EDITOR ~/.config/voxtype/assemblyai.key        # paste the key, save
+voxtype config set assemblyai.api_key_file "~/.config/voxtype/assemblyai.key"
+voxtype config set engine assemblyai
+```
+
+`voxtype doctor` reports which source the key came from (never the key) and warns when the key file can be read by other users.
 
 ---
 

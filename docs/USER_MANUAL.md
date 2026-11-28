@@ -1092,6 +1092,31 @@ language_hints = ["en"]
 
 See [SONIOX.md](SONIOX.md) for the full reference (realtime vs async modes, performance tips with dotoold, privacy considerations).
 
+### Cloud Backend: AssemblyAI Dictation
+
+AssemblyAI's Dictation API runs in the cloud with your own AssemblyAI API key. When you stop recording, Voxtype sends the recording to AssemblyAI and types a cleaned-up transcript: filler words ("um", "uh") and self-corrections are removed, and punctuation and capitals are fixed, without a separate post-processing step. It works with push-to-talk and needs no local model or GPU. Audio leaves your machine when it is selected, and Voxtype never selects it on its own.
+
+Keep the key out of `config.toml`: put it alone in a private file, or set `ASSEMBLYAI_API_KEY` in the daemon's environment.
+
+```bash
+install -m 600 /dev/null ~/.config/voxtype/assemblyai.key
+$EDITOR ~/.config/voxtype/assemblyai.key        # paste the key, save
+voxtype config set assemblyai.api_key_file "~/.config/voxtype/assemblyai.key"
+voxtype config set engine assemblyai
+voxtype doctor
+```
+
+```toml
+engine = "assemblyai"
+
+[assemblyai]
+api_key_file = "~/.config/voxtype/assemblyai.key"
+cleanup = true            # false types the words exactly as spoken
+language_codes = ["en"]   # empty lets AssemblyAI decide
+```
+
+Your profile vocabulary is sent along as key terms. See [CONFIGURATION.md](CONFIGURATION.md#assemblyai) for every option.
+
 ### Streaming Recovery
 
 Voxtype retains the capture while streaming. If a backend errors before delivering the dictation or does not finish after stop, it transcribes the retained audio with the configured batch backend and sends a **Dictation Recovered** notification. The default stop deadline is 30 seconds: well above Soniox's five-second drain timeout, and long enough for a slow CPU to finish the last window of local streaming transcription.
