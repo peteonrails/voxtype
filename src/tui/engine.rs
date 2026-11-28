@@ -19,6 +19,7 @@ use super::common::{
     self, FeedbackLevel as CommonFeedback, FormRowSpec, TextInput, TextInputResult,
 };
 use super::config_editor::{ConfigEditor, EditorError};
+use crate::config::credentials::{KeyError, KeySpec};
 use crate::config::TranscriptionEngine;
 use crate::model_catalog::{
     default_model, installed_models_for, supported_model_catalog as model_catalog,
@@ -145,6 +146,17 @@ pub struct AllFields {
     pub ov_threads: Option<i64>,
     pub ov_on_demand_loading: bool,
     pub ov_section_existed: bool,
+
+    // xAI (cloud STT)
+    /// `auto` when unset: xAI detects the language.
+    pub xai_language: String,
+    pub xai_format: bool,
+    pub xai_timeout_secs: i64,
+    /// Empty means the default endpoint.
+    pub xai_endpoint: String,
+    /// Where the xAI key would come from, never the key.
+    pub xai_credential: String,
+    pub xai_section_existed: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -231,6 +243,13 @@ pub enum FieldId {
     OvLanguage,
     OvThreads,
     OvOnDemandLoading,
+
+    // xAI
+    XaiLanguage,
+    XaiFormat,
+    XaiTimeout,
+    XaiEndpoint,
+    XaiCredential,
 }
 
 /// Cohere Transcribe officially supports these 14 languages. Token IDs are
@@ -279,6 +298,9 @@ const LANG_CHOICES: &[&str] = &[
     "auto", "en", "fr", "de", "it", "es", "pt", "nl", "pl", "zh", "ja", "ko", "ru", "ar",
 ];
 const SV_LANG_CHOICES: &[&str] = &["auto", "zh", "en", "ja", "ko", "yue"];
+const XAI_LANG_CHOICES: &[&str] = &[
+    "auto", "en", "es", "fr", "de", "it", "pt", "nl", "pl", "ru", "ja", "ko", "zh", "ar", "hi",
+];
 const PARAKEET_MODEL_TYPES: &[Option<&str>] = &[None, Some("tdt"), Some("ctc")];
 /// Inference device OpenVINO GenAI tries first; falls back to CPU if the
 /// requested device fails to initialize (see `OpenVinoTranscriber::new`).
@@ -374,6 +396,13 @@ fn rows_for_engine_with_mode(engine: &str, whisper_mode: &str) -> Vec<FieldId> {
             FieldId::OvThreads,
             FieldId::OvOnDemandLoading,
         ]),
+        "xai" => rows.extend_from_slice(&[
+            FieldId::XaiLanguage,
+            FieldId::XaiFormat,
+            FieldId::XaiTimeout,
+            FieldId::XaiEndpoint,
+            FieldId::XaiCredential,
+        ]),
         _ => {}
     }
     rows
@@ -391,6 +420,7 @@ impl EngineState {
         let engine = ed
             .get_string("", "engine")
             .unwrap_or_else(|| "whisper".to_string());
+        let xai = crate::config::XaiConfig::default();
         let fields = AllFields {
             // Whisper
             w_model: ed
@@ -517,6 +547,22 @@ impl EngineState {
                 .get_bool("openvino", "on_demand_loading")
                 .unwrap_or(false),
             ov_section_existed: ed.get_string("openvino", "model").is_some(),
+
+            // xAI
+            xai_language: ed
+                .get_string("xai", "language")
+                .filter(|code| !code.trim().is_empty())
+                .unwrap_or_else(|| "auto".to_string()),
+            xai_format: ed.get_bool("xai", "format").unwrap_or(xai.format),
+            xai_timeout_secs: ed
+                .get_int("xai", "timeout_secs")
+                .unwrap_or(xai.timeout_secs.unwrap_or(120) as i64),
+            xai_endpoint: ed.get_string("xai", "endpoint").unwrap_or_default(),
+            xai_credential: credential_status(
+                &crate::config::XAI_KEY,
+                ed.get_string("xai", "api_key_file").as_deref(),
+            ),
+            xai_section_existed: ed.raw_table("xai").is_some(),
         };
         let mut state = Self {
             engine,
@@ -552,6 +598,12 @@ impl EngineState {
     fn refresh_binary_match_with_inventory(&mut self, inv: &binary::Inventory) {
         self.pending_variant_switch = None;
         self.binary_switch_blocked = None;
+
+        // Cloud engines are compiled into every binary and do not require a
+        // local model family or variant switch.
+        if matches!(self.engine.as_str(), "xai" | "soniox") {
+            return;
+        }
 
         // A GGUF client can run in the Vulkan/Whisper binary. Engine family
         // alone is not enough: explicit ONNX models still need ONNX binaries.
@@ -841,6 +893,19 @@ impl EngineState {
             ed.set_bool("openvino", "on_demand_loading", f.ov_on_demand_loading);
         }
 
+        // xAI. Never rewrite api_key_file: the TUI reports where the key
+        // comes from but does not edit it. An empty endpoint is the default.
+        if self.engine == "xai" || f.xai_section_existed {
+            ed.set_string("xai", "language", &f.xai_language);
+            ed.set_bool("xai", "format", f.xai_format);
+            ed.set_int("xai", "timeout_secs", f.xai_timeout_secs);
+            if f.xai_endpoint.trim().is_empty() {
+                ed.unset("xai", "endpoint");
+            } else {
+                ed.set_string("xai", "endpoint", &f.xai_endpoint);
+            }
+        }
+
         match ed.save() {
             Ok(()) => {
                 self.dirty_since_load = false;
@@ -967,6 +1032,7 @@ impl EngineState {
                 | FieldId::GgModel
                 | FieldId::GgArchitecture
                 | FieldId::GgLanguage
+                | FieldId::XaiEndpoint
         )
     }
 
@@ -983,6 +1049,7 @@ impl EngineState {
             FieldId::GgModel => self.fields.gg_model.clone(),
             FieldId::GgArchitecture => self.fields.gg_architecture.clone(),
             FieldId::GgLanguage => self.fields.gg_language.clone(),
+            FieldId::XaiEndpoint => self.fields.xai_endpoint.clone(),
             _ => String::new(),
         };
         self.editing = Some(TextEdit {
@@ -1007,6 +1074,7 @@ impl EngineState {
             FieldId::GgModel => self.fields.gg_model = buffer,
             FieldId::GgArchitecture => self.fields.gg_architecture = buffer,
             FieldId::GgLanguage => self.fields.gg_language = buffer,
+            FieldId::XaiEndpoint => self.fields.xai_endpoint = opt.unwrap_or_default(),
             _ => {}
         }
         self.dirty_since_load = true;
@@ -1166,6 +1234,19 @@ impl EngineState {
             FieldId::OvLanguage => f.ov_language = cycle_str(LANG_CHOICES, &f.ov_language, delta),
             FieldId::OvThreads => f.ov_threads = cycle_threads(f.ov_threads, delta),
             FieldId::OvOnDemandLoading => f.ov_on_demand_loading = !f.ov_on_demand_loading,
+
+            FieldId::XaiEndpoint => {
+                self.start_edit_if_text_field();
+                return;
+            }
+            FieldId::XaiLanguage => {
+                f.xai_language = cycle_str(XAI_LANG_CHOICES, &f.xai_language, delta)
+            }
+            FieldId::XaiFormat => f.xai_format = !f.xai_format,
+            FieldId::XaiTimeout => {
+                f.xai_timeout_secs = (f.xai_timeout_secs + delta as i64 * 10).clamp(10, 600)
+            }
+            FieldId::XaiCredential => return,
         }
         self.dirty_since_load = true;
         self.feedback = None;
@@ -1180,7 +1261,7 @@ impl EngineState {
 /// skip the on-disk check for Whisper. Returns None for unknown engines.
 fn active_model_for_engine(engine: &str, f: &AllFields) -> Option<String> {
     match engine {
-        "whisper" => None,
+        "whisper" | "xai" | "soniox" => None,
         "parakeet" => Some(f.pk_model.clone()),
         "moonshine" => Some(f.mn_model.clone()),
         "sensevoice" => Some(f.sv_model.clone()),
@@ -1605,6 +1686,29 @@ fn field_label_value(state: &EngineState, fid: FieldId) -> (&'static str, String
             "OpenVINO · on-demand model load",
             yesno(f.ov_on_demand_loading),
         ),
+
+        FieldId::XaiLanguage => ("xAI · language", f.xai_language.clone()),
+        FieldId::XaiFormat => ("xAI · format numbers and dates", yesno(f.xai_format)),
+        FieldId::XaiTimeout => ("xAI · timeout", format!("{}s", f.xai_timeout_secs)),
+        FieldId::XaiEndpoint => (
+            "xAI · endpoint",
+            match state.editing.as_ref() {
+                Some(e) if e.field == FieldId::XaiEndpoint => e.input.caret_string(),
+                _ if f.xai_endpoint.is_empty() => crate::config::XAI_DEFAULT_ENDPOINT.to_string(),
+                _ => f.xai_endpoint.clone(),
+            },
+        ),
+        FieldId::XaiCredential => ("xAI · credentials", f.xai_credential.clone()),
+    }
+}
+
+/// Where a cloud engine's API key would come from, for its credentials
+/// row: resolved as the engine resolves it, showing only the source.
+fn credential_status(spec: &KeySpec, key_file: Option<&str>) -> String {
+    match spec.resolve(key_file) {
+        Ok(key) => format!("from {}", key.source),
+        Err(KeyError::Missing { .. }) => "missing".to_string(),
+        Err(_) => "unusable (run voxtype doctor)".to_string(),
     }
 }
 
@@ -1705,6 +1809,12 @@ fn engine_guidance(state: &EngineState) -> Vec<Line<'static>> {
             "OpenVINO GenAI Whisper (Intel NPU/GPU/CPU). Included in the \
              x86_64 ONNX release binaries; its runtime and device drivers \
              are loaded only when this engine is selected.",
+        ),
+        (
+            "xai",
+            "xAI Grok speech-to-text in the cloud. Sends the finished \
+             recording when you stop; built into every binary. Needs an xAI \
+             API key and sends audio off-device.",
         ),
     ] {
         lines.push(Line::from(Span::styled(
@@ -2208,6 +2318,39 @@ fn field_guidance(state: &EngineState) -> Vec<Line<'_>> {
         ],
         FieldId::OvOnDemandLoading => on_demand_guidance("OpenVINO"),
 
+        FieldId::XaiLanguage => vec![
+            heading("xAI · language"),
+            Line::from(""),
+            Line::from("An ISO 639-1 code such as en, or auto to let xAI detect the language. Numbers and dates are only formatted with a fixed language."),
+        ],
+        FieldId::XaiFormat => vec![
+            heading("xAI · format numbers and dates"),
+            Line::from(""),
+            Line::from("Writes numbers, dates and similar the way they are read (inverse text normalization). xAI applies it only when a language is set."),
+        ],
+        FieldId::XaiTimeout => vec![
+            heading("xAI · timeout"),
+            Line::from(""),
+            Line::from("How long to wait for xAI to transcribe the finished recording. Ten-second steps; default 120 seconds."),
+        ],
+        FieldId::XaiEndpoint => vec![
+            heading("xAI · endpoint"),
+            Line::from(""),
+            Line::from("xAI's speech-to-text endpoint. Leave it empty for the default. HTTPS is required except for localhost testing."),
+            Line::from(""),
+            Line::from(Span::styled(
+                "Press Enter to edit.",
+                Style::default().fg(Color::Gray),
+            )),
+        ],
+        FieldId::XaiCredential => vec![
+            heading("xAI · credentials"),
+            Line::from(""),
+            Line::from("Set XAI_API_KEY (or VOXTYPE_XAI_API_KEY) in the daemon environment, or put the key alone in ~/.config/voxtype/keys/xai. [xai] api_key_file names another file, and a systemd credential voxtype-xai-api-key also works. The key is never displayed here."),
+            Line::from(""),
+            Line::from("The key never goes in config.toml itself. Keep the key file private: chmod 600."),
+        ],
+
         FieldId::WRemoteEndpoint => vec![
             heading("Whisper · remote endpoint"),
             Line::from(""),
@@ -2382,6 +2525,7 @@ fn display_engine(engine: &str) -> &'static str {
         "cohere" => "Cohere",
         "gguf" => "GGUF",
         "openvino" => "OpenVINO",
+        "xai" => "xAI",
         _ => "Engine",
     }
 }
@@ -2757,6 +2901,53 @@ mod tests {
         state.fields.pk_model = "/models/parakeet-migraphx".to_string();
         state.refresh_binary_match_with_inventory(&inv);
         assert!(state.binary_switch_blocked.is_some());
+    }
+
+    /// Cloud engines need no ONNX binary: selecting one on a binary with no
+    /// ONNX variant asks for no switch.
+    #[test]
+    fn cloud_engines_need_no_binary_switch() {
+        let dir = tempfile::tempdir().unwrap();
+        let ed = ConfigEditor::load_from_path(dir.path().join("config.toml")).unwrap();
+        let mut state = EngineState::from_editor(&ed);
+        let mut inv = binary::inventory();
+        inv.install_kind = InstallKind::Package;
+        inv.active_variant = Some(Variant::WhisperVulkan);
+        inv.variants.clear();
+        for engine in ["xai", "soniox"] {
+            state.engine = engine.to_string();
+            state.refresh_binary_match_with_inventory(&inv);
+            assert!(state.pending_variant_switch.is_none(), "{engine}");
+            assert!(state.binary_switch_blocked.is_none(), "{engine}");
+        }
+    }
+
+    /// The screen never edits the xAI key file setting, so it survives
+    /// opening and saving the Engine section; an emptied endpoint goes
+    /// back to the default rather than being written as "".
+    #[test]
+    fn xai_settings_survive_tui_open_save() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(
+            &path,
+            "engine = \"xai\"\n[xai]\napi_key_file = \"~/k\"\nendpoint = \"http://localhost:9/v1/stt\"\n",
+        )
+        .unwrap();
+        let mut ed = ConfigEditor::load_from_path(path.clone()).unwrap();
+        let mut state = EngineState::from_editor(&ed);
+        assert_eq!(state.fields.xai_language, "auto");
+        assert_eq!(state.fields.xai_timeout_secs, 120);
+        assert!(rows_for_engine_with_mode("xai", "local").contains(&FieldId::XaiCredential));
+        state.fields.xai_format = false;
+        state.fields.xai_language = "de".into();
+        state.fields.xai_endpoint.clear();
+        state.save_to_editor(&mut ed);
+        let after: toml::Value = toml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(after["xai"]["api_key_file"].as_str(), Some("~/k"));
+        assert_eq!(after["xai"]["format"].as_bool(), Some(false));
+        assert_eq!(after["xai"]["language"].as_str(), Some("de"));
+        assert!(after["xai"].get("endpoint").is_none());
     }
 
     #[test]

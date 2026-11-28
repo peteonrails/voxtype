@@ -370,8 +370,12 @@ fn run_engines(json: bool, config: &Config) -> anyhow::Result<()> {
             .iter()
             .map(|name| {
                 let key = cloud_key_status(name, config);
+                let display_name = name
+                    .parse::<voxtype::config::TranscriptionEngine>()
+                    .map_or(*name, |engine| engine.info().display_name);
                 let mut entry = serde_json::json!({
                     "name": name,
+                    "display_name": display_name,
                     "compiled": engine_feature_compiled(name),
                     "active": *name == active,
                     "location": if key.is_some() { "cloud" } else { "local" },
