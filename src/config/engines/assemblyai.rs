@@ -93,12 +93,7 @@ impl AssemblyAiConfig {
         ASSEMBLYAI_KEY.resolve(self.api_key_file.as_deref())
     }
 
-    /// The model this section selects. The Dictation API has one.
-    pub fn model(&self) -> &str {
-        ASSEMBLYAI_MODEL_NAME
-    }
-
-    /// The configured language codes, blanks dropped.
+    /// The configured language codes, blanks and `auto` dropped.
     pub fn languages(&self) -> Vec<&str> {
         self.language_codes
             .iter()
@@ -106,15 +101,24 @@ impl AssemblyAiConfig {
             .filter(|code| !code.is_empty() && !code.eq_ignore_ascii_case("auto"))
             .collect()
     }
+}
 
-    /// The config key [`Self::languages`] reads.
-    pub fn language_key(&self) -> &'static str {
-        "assemblyai.language_codes"
+impl EngineSection for AssemblyAiConfig {
+    /// The Dictation API has one model; there is nothing to pick.
+    fn model(&self) -> &str {
+        ASSEMBLYAI_MODEL_NAME
     }
-
-    /// Set the languages from `--language`: one code or a comma-separated
-    /// set, and `auto` clears them.
-    pub fn set_language(&mut self, language: &str) {
+    fn set_model(&mut self, _model: &str) {}
+    /// One code pins the language; a set narrows detection.
+    fn language(&self) -> EngineLanguage<'_> {
+        match self.languages().as_slice() {
+            [] => EngineLanguage::Open,
+            [one] => EngineLanguage::Fixed(one),
+            codes => EngineLanguage::OneOf(codes.to_vec()),
+        }
+    }
+    /// One code or a comma-separated set; `auto` clears them.
+    fn set_language(&mut self, language: &str, _key: &str) -> Result<(), String> {
         self.language_codes = if language.trim().eq_ignore_ascii_case("auto") {
             Vec::new()
         } else {
@@ -125,32 +129,10 @@ impl AssemblyAiConfig {
                 .map(str::to_string)
                 .collect()
         };
-    }
-
-    /// The configured key file, for status displays and the doctor.
-    pub fn api_key_file(&self) -> Option<&str> {
-        self.api_key_file.as_deref()
-    }
-}
-
-impl EngineSection for AssemblyAiConfig {
-    fn model(&self) -> &str {
-        AssemblyAiConfig::model(self)
-    }
-    fn set_model(&mut self, _model: &str) {}
-    fn language(&self) -> EngineLanguage<'_> {
-        match self.languages().as_slice() {
-            [] => EngineLanguage::Open,
-            [one] => EngineLanguage::Fixed(one),
-            codes => EngineLanguage::OneOf(codes.to_vec()),
-        }
-    }
-    fn set_language(&mut self, language: &str, _key: &str) -> Result<(), String> {
-        AssemblyAiConfig::set_language(self, language);
         Ok(())
     }
     fn api_key_file(&self) -> Option<&str> {
-        AssemblyAiConfig::api_key_file(self)
+        self.api_key_file.as_deref()
     }
 }
 
@@ -178,9 +160,13 @@ mod tests {
     #[test]
     fn language_override_takes_a_set_and_auto_clears_it() {
         let mut config = AssemblyAiConfig::default();
-        config.set_language("en, es");
+        config
+            .set_language("en, es", "assemblyai.language_codes")
+            .unwrap();
         assert_eq!(config.languages(), ["en", "es"]);
-        config.set_language("auto");
+        config
+            .set_language("auto", "assemblyai.language_codes")
+            .unwrap();
         assert!(config.languages().is_empty());
     }
 

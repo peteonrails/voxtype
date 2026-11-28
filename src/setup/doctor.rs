@@ -173,10 +173,9 @@ pub fn engine_model_check(config: &Config, models_dir: &Path, soniox_env_key: bo
     let engine = config.engine;
     let name = engine.name();
 
-    // Cloud engines on the shared key resolver run on their defaults
-    // without a table; every other engine needs its own.
-    let section_missing = config.section(engine).is_none() && engine.info().key.is_none();
-    if section_missing {
+    // A cloud engine on the shared key resolver runs on its defaults, so
+    // its section is never missing.
+    if config.section(engine).is_none() {
         return Check::error(
             ID,
             format!("Engine is '{name}' but the [{name}] config section is missing"),
@@ -219,8 +218,8 @@ pub fn engine_model_check(config: &Config, models_dir: &Path, soniox_env_key: bo
             Err(error) => Check::error(
                 ID,
                 format!("AssemblyAI engine cannot start: {error}"),
-                "The API key goes in ASSEMBLYAI_API_KEY, or in a file named by \
-                 [assemblyai] api_key_file",
+                "The API key goes in ASSEMBLYAI_API_KEY, in ~/.config/voxtype/keys/assemblyai, \
+                 or in a file named by [assemblyai] api_key_file",
             ),
         };
     }
