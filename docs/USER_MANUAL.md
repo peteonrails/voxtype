@@ -3305,6 +3305,8 @@ voxtype setup browser-extension          # writes the browser's native messaging
 voxtype setup browser-extension --status # which browsers are set up, whether events arrived
 ```
 
+The setup command also says where to get the extension. Packages install it unpacked at `/usr/share/voxtype/browser-extension` (in a source checkout it is `browser-extension/extension`): open `chrome://extensions` (or `brave://extensions`, `edge://extensions`), turn on Developer mode, choose **Load unpacked** and pick that folder. An unpacked extension updates with the voxtype package. Developers changing the extension will find its tests and the event format in `browser-extension/README.md`.
+
 `voxtype meeting status` then says whether events are arriving for the running meeting. Names and moves you make by hand always win. It is on by default and does nothing without the extension; turn it off with `voxtype config set meeting.speaker_names off` or `voxtype meeting start --speaker-names off`. See [Naming Speakers from the Browser](MEETING_MODE.md#naming-speakers-from-the-browser).
 
 ### AI Summarization and Questions

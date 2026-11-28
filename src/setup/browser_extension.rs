@@ -301,7 +301,7 @@ pub fn extension_hint() -> String {
     let folder = if Path::new(PACKAGED_EXTENSION_DIR).is_dir() {
         PACKAGED_EXTENSION_DIR.to_string()
     } else {
-        "the browser-extension folder of the voxtype source".to_string()
+        "the browser-extension/extension folder of the voxtype source".to_string()
     };
     format!(
         "The voxtype extension is not in the Chrome Web Store yet. To load it:\n  \
