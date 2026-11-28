@@ -26,6 +26,7 @@ mod streaming;
 pub(crate) mod text;
 mod vad;
 mod whisper;
+mod xkb_hint;
 
 pub use audio::{AudioConfig, AudioFeedbackConfig, DeadInputConfig};
 pub use default_config::{
@@ -52,10 +53,7 @@ pub use meeting_detect::{
     CALL_END_CHOICES,
 };
 pub use notification::NotificationConfig;
-pub use output::{
-    default_language_to_layout, AppliedLanguageXkbHint, FileMode, OutputConfig, OutputDriver,
-    OutputMode,
-};
+pub use output::{FileMode, OutputConfig, OutputDriver, OutputMode};
 pub use profile::{PostProcessConfig, Profile, VocabularyConfig};
 pub(crate) use root::EngineLanguage;
 pub use root::{ActiveGguf, Config, OmarchyConfig, TextLanguageSource, TrayConfig};
@@ -64,6 +62,7 @@ pub use streaming::{StreamingConfig, StreamingRecoveryConfig};
 pub use text::TextConfig;
 pub use vad::{VadBackend, VadConfig};
 pub use whisper::{WhisperConfig, WhisperMode};
+pub use xkb_hint::{default_language_to_layout, AppliedLanguageXkbHint};
 
 pub(super) fn default_true() -> bool {
     true
