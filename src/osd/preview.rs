@@ -140,6 +140,19 @@ pub struct PreviewOverrides {
 }
 
 impl PreviewOverrides {
+    /// The configured style a `--layout` without a style argument sets
+    /// aside, so the caller can say why the sample doesn't look like it.
+    pub fn style_set_aside_by_layout(&self, osd: &OsdConfig) -> Option<String> {
+        if self.layout.is_none() || self.style.is_some() {
+            return None;
+        }
+        if let Some(path) = &osd.plugin_path {
+            return Some(path.display().to_string());
+        }
+        let style = osd.style.trim();
+        (!style.is_empty() && style != "default").then(|| style.to_string())
+    }
+
     /// Apply the overrides to an in-memory copy of the `[osd]` section. The
     /// result is shown only by the preview frontend; it is never saved.
     pub fn apply(&self, osd: &mut OsdConfig) -> Result<(), PreviewError> {
@@ -151,6 +164,14 @@ impl PreviewOverrides {
         }
         if let Some(layout) = self.layout {
             osd.layout = layout;
+            // A style package sets its own layout and wins over `layout`,
+            // so a configured style would show every requested layout as
+            // itself. Without a style argument, preview the layout with the
+            // built-in style; `style_set_aside_by_layout` says so.
+            if self.style.is_none() {
+                osd.style = "default".to_string();
+                osd.plugin_path = None;
+            }
         }
         if let Some(position) = self.position {
             osd.position = position;
@@ -733,6 +754,44 @@ mod tests {
         osd.enabled = false;
         PreviewOverrides::default().apply(&mut osd).unwrap();
         assert!(osd.enabled);
+    }
+
+    #[test]
+    fn a_layout_without_a_style_sets_the_configured_style_aside() {
+        let mut osd = OsdConfig {
+            style: "halo".into(),
+            ..OsdConfig::default()
+        };
+        let overrides = PreviewOverrides {
+            layout: Some(OsdLayout::Wide),
+            ..Default::default()
+        };
+        assert_eq!(
+            overrides.style_set_aside_by_layout(&osd).as_deref(),
+            Some("halo")
+        );
+        overrides.apply(&mut osd).unwrap();
+        assert_eq!(osd.layout, OsdLayout::Wide);
+        assert_eq!(osd.style, "default");
+        assert!(osd.plugin_path.is_none());
+
+        // With the built-in style there is nothing to set aside.
+        let osd = OsdConfig::default();
+        assert_eq!(overrides.style_set_aside_by_layout(&osd), None);
+
+        // A style argument keeps the style; the package decides the layout.
+        let mut osd = OsdConfig {
+            style: "halo".into(),
+            ..OsdConfig::default()
+        };
+        let both = PreviewOverrides {
+            layout: Some(OsdLayout::Wide),
+            style: Some("aegis-hud".into()),
+            ..Default::default()
+        };
+        assert_eq!(both.style_set_aside_by_layout(&osd), None);
+        both.apply(&mut osd).unwrap();
+        assert_eq!(osd.style, "aegis-hud");
     }
 
     #[test]

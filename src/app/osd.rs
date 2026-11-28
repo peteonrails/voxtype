@@ -96,6 +96,12 @@ async fn run_preview(
     if overrides.frontend.is_none() {
         osd.frontend = effective_configured(osd.frontend);
     }
+    if let Some(style) = overrides.style_set_aside_by_layout(&osd) {
+        eprintln!(
+            "Previewing the layout with the built-in style: your style \"{style}\" sets its own \
+             layout. Pass a style name to preview a style instead."
+        );
+    }
     overrides.apply(&mut osd)?;
     let (frontend, program) = preview::resolve_frontend(osd.frontend, &SystemProbe)?;
     osd.frontend = frontend;
