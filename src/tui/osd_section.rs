@@ -955,4 +955,55 @@ mod tests {
         state.cycle(1);
         assert_eq!(state.style, "~/dev/my-style");
     }
+
+    /// The shipped packages install to /usr/share/voxtype/osd. Picking from
+    /// that directory must reach luddite and show what it is.
+    #[test]
+    fn style_field_offers_the_shipped_luddite_package() {
+        let shipped =
+            std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples/osd-packages");
+        let mut state = OsdState {
+            enabled: true,
+            frontend: "quickshell".to_string(),
+            style: "default".to_string(),
+            styles: crate::osd::style::list_installed_styles_in(&[shipped]),
+            plugin_path: String::new(),
+            palette: "auto".to_string(),
+            layout: "compact".to_string(),
+            position: "bottom-center".to_string(),
+            width_px: 400,
+            height_px: 48,
+            margin_px: 24,
+            top_margin: 0.85,
+            opacity: 0.95,
+            waveform_window_secs: 3.0,
+            peak_decay_db_per_sec: 6.0,
+            waveform_gain: 10.0,
+            field: Field::Style,
+            editing: None,
+            feedback: None,
+            dirty_since_load: false,
+            binary_missing: false,
+        };
+
+        for _ in 0..state.styles.len() {
+            if state.style == "luddite" {
+                break;
+            }
+            state.cycle(1);
+        }
+        assert_eq!(state.style, "luddite");
+
+        let help: Vec<String> = guidance_for_field(&state)
+            .iter()
+            .map(|line| line.to_string())
+            .collect();
+        assert!(help.iter().any(|l| l == "▸ luddite"), "{help:#?}");
+        assert!(
+            help.iter().any(|l| l
+                .trim_start()
+                .starts_with("Luddite: a compact Omarchy Shell popup")),
+            "{help:#?}"
+        );
+    }
 }

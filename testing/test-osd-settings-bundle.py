@@ -48,7 +48,7 @@ with patch.dict(os.environ,env):
  staged=m.stage_presets(b,state);meta={'presets_added':[]};m.install_presets(staged,state,meta)
 assert (custom/'user-marker').read_text()=='do not overwrite'
 styles=json.loads(run('candidate-installed-styles',[b/'voxtype','--config',config,'info','styles','--json']).stdout)
-expected=['aura','capsule','halo','shell-dots','shell-line','showcase-bars','showcase-orbit','showcase-prism-scope','showcase-signal-stack']
+expected=['aura','capsule','halo','luddite','shell-dots','shell-line','showcase-bars','showcase-orbit','showcase-prism-scope','showcase-signal-stack']
 assert {x['name'] for x in styles}==set(expected+['default','aegis-hud']),styles
 root=e/'qs';root.mkdir(exist_ok=True)
 for child in Path('/usr/share/omarchy/shell').iterdir():

@@ -353,7 +353,7 @@ pub fn list_installed_styles() -> Vec<InstalledStyle> {
     list_installed_styles_in(&package_roots_with_system(Path::new(SYSTEM_PACKAGE_DIR)))
 }
 
-fn list_installed_styles_in(roots: &[PathBuf]) -> Vec<InstalledStyle> {
+pub(crate) fn list_installed_styles_in(roots: &[PathBuf]) -> Vec<InstalledStyle> {
     // "default" never resolves to a package (resolve_package_dir returns the
     // built-in renderer before searching), so a package dir named "default"
     // is unreachable and deliberately not listed.
@@ -747,6 +747,40 @@ mod tests {
         // The QML reads the popup chrome from the shell tokens, which only
         // the shell layout resolves.
         assert!(style.shell.is_some());
+    }
+
+    /// Packages copy examples/osd-packages to /usr/share/voxtype/osd, and
+    /// `voxtype configure`, the Omarchy panel and `voxtype info styles` all
+    /// list styles from that directory. Every shipped package must be listed
+    /// there with its description and resolve, or it cannot be picked.
+    #[test]
+    fn every_shipped_package_is_listed_and_resolves() {
+        let shipped = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples/osd-packages");
+        let styles = list_installed_styles_in(std::slice::from_ref(&shipped));
+
+        let mut dirs: Vec<String> = fs::read_dir(&shipped)
+            .unwrap()
+            .flatten()
+            .filter(|e| e.path().is_dir())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        dirs.sort();
+        let listed: Vec<&str> = styles.iter().skip(1).map(|s| s.name.as_str()).collect();
+        assert_eq!(listed, dirs, "every shipped directory must be a package");
+        assert!(listed.contains(&"luddite"));
+
+        for installed in styles.iter().skip(1) {
+            let dir = installed.dir.as_ref().unwrap();
+            assert!(
+                installed.description.is_some(),
+                "{}: the pickers show the manifest description",
+                installed.name
+            );
+            let manifest = load_manifest(dir).unwrap().unwrap();
+            assert_eq!(manifest.name, installed.name, "manifest name matches dir");
+            resolve_runtime_style(&OsdConfig::default(), Some(&dir.to_string_lossy()))
+                .unwrap_or_else(|e| panic!("{} does not resolve: {e}", installed.name));
+        }
     }
 
     #[test]
