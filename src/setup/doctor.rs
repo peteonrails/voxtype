@@ -144,17 +144,16 @@ pub fn path_check(id: &'static str, label: &str, path: &Path, exists: bool) -> C
     }
 }
 
-/// A cloud engine's key file that other users can read. `None` when the
-/// active engine is local, has no key file configured, or the file is
-/// private (or missing, which [`engine_model_check`] reports).
+/// A cloud engine's key file that other users can read: the explicit
+/// `api_key_file` or the default key file, whichever the key came from.
+/// `None` for a local engine, a key from the environment or a systemd
+/// credential, a private file, or no key (which [`engine_model_check`]
+/// reports).
 pub fn cloud_key_file_check(config: &Config) -> Option<Check> {
     const ID: &str = "transcription.api_key_file";
-    let key_file = match config.engine {
-        TranscriptionEngine::Xai => config.xai.as_ref()?.api_key_file()?,
-        _ => return None,
-    };
-    let path = crate::config::credentials::configured_path(Some(key_file))?;
-    let mode = crate::config::credentials::loose_permissions(&path)?;
+    let key = config.active_api_key()?.ok()?;
+    let path = key.source.user_file()?;
+    let mode = crate::config::credentials::loose_permissions(path)?;
     Some(Check::warn(
         ID,
         format!(
@@ -174,8 +173,9 @@ pub fn engine_model_check(config: &Config, models_dir: &Path, soniox_env_key: bo
     let engine = config.engine;
     let name = engine.name();
 
-    let section_missing = config.section(engine).is_none();
-    if section_missing {
+    // A cloud engine on the shared key resolver runs on its defaults, so
+    // its section is never missing.
+    if config.section(engine).is_none() {
         return Check::error(
             ID,
             format!("Engine is '{name}' but the [{name}] config section is missing"),
@@ -216,7 +216,8 @@ pub fn engine_model_check(config: &Config, models_dir: &Path, soniox_env_key: bo
             Err(error) => Check::error(
                 ID,
                 format!("xAI engine cannot start: {error}"),
-                "The API key goes in XAI_API_KEY, or in a file named by [xai] api_key_file",
+                "The API key goes in XAI_API_KEY, in ~/.config/voxtype/keys/xai, or in a file \
+                 named by [xai] api_key_file",
             ),
         };
     }
@@ -1549,10 +1550,16 @@ mod tests {
     fn xai_checks_match_the_transcriber() {
         use std::os::unix::fs::PermissionsExt;
         let test = "setup::doctor::tests::xai_checks_match_the_transcriber";
+        // No key from the machine running the tests: no variables, no
+        // systemd credential, and an empty config home for the default file.
+        let config_home = tempfile::tempdir().unwrap();
         if !crate::test_support::own_process(test, |command| {
             for var in crate::config::XAI_API_KEY_ENV_VARS {
                 command.env_remove(var);
             }
+            command
+                .env_remove("CREDENTIALS_DIRECTORY")
+                .env("XDG_CONFIG_HOME", config_home.path());
         }) {
             return;
         }
@@ -1598,10 +1605,23 @@ mod tests {
             .unwrap_or_default()
             .contains("chmod 600"));
 
+        // The default key file answers without any setting, and gets the
+        // same permission check.
+        let keys = std::path::PathBuf::from(std::env::var("XDG_CONFIG_HOME").unwrap())
+            .join("voxtype/keys");
+        std::fs::create_dir_all(&keys).unwrap();
+        std::fs::write(keys.join("xai"), "default-key").unwrap();
+        std::fs::set_permissions(keys.join("xai"), std::fs::Permissions::from_mode(0o644)).unwrap();
+        let ok = engine_model_check(&config(None), models, false);
+        assert_eq!(ok.severity, Severity::Ok, "{}", ok.message);
+        assert!(ok.message.contains("default key file"), "{}", ok.message);
+        assert!(cloud_key_file_check(&config(None)).is_some());
+
         std::env::set_var("XAI_API_KEY", "env-key");
         let ok = engine_model_check(&config(None), models, false);
         assert_eq!(ok.severity, Severity::Ok);
         assert!(ok.message.contains("XAI_API_KEY"), "{}", ok.message);
+        assert!(cloud_key_file_check(&config(None)).is_none());
     }
 
     #[test]

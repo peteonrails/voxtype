@@ -83,27 +83,12 @@ impl XaiConfig {
         XAI_KEY.resolve(self.api_key_file.as_deref())
     }
 
-    /// The model this section selects. xAI serves one model.
-    pub fn model(&self) -> &str {
-        XAI_MODEL_NAME
-    }
-
     /// The one language this section pins, or `None` to detect it.
-    pub fn language(&self) -> Option<&str> {
+    pub fn language_code(&self) -> Option<&str> {
         self.language
             .as_deref()
             .map(str::trim)
             .filter(|code| !code.is_empty() && !code.eq_ignore_ascii_case("auto"))
-    }
-
-    /// The config key [`Self::language`] reads.
-    pub fn language_key(&self) -> &'static str {
-        "xai.language"
-    }
-
-    /// The configured key file, for status displays and the doctor.
-    pub fn api_key_file(&self) -> Option<&str> {
-        self.api_key_file.as_deref()
     }
 
     /// The endpoint requests go to.
@@ -117,22 +102,24 @@ impl XaiConfig {
 }
 
 impl EngineSection for XaiConfig {
+    /// xAI serves one speech-to-text model; there is nothing to pick.
     fn model(&self) -> &str {
-        XaiConfig::model(self)
+        XAI_MODEL_NAME
     }
     fn set_model(&mut self, _model: &str) {}
     fn language(&self) -> EngineLanguage<'_> {
-        match XaiConfig::language(self) {
+        match self.language_code() {
             Some(code) => EngineLanguage::Fixed(code),
             None => EngineLanguage::Open,
         }
     }
+    /// One code; `auto` detects.
     fn set_language(&mut self, language: &str, key: &str) -> Result<(), String> {
         self.language = Some(one_code(language, "xai", key)?);
         Ok(())
     }
     fn api_key_file(&self) -> Option<&str> {
-        XaiConfig::api_key_file(self)
+        self.api_key_file.as_deref()
     }
 }
 
@@ -144,10 +131,10 @@ mod tests {
     fn defaults_detect_the_language_on_the_public_endpoint() {
         let config = XaiConfig::default();
         assert_eq!(config.endpoint(), XAI_DEFAULT_ENDPOINT);
-        assert_eq!(config.language(), None);
+        assert_eq!(config.language_code(), None);
         assert!(config.format);
         assert_eq!(config.timeout_secs, Some(120));
-        assert_eq!(config.model(), "grok-stt");
+        assert_eq!(EngineSection::model(&config), "grok-stt");
     }
 
     #[test]
@@ -157,10 +144,10 @@ mod tests {
                 language: Some(language.into()),
                 ..Default::default()
             };
-            assert_eq!(config.language(), None, "{language:?}");
+            assert_eq!(config.language_code(), None, "{language:?}");
         }
         let config: XaiConfig = toml::from_str("language = \"ru\"").unwrap();
-        assert_eq!(config.language(), Some("ru"));
+        assert_eq!(config.language_code(), Some("ru"));
     }
 
     #[test]

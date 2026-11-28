@@ -1682,9 +1682,6 @@ mod tests {
         }
     }
 
-    /// `--language` and `VOXTYPE_LANGUAGE` reach the active engine's own
-    /// key, the one `active_language` reads, for every engine that has one
-    /// (#860).
     /// xAI takes one language, detects with none, has one model, and runs
     /// on the defaults without an [xai] table.
     #[test]
@@ -1704,6 +1701,9 @@ mod tests {
         assert_eq!(config.active_language(), None);
     }
 
+    /// `--language` and `VOXTYPE_LANGUAGE` reach the active engine's own
+    /// key, the one `active_language` reads, for every engine that has one
+    /// (#860).
     #[test]
     fn a_language_override_reaches_every_engine_with_a_language_setting() {
         for engine in ENGINES {

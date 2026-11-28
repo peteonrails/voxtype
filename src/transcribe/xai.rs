@@ -82,7 +82,7 @@ impl XaiTranscriber {
         let api_key = config
             .resolve_api_key()
             .map_err(|e| TranscribeError::ConfigError(e.to_string()))?;
-        let language = config.language().map(str::to_string);
+        let language = config.language_code().map(str::to_string);
 
         tracing::info!(
             "Configured xAI STT: endpoint={endpoint}, language={}, key from {}",
@@ -413,15 +413,30 @@ mod tests {
         assert_eq!(key, "voxtype-key");
     }
 
+    /// With no key anywhere, the error names every way to set one. The
+    /// environment is supplied, so a key on the machine running the tests
+    /// cannot answer.
     #[test]
-    fn missing_key_names_both_ways_to_set_one() {
-        let _guard = env_lock();
-        clear_key_env();
-        let error = XaiTranscriber::new(&XaiConfig::default()).unwrap_err();
+    fn missing_key_names_every_way_to_set_one() {
+        let scratch = tempfile::tempdir().unwrap();
+        let home = scratch.path().display().to_string();
+        let error = crate::config::XAI_KEY
+            .resolve_with(None, |var| (var == "HOME").then(|| home.clone()))
+            .unwrap_err();
         let message = error.to_string();
         assert!(message.contains("XAI_API_KEY"), "{message}");
         assert!(message.contains("[xai] api_key_file"), "{message}");
-        assert!(check_config(&XaiConfig::default()).is_err());
+        assert!(message.contains("voxtype/keys/xai"), "{message}");
+    }
+
+    #[test]
+    fn check_config_refuses_an_insecure_endpoint_before_the_key() {
+        let config = XaiConfig {
+            endpoint: Some("http://example.com/v1/stt".into()),
+            ..Default::default()
+        };
+        let message = check_config(&config).unwrap_err().to_string();
+        assert!(message.contains("HTTPS"), "{message}");
     }
 
     #[test]
