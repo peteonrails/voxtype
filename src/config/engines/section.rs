@@ -237,7 +237,7 @@ impl TranscriptionEngine {
                 location: Cloud,
                 cargo_feature: None,
                 compiled: true,
-                icon: "\u{26A1}", // ⚡
+                icon: "\u{1F6F0}\u{FE0F}", // 🛰️
                 local_model: false,
                 language_key: Some("xai.language"),
                 unconfigured_model: super::XAI_MODEL_NAME,
@@ -651,6 +651,21 @@ mod tests {
                 engine.name()
             );
         }
+    }
+
+    /// Each cloud engine on the shared key resolver has its own
+    /// notification icon, so a notification says which provider got the
+    /// audio.
+    #[test]
+    fn resolver_cloud_engines_have_distinct_icons() {
+        let icons: Vec<&str> = TranscriptionEngine::iter()
+            .filter(|engine| engine.info().key.is_some())
+            .map(|engine| engine.info().icon)
+            .collect();
+        let mut unique = icons.clone();
+        unique.sort_unstable();
+        unique.dedup();
+        assert_eq!(unique.len(), icons.len(), "{icons:?}");
     }
 
     /// `cargo_feature` names the feature a rebuild needs, which for every
