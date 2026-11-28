@@ -170,6 +170,20 @@ mod tests {
     }
 
     #[test]
+    fn deepgram_meetings_need_no_local_model() {
+        let mut dictation = resident(TranscriptionEngine::Whisper);
+        dictation.deepgram = Some(crate::config::DeepgramConfig {
+            api_key_file: Some("~/deepgram.key".into()),
+            ..Default::default()
+        });
+        let meeting = meeting_transcription_config(&dictation, &opts(Some("deepgram"), None, None));
+        assert_eq!(
+            meeting.map(|config| config.engine),
+            Ok(TranscriptionEngine::Deepgram)
+        );
+    }
+
+    #[test]
     fn unknown_engine_model_and_mismatches_are_refused() {
         let config = Config::default();
         let err =

@@ -220,6 +220,30 @@ impl TranscriptionEngine {
                 always_plain_text: false,
                 key: None,
             },
+            TranscriptionEngine::Deepgram => &EngineInfo {
+                display_name: "Deepgram",
+                location: Cloud,
+                cargo_feature: None,
+                compiled: true,
+                icon: "\u{26A1}", // ⚡
+                local_model: false,
+                language_key: Some("deepgram.language"),
+                unconfigured_model: super::DEEPGRAM_DEFAULT_MODEL,
+                always_plain_text: false,
+                key: Some(&super::DEEPGRAM_KEY),
+            },
+            TranscriptionEngine::Xai => &EngineInfo {
+                display_name: "xAI",
+                location: Cloud,
+                cargo_feature: None,
+                compiled: true,
+                icon: "\u{1F6F0}\u{FE0F}", // 🛰️
+                local_model: false,
+                language_key: Some("xai.language"),
+                unconfigured_model: super::XAI_MODEL_NAME,
+                always_plain_text: false,
+                key: Some(&super::XAI_KEY),
+            },
             TranscriptionEngine::AssemblyAi => &EngineInfo {
                 display_name: "AssemblyAI",
                 location: Cloud,
@@ -292,7 +316,7 @@ pub trait EngineSection {
 }
 
 /// One language code, refusing a comma-separated set.
-fn one_code(language: &str, engine: &str, key: &str) -> Result<String, String> {
+pub(super) fn one_code(language: &str, engine: &str, key: &str) -> Result<String, String> {
     if language.contains(',') {
         Err(format!(
             "The {engine} engine takes one language, not the set '{language}'; {key} is unchanged"
@@ -639,6 +663,21 @@ mod tests {
                 engine.name()
             );
         }
+    }
+
+    /// Each cloud engine on the shared key resolver has its own
+    /// notification icon, so a notification says which provider got the
+    /// audio.
+    #[test]
+    fn resolver_cloud_engines_have_distinct_icons() {
+        let icons: Vec<&str> = TranscriptionEngine::iter()
+            .filter(|engine| engine.info().key.is_some())
+            .map(|engine| engine.info().icon)
+            .collect();
+        let mut unique = icons.clone();
+        unique.sort_unstable();
+        unique.dedup();
+        assert_eq!(unique.len(), icons.len(), "{icons:?}");
     }
 
     /// `cargo_feature` names the feature a rebuild needs, which for every

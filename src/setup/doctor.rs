@@ -167,7 +167,10 @@ pub fn cloud_key_file_check(config: &Config) -> Option<Check> {
 /// Is the configured transcription model on disk and intact?
 ///
 /// `soniox_env_key` says whether `SONIOX_API_KEY` is set, the alternative to
-/// `[soniox] api_key`.
+/// `[soniox] api_key`. Deepgram's key is read here through
+/// `DeepgramConfig::resolve_api_key`, as the engine reads it: from the
+/// environment, `[deepgram] api_key_file`, a systemd credential or the
+/// default key file.
 pub fn engine_model_check(config: &Config, models_dir: &Path, soniox_env_key: bool) -> Check {
     const ID: &str = "transcription.model";
     let engine = config.engine;
@@ -196,6 +199,54 @@ pub fn engine_model_check(config: &Config, models_dir: &Path, soniox_env_key: bo
                 "Soniox engine selected but no API key is configured",
                 "Set [soniox] api_key in config.toml or export SONIOX_API_KEY",
             )
+        };
+    }
+
+    if engine == TranscriptionEngine::Deepgram {
+        // The check the engine runs at startup: endpoint, settings and key.
+        let deepgram = config.deepgram.clone().unwrap_or_default();
+        return match crate::transcribe::deepgram::check_config(&deepgram) {
+            Ok(_) => {
+                let source = deepgram
+                    .resolve_api_key()
+                    .map(|key| key.source.to_string())
+                    .unwrap_or_default();
+                Check::ok(
+                    ID,
+                    format!(
+                        "Deepgram cloud engine: API key from {source}; audio is sent to Deepgram"
+                    ),
+                )
+            }
+            Err(error) => Check::error(
+                ID,
+                format!("Deepgram engine cannot start: {error}"),
+                "Fix the [deepgram] setting named above. The API key goes in DEEPGRAM_API_KEY, \
+                 in ~/.config/voxtype/keys/deepgram, or in a file named by [deepgram] api_key_file",
+            ),
+        };
+    }
+
+    if engine == TranscriptionEngine::Xai {
+        // The check the engine runs at startup: endpoint and key.
+        let xai = config.xai.clone().unwrap_or_default();
+        return match crate::transcribe::xai::check_config(&xai) {
+            Ok(()) => {
+                let source = xai
+                    .resolve_api_key()
+                    .map(|key| key.source.to_string())
+                    .unwrap_or_default();
+                Check::ok(
+                    ID,
+                    format!("xAI cloud engine: API key from {source}; audio is sent to xAI"),
+                )
+            }
+            Err(error) => Check::error(
+                ID,
+                format!("xAI engine cannot start: {error}"),
+                "The API key goes in XAI_API_KEY, in ~/.config/voxtype/keys/xai, or in a file \
+                 named by [xai] api_key_file",
+            ),
         };
     }
 
@@ -1543,6 +1594,220 @@ mod tests {
             engine_model_check(&config, dir, true).severity,
             Severity::Ok
         );
+    }
+
+    /// The doctor decides about Deepgram as the engine does at startup: a
+    /// missing table is the defaults, a blank key is no key, a key that
+    /// cannot be a header or a plain-HTTP endpoint is refused, the default
+    /// key file answers without a setting, and either environment variable
+    /// counts. Runs alone: it reads the environment.
+    #[test]
+    fn deepgram_key_check_matches_the_transcriber() {
+        let test = "setup::doctor::tests::deepgram_key_check_matches_the_transcriber";
+        // No key from the machine running the tests: no variables, no
+        // systemd credential, and an empty config home for the default file.
+        let config_home = tempfile::tempdir().unwrap();
+        if !crate::test_support::own_process(test, |command| {
+            for var in crate::config::DEEPGRAM_API_KEY_ENV_VARS {
+                command.env_remove(var);
+            }
+            command
+                .env_remove("CREDENTIALS_DIRECTORY")
+                .env("XDG_CONFIG_HOME", config_home.path());
+        }) {
+            return;
+        }
+        let dir = Path::new("/nonexistent");
+        let severity = |deepgram: Option<crate::config::DeepgramConfig>| {
+            let config = Config {
+                engine: TranscriptionEngine::Deepgram,
+                deepgram,
+                ..Default::default()
+            };
+            engine_model_check(&config, dir, false).severity
+        };
+        let keys = tempfile::tempdir().unwrap();
+        let with_key = |key: &str| {
+            let path = keys.path().join(format!("key-{}", key.len()));
+            std::fs::write(&path, key).unwrap();
+            crate::config::DeepgramConfig {
+                api_key_file: Some(path.display().to_string()),
+                ..Default::default()
+            }
+        };
+        assert_eq!(severity(None), Severity::Error);
+        assert_eq!(severity(Some(with_key(" "))), Severity::Error);
+        assert_eq!(severity(Some(with_key("key"))), Severity::Ok);
+        // A trailing `\r` is trimmed, as the engine trims it; a quote is not.
+        assert_eq!(severity(Some(with_key("abc\r"))), Severity::Ok);
+        assert_eq!(
+            severity(Some(with_key("\u{201c}abc\u{201d}"))),
+            Severity::Error
+        );
+        let insecure = crate::config::DeepgramConfig {
+            endpoint: "http://example.com/v1/listen".into(),
+            ..with_key("key")
+        };
+        assert_eq!(severity(Some(insecure)), Severity::Error);
+
+        // XDG_CONFIG_HOME is the parent process's config home, not this
+        // process's own `config_home`.
+        let default_file = std::path::PathBuf::from(std::env::var("XDG_CONFIG_HOME").unwrap())
+            .join("voxtype/keys/deepgram");
+        std::fs::create_dir_all(default_file.parent().unwrap()).unwrap();
+        std::fs::write(&default_file, "default-key").unwrap();
+        assert_eq!(severity(None), Severity::Ok);
+        std::fs::remove_file(&default_file).unwrap();
+
+        std::env::set_var("DEEPGRAM_API_KEY", "key");
+        assert_eq!(severity(None), Severity::Ok);
+    }
+
+    /// A key file others can read gets a warning with the chmod to run,
+    /// whether it is the configured file or the default one; a private
+    /// file, a key from the environment and a local engine get nothing.
+    /// Runs alone: it reads the environment.
+    #[test]
+    fn a_shared_key_file_is_flagged() {
+        use std::os::unix::fs::PermissionsExt;
+        let test = "setup::doctor::tests::a_shared_key_file_is_flagged";
+        let config_home = tempfile::tempdir().unwrap();
+        if !crate::test_support::own_process(test, |command| {
+            for var in crate::config::DEEPGRAM_API_KEY_ENV_VARS {
+                command.env_remove(var);
+            }
+            command
+                .env_remove("CREDENTIALS_DIRECTORY")
+                .env("XDG_CONFIG_HOME", config_home.path());
+        }) {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("deepgram-key");
+        std::fs::write(&path, "key").unwrap();
+        let config = |file: Option<String>| Config {
+            engine: TranscriptionEngine::Deepgram,
+            deepgram: Some(crate::config::DeepgramConfig {
+                api_key_file: file,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let with_file = config(Some(path.display().to_string()));
+
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let check = cloud_key_file_check(&with_file).expect("a shared file is flagged");
+        assert_eq!(check.severity, Severity::Warn);
+        assert!(check
+            .fix
+            .as_deref()
+            .unwrap_or_default()
+            .contains("chmod 600"));
+
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        assert!(cloud_key_file_check(&with_file).is_none());
+        assert!(cloud_key_file_check(&config(None)).is_none());
+        let local = Config {
+            engine: TranscriptionEngine::Whisper,
+            ..with_file.clone()
+        };
+        assert!(cloud_key_file_check(&local).is_none());
+
+        // XDG_CONFIG_HOME is the parent process's config home, not this
+        // process's own `config_home`.
+        let default_file = std::path::PathBuf::from(std::env::var("XDG_CONFIG_HOME").unwrap())
+            .join("voxtype/keys/deepgram");
+        std::fs::create_dir_all(default_file.parent().unwrap()).unwrap();
+        std::fs::write(&default_file, "default-key").unwrap();
+        std::fs::set_permissions(&default_file, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(cloud_key_file_check(&config(None)).is_some());
+
+        // The environment wins over both files, so neither is read.
+        std::env::set_var("DEEPGRAM_API_KEY", "env-key");
+        assert!(cloud_key_file_check(&config(None)).is_none());
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(cloud_key_file_check(&with_file).is_none());
+    }
+
+    /// The doctor decides about xAI as the engine does at startup: no key
+    /// is an error, a key file is reported by path, a plain-HTTP endpoint
+    /// off this machine is refused, and a shared key file gets a warning.
+    #[test]
+    fn xai_checks_match_the_transcriber() {
+        use std::os::unix::fs::PermissionsExt;
+        let test = "setup::doctor::tests::xai_checks_match_the_transcriber";
+        // No key from the machine running the tests: no variables, no
+        // systemd credential, and an empty config home for the default file.
+        let config_home = tempfile::tempdir().unwrap();
+        if !crate::test_support::own_process(test, |command| {
+            for var in crate::config::XAI_API_KEY_ENV_VARS {
+                command.env_remove(var);
+            }
+            command
+                .env_remove("CREDENTIALS_DIRECTORY")
+                .env("XDG_CONFIG_HOME", config_home.path());
+        }) {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let key = dir.path().join("xai.key");
+        std::fs::write(&key, "xai-key\n").unwrap();
+        std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let config = |xai: Option<crate::config::XaiConfig>| Config {
+            engine: TranscriptionEngine::Xai,
+            xai,
+            ..Default::default()
+        };
+        let with_file = crate::config::XaiConfig {
+            api_key_file: Some(key.display().to_string()),
+            ..Default::default()
+        };
+        let models = Path::new("/nonexistent");
+
+        assert_eq!(
+            engine_model_check(&config(None), models, false).severity,
+            Severity::Error
+        );
+        let ok = engine_model_check(&config(Some(with_file.clone())), models, false);
+        assert_eq!(ok.severity, Severity::Ok);
+        assert!(ok.message.contains("xai.key"), "{}", ok.message);
+        assert!(!ok.message.contains("xai-key"), "{}", ok.message);
+        let insecure = crate::config::XaiConfig {
+            endpoint: Some("http://example.com/v1/stt".into()),
+            ..with_file.clone()
+        };
+        assert_eq!(
+            engine_model_check(&config(Some(insecure)), models, false).severity,
+            Severity::Error
+        );
+
+        assert!(cloud_key_file_check(&config(Some(with_file.clone()))).is_none());
+        std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o640)).unwrap();
+        let warn = cloud_key_file_check(&config(Some(with_file))).expect("shared file");
+        assert_eq!(warn.severity, Severity::Warn);
+        assert!(warn
+            .fix
+            .as_deref()
+            .unwrap_or_default()
+            .contains("chmod 600"));
+
+        // The default key file answers without any setting, and gets the
+        // same permission check.
+        let keys = std::path::PathBuf::from(std::env::var("XDG_CONFIG_HOME").unwrap())
+            .join("voxtype/keys");
+        std::fs::create_dir_all(&keys).unwrap();
+        std::fs::write(keys.join("xai"), "default-key").unwrap();
+        std::fs::set_permissions(keys.join("xai"), std::fs::Permissions::from_mode(0o644)).unwrap();
+        let ok = engine_model_check(&config(None), models, false);
+        assert_eq!(ok.severity, Severity::Ok, "{}", ok.message);
+        assert!(ok.message.contains("default key file"), "{}", ok.message);
+        assert!(cloud_key_file_check(&config(None)).is_some());
+
+        std::env::set_var("XAI_API_KEY", "env-key");
+        let ok = engine_model_check(&config(None), models, false);
+        assert_eq!(ok.severity, Severity::Ok);
+        assert!(ok.message.contains("XAI_API_KEY"), "{}", ok.message);
+        assert!(cloud_key_file_check(&config(None)).is_none());
     }
 
     /// The doctor decides about AssemblyAI as the engine does at startup,

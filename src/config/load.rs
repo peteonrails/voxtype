@@ -1,6 +1,7 @@
 use super::parse::parse_config_salvaging;
 use super::{
-    AssemblyAiConfig, Config, OpenVinoConfig, OutputMode, SonioxConfig, TranscriptionEngine,
+    AssemblyAiConfig, Config, DeepgramConfig, OpenVinoConfig, OutputMode, SonioxConfig,
+    TranscriptionEngine, XaiConfig,
 };
 use crate::error::VoxtypeError;
 use std::path::{Path, PathBuf};
@@ -445,6 +446,25 @@ pub fn load_config(path: Option<&Path>) -> Result<Config, VoxtypeError> {
             .region = region;
     }
 
+    // Deepgram. The key itself is read from the environment by the engine;
+    // only the file that holds it is a setting.
+    if let Ok(path) = std::env::var("VOXTYPE_DEEPGRAM_API_KEY_FILE") {
+        config
+            .deepgram
+            .get_or_insert_with(DeepgramConfig::default)
+            .api_key_file = Some(path);
+    }
+    // xAI. The key itself is read from the environment by the engine; only
+    // the file that holds it is a setting.
+    if let Ok(path) = std::env::var("VOXTYPE_XAI_API_KEY_FILE") {
+        config
+            .xai
+            .get_or_insert_with(XaiConfig::default)
+            .api_key_file = Some(path);
+    }
+    if let Ok(endpoint) = std::env::var("VOXTYPE_XAI_ENDPOINT") {
+        config.xai.get_or_insert_with(XaiConfig::default).endpoint = Some(endpoint);
+    }
     // AssemblyAI. The key itself is read from the environment by the
     // engine; only the file that holds it is a setting.
     if let Ok(path) = std::env::var("VOXTYPE_ASSEMBLYAI_API_KEY_FILE") {

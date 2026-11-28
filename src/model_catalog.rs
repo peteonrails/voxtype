@@ -862,8 +862,9 @@ mod tests {
     #[test]
     fn catalog_covers_the_settable_engines() {
         for name in ENGINE_NAMES {
-            if *name == "assemblyai" {
-                continue; // cloud STT, no downloadable model
+            // Cloud engines: settable, with nothing to download.
+            if matches!(*name, "deepgram" | "xai" | "assemblyai") {
+                continue;
             }
             assert!(
                 CATALOG_ENGINES.contains(name),
