@@ -925,7 +925,10 @@ the OSD closes, you press Ctrl-C, or `--duration` elapses.
 ```bash
 voxtype osd preview                                   # your current [osd] settings
 voxtype osd preview --frontend quickshell --layout orb --position top-right
-voxtype osd preview --frontend quickshell --style aegis-hud --duration 10
+voxtype osd preview aegis-hud --frontend quickshell --duration 10
+voxtype osd preview ~/dev/my-style                    # a package directory
+voxtype osd preview --stop                            # dismiss the sample
+voxtype osd preview --probe                           # can a sample show here?
 voxtype osd preview --frontend gtk4 --width-px 600 --opacity 0.8
 ```
 
@@ -936,12 +939,34 @@ which is removed when the preview ends. Settings you do not pass come from your
 current `[osd]` section, which is only read. The preview draws even when
 `[osd] enabled = false`.
 
-The options are `--frontend`, `--layout`, `--position`, `--palette`, `--style`,
-`--width-px`, `--height-px`, `--margin-px`, `--opacity`, `--gain` and
-`--duration`. Layout, palette and style apply to the Quickshell frontend; the
+The optional first argument is a style: a built-in style name, an installed
+package name, or the path to a package directory. The options are
+`--frontend`, `--layout`, `--position`, `--palette`, `--width-px`,
+`--height-px`, `--margin-px`, `--opacity`, `--gain` and `--duration` (seconds,
+30 by default, 0 to keep it until stopped). Layout, palette and style apply to
+the Quickshell frontend; the
 gtk4 and native frontends use position, size, margin, opacity and gain. Unlike
 the `voxtype-osd` launcher, the preview does not substitute another frontend
 when the one you asked for is missing, and tells you so instead.
+
+Only one sample shows at a time. Starting another replaces the one on screen,
+and `voxtype osd preview --stop` dismisses it. A sample also closes when the
+program that started it exits, and as soon as you start dictating, so it never
+covers the real OSD. It refuses to start while you are recording or
+transcribing.
+
+`voxtype osd preview --probe` shows nothing. It reports for each frontend
+whether a sample can be shown on this system and, when it cannot, why and what
+to do: no Wayland session, a compositor without layer-shell overlays, a missing
+frontend binary or `gtk4-layer-shell`, `qs` not on PATH, or installed
+Quickshell files too old to show a sample. Add `--json` for scripts.
+
+The settings apps use the same command. In `voxtype configure`, press `p` in
+the On-Screen Display section to see the form as it stands, saved or not;
+leaving the section closes the sample. In the Omarchy settings panel, picking a
+style shows it as a live sample, a second pick replaces it, and leaving the OSD
+section or closing the panel dismisses it. When a sample cannot be shown, both
+say why on screen.
 
 The Quickshell preview needs the QML tree from this version. After upgrading a
 source build, run `voxtype setup quickshell --force` so the installed QML knows

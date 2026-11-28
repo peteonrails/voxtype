@@ -5832,7 +5832,7 @@ same values as overrides and shows a synthetic waveform on screen. It does not
 record, does not contact the daemon and does not write to your config file:
 
 ```bash
-voxtype osd preview --frontend quickshell --layout orb --style aegis-hud
+voxtype osd preview aegis-hud --frontend quickshell --layout orb
 ```
 
 Two environment variables exist for the preview and for tests. They are not
