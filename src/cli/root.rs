@@ -264,6 +264,16 @@ pub struct Cli {
     )]
     pub remote_endpoint: Option<String>,
 
+    /// Request path appended to the remote endpoint, for servers that don't
+    /// use the OpenAI paths (e.g. /inference for a stock whisper.cpp server)
+    #[arg(
+        long,
+        value_name = "PATH",
+        help_heading = "Whisper",
+        hide_short_help = true
+    )]
+    pub remote_path: Option<String>,
+
     /// Model name to send to remote server
     #[arg(
         long,
