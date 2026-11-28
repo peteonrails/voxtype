@@ -7578,6 +7578,8 @@ dependencies = [
  "anyhow",
  "clap",
  "clap_mangen",
+ "serde",
+ "strum",
  "toml 0.8.23",
 ]
 

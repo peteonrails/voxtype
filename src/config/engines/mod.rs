@@ -1,7 +1,5 @@
 //! Transcription engine selection and per-engine configuration modules.
 
-use serde::{Deserialize, Serialize};
-
 mod cohere;
 mod dolphin;
 mod gguf;
@@ -12,6 +10,7 @@ mod paraformer;
 mod parakeet;
 mod sensevoice;
 mod soniox;
+mod variants;
 
 pub use cohere::CohereConfig;
 pub use dolphin::DolphinConfig;
@@ -23,100 +22,7 @@ pub use paraformer::ParaformerConfig;
 pub use parakeet::{ParakeetConfig, ParakeetModelType};
 pub use sensevoice::SenseVoiceConfig;
 pub use soniox::{SonioxConfig, SONIOX_REGIONS};
-
-/// Transcription engine selection (which ASR technology to use)
-#[derive(
-    Debug,
-    Clone,
-    Copy,
-    Deserialize,
-    Serialize,
-    PartialEq,
-    Eq,
-    Default,
-    strum::IntoStaticStr,
-    strum::Display,
-    strum::EnumIter,
-    strum::EnumString,
-)]
-#[serde(rename_all = "lowercase")]
-#[strum(serialize_all = "lowercase", ascii_case_insensitive)]
-pub enum TranscriptionEngine {
-    /// Use Whisper (whisper.cpp via whisper-rs)
-    #[default]
-    Whisper,
-    /// Use Parakeet (NVIDIA's FastConformer) through ONNX Runtime or
-    /// transcribe.cpp GGUF.
-    /// Requires `parakeet` for ONNX or `parakeet-gguf` for GGUF.
-    Parakeet,
-    /// Use Moonshine (encoder-decoder ASR via ONNX Runtime)
-    /// Requires: cargo build --features moonshine
-    Moonshine,
-    /// Use SenseVoice (Alibaba FunAudioLLM CTC model via ONNX Runtime)
-    /// Requires: cargo build --features sensevoice
-    SenseVoice,
-    /// Use Paraformer (FunASR CTC encoder via ONNX Runtime)
-    /// Requires: cargo build --features paraformer
-    Paraformer,
-    /// Use Dolphin (dictation-optimized CTC encoder via ONNX Runtime)
-    /// Requires: cargo build --features dolphin
-    Dolphin,
-    /// Use Omnilingual (FunASR 50+ language CTC encoder via ONNX Runtime)
-    /// Requires: cargo build --features omnilingual
-    Omnilingual,
-    /// Use Cohere Transcribe through ONNX Runtime or transcribe.cpp GGUF.
-    /// Requires `cohere` for ONNX or `cohere-gguf` for GGUF.
-    Cohere,
-    /// Shared offline transcribe.cpp runtime for curated GGUF families.
-    Gguf,
-    /// Use OpenVINO Whisper (Intel NPU/CPU/GPU via OpenVINO Runtime).
-    /// Requires: cargo build --features openvino-whisper
-    OpenVino,
-    /// Use Soniox (cloud streaming WebSocket STT).
-    Soniox,
-}
-
-impl TranscriptionEngine {
-    /// Canonical lowercase name, matching this enum's serde representation.
-    /// Backed by `strum::IntoStaticStr` so a new variant added to the enum
-    /// picks up its `serialize_all = "lowercase"` name automatically — no
-    /// match block to keep in sync. The hand-written `name()` method
-    /// remains as a stable public API so call sites read `engine.name()`
-    /// rather than the less-obvious `(*engine).into()`.
-    pub fn name(self) -> &'static str {
-        self.into()
-    }
-
-    /// Comma-separated list of every variant's canonical name. Cached behind
-    /// a `OnceLock` so callers get a `&'static str` without rebuilding it
-    /// each time. Use this in any user-facing string that lists engines so
-    /// a new variant added to the enum automatically appears everywhere
-    /// without a manual table to keep in sync.
-    ///
-    /// The `crate::cli::ENGINE_NAMES_CSV` constant intentionally duplicates
-    /// this value as a string literal because `build.rs` includes the CLI
-    /// module via `#[path]` and cannot reach into `crate::config`; a test
-    /// pins that constant against this method's output.
-    /// Every variant's canonical name, in declaration order. Cached like
-    /// [`Self::names_csv`] so callers can hold a `&'static [&'static str]`
-    /// instead of re-iterating the enum.
-    pub fn names() -> &'static [&'static str] {
-        use strum::IntoEnumIterator;
-        static NAMES: std::sync::OnceLock<Vec<&'static str>> = std::sync::OnceLock::new();
-        NAMES.get_or_init(|| Self::iter().map(Self::name).collect())
-    }
-
-    pub fn names_csv() -> &'static str {
-        use strum::IntoEnumIterator;
-        static NAMES: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-        NAMES.get_or_init(|| {
-            Self::iter()
-                .map(|e| e.name())
-                .collect::<Vec<_>>()
-                .join(", ")
-        })
-    }
-}
+pub use variants::TranscriptionEngine;
 
 #[cfg(test)]
 mod tests {
@@ -124,23 +30,17 @@ mod tests {
     use crate::config::Config;
     use strum::IntoEnumIterator;
 
-    /// Pin `crate::cli::ENGINE_NAMES_CSV` to the `TranscriptionEngine` enum.
-    ///
-    /// The constant lives in `src/cli/mod.rs` (not here) because `build.rs`
-    /// includes the CLI tree via `#[path]` and cannot see `crate::config`.
-    /// This test enforces that whenever a new engine variant is added to
-    /// the enum, the CLI string is updated too. Otherwise the help text
-    /// drifts (the bug that motivated this test: `soniox` was missing from
-    /// two CLI help strings for a release because the lists were hand-maintained).
+    /// The CLI help lists every engine, in declaration order. It is derived
+    /// from the enum now; this guards the derivation itself (the list used to
+    /// be a hand-kept string, and `soniox` was once missing from two CLI help
+    /// strings for a release).
     #[test]
     fn cli_engine_names_csv_lists_every_variant() {
         let from_enum: Vec<&str> = TranscriptionEngine::iter().map(|e| e.name()).collect();
-        let from_const: Vec<&str> = crate::cli::ENGINE_NAMES_CSV.split(", ").collect();
-        assert_eq!(
-            from_enum, from_const,
-            "src/cli/mod.rs::ENGINE_NAMES_CSV is out of sync with TranscriptionEngine. \
-             Update the constant to match every variant's name() in declaration order."
-        );
+        let from_cli: Vec<&str> = crate::cli::engine_names_csv().split(", ").collect();
+        assert_eq!(from_enum, from_cli);
+        assert_eq!(from_cli.first(), Some(&"whisper"));
+        assert!(from_cli.contains(&"soniox"));
     }
 
     #[test]

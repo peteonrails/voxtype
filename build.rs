@@ -20,6 +20,12 @@ use std::path::PathBuf;
 mod cli;
 use cli::Cli;
 
+// The CLI help lists the engines from this enum, as `crate::TranscriptionEngine`.
+#[path = "src/config/engines/variants.rs"]
+#[allow(dead_code)]
+mod variants;
+use variants::TranscriptionEngine;
+
 // Shared with `cargo xtask man`, which packaging uses to render the same
 // pages without compiling voxtype.
 #[path = "xtask/src/man.rs"]
@@ -47,6 +53,7 @@ fn main() -> Result<(), Error> {
 
     // Tell cargo to rerun if CLI definitions change
     println!("cargo:rerun-if-changed=src/cli");
+    println!("cargo:rerun-if-changed=src/config/engines/variants.rs");
     println!("cargo:rerun-if-changed=xtask/src/man.rs");
 
     // Print location of generated man pages

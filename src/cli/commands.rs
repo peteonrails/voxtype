@@ -28,7 +28,7 @@ pub enum Commands {
         #[arg(
             long,
             value_name = "ENGINE",
-            long_help = format!("Override transcription engine: {}", super::ENGINE_NAMES_CSV),
+            long_help = format!("Override transcription engine: {}", super::engine_names_csv()),
         )]
         engine: Option<String>,
     },

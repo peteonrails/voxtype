@@ -323,6 +323,9 @@ openvino-whisper = ["dep:openvino-genai"]
 [build-dependencies]
 clap = { version = "4", features = ["derive"] }
 clap_mangen = "0.2"
+# src/config/engines/variants.rs, included for the engine list in the man pages
+serde = { version = "1", features = ["derive"] }
+strum = { version = "0.26", default-features = false, features = ["derive"] }
 
 [dev-dependencies]
 dirs = "5.0"

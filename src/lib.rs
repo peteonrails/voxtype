@@ -115,5 +115,8 @@ pub use cli::{
     InfoAction, MeetingAction, OutputModeOverride, RecordAction, SetupAction, TodoistAction,
 };
 pub use config::Config;
+// At the crate root so `src/cli/` names it as `crate::TranscriptionEngine`,
+// which also resolves when build.rs and xtask include that module alone.
+pub use config::TranscriptionEngine;
 pub use daemon::Daemon;
 pub use error::{Result, VoxtypeError};
