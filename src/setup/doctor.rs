@@ -176,21 +176,7 @@ pub fn engine_model_check(config: &Config, models_dir: &Path, soniox_env_key: bo
     let engine = config.engine;
     let name = engine.name();
 
-    let section_missing = match engine {
-        TranscriptionEngine::Whisper => false,
-        TranscriptionEngine::Parakeet => config.parakeet.is_none(),
-        TranscriptionEngine::Moonshine => config.moonshine.is_none(),
-        TranscriptionEngine::SenseVoice => config.sensevoice.is_none(),
-        TranscriptionEngine::Paraformer => config.paraformer.is_none(),
-        TranscriptionEngine::Dolphin => config.dolphin.is_none(),
-        TranscriptionEngine::Omnilingual => config.omnilingual.is_none(),
-        TranscriptionEngine::Cohere => config.cohere.is_none(),
-        TranscriptionEngine::Gguf => config.gguf.is_none(),
-        TranscriptionEngine::OpenVino => config.openvino.is_none(),
-        TranscriptionEngine::Soniox => config.soniox.is_none(),
-        // A missing [deepgram] table means the defaults.
-        TranscriptionEngine::Deepgram => false,
-    };
+    let section_missing = config.section(engine).is_none();
     if section_missing {
         return Check::error(
             ID,

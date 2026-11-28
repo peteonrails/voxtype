@@ -78,9 +78,8 @@ pub fn capture_failed(device: &str, err: &AudioError) -> Notice {
 /// be the fix.
 fn is_remote(config: &Config) -> bool {
     match config.engine {
-        TranscriptionEngine::Soniox | TranscriptionEngine::Deepgram => true,
         TranscriptionEngine::Whisper => config.whisper.effective_mode() == WhisperMode::Remote,
-        _ => false,
+        engine => engine.info().location == crate::config::EngineLocation::Cloud,
     }
 }
 

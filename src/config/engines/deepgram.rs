@@ -4,6 +4,8 @@ use serde::{Deserialize, Serialize};
 
 use super::super::default_true;
 use super::credentials::{ApiKey, KeyError, KeySpec};
+use super::section::one_code;
+use super::{EngineLanguage, EngineSection};
 
 /// The model a new `[deepgram]` table starts with.
 pub const DEEPGRAM_DEFAULT_MODEL: &str = "nova-3";
@@ -20,6 +22,7 @@ pub const DEEPGRAM_KEY: KeySpec = KeySpec {
     provider: "Deepgram",
     section: "deepgram",
     env_vars: &DEEPGRAM_API_KEY_ENV_VARS,
+    credential: None,
 };
 
 /// Deepgram speech-to-text configuration.
@@ -109,6 +112,12 @@ impl Default for DeepgramConfig {
 }
 
 impl DeepgramConfig {
+    /// The settings a config without a `[deepgram]` table runs on.
+    pub fn defaults() -> &'static Self {
+        static DEFAULTS: std::sync::OnceLock<DeepgramConfig> = std::sync::OnceLock::new();
+        DEFAULTS.get_or_init(Self::default)
+    }
+
     /// The API key the engine uses, and where it came from: the first
     /// non-blank environment variable, then `api_key_file`. The transcriber,
     /// `voxtype doctor` and `voxtype info engines` all decide through this.
@@ -144,6 +153,35 @@ impl DeepgramConfig {
     /// The configured key file, for status displays and the doctor.
     pub fn api_key_file(&self) -> Option<&str> {
         self.api_key_file.as_deref()
+    }
+}
+
+impl EngineSection for DeepgramConfig {
+    fn model(&self) -> &str {
+        DeepgramConfig::model(self)
+    }
+    fn set_model(&mut self, model: &str) {
+        self.model = model.to_string();
+    }
+    fn streaming_active(&self) -> bool {
+        DeepgramConfig::streaming(self)
+    }
+    fn streaming_enabled(&self) -> bool {
+        DeepgramConfig::streaming(self)
+    }
+    fn language(&self) -> EngineLanguage<'_> {
+        match DeepgramConfig::language(self) {
+            Some(code) => EngineLanguage::Fixed(code),
+            None => EngineLanguage::Open,
+        }
+    }
+    /// One BCP-47 code, `auto` or `multi` (code-switching).
+    fn set_language(&mut self, language: &str, key: &str) -> Result<(), String> {
+        self.language = one_code(language, "deepgram", key)?;
+        Ok(())
+    }
+    fn api_key_file(&self) -> Option<&str> {
+        DeepgramConfig::api_key_file(self)
     }
 }
 

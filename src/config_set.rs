@@ -142,29 +142,15 @@ pub fn parse_engine(name: &str) -> Option<TranscriptionEngine> {
 /// `src/setup/binary.rs`, so we evaluate `cfg!` directly here rather than
 /// coupling validation to its user-facing labels.
 ///
-/// Matches `TranscriptionEngine` exhaustively so adding a new variant
-/// produces a compile error here, not a silent `false` at runtime. The
-/// previous wildcard arm hid `soniox` from this check for several months.
+/// The answer comes from [`TranscriptionEngine::info`], an exhaustive match,
+/// so adding a new variant produces a compile error there, not a silent
+/// `false` at runtime. A wildcard arm once hid `soniox` from this check for
+/// several months.
 pub fn engine_feature_compiled(name: &str) -> bool {
     let Some(engine) = parse_engine(name) else {
         return false;
     };
-    match engine {
-        TranscriptionEngine::Whisper => true,
-        TranscriptionEngine::Soniox => true,
-        TranscriptionEngine::Deepgram => true,
-        TranscriptionEngine::Parakeet => {
-            cfg!(any(feature = "parakeet", feature = "parakeet-gguf"))
-        }
-        TranscriptionEngine::Moonshine => cfg!(feature = "moonshine"),
-        TranscriptionEngine::SenseVoice => cfg!(feature = "sensevoice"),
-        TranscriptionEngine::Paraformer => cfg!(feature = "paraformer"),
-        TranscriptionEngine::Dolphin => cfg!(feature = "dolphin"),
-        TranscriptionEngine::Omnilingual => cfg!(feature = "omnilingual"),
-        TranscriptionEngine::Cohere => cfg!(any(feature = "cohere", feature = "cohere-gguf")),
-        TranscriptionEngine::Gguf => cfg!(feature = "gguf"),
-        TranscriptionEngine::OpenVino => cfg!(feature = "openvino-whisper"),
-    }
+    engine.info().compiled
 }
 
 /// Set the active engine in the config file at `path`.
