@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use super::super::default_true;
 use super::credentials::{ApiKey, KeyError, KeySpec};
+use super::{EngineLanguage, EngineSection};
 
 /// The endpoint a config without `endpoint` uses.
 pub const ASSEMBLYAI_DEFAULT_ENDPOINT: &str = "https://dictation.assemblyai.com/v1/transcribe";
@@ -21,6 +22,7 @@ pub const ASSEMBLYAI_KEY: KeySpec = KeySpec {
     provider: "AssemblyAI",
     section: "assemblyai",
     env_vars: &ASSEMBLYAI_API_KEY_ENV_VARS,
+    credential: None,
 };
 
 /// AssemblyAI's Dictation API: a cloud batch engine. The finished recording
@@ -79,6 +81,12 @@ impl Default for AssemblyAiConfig {
 }
 
 impl AssemblyAiConfig {
+    /// The settings a config without an `[assemblyai]` table runs on.
+    pub fn defaults() -> &'static Self {
+        static DEFAULTS: std::sync::OnceLock<AssemblyAiConfig> = std::sync::OnceLock::new();
+        DEFAULTS.get_or_init(Self::default)
+    }
+
     /// The API key the engine uses, and where it came from. The transcriber,
     /// `voxtype doctor` and `voxtype info engines` all decide through this.
     pub fn resolve_api_key(&self) -> Result<ApiKey, KeyError> {
@@ -122,6 +130,27 @@ impl AssemblyAiConfig {
     /// The configured key file, for status displays and the doctor.
     pub fn api_key_file(&self) -> Option<&str> {
         self.api_key_file.as_deref()
+    }
+}
+
+impl EngineSection for AssemblyAiConfig {
+    fn model(&self) -> &str {
+        AssemblyAiConfig::model(self)
+    }
+    fn set_model(&mut self, _model: &str) {}
+    fn language(&self) -> EngineLanguage<'_> {
+        match self.languages().as_slice() {
+            [] => EngineLanguage::Open,
+            [one] => EngineLanguage::Fixed(one),
+            codes => EngineLanguage::OneOf(codes.to_vec()),
+        }
+    }
+    fn set_language(&mut self, language: &str, _key: &str) -> Result<(), String> {
+        AssemblyAiConfig::set_language(self, language);
+        Ok(())
+    }
+    fn api_key_file(&self) -> Option<&str> {
+        AssemblyAiConfig::api_key_file(self)
     }
 }
 

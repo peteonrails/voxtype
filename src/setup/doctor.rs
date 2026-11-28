@@ -144,17 +144,16 @@ pub fn path_check(id: &'static str, label: &str, path: &Path, exists: bool) -> C
     }
 }
 
-/// A cloud engine's key file that other users can read. `None` when the
-/// active engine is local, has no key file configured, or the file is
-/// private (or missing, which [`engine_model_check`] reports).
+/// A cloud engine's key file that other users can read: the explicit
+/// `api_key_file` or the default key file, whichever the key came from.
+/// `None` for a local engine, a key from the environment or a systemd
+/// credential, a private file, or no key (which [`engine_model_check`]
+/// reports).
 pub fn cloud_key_file_check(config: &Config) -> Option<Check> {
     const ID: &str = "transcription.api_key_file";
-    let key_file = match config.engine {
-        TranscriptionEngine::AssemblyAi => config.assemblyai.as_ref()?.api_key_file()?,
-        _ => return None,
-    };
-    let path = crate::config::credentials::configured_path(Some(key_file))?;
-    let mode = crate::config::credentials::loose_permissions(&path)?;
+    let key = config.active_api_key()?.ok()?;
+    let path = key.source.user_file()?;
+    let mode = crate::config::credentials::loose_permissions(path)?;
     Some(Check::warn(
         ID,
         format!(
@@ -174,21 +173,9 @@ pub fn engine_model_check(config: &Config, models_dir: &Path, soniox_env_key: bo
     let engine = config.engine;
     let name = engine.name();
 
-    let section_missing = match engine {
-        TranscriptionEngine::Whisper => false,
-        TranscriptionEngine::Parakeet => config.parakeet.is_none(),
-        TranscriptionEngine::Moonshine => config.moonshine.is_none(),
-        TranscriptionEngine::SenseVoice => config.sensevoice.is_none(),
-        TranscriptionEngine::Paraformer => config.paraformer.is_none(),
-        TranscriptionEngine::Dolphin => config.dolphin.is_none(),
-        TranscriptionEngine::Omnilingual => config.omnilingual.is_none(),
-        TranscriptionEngine::Cohere => config.cohere.is_none(),
-        TranscriptionEngine::Gguf => config.gguf.is_none(),
-        TranscriptionEngine::OpenVino => config.openvino.is_none(),
-        TranscriptionEngine::Soniox => config.soniox.is_none(),
-        // A missing [assemblyai] table means the defaults.
-        TranscriptionEngine::AssemblyAi => false,
-    };
+    // Cloud engines on the shared key resolver run on their defaults
+    // without a table; every other engine needs its own.
+    let section_missing = config.section(engine).is_none() && engine.info().key.is_none();
     if section_missing {
         return Check::error(
             ID,
@@ -1566,10 +1553,16 @@ mod tests {
     fn assemblyai_checks_match_the_transcriber() {
         use std::os::unix::fs::PermissionsExt;
         let test = "setup::doctor::tests::assemblyai_checks_match_the_transcriber";
+        // No key from the machine running the tests: no variables, no
+        // systemd credential, and an empty config home for the default file.
+        let config_home = tempfile::tempdir().unwrap();
         if !crate::test_support::own_process(test, |command| {
             for var in crate::config::ASSEMBLYAI_API_KEY_ENV_VARS {
                 command.env_remove(var);
             }
+            command
+                .env_remove("CREDENTIALS_DIRECTORY")
+                .env("XDG_CONFIG_HOME", config_home.path());
         }) {
             return;
         }
@@ -1605,6 +1598,15 @@ mod tests {
         std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o604)).unwrap();
         let warn = cloud_key_file_check(&config(Some(with_file))).expect("shared file");
         assert_eq!(warn.severity, Severity::Warn);
+
+        // The default key file answers without any setting.
+        let keys = std::path::PathBuf::from(std::env::var("XDG_CONFIG_HOME").unwrap())
+            .join("voxtype/keys");
+        std::fs::create_dir_all(&keys).unwrap();
+        std::fs::write(keys.join("assemblyai"), "default-key").unwrap();
+        let ok = engine_model_check(&config(None), models, false);
+        assert_eq!(ok.severity, Severity::Ok);
+        assert!(ok.message.contains("default key file"), "{}", ok.message);
 
         std::env::set_var("ASSEMBLYAI_API_KEY", "env-key");
         let ok = engine_model_check(&config(None), models, false);

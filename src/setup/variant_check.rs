@@ -108,12 +108,7 @@ pub enum Remediation {
 /// Whisper and Soniox are unconditional in every variant. The remaining
 /// engines are behind feature flags matching their canonical names.
 pub fn required_feature(engine: TranscriptionEngine) -> Option<&'static str> {
-    match engine {
-        TranscriptionEngine::Whisper
-        | TranscriptionEngine::Soniox
-        | TranscriptionEngine::AssemblyAi => None,
-        other => Some(other.name()),
-    }
+    engine.info().cargo_feature
 }
 
 /// Returns `Some` when the configured engine isn't available in the running
