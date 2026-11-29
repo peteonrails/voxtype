@@ -134,6 +134,50 @@ pub(crate) fn format_meeting_config_section(meeting: &config::MeetingConfig) -> 
     s
 }
 
+/// Format the resolved `[elevenlabs]` section without exposing credentials.
+fn format_elevenlabs_config_section(elevenlabs: Option<&config::ElevenLabsConfig>) -> String {
+    use std::fmt::Write;
+
+    let mut section = String::from("\n[elevenlabs]\n");
+    let Some(elevenlabs) = elevenlabs else {
+        section.push_str("  (not configured)\n");
+        return section;
+    };
+
+    // The key itself is never shown, or read here: only the file setting.
+    match elevenlabs.api_key_file.as_deref() {
+        Some(path) => {
+            let _ = writeln!(section, "  api_key_file = {path:?}");
+        }
+        None => section.push_str("  api_key_file = (not set)\n"),
+    }
+    let _ = writeln!(section, "  region = {:?}", elevenlabs.region);
+    if let Some(language_code) = elevenlabs.language_code.as_deref() {
+        let _ = writeln!(section, "  language_code = {language_code:?}");
+    } else {
+        section.push_str("  language_code = (not set)\n");
+    }
+    let _ = writeln!(section, "  mode = {:?}", elevenlabs.mode);
+    let _ = writeln!(section, "  model = {:?}", elevenlabs.model);
+    let _ = writeln!(
+        section,
+        "  realtime_model = {:?}",
+        elevenlabs.realtime_model
+    );
+    let _ = writeln!(
+        section,
+        "  commit_strategy = {:?}",
+        elevenlabs.commit_strategy
+    );
+    let _ = writeln!(section, "  no_verbatim = {}", elevenlabs.no_verbatim);
+    let _ = writeln!(
+        section,
+        "  vad_silence_threshold_secs = {}",
+        elevenlabs.vad_silence_threshold_secs
+    );
+    section
+}
+
 pub(crate) async fn show_config(config: &config::Config) -> anyhow::Result<()> {
     println!("Current Configuration\n");
     println!("=====================\n");
@@ -175,6 +219,11 @@ pub(crate) async fn show_config(config: &config::Config) -> anyhow::Result<()> {
     if let Some(gpu_device) = config.whisper.gpu_device {
         println!("  gpu_device = {}", gpu_device);
     }
+
+    print!(
+        "{}",
+        format_elevenlabs_config_section(config.elevenlabs.as_ref())
+    );
 
     // Show Parakeet status
     println!("\n[parakeet]");
@@ -369,5 +418,36 @@ mod tests {
         assert!(rendered.contains("enabled = false"));
         assert!(rendered.contains("backend = "));
         assert!(rendered.contains("ollama_url = "));
+    }
+
+    #[test]
+    fn config_displays_resolved_elevenlabs_settings() {
+        let elevenlabs = config::ElevenLabsConfig {
+            api_key_file: Some("~/.config/voxtype/keys/elevenlabs".to_string()),
+            region: config::ElevenLabsRegion::Eu,
+            language_code: Some("de".to_string()),
+            mode: config::ElevenLabsMode::Partials,
+            model: "scribe_v3".to_string(),
+            realtime_model: "scribe_v3_live".to_string(),
+            commit_strategy: config::ElevenLabsCommitStrategy::Manual,
+            no_verbatim: true,
+            vad_silence_threshold_secs: 0.75,
+        };
+
+        assert_eq!(
+            format_elevenlabs_config_section(Some(&elevenlabs)),
+            concat!(
+                "\n[elevenlabs]\n",
+                "  api_key_file = \"~/.config/voxtype/keys/elevenlabs\"\n",
+                "  region = Eu\n",
+                "  language_code = \"de\"\n",
+                "  mode = Partials\n",
+                "  model = \"scribe_v3\"\n",
+                "  realtime_model = \"scribe_v3_live\"\n",
+                "  commit_strategy = Manual\n",
+                "  no_verbatim = true\n",
+                "  vad_silence_threshold_secs = 0.75\n",
+            )
+        );
     }
 }

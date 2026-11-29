@@ -1074,6 +1074,33 @@ on_recording_stop = false
 on_transcription = true
 ```
 
+### Cloud Backend: Deepgram
+
+Deepgram transcribes in the cloud without running a model on your computer, using your own Deepgram account. It ships in every Voxtype binary and is never selected unless you choose it. Audio leaves your machine when it is selected.
+
+The API key stays out of `config.toml`. Put it alone in the default key file, or set `DEEPGRAM_API_KEY` in the daemon's environment. [Cloud engine API keys](CONFIGURATION.md#cloud-engine-api-keys) lists every place voxtype looks, including a systemd credential.
+
+```bash
+mkdir -p ~/.config/voxtype/keys
+install -m 600 /dev/null ~/.config/voxtype/keys/deepgram
+$EDITOR ~/.config/voxtype/keys/deepgram        # paste the key, save
+```
+
+Then configure:
+
+```toml
+engine = "deepgram"
+
+[deepgram]
+model = "nova-3"
+language = "en"
+smart_format = true
+mip_opt_out = true
+streaming = true
+```
+
+With `streaming = true` (the default), audio streams to Deepgram while you speak and each phrase is typed when Deepgram finalizes it at a pause, so the last words appear a fraction of a second after you stop. Streaming switches the built-in push-to-talk hotkey to toggle mode, as Soniox does. With `streaming = false`, Voxtype uploads one completed WAV after recording stops, then inserts the transcript. `voxtype transcribe` and meeting mode always send finished recordings. See [DEEPGRAM.md](DEEPGRAM.md) for credentials, privacy, language detection, and error handling.
+
 ### Cloud Backend: Soniox
 
 For a cloud streaming alternative to the local engines above, voxtype supports [Soniox](https://soniox.com). Different trade-off space: paid SaaS, no local model, 60+ languages with strong Hungarian/EU coverage, sub-second partials at the cursor.
@@ -1092,6 +1119,54 @@ language_hints = ["en"]
 
 See [SONIOX.md](SONIOX.md) for the full reference (realtime vs async modes, performance tips with dotoold, privacy considerations).
 
+### Cloud Backend: xAI Grok STT
+
+xAI's Grok speech-to-text runs in the cloud with your own xAI API key. When you stop recording, Voxtype sends the recording to xAI and types the transcript, so it works with push-to-talk and needs no local model or GPU. Audio leaves your machine when it is selected, and Voxtype never selects it on its own.
+
+Keep the key out of `config.toml`: put it alone in the default key file, or set `XAI_API_KEY` in the daemon's environment. [Cloud engine API keys](CONFIGURATION.md#cloud-engine-api-keys) lists every place voxtype looks, including a systemd credential.
+
+```bash
+mkdir -p ~/.config/voxtype/keys
+install -m 600 /dev/null ~/.config/voxtype/keys/xai
+$EDITOR ~/.config/voxtype/keys/xai        # paste the key, save
+voxtype config set engine xai
+voxtype doctor
+```
+
+```toml
+engine = "xai"
+
+[xai]
+language = "en"   # omit or "auto" to detect the language
+```
+
+See [XAI.md](XAI.md) for language, formatting and error handling.
+
+### Cloud Backend: AssemblyAI Dictation
+
+AssemblyAI's Dictation API runs in the cloud with your own AssemblyAI API key. When you stop recording, Voxtype sends the recording to AssemblyAI and types a cleaned-up transcript: filler words ("um", "uh") and self-corrections are removed, and punctuation and capitals are fixed, without a separate post-processing step. It works with push-to-talk and needs no local model or GPU. Audio leaves your machine when it is selected, and Voxtype never selects it on its own.
+
+Keep the key out of `config.toml`: put it alone in the default key file, or set `ASSEMBLYAI_API_KEY` in the daemon's environment. [Cloud engine API keys](CONFIGURATION.md#cloud-engine-api-keys) lists every place voxtype looks, including a systemd credential.
+
+```bash
+mkdir -p ~/.config/voxtype/keys
+install -m 600 /dev/null ~/.config/voxtype/keys/assemblyai
+$EDITOR ~/.config/voxtype/keys/assemblyai        # paste the key, save
+voxtype config set engine assemblyai
+voxtype doctor
+```
+
+```toml
+engine = "assemblyai"
+
+[assemblyai]
+cleanup = true            # false types the words exactly as spoken
+language_codes = ["en"]   # empty lets AssemblyAI decide
+# llm_instruction = "Rewrite as a bulleted list"   # replaces the default cleanup
+```
+
+Your profile vocabulary is sent along as key terms. See [CONFIGURATION.md](CONFIGURATION.md#assemblyai) for every option.
+
 ### Streaming Recovery
 
 Voxtype retains the capture while streaming. If a backend errors before delivering the dictation or does not finish after stop, it transcribes the retained audio with the configured batch backend and sends a **Dictation Recovered** notification. The default stop deadline is 30 seconds: well above Soniox's five-second drain timeout, and long enough for a slow CPU to finish the last window of local streaming transcription.
@@ -1102,6 +1177,48 @@ enabled = true
 stop_timeout_secs = 30
 ```
 
+### Cloud Backend: ElevenLabs
+
+ElevenLabs Scribe supports batch transcription after release, committed-only
+realtime typing, and revisable provisional partial typing. It is built into
+every binary. Audio goes to ElevenLabs, and your own ElevenLabs account is
+billed.
+
+Put the API key in `ELEVENLABS_API_KEY` or alone in
+`~/.config/voxtype/keys/elevenlabs` (`chmod 600`), never in `config.toml`.
+`voxtype doctor` shows which one it found. Then use manual partials with
+provider cleanup for live cleanup:
+
+```toml
+engine = "elevenlabs"
+
+[hotkey]
+mode = "push_to_talk"
+
+[elevenlabs]
+mode = "partials"
+commit_strategy = "manual"
+no_verbatim = true
+```
+
+`no_verbatim` asks ElevenLabs to remove detected fillers, false starts, and
+disfluencies. Manual commit keeps an ordinary pause from finalizing the current
+segment, so a later partial may revise punctuation or wording with more
+context. Release the hotkey to commit the remaining segment.
+
+Use `mode = "realtime"` when you want only committed text and no provisional
+cursor edits. With manual commit, committed-only realtime output normally waits
+until release or the provider's automatic long-session commit. Use
+`commit_strategy = "vad"` for the previous silence-based behavior, or
+`mode = "batch"` for one transcript after release.
+
+Built-in evdev hotkeys support push-to-talk in every mode. If compositor
+bindings call `voxtype record`, `realtime` and `partials` run as toggle, as
+every streaming engine does, so synthetic typing cannot hide the compositor's
+key-release binding. After you stop, the last phrase is typed once ElevenLabs
+commits it, after the text already there. See
+[CONFIGURATION.md](CONFIGURATION.md#elevenlabs) for every option and output
+driver requirements, and `voxtype configure` to change them.
 
 ### Creating a Custom Configuration
 
@@ -3070,8 +3187,8 @@ Each profile can override these settings:
 - If a profile doesn't specify an option, the default from your config is used
 - Unknown profile names log a warning and fall back to default behavior
 - Profiles work with all recording modes (evdev hotkey, compositor keybindings)
-- Profile terms bias Whisper-compatible and Soniox backends without replacing
-  an explicit backend prompt or Soniox terms list
+- Profile terms bias Whisper-compatible, Soniox and Deepgram backends without
+  replacing an explicit backend prompt or Soniox terms list
 - Vocabulary correction runs when batch or streaming text becomes final;
   provisional streaming text is left untouched
 - `[text.replacements]` runs after vocabulary correction and can override it

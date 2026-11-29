@@ -214,7 +214,7 @@ pub fn feature_compiled(feature: &str) -> bool {
 /// `src/tui/engine.rs` and [`crate::config_set::ENGINE_NAMES`]. Note this is
 /// deliberately narrower than [`super::TranscriptionEngine`], which also has
 /// a `Soniox` variant that neither the TUI picker nor `config set engine`
-/// offers today.
+/// offers today. `Xai` is in ENGINE_NAMES (cloud, but settable).
 const ENGINE_CHOICES: &[&str] = crate::config_set::ENGINE_NAMES;
 
 const WHISPER_MODE_CHOICES: &[&str] = &["local", "remote", "cli"];
@@ -223,6 +223,10 @@ const WHISPER_LANG_CHOICES: &[&str] = &[
 ];
 /// Presets for `text.language`. Any language code is accepted.
 const TEXT_LANG_CHOICES: &[&str] = WHISPER_LANG_CHOICES;
+/// Same list as the TUI's `DEEPGRAM_LANG_CHOICES`.
+const DEEPGRAM_LANG_CHOICES: &[&str] = &[
+    "en", "auto", "multi", "es", "fr", "de", "it", "pt", "nl", "hi", "ja", "ru",
+];
 const SENSEVOICE_LANG_CHOICES: &[&str] = &["auto", "zh", "en", "ja", "ko", "yue"];
 const COHERE_LANG_CHOICES: &[&str] = &[
     "ar", "de", "en", "es", "fr", "hi", "it", "ja", "ko", "nl", "pt", "ru", "tr", "zh",
@@ -451,6 +455,101 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         "Model name to request from the remote endpoint (e.g. whisper-1).",
     )
     .for_engine("whisper"),
+    // deepgram. There is no `api_key`: the key comes from DEEPGRAM_API_KEY,
+    // a key file or a systemd credential, never from config.toml. (Soniox's `api_key`
+    // predates this and is listed.)
+    spec(
+        "deepgram.api_key_file",
+        "deepgram",
+        "api_key_file",
+        KeyType::String,
+        "Engine",
+        "API key file",
+        "A file holding the Deepgram API key and nothing else. DEEPGRAM_API_KEY or \
+         VOXTYPE_DEEPGRAM_API_KEY take precedence. Unset, voxtype also reads a systemd \
+         credential and ~/.config/voxtype/keys/deepgram. The key never goes in config.toml.",
+    )
+    .for_engine("deepgram"),
+    spec(
+        "deepgram.model",
+        "deepgram",
+        "model",
+        KeyType::String,
+        "Engine",
+        "Model",
+        "Deepgram model identifier (nova-3 by default).",
+    )
+    .for_engine("deepgram"),
+    spec(
+        "deepgram.language",
+        "deepgram",
+        "language",
+        open(DEEPGRAM_LANG_CHOICES),
+        "Engine",
+        "Language",
+        "BCP-47 language code, auto for detection, or multi for multilingual recognition.",
+    )
+    .for_engine("deepgram"),
+    spec(
+        "deepgram.smart_format",
+        "deepgram",
+        "smart_format",
+        KeyType::Bool,
+        "Engine",
+        "Smart format",
+        "Format dates, numbers, punctuation, and other entities in the transcript.",
+    )
+    .for_engine("deepgram"),
+    spec(
+        "deepgram.mip_opt_out",
+        "deepgram",
+        "mip_opt_out",
+        KeyType::Bool,
+        "Engine",
+        "Model improvement opt-out",
+        "Exclude request audio from Deepgram's Model Improvement Program.",
+    )
+    .for_engine("deepgram"),
+    spec(
+        "deepgram.streaming",
+        "deepgram",
+        "streaming",
+        KeyType::Bool,
+        "Engine",
+        "Streaming",
+        "Stream audio to Deepgram's realtime API while recording; off sends the finished recording instead.",
+    )
+    .for_engine("deepgram"),
+    spec(
+        "deepgram.endpointing_ms",
+        "deepgram",
+        "endpointing_ms",
+        KeyType::Int { min: 10, max: 10000 },
+        "Engine",
+        "Endpointing",
+        "Streaming only: milliseconds of silence that end a segment. Unset uses Deepgram's default.",
+    )
+    .for_engine("deepgram"),
+    spec(
+        "deepgram.timeout_secs",
+        "deepgram",
+        "timeout_secs",
+        KeyType::Int { min: 1, max: 300 },
+        "Engine",
+        "Timeout",
+        "Seconds to wait for Deepgram: the whole request for a finished recording, the connection and the last transcript when streaming.",
+    )
+    .for_engine("deepgram"),
+    spec(
+        "deepgram.endpoint",
+        "deepgram",
+        "endpoint",
+        KeyType::String,
+        "Engine",
+        "Endpoint",
+        "Deepgram /v1/listen endpoint; streaming uses the same URL over wss://. HTTPS is required except for localhost testing.",
+    )
+    .for_engine("deepgram"),
     // parakeet
     spec(
         "parakeet.model",
@@ -929,6 +1028,101 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         "Enable live transcription through the shared sliding-window engine.",
     )
     .for_onnx_engine("openvino"),
+    // elevenlabs. There is no `api_key`: the key comes from
+    // ELEVENLABS_API_KEY, a key file or a systemd credential, never from
+    // config.toml.
+    spec(
+        "elevenlabs.api_key_file",
+        "elevenlabs",
+        "api_key_file",
+        KeyType::String,
+        "Engine",
+        "API key file",
+        "A file holding the ElevenLabs API key and nothing else. ELEVENLABS_API_KEY or \
+         VOXTYPE_ELEVENLABS_API_KEY take precedence. Unset, voxtype also reads a systemd \
+         credential and ~/.config/voxtype/keys/elevenlabs. The key never goes in config.toml.",
+    )
+    .for_engine("elevenlabs"),
+    spec(
+        "elevenlabs.region",
+        "elevenlabs",
+        "region",
+        closed(&["global", "us", "eu", "india", "singapore"]),
+        "Engine",
+        "Region",
+        "ElevenLabs API endpoint region.",
+    )
+    .for_engine("elevenlabs"),
+    spec(
+        "elevenlabs.language_code",
+        "elevenlabs",
+        "language_code",
+        KeyType::String,
+        "Engine",
+        "Language hint",
+        "Optional ISO language hint; empty means automatic detection.",
+    )
+    .for_engine("elevenlabs"),
+    spec(
+        "elevenlabs.mode",
+        "elevenlabs",
+        "mode",
+        closed(&["batch", "realtime", "partials"]),
+        "Engine",
+        "Mode",
+        "Batch upload, committed realtime segments, or revisable live partials.",
+    )
+    .for_engine("elevenlabs"),
+    spec(
+        "elevenlabs.model",
+        "elevenlabs",
+        "model",
+        KeyType::String,
+        "Engine",
+        "Model",
+        "ElevenLabs speech-to-text model for batch transcription, such as scribe_v3.",
+    )
+    .for_engine("elevenlabs"),
+    spec(
+        "elevenlabs.realtime_model",
+        "elevenlabs",
+        "realtime_model",
+        KeyType::String,
+        "Engine",
+        "Realtime model",
+        "ElevenLabs speech-to-text model for realtime and partials modes, such as scribe_v3_live.",
+    )
+    .for_engine("elevenlabs"),
+    spec(
+        "elevenlabs.commit_strategy",
+        "elevenlabs",
+        "commit_strategy",
+        closed(&["vad", "manual"]),
+        "Engine",
+        "Commit strategy",
+        "Commit on provider-detected silence or explicitly when recording stops.",
+    )
+    .for_engine("elevenlabs"),
+    spec(
+        "elevenlabs.no_verbatim",
+        "elevenlabs",
+        "no_verbatim",
+        KeyType::Bool,
+        "Engine",
+        "Remove disfluencies",
+        "Ask the provider to remove fillers and disfluencies.",
+    )
+    .for_engine("elevenlabs"),
+    spec(
+        "elevenlabs.vad_silence_threshold_secs",
+        "elevenlabs",
+        "vad_silence_threshold_secs",
+        KeyType::Float { min: f32::MIN_POSITIVE as f64, max: f32::MAX as f64 },
+        "Engine",
+        "VAD silence threshold",
+        "Positive finite seconds of silence before the provider commits a segment.",
+    )
+    .for_engine("elevenlabs"),
     // soniox
     spec(
         "soniox.api_key",
@@ -1030,6 +1224,140 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         "Seconds to wait for an async transcription before giving up.",
     )
     .for_engine("soniox"),
+    // xai. There is no `api_key`: the key comes from XAI_API_KEY or the
+    // file named here, never from config.toml.
+    spec(
+        "xai.api_key_file",
+        "xai",
+        "api_key_file",
+        KeyType::String,
+        "Engine",
+        "API key file",
+        "A file holding the xAI API key and nothing else. XAI_API_KEY or \
+         VOXTYPE_XAI_API_KEY take precedence. Unset, voxtype also reads a systemd \
+         credential and ~/.config/voxtype/keys/xai. The key never goes in config.toml.",
+    )
+    .for_engine("xai"),
+    spec(
+        "xai.language",
+        "xai",
+        "language",
+        KeyType::String,
+        "Engine",
+        "Language",
+        "ISO 639-1 code such as en or ru. Empty or auto detects the language.",
+    )
+    .for_engine("xai"),
+    spec(
+        "xai.format",
+        "xai",
+        "format",
+        KeyType::Bool,
+        "Engine",
+        "Format numbers and dates",
+        "Write numbers, dates and the like the way they are read. Needs a language.",
+    )
+    .for_engine("xai"),
+    spec(
+        "xai.timeout_secs",
+        "xai",
+        "timeout_secs",
+        KeyType::Int { min: 5, max: 3600 },
+        "Engine",
+        "Timeout",
+        "Seconds to wait for xAI to transcribe a recording.",
+    )
+    .for_engine("xai"),
+    spec(
+        "xai.endpoint",
+        "xai",
+        "endpoint",
+        KeyType::String,
+        "Engine",
+        "Endpoint",
+        "Speech-to-text endpoint. HTTPS is required except on localhost. \
+         Empty uses https://api.x.ai/v1/stt.",
+    )
+    .for_engine("xai"),
+    // assemblyai. There is no `api_key`: the key comes from
+    // ASSEMBLYAI_API_KEY, a key file or a systemd credential, never from
+    // config.toml.
+    spec(
+        "assemblyai.api_key_file",
+        "assemblyai",
+        "api_key_file",
+        KeyType::String,
+        "Engine",
+        "API key file",
+        "A file holding the AssemblyAI API key and nothing else. ASSEMBLYAI_API_KEY or \
+         VOXTYPE_ASSEMBLYAI_API_KEY take precedence. Unset, voxtype also reads a systemd \
+         credential and ~/.config/voxtype/keys/assemblyai. The key never goes in config.toml.",
+    )
+    .for_engine("assemblyai"),
+    spec(
+        "assemblyai.cleanup",
+        "assemblyai",
+        "cleanup",
+        KeyType::Bool,
+        "Engine",
+        "Clean up dictation",
+        "Type the cleaned-up transcript (filler words and self-corrections removed). \
+         Off types the words as spoken.",
+    )
+    .for_engine("assemblyai"),
+    spec(
+        "assemblyai.timeout_secs",
+        "assemblyai",
+        "timeout_secs",
+        KeyType::Int { min: 5, max: 3600 },
+        "Engine",
+        "Timeout",
+        "Seconds to wait for AssemblyAI to transcribe a recording. Default 90, as \
+         AssemblyAI recommends.",
+    )
+    .for_engine("assemblyai"),
+    spec(
+        "assemblyai.stt_prompt",
+        "assemblyai",
+        "stt_prompt",
+        KeyType::String,
+        "Engine",
+        "Transcription prompt",
+        "Context for the transcription, such as the topic or how names are spelled \
+         (up to 6000 characters).",
+    )
+    .for_engine("assemblyai"),
+    spec(
+        "assemblyai.llm_instruction",
+        "assemblyai",
+        "llm_instruction",
+        KeyType::String,
+        "Engine",
+        "Cleanup instruction",
+        "Replaces AssemblyAI's default cleanup task, e.g. \"Rewrite as a bulleted list\". \
+         Unset keeps the default cleanup.",
+    )
+    .for_engine("assemblyai"),
+    spec(
+        "assemblyai.rewrite_mode",
+        "assemblyai",
+        "rewrite_mode",
+        closed(super::ASSEMBLYAI_REWRITE_MODES),
+        "Engine",
+        "Rewrite mode",
+        "How the cleanup is done: smart (AssemblyAI's default) or fast.",
+    )
+    .for_engine("assemblyai"),
+    spec(
+        "assemblyai.endpoint",
+        "assemblyai",
+        "endpoint",
+        KeyType::String,
+        "Engine",
+        "Endpoint",
+        "Dictation API endpoint. HTTPS is required except on localhost.",
+    )
+    .for_engine("assemblyai"),
     // -- Hotkey -------------------------------------------------------------
     spec(
         "hotkey.enabled",
@@ -3344,6 +3672,10 @@ pub fn resolve(key: &str, cfg: &Config) -> Option<Json> {
     let gg = || cfg.gguf.clone().unwrap_or_default();
     let ov = || cfg.openvino.clone().unwrap_or_default();
     let so = || cfg.soniox.clone().unwrap_or_default();
+    let dg = || cfg.deepgram.clone().unwrap_or_default();
+    let xai = || cfg.xai.clone().unwrap_or_default();
+    let aai = || cfg.assemblyai.clone().unwrap_or_default();
+    let el = || cfg.elevenlabs.clone().unwrap_or_default();
     // Without a table, post-processing is off; report the values a new
     // table would start with.
     let pp = || cfg.output.post_process.clone().unwrap_or_default();
@@ -3376,6 +3708,19 @@ pub fn resolve(key: &str, cfg: &Config) -> Option<Json> {
             None => Json::Null,
         },
         "whisper.gpu_wait_secs" => json!(cfg.whisper.gpu_wait_secs),
+
+        "deepgram.api_key_file" => opt_str(dg().api_key_file.as_ref()),
+        "deepgram.model" => json!(dg().model),
+        "deepgram.language" => json!(dg().language),
+        "deepgram.smart_format" => json!(dg().smart_format),
+        "deepgram.mip_opt_out" => json!(dg().mip_opt_out),
+        "deepgram.streaming" => json!(dg().streaming),
+        "deepgram.endpointing_ms" => match dg().endpointing_ms {
+            Some(ms) => json!(ms),
+            None => Json::Null,
+        },
+        "deepgram.timeout_secs" => json!(dg().timeout_secs),
+        "deepgram.endpoint" => json!(dg().endpoint),
 
         "parakeet.model" => json!(pk().model),
         "parakeet.max_window_secs" => json!(pk().max_window_secs),
@@ -3465,6 +3810,16 @@ pub fn resolve(key: &str, cfg: &Config) -> Option<Json> {
         "openvino.openvino_dir" => opt_str(ov().openvino_dir.as_ref()),
         "openvino.streaming" => json!(ov().streaming),
 
+        "elevenlabs.api_key_file" => opt_str(el().api_key_file.as_ref()),
+        "elevenlabs.region" => json!(el().region),
+        "elevenlabs.language_code" => opt_str(el().language_code.as_ref()),
+        "elevenlabs.mode" => json!(el().mode),
+        "elevenlabs.model" => json!(el().model),
+        "elevenlabs.realtime_model" => json!(el().realtime_model),
+        "elevenlabs.commit_strategy" => json!(el().commit_strategy),
+        "elevenlabs.no_verbatim" => json!(el().no_verbatim),
+        "elevenlabs.vad_silence_threshold_secs" => json!(el().vad_silence_threshold_secs),
+
         "soniox.api_key" => opt_str(so().api_key.as_ref()),
         "soniox.region" => json!(so().region),
         "soniox.model" => json!(so().model),
@@ -3478,6 +3833,19 @@ pub fn resolve(key: &str, cfg: &Config) -> Option<Json> {
         },
         "soniox.async_api" => json!(so().async_api),
         "soniox.async_max_wait_secs" => json!(so().async_max_wait_secs),
+
+        "xai.api_key_file" => opt_str(xai().api_key_file.as_ref()),
+        "xai.language" => opt_str(xai().language.as_ref()),
+        "xai.format" => json!(xai().format),
+        "xai.timeout_secs" => json!(xai().timeout_secs.unwrap_or(120)),
+        "xai.endpoint" => opt_str(xai().endpoint.as_ref()),
+        "assemblyai.api_key_file" => opt_str(aai().api_key_file.as_ref()),
+        "assemblyai.cleanup" => json!(aai().cleanup),
+        "assemblyai.timeout_secs" => json!(aai().timeout_secs),
+        "assemblyai.stt_prompt" => opt_str(aai().stt_prompt.as_ref()),
+        "assemblyai.llm_instruction" => opt_str(aai().llm_instruction.as_ref()),
+        "assemblyai.rewrite_mode" => opt_str(aai().rewrite_mode.as_ref()),
+        "assemblyai.endpoint" => json!(aai().endpoint),
 
         "hotkey.enabled" => json!(cfg.hotkey.enabled),
         "hotkey.key" => json!(cfg.hotkey.key),
@@ -4362,8 +4730,11 @@ mod tests {
     #[test]
     fn feature_gate_agrees_with_config_set() {
         for name in config_set::ENGINE_NAMES {
-            if *name == "whisper" {
-                continue; // always available, so it has no feature entry
+            if matches!(
+                *name,
+                "whisper" | "deepgram" | "xai" | "assemblyai" | "elevenlabs"
+            ) {
+                continue; // unconditional engines have no Cargo feature entry
             }
             assert_eq!(
                 feature_compiled(name),
@@ -4380,8 +4751,11 @@ mod tests {
     fn onnx_engine_keys_are_feature_gated() {
         for s in CONFIG_KEYS {
             let Some(engine) = s.engine else { continue };
-            // Whisper and the Soniox cloud client are always compiled in.
-            if engine == "whisper" || engine == "soniox" {
+            // Whisper and the cloud clients are always compiled in.
+            if matches!(
+                engine,
+                "whisper" | "soniox" | "deepgram" | "xai" | "assemblyai" | "elevenlabs"
+            ) {
                 assert!(
                     s.requires_feature.is_none(),
                     "{} should not be feature-gated; {} is always compiled in",
@@ -4698,6 +5072,7 @@ mod tests {
         // Lists, which need a hand edit.
         "output.driver_order",
         "soniox.terms",
+        "assemblyai.language_codes",
     ];
 
     /// Tables of arbitrary keys, also a hand edit.
@@ -4734,12 +5109,15 @@ mod tests {
             "gguf",
             "openvino",
             "soniox",
+            "deepgram",
+            "xai",
+            "assemblyai",
         ]
         .iter()
         .map(|t| format!("[{t}]\nmodel = \"m\"\n"))
         .collect();
         src.push_str(
-            "[streaming]\n[streaming_recovery]\n[output.post_process]\ncommand = \"cat\"\n",
+            "[elevenlabs]\n[streaming]\n[streaming_recovery]\n[output.post_process]\ncommand = \"cat\"\n",
         );
         let cfg: Config = toml::from_str(&src).expect("materialized config parses");
 

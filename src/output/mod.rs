@@ -187,19 +187,7 @@ pub fn is_parakeet_binary_active() -> bool {
 
 /// Get the engine icon for notifications based on configured engine
 pub fn engine_icon(engine: crate::config::TranscriptionEngine) -> &'static str {
-    match engine {
-        crate::config::TranscriptionEngine::Parakeet => "\u{1F99C}", // 🦜
-        crate::config::TranscriptionEngine::Whisper => "\u{1F5E3}\u{FE0F}", // 🗣️
-        crate::config::TranscriptionEngine::Moonshine => "\u{1F319}", // 🌙
-        crate::config::TranscriptionEngine::SenseVoice => "\u{1F442}", // 👂
-        crate::config::TranscriptionEngine::Paraformer => "\u{1F4AC}", // 💬
-        crate::config::TranscriptionEngine::Dolphin => "\u{1F42C}",  // 🐬
-        crate::config::TranscriptionEngine::Omnilingual => "\u{1F30D}", // 🌍
-        crate::config::TranscriptionEngine::Cohere => "\u{1F4DD}",   // 📝
-        crate::config::TranscriptionEngine::Gguf => "\u{2699}\u{FE0F}", // ⚙️
-        crate::config::TranscriptionEngine::Soniox => "\u{2601}\u{FE0F}", // ☁️
-        crate::config::TranscriptionEngine::OpenVino => "\u{1F9E0}", // 🧠
-    }
+    engine.info().icon
 }
 
 /// Validate notification urgency, falling back to "normal" for unknown values.
@@ -681,6 +669,14 @@ pub struct Delivered {
     /// The text the method was given: the caller's, after the changes this
     /// module makes for the keyboard tools.
     pub text: String,
+}
+
+impl Delivered {
+    /// Whether the text went in at the cursor. Clipboard drivers only copy it
+    /// for the user to paste, so no BackSpace can take it out again.
+    pub fn at_cursor(&self) -> bool {
+        !self.driver.starts_with("clipboard")
+    }
 }
 
 /// [`output_with_fallback`], also saying which method delivered the text.

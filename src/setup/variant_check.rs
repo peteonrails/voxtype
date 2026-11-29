@@ -105,13 +105,10 @@ pub enum Remediation {
 /// Map a `TranscriptionEngine` to its required Cargo feature, or `None`
 /// for engines that have no compile-time gate.
 ///
-/// Whisper and Soniox are unconditional in every variant. The remaining
-/// engines are behind feature flags matching their canonical names.
+/// Whisper, Soniox and Deepgram are unconditional in every variant. The
+/// remaining engines are behind feature flags matching their canonical names.
 pub fn required_feature(engine: TranscriptionEngine) -> Option<&'static str> {
-    match engine {
-        TranscriptionEngine::Whisper | TranscriptionEngine::Soniox => None,
-        other => Some(other.name()),
-    }
+    engine.info().cargo_feature
 }
 
 /// Returns `Some` when the configured engine isn't available in the running
@@ -603,5 +600,8 @@ mod tests {
         }
         assert_eq!(required_feature(TranscriptionEngine::Whisper), None);
         assert_eq!(required_feature(TranscriptionEngine::Soniox), None);
+        assert_eq!(required_feature(TranscriptionEngine::Deepgram), None);
+        assert_eq!(required_feature(TranscriptionEngine::AssemblyAi), None);
+        assert_eq!(required_feature(TranscriptionEngine::ElevenLabs), None);
     }
 }

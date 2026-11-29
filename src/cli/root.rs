@@ -10,6 +10,17 @@ use clap::Parser;
 use super::Commands;
 use super::ENGINE_NAMES_CSV;
 
+fn parse_positive_f32(value: &str) -> Result<f32, String> {
+    let parsed = value
+        .parse::<f32>()
+        .map_err(|_| format!("'{value}' is not a number"))?;
+    if parsed.is_finite() && parsed > 0.0 {
+        Ok(parsed)
+    } else {
+        Err("value must be a positive finite number".to_string())
+    }
+}
+
 #[derive(Parser)]
 #[command(name = "voxtype")]
 #[command(author, version = super::VERSION, about = "Push-to-talk voice-to-text for Linux")]
@@ -302,6 +313,190 @@ pub struct Cli {
         hide_short_help = true
     )]
     pub soniox_region: Option<String>,
+
+    // -- Deepgram --
+    /// File holding the Deepgram API key (or use VOXTYPE_DEEPGRAM_API_KEY_FILE).
+    /// DEEPGRAM_API_KEY or VOXTYPE_DEEPGRAM_API_KEY, when set, take precedence
+    #[arg(
+        long,
+        value_name = "PATH",
+        help_heading = "Deepgram",
+        hide_short_help = true
+    )]
+    pub deepgram_api_key_file: Option<String>,
+    // -- xAI --
+    /// File holding the xAI API key (or use VOXTYPE_XAI_API_KEY_FILE).
+    /// XAI_API_KEY or VOXTYPE_XAI_API_KEY, when set, take precedence
+    #[arg(
+        long,
+        value_name = "PATH",
+        help_heading = "xAI",
+        hide_short_help = true
+    )]
+    pub xai_api_key_file: Option<String>,
+
+    /// xAI speech-to-text endpoint (or use VOXTYPE_XAI_ENDPOINT).
+    /// Default: https://api.x.ai/v1/stt
+    #[arg(long, value_name = "URL", help_heading = "xAI", hide_short_help = true)]
+    pub xai_endpoint: Option<String>,
+
+    // -- AssemblyAI --
+    /// File holding the AssemblyAI API key (or use VOXTYPE_ASSEMBLYAI_API_KEY_FILE).
+    /// ASSEMBLYAI_API_KEY or VOXTYPE_ASSEMBLYAI_API_KEY, when set, take precedence
+    #[arg(
+        long,
+        value_name = "PATH",
+        help_heading = "AssemblyAI",
+        hide_short_help = true
+    )]
+    pub assemblyai_api_key_file: Option<String>,
+
+    /// Type AssemblyAI's cleaned-up transcript (true, the default) or the
+    /// words as spoken (false) (or use VOXTYPE_ASSEMBLYAI_CLEANUP)
+    #[arg(
+        long,
+        value_name = "BOOL",
+        help_heading = "AssemblyAI",
+        hide_short_help = true
+    )]
+    pub assemblyai_cleanup: Option<bool>,
+
+    /// AssemblyAI Dictation API endpoint (or use VOXTYPE_ASSEMBLYAI_ENDPOINT).
+    /// Default: https://dictation.assemblyai.com/v1/transcribe
+    #[arg(
+        long,
+        value_name = "URL",
+        help_heading = "AssemblyAI",
+        hide_short_help = true
+    )]
+    pub assemblyai_endpoint: Option<String>,
+
+    /// Context for AssemblyAI's transcription, such as the topic or how
+    /// names are spelled, up to 6000 characters (or use
+    /// VOXTYPE_ASSEMBLYAI_STT_PROMPT)
+    #[arg(
+        long,
+        value_name = "TEXT",
+        help_heading = "AssemblyAI",
+        hide_short_help = true
+    )]
+    pub assemblyai_stt_prompt: Option<String>,
+
+    /// Replace AssemblyAI's default cleanup task, e.g. "Rewrite as a bulleted
+    /// list" (or use VOXTYPE_ASSEMBLYAI_LLM_INSTRUCTION)
+    #[arg(
+        long,
+        value_name = "TEXT",
+        help_heading = "AssemblyAI",
+        hide_short_help = true
+    )]
+    pub assemblyai_llm_instruction: Option<String>,
+
+    /// How AssemblyAI cleans up the transcript: smart (its default) or fast
+    /// (or use VOXTYPE_ASSEMBLYAI_REWRITE_MODE)
+    #[arg(
+        long,
+        value_name = "MODE",
+        value_parser = ["smart", "fast"],
+        help_heading = "AssemblyAI",
+        hide_short_help = true
+    )]
+    pub assemblyai_rewrite_mode: Option<String>,
+    // -- ElevenLabs --
+    /// File holding the ElevenLabs API key (or use VOXTYPE_ELEVENLABS_API_KEY_FILE).
+    /// ELEVENLABS_API_KEY or VOXTYPE_ELEVENLABS_API_KEY, when set, take precedence
+    #[arg(
+        long,
+        value_name = "PATH",
+        help_heading = "ElevenLabs",
+        hide_short_help = true
+    )]
+    pub elevenlabs_api_key_file: Option<String>,
+
+    /// ElevenLabs API region
+    #[arg(
+        long,
+        value_name = "REGION",
+        value_parser = ["global", "us", "eu", "india", "singapore"],
+        help_heading = "ElevenLabs",
+        hide_short_help = true
+    )]
+    pub elevenlabs_region: Option<String>,
+
+    /// Language hint for ElevenLabs (ISO 639-1 or ISO 639-3)
+    #[arg(
+        long,
+        value_name = "LANG",
+        help_heading = "ElevenLabs",
+        hide_short_help = true
+    )]
+    pub elevenlabs_language: Option<String>,
+
+    /// ElevenLabs dictation mode: batch, realtime, or partials
+    #[arg(
+        long,
+        value_name = "MODE",
+        value_parser = ["batch", "realtime", "partials"],
+        help_heading = "ElevenLabs",
+        hide_short_help = true
+    )]
+    pub elevenlabs_mode: Option<String>,
+
+    /// ElevenLabs model for batch transcription (e.g., scribe_v3)
+    #[arg(
+        long,
+        value_name = "MODEL",
+        help_heading = "ElevenLabs",
+        hide_short_help = true
+    )]
+    pub elevenlabs_model: Option<String>,
+
+    /// ElevenLabs model for realtime and partials modes (e.g., scribe_v3_live)
+    #[arg(
+        long,
+        value_name = "MODEL",
+        help_heading = "ElevenLabs",
+        hide_short_help = true
+    )]
+    pub elevenlabs_realtime_model: Option<String>,
+
+    /// When ElevenLabs commits realtime segments: vad or manual
+    #[arg(
+        long,
+        value_name = "STRATEGY",
+        value_parser = ["vad", "manual"],
+        help_heading = "ElevenLabs",
+        hide_short_help = true
+    )]
+    pub elevenlabs_commit_strategy: Option<String>,
+
+    /// Remove provider-detected filler words, false starts, and disfluencies
+    #[arg(
+        long,
+        help_heading = "ElevenLabs",
+        hide_short_help = true,
+        conflicts_with = "elevenlabs_verbatim"
+    )]
+    pub elevenlabs_no_verbatim: bool,
+
+    /// Preserve filler words, false starts, and disfluencies
+    #[arg(
+        long,
+        help_heading = "ElevenLabs",
+        hide_short_help = true,
+        conflicts_with = "elevenlabs_no_verbatim"
+    )]
+    pub elevenlabs_verbatim: bool,
+
+    /// Seconds of silence before ElevenLabs commits a realtime segment
+    #[arg(
+        long,
+        value_name = "SECS",
+        value_parser = parse_positive_f32,
+        help_heading = "ElevenLabs",
+        hide_short_help = true
+    )]
+    pub elevenlabs_vad_silence_threshold_secs: Option<f32>,
 
     // -- Hotkey --
     /// Override hotkey (e.g., SCROLLLOCK, PAUSE, F13, MEDIA, WEV_234, EVTEST_226)

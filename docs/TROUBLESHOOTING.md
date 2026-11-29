@@ -378,6 +378,10 @@ what is wrong instead of showing an empty pane:
   - [Copied to clipboard, paste manually](#copied-to-clipboard-paste-manually-notification)
   - [Transcription not delivered](#transcription-not-delivered-notification)
 - [Performance Issues](#performance-issues)
+- [Deepgram Backend Issues](#deepgram-backend-issues)
+- [xAI Backend Issues](#xai-backend-issues)
+- [AssemblyAI Backend Issues](#assemblyai-backend-issues)
+- [ElevenLabs Backend Issues](#elevenlabs-backend-issues)
 - [Soniox Backend Issues](#soniox-backend-issues)
 - [Media Does Not Pause While Recording (Omarchy Quattro)](#media-does-not-pause-while-recording-omarchy-quattro)
 - [Quickshell OSD Issues](#quickshell-osd-issues)
@@ -1975,6 +1979,253 @@ model = "tiny.en"
 1. Ensure voxtype is running with normal priority
 2. Check for other applications using evdev
 3. Try a different hotkey
+
+---
+
+## Deepgram Backend Issues
+
+### "Deepgram API key required"
+
+The daemon found no key. The systemd user service does not see variables exported in your shell, which is the usual reason a key that works in a terminal is missing from the service. Put the key in the default key file, which needs no setting:
+
+```bash
+mkdir -p ~/.config/voxtype/keys
+install -m 600 /dev/null ~/.config/voxtype/keys/deepgram
+$EDITOR ~/.config/voxtype/keys/deepgram        # paste the key, save
+systemctl --user restart voxtype
+```
+
+[Cloud engine API keys](CONFIGURATION.md#cloud-engine-api-keys) lists the other places voxtype looks, including a systemd credential. The environment wins when more than one is set.
+
+An `api_key` written directly in `[deepgram]` is not read: keys stay out of `config.toml`. Move it to a key file.
+
+### "Deepgram API key file ... cannot be read"
+
+`[deepgram] api_key_file` names a file that is missing, unreadable or empty. Voxtype stops rather than falling back, so a typo in the path is not mistaken for a missing key. Check the path (`~/` is expanded) and that the file holds the key.
+
+### `voxtype doctor` warns the key file is readable by other users
+
+Run the `chmod 600` the warning names. The key file should be readable by you alone.
+
+### Deepgram authentication, billing, or rate-limit errors
+
+HTTP 401 means the key was rejected, 403 that the key's project has no access to the requested model (check `[deepgram] model`), 402 indicates insufficient credit, and 429 means the account is rate limited. Check the Deepgram console, then retry the recording after resolving the account condition.
+
+### Deepgram timeout or network error
+
+Confirm the machine can reach `https://api.deepgram.com` over HTTPS (streaming uses `wss://` to the same host). Increase `[deepgram] timeout_secs` if a proxy or slow connection routinely exceeds 30 seconds. Voxtype does not retry a failed request; when a stream fails before any text was typed, streaming recovery sends the recording once to the pre-recorded API.
+
+### "Deepgram closed the connection during recording"
+
+Deepgram ended the stream before recording stopped, for example after a network drop or when the key was revoked. The message carries Deepgram's close code and reason. When the stream ended before any text was typed, Voxtype transcribes the recording through the pre-recorded API instead (see `[streaming_recovery]`); otherwise the words after the drop are lost. Set `[deepgram] streaming = false` to always send the finished recording.
+
+### Streamed dictation in the wrong language
+
+Deepgram detects the language of finished recordings only. With `language = "auto"`, a streamed dictation is transcribed as English. Set `[deepgram] language` to the language you speak, or `"multi"` for code-switching.
+
+### Deepgram returns an empty or malformed result
+
+A missing channel alternative or malformed JSON is reported as a transcription error. A recording with no words gives an empty transcript, and nothing is typed. Check the journal for the category; Voxtype does not log the request audio or credential.
+
+See [DEEPGRAM.md](DEEPGRAM.md) for the complete provider configuration.
+
+---
+
+## xAI Backend Issues
+
+### "xAI API key required"
+
+The daemon found no key. The systemd user service does not see variables exported in your shell, which is the usual reason a key that works in a terminal is missing from the service. Put the key in the default key file, which needs no setting:
+
+```bash
+mkdir -p ~/.config/voxtype/keys
+install -m 600 /dev/null ~/.config/voxtype/keys/xai
+$EDITOR ~/.config/voxtype/keys/xai        # paste the key, save
+systemctl --user restart voxtype
+```
+
+[Cloud engine API keys](CONFIGURATION.md#cloud-engine-api-keys) lists the other places voxtype looks, including a systemd credential.
+
+An `api_key` written directly in `[xai]` is not read: keys stay out of `config.toml`.
+
+### "xAI API key file ... cannot be read"
+
+`[xai] api_key_file` names a file that is missing, unreadable or empty. Voxtype stops rather than falling back, so a typo in the path is not mistaken for a missing key. Check the path (`~/` is expanded).
+
+### "xAI rejected the API key" or "has no access to speech-to-text"
+
+HTTP 401 means xAI did not accept the key; 403 means the key's team cannot use speech-to-text. Check the key in the xAI console. 429 means a rate or spending limit was reached.
+
+### "xAI refused the request"
+
+HTTP 400 usually means a `language` xAI does not know. Use an ISO 639-1 code such as `en`, or remove `language` to detect it.
+
+### xAI timeout or network error
+
+Confirm the machine can reach `https://api.x.ai`. Raise `[xai] timeout_secs` for long recordings on a slow connection. Voxtype does not retry a failed request.
+
+### `voxtype doctor` warns the key file is readable by other users
+
+Run the `chmod 600` the warning names.
+
+See [XAI.md](XAI.md) for the full engine reference.
+
+---
+
+## AssemblyAI Backend Issues
+
+### "AssemblyAI API key required"
+
+The daemon found no key. The systemd user service does not see variables exported in your shell, which is the usual reason a key that works in a terminal is missing from the service. Put the key in the default key file, which needs no setting:
+
+```bash
+mkdir -p ~/.config/voxtype/keys
+install -m 600 /dev/null ~/.config/voxtype/keys/assemblyai
+$EDITOR ~/.config/voxtype/keys/assemblyai        # paste the key, save
+systemctl --user restart voxtype
+```
+
+[Cloud engine API keys](CONFIGURATION.md#cloud-engine-api-keys) lists the other places voxtype looks, including a systemd credential.
+
+An `api_key` written directly in `[assemblyai]` is not read: keys stay out of `config.toml`.
+
+### "AssemblyAI API key file ... cannot be read"
+
+`[assemblyai] api_key_file` names a file that is missing, unreadable or empty. Voxtype stops rather than falling back, so a typo in the path is not mistaken for a missing key. Check the path (`~/` is expanded).
+
+### "AssemblyAI rejected the API key", "out of credit" or "rate limit reached"
+
+HTTP 401 means AssemblyAI did not accept the key, 402 that the account has no credit left, 403 that the key cannot use the Dictation API, and 429 that the account is rate limited. Check the AssemblyAI dashboard.
+
+### "AssemblyAI refused the request settings"
+
+HTTP 400 means AssemblyAI would not take one of the settings Voxtype sent. The message ends with AssemblyAI's own reason. Voxtype checks `language_codes`, `rewrite_mode` and the length of `stt_prompt` at startup, so the usual cause left is an `llm_instruction` AssemblyAI cannot use. Empty the setting the reason names.
+
+### "the recording is too long for AssemblyAI" or "cannot read the audio format"
+
+HTTP 413 means the recording is over 20 minutes, the Dictation API's limit. HTTP 415 should not happen, since Voxtype always sends WAV; report it if it does.
+
+### "AssemblyAI is over capacity" or "could not reach its transcription service"
+
+HTTP 503, 502 or 504: AssemblyAI's side is busy or down. Record again in a moment. Voxtype does not retry on its own.
+
+### The cleanup did not happen
+
+When AssemblyAI's cleanup fails, the request still succeeds and Voxtype types the words as spoken, with a warning in the log naming AssemblyAI's reason (`journalctl --user -u voxtype | grep AssemblyAI`).
+
+### The typed text leaves out words I said
+
+That is the cleanup: filler words and self-corrections are removed on purpose. Set `[assemblyai] cleanup = false` to type the words exactly as spoken.
+
+### AssemblyAI timeout or network error
+
+Confirm the machine can reach `https://dictation.assemblyai.com`. Raise `[assemblyai] timeout_secs` for long recordings on a slow connection. Voxtype does not retry a failed request, so a repeated hotkey press cannot duplicate text.
+
+### `voxtype doctor` warns the key file is readable by other users
+
+Run the `chmod 600` the warning names.
+
+---
+
+## ElevenLabs Backend Issues
+
+### "ElevenLabs API key required"
+
+The daemon found no key. The systemd user service does not see variables exported in your shell, which is the usual reason a key that works in a terminal is missing from the service. Put the key in the default key file, which needs no setting:
+
+```bash
+mkdir -p ~/.config/voxtype/keys
+install -m 600 /dev/null ~/.config/voxtype/keys/elevenlabs
+$EDITOR ~/.config/voxtype/keys/elevenlabs        # paste the key, save
+systemctl --user restart voxtype
+```
+
+[Cloud engine API keys](CONFIGURATION.md#cloud-engine-api-keys) lists the other places voxtype looks, including a systemd credential.
+
+An `api_key` written directly in `[elevenlabs]` is not read: keys stay out of `config.toml`.
+
+### "ElevenLabs API key file ... cannot be read"
+
+`[elevenlabs] api_key_file` names a file that is missing, unreadable or empty. Voxtype stops rather than falling back, so a typo in the path is not mistaken for a missing key. Check the path (`~/` is expanded).
+
+### `voxtype doctor` warns the key file is readable by other users
+
+Run the `chmod 600` the warning names.
+
+### "ElevenLabs authentication failed", "missing the speech_to_text permission", "access denied" or "terms have not been accepted"
+
+ElevenLabs did not accept the key, the key cannot use speech-to-text, or the account has not accepted the Scribe terms in the ElevenLabs dashboard. ElevenLabs keys can be limited to some features, such as text-to-speech only. "Missing the speech_to_text permission" means the key is valid but not allowed to transcribe: enable Speech to Text on the key in the ElevenLabs dashboard's API keys page, or use a key that has it. A residency region (`eu`, `india`, `singapore`) also needs an account enabled for it; try `region = "global"` to tell the two apart.
+
+### The last phrase is not typed after I stop
+
+When you stop, Voxtype closes the microphone and ElevenLabs commits the last phrase. That phrase is typed once ElevenLabs answers, after the text already there. Two things stop it:
+
+- ElevenLabs did not answer before `[streaming_recovery] stop_timeout_secs`. The log says the backend did not finish before the stop deadline. Check the network.
+- In `mode = "partials"`, the final phrase changed words already typed before the stop. Voxtype sends no BackSpace after a stop, since focus may have moved, so nothing more is typed and history records the dictation as not fully delivered. `mode = "realtime"` types only committed phrases and avoids this.
+
+### "Streaming output stopped" or partial revisions do not rewind
+
+ElevenLabs changed a provisional tail, but Voxtype could not send the required
+BackSpace keys or could not type the replacement. Voxtype stops the stream: it
+ends the session, leaves visible text in place, shows one "Streaming Error"
+notification saying streaming output stopped, and returns to idle. It does not
+rewind text after cursor and provider state may have diverged.
+
+Install and configure at least one BackSpace-capable driver:
+
+- `wtype` on a compositor that supports the virtual keyboard protocol
+- `dotool`, or `dotoold` with `dotoolc` for lower streaming latency
+- `ydotool` with its daemon running
+
+`eitype` and clipboard-only output do not provide the streaming BackSpace
+fallback. If you cannot use a supported driver, set:
+
+```toml
+[elevenlabs]
+mode = "realtime"
+```
+
+Committed-only realtime mode avoids provisional cursor edits.
+
+### Punctuation remains stale after a pause
+
+With `commit_strategy = "vad"`, a pause can commit the preceding segment.
+ElevenLabs does not send authoritative revisions for an already committed
+segment, so later speech cannot join or repunctuate it.
+
+Keep the segment open across ordinary pauses:
+
+```toml
+[elevenlabs]
+mode = "partials"
+commit_strategy = "manual"
+```
+
+A later partial may revise the open tail, but the model does not guarantee a
+specific punctuation choice. Provider automatic commits during long sessions
+still create permanent segment boundaries.
+
+### Manual realtime mode types nothing until recording stops
+
+This is expected with `mode = "realtime"` and
+`commit_strategy = "manual"`. Realtime mode ignores partial snapshots, and
+manual mode waits for Voxtype's explicit commit on stop. ElevenLabs may also
+commit automatically after about 36 seconds.
+
+Use `mode = "partials"` for live text, or use `commit_strategy = "vad"` for
+committed output after silence.
+
+### Provisional text changes while speaking
+
+`mode = "partials"` displays provider snapshots before they are final. Words
+or punctuation may appear, retract, and change as ElevenLabs receives more
+audio. Keep focus in the target application and leave the caret at the end of
+the streamed text. Voxtype cannot recover if you move the caret or switch
+focus during a correction.
+
+Use `mode = "realtime"` when you prefer stable committed segments without
+visible partial churn.
+
 
 ---
 

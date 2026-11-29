@@ -555,6 +555,18 @@ fn apply_output_override(
     config
 }
 
+/// Why a session that revises live partials stopped when one of them could
+/// not be typed or revised at the cursor. `setting` turns live partials off
+/// (see `StreamingTranscriber::revises_typed_partials`).
+fn live_partial_output_error(error: &impl std::fmt::Display, setting: &str) -> String {
+    format!(
+        "Streaming output stopped because voxtype could not type or revise the live \
+         partial at the cursor: {error}. Live partials need wtype, dotool or ydotool to \
+         type and send BackSpace in the focused window; {setting} types only committed \
+         segments."
+    )
+}
+
 /// Every override file a single recording can carry, in the runtime dir.
 const RECORDING_OVERRIDE_FILES: [&str; 6] = [
     "output_mode_override",
@@ -1291,6 +1303,12 @@ pub struct Daemon {
     /// File target selected when the streaming session began. Kept across the
     /// recovery handoff because the runtime override is consumed at start.
     streaming_recovery_file_output_path: Option<PathBuf>,
+    /// The output chain a stop disowned, kept to type what the backend
+    /// sends after the stop once the session ends (see `end_streaming`).
+    disowned_streaming_chain: Option<Vec<Box<dyn TextOutput>>>,
+    /// When the first stop request of the streaming session came, for the
+    /// stop-to-delivery log line.
+    streaming_stopped_at: Option<std::time::Instant>,
 
     /// OSD child supervisor task. Holds the JoinHandle so dropping it (on
     /// daemon shutdown) kill_on_drop's the spawned voxtype-osd process.
@@ -1626,6 +1644,8 @@ impl Daemon {
             streaming_recovery_audio: Vec::new(),
             streaming_stop_deadline: None,
             streaming_recovery_file_output_path: None,
+            disowned_streaming_chain: None,
+            streaming_stopped_at: None,
 
             osd_supervisor_task: None,
             #[cfg(target_os = "linux")]
@@ -2374,6 +2394,8 @@ impl Daemon {
         self.streaming_recovery_audio.clear();
         self.streaming_stop_deadline = None;
         self.streaming_recovery_file_output_path = None;
+        self.disowned_streaming_chain = None;
+        self.streaming_stopped_at = None;
 
         let (capture, samples_rx) = match self.start_streaming_capture(track_silence).await {
             Ok(v) => v,
@@ -2626,7 +2648,7 @@ impl Daemon {
     // branch. Keep it separate from capture startup, which opens real devices.
     async fn end_streaming_with_error(
         &mut self,
-        error: crate::error::TranscribeError,
+        error: impl std::fmt::Display,
         state: &mut State,
         audio_capture: &mut Option<Box<dyn AudioCapture>>,
         streaming_handle: &mut Option<StreamHandle>,
@@ -2655,20 +2677,50 @@ impl Daemon {
     }
 
     /// Stop the microphone for a streaming session and arm the stop
-    /// watchdog. With `disown_output`, drop the typing surface so anything
-    /// the backend still sends lands in the session silently instead of
-    /// typing into whatever window has focus by then; `end_streaming`
-    /// delivers it through the batch output path if nothing was typed.
+    /// watchdog. With `disown_output`, take the typing surface away so
+    /// anything the backend still sends lands in the session silently
+    /// instead of typing into whatever window has focus by then.
+    /// `end_streaming` delivers it once, when the session ends: through the
+    /// batch output path if nothing was typed, else after the typed text.
     async fn request_streaming_stop(
         &mut self,
         audio_capture: &mut Option<Box<dyn AudioCapture>>,
         streaming_chain: &mut Option<Vec<Box<dyn TextOutput>>>,
         disown_output: bool,
     ) {
+        if self.streaming_stopped_at.is_none() {
+            self.streaming_stopped_at = Some(std::time::Instant::now());
+        }
         self.stop_streaming_capture(audio_capture).await;
         self.arm_streaming_stop_watchdog();
+        // A repeated stop while the backend drains has no chain left to
+        // take; it must not drop the one the first stop kept.
         if disown_output {
-            *streaming_chain = None;
+            if let Some(chain) = streaming_chain.take() {
+                self.disowned_streaming_chain = Some(chain);
+            }
+        }
+    }
+
+    /// The setting that turns off the active backend's revisable live
+    /// partials, when it has them.
+    fn streaming_revises_typed_partials(&self) -> Option<&'static str> {
+        self.active_transcriber
+            .as_ref()
+            .and_then(|transcriber| transcriber.as_streaming())
+            .and_then(|streaming| streaming.revises_typed_partials())
+    }
+
+    /// Log how long the streaming session took from its stop request to the
+    /// delivery of its last text, once, at info so it can be measured for
+    /// every engine. `how` names the path the text took.
+    fn log_stop_to_delivery(&mut self, how: &str) {
+        if let Some(stopped_at) = self.streaming_stopped_at.take() {
+            tracing::info!(
+                "Streaming stop to delivered text: {} ms ({} engine, {how})",
+                stopped_at.elapsed().as_millis(),
+                self.config.engine.name()
+            );
         }
     }
 
@@ -2697,10 +2749,12 @@ impl Daemon {
     /// task; it is cancelled and aborted, so a backend stuck on a dead
     /// socket cannot hold the daemon.
     ///
-    /// A session that typed text finishes as it always has. One that typed
-    /// nothing is not thrown away: after a failure its retained audio goes
-    /// through batch transcription, and text that arrived after the stop
-    /// disowned the typing surface goes through the batch output path.
+    /// A session that typed text types what arrived after a stop disowned
+    /// the typing surface, once, after the typed text (see
+    /// `StreamingSession::deliver_held`). One that typed nothing is not
+    /// thrown away: after a failure its retained audio goes through batch
+    /// transcription, and text that arrived after the stop goes through
+    /// the batch output path.
     async fn end_streaming(
         &mut self,
         state: &mut State,
@@ -2718,6 +2772,7 @@ impl Daemon {
         self.stop_streaming_drain_pump();
         self.streaming_stop_deadline = None;
         let samples = std::mem::take(&mut self.streaming_recovery_audio);
+        let disowned_chain = self.disowned_streaming_chain.take();
 
         // Fold any leftover `partial` in first: the sliding-window engine
         // can confirm a whole short utterance as a single Partial and leave
@@ -2765,6 +2820,37 @@ impl Daemon {
                 self.deliver_buffered_streaming_text(state, buffered);
                 return;
             }
+        }
+        // Text the backend sent after a stop disowned the typing surface,
+        // following text that was typed: type it now, once, after that
+        // text. The stop watchdog bounds when this runs, as it bounds the
+        // batch delivery above. Deepgram sends the segment spoken last only
+        // in answer to the stop, so without this the end of a dictation
+        // stopped by `voxtype record stop` would never be typed.
+        if file_output_path.is_none() {
+            if let (Some(chain), Some(session)) =
+                (disowned_chain.as_deref(), streaming_session.as_mut())
+            {
+                let profile = self.recording_profile();
+                let vocabulary = profile
+                    .as_ref()
+                    .and_then(|name| self.profile_vocabularies.get(name));
+                let output = &self.config.output;
+                if let Err(e) = session
+                    .deliver_held(
+                        chain,
+                        Some((&self.text_processor, vocabulary)),
+                        output.pre_output_command.as_deref(),
+                        output.post_output_command.as_deref(),
+                        output.wait_for_modifier_release,
+                        Duration::from_millis(output.modifier_release_timeout_ms),
+                    )
+                    .await
+                {
+                    tracing::error!("Streaming held text delivery failed: {}", e);
+                }
+            }
+            self.log_stop_to_delivery("typed at the cursor");
         }
         if let Some(Some(error)) = failure {
             self.history_note(|pending| {
@@ -2846,6 +2932,7 @@ impl Daemon {
                 }
             }
             output::deferred_notice::flush().await;
+            self.log_stop_to_delivery("file output");
 
             *state = State::Idle;
             self.update_state("idle");
@@ -2921,9 +3008,9 @@ impl Daemon {
     /// run the capture's retained audio through batch transcription and
     /// the ordinary batch result path.
     ///
-    /// A cloud engine (Soniox) that just lost its connection is the least
-    /// likely thing to transcribe this audio, so it recovers with the
-    /// configured `[whisper]` backend first. A local engine recovers with
+    /// A cloud engine (Soniox, Deepgram, ElevenLabs) that just lost its connection is
+    /// the least likely thing to transcribe this audio, so it recovers with
+    /// the configured `[whisper]` backend first. A local engine recovers with
     /// its own batch path, which is already loaded. Either way the other
     /// one is the fallback, because any transcript beats losing it.
     async fn recover_streaming_audio(
@@ -2968,7 +3055,8 @@ impl Daemon {
             }
         }
 
-        let prefer_whisper = self.config.engine == crate::config::TranscriptionEngine::Soniox;
+        let prefer_whisper =
+            self.config.engine.info().location == crate::config::EngineLocation::Cloud;
         let fallback = if prefer_whisper { "Whisper" } else { "batch" };
         tracing::warn!(
             "Streaming session ended without text; recovering {:.1}s with {} transcription",
@@ -3196,6 +3284,9 @@ impl Daemon {
         self.streaming_recovery_audio.clear();
         self.streaming_stop_deadline = None;
         self.streaming_recovery_file_output_path = None;
+        self.disowned_streaming_chain = None;
+        // A cancelled session delivers nothing to time.
+        self.streaming_stopped_at = None;
 
         self.restore_recording_media();
         if streaming_chain.is_some() {
@@ -3486,7 +3577,11 @@ impl Daemon {
                 | crate::config::TranscriptionEngine::Cohere
                 | crate::config::TranscriptionEngine::Gguf
                 | crate::config::TranscriptionEngine::OpenVino
-                | crate::config::TranscriptionEngine::Soniox => {
+                | crate::config::TranscriptionEngine::Soniox
+                | crate::config::TranscriptionEngine::Deepgram
+                | crate::config::TranscriptionEngine::Xai
+                | crate::config::TranscriptionEngine::AssemblyAi
+                | crate::config::TranscriptionEngine::ElevenLabs => {
                     let config = self.config.clone();
                     let vocabulary = vocabulary.clone();
                     self.model_load_task = Some(tokio::task::spawn_blocking(move || {
@@ -3522,7 +3617,11 @@ impl Daemon {
                 | crate::config::TranscriptionEngine::Cohere
                 | crate::config::TranscriptionEngine::Gguf
                 | crate::config::TranscriptionEngine::OpenVino
-                | crate::config::TranscriptionEngine::Soniox => {
+                | crate::config::TranscriptionEngine::Soniox
+                | crate::config::TranscriptionEngine::Deepgram
+                | crate::config::TranscriptionEngine::Xai
+                | crate::config::TranscriptionEngine::AssemblyAi
+                | crate::config::TranscriptionEngine::ElevenLabs => {
                     if let Some(ref t) = self.transcriber_preloaded {
                         let transcriber = t.clone();
                         transcriber.set_vocabulary(&vocabulary);
@@ -3937,7 +4036,11 @@ impl Daemon {
                 | crate::config::TranscriptionEngine::Cohere
                 | crate::config::TranscriptionEngine::Gguf
                 | crate::config::TranscriptionEngine::OpenVino
-                | crate::config::TranscriptionEngine::Soniox => {
+                | crate::config::TranscriptionEngine::Soniox
+                | crate::config::TranscriptionEngine::Deepgram
+                | crate::config::TranscriptionEngine::Xai
+                | crate::config::TranscriptionEngine::AssemblyAi
+                | crate::config::TranscriptionEngine::ElevenLabs => {
                     if let Some(t) = self.transcriber_preloaded.clone() {
                         t.set_vocabulary(&vocabulary);
                         Ok(t)
@@ -5873,6 +5976,9 @@ impl Daemon {
             _ => false,
         };
         self.handle_transcription_result_inner(state, result).await;
+        // A streaming session that typed nothing, or failed and was
+        // recovered, delivers its text through the batch result path.
+        self.log_stop_to_delivery("batch output");
         // The dictation is over whichever way it ended.
         self.recording_profile = None;
         if failed {
@@ -6470,9 +6576,13 @@ impl Daemon {
             | crate::config::TranscriptionEngine::Cohere
             | crate::config::TranscriptionEngine::Gguf
             | crate::config::TranscriptionEngine::OpenVino
-            | crate::config::TranscriptionEngine::Soniox => {
-                // Non-Whisper engines do their own setup; Soniox just validates
-                // API key + endpoint at construction (no model to download).
+            | crate::config::TranscriptionEngine::Soniox
+            | crate::config::TranscriptionEngine::Deepgram
+            | crate::config::TranscriptionEngine::Xai
+            | crate::config::TranscriptionEngine::AssemblyAi
+            | crate::config::TranscriptionEngine::ElevenLabs => {
+                // Non-Whisper engines do their own setup; the cloud engines just
+                // validate API key + endpoint at construction (no model to download).
                 self.transcriber_preloaded = Some(Arc::from(
                     crate::transcribe::create_transcriber(&self.config)?,
                 ));
@@ -6676,9 +6786,12 @@ impl Daemon {
         // (Hyprland, Sway, River) those synthetic key events clobber the held-
         // key state tracker, so the physical key release never fires bindrd and
         // the daemon gets stuck in streaming. Force toggle activation when
-        // streaming is enabled. The user's config file is left untouched; this
-        // override only applies to the running daemon.
-        if self.config.streaming_active()
+        // streaming is enabled and a compositor binding, not the built-in
+        // evdev listener, sees the release (see
+        // `streaming_requires_toggle_activation`).
+        // The user's config file is left untouched; this override only applies
+        // to the running daemon.
+        if self.config.streaming_requires_toggle_activation()
             && self.config.hotkey.mode == crate::config::ActivationMode::PushToTalk
         {
             tracing::warn!(
@@ -7799,6 +7912,7 @@ impl Daemon {
                     );
                     match event {
                         Some(StreamingEvent::Partial { text, .. }) => {
+                            let mut partial_error = None;
                             if let Some(s) = streaming_session.as_mut() {
                                 if file_output {
                                     s.observe_partial_delta(&text);
@@ -7810,6 +7924,11 @@ impl Daemon {
                                         self.config.output.post_output_command.as_deref(),
                                     ).await {
                                         tracing::warn!("Streaming partial delta type failed: {}", e);
+                                        partial_error = Some(e.to_string());
+                                    } else if !s.partial_at_cursor() {
+                                        partial_error = Some(
+                                            "the text went to the clipboard instead".to_string(),
+                                        );
                                     }
                                 } else {
                                     s.observe_partial_delta(&text);
@@ -7817,6 +7936,22 @@ impl Daemon {
                                 if let State::Streaming { typed_chars, .. } = &mut state {
                                     *typed_chars = s.typed_chars();
                                 }
+                            }
+                            // A backend that revises its partials against the
+                            // text it believes is at the cursor gets nothing
+                            // right after one that was not typed there, so
+                            // live partial typing ends.
+                            if let Some((e, setting)) = partial_error
+                                .zip(self.streaming_revises_typed_partials())
+                            {
+                                self.end_streaming_with_error(
+                                    live_partial_output_error(&e, setting),
+                                    &mut state,
+                                    &mut audio_capture,
+                                    &mut streaming_handle,
+                                    &mut streaming_session,
+                                    &mut streaming_chain,
+                                ).await;
                             }
                         }
                         Some(StreamingEvent::Final { text, .. }) => {
@@ -7880,6 +8015,48 @@ impl Daemon {
                                     finalized_text.clear();
                                     finalized_text.push_str(s.finalized_text());
                                 }
+                            }
+                        }
+                        Some(StreamingEvent::RevisePartial { backspace, text, .. }) => {
+                            let mut revise_error = None;
+                            if let Some(s) = streaming_session.as_mut() {
+                                if file_output {
+                                    s.revise_partial_silent(backspace, &text);
+                                } else if let Some(chain) = streaming_chain.as_ref() {
+                                    if let Err(e) = s.revise_partial(
+                                        chain,
+                                        backspace,
+                                        &text,
+                                        self.config.output.pre_output_command.as_deref(),
+                                        self.config.output.post_output_command.as_deref(),
+                                    ).await {
+                                        revise_error = Some(e);
+                                    }
+                                } else {
+                                    s.revise_partial_silent(backspace, &text);
+                                }
+                                if let State::Streaming { typed_chars, partial_buffer, .. } = &mut state {
+                                    *typed_chars = s.typed_chars();
+                                    partial_buffer.clear();
+                                    partial_buffer.push_str(s.partial());
+                                }
+                            }
+                            // A failed revision leaves the cursor out of step
+                            // with the backend's transcript, so later revisions
+                            // would edit the wrong characters. Stop here and
+                            // leave the visible text in place.
+                            if let Some(e) = revise_error {
+                                let setting = self
+                                    .streaming_revises_typed_partials()
+                                    .unwrap_or("turning live partials off");
+                                self.end_streaming_with_error(
+                                    live_partial_output_error(&e, setting),
+                                    &mut state,
+                                    &mut audio_capture,
+                                    &mut streaming_handle,
+                                    &mut streaming_session,
+                                    &mut streaming_chain,
+                                ).await;
                             }
                         }
                         Some(StreamingEvent::Error(err)) => {
@@ -10917,6 +11094,170 @@ while True:
             )
             .await;
 
+        assert!(daemon.transcription_task.is_none());
+        assert!(state.is_idle());
+    }
+
+    /// Every streaming stop logs, at info, how long it took from the stop
+    /// request to the last text being delivered, with the engine's name. A
+    /// cancelled session logs nothing.
+    #[test]
+    fn a_streaming_stop_logs_the_time_to_delivered_text() {
+        let test = "daemon::tests::a_streaming_stop_logs_the_time_to_delivered_text";
+        if !crate::test_support::own_process(test, |_| {}) {
+            return;
+        }
+        let capture = crate::test_support::LogCapture::at(tracing::Level::INFO);
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let mut config = Config {
+                engine: TranscriptionEngine::ElevenLabs,
+                state_file: None,
+                ..Config::default()
+            };
+            config.audio.feedback.enabled = false;
+            let mut daemon = Daemon::new(config, None);
+            let mut state = non_file_streaming_state();
+            let typed = Arc::new(std::sync::Mutex::new(None));
+            let mut chain: Option<Vec<Box<dyn TextOutput>>> =
+                Some(vec![Box::new(RecordingOutput {
+                    got: typed.clone(),
+                    succeed: true,
+                })]);
+            let mut session = Some(StreamingSession::new());
+            session
+                .as_mut()
+                .unwrap()
+                .commit_segment(chain.as_ref().unwrap(), "Hello.", None, None, None)
+                .await
+                .unwrap();
+            daemon
+                .request_streaming_stop(&mut None, &mut chain, true)
+                .await;
+            session.as_mut().unwrap().commit_segment_silent(" World.");
+            daemon
+                .end_streaming(
+                    &mut state,
+                    &mut None,
+                    &mut None,
+                    &mut session,
+                    &mut chain,
+                    StreamingEndReason::Completed,
+                )
+                .await;
+            assert_eq!(typed.lock().unwrap().as_deref(), Some(" World."));
+
+            // Cancelled after its stop: nothing was delivered to time.
+            let mut state = non_file_streaming_state();
+            let mut chain: Option<Vec<Box<dyn TextOutput>>> = Some(Vec::new());
+            let mut session = Some(StreamingSession::new());
+            daemon
+                .request_streaming_stop(&mut None, &mut chain, true)
+                .await;
+            daemon
+                .teardown_streaming_to_idle(
+                    &mut state,
+                    &mut None,
+                    &mut None,
+                    &mut session,
+                    &mut chain,
+                    osd::session::OutcomeKind::Cancelled,
+                )
+                .await;
+        });
+        let logged = capture.text();
+        let lines: Vec<&str> = logged
+            .lines()
+            .filter(|line| line.contains("Streaming stop to delivered text: "))
+            .collect();
+        assert_eq!(lines.len(), 1, "{logged}");
+        assert!(
+            lines[0].contains(" ms (elevenlabs engine, typed at the cursor)"),
+            "{logged}"
+        );
+    }
+
+    /// A push-to-talk or signal stop takes the typing surface away from an
+    /// ElevenLabs session as from any other streaming backend. Its last
+    /// phrase, which the stop's commit answers, arrives held and is typed
+    /// once when the session ends.
+    #[tokio::test]
+    async fn an_elevenlabs_stop_disowns_the_typing_surface_like_any_other() {
+        for engine in [TranscriptionEngine::ElevenLabs, TranscriptionEngine::Soniox] {
+            let mut config = Config {
+                engine,
+                ..Config::default()
+            };
+            config.audio.feedback.enabled = false;
+            let mut daemon = Daemon::new(config, None);
+            let mut state = non_file_streaming_state();
+            let mut chain: Option<Vec<Box<dyn TextOutput>>> = Some(Vec::new());
+
+            daemon
+                .stop_active_recording(&mut state, &mut None, &mut chain, &mut None)
+                .await;
+
+            assert!(chain.is_none(), "{engine}");
+            assert!(daemon.disowned_streaming_chain.is_some(), "{engine}");
+            assert!(daemon.streaming_stop_deadline.is_some(), "{engine}");
+        }
+    }
+
+    /// A stop that disowns the typing surface holds what the backend sends
+    /// after it. When earlier text was typed, the held tail must still be
+    /// typed after it, once, when the session ends. Deepgram sends the
+    /// segment spoken last only in answer to the stop, so `voxtype record
+    /// stop` hits this on every dictation with a pause in it.
+    #[tokio::test]
+    async fn text_held_after_a_disowning_stop_follows_the_typed_text() {
+        let dir = TempDir::new().unwrap();
+        let fake = Arc::new(FakeStreamingTranscriber {
+            mode: FakeStreamingMode::Error,
+            recovered_text: "unused",
+            batch_calls: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+        });
+        let mut daemon = recovery_test_daemon(fake, &dir.path().join("out.txt"));
+        let mut state = non_file_streaming_state();
+        let typed = Arc::new(std::sync::Mutex::new(None));
+        let mut chain: Option<Vec<Box<dyn TextOutput>>> = Some(vec![Box::new(RecordingOutput {
+            got: typed.clone(),
+            succeed: true,
+        })]);
+        let mut session = Some(StreamingSession::new());
+        session
+            .as_mut()
+            .unwrap()
+            .commit_segment(chain.as_ref().unwrap(), "Hello world.", None, None, None)
+            .await
+            .unwrap();
+        // A second stop while the backend drains (record stop pressed
+        // twice, or silence auto-stop then record stop) must not lose it.
+        for _ in 0..2 {
+            daemon
+                .request_streaming_stop(&mut None, &mut chain, true)
+                .await;
+        }
+        assert!(chain.is_none());
+        session
+            .as_mut()
+            .unwrap()
+            .commit_segment_silent(" How are you?");
+
+        daemon
+            .end_streaming(
+                &mut state,
+                &mut None,
+                &mut None,
+                &mut session,
+                &mut chain,
+                StreamingEndReason::Completed,
+            )
+            .await;
+
+        assert_eq!(typed.lock().unwrap().as_deref(), Some(" How are you?"));
         assert!(daemon.transcription_task.is_none());
         assert!(state.is_idle());
     }

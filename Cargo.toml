@@ -66,6 +66,8 @@ tokio-tungstenite = { version = "0.24", features = ["rustls-tls-webpki-roots"] }
 futures-util = "0.3"
 # Async HTTP client for Soniox async transcription API (multipart upload + poll)
 reqwest = { version = "0.12", default-features = false, features = ["json", "multipart", "rustls-tls"] }
+# Base64 audio payload encoding for the ElevenLabs realtime API.
+base64 = "0.22"
 
 # JSON parsing (for CLI backend)
 serde_json = "1"
