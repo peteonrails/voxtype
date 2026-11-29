@@ -2985,7 +2985,7 @@ impl Daemon {
     /// run the capture's retained audio through batch transcription and
     /// the ordinary batch result path.
     ///
-    /// A cloud engine (Soniox, ElevenLabs) that just lost its connection is
+    /// A cloud engine (Soniox, Deepgram, ElevenLabs) that just lost its connection is
     /// the least likely thing to transcribe this audio, so it recovers with
     /// the configured `[whisper]` backend first. A local engine recovers with
     /// its own batch path, which is already loaded. Either way the other
@@ -3032,11 +3032,8 @@ impl Daemon {
             }
         }
 
-        let prefer_whisper = matches!(
-            self.config.engine,
-            crate::config::TranscriptionEngine::Soniox
-                | crate::config::TranscriptionEngine::ElevenLabs
-        );
+        let prefer_whisper =
+            self.config.engine.info().location == crate::config::EngineLocation::Cloud;
         let fallback = if prefer_whisper { "Whisper" } else { "batch" };
         tracing::warn!(
             "Streaming session ended without text; recovering {:.1}s with {} transcription",
