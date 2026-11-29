@@ -583,11 +583,30 @@ pub fn format_state_json_with_source(
     meeting: Option<&MeetingStatusInfo>,
     idle_note: Option<&IdleNote>,
 ) -> String {
+    format_state_json_with(
+        state,
+        icons,
+        extended,
+        meeting,
+        idle_note,
+        state == "idle" && model_unavailable(),
+    )
+}
+
+/// Format against an explicit marker so formatter tests never read the user's runtime.
+fn format_state_json_with(
+    state: &str,
+    icons: &config::ResolvedIcons,
+    extended: Option<&ExtendedStatusInfo>,
+    meeting: Option<&MeetingStatusInfo>,
+    idle_note: Option<&IdleNote>,
+    model_unavailable: bool,
+) -> String {
     let extended_note = extended
         .and_then(|info| info.dictation.as_ref())
         .and_then(|dictation| dictation.idle_note(None));
     let note = idle_note.or(extended_note.as_ref());
-    let idle = idle_tooltip_with(state == "idle" && model_unavailable(), note);
+    let idle = idle_tooltip_with(model_unavailable, note);
     let (text, base_tooltip) = match state {
         "recording" => (&icons.recording, "Recording..."),
         "streaming" => (&icons.streaming, "Streaming live..."),
@@ -733,7 +752,7 @@ mod tests {
     #[test]
     fn record_cancel_leaves_idle_not_stopped() {
         let icons = config::StatusConfig::default().resolve_icons();
-        let json = format_state_json("idle", &icons, None, None);
+        let json = format_state_json_with("idle", &icons, None, None, None, false);
         assert!(
             json.contains("\"alt\": \"idle\""),
             "format_state_json('idle') must keep alt=idle so Waybar shows \
@@ -748,7 +767,7 @@ mod tests {
 
         // And stopped should still map distinctly so we don't accidentally
         // collapse the two states in the other direction.
-        let stopped_json = format_state_json("stopped", &icons, None, None);
+        let stopped_json = format_state_json_with("stopped", &icons, None, None, None, false);
         assert!(stopped_json.contains("\"alt\": \"stopped\""));
     }
 
@@ -758,6 +777,20 @@ mod tests {
     /// (NOT a real newline), and the space-after-colon style are part of the
     /// contract. If you switch the implementation (e.g. to serde_json), this
     /// test must still pass byte-for-byte.
+    #[test]
+    fn idle_status_keeps_its_state_but_stops_saying_ready_without_a_model() {
+        let icons = config::ResolvedIcons {
+            idle: "I".to_string(),
+            recording: "R".to_string(),
+            streaming: "S".to_string(),
+            transcribing: "T".to_string(),
+            stopped: "X".to_string(),
+        };
+        let json = format_state_json_with("idle", &icons, None, None, None, true);
+        assert!(json.contains(r#""alt": "idle""#), "{json}");
+        assert!(json.contains("voxtype doctor"), "{json}");
+    }
+
     #[test]
     fn idle_tooltip_stops_saying_ready_when_the_model_is_unavailable() {
         assert_eq!(idle_tooltip(false), "Voxtype ready - hold hotkey to record");
@@ -781,29 +814,29 @@ mod tests {
 
         // --- Without extended info ---
         assert_eq!(
-            format_state_json("recording", &icons, None, None),
+            format_state_json_with("recording", &icons, None, None, None, false),
             r#"{"text": "R", "alt": "recording", "class": "recording", "tooltip": "Recording..."}"#,
         );
         assert_eq!(
-            format_state_json("streaming", &icons, None, None),
+            format_state_json_with("streaming", &icons, None, None, None, false),
             r#"{"text": "S", "alt": "streaming", "class": "streaming", "tooltip": "Streaming live..."}"#,
         );
         assert_eq!(
-            format_state_json("transcribing", &icons, None, None),
+            format_state_json_with("transcribing", &icons, None, None, None, false),
             r#"{"text": "T", "alt": "transcribing", "class": "transcribing", "tooltip": "Transcribing..."}"#,
         );
         assert_eq!(
-            format_state_json("idle", &icons, None, None),
+            format_state_json_with("idle", &icons, None, None, None, false),
             r#"{"text": "I", "alt": "idle", "class": "idle", "tooltip": "Voxtype ready - hold hotkey to record"}"#,
         );
         assert_eq!(
-            format_state_json("stopped", &icons, None, None),
+            format_state_json_with("stopped", &icons, None, None, None, false),
             r#"{"text": "X", "alt": "stopped", "class": "stopped", "tooltip": "Voxtype not running"}"#,
         );
         // Unknown state falls back to the idle icon but keeps the literal
         // alt/class for the consumer to inspect.
         assert_eq!(
-            format_state_json("bogus", &icons, None, None),
+            format_state_json_with("bogus", &icons, None, None, None, false),
             r#"{"text": "I", "alt": "bogus", "class": "bogus", "tooltip": "Unknown state"}"#,
         );
 
@@ -819,11 +852,11 @@ mod tests {
             dictation: None,
         };
         assert_eq!(
-            format_state_json("recording", &icons, Some(&ext), None),
+            format_state_json_with("recording", &icons, Some(&ext), None, None, false),
             r#"{"text": "R", "alt": "recording", "class": "recording", "tooltip": "Recording...\nModel: base.en\nDevice: default\nBackend: CPU (AVX2)", "model": "base.en", "device": "default", "backend": "CPU (AVX2)", "model_upgrade": null, "osd_frontend_active": "gtk4"}"#,
         );
         assert_eq!(
-            format_state_json("idle", &icons, Some(&ext), None),
+            format_state_json_with("idle", &icons, Some(&ext), None, None, false),
             r#"{"text": "I", "alt": "idle", "class": "idle", "tooltip": "Voxtype ready - hold hotkey to record\nModel: base.en\nDevice: default\nBackend: CPU (AVX2)", "model": "base.en", "device": "default", "backend": "CPU (AVX2)", "model_upgrade": null, "osd_frontend_active": "gtk4"}"#,
         );
     }
@@ -866,8 +899,15 @@ mod tests {
             osd_frontend_active: "none".to_string(),
             dictation: Some(dictation),
         };
-        let json: serde_json::Value =
-            serde_json::from_str(&format_state_json("idle", &icons, Some(&ext), None)).unwrap();
+        let json: serde_json::Value = serde_json::from_str(&format_state_json_with(
+            "idle",
+            &icons,
+            Some(&ext),
+            None,
+            None,
+            false,
+        ))
+        .unwrap();
         assert_eq!(json["dictation"]["source"], "cloud");
         assert_eq!(json["dictation"]["local_engine"], "parakeet");
         assert!(json["tooltip"]
@@ -947,25 +987,26 @@ mod tests {
             live: true,
         };
         let plain = |note: Option<IdleNote>| -> serde_json::Value {
-            serde_json::from_str(&format_state_json_with_source(
+            serde_json::from_str(&format_state_json_with(
                 "idle",
                 &icons,
                 None,
                 None,
                 note.as_ref(),
+                false,
             ))
             .unwrap()
         };
 
         // Local and fell_back: exactly today's output.
-        let today = format_state_json("idle", &icons, None, None);
+        let today = format_state_json_with("idle", &icons, None, None, None, false);
         for local in [
             status("local", "parakeet", false),
             status("cloud", "parakeet", true),
         ] {
             assert_eq!(local.idle_note(None), None);
             assert_eq!(
-                format_state_json_with_source("idle", &icons, None, None, None),
+                format_state_json_with("idle", &icons, None, None, None, false),
                 today
             );
         }
@@ -989,12 +1030,13 @@ mod tests {
             "Voxtype ready (Remote Cloud) - hold hotkey to record"
         );
         // Other states keep their text.
-        let recording: serde_json::Value = serde_json::from_str(&format_state_json_with_source(
+        let recording: serde_json::Value = serde_json::from_str(&format_state_json_with(
             "recording",
             &icons,
             None,
             None,
             Some(&IdleNote::Ready("Soniox Cloud".into())),
+            false,
         ))
         .unwrap();
         assert_eq!(recording["tooltip"], "Recording...");
@@ -1008,8 +1050,15 @@ mod tests {
             osd_frontend_active: "none".to_string(),
             dictation: Some(status("cloud", "soniox", false)),
         };
-        let json: serde_json::Value =
-            serde_json::from_str(&format_state_json("idle", &icons, Some(&ext), None)).unwrap();
+        let json: serde_json::Value = serde_json::from_str(&format_state_json_with(
+            "idle",
+            &icons,
+            Some(&ext),
+            None,
+            None,
+            false,
+        ))
+        .unwrap();
         assert!(json["tooltip"]
             .as_str()
             .unwrap()
@@ -1103,7 +1152,7 @@ mod tests {
             meeting_id: Some("abc-123".to_string()),
         };
         assert_eq!(
-            format_state_json("recording", &icons, Some(&ext), Some(&meeting)),
+            format_state_json_with("recording", &icons, Some(&ext), Some(&meeting), None, false),
             r#"{"text": "R", "alt": "recording", "class": "recording", "tooltip": "Recording...\nModel: base.en\nDevice: default\nBackend: CPU (AVX2)", "model": "base.en", "device": "default", "backend": "CPU (AVX2)", "model_upgrade": null, "osd_frontend_active": "gtk4", "meeting_active": true, "meeting_status": "recording", "meeting_id": "abc-123"}"#,
         );
 
@@ -1114,13 +1163,13 @@ mod tests {
             meeting_id: None,
         };
         assert_eq!(
-            format_state_json("idle", &icons, Some(&ext), Some(&no_meeting)),
+            format_state_json_with("idle", &icons, Some(&ext), Some(&no_meeting), None, false),
             r#"{"text": "I", "alt": "idle", "class": "idle", "tooltip": "Voxtype ready - hold hotkey to record\nModel: base.en\nDevice: default\nBackend: CPU (AVX2)", "model": "base.en", "device": "default", "backend": "CPU (AVX2)", "model_upgrade": null, "osd_frontend_active": "gtk4", "meeting_active": false, "meeting_status": "idle"}"#,
         );
 
         // Non-extended callers see no meeting fields at all, even if passed.
         assert_eq!(
-            format_state_json("idle", &icons, None, Some(&meeting)),
+            format_state_json_with("idle", &icons, None, Some(&meeting), None, false),
             r#"{"text": "I", "alt": "idle", "class": "idle", "tooltip": "Voxtype ready - hold hotkey to record"}"#,
         );
     }
@@ -1147,7 +1196,7 @@ mod tests {
             dictation: None,
         };
 
-        let json = format_state_json("recording", &icons, Some(&ext), None);
+        let json = format_state_json_with("recording", &icons, Some(&ext), None, None, false);
 
         // Must be valid JSON.
         let parsed: serde_json::Value =
@@ -1215,7 +1264,7 @@ mod tests {
             osd_frontend_active: "quickshell".to_string(),
             dictation: None,
         };
-        let json = format_state_json("idle", &icons, Some(&ext), None);
+        let json = format_state_json_with("idle", &icons, Some(&ext), None, None, false);
         let value: serde_json::Value = serde_json::from_str(&json).unwrap();
         assert!(value.as_object().unwrap().contains_key("model_upgrade"));
         assert!(json.starts_with(
@@ -1225,7 +1274,7 @@ mod tests {
         assert_eq!(value["model_upgrade"]["cleanup"], serde_json::Value::Null);
 
         ext.model_upgrade = Some(upgrade(true));
-        let declined = format_state_json("idle", &icons, Some(&ext), None);
+        let declined = format_state_json_with("idle", &icons, Some(&ext), None, None, false);
         assert!(!declined.contains(MODEL_UPDATE_LINE));
         assert!(declined.contains(r#""declined":true"#));
     }

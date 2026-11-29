@@ -8951,6 +8951,28 @@ while True:
     /// tray does not claim to be ready.
     #[tokio::test]
     async fn a_model_that_fails_to_preload_leaves_the_daemon_running() {
+        // The failure writes the model_unavailable marker into the runtime
+        // directory, so run in a child with a scratch one: the real one
+        // belongs to the user's daemon, whose status would turn to "model
+        // failed to load".
+        let scratch = tempfile::tempdir().unwrap();
+        let runtime = scratch.path().join("runtime");
+        if !crate::test_support::own_process(
+            "daemon::tests::a_model_that_fails_to_preload_leaves_the_daemon_running",
+            |command| {
+                command.env("XDG_RUNTIME_DIR", &runtime);
+            },
+        ) {
+            assert!(
+                runtime
+                    .join("voxtype")
+                    .join(crate::status_json::MODEL_UNAVAILABLE_FILE)
+                    .exists(),
+                "the marker lands in the scratch runtime directory"
+            );
+            return;
+        }
+        std::fs::create_dir_all(Config::runtime_dir()).unwrap();
         let dir = tempfile::tempdir().unwrap();
         let mut config = crate::config::Config::default();
         config.whisper.model = dir.path().join("missing.bin").to_string_lossy().into();
