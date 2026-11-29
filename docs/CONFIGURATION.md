@@ -3550,10 +3550,16 @@ final segments only, never provisional text.
 
 Shell command for post-processing. Overrides the default `[output.post_process].command` when this profile is active.
 
+The profile's command runs with the `trim` and `edit_list` settings of
+`[output.post_process]` (their defaults when that section is absent), so
+`trim = false` there keeps a leading or trailing space the profile's command
+returns. An empty reply from a profile's command always falls back to the
+original text.
+
 #### post_process_timeout_ms
 
 **Type:** Integer
-**Default:** None (uses `[output.post_process].timeout_ms` or 30000)
+**Default:** None (30000)
 **Required:** No
 
 Timeout in milliseconds for the post-processing command.
