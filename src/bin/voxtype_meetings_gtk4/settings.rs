@@ -374,19 +374,19 @@ impl App {
         self.pump();
     }
 
-    /// Whether the CLI is from the 1.4.0 cycle: it can edit profiles, takes
-    /// `--json` on writes and `--keep-source` on select-model.
-    fn modern_cli(&self) -> bool {
+    /// Whether the CLI accepts an option an older voxtype would reject, by
+    /// the schema's `cli_features`.
+    fn cli_has(&self, feature: &str) -> bool {
         self.data
             .borrow()
             .schema
             .as_ref()
-            .is_some_and(|s| !s.profile_keys.is_empty())
+            .is_some_and(|s| s.cli_has(feature))
     }
 
     fn set(self: &Rc<Self>, key: &str, value: &str) {
         let mut args = strings(&["config", "set", key, value]);
-        if self.modern_cli() {
+        if self.cli_has("config-set-json") {
             args.push("--json".into());
         }
         self.enqueue(key, args, None);
@@ -394,7 +394,7 @@ impl App {
 
     fn unset(self: &Rc<Self>, key: &str) {
         let mut args = strings(&["config", "unset", key]);
-        if self.modern_cli() {
+        if self.cli_has("config-unset-json") {
             args.push("--json".into());
         }
         self.enqueue(key, args, None);
@@ -416,7 +416,7 @@ impl App {
     /// legacy engine key, so the source is written first or the cloud engine
     /// would be lost.
     fn select_gguf_model(self: &Rc<Self>, model: &str) {
-        if self.modern_cli() {
+        if self.cli_has("select-model-keep-source") {
             self.enqueue(
                 "gguf.model",
                 strings(&["config", "select-model", "gguf", model, "--keep-source"]),

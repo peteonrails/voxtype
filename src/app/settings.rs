@@ -23,7 +23,7 @@ pub(crate) async fn run(
         .context("Could not resolve the configuration path")?;
     // The panel always edits the default config, so a --config file goes to
     // the window or the terminal.
-    if config_path.is_none() && open_panel(section.as_deref(), setup.is_some()).await {
+    if config_path.is_none() && open_panel(section.as_deref(), setup.as_deref()).await {
         println!("Opened the Settings panel.");
         return Ok(());
     }
@@ -50,7 +50,7 @@ pub(crate) async fn run(
     )
 }
 
-async fn open_panel(section: Option<&str>, setup: bool) -> bool {
+async fn open_panel(section: Option<&str>, setup: Option<&str>) -> bool {
     let shell = which::which("omarchy-shell").ok().or_else(|| {
         let path = PathBuf::from("/usr/share/omarchy/bin/omarchy-shell");
         path.is_file().then_some(path)
@@ -58,9 +58,17 @@ async fn open_panel(section: Option<&str>, setup: bool) -> bool {
     let Some(shell) = shell else {
         return false;
     };
-    // The panel's local and cloud setups live in its Engine section.
-    let section = section.or(setup.then_some("Engine"));
-    let mut args = vec![OsStr::new("io.voxtype.settings")];
+    let target = OsStr::new("io.voxtype.settings");
+    // The panel's `setup` verb opens it on a setup; a panel from before the
+    // verb gets its Engine section, where the setups live.
+    if let Some(setup) = setup {
+        let args = [target, OsStr::new("setup"), OsStr::new(setup)];
+        if super::history::ipc_ok(&shell, &args).await {
+            return true;
+        }
+    }
+    let section = section.or(setup.map(|_| "Engine"));
+    let mut args = vec![target];
     match section {
         Some(name) => args.extend([OsStr::new("section"), OsStr::new(name)]),
         None => args.push(OsStr::new("open")),

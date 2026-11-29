@@ -75,6 +75,9 @@ pub struct Schema {
     pub profile_keys: Vec<KeyEntry>,
     /// `profiles` as the schema sent it, for the restart comparison.
     pub raw_profiles: Json,
+    /// `cli_features`: options this CLI accepts that older ones reject,
+    /// such as `config-set-json`. Empty for a CLI from before the list.
+    pub cli_features: Vec<String>,
     pub config_path: String,
     /// The engine in effect.
     pub engine: String,
@@ -192,6 +195,15 @@ impl Schema {
             profiles,
             profile_keys,
             raw_profiles: doc.get("profiles").cloned().unwrap_or(Json::Null),
+            cli_features: doc
+                .get("cli_features")
+                .and_then(Json::as_array)
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|f| f.as_str().map(str::to_string))
+                        .collect()
+                })
+                .unwrap_or_default(),
             config_path: str_of(doc, "config_path"),
             engine: str_of(doc, "engine"),
             daemon_version_differs: doc
@@ -200,6 +212,11 @@ impl Schema {
                 .unwrap_or(false),
             daemon_version_label: str_of(doc, "daemon_version_label"),
         })
+    }
+
+    /// Whether the CLI lists `feature` in `cli_features`.
+    pub fn cli_has(&self, feature: &str) -> bool {
+        self.cli_features.iter().any(|f| f == feature)
     }
 
     pub fn key(&self, key: &str) -> Option<&KeyEntry> {
@@ -1654,9 +1671,15 @@ mod tests {
             "profile_keys": [{"key": "profiles.<name>.output_mode", "field": "output_mode",
                               "type": "enum", "choices": ["type", "paste"],
                               "label": "Output", "restart_required": false}],
-            "profiles": {"code": {"output_mode": "paste", "engine": null}}
+            "profiles": {"code": {"output_mode": "paste", "engine": null}},
+            "cli_features": ["config-set-json", "profile-keys"]
         }))
         .unwrap();
+        assert!(s.cli_has("config-set-json"));
+        assert!(!s.cli_has("select-model-keep-source"));
+        assert!(!Schema::parse(&json!({"keys": []}))
+            .unwrap()
+            .cli_has("profile-keys"));
         let row = profile_field(&s.profile_keys[0], "code", &s.profiles["code"]);
         assert_eq!(row.key, "profiles.code.output_mode");
         assert_eq!(row.value, json!("paste"));
