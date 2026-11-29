@@ -1796,6 +1796,7 @@ remote_send_auto_language = true
 **CLI override:**
 ```bash
 voxtype --remote-send-auto-language daemon
+voxtype --remote-send-auto-language=false daemon   # turn off for one run
 ```
 
 **Environment variable:** `VOXTYPE_REMOTE_SEND_AUTO_LANGUAGE`
