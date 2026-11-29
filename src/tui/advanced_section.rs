@@ -154,22 +154,22 @@ impl AdvancedState {
 /// The page's rows, from its in-memory settings.
 pub fn rows(state: &AdvancedState) -> Vec<FormRowSpec> {
     vec![
-        FormRowSpec::new(
+        FormRowSpec::setting(
             state.field == Field::Eager,
-            "Transcribe while recording",
+            "whisper.eager_processing",
             common::on_off(state.eager_processing),
         ),
-        FormRowSpec::new(
+        FormRowSpec::setting(
             state.field == Field::GpuDevice,
-            "GPU",
+            "whisper.gpu_device",
             state
                 .gpu_device
                 .map(|n| format!("Number {}", n))
                 .unwrap_or_else(|| "Automatic".to_string()),
         ),
-        FormRowSpec::new(
+        FormRowSpec::setting(
             state.field == Field::Streaming,
-            "Streaming output",
+            "parakeet.streaming",
             common::on_off(state.streaming),
         ),
     ]

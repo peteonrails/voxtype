@@ -140,21 +140,21 @@ pub fn rows(state: &VadState) -> Vec<FormRowSpec> {
     let off = !state.enabled;
     let backends: Vec<String> = BACKEND_CHOICES.iter().map(|b| backend_name(b)).collect();
     vec![
-        FormRowSpec::new(
+        FormRowSpec::setting(
             state.field == Field::Enabled,
-            "Voice detection",
+            "vad.enabled",
             yesno(state.enabled),
         ),
-        FormRowSpec::new(
+        FormRowSpec::setting(
             state.field == Field::Backend,
-            "Method",
+            "vad.backend",
             backend_name(&state.backend),
         )
         .choices(&backends)
         .dimmed(off),
-        FormRowSpec::new(
+        FormRowSpec::setting(
             state.field == Field::Threshold,
-            "Sensitivity",
+            "vad.threshold",
             format!("{:.2}", state.threshold),
         )
         .dimmed(off),

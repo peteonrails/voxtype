@@ -1,9 +1,10 @@
 //! Basics: the handful of settings most people change, on the first page.
 //!
 //! Every row is a setting that lives on another page (Engine, Hotkey,
-//! Output, On-screen display). Basics doesn't keep its own copy: it shows
-//! that page's row and passes keys to that page with its cursor on the
-//! same setting, so a change made here is the change on that page.
+//! Output, On-screen display). Basics doesn't keep its own copy: it finds
+//! that page's row by config key, shows it, and passes keys to that page
+//! with its cursor on the same setting, so a change made here is the change
+//! on that page. Labels can change; keys can't.
 //!
 //! Below them, problems that stop dictation from working appear as rows
 //! too, each fixed with Enter.
@@ -22,30 +23,39 @@ use super::theme;
 use super::{engine, hotkey, osd_section, output_section};
 use crate::setup::variant_check::Remediation;
 
+/// Which setting a Basics row shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Want {
+    /// The row for this config key.
+    Key(&'static str),
+    /// The configured engine's model, whose key depends on the engine.
+    EngineModel,
+}
+
 /// One row on Basics.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Row {
-    /// A setting owned by another page, found there by its label.
-    Setting(Section, &'static str),
+    /// A setting owned by another page, found there by config key.
+    Setting(Section, Want),
     /// The installed build can't run the configured engine.
     FixBuild,
     /// The configured model isn't downloaded.
     Download,
 }
 
-const SETTINGS: &[(Section, &str)] = &[
-    (Section::Engine, "Engine"),
-    (Section::Engine, "Model"),
-    (Section::Hotkey, "Hotkey"),
-    (Section::Hotkey, "Hotkey mode"),
-    (Section::Output, "Output"),
-    (Section::Osd, "On-screen display"),
+const SETTINGS: &[(Section, Want)] = &[
+    (Section::Engine, Want::Key("engine")),
+    (Section::Engine, Want::EngineModel),
+    (Section::Hotkey, Want::Key("hotkey.key")),
+    (Section::Hotkey, Want::Key("hotkey.mode")),
+    (Section::Output, Want::Key("output.mode")),
+    (Section::Osd, Want::Key("osd.enabled")),
 ];
 
 fn row_list(app: &App) -> Vec<Row> {
     let mut list: Vec<Row> = SETTINGS
         .iter()
-        .map(|(section, label)| Row::Setting(*section, label))
+        .map(|(section, want)| Row::Setting(*section, *want))
         .collect();
     if app.variant_mismatch.is_some() {
         list.push(Row::FixBuild);
@@ -85,11 +95,29 @@ pub fn on_problem_row(app: &App) -> bool {
     }
 }
 
-/// The owning page's row for `label`, if that page loaded.
-fn setting_row(app: &App, section: Section, label: &str) -> Option<FormRowSpec> {
+/// The config key `want` names now: the engine's model key follows the
+/// engine on the Engine page, saved or not.
+fn want_key(app: &App, want: Want) -> Option<&'static str> {
+    match want {
+        Want::Key(key) => Some(key),
+        Want::EngineModel => app.engine.as_ref().and_then(engine::model_key),
+    }
+}
+
+/// The owning page's row for `want`, if that page loaded.
+fn setting_row(app: &App, section: Section, want: Want) -> Option<FormRowSpec> {
+    let key = want_key(app, want)?;
     app.section_rows(section)?
         .into_iter()
-        .find(|r| r.label == label)
+        .find(|r| r.key == Some(key))
+}
+
+/// What a row reads as when its page couldn't load.
+fn fallback_label(want: Want) -> &'static str {
+    match want {
+        Want::Key(key) => crate::config::schema::label(key),
+        Want::EngineModel => "Model",
+    }
 }
 
 pub fn rows(app: &App) -> Vec<FormRowSpec> {
@@ -100,14 +128,22 @@ pub fn rows(app: &App) -> Vec<FormRowSpec> {
         .map(|(i, row)| {
             let focused = i == cursor;
             match row {
-                Row::Setting(section, label) => {
-                    let mut spec = setting_row(app, section, label).unwrap_or_else(|| {
-                        FormRowSpec::new(false, label, "Can't read").dimmed(true)
+                Row::Setting(section, want) => {
+                    let missing = if app.engine.is_some() && want == Want::EngineModel {
+                        // A cloud engine has no model to pick here.
+                        "Set by the engine"
+                    } else {
+                        "Can't read"
+                    };
+                    let mut spec = setting_row(app, section, want).unwrap_or_else(|| {
+                        FormRowSpec::new(false, fallback_label(want), missing).dimmed(true)
                     });
                     spec.focused = focused;
                     // With the listener off the key does nothing; say what
                     // starts dictation instead.
-                    if label == "Hotkey" && app.hotkey.as_ref().is_some_and(|h| !h.enabled) {
+                    if want == Want::Key("hotkey.key")
+                        && app.hotkey.as_ref().is_some_and(|h| !h.enabled)
+                    {
                         spec.value = "Your desktop's shortcut".to_string();
                     }
                     spec
@@ -134,8 +170,8 @@ pub fn modified(app: &App, rows: &[FormRowSpec]) -> Vec<bool> {
         .into_iter()
         .take(rows.len())
         .map(|row| match row {
-            Row::Setting(section, label) => setting_row(app, section, label)
-                .is_some_and(|own| app.row_modified(section, label, &own.value)),
+            Row::Setting(section, want) => setting_row(app, section, want)
+                .is_some_and(|own| app.row_modified(section, &own.label, &own.value)),
             _ => false,
         })
         .collect()
@@ -144,7 +180,7 @@ pub fn modified(app: &App, rows: &[FormRowSpec]) -> Vec<bool> {
 fn description(app: &App) -> Vec<Line<'static>> {
     let text = |s: &str| Line::from(s.to_string());
     match current(app) {
-        Row::Setting(Section::Engine, "Engine") => {
+        Row::Setting(_, Want::Key("engine")) => {
             let mut lines = vec![text("The engine turns your speech into text.")];
             if let Some(state) = &app.engine {
                 lines.push(text(engine::engine_summary(&state.engine)));
@@ -161,16 +197,16 @@ fn description(app: &App) -> Vec<Line<'static>> {
             }
             lines
         }
-        Row::Setting(Section::Engine, _) => {
+        Row::Setting(_, Want::EngineModel) => {
             let mut lines = vec![text("Larger models are more accurate and slower.")];
             if let Some(state) = &app.engine {
-                if let Some(model) = setting_row(app, Section::Engine, "Model") {
+                if let Some(model) = setting_row(app, Section::Engine, Want::EngineModel) {
                     lines.push(text(&engine::model_note(&state.engine, &model.value)));
                 }
             }
             lines
         }
-        Row::Setting(Section::Hotkey, "Hotkey") => {
+        Row::Setting(_, Want::Key("hotkey.key")) => {
             if app.hotkey.as_ref().is_some_and(|h| !h.enabled) {
                 vec![text(
                     "Your desktop's own shortcut runs voxtype, because the built-in \
@@ -183,11 +219,11 @@ fn description(app: &App) -> Vec<Line<'static>> {
                 )]
             }
         }
-        Row::Setting(Section::Hotkey, _) => vec![text(
+        Row::Setting(_, Want::Key("hotkey.mode")) => vec![text(
             "Hold to talk records while the key is down. Toggle starts on one \
              press and stops on the next.",
         )],
-        Row::Setting(Section::Output, _) => vec![text(
+        Row::Setting(_, Want::Key("output.mode")) => vec![text(
             "Type sends keystrokes to the focused window. Clipboard only copies \
              the text. Paste copies it and presses the paste keys. File writes \
              it to a file, set on the Output page.",
@@ -247,28 +283,31 @@ pub fn render(f: &mut Frame, area: Rect, app: &App) {
 /// Put the owning page's cursor on the setting under Basics' cursor, so
 /// the keys passed to it act on that setting.
 fn focus_owner(app: &mut App) {
-    let Row::Setting(section, label) = current(app) else {
+    let Row::Setting(section, want) = current(app) else {
+        return;
+    };
+    let Some(key) = want_key(app, want) else {
         return;
     };
     match section {
         Section::Engine => {
             if let Some(s) = app.engine.as_mut() {
-                engine::focus_label(s, label);
+                engine::focus_key(s, key);
             }
         }
         Section::Hotkey => {
             if let Some(s) = app.hotkey.as_mut() {
-                hotkey::focus_label(s, label);
+                hotkey::focus_key(s, key);
             }
         }
         Section::Output => {
             if let Some(s) = app.output.as_mut() {
-                output_section::focus_label(s, label);
+                output_section::focus_key(s, key);
             }
         }
         Section::Osd => {
             if let Some(s) = app.osd.as_mut() {
-                osd_section::focus_label(s, label);
+                osd_section::focus_key(s, key);
             }
         }
         _ => {}
@@ -359,16 +398,16 @@ mod tests {
 
     #[test]
     fn basics_lists_the_six_settings_first() {
-        let labels: Vec<&str> = SETTINGS.iter().map(|(_, l)| *l).collect();
+        let keys: Vec<Want> = SETTINGS.iter().map(|(_, w)| *w).collect();
         assert_eq!(
-            labels,
+            keys,
             [
-                "Engine",
-                "Model",
-                "Hotkey",
-                "Hotkey mode",
-                "Output",
-                "On-screen display"
+                Want::Key("engine"),
+                Want::EngineModel,
+                Want::Key("hotkey.key"),
+                Want::Key("hotkey.mode"),
+                Want::Key("output.mode"),
+                Want::Key("osd.enabled"),
             ]
         );
     }

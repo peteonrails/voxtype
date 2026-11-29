@@ -286,7 +286,7 @@ the panel at all, set `[omarchy] link_settings_plugin = false` (see the
 configuration guide).
 
 When the configured Parakeet model is a `.gguf` file, the panel and
-`voxtype configure` hide **Decoder type**, which only applies to ONNX models.
+`voxtype configure` hide **Model type**, which only applies to ONNX models.
 
 The engine list at the top of the Engine section only browses another engine's
 models. **Use** on an installed model of any engine switches the engine and the

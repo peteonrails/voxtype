@@ -480,44 +480,44 @@ fn theme_name(theme: &str) -> String {
 pub fn rows(state: &AudioState) -> Vec<FormRowSpec> {
     let themes: Vec<String> = THEME_CHOICES.iter().map(|t| theme_name(t)).collect();
     vec![
-        FormRowSpec::new(
+        FormRowSpec::setting(
             state.field == Field::Device,
-            "Microphone",
+            "audio.device",
             match state.editing.as_ref() {
                 Some(e) if e.field == Field::Device => e.input.caret_string(),
                 _ if state.device == "default" => "System default".to_string(),
                 _ => state.device.clone(),
             },
         ),
-        FormRowSpec::new(
+        FormRowSpec::setting(
             state.field == Field::MaxDuration,
-            "Longest recording",
+            "audio.max_duration_secs",
             duration_name(state.max_duration_secs),
         ),
-        FormRowSpec::new(
+        FormRowSpec::setting(
             state.field == Field::KeepFailedRecordings,
-            "Keep failed recordings",
+            "audio.keep_failed_recordings",
             yesno(state.keep_failed_recordings),
         ),
-        FormRowSpec::new(
+        FormRowSpec::setting(
             state.field == Field::PauseMedia,
-            "Pause media",
+            "audio.pause_media",
             yesno(state.pause_media),
         ),
-        FormRowSpec::new(
+        FormRowSpec::setting(
             state.field == Field::DuckMedia,
-            "Lower media volume",
+            "audio.duck_media",
             yesno(state.duck_media),
         ),
-        FormRowSpec::new(
+        FormRowSpec::setting(
             state.field == Field::DuckMediaVolume,
-            "Lowered to",
+            "audio.duck_media_volume_percent",
             format!("{}%", state.duck_media_volume_percent),
         )
         .dimmed(!state.duck_media),
-        FormRowSpec::new(
+        FormRowSpec::setting(
             state.field == Field::DuckMediaFade,
-            "Fade",
+            "audio.duck_media_fade_ms",
             if state.duck_media_fade_ms == 0 {
                 "Instant".to_string()
             } else {
@@ -525,38 +525,38 @@ pub fn rows(state: &AudioState) -> Vec<FormRowSpec> {
             },
         )
         .dimmed(!state.duck_media),
-        FormRowSpec::new(
+        FormRowSpec::setting(
             state.field == Field::DeadInputEnabled,
-            "Stop on a dead microphone",
+            "audio.dead_input.enabled",
             yesno(state.dead_input_enabled),
         ),
-        FormRowSpec::new(
+        FormRowSpec::setting(
             state.field == Field::DeadInputWindow,
-            "Dead after",
+            "audio.dead_input.window_ms",
             format!("{} ms", state.dead_input_window_ms),
         )
         .dimmed(!state.dead_input_enabled),
-        FormRowSpec::new(
+        FormRowSpec::setting(
             state.field == Field::DeadInputThreshold,
-            "Live above",
+            "audio.dead_input.threshold_dbfs",
             format!("{:.0} dBFS", state.dead_input_threshold_dbfs),
         )
         .dimmed(!state.dead_input_enabled),
-        FormRowSpec::new(
+        FormRowSpec::setting(
             state.field == Field::FeedbackEnabled,
-            "Sounds",
+            "audio.feedback.enabled",
             yesno(state.feedback_enabled),
         ),
-        FormRowSpec::new(
+        FormRowSpec::setting(
             state.field == Field::FeedbackTheme,
-            "Sound theme",
+            "audio.feedback.theme",
             theme_name(&state.feedback_theme),
         )
         .choices(&themes)
         .dimmed(!state.feedback_enabled),
-        FormRowSpec::new(
+        FormRowSpec::setting(
             state.field == Field::FeedbackVolume,
-            "Sound volume",
+            "audio.feedback.volume",
             format!("{:.0}%", state.feedback_volume * 100.0),
         )
         .dimmed(!state.feedback_enabled),

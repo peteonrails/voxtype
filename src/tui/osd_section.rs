@@ -405,30 +405,30 @@ pub fn rows(state: &OsdState) -> Vec<FormRowSpec> {
     let off = !state.enabled;
     let frontends: Vec<String> = FRONTEND_CHOICES.iter().map(|c| words(c)).collect();
     vec![
-        FormRowSpec::new(
+        FormRowSpec::setting(
             state.field == Field::Enabled,
-            "On-screen display",
+            "osd.enabled",
             yesno(state.enabled),
         ),
-        FormRowSpec::new(
+        FormRowSpec::setting(
             state.field == Field::Frontend,
-            "Frontend",
+            "osd.frontend",
             words(&state.frontend),
         )
         .choices(&frontends)
         .dimmed(off),
-        FormRowSpec::new(
+        FormRowSpec::setting(
             state.field == Field::Style,
-            "Style",
+            "osd.style",
             match state.editing.as_ref() {
                 Some(e) if e.field == Field::Style => e.input.caret_string(),
                 _ => state.style.clone(),
             },
         )
         .dimmed(off),
-        FormRowSpec::new(
+        FormRowSpec::setting(
             state.field == Field::PluginPath,
-            "Plugin path",
+            "osd.plugin_path",
             match state.editing.as_ref() {
                 Some(e) if e.field == Field::PluginPath => e.input.caret_string(),
                 _ if state.plugin_path.is_empty() => common::NOT_SET.to_string(),
@@ -436,73 +436,78 @@ pub fn rows(state: &OsdState) -> Vec<FormRowSpec> {
             },
         )
         .dimmed(off),
-        FormRowSpec::new(
+        FormRowSpec::setting(
             state.field == Field::Palette,
-            "Palette",
+            "osd.palette",
             words(&state.palette),
         )
         .dimmed(off),
-        FormRowSpec::new(state.field == Field::Layout, "Layout", words(&state.layout)).dimmed(off),
-        FormRowSpec::new(
+        FormRowSpec::setting(
+            state.field == Field::Layout,
+            "osd.layout",
+            words(&state.layout),
+        )
+        .dimmed(off),
+        FormRowSpec::setting(
             state.field == Field::Position,
-            "Position",
+            "osd.position",
             words(&state.position),
         )
         .dimmed(off),
-        FormRowSpec::new(
+        FormRowSpec::setting(
             state.field == Field::WidthPx,
-            "Width",
+            "osd.width_px",
             format!("{} px", state.width_px),
         )
         .dimmed(off),
-        FormRowSpec::new(
+        FormRowSpec::setting(
             state.field == Field::HeightPx,
-            "Height",
+            "osd.height_px",
             format!("{} px", state.height_px),
         )
         .dimmed(off),
-        FormRowSpec::new(
+        FormRowSpec::setting(
             state.field == Field::MarginPx,
-            "Margin",
+            "osd.margin_px",
             format!("{} px", state.margin_px),
         )
         .dimmed(off),
-        FormRowSpec::new(
+        FormRowSpec::setting(
             state.field == Field::TopMargin,
-            "Distance from top",
+            "osd.top_margin",
             format!("{:.0}% of the screen", state.top_margin * 100.0),
         )
         .dimmed(off),
-        FormRowSpec::new(
+        FormRowSpec::setting(
             state.field == Field::Opacity,
-            "Opacity",
+            "osd.opacity",
             format!("{:.0}%", state.opacity * 100.0),
         )
         .dimmed(off),
-        FormRowSpec::new(
+        FormRowSpec::setting(
             state.field == Field::WaveformWindowSecs,
-            "Waveform length",
+            "osd.waveform_window_secs",
             format!("{:.1} s", state.waveform_window_secs),
         )
         .dimmed(off),
-        FormRowSpec::new(
+        FormRowSpec::setting(
             state.field == Field::PeakDecayDbPerSec,
-            "Peak fall speed",
+            "osd.peak_decay_db_per_sec",
             format!("{:.1} dB/s", state.peak_decay_db_per_sec),
         )
         .dimmed(off),
-        FormRowSpec::new(
+        FormRowSpec::setting(
             state.field == Field::WaveformGain,
-            "Waveform gain",
+            "osd.waveform_gain",
             format!("{:.1}×", state.waveform_gain),
         )
         .dimmed(off),
     ]
 }
 
-/// Put the cursor on the row labelled `label`, for Basics.
-pub fn focus_label(state: &mut OsdState, label: &str) {
-    if let Some(i) = rows(state).iter().position(|r| r.label == label) {
+/// Put the cursor on the row for config key `key`, for Basics.
+pub fn focus_key(state: &mut OsdState, key: &str) {
+    if let Some(i) = rows(state).iter().position(|r| r.key == Some(key)) {
         state.field = Field::ALL[i];
     }
 }

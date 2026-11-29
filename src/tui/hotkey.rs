@@ -361,23 +361,23 @@ pub fn rows(state: &HotkeyState) -> Vec<FormRowSpec> {
     let greyout = !state.enabled;
 
     let rows = vec![
-        FormRowSpec::new(
+        FormRowSpec::setting(
             state.field == Field::Enabled,
-            "Built-in listener",
+            "hotkey.enabled",
             if state.enabled { "On" } else { "Off" },
         ),
-        FormRowSpec::new(
+        FormRowSpec::setting(
             state.field == Field::Key,
-            "Hotkey",
+            "hotkey.key",
             match state.editing.as_ref() {
                 Some(e) if e.field == Field::Key => e.input.caret_string(),
                 _ => display_key(&state.key),
             },
         )
         .dimmed(greyout),
-        FormRowSpec::new(
+        FormRowSpec::setting(
             state.field == Field::Mode,
-            "Hotkey mode",
+            "hotkey.mode",
             match state.mode {
                 Mode::PushToTalk => "Hold to talk",
                 Mode::Toggle => "Toggle",
@@ -385,9 +385,9 @@ pub fn rows(state: &HotkeyState) -> Vec<FormRowSpec> {
         )
         .choices(&["Hold to talk", "Toggle"])
         .dimmed(greyout),
-        FormRowSpec::new(
+        FormRowSpec::setting(
             state.field == Field::CancelKey,
-            "Cancel key",
+            "hotkey.cancel_key",
             match state.editing.as_ref() {
                 Some(e) if e.field == Field::CancelKey => e.input.caret_string(),
                 _ => state
@@ -398,9 +398,9 @@ pub fn rows(state: &HotkeyState) -> Vec<FormRowSpec> {
             },
         )
         .dimmed(greyout),
-        FormRowSpec::new(
+        FormRowSpec::setting(
             state.field == Field::PasteLastKey,
-            "Paste last dictation",
+            "hotkey.paste_last_key",
             match state.editing.as_ref() {
                 Some(e) if e.field == Field::PasteLastKey => e.input.caret_string(),
                 _ => state
@@ -411,9 +411,9 @@ pub fn rows(state: &HotkeyState) -> Vec<FormRowSpec> {
             },
         )
         .dimmed(greyout),
-        FormRowSpec::new(
+        FormRowSpec::setting(
             state.field == Field::Modifier,
-            "Second model key",
+            "hotkey.model_modifier",
             match state.editing.as_ref() {
                 Some(e) if e.field == Field::Modifier => e.input.caret_string(),
                 _ => state
@@ -428,9 +428,9 @@ pub fn rows(state: &HotkeyState) -> Vec<FormRowSpec> {
     rows
 }
 
-/// Put the cursor on the row labelled `label`, for Basics.
-pub fn focus_label(state: &mut HotkeyState, label: &str) {
-    if let Some(i) = rows(state).iter().position(|r| r.label == label) {
+/// Put the cursor on the row for config key `key`, for Basics.
+pub fn focus_key(state: &mut HotkeyState, key: &str) {
+    if let Some(i) = rows(state).iter().position(|r| r.key == Some(key)) {
         state.field = Field::ALL[i];
     }
 }

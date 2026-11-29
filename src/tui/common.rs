@@ -322,6 +322,15 @@ impl FormRowSpec {
         }
     }
 
+    /// The row for config key `key`, labelled as the config schema labels
+    /// it, so this page, `voxtype config schema` and the settings panel use
+    /// the same words.
+    pub fn setting(focused: bool, key: &'static str, value: impl Into<String>) -> Self {
+        let mut row = Self::new(focused, crate::config::schema::label(key), value);
+        row.key = Some(key);
+        row
+    }
+
     /// A heading over the rows that follow it.
     pub fn heading(label: impl Into<String>) -> Self {
         let mut row = Self::new(false, label, "");

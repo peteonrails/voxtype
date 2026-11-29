@@ -1342,10 +1342,22 @@ pub fn rows(state: &EngineState) -> Vec<FormRowSpec> {
         .iter()
         .enumerate()
         .map(|(i, fid)| {
-            let (label, value) = field_label_value(state, *fid);
-            let row = FormRowSpec::new(i == state.cursor, label, value);
+            let row =
+                FormRowSpec::setting(i == state.cursor, field_key(*fid), field_value(state, *fid));
             match fid {
-                FieldId::WMode => row.choices(&["Local", "Remote", "CLI"]),
+                FieldId::WMode => {
+                    // CLI is listed only once whisper-cli is installed, or
+                    // while it's already chosen, as ←→ offers it.
+                    let f = &state.fields;
+                    let cli = f.w_mode == "cli"
+                        || crate::transcribe::cli::find_whisper_cli(f.w_cli_path.as_deref())
+                            .is_some();
+                    let names: Vec<String> = mode_choices(&f.w_mode, cli)
+                        .iter()
+                        .map(|m| capitalize_mode(m))
+                        .collect();
+                    row.choices(&names)
+                }
                 FieldId::PkModelType => row.choices(&["Automatic", "TDT", "CTC"]),
                 FieldId::OvDevice => row.choices(OV_DEVICE_CHOICES),
                 _ => row,
@@ -1354,10 +1366,18 @@ pub fn rows(state: &EngineState) -> Vec<FormRowSpec> {
         .collect()
 }
 
-/// Put the cursor on the row labelled `label`, for Basics.
-pub fn focus_label(state: &mut EngineState, label: &str) {
-    if let Some(i) = rows(state).iter().position(|r| r.label == label) {
+/// Put the cursor on the row for config key `key`, for Basics.
+pub fn focus_key(state: &mut EngineState, key: &str) {
+    if let Some(i) = state.rows().iter().position(|f| field_key(*f) == key) {
         state.cursor = i;
+    }
+}
+
+/// The config key of the configured engine's model row, which Basics shows.
+pub fn model_key(state: &EngineState) -> Option<&'static str> {
+    match state.engine.as_str() {
+        "openvino" => Some(field_key(FieldId::OvModel)),
+        engine => model_field_for_engine(engine).map(field_key),
     }
 }
 
@@ -1401,71 +1421,114 @@ fn engine_value_for_display(engine: &str) -> String {
     }
 }
 
-fn field_label_value(state: &EngineState, fid: FieldId) -> (&'static str, String) {
+/// The config key each engine row edits.
+fn field_key(fid: FieldId) -> &'static str {
+    match fid {
+        FieldId::Engine => "engine",
+        FieldId::WModel => "whisper.model",
+        FieldId::WMode => "whisper.mode",
+        FieldId::WLanguage => "whisper.language",
+        FieldId::WTranslate => "whisper.translate",
+        FieldId::WThreads => "whisper.threads",
+        FieldId::WPrompt => "whisper.initial_prompt",
+        FieldId::WFlashAttention => "whisper.flash_attention",
+        FieldId::WOnDemandLoading => "whisper.on_demand_loading",
+        FieldId::WGpuIsolation => "whisper.gpu_isolation",
+        FieldId::WRemoteEndpoint => "whisper.remote_endpoint",
+        FieldId::WRemoteApiKey => "whisper.remote_api_key",
+        FieldId::WRemoteModel => "whisper.remote_model",
+        FieldId::PkModel => "parakeet.model",
+        FieldId::PkModelType => "parakeet.model_type",
+        FieldId::PkThreads => "parakeet.threads",
+        FieldId::PkOnDemandLoading => "parakeet.on_demand_loading",
+        FieldId::MnModel => "moonshine.model",
+        FieldId::MnQuantized => "moonshine.quantized",
+        FieldId::MnThreads => "moonshine.threads",
+        FieldId::MnOnDemandLoading => "moonshine.on_demand_loading",
+        FieldId::SvModel => "sensevoice.model",
+        FieldId::SvLanguage => "sensevoice.language",
+        FieldId::SvUseItn => "sensevoice.use_itn",
+        FieldId::SvThreads => "sensevoice.threads",
+        FieldId::SvOnDemandLoading => "sensevoice.on_demand_loading",
+        FieldId::PfModel => "paraformer.model",
+        FieldId::PfThreads => "paraformer.threads",
+        FieldId::PfOnDemandLoading => "paraformer.on_demand_loading",
+        FieldId::DolModel => "dolphin.model",
+        FieldId::DolThreads => "dolphin.threads",
+        FieldId::DolOnDemandLoading => "dolphin.on_demand_loading",
+        FieldId::OmModel => "omnilingual.model",
+        FieldId::OmThreads => "omnilingual.threads",
+        FieldId::OmOnDemandLoading => "omnilingual.on_demand_loading",
+        FieldId::CoModel => "cohere.model",
+        FieldId::CoLanguage => "cohere.language",
+        FieldId::CoThreads => "cohere.threads",
+        FieldId::CoOnDemandLoading => "cohere.on_demand_loading",
+        FieldId::GgModel => "gguf.model",
+        FieldId::GgArchitecture => "gguf.architecture",
+        FieldId::GgLanguage => "gguf.language",
+        FieldId::GgBackend => "gguf.gguf_backend",
+        FieldId::GgThreads => "gguf.threads",
+        FieldId::GgOnDemandLoading => "gguf.on_demand_loading",
+        FieldId::GgStreaming => "gguf.streaming",
+        FieldId::OvModel => "openvino.model",
+        FieldId::OvDevice => "openvino.device",
+        FieldId::OvLanguage => "openvino.language",
+        FieldId::OvThreads => "openvino.threads",
+        FieldId::OvOnDemandLoading => "openvino.on_demand_loading",
+    }
+}
+
+fn field_value(state: &EngineState, fid: FieldId) -> String {
     let f = &state.fields;
     match fid {
-        FieldId::Engine => ("Engine", engine_value_for_display(&state.engine)),
+        FieldId::Engine => engine_value_for_display(&state.engine),
 
-        FieldId::WModel => ("Model", f.w_model.clone()),
-        FieldId::WMode => ("Runs", capitalize_mode(&f.w_mode)),
-        FieldId::WLanguage => ("Language", language_name(&f.w_language)),
-        FieldId::WTranslate => ("Translate to English", yesno(f.w_translate)),
-        FieldId::WThreads => (
-            "Threads",
-            f.w_threads
-                .map(|n| n.to_string())
-                .unwrap_or_else(|| "Automatic".to_string()),
-        ),
-        FieldId::WPrompt => (
-            "Initial prompt",
-            match state.editing.as_ref() {
-                Some(e) if e.field == FieldId::WPrompt => e.input.caret_string(),
-                _ => f
-                    .w_initial_prompt
-                    .as_deref()
-                    .map(|s| {
-                        if s.len() > 30 {
-                            format!("{}…", &s[..30])
-                        } else {
-                            s.to_string()
-                        }
-                    })
-                    .unwrap_or_else(|| common::NOT_SET.to_string()),
+        FieldId::WModel => f.w_model.clone(),
+        FieldId::WMode => capitalize_mode(&f.w_mode),
+        FieldId::WLanguage => language_name(&f.w_language),
+        FieldId::WTranslate => yesno(f.w_translate),
+        FieldId::WThreads => f
+            .w_threads
+            .map(|n| n.to_string())
+            .unwrap_or_else(|| "Automatic".to_string()),
+        FieldId::WPrompt => match state.editing.as_ref() {
+            Some(e) if e.field == FieldId::WPrompt => e.input.caret_string(),
+            _ => f
+                .w_initial_prompt
+                .as_deref()
+                .map(|s| {
+                    if s.len() > 30 {
+                        format!("{}…", &s[..30])
+                    } else {
+                        s.to_string()
+                    }
+                })
+                .unwrap_or_else(|| common::NOT_SET.to_string()),
+        },
+        FieldId::WFlashAttention => yesno(f.w_flash_attention),
+        FieldId::WOnDemandLoading => yesno(f.w_on_demand_loading),
+        FieldId::WGpuIsolation => yesno(f.w_gpu_isolation),
+        FieldId::WRemoteEndpoint => match state.editing.as_ref() {
+            Some(e) if e.field == FieldId::WRemoteEndpoint => e.input.caret_string(),
+            _ => f
+                .w_remote_endpoint
+                .clone()
+                .unwrap_or_else(|| common::NOT_SET.to_string()),
+        },
+        FieldId::WRemoteApiKey => match state.editing.as_ref() {
+            Some(e) if e.field == FieldId::WRemoteApiKey => mask(&e.input.caret_string()),
+            _ => match f.w_remote_api_key.as_deref() {
+                None | Some("") => common::NOT_SET.to_string(),
+                Some(_) => "••••••".to_string(),
             },
-        ),
-        FieldId::WFlashAttention => ("Flash attention", yesno(f.w_flash_attention)),
-        FieldId::WOnDemandLoading => ("Load model on demand", yesno(f.w_on_demand_loading)),
-        FieldId::WGpuIsolation => ("GPU isolation", yesno(f.w_gpu_isolation)),
-        FieldId::WRemoteEndpoint => (
-            "Remote endpoint",
-            match state.editing.as_ref() {
-                Some(e) if e.field == FieldId::WRemoteEndpoint => e.input.caret_string(),
-                _ => f
-                    .w_remote_endpoint
-                    .clone()
-                    .unwrap_or_else(|| common::NOT_SET.to_string()),
-            },
-        ),
-        FieldId::WRemoteApiKey => (
-            "Remote API key",
-            match state.editing.as_ref() {
-                Some(e) if e.field == FieldId::WRemoteApiKey => mask(&e.input.caret_string()),
-                _ => match f.w_remote_api_key.as_deref() {
-                    None | Some("") => common::NOT_SET.to_string(),
-                    Some(_) => "••••••".to_string(),
-                },
-            },
-        ),
-        FieldId::WRemoteModel => (
-            "Remote model",
-            match state.editing.as_ref() {
-                Some(e) if e.field == FieldId::WRemoteModel => e.input.caret_string(),
-                _ => f
-                    .w_remote_model
-                    .clone()
-                    .unwrap_or_else(|| common::NOT_SET.to_string()),
-            },
-        ),
+        },
+        FieldId::WRemoteModel => match state.editing.as_ref() {
+            Some(e) if e.field == FieldId::WRemoteModel => e.input.caret_string(),
+            _ => f
+                .w_remote_model
+                .clone()
+                .unwrap_or_else(|| common::NOT_SET.to_string()),
+        },
 
         FieldId::PkModel => {
             // Mark streaming-capable models in the picker so the user can tell
@@ -1473,106 +1536,85 @@ fn field_label_value(state: &EngineState, fid: FieldId) -> (&'static str, String
             // ParakeetUnified needs tokenizer.model to be present; only a
             // subset of registered Parakeet models ship it. See model::is_streaming_compatible_parakeet
             // and src/setup/model.rs's PARAKEET_MODELS for the source of truth.
-            ("Model", f.pk_model.clone())
+            f.pk_model.clone()
         }
-        FieldId::PkModelType => (
-            "Model type",
-            match f.pk_model_type.as_deref() {
-                Some("tdt") => "TDT".to_string(),
-                Some("ctc") => "CTC".to_string(),
-                Some(other) => other.to_string(),
-                None => "Automatic".to_string(),
-            },
-        ),
-        FieldId::PkThreads => (
-            "Threads",
-            f.pk_threads
-                .map(|n| n.to_string())
-                .unwrap_or_else(|| "Automatic".to_string()),
-        ),
-        FieldId::PkOnDemandLoading => ("Load model on demand", yesno(f.pk_on_demand_loading)),
+        FieldId::PkModelType => match f.pk_model_type.as_deref() {
+            Some("tdt") => "TDT".to_string(),
+            Some("ctc") => "CTC".to_string(),
+            Some(other) => other.to_string(),
+            None => "Automatic".to_string(),
+        },
+        FieldId::PkThreads => f
+            .pk_threads
+            .map(|n| n.to_string())
+            .unwrap_or_else(|| "Automatic".to_string()),
+        FieldId::PkOnDemandLoading => yesno(f.pk_on_demand_loading),
 
-        FieldId::MnModel => ("Model", f.mn_model.clone()),
-        FieldId::MnQuantized => ("Quantized model", yesno(f.mn_quantized)),
-        FieldId::MnThreads => (
-            "Threads",
-            f.mn_threads
-                .map(|n| n.to_string())
-                .unwrap_or_else(|| "Automatic".to_string()),
-        ),
-        FieldId::MnOnDemandLoading => ("Load model on demand", yesno(f.mn_on_demand_loading)),
+        FieldId::MnModel => f.mn_model.clone(),
+        FieldId::MnQuantized => yesno(f.mn_quantized),
+        FieldId::MnThreads => f
+            .mn_threads
+            .map(|n| n.to_string())
+            .unwrap_or_else(|| "Automatic".to_string()),
+        FieldId::MnOnDemandLoading => yesno(f.mn_on_demand_loading),
 
-        FieldId::SvModel => ("Model", f.sv_model.clone()),
-        FieldId::SvLanguage => ("Language", language_name(&f.sv_language)),
-        FieldId::SvUseItn => ("Write numbers as digits", yesno(f.sv_use_itn)),
-        FieldId::SvThreads => (
-            "Threads",
-            f.sv_threads
-                .map(|n| n.to_string())
-                .unwrap_or_else(|| "Automatic".to_string()),
-        ),
-        FieldId::SvOnDemandLoading => ("Load model on demand", yesno(f.sv_on_demand_loading)),
+        FieldId::SvModel => f.sv_model.clone(),
+        FieldId::SvLanguage => language_name(&f.sv_language),
+        FieldId::SvUseItn => yesno(f.sv_use_itn),
+        FieldId::SvThreads => f
+            .sv_threads
+            .map(|n| n.to_string())
+            .unwrap_or_else(|| "Automatic".to_string()),
+        FieldId::SvOnDemandLoading => yesno(f.sv_on_demand_loading),
 
-        FieldId::PfModel => ("Model", f.pf_model.clone()),
-        FieldId::PfThreads => (
-            "Threads",
-            f.pf_threads
-                .map(|n| n.to_string())
-                .unwrap_or_else(|| "Automatic".to_string()),
-        ),
-        FieldId::PfOnDemandLoading => ("Load model on demand", yesno(f.pf_on_demand_loading)),
+        FieldId::PfModel => f.pf_model.clone(),
+        FieldId::PfThreads => f
+            .pf_threads
+            .map(|n| n.to_string())
+            .unwrap_or_else(|| "Automatic".to_string()),
+        FieldId::PfOnDemandLoading => yesno(f.pf_on_demand_loading),
 
-        FieldId::DolModel => ("Model", f.dol_model.clone()),
-        FieldId::DolThreads => (
-            "Threads",
-            f.dol_threads
-                .map(|n| n.to_string())
-                .unwrap_or_else(|| "Automatic".to_string()),
-        ),
-        FieldId::DolOnDemandLoading => ("Load model on demand", yesno(f.dol_on_demand_loading)),
+        FieldId::DolModel => f.dol_model.clone(),
+        FieldId::DolThreads => f
+            .dol_threads
+            .map(|n| n.to_string())
+            .unwrap_or_else(|| "Automatic".to_string()),
+        FieldId::DolOnDemandLoading => yesno(f.dol_on_demand_loading),
 
-        FieldId::OmModel => ("Model", f.om_model.clone()),
-        FieldId::OmThreads => (
-            "Threads",
-            f.om_threads
-                .map(|n| n.to_string())
-                .unwrap_or_else(|| "Automatic".to_string()),
-        ),
-        FieldId::OmOnDemandLoading => ("Load model on demand", yesno(f.om_on_demand_loading)),
+        FieldId::OmModel => f.om_model.clone(),
+        FieldId::OmThreads => f
+            .om_threads
+            .map(|n| n.to_string())
+            .unwrap_or_else(|| "Automatic".to_string()),
+        FieldId::OmOnDemandLoading => yesno(f.om_on_demand_loading),
 
-        FieldId::CoModel => ("Model", f.co_model.clone()),
-        FieldId::CoLanguage => ("Language", language_name(&f.co_language)),
-        FieldId::CoThreads => (
-            "Threads",
-            f.co_threads
-                .map(|n| n.to_string())
-                .unwrap_or_else(|| "Automatic".to_string()),
-        ),
-        FieldId::CoOnDemandLoading => ("Load model on demand", yesno(f.co_on_demand_loading)),
+        FieldId::CoModel => f.co_model.clone(),
+        FieldId::CoLanguage => language_name(&f.co_language),
+        FieldId::CoThreads => f
+            .co_threads
+            .map(|n| n.to_string())
+            .unwrap_or_else(|| "Automatic".to_string()),
+        FieldId::CoOnDemandLoading => yesno(f.co_on_demand_loading),
 
-        FieldId::GgModel => ("Model", f.gg_model.clone()),
-        FieldId::GgArchitecture => ("Architecture", gguf_architecture_name(&f.gg_architecture)),
-        FieldId::GgLanguage => ("Language", language_name(&f.gg_language)),
-        FieldId::GgBackend => ("Runs on", gguf_backend_name(&f.gg_backend)),
-        FieldId::GgThreads => (
-            "Threads",
-            f.gg_threads
-                .map(|n| n.to_string())
-                .unwrap_or_else(|| "Automatic".to_string()),
-        ),
-        FieldId::GgOnDemandLoading => ("Load model on demand", yesno(f.gg_on_demand_loading)),
-        FieldId::GgStreaming => ("Type while speaking", yesno(f.gg_streaming)),
+        FieldId::GgModel => f.gg_model.clone(),
+        FieldId::GgArchitecture => gguf_architecture_name(&f.gg_architecture),
+        FieldId::GgLanguage => language_name(&f.gg_language),
+        FieldId::GgBackend => gguf_backend_name(&f.gg_backend),
+        FieldId::GgThreads => f
+            .gg_threads
+            .map(|n| n.to_string())
+            .unwrap_or_else(|| "Automatic".to_string()),
+        FieldId::GgOnDemandLoading => yesno(f.gg_on_demand_loading),
+        FieldId::GgStreaming => yesno(f.gg_streaming),
 
-        FieldId::OvModel => ("Model", f.ov_model.clone()),
-        FieldId::OvDevice => ("Device", f.ov_device.clone()),
-        FieldId::OvLanguage => ("Language", language_name(&f.ov_language)),
-        FieldId::OvThreads => (
-            "Threads",
-            f.ov_threads
-                .map(|n| n.to_string())
-                .unwrap_or_else(|| "Automatic".to_string()),
-        ),
-        FieldId::OvOnDemandLoading => ("Load model on demand", yesno(f.ov_on_demand_loading)),
+        FieldId::OvModel => f.ov_model.clone(),
+        FieldId::OvDevice => f.ov_device.clone(),
+        FieldId::OvLanguage => language_name(&f.ov_language),
+        FieldId::OvThreads => f
+            .ov_threads
+            .map(|n| n.to_string())
+            .unwrap_or_else(|| "Automatic".to_string()),
+        FieldId::OvOnDemandLoading => yesno(f.ov_on_demand_loading),
     }
 }
 

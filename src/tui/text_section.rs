@@ -97,6 +97,15 @@ fn total_rows(replacements: &[(String, String)]) -> usize {
     add_row_index(replacements) + 1
 }
 
+/// Cursor positions in the order the page draws them: the deterministic
+/// stages, LARD with its model and language, the other switches, then
+/// the replacements and the Add row.
+fn display_order(replacements: &[(String, String)]) -> Vec<usize> {
+    let mut order = vec![0, 1, 2, 3, 4, 5, toggle_count(), language_row(), 6, 7];
+    order.extend(replacement_start()..total_rows(replacements));
+    order
+}
+
 impl TextState {
     /// True while any of the page's fields is being typed into.
     pub fn is_editing(&self) -> bool {
@@ -339,10 +348,13 @@ impl TextState {
         }
     }
 
+    /// ↑↓ follow the rows as drawn, which group the LARD model and the
+    /// language with the LARD switch rather than in cursor order.
     fn move_field(&mut self, delta: i32) {
-        let len = total_rows(&self.replacements) as i32;
-        let new = (self.cursor as i32 + delta).rem_euclid(len);
-        self.cursor = new as usize;
+        let order = display_order(&self.replacements);
+        let at = order.iter().position(|&c| c == self.cursor).unwrap_or(0) as i32;
+        let next = (at + delta).rem_euclid(order.len() as i32) as usize;
+        self.cursor = order[next];
     }
 
     fn switches(&self) -> [(&'static str, bool); 8] {
@@ -524,16 +536,16 @@ fn render_state(f: &mut Frame, area: Rect, state: &TextState) {
     common::render_page(f, area, page, &rows(state), guidance(state));
 }
 
-/// The switches' labels, in the order of [`TextState::switches`].
-const SWITCH_LABELS: [&str; 8] = [
-    "Spoken punctuation",
-    "Remove filler words",
-    "Collapse restarts",
-    "Repair sentence breaks",
-    "Format numbers",
-    "LARD disfluency cleanup",
-    "Learned punctuation and casing",
-    "Say \"submit\" to send",
+/// The switches' config keys, in the order of [`TextState::switches`].
+const SWITCH_KEYS: [&str; 8] = [
+    "text.spoken_punctuation",
+    "text.filter_filler_words",
+    "text.collapse_restarts",
+    "text.repair_sentence_breaks",
+    "text.format_numbers",
+    "text.lard_disfluency",
+    "text.punctuation_casing",
+    "text.smart_auto_submit",
 ];
 
 /// The page's rows, from its in-memory settings.
@@ -548,22 +560,17 @@ pub fn rows(state: &TextState) -> Vec<FormRowSpec> {
     );
     let casing_compiled = cfg!(feature = "punctuation-casing");
 
-    let mut rows: Vec<FormRowSpec> = vec![FormRowSpec::heading("Clean up text")];
-    for (i, ((_, value), label)) in state.switches().into_iter().zip(SWITCH_LABELS).enumerate() {
-        if i == 5 {
-            rows.push(FormRowSpec::heading("Model cleanup"));
-        }
-        if i == 6 {
-            rows.push(FormRowSpec::heading("Other"));
-        }
+    let switches = state.switches();
+    let switch_row = |i: usize| {
         let value = match (i, &state.lard_problem) {
-            (5, Some(problem)) => format!("{} ({})", common::on_off(value), problem.label()),
-            _ => common::on_off(value),
+            (5, Some(problem)) => {
+                format!("{} ({})", common::on_off(switches[i].1), problem.label())
+            }
+            _ => common::on_off(switches[i].1),
         };
-        rows.push(
-            FormRowSpec::new(state.cursor == i, label, value).dimmed(i == 6 && !casing_compiled),
-        );
-    }
+        FormRowSpec::setting(state.cursor == i, SWITCH_KEYS[i], value)
+            .dimmed(i == 6 && !casing_compiled)
+    };
     let model_value = match &state.model_edit {
         Some(input) => input.caret_string(),
         None => state.lard_model_path.clone().unwrap_or_else(|| {
@@ -575,20 +582,29 @@ pub fn rows(state: &TextState) -> Vec<FormRowSpec> {
             }
         }),
     };
-    rows.push(FormRowSpec::new(
-        state.cursor == toggle_count(),
-        "LARD model",
-        model_value,
-    ));
     let language_value = match &state.language_edit {
         Some(input) => input.caret_string(),
         None => state.language_value(),
     };
-    rows.push(FormRowSpec::new(
+
+    // Drawn in display_order(): headings sit between the groups.
+    let mut rows: Vec<FormRowSpec> = vec![FormRowSpec::heading("Clean up text")];
+    rows.extend((0..5).map(switch_row));
+    rows.push(FormRowSpec::heading("Model cleanup"));
+    rows.push(switch_row(5));
+    rows.push(FormRowSpec::setting(
+        state.cursor == toggle_count(),
+        "text.lard_model_path",
+        model_value,
+    ));
+    rows.push(FormRowSpec::setting(
         state.cursor == language_row(),
-        "Dictation language",
+        "text.language",
         language_value,
     ));
+    rows.push(FormRowSpec::heading("Other"));
+    rows.push(switch_row(6));
+    rows.push(switch_row(7));
 
     rows.push(FormRowSpec::heading("Replacements"));
     for (i, (k, v)) in state.replacements.iter().enumerate() {
@@ -1308,6 +1324,52 @@ mod tests {
         state.cursor = add_row_index(&state.replacements);
         handle_state_key(&mut state, KeyCode::Down.into());
         assert_eq!(state.cursor, 0);
+    }
+
+    /// ↑↓ visit every row once, in the order they're drawn.
+    #[test]
+    fn arrows_follow_the_drawn_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let ed = ConfigEditor::load_from_path(dir.path().join("config.toml")).unwrap();
+        let mut state = TextState::from_editor(&ed).unwrap();
+        state.replacements = vec![("vox".into(), "Vox".into())];
+        let drawn: Vec<usize> = (0..total_rows(&state.replacements))
+            .map(|_| {
+                let at = state.cursor;
+                state.move_field(1);
+                at
+            })
+            .collect();
+        assert_eq!(state.cursor, 0, "wraps back to the top");
+        assert_eq!(drawn, display_order(&state.replacements));
+        let focused: Vec<String> = drawn
+            .iter()
+            .map(|&c| {
+                state.cursor = c;
+                rows(&state)
+                    .into_iter()
+                    .find(|r| r.focused)
+                    .map(|r| r.label)
+                    .unwrap()
+            })
+            .collect();
+        let mut drawn_labels: Vec<String> = rows(&state)
+            .into_iter()
+            .filter(|r| !r.heading)
+            .map(|r| r.label)
+            .collect();
+        drawn_labels.dedup();
+        assert_eq!(focused, drawn_labels);
+    }
+
+    #[test]
+    fn switch_keys_follow_the_switch_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let ed = ConfigEditor::load_from_path(dir.path().join("config.toml")).unwrap();
+        let state = TextState::from_editor(&ed).unwrap();
+        for ((field, _), key) in state.switches().into_iter().zip(SWITCH_KEYS) {
+            assert_eq!(key, format!("text.{field}"));
+        }
     }
 
     #[test]

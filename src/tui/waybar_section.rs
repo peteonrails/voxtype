@@ -228,30 +228,34 @@ pub fn rows(state: &WaybarState) -> Vec<FormRowSpec> {
         }
     };
     vec![
-        FormRowSpec::new(
+        FormRowSpec::setting(
             state.field == Field::TrayEnabled,
-            "Tray icon",
+            "tray.enabled",
             common::on_off(state.tray_enabled),
         ),
-        FormRowSpec::new(state.field == Field::Theme, "Icon theme", &state.icon_theme),
-        FormRowSpec::new(
+        FormRowSpec::setting(
+            state.field == Field::Theme,
+            "status.icon_theme",
+            &state.icon_theme,
+        ),
+        FormRowSpec::setting(
             state.field == Field::IconIdle,
-            "Idle icon",
+            "status.icons.idle",
             icon_value(Field::IconIdle, &state.icon_idle),
         ),
-        FormRowSpec::new(
+        FormRowSpec::setting(
             state.field == Field::IconRecording,
-            "Recording icon",
+            "status.icons.recording",
             icon_value(Field::IconRecording, &state.icon_recording),
         ),
-        FormRowSpec::new(
+        FormRowSpec::setting(
             state.field == Field::IconTranscribing,
-            "Transcribing icon",
+            "status.icons.transcribing",
             icon_value(Field::IconTranscribing, &state.icon_transcribing),
         ),
-        FormRowSpec::new(
+        FormRowSpec::setting(
             state.field == Field::IconStopped,
-            "Stopped icon",
+            "status.icons.stopped",
             icon_value(Field::IconStopped, &state.icon_stopped),
         ),
     ]

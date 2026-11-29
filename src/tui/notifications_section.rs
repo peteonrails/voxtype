@@ -107,24 +107,24 @@ impl NotificationsState {
 /// The page's rows, from its in-memory settings.
 pub fn rows(state: &NotificationsState) -> Vec<FormRowSpec> {
     vec![
-        FormRowSpec::new(
+        FormRowSpec::setting(
             state.field == Field::OnStart,
-            "When recording starts",
+            "output.notification.on_recording_start",
             yesno(state.on_recording_start),
         ),
-        FormRowSpec::new(
+        FormRowSpec::setting(
             state.field == Field::OnStop,
-            "When recording stops",
+            "output.notification.on_recording_stop",
             yesno(state.on_recording_stop),
         ),
-        FormRowSpec::new(
+        FormRowSpec::setting(
             state.field == Field::OnTranscription,
-            "With the text",
+            "output.notification.on_transcription",
             yesno(state.on_transcription),
         ),
-        FormRowSpec::new(
+        FormRowSpec::setting(
             state.field == Field::ShowEngineIcon,
-            "Engine icon in title",
+            "output.notification.show_engine_icon",
             yesno(state.show_engine_icon),
         ),
     ]

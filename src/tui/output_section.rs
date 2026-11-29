@@ -315,11 +315,15 @@ pub fn rows(state: &OutputState) -> Vec<FormRowSpec> {
         .map(|b| backend_name(b))
         .collect();
     vec![
-        FormRowSpec::new(state.field == Field::Mode, "Output", mode_name(&state.mode))
-            .choices(&modes),
-        FormRowSpec::new(
+        FormRowSpec::setting(
+            state.field == Field::Mode,
+            "output.mode",
+            mode_name(&state.mode),
+        )
+        .choices(&modes),
+        FormRowSpec::setting(
             state.field == Field::FilePath,
-            "File",
+            "output.file_path",
             typed(Field::FilePath).unwrap_or_else(|| {
                 state
                     .file_path
@@ -328,41 +332,41 @@ pub fn rows(state: &OutputState) -> Vec<FormRowSpec> {
             }),
         )
         .dimmed(state.mode != "file"),
-        FormRowSpec::new(
+        FormRowSpec::setting(
             state.field == Field::Fallback,
-            "Fall back to clipboard",
+            "output.fallback_to_clipboard",
             yesno(state.fallback_to_clipboard),
         ),
-        FormRowSpec::new(
+        FormRowSpec::setting(
             state.field == Field::AutoSubmit,
-            "Press Enter after",
+            "output.auto_submit",
             yesno(state.auto_submit),
         ),
-        FormRowSpec::new(
+        FormRowSpec::setting(
             state.field == Field::ShiftEnterNewlines,
-            "Line breaks as Shift+Enter",
+            "output.shift_enter_newlines",
             yesno(state.shift_enter_newlines),
         ),
-        FormRowSpec::new(
+        FormRowSpec::setting(
             state.field == Field::PreTypeDelay,
-            "Delay before typing",
+            "output.pre_type_delay_ms",
             format!("{} ms", state.pre_type_delay_ms),
         ),
-        FormRowSpec::new(
+        FormRowSpec::setting(
             state.field == Field::AppendText,
-            "Add after the text",
+            "output.append_text",
             typed(Field::AppendText)
                 .unwrap_or_else(|| display_append(state.append_text.as_deref())),
         ),
-        FormRowSpec::new(
+        FormRowSpec::setting(
             state.field == Field::PostProcessBackend,
-            "Cleanup",
+            "output.post_process.backend",
             backend_name(&state.post_process_backend),
         )
         .choices(&backends),
-        FormRowSpec::new(
+        FormRowSpec::setting(
             state.field == Field::PostProcess,
-            "Post-process command",
+            "output.post_process.command",
             typed(Field::PostProcess).unwrap_or_else(|| {
                 state
                     .post_process_command
@@ -385,9 +389,9 @@ fn backend_name(backend: &str) -> String {
     }
 }
 
-/// Put the cursor on the row labelled `label`, for Basics.
-pub fn focus_label(state: &mut OutputState, label: &str) {
-    if let Some(i) = rows(state).iter().position(|r| r.label == label) {
+/// Put the cursor on the row for config key `key`, for Basics.
+pub fn focus_key(state: &mut OutputState, key: &str) {
+    if let Some(i) = rows(state).iter().position(|r| r.key == Some(key)) {
         state.field = Field::ALL[i];
     }
 }
