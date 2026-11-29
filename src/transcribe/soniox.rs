@@ -138,7 +138,6 @@ const ASYNC_POLL_INTERVAL: Duration = Duration::from_millis(500);
 /// any in-flight non-final tokens to final and emits a `<fin>` marker.
 const FINALIZE_FRAME: &str = r#"{"type":"finalize"}"#;
 
-#[derive(Debug)]
 pub struct SonioxTranscriber {
     config: SonioxConfig,
     api_key: String,
@@ -154,6 +153,28 @@ pub struct SonioxTranscriber {
     /// via `OnceLock` so we don't pay TLS/DNS-pool init per dictation
     /// and don't allocate one for users who only use the WS realtime path.
     async_client: std::sync::OnceLock<reqwest::Client>,
+}
+
+/// Written out so the key never reaches a log line or a test failure.
+impl std::fmt::Debug for SonioxTranscriber {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let Self {
+            config,
+            api_key: _,
+            endpoints,
+            context_terms,
+            active_vocabulary,
+            async_client,
+        } = self;
+        f.debug_struct("SonioxTranscriber")
+            .field("config", config)
+            .field("api_key", &"<redacted>")
+            .field("endpoints", endpoints)
+            .field("context_terms", context_terms)
+            .field("active_vocabulary", active_vocabulary)
+            .field("async_client", async_client)
+            .finish()
+    }
 }
 
 /// Read `config.terms_file` (a JSON array of strings) and merge with
@@ -2030,5 +2051,15 @@ mod tests {
         let init = seen.init_frame.expect("init frame");
         assert!(init.get("api_key").is_none(), "{init}");
         assert_eq!(seen.audio_bytes, 1600);
+    }
+
+    /// Debug never prints the key, the transcriber's own or the one in
+    /// its config.
+    #[test]
+    fn debug_output_never_contains_the_key() {
+        let t = SonioxTranscriber::new(cfg_with_key(Some("soniox-debug-secret"))).unwrap();
+        let debug = format!("{t:?}");
+        assert!(!debug.contains("soniox-debug-secret"), "{debug}");
+        assert!(debug.contains("<redacted>"), "{debug}");
     }
 }

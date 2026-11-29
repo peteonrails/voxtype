@@ -26,7 +26,6 @@ use std::time::Duration;
 use ureq::serde_json;
 
 /// Remote transcriber using OpenAI-compatible Whisper API
-#[derive(Debug)]
 pub struct RemoteTranscriber {
     /// Base endpoint URL (e.g., "http://192.168.1.100:8080")
     endpoint: String,
@@ -255,6 +254,40 @@ impl From<TranscribeError> for RemoteFailure {
 /// HTTP statuses that mean "not now" rather than "not this request".
 fn status_is_unavailable(code: u16) -> bool {
     code >= 500 || code == 408 || code == 429
+}
+
+/// Written out so the key never reaches a log line or a test failure.
+impl std::fmt::Debug for RemoteTranscriber {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let Self {
+            endpoint,
+            provider,
+            model,
+            language,
+            translate,
+            api_key: _,
+            initial_prompt,
+            active_vocabulary,
+            send_auto_language,
+            path,
+            timeout,
+            verbose_json,
+        } = self;
+        f.debug_struct("RemoteTranscriber")
+            .field("endpoint", endpoint)
+            .field("provider", provider)
+            .field("model", model)
+            .field("language", language)
+            .field("translate", translate)
+            .field("api_key", &self.api_key.as_ref().map(|_| "<redacted>"))
+            .field("initial_prompt", initial_prompt)
+            .field("active_vocabulary", active_vocabulary)
+            .field("send_auto_language", send_auto_language)
+            .field("path", path)
+            .field("timeout", timeout)
+            .field("verbose_json", verbose_json)
+            .finish()
+    }
 }
 
 /// What came back for a request.
@@ -1907,5 +1940,22 @@ mod tests {
         let env = |name: &str| (name == "GROQ_API_KEY").then(|| "gsk\rInjected: 1".to_string());
         let err = RemoteTranscriber::with_env(&preset_config("groq"), env).unwrap_err();
         assert!(err.to_string().contains("HTTP header"), "{err}");
+    }
+
+    /// Debug never prints the API key, from the transcriber or its config.
+    #[test]
+    fn debug_output_never_contains_the_key() {
+        let config = WhisperConfig {
+            remote_endpoint: Some("http://127.0.0.1:9".into()),
+            remote_api_key: Some("remote-debug-secret".into()),
+            ..WhisperConfig::default()
+        };
+        for debug in [
+            format!("{:?}", RemoteTranscriber::new(&config).unwrap()),
+            format!("{config:?}"),
+        ] {
+            assert!(!debug.contains("remote-debug-secret"), "{debug}");
+            assert!(debug.contains("<redacted>"), "{debug}");
+        }
     }
 }
