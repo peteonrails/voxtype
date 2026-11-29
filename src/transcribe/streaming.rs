@@ -149,6 +149,17 @@ pub trait StreamingTranscriber: Send + Sync {
         &self,
         samples_rx: mpsc::Receiver<Vec<f32>>,
     ) -> Result<StreamHandle, TranscribeError>;
+
+    /// Whether this backend revises partials it has typed at the cursor,
+    /// computing each `RevisePartial` against the text it believes is there.
+    /// Returns the setting that turns live partials off, for the message
+    /// shown when one cannot be typed: the backend's next revision would
+    /// edit the wrong characters, so the daemon ends the session instead.
+    /// `None` for a backend whose partials are independent deltas, where a
+    /// partial that missed the cursor costs only itself.
+    fn revises_typed_partials(&self) -> Option<&'static str> {
+        None
+    }
 }
 
 #[cfg(test)]

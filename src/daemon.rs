@@ -555,21 +555,15 @@ fn apply_output_override(
     config
 }
 
-/// Whether the backend's live partials are revised against the text it
-/// believes is at the cursor. Only ElevenLabs does; other backends append
-/// independent deltas, so one that missed the cursor costs only itself.
-fn revises_typed_partials(engine: crate::config::TranscriptionEngine) -> bool {
-    engine == crate::config::TranscriptionEngine::ElevenLabs
-}
-
 /// Why a session that revises live partials stopped when one of them could
-/// not be typed or revised at the cursor.
-fn live_partial_output_error(error: &impl std::fmt::Display) -> String {
+/// not be typed or revised at the cursor. `setting` turns live partials off
+/// (see `StreamingTranscriber::revises_typed_partials`).
+fn live_partial_output_error(error: &impl std::fmt::Display, setting: &str) -> String {
     format!(
         "Streaming output stopped because voxtype could not type or revise the live \
          partial at the cursor: {error}. Live partials need wtype, dotool or ydotool to \
-         type and send BackSpace in the focused window; [elevenlabs] mode = \"realtime\" \
-         types only committed segments."
+         type and send BackSpace in the focused window; {setting} types only committed \
+         segments."
     )
 }
 
@@ -2732,6 +2726,15 @@ impl Daemon {
                 self.disowned_streaming_chain = Some(chain);
             }
         }
+    }
+
+    /// The setting that turns off the active backend's revisable live
+    /// partials, when it has them.
+    fn streaming_revises_typed_partials(&self) -> Option<&'static str> {
+        self.active_transcriber
+            .as_ref()
+            .and_then(|transcriber| transcriber.as_streaming())
+            .and_then(|streaming| streaming.revises_typed_partials())
     }
 
     fn streaming_recovery_enabled(&self) -> bool {
@@ -7942,14 +7945,15 @@ impl Daemon {
                                     *typed_chars = s.typed_chars();
                                 }
                             }
-                            // ElevenLabs revises its partials against the text
-                            // it believes is at the cursor, so a partial that
-                            // was not typed there ends live partial typing.
-                            if let Some(e) = partial_error
-                                .filter(|_| revises_typed_partials(self.config.engine))
+                            // A backend that revises its partials against the
+                            // text it believes is at the cursor gets nothing
+                            // right after one that was not typed there, so
+                            // live partial typing ends.
+                            if let Some((e, setting)) = partial_error
+                                .zip(self.streaming_revises_typed_partials())
                             {
                                 self.end_streaming_with_error(
-                                    live_partial_output_error(&e),
+                                    live_partial_output_error(&e, setting),
                                     &mut state,
                                     &mut audio_capture,
                                     &mut streaming_handle,
@@ -8050,8 +8054,11 @@ impl Daemon {
                             // would edit the wrong characters. Stop here and
                             // leave the visible text in place.
                             if let Some(e) = revise_error {
+                                let setting = self
+                                    .streaming_revises_typed_partials()
+                                    .unwrap_or("turning live partials off");
                                 self.end_streaming_with_error(
-                                    live_partial_output_error(&e),
+                                    live_partial_output_error(&e, setting),
                                     &mut state,
                                     &mut audio_capture,
                                     &mut streaming_handle,

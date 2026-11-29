@@ -102,6 +102,13 @@ fn realtime_request(
 }
 
 impl StreamingTranscriber for ElevenLabsTranscriber {
+    /// Partials mode revises the typed partial against each new snapshot.
+    fn revises_typed_partials(&self) -> Option<&'static str> {
+        self.config
+            .types_partial_transcripts()
+            .then_some("[elevenlabs] mode = \"realtime\"")
+    }
+
     fn start_stream(
         &self,
         samples_rx: mpsc::Receiver<Vec<f32>>,
@@ -1784,6 +1791,31 @@ mod tests {
     use crate::config::ElevenLabsRegion;
 
     const API_KEY: &str = "elevenlabs-secret-key";
+
+    /// Only partials mode types partials it later revises, so only it asks
+    /// the daemon to end the session when one misses the cursor, and names
+    /// the setting that turns that off.
+    #[test]
+    fn only_partials_mode_revises_typed_partials() {
+        use crate::config::ElevenLabsMode;
+        use crate::transcribe::Transcriber;
+        for (mode, revises) in [
+            (ElevenLabsMode::Realtime, None),
+            (
+                ElevenLabsMode::Partials,
+                Some("[elevenlabs] mode = \"realtime\""),
+            ),
+        ] {
+            let config = ElevenLabsConfig {
+                mode,
+                ..ElevenLabsConfig::default()
+            };
+            let transcriber =
+                ElevenLabsTranscriber::with_api_key(&config, API_KEY.to_string()).unwrap();
+            let streaming = transcriber.as_streaming().unwrap();
+            assert_eq!(streaming.revises_typed_partials(), revises, "{mode}");
+        }
+    }
 
     #[derive(Default)]
     struct CommitOrderState {
