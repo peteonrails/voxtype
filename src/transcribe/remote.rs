@@ -739,6 +739,14 @@ impl RemoteTranscriber {
         &self,
         samples: &[f32],
     ) -> Result<Vec<TimedSegment>, RemoteFailure> {
+        self.transcribe_timed_inner(samples, false)
+    }
+
+    fn transcribe_timed_inner(
+        &self,
+        samples: &[f32],
+        retry_unavailable_4xx_as_json: bool,
+    ) -> Result<Vec<TimedSegment>, RemoteFailure> {
         if samples.is_empty() {
             return Err(TranscribeError::AudioFormat("Empty audio buffer".into()).into());
         }
@@ -748,7 +756,18 @@ impl RemoteTranscriber {
         }
 
         let start = std::time::Instant::now();
-        match self.request(samples, "verbose_json")? {
+        let reply = match self.request(samples, "verbose_json") {
+            Ok(reply) => reply,
+            Err(RemoteFailure::Unreachable(TranscribeError::RemoteError(message)))
+                if retry_unavailable_4xx_as_json
+                    && (message.starts_with("Server returned 408:")
+                        || message.starts_with("Server returned 429:")) =>
+            {
+                Reply::Rejected(message)
+            }
+            Err(other) => return Err(other),
+        };
+        match reply {
             Reply::Json(json) => match verbose_segments(&json, duration_secs) {
                 Some(segments) => {
                     self.remember_verbose(true);
@@ -794,7 +813,7 @@ impl Transcriber for RemoteTranscriber {
     }
 
     fn transcribe_timed(&self, samples: &[f32]) -> Result<Vec<TimedSegment>, TranscribeError> {
-        self.transcribe_timed_reporting(samples)
+        self.transcribe_timed_inner(samples, true)
             .map_err(RemoteFailure::into_error)
     }
 }
@@ -1048,6 +1067,18 @@ mod tests {
         );
         assert_eq!(t.transcribe_timed(&audio).unwrap().len(), 1);
         assert_eq!(server.join().unwrap(), vec!["verbose_json", "json", "json"]);
+    }
+
+    #[test]
+    fn remote_only_timed_retries_plain_json_after_429_on_verbose_json() {
+        let (config, server) = scripted(vec![(429, r#"{"error":"try again"}"#), (200, PLAIN)]);
+        let t = RemoteTranscriber::new(&config).unwrap();
+        let audio = vec![0.0f32; 16000 * 10];
+        assert_eq!(
+            spans(&t.transcribe_timed(&audio).unwrap()),
+            vec![("We ship. Agreed.", 0.0, 10.0)]
+        );
+        assert_eq!(server.join().unwrap(), vec!["verbose_json", "json"]);
     }
 
     #[test]
