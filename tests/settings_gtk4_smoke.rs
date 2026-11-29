@@ -242,6 +242,7 @@ fn an_old_cli_without_first_run_or_setups_still_works() {
             "#!/bin/sh\ncase \"$*\" in *\"config schema --json\"*) \
              '{}' \"$@\" | python3 -c 'import json,sys; d=json.load(sys.stdin); \
              d[\"keys\"]=[k for k in d[\"keys\"] if not k[\"key\"].startswith(\"dictation.\")]; \
+             d.pop(\"cli_features\", None); d.pop(\"profile_keys\", None); \
              print(json.dumps(d))'; exit;; *\"setup first-run\"*) exit 2;; esac\n\
              exec '{}' \"$@\"\n",
             cli().display(),
@@ -293,6 +294,8 @@ fn profiles_are_created_edited_renamed_and_deleted() {
         report["notices"]["profiles.meeting.engine"].is_string(),
         "{report}"
     );
+    // The CLI's warning about it is a notice, not an error.
+    assert_eq!(report["errors"], serde_json::json!({}), "{report}");
     // Profile fields are read per recording: no restart is owed.
     assert_eq!(report["banner"], serde_json::Value::Null, "{report}");
 
@@ -325,7 +328,8 @@ fn a_cli_without_profile_editing_shows_profiles_read_only() {
         format!(
             "#!/bin/sh\ncase \"$*\" in *\"config schema --json\"*) \
              '{}' \"$@\" | python3 -c 'import json,sys; d=json.load(sys.stdin); \
-             d.pop(\"profile_keys\", None); print(json.dumps(d))'; exit;; esac\n\
+             d.pop(\"profile_keys\", None); d.pop(\"cli_features\", None); \
+             print(json.dumps(d))'; exit;; esac\n\
              exec '{}' \"$@\"\n",
             cli().display(),
             cli().display()
@@ -338,4 +342,5 @@ fn a_cli_without_profile_editing_shows_profiles_read_only() {
     let w = widgets(&report);
     assert!(w.contains(&"profilesReadOnly".to_string()), "{w:?}");
     assert!(!w.contains(&"newProfileName".to_string()), "{w:?}");
+    assert!(!w.contains(&"renameButton:code".to_string()), "{w:?}");
 }

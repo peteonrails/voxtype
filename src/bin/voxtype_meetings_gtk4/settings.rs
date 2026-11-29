@@ -509,12 +509,16 @@ impl App {
                 }
             }
         }
-        let first_run = self
-            .cli
-            .json(&["setup", "first-run", "--json"])
-            .await
-            .as_ref()
-            .and_then(FirstRun::parse);
+        // A CLI that does not list setup-first-run has no first-run choice.
+        let first_run = if self.cli_has("setup-first-run") {
+            self.cli
+                .json(&["setup", "first-run", "--json"])
+                .await
+                .as_ref()
+                .and_then(FirstRun::parse)
+        } else {
+            None
+        };
         self.data.borrow_mut().first_run = first_run;
         if full {
             self.reload_lists().await;
@@ -1351,6 +1355,11 @@ impl App {
         if !notice.is_empty() {
             c.append(&text(&notice));
         }
+        if let Some(n) = self.notices.borrow().get("dictation.source") {
+            let l = text(n);
+            l.set_widget_name("sourceNotice");
+            c.append(&l);
+        }
         if let Some(e) = self.errors.borrow().get("dictation.source") {
             let l = text(e);
             l.add_css_class("settings-error");
@@ -1628,7 +1637,7 @@ impl App {
         let options = sv::profile_engine_options(schema, d, cloud_label.as_deref(), &compiled);
         // A voxtype from before 1.4.0's profile commands lists no
         // profile_keys and cannot write profiles: show them, read-only.
-        let editable = !schema.profile_keys.is_empty();
+        let editable = schema.cli_has("profile-keys") && !schema.profile_keys.is_empty();
         if !editable {
             let l = text(
                 "This voxtype can't edit profiles yet. Edit [profiles] in config.toml, or \
@@ -1765,6 +1774,9 @@ impl App {
         confirm.set_visible(false);
         let keep = gtk4::Button::with_label("Keep");
         keep.set_visible(false);
+        // Renaming needs a CLI with rename-profile.
+        let can_rename = schema.cli_has("config-rename-profile");
+        rename.set_visible(can_rename);
         for b in [&rename, &delete, &confirm, &keep] {
             top.append(b);
         }
@@ -1796,7 +1808,7 @@ impl App {
             );
             rename_cancel.connect_clicked(move |_| {
                 rb.set_visible(false);
-                rn.set_visible(true);
+                rn.set_visible(can_rename);
                 dl.set_visible(true);
                 pr.set_visible(false);
             });
@@ -1854,7 +1866,7 @@ impl App {
                 keep.clone(),
             );
             keep.connect_clicked(move |_| {
-                rn.set_visible(true);
+                rn.set_visible(can_rename);
                 dl.set_visible(true);
                 cf.set_visible(false);
                 kp.set_visible(false);
