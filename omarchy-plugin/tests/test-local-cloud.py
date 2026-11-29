@@ -54,6 +54,11 @@ Scenarios:
   providerswitch a provider's settings open and save without switching; one
                  click on its row, Enter on a focused row, and the switcher
                  beside the flipper each switch, and settings survive.
+  addkey         Add key on a provider with no key opens a paste field; Save
+                 sends the key to `keys set <engine>` on stdin (never in
+                 argv), the row turns ready, and a key an environment
+                 variable still beats shows the CLI's warning. Soniox, which
+                 `keys set` does not take, gets no field.
   livefellback   the daemon reports `fell_back` although the file has a cloud
                  engine: the line follows the daemon and says Local.
   notlive        status answers but its object is `live: false` (no daemon
@@ -124,6 +129,10 @@ SCENARIOS["providers"] = {"engine": "parakeet", "cloud_engines": ALL_CLOUD, "unc
 SCENARIOS["providerswitch"] = {"engine": "parakeet", "cloud_engines": ALL_CLOUD,
                                "dictation": dict(BOTH, cloud_engine="soniox")}
 
+SCENARIOS["addkey"] = {"engine": "parakeet", "cloud_engines": ["soniox", "deepgram", "elevenlabs"],
+                       "dictation": dict(BOTH, cloud_engine="soniox"), "key_override": ["elevenlabs"],
+                       "credentials": {}}
+
 PAYLOADS = {"setupcloud": {"setup": "cloud"}, "setuplocal": {"setup": "local"}}
 
 SET = ["config", "set"]
@@ -159,6 +168,7 @@ EXPECTED = {
     "livefellback": [],
     "notlive": [],
     "providers": [],
+    "addkey": [["keys", "set", "deepgram"], ["keys", "set", "elevenlabs"]],
     "providerswitch": [SET + ["deepgram.model", "nova-2"], SET + ["dictation.cloud_engine", "deepgram"],
                        SET + ["dictation.cloud_engine", "elevenlabs"], SET + ["dictation.cloud_engine", "deepgram"]],
 }
@@ -206,6 +216,8 @@ def writes(calls):
         if c[:2] in (SET, UNSET) or c[:2] in (["config", "select-model"], ["config", "rename-profile"]):
             out.append(c)
         elif c[:2] == ["setup", "first-run"] and c != ["setup", "first-run", "--json"]:
+            out.append(c)
+        elif c[:2] == ["keys", "set"]:
             out.append(c)
     return out
 
@@ -261,6 +273,13 @@ def run(scenario, shell, evidence):
         problems.append("[dictation] written: " + json.dumps(final.get("dictation")))
     if scenario == "cloudcard" and "keys/groq" not in copied_text:
         problems.append("Copy sent " + json.dumps(copied_text))
+    if scenario == "addkey":
+        if final.get("keys_saved") != {"deepgram": "dg-test-key-123", "elevenlabs": "el-test-key-456"}:
+            problems.append("keys saved " + json.dumps(final.get("keys_saved")))
+        if any("dg-test-key-123" in a or "el-test-key-456" in a for c in calls for a in c):
+            problems.append("a key reached argv")
+        if "dg-test-key-123" in output or "el-test-key-456" in output:
+            problems.append("a key reached the log")
     if scenario == "profileslua":
         want_copy = ('o.bind("SUPER + CTRL + V", "Voxtype meeting (start)", "voxtype record start --profile meeting")\n'
                      'o.bind("SUPER + CTRL + V", "Voxtype meeting (stop)", "voxtype record stop", { release = true })')

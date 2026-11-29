@@ -168,8 +168,13 @@ picks which setup the section edits. Editing a setup never switches to it:
   loses nothing.
 - A provider without a usable key shows **Add key**, which says where the key
   goes (`~/.config/voxtype/keys/<id>`, mode 0600, or the
-  `VOXTYPE_<ID>_API_KEY` variable) and offers a command to save it, with a
-  Copy button. The panel never reads or writes a key.
+  `VOXTYPE_<ID>_API_KEY` variable). With a voxtype whose `cli_features` has
+  `keys-set`, and a provider `voxtype keys status --json` lists, it is a
+  masked paste field: Save sends the key to `voxtype keys set <id>` on stdin
+  (never in argv), the field lets go of it at once, and the row turns ready.
+  When an environment variable still wins over the saved file, the CLI's
+  warning shows under the field. Otherwise it offers a command to save the
+  key from a terminal, with a Copy button. The panel never reads a key.
 - A switcher beside the flipper picks the cloud provider without opening the
   cloud setup.
 
@@ -602,6 +607,7 @@ Inside the panel:
 | Edit a profile | `voxtype config set profiles.<name>.<engine\|model\|language\|streaming> <value>`, `config unset` to clear one |
 | Delete or rename a profile | `voxtype config unset profiles.<name>`, `voxtype config rename-profile <old> <new>` |
 | Find a profile's Hyprland bindings | `grep -rsHnE --include=*.lua --include=*.conf -- '--profile[ =]' ~/.config/hypr`, and `ls -1A ~/.config/hypr` to tell a Lua setup |
+| Save a pasted API key | `voxtype keys set <id>`, the key on stdin; `voxtype keys status --json` for which providers take one |
 | Copy a command or binding (on a click only) | `wl-copy`, with the text on stdin |
 
 ## Development

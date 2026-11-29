@@ -43,6 +43,15 @@ Item {
   signal editorFocusChanged(bool active)
   // A row took keyboard focus; the form scrolls it into view.
   signal revealRequested(var item)
+  // A pasted key for `keys set <id>`.
+  signal saveKeyRequested(string id, string value)
+
+  // `keys status --json` by id: providers whose key the panel can save
+  // through `voxtype keys set`. Empty on a CLI without it.
+  property var keyTargets: ({})
+  property string keySaving: ""
+  property var keyNotices: ({})
+  property var keyErrors: ({})
 
   readonly property color dim: Qt.darker(ShellTheme.Color.foreground, 1.5)
 
@@ -92,6 +101,9 @@ Item {
       return "Set the API key in the Soniox settings, or set SONIOX_API_KEY in the voxtype service's environment. voxtype doctor checks it."
     if (p.kind === "custom")
       return "Point remote_api_key_file in this server's settings at a file holding the key, or set "
+        + root.envVar(p) + " in the voxtype service's environment. voxtype doctor checks it."
+    if (root.keyTargets[root.keyId(p)] !== undefined)
+      return "Paste the key below to save it in " + root.keyFile(p) + ", readable only by you (mode 0600). Or set "
         + root.envVar(p) + " in the voxtype service's environment. voxtype doctor checks it."
     return "Save the key in " + root.keyFile(p) + ", readable only by you (mode 0600), or set " + root.envVar(p)
       + " in the voxtype service's environment. To save it, run this in a terminal, paste the key, then press Ctrl+D. voxtype doctor checks it."
@@ -193,6 +205,8 @@ Item {
             readonly property bool keyHelpOpen: root.openKeyHelp[entry.pid] === true
               || (entry.configured && entry.missingKey)
             readonly property var settingsKeys: modelData.settingsKeys || []
+            readonly property string keyTarget: root.keyId(modelData)
+            readonly property bool canSaveKey: root.keyTargets[entry.keyTarget] !== undefined
 
             width: parent.width
             spacing: Style.spacing.xxs
@@ -330,7 +344,7 @@ Item {
               }
 
               Item {
-                visible: root.hasKeyFile(entry.modelData)
+                visible: root.hasKeyFile(entry.modelData) && !entry.canSaveKey
                 width: parent.width - parent.leftPadding
                 implicitHeight: Math.max(keyCommandText.implicitHeight, copyKeyCommand.implicitHeight)
 
@@ -361,6 +375,60 @@ Item {
                   bordered: true
                   onClicked: root.copyRequested(keyCommandText.text, "key:" + entry.pid)
                 }
+              }
+
+              // Paste the key and save it with `voxtype keys set`.
+              Row {
+                visible: entry.canSaveKey
+                spacing: Style.spacing.controlGap
+
+                TextField {
+                  id: keyField
+                  objectName: "keyField:" + entry.pid
+                  width: Style.space(320)
+                  password: true
+                  placeholderText: "Paste the " + entry.modelData.label + " API key"
+                  onActiveFocusChanged: root.editorFocusChanged(activeFocus)
+                  onAccepted: keySave.clicked()
+                  Keys.onEscapePressed: function(event) { keyField.text = ""; keyField.focus = false; event.accepted = true }
+                }
+
+                Button {
+                  id: keySave
+                  objectName: "keySave:" + entry.pid
+                  anchors.verticalCenter: keyField.verticalCenter
+                  text: root.keySaving === entry.keyTarget ? "Saving" : "Save key"
+                  bordered: true
+                  enabled: keyField.text.trim() !== "" && root.keySaving === ""
+                  onClicked: {
+                    var value = keyField.text.trim()
+                    // The field never keeps the key once it is handed over.
+                    keyField.text = ""
+                    if (value !== "") root.saveKeyRequested(entry.keyTarget, value)
+                  }
+                }
+              }
+
+              Text {
+                objectName: "keyNotice:" + entry.pid
+                visible: text !== ""
+                width: parent.width - parent.leftPadding
+                text: root.keyNotices[entry.keyTarget] || ""
+                color: ShellTheme.Color.foreground
+                font.family: Style.font.family
+                font.pixelSize: Style.font.caption
+                wrapMode: Text.WordWrap
+              }
+
+              Text {
+                objectName: "keyError:" + entry.pid
+                visible: text !== ""
+                width: parent.width - parent.leftPadding
+                text: root.keyErrors[entry.keyTarget] || ""
+                color: ShellTheme.Color.urgent
+                font.family: Style.font.family
+                font.pixelSize: Style.font.caption
+                wrapMode: Text.WordWrap
               }
 
               Text {

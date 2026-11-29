@@ -1676,6 +1676,97 @@ Item {
     onFailedToStart: root.bindingsLoaded([])
   }
 
+  // ------------------------------------------------------------ API keys
+  //
+  // `voxtype keys` (cli_features `keys-set`) saves a pasted key to
+  // ~/.config/voxtype/keys/<id> (0600). The key goes on stdin, never in argv,
+  // and is dropped from this object as soon as it is written.
+
+  signal keyStatusLoaded(var list)
+  // ok, the CLI's sentence ("Saved the Deepgram key to ..."), and its warning
+  // when something set earlier in the order still wins over the file.
+  signal keySaved(string id, bool ok, string message, string warning)
+  readonly property string keySaving: keyProc.running ? keyProc.target : ""
+
+  function fetchKeyStatus() {
+    if (!root.has("keys-set") || keyStatusProc.running) return
+    keyStatusProc.out = ""
+    keyStatusProc.launch([root.bin, "keys", "status", "--json"])
+  }
+
+  CliProcess {
+    id: keyStatusProc
+    property string out: ""
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: keyStatusProc.out = String(text || "")
+    }
+    onExited: function(exitCode) {
+      var list = []
+      if (exitCode === 0) {
+        try {
+          var parsed = JSON.parse(keyStatusProc.out)
+          if (parsed && parsed.length !== undefined) list = parsed
+        } catch (e) {}
+      }
+      root.keyStatusLoaded(list)
+    }
+  }
+
+  function saveKey(id, value) {
+    if (keyProc.running || keyProc.startPending) return
+    keyProc.target = String(id)
+    keyProc.value = String(value || "")
+    keyProc.out = ""
+    keyProc.err = ""
+    keyProc.stdinEnabled = true
+    keyProc.launch([root.bin, "keys", "set", String(id)])
+  }
+
+  CliProcess {
+    id: keyProc
+    property string target: ""
+    // The key, held only until it is written to stdin.
+    property string value: ""
+    property string out: ""
+    property string err: ""
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: keyProc.out = String(text || "").trim()
+    }
+    stderr: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: keyProc.err = String(text || "").trim()
+    }
+    onFailedToStart: {
+      keyProc.value = ""
+      root.keySaved(keyProc.target, false, "Could not run " + root.bin, "")
+    }
+    onExited: function(exitCode) {
+      keyProc.value = ""
+      var lines = keyProc.err.split("\n").filter(function(l) { return l.trim() !== "" })
+      if (exitCode === 0) {
+        var warning = ""
+        for (var i = 0; i < lines.length; i++)
+          if (/^warning:/i.test(lines[i])) warning = lines[i].replace(/^warning:\s*/i, "")
+        root.keySaved(keyProc.target, true, keyProc.out, warning)
+        return
+      }
+      var message = lines.length > 0 ? lines[lines.length - 1].replace(/^error:\s*/i, "")
+        : ("voxtype keys set exited " + exitCode)
+      root.keySaved(keyProc.target, false, message, "")
+    }
+  }
+
+  Connections {
+    target: keyProc
+    function onStarted() {
+      keyProc.write(keyProc.value + "\n")
+      keyProc.value = ""
+      keyProc.stdinEnabled = false
+    }
+  }
+
   // ------------------------------------------------------------ copy
   //
   // Only on a click: the panel never writes the clipboard by itself.

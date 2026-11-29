@@ -39,6 +39,11 @@ State keys:
   first_run_script  "ok" | "fail" | "slow" for `setup first-run --download`
   first_run_pause   seconds to wait after the first progress line
   set_fail          key -> stderr: that `config set` exits 1
+  key_targets       the ids `keys set` takes (default: every cloud engine but
+                    Soniox, which reads its key from its own settings)
+  key_override      ids whose saved key an environment variable still beats:
+                    `keys set` warns on stderr
+  keys_saved        written by `keys set`: id -> the key it read on stdin
   daemon            "stopped": `status` reports the stopped class, and its
                     dictation object `live: false`
   live_dictation    fields that override the status `dictation` object, as
@@ -55,7 +60,7 @@ import sys
 import time
 
 ALL_FEATURES = ["config-set-json", "config-unset-json", "config-rename-profile", "config-rename-profile-json",
-                "profile-keys", "select-model-keep-source", "setup-first-run"]
+                "profile-keys", "select-model-keep-source", "setup-first-run", "keys-set"]
 
 STATE = os.environ["FAKE_VOXTYPE_STATE"]
 LOG = os.environ["FAKE_VOXTYPE_LOG"]
@@ -223,11 +228,18 @@ def engines_json(state):
             creds = state.get("credentials", {})
             if is_cloud(state, name):
                 entry["credentials"] = creds.get(name, "no usable API key: none is set (run voxtype doctor)")
+                if name in state.get("keys_saved", {}) and name not in state.get("key_override", []):
+                    entry["credentials"] = "key from default key file ~/.config/voxtype/keys/" + name
                 # A newer CLI reports the model and whether it streams.
                 if state.get("info_model_streaming") and name in state["info_model_streaming"]:
                     entry.update(state["info_model_streaming"][name])
         out.append(entry)
     return out
+
+
+def key_targets(state):
+    return state.get("key_targets",
+                     [e for e in state.get("cloud_engines", ["soniox", "elevenlabs"]) if e != "soniox"])
 
 
 def features(state):
@@ -452,6 +464,29 @@ def main():
             save(state)
         else:
             return 2
+    elif args[:3] == ["keys", "status", "--json"] and "keys-set" in features(state):
+        targets = key_targets(state)
+        saved = state.get("keys_saved", {})
+        print(json.dumps([{"id": t, "provider": DISPLAY.get(t, t), "ready": t in saved,
+                           "source": "default" if t in saved else None,
+                           "from": "~/.config/voxtype/keys/" + t if t in saved else None,
+                           "default_file": "~/.config/voxtype/keys/" + t, "overrides_default_file": None,
+                           "problem": None if t in saved else "no API key"} for t in targets]))
+    elif args[:2] == ["keys", "set"] and len(args) == 3 and "keys-set" in features(state):
+        target = args[2]
+        if target not in key_targets(state):
+            print("error: " + target + " has no API key file to save", file=sys.stderr)
+            return 2
+        key = sys.stdin.read().strip()
+        if key == "":
+            print("error: the key is empty", file=sys.stderr)
+            return 2
+        state.setdefault("keys_saved", {})[target] = key
+        save(state)
+        print("Saved the " + DISPLAY.get(target, target) + " key to ~/.config/voxtype/keys/" + target)
+        if target in state.get("key_override", []):
+            print("warning: VOXTYPE_" + target.upper() + "_API_KEY is set and wins over this file. "
+                  "Remove it to use the saved key.", file=sys.stderr)
     elif args[:2] == ["config", "validate-selection"]:
         return 0
     else:
