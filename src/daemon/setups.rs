@@ -110,9 +110,8 @@ impl Daemon {
         });
         if self.setups.pinned {
             tracing::info!(
-                "Dictation setups were chosen with command-line flags; [dictation] changes in \
-                 the config file apply after a restart (VOXTYPE_* setup variables only take \
-                 precedence over the file)"
+                "Command-line flags pin the dictation setups until restart; [dictation] \
+                 changes in the config file apply after a restart"
             );
         }
         self.setups.seen_mtime = self.config_mtime();
