@@ -578,23 +578,28 @@ impl EngineState {
     /// Recompute pending_variant_switch / binary_switch_blocked based on the
     /// current engine selection. Called whenever the engine field changes.
     fn refresh_binary_match(&mut self) {
-        self.refresh_binary_match_with_inventory(&binary::inventory());
+        let mut inv = binary::inventory();
+        inv.compiled_features = super::app::runnable_features(&inv);
+        self.refresh_binary_match_with_inventory(&inv);
     }
 
-    fn refresh_binary_match_with_inventory(&mut self, inv: &binary::Inventory) {
+    pub(super) fn refresh_binary_match_with_inventory(&mut self, inv: &binary::Inventory) {
         self.pending_variant_switch = None;
         self.binary_switch_blocked = None;
 
         // A GGUF client can run in the Vulkan/Whisper binary. Engine family
         // alone is not enough: explicit ONNX models still need ONNX binaries.
+        // Builds compile the GGUF client for every engine together, so
+        // `gguf` plus the engine means its GGUF models run.
+        let has = |feature: &str| inv.compiled_features.contains(&feature);
         let gguf_supported = match self.engine.as_str() {
             "cohere" if self.fields.co_model.to_ascii_lowercase().ends_with(".gguf") => {
-                Some(cfg!(feature = "cohere-gguf"))
+                Some(has("gguf") && has("cohere"))
             }
             "parakeet" if self.fields.pk_model.to_ascii_lowercase().ends_with(".gguf") => {
-                Some(cfg!(feature = "parakeet-gguf"))
+                Some(has("gguf") && has("parakeet"))
             }
-            "gguf" => Some(cfg!(feature = "gguf")),
+            "gguf" => Some(has("gguf")),
             _ => None,
         };
         if let Some(supported) = gguf_supported {
@@ -1068,9 +1073,7 @@ impl EngineState {
                 let installed = installed_engine_choices();
                 let filtered: Vec<&'static str> = TranscriptionEngine::iter()
                     .map(|e| e.name())
-                    .filter(|e| {
-                        installed.contains(e) && crate::config_set::engine_feature_compiled(e)
-                    })
+                    .filter(|e| installed.contains(e) && super::app::engine_runs(e))
                     .collect();
                 if filtered.is_empty() {
                     // Nothing to cycle through; leave the engine unchanged.
@@ -2289,6 +2292,30 @@ mod tests {
         state.reset();
         assert_eq!(state.upgrade_offers, ["Parakeet Ultra"]);
         super::super::config_editor::set_test_config_path(None);
+    }
+
+    /// GGUF support is judged by the features of the voxtype that runs
+    /// dictation, passed in, not by how this binary was built.
+    #[test]
+    fn gguf_engine_is_blocked_only_without_the_gguf_client() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(
+            &path,
+            "engine = \"gguf\"\n[gguf]\nmodel = \"nemotron-3.5-asr-streaming-0.6b-Q8_0.gguf\"\narchitecture = \"parakeet\"\ngguf_backend = \"vulkan\"\n",
+        )
+        .unwrap();
+        let ed = ConfigEditor::load_from_path(path).unwrap();
+        let mut state = EngineState::from_editor(&ed);
+        let mut inv = binary::inventory();
+        inv.compiled_features.retain(|f| *f != "gguf");
+        inv.compiled_features.push("gguf");
+        state.refresh_binary_match_with_inventory(&inv);
+        assert_eq!(state.binary_switch_blocked, None);
+        assert_eq!(state.pending_variant_switch, None);
+        inv.compiled_features.retain(|f| *f != "gguf");
+        state.refresh_binary_match_with_inventory(&inv);
+        assert!(state.binary_switch_blocked.is_some());
     }
 
     #[test]

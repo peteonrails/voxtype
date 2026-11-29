@@ -403,3 +403,91 @@ fn capture_every_page() {
     )
     .unwrap();
 }
+
+/// A current GGUF setup (Nemotron on the Parakeet architecture, Vulkan).
+const GGUF_CONFIG: &str = r#"engine = "gguf"
+
+[gguf]
+model = "nemotron-3.5-asr-streaming-0.6b-Q8_0.gguf"
+architecture = "parakeet"
+gguf_backend = "vulkan"
+"#;
+
+/// The app as a voxtype built with the GGUF client sees `GGUF_CONFIG`, or
+/// one without it when `gguf` is false.
+fn gguf_app(gguf: bool) -> App {
+    let mut app = App::new(true);
+    let mut inventory = app.inventory.clone();
+    inventory.compiled_features.retain(|f| *f != "gguf");
+    if gguf {
+        inventory.compiled_features.push("gguf");
+    }
+    let config: Config = toml::from_str(GGUF_CONFIG).unwrap();
+    app.variant_mismatch = crate::setup::variant_check::detect_mismatch(&config, &inventory);
+    app.engine
+        .as_mut()
+        .unwrap()
+        .refresh_binary_match_with_inventory(&inventory);
+    app.inventory = inventory;
+    app
+}
+
+fn basics_rows(app: &App) -> Vec<(String, String, bool)> {
+    app.section_rows(Section::Basics)
+        .unwrap()
+        .into_iter()
+        .map(|r| (r.label, r.value, r.attention))
+        .collect()
+}
+
+/// Basics names the GGUF engine and its model, and a build that runs GGUF
+/// shows no problem row at all.
+#[test]
+fn basics_shows_a_gguf_setup_as_it_is() {
+    let (_dir, _path) = config_file(GGUF_CONFIG);
+    let app = gguf_app(true);
+    let rows = basics_rows(&app);
+    assert_eq!(rows[0].0, "Engine");
+    assert_eq!(rows[0].1, "GGUF");
+    assert_eq!(rows[1].0, "Model");
+    assert_eq!(rows[1].1, "nemotron-3.5-asr-streaming-0.6b-Q8_0.gguf");
+    assert_eq!(
+        rows.len(),
+        6,
+        "a healthy setup has no problem rows: {rows:?}"
+    );
+    assert!(rows.iter().all(|(_, _, attention)| !attention));
+    let text = screen(&app, 80, 24);
+    assert!(!text.contains("Can't run"), "{text}");
+    assert!(!text.contains("can't run"), "{text}");
+    assert!(!text.contains('!'), "{text}");
+}
+
+/// Only a voxtype that really lacks the GGUF client gets the Build row,
+/// and it names GGUF, not another engine.
+#[test]
+fn basics_flags_gguf_only_on_a_build_without_it() {
+    let (_dir, _path) = config_file(GGUF_CONFIG);
+    let app = gguf_app(false);
+    let rows = basics_rows(&app);
+    let build = rows.iter().find(|(label, _, _)| label == "Build");
+    assert_eq!(
+        build.map(|(_, value, attention)| (value.as_str(), *attention)),
+        Some(("Can't run GGUF", true)),
+        "{rows:?}"
+    );
+}
+
+/// Writes an 80x24 capture of Basics on `GGUF_CONFIG` to
+/// `$VOXTYPE_TUI_CAPTURES`, as a GGUF-capable build shows it. Run like
+/// `capture_every_page`.
+#[test]
+#[ignore = "writes captures for review"]
+fn capture_basics_with_gguf() {
+    let out =
+        PathBuf::from(std::env::var("VOXTYPE_TUI_CAPTURES").expect("set VOXTYPE_TUI_CAPTURES"));
+    std::fs::create_dir_all(&out).unwrap();
+    let (_dir, _path) = config_file(GGUF_CONFIG);
+    let app = gguf_app(true);
+    std::fs::write(out.join("16-basics-gguf.txt"), screen(&app, 80, 24) + "\n").unwrap();
+}
