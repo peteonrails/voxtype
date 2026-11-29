@@ -150,9 +150,19 @@ pub fn recommend(config: &Config) -> Recommendation {
     recommend_for(Hardware::detect(), config.text.declared_language())
 }
 
-/// Whether the local setup of `config` has its model on disk. A local
+/// Whether the local setup of `config` has a usable model on disk. A local
 /// engine this binary was built without counts as not ready.
 pub fn local_model_ready(config: &Config) -> bool {
+    local_model_ready_in(config, &Config::models_dir())
+}
+
+/// [`local_model_ready`] against `models_dir`, for tests.
+///
+/// A model given as a path must exist there. A catalog model must be
+/// present and pass the cheap integrity check: a partial or damaged
+/// download is not a model to dictate with, and offering the first-run
+/// choice beats a failed first recording.
+pub fn local_model_ready_in(config: &Config, models_dir: &std::path::Path) -> bool {
     let Ok(local) = config.for_source(DictationSource::Local) else {
         return false;
     };
@@ -166,8 +176,17 @@ pub fn local_model_ready(config: &Config) -> bool {
         // whisper-cli finds its model itself.
         return true;
     }
-    crate::model_catalog::model_health(engine.name(), local.model_name())
-        != crate::model_catalog::ModelHealth::Missing
+    let model = local.model_name();
+    if is_model_path(model) {
+        return crate::llm::expand_home(model).exists();
+    }
+    crate::model_catalog::model_health_in(models_dir, engine.name(), model)
+        == crate::model_catalog::ModelHealth::Present
+}
+
+/// A model written as a path rather than a catalog name.
+fn is_model_path(model: &str) -> bool {
+    model.contains('/') || model.starts_with('~')
 }
 
 /// The first-run state of `config` on this machine.
@@ -519,6 +538,43 @@ mod tests {
         let status = status(&config);
         assert!(status.cloud_configured);
         assert!(!status.needs_choice);
+    }
+
+    fn whisper_config(model: &str) -> Config {
+        let mut config: Config =
+            toml::from_str(&format!("[whisper]\nmodel = \"{model}\"\n")).unwrap();
+        config.resolve_dictation();
+        config
+    }
+
+    /// A model set as a path is ready when the path exists, whatever the
+    /// models directory holds.
+    #[test]
+    fn a_model_path_must_exist() {
+        let models = tempfile::tempdir().unwrap();
+        let elsewhere = tempfile::tempdir().unwrap();
+        let path = elsewhere.path().join("my-finetune.bin");
+        let config = whisper_config(path.to_str().unwrap());
+        assert!(!local_model_ready_in(&config, models.path()));
+        std::fs::write(&path, b"lmgg\x00\x01\x02\x03").unwrap();
+        assert!(local_model_ready_in(&config, models.path()));
+    }
+
+    /// A catalog model has to be present and intact: a partial download
+    /// does not count.
+    #[test]
+    fn a_catalog_model_must_be_intact() {
+        let models = tempfile::tempdir().unwrap();
+        let config = whisper_config("base.en");
+        assert!(!local_model_ready_in(&config, models.path()));
+        let file = models.path().join("ggml-base.en.bin");
+        std::fs::write(&file, b"<html>not a model</html>").unwrap();
+        assert!(
+            !local_model_ready_in(&config, models.path()),
+            "a damaged download counted as ready"
+        );
+        std::fs::write(&file, b"lmgg\x00\x01\x02\x03").unwrap();
+        assert!(local_model_ready_in(&config, models.path()));
     }
 
     #[test]
