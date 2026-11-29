@@ -34,6 +34,13 @@ Scenarios:
                     terminal/none) and Echo guard; typing a name writes it.
   meetingold        a CLI without `meeting my-name`: no placeholder, nothing
                     else changes.
+  previewshow       a style pick shows it as a live Quickshell sample, a second
+                    pick replaces it, and leaving the OSD section stops it; the
+                    sample adds no config writes.
+  previewclose      closing the panel stops the sample.
+  previewunavailable the probe says Quickshell cannot show a sample: the Style
+                    row says why and what to do, and no sample starts.
+  previewfail       a sample that fails says so on the Style row.
 
 Run inside a desktop-isolated sandbox (no WAYLAND_DISPLAY/DISPLAY, private
 XDG_RUNTIME_DIR); it refuses to run with a display in the environment.
@@ -51,6 +58,17 @@ GTK4_QS = {"configured": "gtk4", "quickshell_available": True, "offer_dismissed"
 GTK4_NO_QS = {"configured": "gtk4", "quickshell_available": False, "offer_dismissed": False}
 AUTO_QS = {"configured": "auto", "quickshell_available": True, "offer_dismissed": False}
 
+
+def probe_report(qs_available=True):
+    qs = {"name": "quickshell", "binary": "voxtype-osd-quickshell", "available": qs_available,
+          "binary_present": True, "layer_shell": True, "quickshell_available": qs_available,
+          "reason": "" if qs_available else "Quickshell (`qs`) was not found on PATH.",
+          "remedy": "" if qs_available else "Install Quickshell from your distribution's package manager."}
+    return {"available": qs_available, "reason": qs["reason"], "remedy": qs["remedy"],
+            "preferred_frontend": "auto", "preview_frontend": "quickshell" if qs_available else None,
+            "session": {"wayland": True, "layer_shell": True, "detail": "Wayland compositor with layer-shell"},
+            "frontends": [qs]}
+
 SCENARIOS = {
     "osdoffer": {"osd": GTK4_QS},
     "osdusefail": {"osd": GTK4_QS, "osd_use_auto_fail": True},
@@ -66,6 +84,25 @@ SCENARIOS = {
     "threads": {"osd": AUTO_QS, "threads_key": True},
     "meeting": {"osd": AUTO_QS, "meeting_keys": True, "my_name_suggestion": "Dana Smith"},
     "meetingold": {"osd": AUTO_QS, "meeting_keys": True},
+    "previewshow": {"osd": AUTO_QS, "osd_preview": probe_report()},
+    "previewclose": {"osd": AUTO_QS, "osd_preview": probe_report()},
+    "previewunavailable": {"osd": AUTO_QS, "osd_preview": probe_report(False)},
+    "previewfail": {"osd": AUTO_QS, "osd_preview": probe_report(), "osd_preview_fail": True},
+}
+
+PROBE = ["osd", "preview", "--probe", "--json"]
+STOP = ["osd", "preview", "--stop"]
+
+
+def sample(style):
+    return ["osd", "preview", style, "--frontend", "quickshell"]
+
+
+# Every `osd preview` call other than the probe, in order.
+EXPECTED_PREVIEWS = {
+    "previewshow": [sample("pill"), sample("hud"), STOP],
+    "previewclose": [sample("pill"), STOP],
+    "previewfail": [sample("pill"), STOP],
 }
 
 STATUS = ["setup", "osd", "--status", "--json"]
@@ -88,6 +125,10 @@ EXPECTED_ACTIONS = {
                     ["config", "set", "osd.style", "hud"], RESTART],
     "threads": [["config", "set", "parakeet.threads", "8"], ["config", "unset", "parakeet.threads"]],
     "meeting": [["config", "set", "meeting.my_name", "Dana"]],
+    "previewshow": [["config", "set", "osd.style", "pill"], ["config", "set", "osd.style", "hud"]],
+    "previewclose": [["config", "set", "osd.style", "pill"]],
+    "previewunavailable": [["config", "set", "osd.style", "pill"]],
+    "previewfail": [["config", "set", "osd.style", "pill"]],
 }
 
 
@@ -139,6 +180,12 @@ def run(scenario, shell, evidence):
     want = EXPECTED_ACTIONS.get(scenario, [])
     if got != want:
         problems.append("actions " + json.dumps(got) + ", expected " + json.dumps(want))
+    previews = [c for c in calls if c[:2] == ["osd", "preview"] and c != PROBE]
+    want_previews = EXPECTED_PREVIEWS.get(scenario, [])
+    if previews != want_previews:
+        problems.append("previews " + json.dumps(previews) + ", expected " + json.dumps(want_previews))
+    if PROBE not in calls:
+        problems.append("osd preview --probe --json was never asked")
     if STATUS not in calls:
         problems.append("setup osd --status --json was never asked")
     if scenario in ("osdnotnow", "osdnotnowfail", "osdoffer") and calls.count(STATUS) < 2:

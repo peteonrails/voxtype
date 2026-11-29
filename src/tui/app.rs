@@ -270,12 +270,23 @@ impl App {
         self.sidebar_cursor = new as usize;
     }
 
+    /// Switch sections. Leaving the OSD section closes a live sample
+    /// started there.
+    fn enter_section(&mut self, section: Section) {
+        if section != self.current_section {
+            self.notice = None;
+        }
+        if self.current_section == Section::Osd && section != Section::Osd {
+            if let Some(osd) = self.osd.as_mut() {
+                osd.stop_preview();
+            }
+        }
+        self.current_section = section;
+    }
+
     pub fn open_hovered_section(&mut self) {
         if let Some(section) = Section::ALL.get(self.sidebar_cursor).copied() {
-            if section != self.current_section {
-                self.notice = None;
-            }
-            self.current_section = section;
+            self.enter_section(section);
             self.ensure_section_loaded();
             self.capture_baselines();
         }
@@ -283,7 +294,7 @@ impl App {
 
     /// Open a page and put the keys on it.
     pub fn jump_to_section(&mut self, section: Section) {
-        self.current_section = section;
+        self.enter_section(section);
         if let Some(idx) = Section::ALL.iter().position(|s| *s == section) {
             self.sidebar_cursor = idx;
         }

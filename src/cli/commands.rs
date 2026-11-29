@@ -3,7 +3,9 @@
 use clap::builder::PossibleValuesParser;
 use clap::Subcommand;
 
-use super::{ConfigAction, HistoryAction, InfoAction, MeetingAction, RecordAction, SetupAction};
+use super::{
+    ConfigAction, HistoryAction, InfoAction, MeetingAction, OsdAction, RecordAction, SetupAction,
+};
 
 #[derive(Subcommand)]
 pub enum Commands {
@@ -168,6 +170,12 @@ EXAMPLES:
     Keys {
         #[command(subcommand)]
         action: super::KeysAction,
+    },
+
+    /// On-screen display utilities
+    Osd {
+        #[command(subcommand)]
+        action: OsdAction,
     },
 
     /// Open the interactive configuration TUI

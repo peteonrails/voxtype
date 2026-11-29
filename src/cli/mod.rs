@@ -11,6 +11,7 @@ mod history;
 mod info;
 mod keys;
 mod meeting;
+mod osd;
 mod record;
 mod root;
 mod setup;
@@ -23,6 +24,7 @@ pub use keys::KeysAction;
 pub use meeting::{
     AssistantAction, CalendarAction, MeetingAction, TodoistAction, CALENDAR_LINK_HELP,
 };
+pub use osd::OsdAction;
 pub use record::{OutputModeOverride, RecordAction};
 pub use root::Cli;
 pub use setup::{CompositorType, SetupAction};
@@ -127,3 +129,21 @@ pub(crate) fn export_format_parser() -> clap::builder::PossibleValuesParser {
 /// module standalone for man-page generation and can't reach into the rest of
 /// the crate. A test in `src/setup/progress.rs` pins the two together.
 pub const PROGRESS_FORMATS: &[&str] = &["human", "json"];
+
+/// Values `voxtype osd preview` accepts, spelled as `[osd]` config spells
+/// them. Declared here for the same reason as `PROGRESS_FORMATS`: `build.rs`
+/// includes this module standalone. Tests in `src/osd/preview.rs` pin each
+/// list to its enum.
+pub const OSD_FRONTENDS: &[&str] = &["auto", "gtk4", "native", "quickshell"];
+pub const OSD_LAYOUTS: &[&str] = &[
+    "compact", "wide", "minimal", "tile", "orb", "pill", "shell", "custom",
+];
+pub const OSD_POSITIONS: &[&str] = &[
+    "bottom-center",
+    "top-center",
+    "bottom-left",
+    "bottom-right",
+    "top-left",
+    "top-right",
+];
+pub const OSD_PALETTES: &[&str] = &["omarchy", "fallback", "package", "custom"];

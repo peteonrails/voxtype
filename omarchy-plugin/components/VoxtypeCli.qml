@@ -1351,6 +1351,110 @@ Item {
     }
   }
 
+  // ------------------------------------------------------------ OSD sample
+  // `voxtype osd preview`: a live sample of an OSD style on screen, fed by a
+  // synthetic waveform. It never writes the config, so it stays out of the
+  // `config set` queue. A CLI without the command gives no probe answer,
+  // which the panel reads as "no sample".
+
+  // `osd preview --probe --json`, or null when the CLI cannot answer.
+  signal osdPreviewProbeLoaded(var report)
+  // A sample that ended on its own with an error (not one we replaced or
+  // stopped).
+  signal osdPreviewFailed(string message)
+
+  // A sample was started by this panel and may still be on screen.
+  property bool previewStarted: false
+  property var pendingPreviewArgs: null
+  property bool replacingPreview: false
+
+  function probeOsdPreview() {
+    if (previewProbeProc.running) return
+    previewProbeProc.out = ""
+    previewProbeProc.launch([root.bin, "osd", "preview", "--probe", "--json"])
+  }
+
+  CliProcess {
+    id: previewProbeProc
+    property string out: ""
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: previewProbeProc.out = String(text || "")
+    }
+    onFailedToStart: root.osdPreviewProbeLoaded(null)
+    onExited: function(exitCode) {
+      var parsed = null
+      if (exitCode === 0) {
+        try {
+          parsed = JSON.parse(previewProbeProc.out)
+          if (!parsed || typeof parsed !== "object" || !parsed.frontends) parsed = null
+        } catch (e) {
+          parsed = null
+        }
+      }
+      root.osdPreviewProbeLoaded(parsed)
+    }
+  }
+
+  // Show `style` as a Quickshell sample, replacing one already showing.
+  function previewOsd(style) {
+    var wanted = String(style || "")
+    if (wanted === "") return
+    root.previewStarted = true
+    root.pendingPreviewArgs = [root.bin, "osd", "preview", wanted, "--frontend", "quickshell"]
+    if (previewProc.running) {
+      // The new preview would replace it anyway; ending ours first keeps
+      // its exit from being reported as a failure.
+      root.replacingPreview = true
+      previewProc.running = false
+      return
+    }
+    root.launchPendingPreview()
+  }
+
+  function launchPendingPreview() {
+    if (root.pendingPreviewArgs === null) return
+    var args = root.pendingPreviewArgs
+    root.pendingPreviewArgs = null
+    previewProc.err = ""
+    previewProc.launch(args)
+  }
+
+  // Dismiss this panel's sample. Does nothing when it never started one.
+  function stopOsdPreview() {
+    if (!root.previewStarted) return
+    root.previewStarted = false
+    root.pendingPreviewArgs = null
+    root.replacingPreview = false
+    if (previewProc.running) previewProc.running = false
+    // Also catches a sample whose process this panel no longer tracks.
+    if (!previewStopProc.running) previewStopProc.launch([root.bin, "osd", "preview", "--stop"])
+  }
+
+  CliProcess {
+    id: previewProc
+    property string err: ""
+    stderr: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: previewProc.err = String(text || "").trim()
+    }
+    onFailedToStart: root.osdPreviewFailed("Could not run " + root.bin)
+    onExited: function(exitCode) {
+      if (root.replacingPreview) {
+        root.replacingPreview = false
+        Qt.callLater(root.launchPendingPreview)
+        return
+      }
+      // Stopped by us, or closed by its own timeout: nothing to say.
+      if (!root.previewStarted || exitCode === 0) return
+      var lines = previewProc.err.split("\n").filter(function(l) { return l.indexOf("Error:") === 0 })
+      root.osdPreviewFailed(lines.length > 0 ? lines[lines.length - 1].substring(6).trim()
+        : "The OSD sample exited with status " + exitCode + ".")
+    }
+  }
+
+  CliProcess { id: previewStopProc }
+
   function fetchOsdStatus() {
     if (osdStatusProc.running) {
       // The answer in flight may predate a write; ask again once it lands.

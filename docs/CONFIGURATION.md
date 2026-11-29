@@ -6833,6 +6833,20 @@ voxtype config set osd.frame.border accent
 voxtype config schema          # lists every settable key
 ```
 
+To see a change before saving it, use `voxtype osd preview`, which takes the
+same values as overrides and shows a synthetic waveform on screen. It does not
+record, does not contact the daemon and does not write to your config file:
+
+```bash
+voxtype osd preview aegis-hud --frontend quickshell --layout orb
+```
+
+Two environment variables exist for the preview and for tests. They are not
+settings: `VOXTYPE_OSD_RUNTIME_DIR` moves the resolved-style JSON out of
+`$XDG_RUNTIME_DIR/voxtype/` so a preview cannot overwrite the file a running OSD
+reads, and `VOXTYPE_OSD_STATE_FILE` points the Quickshell state reader at a file
+other than the daemon's `state`.
+
 ```toml
 [osd]
 frontend = "quickshell"

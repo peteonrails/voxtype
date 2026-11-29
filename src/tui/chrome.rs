@@ -155,6 +155,9 @@ pub fn footer_hints(app: &App) -> Vec<(&'static str, &'static str)> {
     } else {
         vec![("↑↓", "move"), ("←→", "change"), ("Enter", "edit")]
     };
+    if !app.sidebar_focused && app.current_section == Section::Osd {
+        hints.push(("p", "preview"));
+    }
     if app.unsaved_count() > 0 {
         hints.push(("s", "save"));
     }

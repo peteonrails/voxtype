@@ -16,6 +16,7 @@ use super::config_set::{
 use super::config_show::show_config;
 use super::info::run_info_command;
 use super::meeting::run_meeting_command;
+use super::osd::run_osd_command;
 use super::record::send_record_command;
 use super::status::run_status;
 use super::transcribe_file::transcribe_file;
@@ -667,6 +668,10 @@ pub(crate) async fn dispatch(
 
         Commands::Info { action } => {
             run_info_command(action, &config)?;
+        }
+
+        Commands::Osd { action } => {
+            run_osd_command(action, &config).await?;
         }
 
         Commands::Configure {
