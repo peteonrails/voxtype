@@ -7,9 +7,8 @@ use voxtype::config;
 /// config when there is none.
 ///
 /// No model is downloaded here, as on Linux. With no model and no cloud
-/// engine, the daemon this launch starts posts one notification saying what
-/// to run: `voxtype setup first-run --download` for a model, or
-/// `voxtype configure` for a cloud engine.
+/// engine, the daemon this launch starts asks in a dialog: download the
+/// recommended model, or use the cloud (`voxtype configure` in Terminal).
 pub(crate) async fn first_launch_setup(_config: &config::Config) {
     let Some(config_path) = config::Config::default_path() else {
         return;
