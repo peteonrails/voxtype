@@ -571,8 +571,9 @@ models keep their model rows and get no engine button, that the button is
 still offered and works when `info engines` fails, and that a failed switch
 says "Could not switch to this engine" while a failed model pick keeps "Could
 not use this model". The card takes a cloud engine's name, and where its API
-key comes from, from `info engines --json`, so xAI and AssemblyAI get **Use
-xAI** and **Use AssemblyAI** rather than a capitalized config name.
+key comes from, from `info engines --json`, so xAI, AssemblyAI and ElevenLabs
+get **Use xAI**, **Use AssemblyAI** and **Use ElevenLabs** rather than a
+capitalized config name.
 
 ### Meeting view tests
 

@@ -43,6 +43,7 @@ Item {
           else if (__SCENARIO__ === "switch-fails") tc.driveSwitchFails()
           else if (__SCENARIO__ === "model-fails") tc.driveModelFails()
           else if (__SCENARIO__ === "display-names") tc.driveDisplayNames()
+          else if (__SCENARIO__ === "elevenlabs") tc.driveElevenLabs()
           else tc.check(false, "unknown scenario " + __SCENARIO__)
         } catch (e) {
           if (tc.failure === "") tc.failure = String(e && e.message ? e.message : e)
@@ -226,6 +227,22 @@ Item {
       waitFor(function() { return panel.engine === "assemblyai" },
               "AssemblyAI configured after Use (engine " + panel.engine + ")")
       waitFor(function() { return shownByName("engineInUse:assemblyai") }, "AssemblyAI marked configured")
+    }
+
+    // ElevenLabs is named as `info engines` names it, and its Use runs
+    // `config set engine elevenlabs`.
+    function driveElevenLabs() {
+      browse("elevenlabs")
+      waitFor(function() { return shownByName("useEngine:elevenlabs") }, "Use button for ElevenLabs")
+      var use = find(panel.renderTest, "useEngine:elevenlabs")
+      check(use.text === "Use ElevenLabs", "Use button reads: " + use.text)
+      expectHeader("ELEVENLABS")
+      var note = find(panel.renderTest, "cataloglessNote").text
+      check(note.indexOf("ElevenLabs runs in the cloud") === 0, "no-model line reads: " + note)
+      mouseClick(use, use.width / 2, use.height / 2)
+      waitFor(function() { return panel.engine === "elevenlabs" },
+              "ElevenLabs configured after Use (engine " + panel.engine + ")")
+      waitFor(function() { return shownByName("engineInUse:elevenlabs") }, "ElevenLabs marked configured")
     }
 
     // Control: a failed model pick keeps the model wording.

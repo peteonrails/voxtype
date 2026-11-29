@@ -23,6 +23,8 @@ Scenarios:
   display-names   xAI and AssemblyAI listed too: each card takes its name from
                   `info engines` ("Use xAI", header "XAI"), and Use on
                   AssemblyAI runs `config set engine assemblyai`.
+  elevenlabs      ElevenLabs listed: "Use ElevenLabs", header "ELEVENLABS", and
+                  Use runs `config set engine elevenlabs`.
 
 Run inside a desktop-isolated sandbox (no WAYLAND_DISPLAY/DISPLAY, private
 XDG_RUNTIME_DIR); it refuses to run with a display in the environment.
@@ -36,7 +38,7 @@ import sys
 import panel_harness as h
 
 SCENARIOS = ("use", "current", "with-models", "engines-unread", "switch-fails", "model-fails",
-             "display-names")
+             "display-names", "elevenlabs")
 V3 = "parakeet-tdt-0.6b-v3"
 V3_GGUF = "parakeet-tdt-0.6b-v3-Q8_0.gguf"
 
@@ -57,6 +59,9 @@ def run(scenario, shell, evidence):
     elif scenario == "display-names":
         state["cloud_engines"] = ["deepgram", "xai", "assemblyai"]
         expected = [["config", "set", "engine", "assemblyai"]]
+    elif scenario == "elevenlabs":
+        state["cloud_engines"] = ["deepgram", "elevenlabs"]
+        expected = [["config", "set", "engine", "elevenlabs"]]
     elif scenario == "model-fails":
         state["select_model_fail"] = "Error: could not write the config file"
         expected = [["config", "select-model", "omnilingual", "omnilingual-300m"]]
