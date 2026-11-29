@@ -2078,9 +2078,9 @@ See [XAI.md](XAI.md) for the full engine reference.
 The daemon found no key. The systemd user service does not see variables exported in your shell, which is the usual reason a key that works in a terminal is missing from the service. Put the key in the default key file, which needs no setting:
 
 ```bash
-mkdir -p ~/.config/voxtype/keys
-install -m 600 /dev/null ~/.config/voxtype/keys/assemblyai
-$EDITOR ~/.config/voxtype/keys/assemblyai        # paste the key, save
+KEY_FILE="${XDG_CONFIG_HOME:-$HOME/.config}/voxtype/keys/assemblyai"
+install -d -m 700 "$(dirname "$KEY_FILE")"
+(umask 077; touch "$KEY_FILE") && $EDITOR "$KEY_FILE"   # paste the key, save
 systemctl --user restart voxtype
 ```
 

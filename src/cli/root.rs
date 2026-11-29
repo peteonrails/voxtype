@@ -360,6 +360,16 @@ pub struct Cli {
     )]
     pub assemblyai_endpoint: Option<String>,
 
+    /// Timeout in seconds for AssemblyAI requests (or use
+    /// VOXTYPE_ASSEMBLYAI_TIMEOUT_SECS)
+    #[arg(
+        long,
+        value_name = "SECS",
+        help_heading = "AssemblyAI",
+        hide_short_help = true
+    )]
+    pub assemblyai_timeout_secs: Option<u64>,
+
     /// Context for AssemblyAI's transcription, such as the topic or how
     /// names are spelled, up to 6000 characters (or use
     /// VOXTYPE_ASSEMBLYAI_STT_PROMPT)

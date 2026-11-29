@@ -22,9 +22,6 @@ use std::net::IpAddr;
 use std::sync::Mutex;
 use std::time::Duration;
 
-/// Longest error detail from the server that reaches a message or the log.
-const DETAIL_LIMIT: usize = 300;
-
 /// Keyterms sent with one request: the Dictation API takes up to 100
 /// terms, 8000 characters in all.
 const KEYTERM_LIMIT: usize = 100;
@@ -296,26 +293,23 @@ impl AssemblyAiTranscriber {
             if let Some(cleaned) = field("llm_response").filter(|t| !t.is_empty()) {
                 return Ok(cleaned);
             }
-            if let Some(reason) = field("llm_error").filter(|r| !r.is_empty()) {
+            if field("llm_error").is_some_and(|r| !r.is_empty()) {
                 tracing::warn!(
-                    "AssemblyAI could not clean up this dictation ({reason}); typing the words \
-                     as spoken"
+                    "AssemblyAI could not clean up this dictation; typing the words as spoken"
                 );
             }
         }
         field("text").ok_or_else(|| {
-            TranscribeError::RemoteError(format!(
-                "AssemblyAI response has no 'text': {}",
-                truncate(body)
-            ))
+            TranscribeError::RemoteError(
+                "AssemblyAI response did not contain a string 'text' field".into(),
+            )
         })
     }
 }
 
-/// A status code as a message that says what to do about it. The server's
-/// own detail is appended, shortened; it never contains the key, which
-/// travels only in the request header.
-fn status_message(code: u16, body: &str) -> String {
+/// A status code as a message that says what to do about it. Never copies the
+/// server response body into diagnostics (it could echo credentials or speech).
+fn status_message(code: u16) -> String {
     let what = match code {
         400 => {
             "AssemblyAI refused the request settings (check [assemblyai] language_codes, \
@@ -332,54 +326,13 @@ fn status_message(code: u16, body: &str) -> String {
         500..=599 => "AssemblyAI had a server error",
         _ => "AssemblyAI returned an error",
     };
-    let detail = truncate(error_detail(body).trim());
-    if detail.is_empty() {
-        format!("{what} (HTTP {code})")
-    } else {
-        format!("{what} (HTTP {code}): {detail}")
-    }
-}
-
-/// The reason in an error body. AssemblyAI answers with one of two shapes:
-/// `{"error", "error_code"}` for a malformed request and server trouble,
-/// and `{"status", "title", "detail"}` for a refused setting, the key and
-/// limits. Anything else is passed on as it came.
-fn error_detail(body: &str) -> String {
-    let Ok(json) = serde_json::from_str::<serde_json::Value>(body) else {
-        return body.to_string();
-    };
-    let text = |name: &str| {
-        json.get(name)
-            .and_then(|v| v.as_str())
-            .map(str::trim)
-            .filter(|v| !v.is_empty())
-    };
-    if let Some(error) = text("error") {
-        return match text("error_code") {
-            Some(code) => format!("{error} ({code})"),
-            None => error.to_string(),
-        };
-    }
-    match (text("title"), text("detail")) {
-        (Some(title), Some(detail)) if !detail.starts_with(title) => format!("{title}: {detail}"),
-        (_, Some(detail)) => detail.to_string(),
-        (Some(title), None) => title.to_string(),
-        (None, None) => body.to_string(),
-    }
-}
-
-fn truncate(detail: &str) -> String {
-    match detail.char_indices().nth(DETAIL_LIMIT) {
-        Some((cut, _)) => format!("{}...", &detail[..cut]),
-        None => detail.to_string(),
-    }
+    format!("{what} (HTTP {code})")
 }
 
 fn map_request_error(error: Box<ureq::Error>) -> TranscribeError {
     match *error {
-        ureq::Error::Status(code, response) => {
-            let detail = response.into_string().unwrap_or_default();
-            let message = status_message(code, &detail);
+        ureq::Error::Status(code, _response) => {
+            let message = status_message(code);
             match code {
                 400..=403 => TranscribeError::ConfigError(message),
                 _ => TranscribeError::RemoteError(message),
@@ -671,12 +624,15 @@ mod tests {
             ("429 Too Many Requests", "rate limit", false),
             ("500 Internal Server Error", "server error", false),
         ] {
-            let (url, server) = spawn_server(status, r#"{"error":"nope"}"#);
+            let (url, server) = spawn_server(status, r#"{"error":"leaked-aai-body-secret"}"#);
             let t = transcriber(&url);
             let error = t.transcribe(&[0.1_f32; 160]).unwrap_err();
             let message = error.to_string();
             assert!(message.contains(expect), "{status}: {message}");
-            assert!(message.contains("nope"), "{status}: {message}");
+            assert!(
+                !message.contains("leaked-aai-body-secret"),
+                "{status}: {message}"
+            );
             assert!(!message.contains("aai-test-key"), "{status}: {message}");
             assert_eq!(
                 matches!(error, TranscribeError::ConfigError(_)),
@@ -765,45 +721,33 @@ mod tests {
         server.join().unwrap();
     }
 
-    /// Both error shapes reach the message: error/error_code and
-    /// status/title/detail.
+    /// Provider response bodies (which may echo credentials or dictated text)
+    /// must not leak into error messages.
     #[test]
-    fn both_error_shapes_are_read() {
-        assert_eq!(
-            error_detail(r#"{"error":"Config must come first","error_code":"bad_request"}"#),
-            "Config must come first (bad_request)"
-        );
-        assert_eq!(
-            error_detail(r#"{"status":413,"title":"Audio Too Large","detail":"Over 20 minutes"}"#),
-            "Audio Too Large: Over 20 minutes"
-        );
-        assert_eq!(
-            error_detail(r#"{"status":401,"title":"Unauthorized","detail":"Invalid API key"}"#),
-            "Unauthorized: Invalid API key"
-        );
-        assert_eq!(error_detail("upstream down"), "upstream down");
-
+    fn provider_response_bodies_stay_out_of_errors() {
         let (url, server) = spawn_server(
             "400 Bad Request",
-            r#"{"status":400,"title":"Bad Request","detail":"Unknown field 'others'"}"#,
+            r#"{"status":400,"title":"Bad Request","detail":"leaked-aai-secret"}"#,
         );
         let t = transcriber(&url);
         let error = t.transcribe(&[0.1_f32; 160]).unwrap_err();
         assert!(matches!(error, TranscribeError::ConfigError(_)), "{error}");
-        assert!(
-            error.to_string().contains("Unknown field 'others'"),
-            "{error}"
-        );
+        assert!(!error.to_string().contains("leaked-aai-secret"), "{error}");
         server.join().unwrap();
 
         let (url, server) = spawn_server(
             "503 Service Unavailable",
-            r#"{"error":"Try again later","error_code":"capacity_exceeded"}"#,
+            r#"{"error":"private-transcript-leak","error_code":"capacity_exceeded"}"#,
         );
         let t = transcriber(&url);
         let message = t.transcribe(&[0.1_f32; 160]).unwrap_err().to_string();
         assert!(message.contains("over capacity"), "{message}");
-        assert!(message.contains("capacity_exceeded"), "{message}");
+        assert!(!message.contains("private-transcript-leak"), "{message}");
         server.join().unwrap();
+
+        let err = t
+            .pick_transcript(r#"{"unexpected":"private-body-secret"}"#)
+            .unwrap_err();
+        assert!(!err.to_string().contains("private-body-secret"), "{err}");
     }
 }

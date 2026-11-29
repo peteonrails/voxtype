@@ -1149,9 +1149,9 @@ AssemblyAI's Dictation API runs in the cloud with your own AssemblyAI API key. W
 Keep the key out of `config.toml`: put it alone in the default key file, or set `ASSEMBLYAI_API_KEY` in the daemon's environment. [Cloud engine API keys](CONFIGURATION.md#cloud-engine-api-keys) lists every place voxtype looks, including a systemd credential.
 
 ```bash
-mkdir -p ~/.config/voxtype/keys
-install -m 600 /dev/null ~/.config/voxtype/keys/assemblyai
-$EDITOR ~/.config/voxtype/keys/assemblyai        # paste the key, save
+KEY_FILE="${XDG_CONFIG_HOME:-$HOME/.config}/voxtype/keys/assemblyai"
+install -d -m 700 "$(dirname "$KEY_FILE")"
+(umask 077; touch "$KEY_FILE") && $EDITOR "$KEY_FILE"   # paste the key, save
 voxtype config set engine assemblyai
 voxtype doctor
 ```

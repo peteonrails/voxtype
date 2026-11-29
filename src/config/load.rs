@@ -485,6 +485,16 @@ pub fn load_config(path: Option<&Path>) -> Result<Config, VoxtypeError> {
             .get_or_insert_with(AssemblyAiConfig::default)
             .endpoint = endpoint;
     }
+    if let Ok(val) = std::env::var("VOXTYPE_ASSEMBLYAI_TIMEOUT_SECS") {
+        if let Ok(secs) = val.parse::<u64>() {
+            config
+                .assemblyai
+                .get_or_insert_with(AssemblyAiConfig::default)
+                .timeout_secs = secs;
+        } else {
+            tracing::warn!("Invalid VOXTYPE_ASSEMBLYAI_TIMEOUT_SECS value: {}", val);
+        }
+    }
     if let Ok(prompt) = std::env::var("VOXTYPE_ASSEMBLYAI_STT_PROMPT") {
         config
             .assemblyai

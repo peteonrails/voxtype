@@ -1481,7 +1481,7 @@ impl EngineState {
                 f.aai_rewrite_mode = cycle_str(AAI_REWRITE_CHOICES, &f.aai_rewrite_mode, delta)
             }
             FieldId::AaiTimeout => {
-                f.aai_timeout_secs = (f.aai_timeout_secs + delta as i64 * 10).clamp(10, 600)
+                f.aai_timeout_secs = (f.aai_timeout_secs + delta as i64 * 10).clamp(5, 3600)
             }
             FieldId::AaiCredential => return,
         }
