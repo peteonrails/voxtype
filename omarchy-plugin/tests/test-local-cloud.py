@@ -34,6 +34,11 @@ Scenarios:
   firstruncloud  Use the cloud opens the providers; the pick flips to Cloud.
   firstrunfail   a failed download shows its error and offers Download again.
   firstrunlater  Choose later shows the settings; the next summon asks again.
+  setupcloud     opened with {"setup":"cloud"} while first run would ask: the
+                 cloud setup, not the choice; the `setup` IPC verb then jumps
+                 to the local setup and back from another section.
+  setuplocal     opened with {"setup":"local"} while Cloud is in use: the
+                 local setup, not the one in use; a bad name is refused.
 
 Run inside a desktop-isolated sandbox (no WAYLAND_DISPLAY/DISPLAY, private
 XDG_RUNTIME_DIR); it refuses to run with a display in the environment.
@@ -74,7 +79,11 @@ SCENARIOS = {
     "firstruncloud": dict(NO_MODEL, engine="parakeet"),
     "firstrunfail": dict(NO_MODEL, engine="parakeet", first_run_script="fail"),
     "firstrunlater": dict(NO_MODEL, engine="parakeet"),
+    "setupcloud": dict(NO_MODEL, engine="parakeet"),
+    "setuplocal": {"engine": "elevenlabs", "dictation": dict(BOTH, source="cloud")},
 }
+
+PAYLOADS = {"setupcloud": {"setup": "cloud"}, "setuplocal": {"setup": "local"}}
 
 SET = ["config", "set"]
 UNSET = ["config", "unset"]
@@ -99,6 +108,8 @@ EXPECTED = {
     "firstrunfail": [["setup", "first-run", "--download", "--progress-format", "json"]],
     "firstrunlater": [],
     "profileslua": [],
+    "setupcloud": [],
+    "setuplocal": [],
 }
 
 # The dictation state each scenario must leave in the fake config.
@@ -164,7 +175,7 @@ def run(scenario, shell, evidence):
         fake_config.write_text("{}")
         output, code = r.run(h.HERE / "local-cloud.qml",
                              {"__SCENARIO__": scenario, "__EVIDENCE__": str(shots) if evidence else "",
-                              "__COPY__": str(copy), "__PAYLOAD__": {}},
+                              "__COPY__": str(copy), "__PAYLOAD__": PAYLOADS.get(scenario, {})},
                              env={"XDG_CONFIG_HOME": str(config), "FAKE_VOXTYPE_CONFIG": str(fake_config)},
                              timeout=120)
         calls = r.calls()

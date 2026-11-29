@@ -104,6 +104,7 @@ keybind or a script because it takes no JSON:
 | `omarchy-shell io.voxtype.settings close` | close it |
 | `omarchy-shell io.voxtype.settings toggle` | open or close |
 | `omarchy-shell io.voxtype.settings section Hotkey` | open on a section, or jump to it if already open (re-reading everything, as opening does) |
+| `omarchy-shell io.voxtype.settings setup cloud` | open on the Engine section's cloud setup (or `setup local`), or jump to it if already open, past the first-run page |
 | `omarchy-shell io.voxtype.settings meetings` | open the live meeting view (no-op if already open) |
 | `omarchy-shell io.voxtype.settings history` | open dictation history with the default configuration |
 | `omarchy-shell io.voxtype.settings historyConfig /absolute/path/config.toml` | open history with an explicit configuration |
@@ -198,9 +199,16 @@ settings:
 - **Choose later** shows the settings. The page comes back on the next
   summon until dictation is set up.
 
-The payload `{"setup":"cloud"}` (or `"local"`) opens the Engine section on
-that setup, past the first-run page; it is what the daemon's "Use the cloud"
-notice opens.
+To open the Engine section on one setup, past the first-run page:
+
+```bash
+omarchy-shell io.voxtype.settings setup cloud      # or: setup local
+omarchy-shell shell summon io.voxtype.settings '{"setup":"cloud"}'
+```
+
+Both open the panel if it is closed and jump to the setup if it is open.
+`shell toggle` with the same payload opens it too, but closes a panel that is
+already up.
 
 ## Dictation history
 

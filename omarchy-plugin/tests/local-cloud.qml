@@ -60,6 +60,8 @@ Item {
           else if (s === "firstruncloud") tc.driveFirstRunCloud()
           else if (s === "firstrunfail") tc.driveFirstRunFail()
           else if (s === "firstrunlater") tc.driveFirstRunLater()
+          else if (s === "setupcloud") tc.driveSetupCloud()
+          else if (s === "setuplocal") tc.driveSetupLocal()
           else tc.check(false, "unknown scenario " + s)
         } catch (e) {
           if (tc.failure === "") tc.failure = String(e && e.message ? e.message : e)
@@ -438,6 +440,37 @@ Item {
       check(firstRunShown(), "still on the page")
       check(byName("firstRunDownload").visible, "Download offered again")
       shot("first-run-failed")
+    }
+
+    // {"setup":"cloud"}, the daemon notice's "Use the cloud", while first
+    // run would otherwise ask; then the IPC verb on the open panel.
+    function driveSetupCloud() {
+      waitFor(function() { return isShown("cloudSetupCard") }, "cloud setup on open")
+      check(!firstRunShown(), "not the first-run page")
+      check(panel.activeSection === panel.engineSection && panel.setupView === "cloud", "engine section, cloud")
+      check(panel.pendingCloudFlip && isShown("cloudPendingFlip"), "the pick will flip, nothing set up yet")
+      shot("setup-cloud")
+
+      check(panel.ipcTest.setup("local") === "ok", "setup local verb")
+      waitFor(function() { return panel.setupView === "local" && isShown("dictationSourceCard") }, "local setup")
+      check(!panel.pendingCloudFlip && !firstRunShown(), "local: no prompt, no first-run page")
+
+      panel.activeSection = "Audio"
+      wait(200)
+      check(panel.ipcTest.setup("cloud") === "ok", "setup cloud verb")
+      waitFor(function() { return panel.activeSection === panel.engineSection && isShown("cloudSetupCard") },
+              "back on the cloud setup from Audio")
+      check(panel.opened, "the verb never closes the panel")
+    }
+
+    // {"setup":"local"} wins over opening on the setup in use.
+    function driveSetupLocal() {
+      waitFor(function() { return isShown("dictationSourceCard") }, "engine section on open")
+      wait(300)
+      check(panel.dictationSource === "cloud", "Cloud is in use")
+      check(panel.setupView === "local" && !isShown("cloudSetupCard"), "local setup despite Cloud in use")
+      check(panel.ipcTest.setup("sideways") === "usage: setup local|cloud", "bad name refused")
+      check(panel.setupView === "local", "unchanged after a bad name")
     }
 
     function driveFirstRunLater() {

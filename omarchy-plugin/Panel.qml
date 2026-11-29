@@ -577,6 +577,21 @@ Item {
   readonly property bool showFirstRun: root.view === "settings" && !root.degraded
     && (cli.firstRunDownload || (root.firstRun !== null && root.firstRun.needs_choice === true && !root.firstRunDismissed))
 
+  // Lands on one setup of the Engine section, past the first-run page: the
+  // payload's `setup` and the `setup` IPC verb.
+  function showSetup(which) {
+    if (which === "cloud") {
+      root.chooseCloudFirst()
+      return
+    }
+    root.setupViewFromSource = false
+    root.firstRunDismissed = true
+    root.pendingCloudFlip = false
+    root.searchText = ""
+    root.activeSection = root.engineSection
+    root.setupView = "local"
+  }
+
   function chooseCloudFirst() {
     root.setupViewFromSource = false
     root.firstRunDismissed = true
@@ -635,13 +650,9 @@ Item {
     root.setupViewFromSource = true
     if (payload.section !== undefined) root.activeSection = root.canonicalSection(payload.section)
     // {"setup":"cloud"} is what the daemon's "Use the cloud" opens: the
-    // Engine section's cloud setup, past the first-run page.
-    if (payload.setup === "cloud" || payload.setup === "local") {
-      root.setupViewFromSource = false
-      root.activeSection = root.engineSection
-      if (payload.setup === "cloud") root.chooseCloudFirst()
-      else root.setupView = "local"
-    }
+    // Engine section's cloud setup, past the first-run page. "local" is the
+    // same for the local setup.
+    if (payload.setup === "cloud" || payload.setup === "local") root.showSetup(payload.setup)
 
     root.refreshAll()
 
@@ -925,6 +936,23 @@ Item {
 
     // Opens on a named section, or jumps to it if the panel is already up. An
     // unknown name lands on the first section, same as a stale payload does.
+    // Opens on the Engine section's local or cloud setup, or jumps there on
+    // an open panel (re-reading everything, as `section` does). Unlike
+    // `shell toggle` with a {"setup": ...} payload, it never closes a panel
+    // that is already up, which is what a notification's action wants.
+    function setup(name: string): string {
+      var which = String(name || "")
+      if (which !== "local" && which !== "cloud") return "usage: setup local|cloud"
+      if (root.opened && root.view === "settings") {
+        root.refreshAll()
+        sidebar.searchField.text = ""
+        form.clearHighlight()
+        root.showSetup(which)
+        return "ok"
+      }
+      return root.requestOpen(JSON.stringify({ setup: which }))
+    }
+
     function section(name: string): string {
       var wanted = root.canonicalSection(name || "")
       if (wanted === "") return "usage: section <name>"
