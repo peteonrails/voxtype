@@ -382,8 +382,9 @@ notification with two buttons:
 - **Download a model** downloads the recommended model for this machine in
   the background, shows its progress, and dictates with it as soon as it is
   ready. That is Parakeet Ultra when your build runs Parakeet GGUF models and
-  you dictate in one of its 25 European languages, otherwise a Whisper model
-  sized to your CPU or GPU.
+  you dictate in one of its 25 European languages. Otherwise it is Whisper:
+  large-v3-turbo on a machine with a GPU the build can use, small (small.en
+  for English) on a CPU, and base without AVX2.
 - **Use the cloud** opens the settings (the Omarchy panel, or
   `voxtype configure`) so you can pick a cloud engine. The cloud sends your
   audio to the provider you choose.
