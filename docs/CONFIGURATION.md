@@ -281,8 +281,10 @@ The daemon keeps both setups ready. A cloud setup holds no model, and the
 local model follows `on_demand_loading` as before. Before each recording the
 daemon reads `[dictation]` again when config.toml has changed, so a flip, or a
 newly chosen engine, applies to the next dictation. When `--source`,
-`--local-engine`, `--cloud-engine`, `--engine` or their environment variables
-chose the setups, the file's `[dictation]` table applies after a restart.
+`--local-engine`, `--cloud-engine` or `--engine` chose the setups, the file's
+`[dictation]` table applies after a restart. `VOXTYPE_DICTATION_SOURCE`,
+`VOXTYPE_LOCAL_ENGINE`, `VOXTYPE_CLOUD_ENGINE` and `VOXTYPE_ENGINE` keep
+winning over the file for as long as they are set.
 
 ### CLI and environment
 

@@ -923,9 +923,11 @@ choices this build has.
 
 A running daemon reads `[dictation]` again before each recording. It does not
 when the setups were chosen at startup with `--source`, `--local-engine`,
-`--cloud-engine`, `--engine` or their `VOXTYPE_*` variables: those win over
-the file until the daemon restarts. Check the unit file and the environment,
-for example `systemctl --user cat voxtype`.
+`--cloud-engine` or `--engine`: those win over the file until the daemon
+restarts. `VOXTYPE_DICTATION_SOURCE`, `VOXTYPE_LOCAL_ENGINE`,
+`VOXTYPE_CLOUD_ENGINE` and `VOXTYPE_ENGINE` win over the file for as long as
+they are set. Check the unit file and its environment, for example
+`systemctl --user cat voxtype` and `systemctl --user show-environment`.
 
 ### A profile's engine, model or language is ignored
 
