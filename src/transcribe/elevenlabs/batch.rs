@@ -241,7 +241,7 @@ fn map_batch_status(status: StatusCode, body: &str, api_key: &str) -> Transcribe
         "ElevenLabs Scribe terms have not been accepted: accept them in the ElevenLabs dashboard"
             .to_string()
     } else if authentication_failure {
-        "ElevenLabs authentication failed: check [elevenlabs] api_key or ELEVENLABS_API_KEY"
+        "ElevenLabs authentication failed: check ELEVENLABS_API_KEY or the file named by [elevenlabs] api_key_file"
             .to_string()
     } else if status == StatusCode::FORBIDDEN {
         "ElevenLabs access denied: check API key permissions and Scribe access".to_string()
@@ -271,7 +271,6 @@ mod tests {
 
     fn batch_config(region: ElevenLabsRegion) -> ElevenLabsConfig {
         ElevenLabsConfig {
-            api_key: Some(API_KEY.to_string()),
             region,
             language_code: Some("en".to_string()),
             mode: ElevenLabsMode::Batch,
@@ -280,8 +279,11 @@ mod tests {
     }
 
     fn batch_transcriber() -> ElevenLabsTranscriber {
-        ElevenLabsTranscriber::new(&batch_config(ElevenLabsRegion::Global))
-            .expect("valid test transcriber")
+        ElevenLabsTranscriber::with_api_key(
+            &batch_config(ElevenLabsRegion::Global),
+            API_KEY.to_string(),
+        )
+        .expect("valid test transcriber")
     }
 
     #[test]
@@ -492,7 +494,7 @@ mod tests {
             (
                 StatusCode::UNAUTHORIZED,
                 r#"{"detail":{"status":"invalid_api_key","message":"Invalid xi-api-key"}}"#,
-                "Transcription failed: ElevenLabs authentication failed: check [elevenlabs] api_key or ELEVENLABS_API_KEY",
+                "Transcription failed: ElevenLabs authentication failed: check ELEVENLABS_API_KEY or the file named by [elevenlabs] api_key_file",
             ),
             (
                 StatusCode::FORBIDDEN,
@@ -502,7 +504,7 @@ mod tests {
             (
                 StatusCode::FORBIDDEN,
                 r#"{"detail":{"status":"forbidden","message":"API key terminated"}}"#,
-                "Transcription failed: ElevenLabs authentication failed: check [elevenlabs] api_key or ELEVENLABS_API_KEY",
+                "Transcription failed: ElevenLabs authentication failed: check ELEVENLABS_API_KEY or the file named by [elevenlabs] api_key_file",
             ),
             (
                 StatusCode::TOO_MANY_REQUESTS,

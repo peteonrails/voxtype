@@ -31,7 +31,8 @@ pub use deepgram::{
 pub use dolphin::DolphinConfig;
 pub use elevenlabs::{
     ElevenLabsCommitStrategy, ElevenLabsConfig, ElevenLabsMode, ElevenLabsRegion,
-    DEFAULT_ELEVENLABS_REALTIME_MODEL,
+    DEFAULT_ELEVENLABS_MODEL, DEFAULT_ELEVENLABS_REALTIME_MODEL, ELEVENLABS_API_KEY_ENV_VARS,
+    ELEVENLABS_COMMIT_STRATEGIES, ELEVENLABS_KEY, ELEVENLABS_MODES, ELEVENLABS_REGIONS,
 };
 pub use gguf::GgufConfig;
 pub use moonshine::MoonshineConfig;
@@ -101,8 +102,7 @@ pub enum TranscriptionEngine {
     Xai,
     /// Use AssemblyAI's Dictation API (cloud batch REST, cleaned-up text).
     AssemblyAi,
-    /// Use ElevenLabs Scribe (cloud batch and realtime STT).
-    /// Requires: cargo build --features elevenlabs
+    /// Use ElevenLabs Scribe (cloud batch REST or realtime WebSocket).
     ElevenLabs,
 }
 

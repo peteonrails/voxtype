@@ -202,7 +202,6 @@ pub fn feature_compiled(feature: &str) -> bool {
         "cohere" => cfg!(any(feature = "cohere", feature = "cohere-gguf")),
         "gguf" => cfg!(feature = "gguf"),
         "openvino" => cfg!(feature = "openvino-whisper"),
-        "elevenlabs" => cfg!(feature = "elevenlabs"),
         _ => false,
     }
 }
@@ -1029,18 +1028,21 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         "Enable live transcription through the shared sliding-window engine.",
     )
     .for_onnx_engine("openvino"),
-    // elevenlabs
+    // elevenlabs. There is no `api_key`: the key comes from
+    // ELEVENLABS_API_KEY, a key file or a systemd credential, never from
+    // config.toml.
     spec(
-        "elevenlabs.api_key",
+        "elevenlabs.api_key_file",
         "elevenlabs",
-        "api_key",
+        "api_key_file",
         KeyType::String,
         "Engine",
-        "API key",
-        "ElevenLabs API key; unset falls back to ELEVENLABS_API_KEY.",
+        "API key file",
+        "A file holding the ElevenLabs API key and nothing else. ELEVENLABS_API_KEY or \
+         VOXTYPE_ELEVENLABS_API_KEY take precedence. Unset, voxtype also reads a systemd \
+         credential and ~/.config/voxtype/keys/elevenlabs. The key never goes in config.toml.",
     )
-    .for_engine("elevenlabs")
-    .gated("elevenlabs"),
+    .for_engine("elevenlabs"),
     spec(
         "elevenlabs.region",
         "elevenlabs",
@@ -1050,8 +1052,7 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         "Region",
         "ElevenLabs API endpoint region.",
     )
-    .for_engine("elevenlabs")
-    .gated("elevenlabs"),
+    .for_engine("elevenlabs"),
     spec(
         "elevenlabs.language_code",
         "elevenlabs",
@@ -1061,8 +1062,7 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         "Language hint",
         "Optional ISO language hint; empty means automatic detection.",
     )
-    .for_engine("elevenlabs")
-    .gated("elevenlabs"),
+    .for_engine("elevenlabs"),
     spec(
         "elevenlabs.mode",
         "elevenlabs",
@@ -1072,8 +1072,7 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         "Mode",
         "Batch upload, committed realtime segments, or revisable live partials.",
     )
-    .for_engine("elevenlabs")
-    .gated("elevenlabs"),
+    .for_engine("elevenlabs"),
     spec(
         "elevenlabs.model",
         "elevenlabs",
@@ -1083,8 +1082,7 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         "Model",
         "ElevenLabs speech-to-text model for batch transcription, such as scribe_v3.",
     )
-    .for_engine("elevenlabs")
-    .gated("elevenlabs"),
+    .for_engine("elevenlabs"),
     spec(
         "elevenlabs.realtime_model",
         "elevenlabs",
@@ -1094,8 +1092,7 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         "Realtime model",
         "ElevenLabs speech-to-text model for realtime and partials modes, such as scribe_v3_live.",
     )
-    .for_engine("elevenlabs")
-    .gated("elevenlabs"),
+    .for_engine("elevenlabs"),
     spec(
         "elevenlabs.commit_strategy",
         "elevenlabs",
@@ -1105,8 +1102,7 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         "Commit strategy",
         "Commit on provider-detected silence or explicitly when recording stops.",
     )
-    .for_engine("elevenlabs")
-    .gated("elevenlabs"),
+    .for_engine("elevenlabs"),
     spec(
         "elevenlabs.no_verbatim",
         "elevenlabs",
@@ -1116,8 +1112,7 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         "Remove disfluencies",
         "Ask the provider to remove fillers and disfluencies.",
     )
-    .for_engine("elevenlabs")
-    .gated("elevenlabs"),
+    .for_engine("elevenlabs"),
     spec(
         "elevenlabs.vad_silence_threshold_secs",
         "elevenlabs",
@@ -1127,8 +1122,7 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         "VAD silence threshold",
         "Positive finite seconds of silence before the provider commits a segment.",
     )
-    .for_engine("elevenlabs")
-    .gated("elevenlabs"),
+    .for_engine("elevenlabs"),
     // soniox
     spec(
         "soniox.api_key",
@@ -3816,7 +3810,7 @@ pub fn resolve(key: &str, cfg: &Config) -> Option<Json> {
         "openvino.openvino_dir" => opt_str(ov().openvino_dir.as_ref()),
         "openvino.streaming" => json!(ov().streaming),
 
-        "elevenlabs.api_key" => opt_str(el().api_key.as_ref()),
+        "elevenlabs.api_key_file" => opt_str(el().api_key_file.as_ref()),
         "elevenlabs.region" => json!(el().region),
         "elevenlabs.language_code" => opt_str(el().language_code.as_ref()),
         "elevenlabs.mode" => json!(el().mode),
@@ -4736,7 +4730,10 @@ mod tests {
     #[test]
     fn feature_gate_agrees_with_config_set() {
         for name in config_set::ENGINE_NAMES {
-            if matches!(*name, "whisper" | "deepgram" | "xai" | "assemblyai") {
+            if matches!(
+                *name,
+                "whisper" | "deepgram" | "xai" | "assemblyai" | "elevenlabs"
+            ) {
                 continue; // unconditional engines have no Cargo feature entry
             }
             assert_eq!(
@@ -4757,7 +4754,7 @@ mod tests {
             // Whisper and the cloud clients are always compiled in.
             if matches!(
                 engine,
-                "whisper" | "soniox" | "deepgram" | "xai" | "assemblyai"
+                "whisper" | "soniox" | "deepgram" | "xai" | "assemblyai" | "elevenlabs"
             ) {
                 assert!(
                     s.requires_feature.is_none(),

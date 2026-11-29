@@ -144,15 +144,13 @@ fn format_elevenlabs_config_section(elevenlabs: Option<&config::ElevenLabsConfig
         return section;
     };
 
-    let _ = writeln!(
-        section,
-        "  api_key = {}",
-        if elevenlabs.api_key.is_some() {
-            "(set)"
-        } else {
-            "(not set)"
+    // The key itself is never shown, or read here: only the file setting.
+    match elevenlabs.api_key_file.as_deref() {
+        Some(path) => {
+            let _ = writeln!(section, "  api_key_file = {path:?}");
         }
-    );
+        None => section.push_str("  api_key_file = (not set)\n"),
+    }
     let _ = writeln!(section, "  region = {:?}", elevenlabs.region);
     if let Some(language_code) = elevenlabs.language_code.as_deref() {
         let _ = writeln!(section, "  language_code = {language_code:?}");
@@ -423,9 +421,9 @@ mod tests {
     }
 
     #[test]
-    fn config_displays_resolved_elevenlabs_settings_without_the_api_key() {
+    fn config_displays_resolved_elevenlabs_settings() {
         let elevenlabs = config::ElevenLabsConfig {
-            api_key: Some("elevenlabs-secret-key".to_string()),
+            api_key_file: Some("~/.config/voxtype/keys/elevenlabs".to_string()),
             region: config::ElevenLabsRegion::Eu,
             language_code: Some("de".to_string()),
             mode: config::ElevenLabsMode::Partials,
@@ -440,7 +438,7 @@ mod tests {
             format_elevenlabs_config_section(Some(&elevenlabs)),
             concat!(
                 "\n[elevenlabs]\n",
-                "  api_key = (set)\n",
+                "  api_key_file = \"~/.config/voxtype/keys/elevenlabs\"\n",
                 "  region = Eu\n",
                 "  language_code = \"de\"\n",
                 "  mode = Partials\n",

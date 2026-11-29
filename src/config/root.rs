@@ -587,7 +587,11 @@ impl Config {
                 Some(assemblyai) => Some(assemblyai),
                 None => Some(AssemblyAiConfig::defaults()),
             },
-            TranscriptionEngine::ElevenLabs => dyn_ref(&self.elevenlabs),
+            // A missing [elevenlabs] table runs on the defaults.
+            TranscriptionEngine::ElevenLabs => match &self.elevenlabs {
+                Some(elevenlabs) => Some(elevenlabs),
+                None => Some(ElevenLabsConfig::defaults()),
+            },
         }
     }
 
@@ -1762,11 +1766,12 @@ mod tests {
 
     #[test]
     fn elevenlabs_streaming_active_follows_mode() {
+        // A missing [elevenlabs] table runs on the defaults: realtime.
         let mut config = Config {
             engine: TranscriptionEngine::ElevenLabs,
             ..Config::default()
         };
-        assert!(!config.streaming_active());
+        assert!(config.streaming_active());
 
         config.elevenlabs = Some(ElevenLabsConfig::default());
         assert!(config.streaming_active());

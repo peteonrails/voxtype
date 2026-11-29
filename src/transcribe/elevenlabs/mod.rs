@@ -48,22 +48,46 @@ pub struct ElevenLabsTranscriber {
     batch_client: OnceLock<reqwest::Client>,
 }
 
+/// Check an `[elevenlabs]` config the way the engine does at startup: the
+/// settings and the API key. Logs nothing, so `voxtype doctor` can call it.
+pub fn check_config(config: &ElevenLabsConfig) -> Result<(), TranscribeError> {
+    config.validate().map_err(TranscribeError::ConfigError)?;
+    let api_key = config
+        .resolve_api_key()
+        .map_err(|error| TranscribeError::ConfigError(error.to_string()))?;
+    sensitive_api_key_header(api_key.expose())?;
+    Ok(())
+}
+
 impl ElevenLabsTranscriber {
+    /// Build the engine with the key from the shared resolver: the
+    /// environment, `[elevenlabs] api_key_file`, a systemd credential or the
+    /// default key file.
     pub fn new(config: &ElevenLabsConfig) -> Result<Self, TranscribeError> {
         config.validate().map_err(TranscribeError::ConfigError)?;
-        let api_key = config.api_key.clone().ok_or_else(|| {
-            TranscribeError::ConfigError(
-                "ElevenLabs API key required: set [elevenlabs] api_key or ELEVENLABS_API_KEY"
-                    .to_string(),
-            )
-        })?;
+        let api_key = config
+            .resolve_api_key()
+            .map_err(|error| TranscribeError::ConfigError(error.to_string()))?;
+        tracing::info!(
+            "Configured ElevenLabs Scribe: region={}, mode={}, model={}, key from {}",
+            config.region,
+            config.mode,
+            config.active_model(),
+            api_key.source,
+        );
+        Self::with_api_key(config, api_key.expose().to_string())
+    }
+
+    /// Build the engine with a key already in hand, for tests that must not
+    /// read the environment.
+    pub(crate) fn with_api_key(
+        config: &ElevenLabsConfig,
+        api_key: String,
+    ) -> Result<Self, TranscribeError> {
+        config.validate().map_err(TranscribeError::ConfigError)?;
         sensitive_api_key_header(&api_key)?;
-
-        let mut config = config.clone();
-        config.api_key = None;
-
         Ok(Self {
-            config,
+            config: config.clone(),
             api_key,
             batch_client: OnceLock::new(),
         })

@@ -2,7 +2,31 @@
 
 use serde::{de::Error as _, Deserialize, Deserializer, Serialize};
 
+use super::credentials::{ApiKey, KeyError, KeySpec};
+
 const DEFAULT_VAD_SILENCE_THRESHOLD_SECS: f32 = 1.5;
+
+/// Environment variables that hold the API key, in the order they are read.
+/// Either one takes precedence over `[elevenlabs] api_key_file`.
+pub const ELEVENLABS_API_KEY_ENV_VARS: [&str; 2] =
+    ["VOXTYPE_ELEVENLABS_API_KEY", "ELEVENLABS_API_KEY"];
+
+/// How the ElevenLabs engine finds its API key.
+pub const ELEVENLABS_KEY: KeySpec = KeySpec {
+    provider: "ElevenLabs",
+    section: "elevenlabs",
+    env_vars: &ELEVENLABS_API_KEY_ENV_VARS,
+    credential: None,
+};
+
+/// The values `[elevenlabs] region` takes.
+pub const ELEVENLABS_REGIONS: &[&str] = &["global", "us", "eu", "india", "singapore"];
+
+/// The values `[elevenlabs] mode` takes.
+pub const ELEVENLABS_MODES: &[&str] = &["batch", "realtime", "partials"];
+
+/// The values `[elevenlabs] commit_strategy` takes.
+pub const ELEVENLABS_COMMIT_STRATEGIES: &[&str] = &["vad", "manual"];
 /// The batch model when `[elevenlabs] model` is unset.
 pub const DEFAULT_ELEVENLABS_MODEL: &str = "scribe_v3";
 /// The realtime model when `[elevenlabs] realtime_model` is unset.
@@ -86,12 +110,18 @@ pub enum ElevenLabsCommitStrategy {
 }
 
 /// ElevenLabs Scribe cloud transcription configuration.
-/// Requires: cargo build --features elevenlabs
-#[derive(Clone, Deserialize, Serialize)]
-#[serde(default, deny_unknown_fields)]
+///
+/// The API key never lives in config.toml. It comes from
+/// `VOXTYPE_ELEVENLABS_API_KEY` or `ELEVENLABS_API_KEY`, or else from the
+/// file named by `api_key_file`, a systemd credential or the default key
+/// file (see [`super::credentials`]). Like every voxtype section, unknown
+/// keys are ignored, so an old inline `api_key` is never read.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(default)]
 pub struct ElevenLabsConfig {
-    /// API key sent in the sensitive `xi-api-key` header.
-    pub api_key: Option<String>,
+    /// File holding the API key and nothing else (`~/` is expanded). The
+    /// environment variables take precedence over it.
+    pub api_key_file: Option<String>,
 
     /// API endpoint region. Default: `global`.
     pub region: ElevenLabsRegion,
@@ -123,6 +153,19 @@ pub struct ElevenLabsConfig {
 }
 
 impl ElevenLabsConfig {
+    /// The settings a config without an `[elevenlabs]` table runs on.
+    pub fn defaults() -> &'static Self {
+        static DEFAULTS: std::sync::OnceLock<ElevenLabsConfig> = std::sync::OnceLock::new();
+        DEFAULTS.get_or_init(Self::default)
+    }
+
+    /// The API key the engine uses, and where it came from, in the shared
+    /// resolver's order. The transcriber, `voxtype doctor` and
+    /// `voxtype info engines` all decide through it.
+    pub fn resolve_api_key(&self) -> Result<ApiKey, KeyError> {
+        ELEVENLABS_KEY.resolve(self.api_key_file.as_deref())
+    }
+
     /// Set a normalized language hint, treating whitespace-only input as unset.
     pub fn set_language_code(&mut self, value: &str) {
         self.language_code = normalize_language_code(value);
@@ -172,7 +215,7 @@ impl ElevenLabsConfig {
 impl Default for ElevenLabsConfig {
     fn default() -> Self {
         Self {
-            api_key: None,
+            api_key_file: None,
             region: ElevenLabsRegion::Global,
             language_code: None,
             mode: ElevenLabsMode::Realtime,
@@ -215,25 +258,8 @@ impl super::EngineSection for ElevenLabsConfig {
         }
         Ok(())
     }
-}
-
-impl std::fmt::Debug for ElevenLabsConfig {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter
-            .debug_struct("ElevenLabsConfig")
-            .field("api_key", &self.api_key.as_ref().map(|_| "[REDACTED]"))
-            .field("region", &self.region)
-            .field("language_code", &self.language_code)
-            .field("mode", &self.mode)
-            .field("model", &self.model)
-            .field("realtime_model", &self.realtime_model)
-            .field("commit_strategy", &self.commit_strategy)
-            .field("no_verbatim", &self.no_verbatim)
-            .field(
-                "vad_silence_threshold_secs",
-                &self.vad_silence_threshold_secs,
-            )
-            .finish()
+    fn api_key_file(&self) -> Option<&str> {
+        self.api_key_file.as_deref()
     }
 }
 
@@ -280,7 +306,7 @@ mod tests {
         let config = ElevenLabsConfig::default();
         assert_eq!(
             (
-                config.api_key,
+                config.api_key_file,
                 config.region,
                 config.language_code,
                 config.mode,
@@ -306,7 +332,7 @@ mod tests {
         let deserialized: ElevenLabsConfig = toml::from_str("").unwrap();
         assert_eq!(
             (
-                deserialized.api_key,
+                deserialized.api_key_file,
                 deserialized.region,
                 deserialized.language_code,
                 deserialized.mode,
@@ -401,8 +427,31 @@ mod tests {
     }
 
     #[test]
-    fn rejects_unknown_keys() {
-        assert!(toml::from_str::<ElevenLabsConfig>("unexpected = true").is_err());
+    fn ignores_unknown_keys_including_an_inline_api_key() {
+        // Like every voxtype section: a config written for another version
+        // still loads. The key never comes from config.toml.
+        let config: ElevenLabsConfig =
+            toml::from_str("unexpected = true\napi_key = \"sk-inline\"").unwrap();
+        assert_eq!(config.api_key_file, None);
+        assert!(!format!("{config:?}").contains("sk-inline"));
+    }
+
+    /// The value lists the schema and `voxtype configure` offer are the
+    /// ones serde parses.
+    #[test]
+    fn value_lists_match_the_enums() {
+        for region in ELEVENLABS_REGIONS {
+            let parsed: ElevenLabsRegion = region.parse().unwrap();
+            assert_eq!(parsed.to_string(), *region);
+        }
+        for mode in ELEVENLABS_MODES {
+            let parsed: ElevenLabsMode = mode.parse().unwrap();
+            assert_eq!(parsed.to_string(), *mode);
+        }
+        for strategy in ELEVENLABS_COMMIT_STRATEGIES {
+            let parsed: ElevenLabsCommitStrategy = strategy.parse().unwrap();
+            assert_eq!(parsed.to_string(), *strategy);
+        }
     }
 
     #[test]
@@ -444,16 +493,5 @@ mod tests {
         assert!(serialized.contains("commit_strategy = \"manual\""));
         assert!(serialized.contains("no_verbatim = true"));
         assert!(serialized.contains("vad_silence_threshold_secs = 0.75"));
-    }
-
-    #[test]
-    fn debug_output_redacts_api_key() {
-        let config = ElevenLabsConfig {
-            api_key: Some("super-secret-key".to_string()),
-            ..ElevenLabsConfig::default()
-        };
-        let debug = format!("{config:?}");
-        assert!(debug.contains("[REDACTED]"));
-        assert!(!debug.contains("super-secret-key"));
     }
 }

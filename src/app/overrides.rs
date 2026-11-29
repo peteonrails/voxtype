@@ -380,7 +380,7 @@ pub(crate) fn apply_cli_overrides(config: &mut config::Config, cli: &Cli) -> Opt
 
     // ElevenLabs overrides. Any provider-specific CLI flag materializes the
     // optional section so source builds can be configured without TOML.
-    if cli.elevenlabs_api_key.is_some()
+    if cli.elevenlabs_api_key_file.is_some()
         || cli.elevenlabs_region.is_some()
         || cli.elevenlabs_language.is_some()
         || cli.elevenlabs_mode.is_some()
@@ -394,8 +394,8 @@ pub(crate) fn apply_cli_overrides(config: &mut config::Config, cli: &Cli) -> Opt
         let elevenlabs = config
             .elevenlabs
             .get_or_insert_with(config::ElevenLabsConfig::default);
-        if let Some(ref key) = cli.elevenlabs_api_key {
-            elevenlabs.api_key = Some(key.clone());
+        if let Some(ref path) = cli.elevenlabs_api_key_file {
+            elevenlabs.api_key_file = Some(path.clone());
         }
         if let Some(ref region) = cli.elevenlabs_region {
             // Clap validates this closed set before overrides are applied.
@@ -702,7 +702,7 @@ mod tests {
 
     static ENV_MUTEX: Mutex<()> = Mutex::new(());
     const ELEVENLABS_ENV_VARS: [&str; 9] = [
-        "ELEVENLABS_API_KEY",
+        "VOXTYPE_ELEVENLABS_API_KEY_FILE",
         "VOXTYPE_ELEVENLABS_REGION",
         "VOXTYPE_ELEVENLABS_LANGUAGE",
         "VOXTYPE_ELEVENLABS_MODE",
@@ -758,7 +758,10 @@ mod tests {
             .lock()
             .unwrap_or_else(|poison| poison.into_inner());
         let _env = EnvRestore::set(&[
-            ("ELEVENLABS_API_KEY", Some("env-secret")),
+            (
+                "VOXTYPE_ELEVENLABS_API_KEY_FILE",
+                Some("/env/elevenlabs.key"),
+            ),
             ("VOXTYPE_ELEVENLABS_REGION", Some("eu")),
             ("VOXTYPE_ELEVENLABS_LANGUAGE", Some("  en  ")),
             ("VOXTYPE_ELEVENLABS_MODE", Some("partials")),
@@ -773,7 +776,7 @@ mod tests {
         let elevenlabs = config.elevenlabs.expect("environment creates section");
         assert_eq!(
             (
-                elevenlabs.api_key.as_deref(),
+                elevenlabs.api_key_file.as_deref(),
                 elevenlabs.region,
                 elevenlabs.language_code.as_deref(),
                 elevenlabs.mode,
@@ -784,7 +787,7 @@ mod tests {
                 elevenlabs.vad_silence_threshold_secs,
             ),
             (
-                Some("env-secret"),
+                Some("/env/elevenlabs.key"),
                 config::ElevenLabsRegion::Eu,
                 Some("en"),
                 config::ElevenLabsMode::Partials,
@@ -854,7 +857,10 @@ mod tests {
             .lock()
             .unwrap_or_else(|poison| poison.into_inner());
         let _env = EnvRestore::set(&[
-            ("ELEVENLABS_API_KEY", Some("env-secret")),
+            (
+                "VOXTYPE_ELEVENLABS_API_KEY_FILE",
+                Some("/env/elevenlabs.key"),
+            ),
             ("VOXTYPE_ELEVENLABS_REGION", Some("eu")),
             ("VOXTYPE_ELEVENLABS_LANGUAGE", Some("fr")),
             ("VOXTYPE_ELEVENLABS_MODE", Some("batch")),
@@ -870,8 +876,8 @@ mod tests {
             "voxtype",
             "--engine",
             "elevenlabs",
-            "--elevenlabs-api-key",
-            "cli-secret",
+            "--elevenlabs-api-key-file",
+            "/cli/elevenlabs.key",
             "--elevenlabs-region",
             "singapore",
             "--elevenlabs-language",
@@ -897,7 +903,7 @@ mod tests {
         assert_eq!(
             (
                 engine,
-                elevenlabs.api_key.as_deref(),
+                elevenlabs.api_key_file.as_deref(),
                 elevenlabs.region,
                 elevenlabs.language_code.as_deref(),
                 elevenlabs.mode,
@@ -909,7 +915,7 @@ mod tests {
             ),
             (
                 config::TranscriptionEngine::ElevenLabs,
-                Some("cli-secret"),
+                Some("/cli/elevenlabs.key"),
                 config::ElevenLabsRegion::Singapore,
                 Some("de"),
                 config::ElevenLabsMode::Realtime,

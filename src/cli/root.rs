@@ -403,14 +403,15 @@ pub struct Cli {
     )]
     pub assemblyai_rewrite_mode: Option<String>,
     // -- ElevenLabs --
-    /// API key for ElevenLabs (or use ELEVENLABS_API_KEY env var)
+    /// File holding the ElevenLabs API key (or use VOXTYPE_ELEVENLABS_API_KEY_FILE).
+    /// ELEVENLABS_API_KEY or VOXTYPE_ELEVENLABS_API_KEY, when set, take precedence
     #[arg(
         long,
-        value_name = "KEY",
+        value_name = "PATH",
         help_heading = "ElevenLabs",
         hide_short_help = true
     )]
-    pub elevenlabs_api_key: Option<String>,
+    pub elevenlabs_api_key_file: Option<String>,
 
     /// ElevenLabs API region
     #[arg(

@@ -504,10 +504,11 @@ pub fn load_config(path: Option<&Path>) -> Result<Config, VoxtypeError> {
             .get_or_insert_with(AssemblyAiConfig::default)
             .rewrite_mode = Some(mode);
     }
-    // ElevenLabs. Any provider-specific environment value materializes the
-    // optional section so environment-only source-build configurations work.
+    // ElevenLabs. The key itself is read from the environment by the
+    // engine; only the file that holds it is a setting. Any of these
+    // materializes the section, which otherwise runs on its defaults.
     const ELEVENLABS_ENV_VARS: [&str; 9] = [
-        "ELEVENLABS_API_KEY",
+        "VOXTYPE_ELEVENLABS_API_KEY_FILE",
         "VOXTYPE_ELEVENLABS_REGION",
         "VOXTYPE_ELEVENLABS_LANGUAGE",
         "VOXTYPE_ELEVENLABS_MODE",
@@ -524,8 +525,8 @@ pub fn load_config(path: Option<&Path>) -> Result<Config, VoxtypeError> {
         let elevenlabs = config
             .elevenlabs
             .get_or_insert_with(ElevenLabsConfig::default);
-        if let Ok(key) = std::env::var("ELEVENLABS_API_KEY") {
-            elevenlabs.api_key = Some(key);
+        if let Ok(path) = std::env::var("VOXTYPE_ELEVENLABS_API_KEY_FILE") {
+            elevenlabs.api_key_file = Some(path);
         }
         if let Ok(region) = std::env::var("VOXTYPE_ELEVENLABS_REGION") {
             match region.parse::<ElevenLabsRegion>() {

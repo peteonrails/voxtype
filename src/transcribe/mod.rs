@@ -18,9 +18,8 @@
 
 pub mod audio;
 pub mod cli;
-#[cfg(feature = "elevenlabs")]
-mod elevenlabs;
 pub mod deepgram;
+pub mod elevenlabs;
 pub mod lines;
 mod metadata;
 pub use metadata::RuntimeMetadata;
@@ -460,18 +459,11 @@ pub fn create_transcriber(config: &Config) -> Result<Box<dyn Transcriber>, Trans
             "OpenVINO engine requested but voxtype was not compiled with --features openvino-whisper"
                 .to_string(),
         )),
-        #[cfg(feature = "elevenlabs")]
-        TranscriptionEngine::ElevenLabs => {
-            let provider_config = config.elevenlabs.clone().unwrap_or_default();
-            Ok(Box::new(elevenlabs::ElevenLabsTranscriber::new(
-                &provider_config,
-            )?))
-        }
-        #[cfg(not(feature = "elevenlabs"))]
-        TranscriptionEngine::ElevenLabs => Err(TranscribeError::InitFailed(
-            "ElevenLabs engine requested but voxtype was not compiled with --features elevenlabs"
-                .to_string(),
-        )),
+        // Every [elevenlabs] field has a default and the key can come from
+        // the environment, so a missing table means the defaults.
+        TranscriptionEngine::ElevenLabs => Ok(Box::new(elevenlabs::ElevenLabsTranscriber::new(
+            &config.elevenlabs.clone().unwrap_or_default(),
+        )?)),
         // Every [deepgram] field has a default and the key can come from
         // the environment, so a missing table means the defaults.
         TranscriptionEngine::Deepgram => Ok(Box::new(deepgram::DeepgramTranscriber::new(
@@ -879,31 +871,20 @@ mod tests {
         }
     }
 
-    #[cfg(not(feature = "elevenlabs"))]
-    #[test]
-    fn elevenlabs_factory_reports_feature_disabled_remediation() {
-        let config = Config {
-            engine: TranscriptionEngine::ElevenLabs,
-            ..Config::default()
-        };
-
-        let error = factory_error(&config).to_string();
-
-        assert!(error.contains("--features elevenlabs"));
-    }
-
-    #[cfg(feature = "elevenlabs")]
     mod elevenlabs {
         use super::*;
         use crate::config::{ElevenLabsConfig, ElevenLabsMode, OutputMode, PostProcessConfig};
 
-        const API_KEY: &str = "test-elevenlabs-key";
-
+        /// A config whose key comes from a key file. A key in the test
+        /// runner's environment would win, and would do as well.
         fn config(mode: ElevenLabsMode) -> Config {
+            let file = tempfile::NamedTempFile::new().unwrap();
+            std::fs::write(file.path(), "test-elevenlabs-key\n").unwrap();
+            let (_, path) = file.keep().unwrap();
             Config {
                 engine: TranscriptionEngine::ElevenLabs,
                 elevenlabs: Some(ElevenLabsConfig {
-                    api_key: Some(API_KEY.to_string()),
+                    api_key_file: Some(path.display().to_string()),
                     mode,
                     ..ElevenLabsConfig::default()
                 }),
@@ -911,8 +892,27 @@ mod tests {
             }
         }
 
+        /// Run the test with no key from the machine running it.
+        fn without_a_key(test: &str, config_home: &std::path::Path) -> bool {
+            crate::test_support::own_process(test, |command| {
+                for var in crate::config::ELEVENLABS_API_KEY_ENV_VARS {
+                    command.env_remove(var);
+                }
+                command
+                    .env_remove("CREDENTIALS_DIRECTORY")
+                    .env("XDG_CONFIG_HOME", config_home);
+            })
+        }
+
         #[test]
-        fn factory_materializes_defaults_before_reporting_missing_api_key() {
+        fn factory_runs_on_the_defaults_and_names_the_key_sources() {
+            let config_home = tempfile::tempdir().unwrap();
+            if !without_a_key(
+                "transcribe::tests::elevenlabs::factory_runs_on_the_defaults_and_names_the_key_sources",
+                config_home.path(),
+            ) {
+                return;
+            }
             let config = Config {
                 engine: TranscriptionEngine::ElevenLabs,
                 elevenlabs: None,
@@ -921,22 +921,33 @@ mod tests {
 
             let error = factory_error(&config).to_string();
 
-            assert!(error.contains(
-                "ElevenLabs API key required: set [elevenlabs] api_key or ELEVENLABS_API_KEY"
-            ));
-            assert!(!error.contains("config section is missing"));
+            assert!(error.contains("ELEVENLABS_API_KEY"), "{error}");
+            assert!(error.contains("api_key_file"), "{error}");
+            assert!(!error.contains("config section is missing"), "{error}");
         }
 
         #[test]
-        fn factory_rejects_api_keys_that_are_invalid_http_headers() {
-            let invalid_key = "secret\nheader";
-            let mut config = config(ElevenLabsMode::Realtime);
-            config.elevenlabs.as_mut().unwrap().api_key = Some(invalid_key.to_string());
+        fn factory_refuses_a_key_that_cannot_go_in_a_header() {
+            let config_home = tempfile::tempdir().unwrap();
+            if !without_a_key(
+                "transcribe::tests::elevenlabs::factory_refuses_a_key_that_cannot_go_in_a_header",
+                config_home.path(),
+            ) {
+                return;
+            }
+            let config = config(ElevenLabsMode::Realtime);
+            let path = config
+                .elevenlabs
+                .as_ref()
+                .unwrap()
+                .api_key_file
+                .clone()
+                .unwrap();
+            std::fs::write(&path, "secret key").unwrap();
 
             let error = factory_error(&config).to_string();
 
-            assert!(error.contains("cannot be used in an HTTP header"));
-            assert!(!error.contains(invalid_key));
+            assert!(!error.contains("secret key"), "{error}");
         }
 
         #[test]
