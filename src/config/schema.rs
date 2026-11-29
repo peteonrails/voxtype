@@ -323,6 +323,7 @@ pub const REPLACEMENTS_TABLE: &str = "text.replacements";
 // The allowlist.
 // ---------------------------------------------------------------------------
 
+const DICTATION_SOURCE_CHOICES: &[&str] = super::DictationSource::NAMES;
 const FILE_MODE_CHOICES: &[&str] = &["overwrite", "append"];
 const URGENCY_CHOICES: &[&str] = &["low", "normal", "critical"];
 const PASTE_KEY_CHOICES: &[&str] = &["auto", "shift+insert", "ctrl+v", "ctrl+shift+v", "super+v"];
@@ -345,6 +346,42 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         "Transcription engine",
         "Which ASR engine transcribes your audio. Non-whisper engines must be compiled into the binary.",
     ),
+    // The flipper and its two setups. Read again by a running daemon before
+    // each recording, so flipping needs no restart.
+    spec(
+        "dictation.source",
+        "dictation",
+        "source",
+        closed(DICTATION_SOURCE_CHOICES),
+        "Engine",
+        "Dictation source",
+        "Local dictates with a model on this machine. Cloud sends audio to the cloud engine. Unset follows the engine key.",
+    )
+    .live(),
+    spec(
+        "dictation.local_engine",
+        "dictation",
+        "local_engine",
+        KeyType::DynamicEnum {
+            source: "local_engines",
+        },
+        "Engine",
+        "Local engine",
+        "The engine Local dictates with. Its model and settings stay in its own section.",
+    )
+    .live(),
+    spec(
+        "dictation.cloud_engine",
+        "dictation",
+        "cloud_engine",
+        KeyType::DynamicEnum {
+            source: "cloud_engines",
+        },
+        "Engine",
+        "Cloud engine",
+        "The engine Cloud dictates with: a cloud provider, or remote for an OpenAI-compatible server.",
+    )
+    .live(),
     // whisper
     spec(
         "whisper.model",
@@ -3350,6 +3387,13 @@ pub fn resolve(key: &str, cfg: &Config) -> Option<Json> {
 
     let v = match key {
         "engine" => json!(cfg.engine.name()),
+        "dictation.source" => json!(cfg.dictation_source().name()),
+        "dictation.local_engine" => cfg
+            .setup_engine(super::DictationSource::Local)
+            .map_or(Json::Null, |e| json!(e.name())),
+        "dictation.cloud_engine" => cfg
+            .setup_engine(super::DictationSource::Cloud)
+            .map_or(Json::Null, |e| json!(e.name())),
 
         "whisper.model" => json!(cfg.whisper.model),
         "whisper.secondary_model" => opt_str(cfg.whisper.secondary_model.as_ref()),
@@ -3823,6 +3867,17 @@ fn key_json(spec: &KeySpec, cfg: &Config, editor: &ConfigEditor) -> Json {
             if source == "styles" {
                 o.insert("open".into(), json!(true));
             }
+            // The engine lists come from the engine descriptor, so they are
+            // known here and listed like a closed enum's.
+            match source {
+                "local_engines" => {
+                    o.insert("choices".into(), json!(super::local_engine_names()));
+                }
+                "cloud_engines" => {
+                    o.insert("choices".into(), json!(super::cloud_engine_names()));
+                }
+                _ => {}
+            }
         }
         _ => {}
     }
@@ -3965,6 +4020,13 @@ mod tests {
                 v.to_string()
             }
             KeyType::Enum { choices, .. } => choices[choices.len() - 1].to_string(),
+            // The setup keys only keep an engine of their own source.
+            KeyType::DynamicEnum {
+                source: "local_engines",
+            } => "parakeet".to_string(),
+            KeyType::DynamicEnum {
+                source: "cloud_engines",
+            } => "remote".to_string(),
             KeyType::DynamicEnum { .. } => "test-value".to_string(),
             KeyType::String => "test-value".to_string(),
             KeyType::MapString => "test-value".to_string(),

@@ -51,6 +51,52 @@ pub struct ExtendedStatusInfo {
     pub model_upgrade: Option<UpgradeStatus>,
     /// The OSD frontend in use: `quickshell`, `gtk4`, `native` or `none`.
     pub osd_frontend_active: String,
+    /// The Local/Cloud setups. `None` leaves the key out (tests that pin
+    /// the older shape).
+    pub dictation: Option<DictationStatus>,
+}
+
+/// The `dictation` object of extended status: which source plain
+/// dictation uses and the engine of each setup.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct DictationStatus {
+    /// `local` or `cloud`.
+    pub source: String,
+    /// The engine plain dictation runs now.
+    pub engine: String,
+    /// `null` when that setup has no engine.
+    pub local_engine: Option<String>,
+    pub cloud_engine: Option<String>,
+}
+
+impl DictationStatus {
+    pub fn from_config(config: &config::Config) -> Self {
+        use config::DictationSource;
+        Self {
+            source: config.dictation_source().name().to_string(),
+            engine: config.legacy_setup_engine().name().to_string(),
+            local_engine: config
+                .setup_engine(DictationSource::Local)
+                .map(|e| e.name().to_string()),
+            cloud_engine: config
+                .setup_engine(DictationSource::Cloud)
+                .map(|e| e.name().to_string()),
+        }
+    }
+
+    /// One tooltip line: "Source: Cloud (soniox)", or that the cloud is
+    /// selected without an engine.
+    fn tooltip_line(&self) -> String {
+        let label = if self.source == "cloud" {
+            "Cloud"
+        } else {
+            "Local"
+        };
+        match (self.source.as_str(), &self.cloud_engine) {
+            ("cloud", None) => format!("Source: {label} (not set up, dictating locally)"),
+            _ => format!("Source: {label} ({})", self.engine),
+        }
+    }
 }
 
 /// Meeting-mode status, surfaced in extended JSON output so external
@@ -106,6 +152,7 @@ impl ExtendedStatusInfo {
             backend,
             model_upgrade: model_upgrade_for(config),
             osd_frontend_active: osd_frontend_active(config, inv.daemon_pid.is_some()),
+            dictation: Some(DictationStatus::from_config(config)),
         }
     }
 
@@ -328,6 +375,10 @@ pub fn format_state_json(
                 "{}\nModel: {}\nDevice: {}\nBackend: {}",
                 base_tooltip, info.model, info.device, info.backend
             );
+            if let Some(dictation) = &info.dictation {
+                tooltip.push('\n');
+                tooltip.push_str(&dictation.tooltip_line());
+            }
             if info
                 .model_upgrade
                 .as_ref()
@@ -353,6 +404,11 @@ pub fn format_state_json(
                 upgrade,
                 json_str(&info.osd_frontend_active),
             );
+            if let Some(dictation) = &info.dictation {
+                if let Ok(json) = serde_json::to_string(dictation) {
+                    out.push_str(&format!(r#", "dictation": {json}"#));
+                }
+            }
             if let Some(m) = meeting {
                 out.push_str(&format!(
                     r#", "meeting_active": {}, "meeting_status": {}"#,
@@ -525,6 +581,7 @@ mod tests {
             backend: "CPU (AVX2)".to_string(),
             model_upgrade: None,
             osd_frontend_active: "gtk4".to_string(),
+            dictation: None,
         };
         assert_eq!(
             format_state_json("recording", &icons, Some(&ext), None),
@@ -534,6 +591,55 @@ mod tests {
             format_state_json("idle", &icons, Some(&ext), None),
             r#"{"text": "I", "alt": "idle", "class": "idle", "tooltip": "Voxtype ready - hold hotkey to record\nModel: base.en\nDevice: default\nBackend: CPU (AVX2)", "model": "base.en", "device": "default", "backend": "CPU (AVX2)", "model_upgrade": null, "osd_frontend_active": "gtk4"}"#,
         );
+    }
+
+    #[test]
+    fn extended_status_reports_the_dictation_source() {
+        let icons = config::ResolvedIcons {
+            idle: "I".to_string(),
+            recording: "R".to_string(),
+            streaming: "S".to_string(),
+            transcribing: "T".to_string(),
+            stopped: "X".to_string(),
+        };
+        let mut config: config::Config = toml::from_str(
+            "engine = \"parakeet\"\n[dictation]\nsource = \"cloud\"\ncloud_engine = \"soniox\"\n",
+        )
+        .unwrap();
+        config.resolve_dictation();
+        let dictation = DictationStatus::from_config(&config);
+        assert_eq!(
+            dictation,
+            DictationStatus {
+                source: "cloud".into(),
+                engine: "soniox".into(),
+                local_engine: Some("parakeet".into()),
+                cloud_engine: Some("soniox".into()),
+            }
+        );
+        let ext = ExtendedStatusInfo {
+            model: "stt-rt-v3".to_string(),
+            device: "default".to_string(),
+            backend: "cloud".to_string(),
+            model_upgrade: None,
+            osd_frontend_active: "none".to_string(),
+            dictation: Some(dictation),
+        };
+        let json: serde_json::Value =
+            serde_json::from_str(&format_state_json("idle", &icons, Some(&ext), None)).unwrap();
+        assert_eq!(json["dictation"]["source"], "cloud");
+        assert_eq!(json["dictation"]["local_engine"], "parakeet");
+        assert!(json["tooltip"]
+            .as_str()
+            .unwrap()
+            .contains("Source: Cloud (soniox)"));
+
+        // Cloud picked with nothing set up says so.
+        let mut config: config::Config =
+            toml::from_str("[dictation]\nsource = \"cloud\"\n").unwrap();
+        config.resolve_dictation();
+        let line = DictationStatus::from_config(&config).tooltip_line();
+        assert!(line.contains("not set up"), "{line}");
     }
 
     /// Meeting fields are additive and only appear when both `extended` and
@@ -554,6 +660,7 @@ mod tests {
             backend: "CPU (AVX2)".to_string(),
             model_upgrade: None,
             osd_frontend_active: "gtk4".to_string(),
+            dictation: None,
         };
 
         // A meeting in progress: meeting_id is present.
@@ -604,6 +711,7 @@ mod tests {
             backend: r#"GPU \\ CUDA"#.to_string(),
             model_upgrade: None,
             osd_frontend_active: "gtk4".to_string(),
+            dictation: None,
         };
 
         let json = format_state_json("recording", &icons, Some(&ext), None);
@@ -672,6 +780,7 @@ mod tests {
             backend: "ONNX CPU (AVX2)".to_string(),
             model_upgrade: Some(upgrade(false)),
             osd_frontend_active: "quickshell".to_string(),
+            dictation: None,
         };
         let json = format_state_json("idle", &icons, Some(&ext), None);
         let value: serde_json::Value = serde_json::from_str(&json).unwrap();

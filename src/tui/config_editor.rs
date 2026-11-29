@@ -192,6 +192,10 @@ impl ConfigEditor {
 
     pub fn candidate_config(&self) -> Result<config::Config, EditorError> {
         toml::from_str(&self.document.to_string())
+            .map(|mut config: config::Config| {
+                config.resolve_dictation();
+                config
+            })
             .map_err(|error| EditorError::Validate(error.to_string()))
     }
 

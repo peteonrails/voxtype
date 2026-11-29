@@ -8,6 +8,7 @@
 
 mod audio;
 mod default_config;
+mod dictation;
 mod engines;
 mod history;
 mod hotkey;
@@ -30,6 +31,10 @@ mod whisper;
 pub use audio::{AudioConfig, AudioFeedbackConfig, DeadInputConfig};
 pub use default_config::{
     default_config_content, generated_config_content, new_config_content, DEFAULT_CONFIG,
+};
+pub use dictation::{
+    cloud_engine_names, cloud_not_configured, local_engine_names, validate_setup_engine,
+    DictationConfig, DictationSource, ProfileEngine, SetupEngine,
 };
 pub use engines::credentials;
 pub(crate) use engines::EngineLanguage;

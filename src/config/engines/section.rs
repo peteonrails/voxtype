@@ -250,6 +250,12 @@ pub trait EngineSection {
         false
     }
 
+    /// Turn the section's streaming on or off, for a profile's
+    /// `streaming` (#519). `Err` for an engine that has no streaming mode.
+    fn set_streaming(&mut self, _on: bool) -> Result<(), String> {
+        Err("this engine has no streaming mode".to_string())
+    }
+
     /// What the section says about the language it writes.
     fn language(&self) -> EngineLanguage<'_> {
         EngineLanguage::Open
@@ -291,6 +297,10 @@ fn one_code(language: &str, engine: &str, key: &str) -> Result<String, String> {
 }
 
 impl EngineSection for WhisperConfig {
+    fn set_streaming(&mut self, on: bool) -> Result<(), String> {
+        self.streaming = on;
+        Ok(())
+    }
     fn model(&self) -> &str {
         &self.model
     }
@@ -319,6 +329,10 @@ impl EngineSection for WhisperConfig {
 }
 
 impl EngineSection for ParakeetConfig {
+    fn set_streaming(&mut self, on: bool) -> Result<(), String> {
+        self.streaming = on;
+        Ok(())
+    }
     fn model(&self) -> &str {
         &self.model
     }
@@ -461,6 +475,10 @@ impl EngineSection for CohereConfig {
 }
 
 impl EngineSection for GgufConfig {
+    fn set_streaming(&mut self, on: bool) -> Result<(), String> {
+        self.streaming = on;
+        Ok(())
+    }
     fn model(&self) -> &str {
         &self.model
     }
@@ -491,6 +509,10 @@ impl EngineSection for GgufConfig {
 }
 
 impl EngineSection for OpenVinoConfig {
+    fn set_streaming(&mut self, on: bool) -> Result<(), String> {
+        self.streaming = on;
+        Ok(())
+    }
     fn model(&self) -> &str {
         &self.model
     }
@@ -515,6 +537,10 @@ impl EngineSection for OpenVinoConfig {
 }
 
 impl EngineSection for SonioxConfig {
+    fn set_streaming(&mut self, on: bool) -> Result<(), String> {
+        self.streaming = on;
+        Ok(())
+    }
     fn model(&self) -> &str {
         &self.model
     }

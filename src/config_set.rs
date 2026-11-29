@@ -224,6 +224,7 @@ fn set_engine_with_models(
         .map_err(ConfigSetError::IncompatibleModel)?;
     }
     editor.set_string("", "engine", name);
+    sync_dictation_to_engine(&mut editor, name);
     let default = crate::model_catalog::default_model(name);
     if !default.is_empty() && editor.get_string(name, "model").is_none() {
         editor.set_string(name, "model", default);
@@ -317,6 +318,7 @@ fn select_model_in(
         }
     }
     editor.set_string("", "engine", engine);
+    sync_dictation_to_engine(&mut editor, engine);
     let candidate = editor.candidate_config()?;
     crate::model_selection::validate_config_backend(&candidate)
         .map_err(ConfigSetError::IncompatibleModel)?;
@@ -425,6 +427,117 @@ fn lookup(key: &str) -> Result<Found, ConfigSetError> {
     Ok(found)
 }
 
+/// Fill in an unset `local_engine` or `cloud_engine` from the legacy
+/// `engine` key before the first write to `[dictation]`, so flipping to the
+/// other source can always flip back to the engine the user had.
+fn fill_dictation_slots(editor: &mut ConfigEditor) -> Result<(), ConfigSetError> {
+    use crate::config::DictationSource;
+    let before = editor.candidate_config()?;
+    for source in [DictationSource::Local, DictationSource::Cloud] {
+        let field = source.engine_key().trim_start_matches("dictation.");
+        if editor.get_string("dictation", field).is_none() {
+            if let Some(engine) = before.setup_engine(source) {
+                editor.set_string("dictation", field, engine.name());
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Keep the legacy `engine` key naming the engine plain dictation runs, so
+/// an older voxtype reading this file, and anything else that reads the
+/// key itself, still sees the active engine. Whisper's mode is left alone.
+fn sync_legacy_engine(editor: &mut ConfigEditor) -> Result<(), ConfigSetError> {
+    let candidate = editor.candidate_config()?;
+    let active = candidate.engine.name();
+    let current = editor.get_string("", "engine");
+    if current.as_deref().unwrap_or("whisper") != active {
+        editor.set_string("", "engine", active);
+    }
+    Ok(())
+}
+
+/// After `engine` was written: when the file has a `[dictation]` table,
+/// make that engine its source's engine and the active source, so picking
+/// an engine still switches dictation to it.
+pub fn sync_dictation_to_engine(editor: &mut ConfigEditor, name: &str) {
+    use crate::config::SetupEngine;
+    if editor.raw_table("dictation").is_none() {
+        return;
+    }
+    let remote =
+        name == "whisper" && editor.get_string("whisper", "mode").as_deref() == Some("remote");
+    let setup = if remote {
+        SetupEngine::Remote
+    } else {
+        match SetupEngine::parse(name) {
+            Some(setup) => setup,
+            None => return,
+        }
+    };
+    let source = setup.source();
+    let field = source.engine_key().trim_start_matches("dictation.");
+    editor.set_string("dictation", field, setup.name());
+    editor.set_string("dictation", "source", source.name());
+}
+
+/// `dictation.source`, `dictation.local_engine`, `dictation.cloud_engine`.
+fn set_dictation_key(path: PathBuf, found: Found, raw: &str) -> Result<SetOutcome, ConfigSetError> {
+    use crate::config::{validate_setup_engine, DictationSource, SetupEngine};
+    let spec = found.spec();
+    let value = schema::validate_value(spec, raw)?;
+    let source_of = |field: &str| match field {
+        "local_engine" => Some(DictationSource::Local),
+        "cloud_engine" => Some(DictationSource::Cloud),
+        _ => None,
+    };
+    if let Some(source) = source_of(spec.field) {
+        let engine =
+            validate_setup_engine(source, raw).map_err(ConfigSetError::IncompatibleModel)?;
+        if let SetupEngine::Engine(engine) = engine {
+            if !engine.info().compiled {
+                return Err(ConfigSetError::EngineNotCompiled {
+                    engine: engine.name().to_string(),
+                    hint: crate::setup::install_hint::hint(
+                        crate::setup::install_hint::Need::Feature(engine.name()),
+                    )
+                    .to_string(),
+                });
+            }
+        }
+    }
+
+    let mut editor = ConfigEditor::load_from_path(path)?;
+    fill_dictation_slots(&mut editor)?;
+    let written = match source_of(spec.field) {
+        Some(_) => SetupEngine::parse(raw)
+            .map(SetupEngine::name)
+            .unwrap_or(raw),
+        None => raw.trim(),
+    }
+    .to_ascii_lowercase();
+    editor.set_string("dictation", spec.field, &written);
+    sync_legacy_engine(&mut editor)?;
+    let candidate = editor.candidate_config()?;
+    let warning = (candidate.dictation_source() == DictationSource::Cloud
+        && !candidate.setup_configured(DictationSource::Cloud))
+    .then(|| {
+        format!(
+            "Cloud is selected, but dictation stays local until a cloud engine is set. {}",
+            crate::config::cloud_not_configured()
+        )
+    });
+    editor.save()?;
+    Ok(SetOutcome {
+        key: found.dotted_key(),
+        value,
+        path: editor.path().to_path_buf(),
+        restart_required: spec.restart_required,
+        warning,
+        changed: true,
+    })
+}
+
 /// Set any allowlisted key in the config file at `path`.
 ///
 /// `engine` is routed to [`set_engine`] so its long-standing error messages
@@ -446,6 +559,9 @@ pub fn set_key(path: PathBuf, key: &str, raw: &str) -> Result<SetOutcome, Config
     }
 
     let found = lookup(key)?;
+    if found.spec().table == "dictation" {
+        return set_dictation_key(path, found, raw);
+    }
     let spec = found.spec();
     let value = schema::validate_value(spec, raw)?;
 
@@ -779,6 +895,92 @@ gguf_backend = "cpu"
             crate::config::ParakeetConfig::default().model,
             crate::model_catalog::default_model("parakeet")
         );
+    }
+
+    fn editor_at(path: &std::path::Path) -> ConfigEditor {
+        ConfigEditor::load_from_path(path.to_path_buf()).unwrap()
+    }
+
+    /// The first write to `[dictation]` fills in the setup the legacy
+    /// `engine` key named, so flipping to the cloud and back returns to it,
+    /// and `engine` keeps naming the active engine for older readers.
+    #[test]
+    fn flipping_fills_the_setup_from_the_legacy_engine() {
+        let (_dir, path) = temp_config(
+            "engine = \"whisper\"\n[whisper]\nmodel = \"small\"\n[soniox]\nmodel = \"stt-rt-v3\"\n",
+        );
+        let out = set_key(path.clone(), "dictation.source", "cloud").unwrap();
+        assert!(!out.restart_required);
+        assert!(out.warning.unwrap().contains("No cloud engine"));
+        let ed = editor_at(&path);
+        assert_eq!(
+            ed.get_string("dictation", "local_engine").as_deref(),
+            Some("whisper")
+        );
+        assert_eq!(ed.get_string("dictation", "cloud_engine"), None);
+        // Nothing cloud yet: still whisper.
+        assert_eq!(ed.get_string("", "engine").as_deref(), Some("whisper"));
+
+        let out = set_key(path.clone(), "dictation.cloud_engine", "soniox").unwrap();
+        assert!(out.warning.is_none());
+        let ed = editor_at(&path);
+        assert_eq!(ed.get_string("", "engine").as_deref(), Some("soniox"));
+        assert_eq!(
+            crate::config::load_config(Some(&path)).unwrap().engine,
+            TranscriptionEngine::Soniox
+        );
+
+        set_key(path.clone(), "dictation.source", "local").unwrap();
+        let ed = editor_at(&path);
+        assert_eq!(ed.get_string("", "engine").as_deref(), Some("whisper"));
+        assert_eq!(
+            ed.get_string("dictation", "cloud_engine").as_deref(),
+            Some("soniox")
+        );
+    }
+
+    #[test]
+    fn setup_keys_refuse_the_other_sources_engines() {
+        let (_dir, path) = temp_config("");
+        let before = fs::read_to_string(&path).unwrap();
+        let err = set_key(path.clone(), "dictation.cloud_engine", "whisper").unwrap_err();
+        assert_eq!(err.exit_code(), 2);
+        assert!(err.to_string().contains("local engine"), "{err}");
+        assert!(set_key(path.clone(), "dictation.local_engine", "soniox").is_err());
+        assert!(set_key(path.clone(), "dictation.source", "sideways").is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), before);
+
+        set_key(path.clone(), "dictation.cloud_engine", "Remote").unwrap();
+        assert_eq!(
+            editor_at(&path)
+                .get_string("dictation", "cloud_engine")
+                .as_deref(),
+            Some("remote")
+        );
+    }
+
+    /// `config set engine` (the TUI and the engine pickers) still switches
+    /// dictation once the file has a `[dictation]` table.
+    #[test]
+    fn setting_the_engine_moves_the_setup_and_the_flipper() {
+        let (_dir, path) = temp_config(
+            "[dictation]\nsource = \"cloud\"\nlocal_engine = \"whisper\"\ncloud_engine = \"soniox\"\n[soniox]\nmodel = \"stt-rt-v3\"\n",
+        );
+        set_engine(path.clone(), "whisper").unwrap();
+        let ed = editor_at(&path);
+        assert_eq!(
+            ed.get_string("dictation", "source").as_deref(),
+            Some("local")
+        );
+        assert_eq!(
+            crate::config::load_config(Some(&path)).unwrap().engine,
+            TranscriptionEngine::Whisper
+        );
+
+        // Without a [dictation] table nothing new is written.
+        let (_dir, path) = temp_config("");
+        set_engine(path.clone(), "whisper").unwrap();
+        assert!(editor_at(&path).raw_table("dictation").is_none());
     }
 
     #[test]
