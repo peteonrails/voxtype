@@ -33,6 +33,10 @@ pub struct KwtypeOutput {
     auto_submit: bool,
     /// Text to append after transcription (before auto_submit)
     append_text: Option<String>,
+    /// Whether embedded newlines must be typed as Shift+Enter rather than Return.
+    /// kwtype cannot send Shift+Enter, so when enabled and the payload contains a
+    /// line break we skip kwtype so the fallback chain can deliver it safely.
+    shift_enter_newlines: bool,
 }
 
 impl KwtypeOutput {
@@ -42,6 +46,7 @@ impl KwtypeOutput {
         pre_type_delay_ms: u32,
         auto_submit: bool,
         append_text: Option<String>,
+        shift_enter_newlines: bool,
     ) -> Self {
         Self {
             program: PathBuf::from("kwtype"),
@@ -49,6 +54,7 @@ impl KwtypeOutput {
             pre_type_delay_ms,
             auto_submit,
             append_text,
+            shift_enter_newlines,
         }
     }
 
@@ -125,6 +131,19 @@ impl TextOutput for KwtypeOutput {
             return Ok(());
         }
 
+        if self.shift_enter_newlines
+            && (text.contains('\n')
+                || text.contains('\r')
+                || self
+                    .append_text
+                    .as_deref()
+                    .is_some_and(|a| a.contains('\n') || a.contains('\r')))
+        {
+            return Err(OutputError::InjectionFailed(
+                "kwtype does not support Shift+Enter for embedded newlines".to_string(),
+            ));
+        }
+
         if self.pre_type_delay_ms > 0 {
             tracing::debug!(
                 "kwtype: sleeping {}ms before typing",
@@ -190,7 +209,7 @@ mod tests {
     use super::*;
 
     fn output(auto_submit: bool, append: Option<&str>) -> KwtypeOutput {
-        KwtypeOutput::new(0, 0, auto_submit, append.map(str::to_string))
+        KwtypeOutput::new(0, 0, auto_submit, append.map(str::to_string), false)
     }
 
     #[test]
@@ -205,7 +224,7 @@ mod tests {
     fn text_is_passed_after_the_end_of_options() {
         let o = output(false, None);
         assert_eq!(o.args("-v"), ["--", "-v"]);
-        let o = KwtypeOutput::new(12, 0, false, None);
+        let o = KwtypeOutput::new(12, 0, false, None, false);
         assert_eq!(o.args("hi"), ["--key-delay", "12", "--", "hi"]);
     }
 
@@ -249,9 +268,26 @@ mod tests {
     async fn text_goes_to_kwtype_as_one_argument() {
         let dir = tempfile::tempdir().unwrap();
         let (prog, log) = fake_kwtype(dir.path(), "exit 0");
-        let o = KwtypeOutput::new(5, 0, true, None).with_program(&prog);
+        let o = KwtypeOutput::new(5, 0, true, None, false).with_program(&prog);
         o.output("hello there").await.unwrap();
         assert_eq!(calls(&log), "argc=4\n--key-delay\n5\n--\nhello there\r\n");
+    }
+
+    #[tokio::test]
+    async fn shift_enter_newlines_skips_kwtype_for_embedded_newlines() {
+        let dir = tempfile::tempdir().unwrap();
+        let (prog, log) = fake_kwtype(dir.path(), "exit 0");
+        let o = KwtypeOutput::new(0, 0, false, None, true).with_program(&prog);
+        let err = o.output("first line\nsecond line").await.unwrap_err();
+        assert!(
+            matches!(err, OutputError::InjectionFailed(ref msg) if msg.contains("Shift+Enter")),
+            "got {err:?}"
+        );
+        // Must skip before spawning kwtype so nothing is partially typed.
+        assert_eq!(calls(&log), "");
+        // Single-line text still types normally with shift_enter_newlines enabled.
+        o.output("single line").await.unwrap();
+        assert_eq!(calls(&log), "argc=2\n--\nsingle line\n");
     }
 
     #[tokio::test]

@@ -371,6 +371,7 @@ fn create_driver_output(
             pre_type_delay_ms,
             config.auto_submit,
             config.append_text.clone(),
+            config.shift_enter_newlines,
         )),
         OutputDriver::Ydotool => Box::new(ydotool::YdotoolOutput::new(
             config.type_delay_ms,
