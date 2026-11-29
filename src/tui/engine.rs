@@ -183,6 +183,21 @@ pub struct AllFields {
     /// Where the AssemblyAI key would come from, never the key.
     pub aai_credential: String,
     pub aai_section_existed: bool,
+
+    // ElevenLabs (cloud STT)
+    /// batch, realtime or partials.
+    pub el_mode: String,
+    pub el_region: String,
+    /// `auto` when unset: ElevenLabs detects the language.
+    pub el_language: String,
+    pub el_model: String,
+    pub el_realtime_model: String,
+    pub el_commit_strategy: String,
+    pub el_no_verbatim: bool,
+    pub el_vad_silence_secs: f32,
+    /// Where the ElevenLabs key would come from, never the key.
+    pub el_credential: String,
+    pub el_section_existed: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -296,6 +311,17 @@ pub enum FieldId {
     AaiTimeout,
     AaiEndpoint,
     AaiCredential,
+
+    // ElevenLabs
+    ElMode,
+    ElRegion,
+    ElLanguage,
+    ElModel,
+    ElRealtimeModel,
+    ElCommitStrategy,
+    ElNoVerbatim,
+    ElVadSilence,
+    ElCredential,
 }
 
 /// Cohere Transcribe officially supports these 14 languages. Token IDs are
@@ -474,6 +500,17 @@ fn rows_for_engine_with_mode(engine: &str, whisper_mode: &str) -> Vec<FieldId> {
             FieldId::AaiEndpoint,
             FieldId::AaiCredential,
         ]),
+        "elevenlabs" => rows.extend_from_slice(&[
+            FieldId::ElMode,
+            FieldId::ElRegion,
+            FieldId::ElLanguage,
+            FieldId::ElModel,
+            FieldId::ElRealtimeModel,
+            FieldId::ElCommitStrategy,
+            FieldId::ElNoVerbatim,
+            FieldId::ElVadSilence,
+            FieldId::ElCredential,
+        ]),
         _ => {}
     }
     rows
@@ -494,6 +531,7 @@ impl EngineState {
         let dg = crate::config::DeepgramConfig::default();
         let xai = crate::config::XaiConfig::default();
         let aai = crate::config::AssemblyAiConfig::default();
+        let el = crate::config::ElevenLabsConfig::default();
         let aai_languages = ed
             .get_string_list("assemblyai", "language_codes")
             .unwrap_or_default()
@@ -689,6 +727,38 @@ impl EngineState {
                 ed.get_string("assemblyai", "api_key_file").as_deref(),
             ),
             aai_section_existed: ed.raw_table("assemblyai").is_some(),
+
+            // ElevenLabs
+            el_mode: ed
+                .get_string("elevenlabs", "mode")
+                .unwrap_or_else(|| el.mode.to_string()),
+            el_region: ed
+                .get_string("elevenlabs", "region")
+                .unwrap_or_else(|| el.region.to_string()),
+            el_language: ed
+                .get_string("elevenlabs", "language_code")
+                .filter(|code| !code.trim().is_empty())
+                .unwrap_or_else(|| "auto".to_string()),
+            el_model: ed.get_string("elevenlabs", "model").unwrap_or(el.model),
+            el_realtime_model: ed
+                .get_string("elevenlabs", "realtime_model")
+                .unwrap_or(el.realtime_model),
+            el_commit_strategy: ed
+                .get_string("elevenlabs", "commit_strategy")
+                .unwrap_or_else(|| el.commit_strategy.to_string()),
+            el_no_verbatim: ed
+                .get_bool("elevenlabs", "no_verbatim")
+                .unwrap_or(el.no_verbatim),
+            el_vad_silence_secs: ed.get_f32_or(
+                "elevenlabs",
+                "vad_silence_threshold_secs",
+                el.vad_silence_threshold_secs,
+            ),
+            el_credential: credential_status(
+                &crate::config::ELEVENLABS_KEY,
+                ed.get_string("elevenlabs", "api_key_file").as_deref(),
+            ),
+            el_section_existed: ed.raw_table("elevenlabs").is_some(),
         };
         let mut state = Self {
             engine,
@@ -729,7 +799,7 @@ impl EngineState {
         // local model family or variant switch.
         if matches!(
             self.engine.as_str(),
-            "deepgram" | "xai" | "assemblyai" | "soniox"
+            "deepgram" | "xai" | "assemblyai" | "elevenlabs" | "soniox"
         ) {
             return;
         }
@@ -1082,6 +1152,28 @@ impl EngineState {
             ed.set_string("assemblyai", "endpoint", &f.aai_endpoint);
         }
 
+        // ElevenLabs. Never rewrite api_key_file: the TUI reports where the
+        // key comes from but does not edit it. `auto` removes the language
+        // so ElevenLabs detects it.
+        if self.engine == "elevenlabs" || f.el_section_existed {
+            ed.set_string("elevenlabs", "mode", &f.el_mode);
+            ed.set_string("elevenlabs", "region", &f.el_region);
+            if f.el_language.trim().eq_ignore_ascii_case("auto") {
+                ed.unset("elevenlabs", "language_code");
+            } else {
+                ed.set_string("elevenlabs", "language_code", f.el_language.trim());
+            }
+            ed.set_string("elevenlabs", "model", &f.el_model);
+            ed.set_string("elevenlabs", "realtime_model", &f.el_realtime_model);
+            ed.set_string("elevenlabs", "commit_strategy", &f.el_commit_strategy);
+            ed.set_bool("elevenlabs", "no_verbatim", f.el_no_verbatim);
+            ed.set_f32(
+                "elevenlabs",
+                "vad_silence_threshold_secs",
+                f.el_vad_silence_secs,
+            );
+        }
+
         match ed.save() {
             Ok(()) => {
                 self.dirty_since_load = false;
@@ -1215,6 +1307,9 @@ impl EngineState {
                 | FieldId::AaiSttPrompt
                 | FieldId::AaiLlmInstruction
                 | FieldId::AaiEndpoint
+                | FieldId::ElLanguage
+                | FieldId::ElModel
+                | FieldId::ElRealtimeModel
         )
     }
 
@@ -1238,6 +1333,9 @@ impl EngineState {
             FieldId::AaiSttPrompt => self.fields.aai_stt_prompt.clone(),
             FieldId::AaiLlmInstruction => self.fields.aai_llm_instruction.clone(),
             FieldId::AaiEndpoint => self.fields.aai_endpoint.clone(),
+            FieldId::ElLanguage => self.fields.el_language.clone(),
+            FieldId::ElModel => self.fields.el_model.clone(),
+            FieldId::ElRealtimeModel => self.fields.el_realtime_model.clone(),
             _ => String::new(),
         };
         self.editing = Some(TextEdit {
@@ -1281,6 +1379,22 @@ impl EngineState {
             FieldId::AaiEndpoint => {
                 if let Some(value) = opt {
                     self.fields.aai_endpoint = value;
+                }
+            }
+            FieldId::ElLanguage => {
+                self.fields.el_language = opt
+                    .map(|code| code.trim().to_string())
+                    .unwrap_or_else(|| "auto".to_string())
+            }
+            // An empty model keeps the one already set: ElevenLabs needs one.
+            FieldId::ElModel => {
+                if let Some(value) = opt {
+                    self.fields.el_model = value.trim().to_string();
+                }
+            }
+            FieldId::ElRealtimeModel => {
+                if let Some(value) = opt {
+                    self.fields.el_realtime_model = value.trim().to_string();
                 }
             }
             _ => {}
@@ -1484,6 +1598,29 @@ impl EngineState {
                 f.aai_timeout_secs = (f.aai_timeout_secs + delta as i64 * 10).clamp(10, 600)
             }
             FieldId::AaiCredential => return,
+            FieldId::ElLanguage | FieldId::ElModel | FieldId::ElRealtimeModel => {
+                self.start_edit_if_text_field();
+                return;
+            }
+            FieldId::ElMode => {
+                f.el_mode = cycle_str(crate::config::ELEVENLABS_MODES, &f.el_mode, delta)
+            }
+            FieldId::ElRegion => {
+                f.el_region = cycle_str(crate::config::ELEVENLABS_REGIONS, &f.el_region, delta)
+            }
+            FieldId::ElCommitStrategy => {
+                f.el_commit_strategy = cycle_str(
+                    crate::config::ELEVENLABS_COMMIT_STRATEGIES,
+                    &f.el_commit_strategy,
+                    delta,
+                )
+            }
+            FieldId::ElNoVerbatim => f.el_no_verbatim = !f.el_no_verbatim,
+            FieldId::ElVadSilence => {
+                let steps = (f.el_vad_silence_secs * 4.0).round() as i32 + delta;
+                f.el_vad_silence_secs = (steps.clamp(1, 20) as f32) / 4.0
+            }
+            FieldId::ElCredential => return,
         }
         self.dirty_since_load = true;
         self.feedback = None;
@@ -1498,7 +1635,7 @@ impl EngineState {
 /// skip the on-disk check for Whisper. Returns None for unknown engines.
 fn active_model_for_engine(engine: &str, f: &AllFields) -> Option<String> {
     match engine {
-        "whisper" | "deepgram" | "xai" | "assemblyai" | "soniox" => None,
+        "whisper" | "deepgram" | "xai" | "assemblyai" | "elevenlabs" | "soniox" => None,
         "parakeet" => Some(f.pk_model.clone()),
         "moonshine" => Some(f.mn_model.clone()),
         "sensevoice" => Some(f.sv_model.clone()),
@@ -1562,6 +1699,7 @@ fn installed_engine_choices() -> std::collections::HashSet<&'static str> {
     out.insert("deepgram");
     out.insert("xai");
     out.insert("assemblyai");
+    out.insert("elevenlabs");
     for f in &inv.compiled_features {
         for engine in [
             "parakeet",
@@ -1982,6 +2120,27 @@ fn field_label_value(state: &EngineState, fid: FieldId) -> (&'static str, String
             editing_or(state, fid, &f.aai_endpoint),
         ),
         FieldId::AaiCredential => ("AssemblyAI · credentials", f.aai_credential.clone()),
+        FieldId::ElMode => ("ElevenLabs · mode", f.el_mode.clone()),
+        FieldId::ElRegion => ("ElevenLabs · region", f.el_region.clone()),
+        FieldId::ElLanguage => (
+            "ElevenLabs · language",
+            editing_or(state, fid, &f.el_language),
+        ),
+        FieldId::ElModel => (
+            "ElevenLabs · batch model",
+            editing_or(state, fid, &f.el_model),
+        ),
+        FieldId::ElRealtimeModel => (
+            "ElevenLabs · realtime model",
+            editing_or(state, fid, &f.el_realtime_model),
+        ),
+        FieldId::ElCommitStrategy => ("ElevenLabs · commit strategy", f.el_commit_strategy.clone()),
+        FieldId::ElNoVerbatim => ("ElevenLabs · remove filler words", yesno(f.el_no_verbatim)),
+        FieldId::ElVadSilence => (
+            "ElevenLabs · silence before commit",
+            format!("{:.2}s", f.el_vad_silence_secs),
+        ),
+        FieldId::ElCredential => ("ElevenLabs · credentials", f.el_credential.clone()),
     }
 }
 
@@ -2119,6 +2278,13 @@ fn engine_guidance(state: &EngineState) -> Vec<Line<'static>> {
              when you stop and types a cleaned-up transcript; built into \
              every binary. Needs an AssemblyAI API key and sends audio \
              off-device.",
+        ),
+        (
+            "elevenlabs",
+            "ElevenLabs Scribe in the cloud. Streams while you speak and \
+             types each committed phrase, can type live partials, or sends \
+             the finished recording; built into every binary. Needs an \
+             ElevenLabs API key and sends audio off-device.",
         ),
     ] {
         lines.push(Line::from(Span::styled(
@@ -2757,6 +2923,61 @@ fn field_guidance(state: &EngineState) -> Vec<Line<'_>> {
             Line::from(""),
             Line::from("The key never goes in config.toml itself. Keep the key file private: chmod 600."),
         ],
+        FieldId::ElMode => vec![
+            heading("ElevenLabs · mode"),
+            Line::from(""),
+            Line::from("realtime streams while you speak and types each phrase once ElevenLabs commits it. partials also types the provisional text and corrects it with BackSpace as it changes, which needs wtype, dotool or ydotool. batch sends the finished recording when you stop."),
+            Line::from(""),
+            Line::from("Streaming promotes push-to-talk to toggle unless the built-in hotkey listener is on."),
+        ],
+        FieldId::ElRegion => vec![
+            heading("ElevenLabs · region"),
+            Line::from(""),
+            Line::from("Where ElevenLabs processes the audio: global, us, or the eu, india and singapore data-residency hosts. Your account must be enabled for a residency region."),
+        ],
+        FieldId::ElLanguage => vec![
+            heading("ElevenLabs · language"),
+            Line::from(""),
+            Line::from("One ISO 639-1 or 639-3 code such as en or deu, or auto to let ElevenLabs detect it."),
+            Line::from(""),
+            Line::from(Span::styled("Press Enter to edit.", Style::default().fg(Color::Gray))),
+        ],
+        FieldId::ElModel => vec![
+            heading("ElevenLabs · batch model"),
+            Line::from(""),
+            Line::from("The model batch mode sends, as given. Default scribe_v3."),
+            Line::from(""),
+            Line::from(Span::styled("Press Enter to edit.", Style::default().fg(Color::Gray))),
+        ],
+        FieldId::ElRealtimeModel => vec![
+            heading("ElevenLabs · realtime model"),
+            Line::from(""),
+            Line::from("The model the realtime and partials modes send, as given. Default scribe_v3_live."),
+            Line::from(""),
+            Line::from(Span::styled("Press Enter to edit.", Style::default().fg(Color::Gray))),
+        ],
+        FieldId::ElCommitStrategy => vec![
+            heading("ElevenLabs · commit strategy"),
+            Line::from(""),
+            Line::from("vad lets ElevenLabs commit a phrase after a pause, so text appears while you speak. manual commits once, when you stop, so nothing is typed until then."),
+        ],
+        FieldId::ElNoVerbatim => vec![
+            heading("ElevenLabs · remove filler words"),
+            Line::from(""),
+            Line::from("Asks ElevenLabs to drop filler words, false starts and non-speech sounds (no_verbatim)."),
+        ],
+        FieldId::ElVadSilence => vec![
+            heading("ElevenLabs · silence before commit"),
+            Line::from(""),
+            Line::from("How long a pause ends a phrase when the commit strategy is vad. Quarter-second steps; default 1.5 seconds."),
+        ],
+        FieldId::ElCredential => vec![
+            heading("ElevenLabs · credentials"),
+            Line::from(""),
+            Line::from("Set ELEVENLABS_API_KEY (or VOXTYPE_ELEVENLABS_API_KEY) in the daemon environment, or put the key alone in ~/.config/voxtype/keys/elevenlabs. [elevenlabs] api_key_file names another file, and a systemd credential voxtype-elevenlabs-api-key also works. The key is never displayed here."),
+            Line::from(""),
+            Line::from("The key never goes in config.toml itself. Keep the key file private: chmod 600."),
+        ],
 
         FieldId::WRemoteEndpoint => vec![
             heading("Whisper · remote endpoint"),
@@ -2935,6 +3156,7 @@ fn display_engine(engine: &str) -> &'static str {
         "deepgram" => "Deepgram",
         "xai" => "xAI",
         "assemblyai" => "AssemblyAI",
+        "elevenlabs" => "ElevenLabs",
         _ => "Engine",
     }
 }
@@ -3323,7 +3545,7 @@ mod tests {
         inv.install_kind = InstallKind::Package;
         inv.active_variant = Some(Variant::WhisperVulkan);
         inv.variants.clear();
-        for engine in ["deepgram", "xai", "assemblyai", "soniox"] {
+        for engine in ["deepgram", "xai", "assemblyai", "elevenlabs", "soniox"] {
             state.engine = engine.to_string();
             state.refresh_binary_match_with_inventory(&inv);
             assert!(state.pending_variant_switch.is_none(), "{engine}");
@@ -3416,6 +3638,55 @@ mod tests {
         let config: crate::config::Config =
             toml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
         assert_eq!(config.assemblyai.unwrap().check_settings(), Ok(()));
+    }
+
+    /// The screen never edits the ElevenLabs key file setting, removes an
+    /// `auto` language so ElevenLabs detects it, and writes values the
+    /// config parses.
+    #[test]
+    fn elevenlabs_settings_survive_tui_open_save() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(
+            &path,
+            "engine = \"elevenlabs\"\n[elevenlabs]\napi_key_file = \"~/k\"\n\
+             language_code = \"de\"\nmode = \"partials\"\n",
+        )
+        .unwrap();
+        let mut ed = ConfigEditor::load_from_path(path.clone()).unwrap();
+        let mut state = EngineState::from_editor(&ed);
+        assert_eq!(state.fields.el_language, "de");
+        assert_eq!(state.fields.el_mode, "partials");
+        assert_eq!(state.fields.el_region, "global");
+        assert_eq!(state.fields.el_realtime_model, "scribe_v3_live");
+        assert!(rows_for_engine_with_mode("elevenlabs", "local").contains(&FieldId::ElCredential));
+        state.fields.el_language = "auto".into();
+        state.fields.el_region = "eu".into();
+        state.fields.el_commit_strategy = "manual".into();
+        state.fields.el_no_verbatim = true;
+        state.cursor = state
+            .rows()
+            .iter()
+            .position(|field| *field == FieldId::ElVadSilence)
+            .unwrap();
+        for _ in 0..3 {
+            state.cycle(1);
+        }
+        state.save_to_editor(&mut ed);
+        let after: toml::Value = toml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        let el = &after["elevenlabs"];
+        assert_eq!(el["api_key_file"].as_str(), Some("~/k"));
+        assert!(el.get("language_code").is_none());
+        assert_eq!(el["region"].as_str(), Some("eu"));
+        assert_eq!(el["commit_strategy"].as_str(), Some("manual"));
+        assert_eq!(el["no_verbatim"].as_bool(), Some(true));
+        let config: crate::config::Config =
+            toml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        let el = config.elevenlabs.unwrap();
+        assert_eq!(el.region, crate::config::ElevenLabsRegion::Eu);
+        assert_eq!(el.mode, crate::config::ElevenLabsMode::Partials);
+        assert_eq!(el.vad_silence_threshold_secs, 2.25);
+        assert_eq!(el.validate(), Ok(()));
     }
 
     #[test]

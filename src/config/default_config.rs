@@ -266,6 +266,23 @@ translate = false
 # rewrite_mode = "smart"  # or "fast"
 # timeout_secs = 90
 
+# --- ElevenLabs Scribe (cloud) ---
+# Select with the root setting: engine = "elevenlabs"
+# The API key never goes in this file: set ELEVENLABS_API_KEY, or put the
+# key alone in ~/.config/voxtype/keys/elevenlabs (chmod 600).
+# Audio is streamed to ElevenLabs while you speak (realtime, partials), or
+# the finished recording is sent when you stop (batch).
+# [elevenlabs]
+# api_key_file = "~/.config/voxtype/keys/elevenlabs"   # the default
+# mode = "realtime"        # "partials" also types provisional text; "batch" waits for stop
+# region = "global"        # or "us", "eu", "india", "singapore"
+# language_code = "en"     # unset lets ElevenLabs detect it
+# model = "scribe_v3"                # batch model
+# realtime_model = "scribe_v3_live"  # realtime and partials model
+# commit_strategy = "vad"  # or "manual": commit once, when you stop
+# no_verbatim = false      # true drops filler words and false starts
+# vad_silence_threshold_secs = 1.5
+
 [output]
 # Primary output mode: "type" or "clipboard"
 # - type: Simulates keyboard input at cursor position (requires ydotool)
