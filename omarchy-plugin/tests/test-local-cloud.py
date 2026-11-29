@@ -47,6 +47,10 @@ Scenarios:
   daemonstopped  the daemon is stopped: no "Dictating:" line anywhere.
   cloudfallback  Cloud picked with no cloud engine: "Dictating: Local (...)".
   dictatingremote Cloud on the Groq remote preset: "Dictating: Cloud (Groq)".
+  livefellback   the daemon reports `fell_back` although the file has a cloud
+                 engine: the line follows the daemon and says Local.
+  notlive        status answers but its object is `live: false` (no daemon
+                 wrote it): no line.
 
 Run inside a desktop-isolated sandbox (no WAYLAND_DISPLAY/DISPLAY, private
 XDG_RUNTIME_DIR); it refuses to run with a display in the environment.
@@ -101,6 +105,10 @@ SCENARIOS["cloudfallback"] = {"engine": "parakeet", "dictation": {"source": "clo
 SCENARIOS["dictatingremote"] = {"engine": "remote", "dictation": dict(BOTH, source="cloud", cloud_engine="remote"),
                                 "presets": ["groq", "openai"], "remote_provider": "groq"}
 
+SCENARIOS["livefellback"] = {"engine": "elevenlabs", "dictation": dict(BOTH, source="cloud"),
+                             "live_dictation": {"engine": "parakeet", "fell_back": True, "model": "parakeet-tdt-0.6b-v3"}}
+SCENARIOS["notlive"] = {"engine": "parakeet", "dictation": dict(BOTH), "live_dictation": {"live": False}}
+
 PAYLOADS = {"setupcloud": {"setup": "cloud"}, "setuplocal": {"setup": "local"}}
 
 SET = ["config", "set"]
@@ -133,6 +141,8 @@ EXPECTED = {
     "daemonstopped": [],
     "cloudfallback": [],
     "dictatingremote": [],
+    "livefellback": [],
+    "notlive": [],
 }
 
 # The dictation state each scenario must leave in the fake config.

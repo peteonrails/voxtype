@@ -419,9 +419,12 @@ Item {
 
   // ------------------------------------------------ what dictation uses now
   //
-  // From `voxtype status --extended`: its `dictation` object and the model.
-  // Shown only while the daemon runs and the object is there; a stopped
-  // daemon or an older CLI shows nothing rather than a guess.
+  // From `voxtype status --extended`: its `dictation` object, which while
+  // the daemon runs is the daemon's own report of plain dictation's setup
+  // (`live: true`), with `fell_back` when Cloud is picked but dictation runs
+  // locally. A stopped daemon (`live: false`, or the stopped class) or a CLI
+  // without the object shows nothing rather than a guess. It describes plain
+  // dictation, never a profile's recording.
   property var liveDictation: null
 
   function remoteLabel() {
@@ -432,12 +435,19 @@ Item {
   readonly property string dictatingText: {
     var d = root.liveDictation
     if (!d || !root.daemonRunning || !d.dictation || !d.dictation.engine) return ""
-    var engine = String(d.dictation.engine)
-    // Cloud picked with nothing set up dictates locally; so does the line.
-    var cloud = String(d.dictation.source) === "cloud" && d.dictation.cloud_engine !== null
-      && d.dictation.cloud_engine !== undefined && d.dictation.cloud_engine !== ""
+    var report = d.dictation
+    // `live` false means no daemon wrote this: the CLI read the file.
+    if (report.live === false) return ""
+    var engine = String(report.engine)
+    // Cloud picked with nothing to dictate with runs locally; so does the
+    // line. A CLI that reports `fell_back` says so; an older one is read
+    // from cloud_engine.
+    var fellBack = report.fell_back !== undefined ? report.fell_back === true
+      : (report.cloud_engine === null || report.cloud_engine === undefined || report.cloud_engine === "")
+    var cloud = String(report.source) === "cloud" && !fellBack
     if (cloud) return "Dictating: Cloud (" + (engine === "remote" ? root.remoteLabel() : root.engineLabel(engine)) + ")"
-    var model = d.model ? String(d.model) : ""
+    var model = report.model !== undefined && report.model !== null ? String(report.model)
+      : (d.model ? String(d.model) : "")
     model = model.slice(model.lastIndexOf("/") + 1)
     return "Dictating: Local (" + root.engineLabel(engine) + (model !== "" ? " " + model : "") + ")"
   }

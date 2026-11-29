@@ -69,6 +69,8 @@ Item {
           else if (s === "daemonstopped") tc.driveDaemonStopped()
           else if (s === "cloudfallback") tc.driveCloudFallback()
           else if (s === "dictatingremote") tc.driveDictatingRemote()
+          else if (s === "livefellback") tc.driveLiveFellBack()
+          else if (s === "notlive") tc.driveNotLive()
           else tc.check(false, "unknown scenario " + s)
         } catch (e) {
           if (tc.failure === "") tc.failure = String(e && e.message ? e.message : e)
@@ -548,6 +550,22 @@ Item {
       // Remote's model is remote_model, not the local Whisper model.
       check(plain.indexOf("base.en") === -1, "no local model for remote: " + plain)
       shot("dictating-remote")
+    }
+
+    // The daemon's report wins over what the file implies.
+    function driveLiveFellBack() {
+      goEngine()
+      waitFor(function() { return text("dictatingNow") === "Dictating: Local (Parakeet parakeet-tdt-0.6b-v3)" },
+              "follows fell_back: " + text("dictatingNow"))
+      check(panel.dictationSource === "cloud" && panel.cloudEngine === "elevenlabs", "the file says Cloud")
+    }
+
+    function driveNotLive() {
+      goEngine()
+      waitFor(function() { return panel.liveDictation !== null && panel.daemonRunning }, "status read")
+      wait(300)
+      check(!isShown("dictatingNow") && panel.dictatingText === "", "no line for live: false: " + text("dictatingNow"))
+      check(factsLine().indexOf("Dictating") === -1, "facts line: " + factsLine())
     }
 
     function driveFirstRunLater() {

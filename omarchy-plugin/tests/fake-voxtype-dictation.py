@@ -39,7 +39,11 @@ State keys:
   first_run_script  "ok" | "fail" | "slow" for `setup first-run --download`
   first_run_pause   seconds to wait after the first progress line
   set_fail          key -> stderr: that `config set` exits 1
-  daemon            "stopped": `status` reports the stopped class
+  daemon            "stopped": `status` reports the stopped class, and its
+                    dictation object `live: false`
+  live_dictation    fields that override the status `dictation` object, as
+                    the daemon's own report can differ from the file (an
+                    environment variable pinning the source)
   features          the schema's `cli_features` (default: all of them;
                     none with old_cli). `config set`/`unset --json` and
                     `--keep-source` are refused (exit 2) when not listed,
@@ -374,7 +378,11 @@ def main():
             status["model"] = models.get(active, "")
             if not state.get("old_cli"):
                 status["dictation"] = {"source": source, "engine": active, "local_engine": local,
-                                       "cloud_engine": cloud, "needs_choice": False}
+                                       "cloud_engine": cloud, "needs_choice": False,
+                                       "model": models.get(active, ""),
+                                       "fell_back": source == "cloud" and not cloud,
+                                       "live": state.get("daemon") != "stopped"}
+                status["dictation"].update(state.get("live_dictation", {}))
         print(json.dumps(status))
     elif args[:2] in (["config", "set"], ["config", "unset"]):
         as_json = "--json" in args

@@ -134,13 +134,15 @@ one (a provider and its API key). The flipper writes `dictation.source` and
 decides which setup plain dictation uses. It takes effect on the next
 dictation, with no restart.
 
-While the daemon runs, the panel says which setup dictation is using right
-now, from `voxtype status --format json --extended` (its `dictation` object
-and `model`): "Dictating: Cloud (ElevenLabs)" or "Dictating: Local (Whisper
-small)", next to the flipper and first on the status line under the title.
-Cloud picked with no cloud provider set up dictates locally, and the line says
-Local. With the daemon stopped, or a voxtype whose status has no `dictation`,
-the line is hidden rather than guessed.
+While the daemon runs, the panel says which setup plain dictation is using
+right now: "Dictating: Cloud (ElevenLabs)" or "Dictating: Local (Whisper
+small)", next to the flipper and first on the status line under the title. It
+comes from the `dictation` object of `voxtype status --format json
+--extended`, which is the running daemon's own report (`live: true`), so an
+environment variable that pins the setup shows too. When Cloud is picked but
+dictation runs locally (`fell_back`), the line says Local. With the daemon
+stopped (`live: false`), or a voxtype whose status has no `dictation`, the
+line is hidden rather than guessed. It never describes a profile's recording.
 
 Under the flipper, one tile per setup says what it holds, and clicking a tile
 picks which setup the section edits. Editing a setup never switches to it:
