@@ -1268,7 +1268,10 @@ mod tests {
             assert!(matches!(exit, PreviewExit::TimedOut), "{exit:?}");
             assert!(started.elapsed() < Duration::from_secs(10));
             assert!(wait_pid_gone(read_pid(&leader)), "frontend still running");
-            assert!(wait_pid_gone(read_pid(&helper)), "helper process left behind");
+            assert!(
+                wait_pid_gone(read_pid(&helper)),
+                "helper process left behind"
+            );
 
             // The frontend saw only the private locations.
             let env = std::fs::read_to_string(&env_dump).unwrap();
