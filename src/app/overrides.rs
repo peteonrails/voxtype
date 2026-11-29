@@ -341,6 +341,18 @@ pub(crate) fn apply_cli_overrides(config: &mut config::Config, cli: &Cli) -> Opt
             .get_or_insert_with(config::XaiConfig::default)
             .endpoint = Some(endpoint.clone());
     }
+    if let Some(format) = cli.xai_format {
+        config
+            .xai
+            .get_or_insert_with(config::XaiConfig::default)
+            .format = format;
+    }
+    if let Some(secs) = cli.xai_timeout_secs {
+        config
+            .xai
+            .get_or_insert_with(config::XaiConfig::default)
+            .timeout_secs = Some(secs);
+    }
 
     // Audio overrides
     if let Some(ref device) = cli.audio_device {
