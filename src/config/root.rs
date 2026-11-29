@@ -268,12 +268,12 @@ impl Config {
 
     /// Returns true when startup must replace push-to-talk with toggle mode.
     ///
-    /// ElevenLabs can keep push-to-talk when the built-in hotkey listener reads
-    /// raw evdev events. Synthetic output cannot hide the physical release from
-    /// that listener. Compositor-managed release bindings still require toggle.
+    /// Only a compositor-managed release binding loses the release while text
+    /// is typed at the cursor. The built-in hotkey listener reads raw evdev
+    /// events, which synthetic output cannot hide, so with it enabled a
+    /// streaming engine keeps push-to-talk.
     pub fn streaming_requires_toggle_activation(&self) -> bool {
-        self.streaming_active()
-            && !(self.engine == TranscriptionEngine::ElevenLabs && self.hotkey.enabled)
+        self.streaming_active() && !self.hotkey.enabled
     }
 
     /// Clone this config for meeting (long-form) transcription: the
@@ -1784,20 +1784,32 @@ mod tests {
     }
 
     #[test]
-    fn elevenlabs_streaming_ptt_requires_toggle_only_for_external_hotkeys() {
+    fn streaming_ptt_requires_toggle_only_for_external_hotkeys() {
+        for engine in [
+            TranscriptionEngine::ElevenLabs,
+            TranscriptionEngine::Deepgram,
+        ] {
+            let mut config = Config {
+                engine,
+                ..Config::default()
+            };
+
+            assert!(config.streaming_active(), "{engine}");
+            assert!(!config.streaming_requires_toggle_activation(), "{engine}");
+
+            config.hotkey.enabled = false;
+            assert!(config.streaming_requires_toggle_activation(), "{engine}");
+        }
+
         let mut config = Config {
             engine: TranscriptionEngine::ElevenLabs,
-            elevenlabs: Some(ElevenLabsConfig::default()),
+            elevenlabs: Some(ElevenLabsConfig {
+                mode: ElevenLabsMode::Batch,
+                ..ElevenLabsConfig::default()
+            }),
             ..Config::default()
         };
-
-        assert!(config.streaming_active());
-        assert!(!config.streaming_requires_toggle_activation());
-
         config.hotkey.enabled = false;
-        assert!(config.streaming_requires_toggle_activation());
-
-        config.elevenlabs.as_mut().unwrap().mode = ElevenLabsMode::Batch;
         assert!(!config.streaming_requires_toggle_activation());
     }
 

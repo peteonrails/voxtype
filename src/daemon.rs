@@ -6758,8 +6758,9 @@ impl Daemon {
         // (Hyprland, Sway, River) those synthetic key events clobber the held-
         // key state tracker, so the physical key release never fires bindrd and
         // the daemon gets stuck in streaming. Force toggle activation when
-        // streaming is enabled, unless the backend is known to work with the
-        // built-in evdev listener (see `streaming_requires_toggle_activation`).
+        // streaming is enabled and a compositor binding, not the built-in
+        // evdev listener, sees the release (see
+        // `streaming_requires_toggle_activation`).
         // The user's config file is left untouched; this override only applies
         // to the running daemon.
         if self.config.streaming_requires_toggle_activation()
