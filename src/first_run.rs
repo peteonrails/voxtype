@@ -43,7 +43,8 @@ pub struct FirstRunStatus {
 pub struct Hardware {
     /// This binary runs Parakeet GGUF models (compiled in, worker present).
     pub parakeet_gguf: bool,
-    /// This binary runs Whisper on a GPU (Vulkan, CUDA, ROCm, Metal).
+    /// This binary runs Whisper on a GPU (Vulkan, CUDA, ROCm, Metal) and
+    /// the machine has one it can use.
     pub whisper_gpu: bool,
     pub avx2: bool,
     pub avx512: bool,
@@ -55,16 +56,29 @@ impl Hardware {
         Self {
             parakeet_gguf: capabilities.parakeet_gguf
                 && crate::model_upgrade::gguf_worker_available(),
-            whisper_gpu: cfg!(any(
-                feature = "gpu-vulkan",
-                feature = "gpu-cuda",
-                feature = "gpu-hipblas",
-                feature = "gpu-metal"
-            )),
+            whisper_gpu: usable_whisper_gpu(),
             avx2: crate::cpu::cpu_has_avx2(),
             avx512: crate::cpu::cpu_has_avx512f(),
         }
     }
+}
+
+/// A GPU build on a machine with a GPU it can run on. A Vulkan build on a
+/// machine without one runs on the CPU, where large-v3-turbo is too slow
+/// for a first model. Metal is every Apple Silicon Mac's GPU.
+fn usable_whisper_gpu() -> bool {
+    if cfg!(feature = "gpu-metal") {
+        return true;
+    }
+    if !cfg!(any(
+        feature = "gpu-vulkan",
+        feature = "gpu-cuda",
+        feature = "gpu-hipblas"
+    )) {
+        return false;
+    }
+    let gpus = crate::setup::binary::detect_gpus();
+    gpus.nvidia || gpus.amd
 }
 
 /// The 25 European languages Parakeet Ultra transcribes.
@@ -79,9 +93,9 @@ const ULTRA_LANGUAGES: &[&str] = &[
 /// Parakeet Ultra when this binary runs Parakeet GGUF and the language is
 /// one of its 25: the same pick `setup migrate` recommends. Otherwise
 /// Whisper sized to the hardware, as `voxtype info variants` and the
-/// configure screen recommend it: large-v3-turbo on a GPU or AVX-512, small
-/// on AVX2, base without AVX2. English or undeclared gets the `.en` model
-/// below large.
+/// configure screen recommend it: large-v3-turbo with a usable GPU, small on
+/// a CPU with AVX2 (AVX-512 included: a first download stays small), base
+/// without AVX2. English or undeclared gets the `.en` model below large.
 pub fn recommend_for(hardware: Hardware, language: Option<&str>) -> Recommendation {
     let base = language.map(|code| {
         code.split(['-', '_'])
@@ -109,13 +123,11 @@ pub fn recommend_for(hardware: Hardware, language: Option<&str>) -> Recommendati
             "large-v3-turbo",
             "GPU build: large-v3-turbo runs in real time.",
         )
-    } else if hardware.avx512 {
+    } else if hardware.avx2 || hardware.avx512 {
         (
-            "large-v3-turbo",
-            "AVX-512 CPU: large-v3-turbo is practical without a GPU.",
+            "small",
+            "No GPU to use: small keeps dictation quick on the CPU.",
         )
-    } else if hardware.avx2 {
-        ("small", "AVX2 CPU: small keeps dictation quick.")
     } else {
         ("base", "No AVX2: base is the size that stays responsive.")
     };
@@ -138,9 +150,19 @@ pub fn recommend(config: &Config) -> Recommendation {
     recommend_for(Hardware::detect(), config.text.declared_language())
 }
 
-/// Whether the local setup of `config` has its model on disk. A local
+/// Whether the local setup of `config` has a usable model on disk. A local
 /// engine this binary was built without counts as not ready.
 pub fn local_model_ready(config: &Config) -> bool {
+    local_model_ready_in(config, &Config::models_dir())
+}
+
+/// [`local_model_ready`] against `models_dir`, for tests.
+///
+/// A model given as a path must exist there. A catalog model must be
+/// present and pass the cheap integrity check: a partial or damaged
+/// download is not a model to dictate with, and offering the first-run
+/// choice beats a failed first recording.
+pub fn local_model_ready_in(config: &Config, models_dir: &std::path::Path) -> bool {
     let Ok(local) = config.for_source(DictationSource::Local) else {
         return false;
     };
@@ -154,8 +176,17 @@ pub fn local_model_ready(config: &Config) -> bool {
         // whisper-cli finds its model itself.
         return true;
     }
-    crate::model_catalog::model_health(engine.name(), local.model_name())
-        != crate::model_catalog::ModelHealth::Missing
+    let model = local.model_name();
+    if is_model_path(model) {
+        return crate::llm::expand_home(model).exists();
+    }
+    crate::model_catalog::model_health_in(models_dir, engine.name(), model)
+        == crate::model_catalog::ModelHealth::Present
+}
+
+/// A model written as a path rather than a catalog name.
+fn is_model_path(model: &str) -> bool {
+    model.contains('/') || model.starts_with('~')
 }
 
 /// The first-run state of `config` on this machine.
@@ -194,6 +225,24 @@ pub fn wording(recommended: &Recommendation) -> (&'static str, String) {
         format!(
             "Download a model to dictate on this machine ({}{size}), or use the cloud, \
              which sends your audio to the provider you choose.",
+            recommended.model
+        ),
+    )
+}
+
+/// The notice where notifications have no buttons (macOS): what to run.
+pub fn plain_notice(recommended: &Recommendation) -> (&'static str, String) {
+    let size = if recommended.download_bytes > 0 {
+        format!(" ({})", human_size(recommended.download_bytes))
+    } else {
+        String::new()
+    };
+    (
+        "Voxtype needs a way to transcribe",
+        format!(
+            "No speech model is downloaded and no cloud engine is set up. In Terminal, run \
+             `voxtype setup first-run --download` to download {}{size} for this machine, or \
+             `voxtype configure` to use the cloud.",
             recommended.model
         ),
     )
@@ -471,7 +520,9 @@ mod tests {
             avx2,
             avx512,
         };
-        assert_eq!(recommend_for(cpu(true, true), None).model, "large-v3-turbo");
+        // AVX-512 without a GPU still gets a small first download.
+        assert_eq!(recommend_for(cpu(true, true), None).model, "small.en");
+        assert_eq!(recommend_for(cpu(true, true), Some("de")).model, "small");
         assert_eq!(recommend_for(cpu(true, false), None).model, "small.en");
         assert_eq!(recommend_for(cpu(true, false), Some("fr")).model, "small");
         let baseline = recommend_for(cpu(false, false), Some("en"));
@@ -489,6 +540,43 @@ mod tests {
         assert!(!status.needs_choice);
     }
 
+    fn whisper_config(model: &str) -> Config {
+        let mut config: Config =
+            toml::from_str(&format!("[whisper]\nmodel = \"{model}\"\n")).unwrap();
+        config.resolve_dictation();
+        config
+    }
+
+    /// A model set as a path is ready when the path exists, whatever the
+    /// models directory holds.
+    #[test]
+    fn a_model_path_must_exist() {
+        let models = tempfile::tempdir().unwrap();
+        let elsewhere = tempfile::tempdir().unwrap();
+        let path = elsewhere.path().join("my-finetune.bin");
+        let config = whisper_config(path.to_str().unwrap());
+        assert!(!local_model_ready_in(&config, models.path()));
+        std::fs::write(&path, b"lmgg\x00\x01\x02\x03").unwrap();
+        assert!(local_model_ready_in(&config, models.path()));
+    }
+
+    /// A catalog model has to be present and intact: a partial download
+    /// does not count.
+    #[test]
+    fn a_catalog_model_must_be_intact() {
+        let models = tempfile::tempdir().unwrap();
+        let config = whisper_config("base.en");
+        assert!(!local_model_ready_in(&config, models.path()));
+        let file = models.path().join("ggml-base.en.bin");
+        std::fs::write(&file, b"<html>not a model</html>").unwrap();
+        assert!(
+            !local_model_ready_in(&config, models.path()),
+            "a damaged download counted as ready"
+        );
+        std::fs::write(&file, b"lmgg\x00\x01\x02\x03").unwrap();
+        assert!(local_model_ready_in(&config, models.path()));
+    }
+
     #[test]
     fn progress_events_parse() {
         let event: ProgressEvent = serde_json::from_str(
@@ -499,6 +587,13 @@ mod tests {
         let event: ProgressEvent =
             serde_json::from_str(r#"{"event":"error","model":"m","message":"boom"}"#).unwrap();
         assert_eq!(event.message.as_deref(), Some("boom"));
+    }
+
+    #[test]
+    fn the_plain_notice_says_what_to_run() {
+        let (_, body) = plain_notice(&recommend_for(GPU_ULTRA, None));
+        assert!(body.contains("voxtype setup first-run --download"));
+        assert!(body.contains("voxtype configure"));
     }
 
     #[test]

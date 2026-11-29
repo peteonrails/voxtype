@@ -9,16 +9,20 @@ use std::time::Instant;
 
 use super::Daemon;
 use crate::config::{Config, DictationSource};
-use crate::first_run::{self, Choice};
+use crate::first_run;
+#[cfg(target_os = "linux")]
+use crate::first_run::Choice;
 
 /// What the background flow reports back to the event loop.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub(super) enum FirstRunEvent {
     /// The recommended model is on disk and config.toml names it.
     Downloaded,
 }
 
 pub(super) struct FirstRun {
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     tx: tokio::sync::mpsc::UnboundedSender<FirstRunEvent>,
     /// Read by the event loop directly: a method borrowing all of the
     /// daemon would conflict with the other `select!` arms.
@@ -75,37 +79,48 @@ impl Daemon {
             model = %recommended.model,
             "No local model and no cloud engine; offering to download a model or use the cloud"
         );
-        let tx = self.first_run.tx.clone();
         let busy = self.first_run.busy.clone();
-        let config_path = self.config_path.clone();
-        tokio::spawn(async move {
-            let choice = match first_run::notify::ask(&recommended).await {
-                Ok(choice) => choice,
-                Err(e) => {
-                    tracing::warn!("Could not show the first-run notification: {e}");
-                    Choice::Later
-                }
-            };
-            match choice {
-                Choice::Download => {
-                    tracing::info!("Downloading {} for the local setup", recommended.model);
-                    match first_run::download_with_progress(config_path.as_deref(), &recommended)
-                        .await
-                    {
-                        Ok(()) => {
-                            let _ = tx.send(FirstRunEvent::Downloaded);
-                        }
-                        Err(e) => tracing::error!("Model download failed: {e}"),
+        // Linux notifications carry the two choices as buttons.
+        #[cfg(target_os = "linux")]
+        {
+            let tx = self.first_run.tx.clone();
+            let config_path = self.config_path.clone();
+            tokio::spawn(async move {
+                let choice = match first_run::notify::ask(&recommended).await {
+                    Ok(choice) => choice,
+                    Err(e) => {
+                        tracing::warn!("Could not show the first-run notification: {e}");
+                        Choice::Later
                     }
+                };
+                match choice {
+                    Choice::Download => {
+                        tracing::info!("Downloading {} for the local setup", recommended.model);
+                        match first_run::download_with_progress(
+                            config_path.as_deref(),
+                            &recommended,
+                        )
+                        .await
+                        {
+                            Ok(()) => {
+                                let _ = tx.send(FirstRunEvent::Downloaded);
+                            }
+                            Err(e) => tracing::error!("Model download failed: {e}"),
+                        }
+                    }
+                    Choice::Cloud => {
+                        crate::tray::open_cloud_settings().await;
+                    }
+                    Choice::Later => {}
                 }
-                Choice::Cloud => {
-                    #[cfg(target_os = "linux")]
-                    crate::tray::open_cloud_settings().await;
-                    #[cfg(not(target_os = "linux"))]
-                    tracing::info!("Choose a cloud engine with `voxtype configure`");
-                }
-                Choice::Later => {}
-            }
+                busy.store(false, Ordering::Release);
+            });
+        }
+        // macOS notifications have no buttons here: say what to run.
+        #[cfg(not(target_os = "linux"))]
+        tokio::spawn(async move {
+            let (summary, body) = first_run::plain_notice(&recommended);
+            crate::notification::send(summary, &body).await;
             busy.store(false, Ordering::Release);
         });
     }
