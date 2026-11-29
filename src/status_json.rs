@@ -67,6 +67,9 @@ pub struct DictationStatus {
     /// `null` when that setup has no engine.
     pub local_engine: Option<String>,
     pub cloud_engine: Option<String>,
+    /// No local model on disk and no cloud engine: settings surfaces show
+    /// the first-run choice (`voxtype setup first-run`).
+    pub needs_choice: bool,
 }
 
 impl DictationStatus {
@@ -81,6 +84,8 @@ impl DictationStatus {
             cloud_engine: config
                 .setup_engine(DictationSource::Cloud)
                 .map(|e| e.name().to_string()),
+            needs_choice: !config.setup_configured(DictationSource::Cloud)
+                && !crate::first_run::local_model_ready(config),
         }
     }
 
@@ -615,6 +620,7 @@ mod tests {
                 engine: "soniox".into(),
                 local_engine: Some("parakeet".into()),
                 cloud_engine: Some("soniox".into()),
+                needs_choice: false,
             }
         );
         let ext = ExtendedStatusInfo {

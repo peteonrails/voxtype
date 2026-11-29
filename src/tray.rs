@@ -1192,6 +1192,64 @@ fn find_terminal() -> Option<std::path::PathBuf> {
         .find_map(find_in_path)
 }
 
+/// Open the settings on the cloud setup, for the first-run "Use the cloud"
+/// action: the Omarchy panel's Engine section when the panel answers, else
+/// `voxtype configure` through its launcher. Returns whether either opened.
+pub async fn open_cloud_settings() -> bool {
+    if open_panel_cloud_setup(find_omarchy_shell()).await || open_settings_engine_section().await {
+        return true;
+    }
+    if !graphical_session() {
+        tracing::warn!("No graphical session; run `voxtype configure` to choose a cloud engine");
+        return false;
+    }
+    let launcher = std::env::current_exe()
+        .ok()
+        .and_then(|bin| {
+            bin.parent()
+                .map(|dir| dir.join("voxtype-configure-launcher"))
+        })
+        .filter(|companion| companion.is_file())
+        .unwrap_or_else(|| std::path::PathBuf::from("voxtype-configure-launcher"));
+    match Command::new(launcher)
+        .stdin(std::process::Stdio::null())
+        .status()
+        .await
+    {
+        Ok(status) => status.success(),
+        Err(error) => {
+            tracing::warn!(%error, "Could not open voxtype configure");
+            false
+        }
+    }
+}
+
+/// Opens the Omarchy Settings panel straight on its cloud setup, past its
+/// first-run page: `omarchy-shell shell toggle io.voxtype.settings
+/// '{"setup":"cloud"}'`. A panel without that page, or no shell, falls
+/// through to the caller.
+async fn open_panel_cloud_setup(shell: Option<std::path::PathBuf>) -> bool {
+    let Some(shell) = shell else {
+        return false;
+    };
+    let mut command = Command::new(shell);
+    command
+        .args([
+            "shell",
+            "toggle",
+            "io.voxtype.settings",
+            r#"{"setup":"cloud"}"#,
+        ])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true);
+    matches!(
+        tokio::time::timeout(SETTINGS_PLUGIN_TIMEOUT, command.status()).await,
+        Ok(Ok(status)) if status.success()
+    )
+}
+
 /// Asks the Omarchy Settings plugin to open on its Engine section.
 async fn open_settings_engine_section() -> bool {
     open_settings_plugin(&["section", "Engine"]).await

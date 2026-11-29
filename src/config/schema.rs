@@ -3000,6 +3000,214 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
 ];
 
 // ---------------------------------------------------------------------------
+// Profiles
+// ---------------------------------------------------------------------------
+
+/// The settable fields of a `[profiles.<name>]` table. `key`, `table` and
+/// `section` hold the `<name>` placeholder: the profile names come from the
+/// file, so they are listed under the schema's `profiles` object and these
+/// fields under `profile_keys`. A running daemon reads them again before
+/// each recording, so none needs a restart.
+pub const PROFILE_KEYS: &[KeySpec] = &[
+    spec(
+        "profiles.<name>.engine",
+        "profiles.<name>",
+        "engine",
+        KeyType::DynamicEnum {
+            source: "profile_engines",
+        },
+        "Profiles",
+        "Engine",
+        "local or cloud for that setup, or one engine. Unset follows the Local/Cloud switch.",
+    )
+    .live(),
+    spec(
+        "profiles.<name>.model",
+        "profiles.<name>",
+        "model",
+        KeyType::String,
+        "Profiles",
+        "Model",
+        "Model for this profile's engine. Without an engine, the model picks the engine that owns it.",
+    )
+    .live(),
+    spec(
+        "profiles.<name>.language",
+        "profiles.<name>",
+        "language",
+        KeyType::String,
+        "Profiles",
+        "Language",
+        "Language for this profile's engine: en, cs, auto, ...",
+    )
+    .live(),
+    spec(
+        "profiles.<name>.streaming",
+        "profiles.<name>",
+        "streaming",
+        KeyType::Bool,
+        "Profiles",
+        "Streaming",
+        "Turn streaming on or off for this profile's engine.",
+    )
+    .live(),
+    spec(
+        "profiles.<name>.output_mode",
+        "profiles.<name>",
+        "output_mode",
+        closed(OUTPUT_MODE_CHOICES),
+        "Profiles",
+        "Output mode",
+        "How this profile delivers text. Unset uses output.mode.",
+    )
+    .live(),
+    spec(
+        "profiles.<name>.post_process_command",
+        "profiles.<name>",
+        "post_process_command",
+        KeyType::String,
+        "Profiles",
+        "Post-process command",
+        "Command that reshapes this profile's text. Unset uses output.post_process.command.",
+    )
+    .live(),
+    spec(
+        "profiles.<name>.post_process_timeout_ms",
+        "profiles.<name>",
+        "post_process_timeout_ms",
+        KeyType::Int {
+            min: 1,
+            max: 600_000,
+        },
+        "Profiles",
+        "Post-process timeout (ms)",
+        "Timeout for this profile's post-process command.",
+    )
+    .live(),
+];
+
+/// Every value a profile's `engine` takes: `local`, `cloud`, each engine,
+/// then `remote`.
+pub fn profile_engine_choices() -> Vec<&'static str> {
+    use strum::IntoEnumIterator;
+    super::DictationSource::NAMES
+        .iter()
+        .copied()
+        .chain(super::TranscriptionEngine::iter().map(super::TranscriptionEngine::name))
+        .chain(std::iter::once(super::SetupEngine::REMOTE))
+        .collect()
+}
+
+/// A profile name the CLI writes: letters, digits, `-` and `_`, so the
+/// table name never needs quoting.
+pub fn valid_profile_name(name: &str) -> bool {
+    !name.is_empty()
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
+/// A key addressing a profile: `profiles.<name>` (the whole table) or
+/// `profiles.<name>.<field>`.
+#[derive(Debug, Clone)]
+pub struct ProfileKey {
+    pub name: String,
+    pub field: Option<&'static KeySpec>,
+}
+
+impl ProfileKey {
+    pub fn table(&self) -> String {
+        format!("profiles.{}", self.name)
+    }
+
+    pub fn dotted_key(&self) -> String {
+        match self.field {
+            Some(spec) => format!("profiles.{}.{}", self.name, spec.field),
+            None => format!("profiles.{}", self.name),
+        }
+    }
+}
+
+/// Parse a profile key. `Err` for a `profiles.` key with an unknown field
+/// or a name the CLI does not write; `Ok(None)` for any other key.
+pub fn find_profile_key(dotted: &str) -> Result<Option<ProfileKey>, String> {
+    let Some(segments) = split_key_path(dotted) else {
+        return Ok(None);
+    };
+    if segments.first().map(String::as_str) != Some("profiles") {
+        return Ok(None);
+    }
+    let (name, field) = match segments.as_slice() {
+        [_, name] => (name, None),
+        [_, name, field] => (name, Some(field)),
+        _ => {
+            return Err(format!(
+                "'{dotted}' is not a profile key. Use profiles.<name> or profiles.<name>.<field>"
+            ))
+        }
+    };
+    if !valid_profile_name(name) {
+        return Err(format!(
+            "Profile name '{name}' can only hold letters, digits, - and _"
+        ));
+    }
+    let field = match field {
+        None => None,
+        Some(field) => Some(
+            PROFILE_KEYS
+                .iter()
+                .find(|spec| spec.field == field.as_str())
+                .ok_or_else(|| {
+                    format!(
+                        "Profiles have no '{field}' setting. Settable: {}",
+                        PROFILE_KEYS
+                            .iter()
+                            .map(|spec| spec.field)
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    )
+                })?,
+        ),
+    };
+    Ok(Some(ProfileKey {
+        name: name.clone(),
+        field,
+    }))
+}
+
+/// The `profile_keys` entries of the schema document.
+fn profile_keys_json() -> Json {
+    PROFILE_KEYS
+        .iter()
+        .map(|spec| {
+            let mut o = Map::new();
+            o.insert("key".into(), json!(spec.key));
+            o.insert("field".into(), json!(spec.field));
+            o.insert("type".into(), json!(spec.ty.tag()));
+            match spec.ty {
+                KeyType::Int { min, max } => {
+                    o.insert("min".into(), json!(min));
+                    o.insert("max".into(), json!(max));
+                }
+                KeyType::Enum { choices, .. } => {
+                    o.insert("choices".into(), json!(choices));
+                }
+                KeyType::DynamicEnum { source } => {
+                    o.insert("source".into(), json!(source));
+                    o.insert("choices".into(), json!(profile_engine_choices()));
+                }
+                _ => {}
+            }
+            o.insert("section".into(), json!(spec.section));
+            o.insert("label".into(), json!(spec.label));
+            o.insert("description".into(), json!(spec.description));
+            o.insert("restart_required".into(), json!(spec.restart_required));
+            Json::Object(o)
+        })
+        .collect()
+}
+
+// ---------------------------------------------------------------------------
 // Lookup
 // ---------------------------------------------------------------------------
 
@@ -3934,6 +4142,7 @@ pub fn schema_json(cfg: &Config, path: &Path, editor: &ConfigEditor) -> Json {
         )],
         "replacements": Json::Object(replacements),
         "profiles": profiles,
+        "profile_keys": profile_keys_json(),
     })
 }
 
@@ -4071,6 +4280,35 @@ mod tests {
                 s.section
             );
         }
+    }
+
+    #[test]
+    fn profile_keys_parse_and_reach_the_schema() {
+        let key = find_profile_key("profiles.cs.engine").unwrap().unwrap();
+        assert_eq!(
+            (key.name.as_str(), key.field.unwrap().field),
+            ("cs", "engine")
+        );
+        assert!(find_profile_key("profiles.cs")
+            .unwrap()
+            .unwrap()
+            .field
+            .is_none());
+        assert!(find_profile_key("profiles.cs.nope").is_err());
+        assert!(find_profile_key("profiles.a.b.c").is_err());
+        assert!(find_profile_key("profiles.\"a b\".engine").is_err());
+        assert!(find_profile_key("output.mode").unwrap().is_none());
+        for spec in PROFILE_KEYS {
+            assert!(!spec.restart_required, "{}", spec.key);
+            assert!(spec.key.ends_with(spec.field), "{}", spec.key);
+        }
+        let choices = profile_engine_choices();
+        assert_eq!(&choices[..2], &["local", "cloud"]);
+        assert!(choices.contains(&"remote") && choices.contains(&"soniox"));
+        let doc = profile_keys_json();
+        assert_eq!(doc.as_array().unwrap().len(), PROFILE_KEYS.len());
+        assert_eq!(doc[0]["key"], "profiles.<name>.engine");
+        assert_eq!(doc[0]["choices"][0], "local");
     }
 
     /// Invariant 1: no key can be listed without a way to read it back.
