@@ -74,9 +74,14 @@ pub(super) struct Setups {
 
 /// Everything about a config that decides how it transcribes. Configs of
 /// one daemon differ only in their engine settings, so the whole config
-/// serves; it is short, and only computed when a recording starts.
+/// serves, less the profile and `[dictation]` tables: editing a profile or
+/// the flipper must not reload the model of a setup they leave as it was.
+/// Short, and only computed when a recording starts.
 fn fingerprint(config: &Config) -> String {
-    toml::to_string(config).unwrap_or_default()
+    let mut config = config.clone();
+    config.profiles.clear();
+    config.dictation = Default::default();
+    toml::to_string(&config).unwrap_or_default()
 }
 
 /// Whether a setup runs a model on this machine.
@@ -213,14 +218,18 @@ impl Daemon {
         } else {
             next.resolve_dictation();
         }
-        if fingerprint(&next) != fingerprint(base) {
+        if fingerprint(&next) != fingerprint(base)
+            || next.dictation_source() != base.dictation_source()
+        {
             tracing::info!(
                 source = %next.dictation_source().label(),
                 engine = %next.legacy_setup_engine().name(),
                 "Dictation setup changed in the config file"
             );
-            self.setups.base = Some(next);
         }
+        // Profiles and the setup keys are taken even when the active
+        // engine stays the same.
+        self.setups.base = Some(next);
     }
 
     /// The setup a recording with `profile` runs, its config, and what is
@@ -291,6 +300,10 @@ impl Daemon {
             .as_ref()
             .is_some_and(|(k, f)| *k == key && *f == print)
         {
+            // Same setup; profile edits (post-processing, output mode) and
+            // the setup keys still reach the recording.
+            self.config.profiles = config.profiles;
+            self.config.dictation = config.dictation;
             return;
         }
         tracing::info!(
@@ -648,6 +661,35 @@ post_process_command = "cat"
             daemon.setups.active.as_ref().unwrap().0,
             SetupKey::Source(DictationSource::Cloud)
         );
+    }
+
+    /// A profile edit changes no setup, so nothing reloads, but the new
+    /// profile still reaches post-processing.
+    #[tokio::test]
+    async fn profile_edits_reload_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(&path, "[whisper]\non_demand_loading = true\n").unwrap();
+        let config = crate::config::load_config(Some(&path)).unwrap();
+        let mut daemon = Daemon::new(config, Some(path.clone()));
+        daemon.init_setups();
+        let before = daemon.setups.active.clone().unwrap();
+        std::fs::write(
+            &path,
+            "[whisper]\non_demand_loading = true\n[profiles.slack]\npost_process_command = \"cat\"\n",
+        )
+        .unwrap();
+        let later = SystemTime::now() + std::time::Duration::from_secs(5);
+        std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(later)
+            .unwrap();
+        daemon.select_setup_for_recording(None).await;
+        assert_eq!(daemon.setups.active.clone().unwrap(), before);
+        assert!(daemon.setups.parked.is_empty());
+        assert!(daemon.config.get_profile("slack").is_some());
     }
 
     #[test]

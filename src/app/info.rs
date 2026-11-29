@@ -345,15 +345,18 @@ fn run_engines(json: bool, config: &Config) -> anyhow::Result<()> {
     let active = config.engine.name();
 
     if json {
+        use strum::IntoEnumIterator;
+        // The engines `config set engine` takes, then the cloud engines,
+        // which are chosen as `dictation.cloud_engine` instead.
+        let cloud = voxtype::config::TranscriptionEngine::iter()
+            .filter(|e| e.info().location == voxtype::config::EngineLocation::Cloud)
+            .map(|e| e.name())
+            .filter(|name| !ENGINE_NAMES.contains(name));
         let list: Vec<serde_json::Value> = ENGINE_NAMES
             .iter()
-            .map(|name| {
-                serde_json::json!({
-                    "name": name,
-                    "compiled": engine_feature_compiled(name),
-                    "active": *name == active,
-                })
-            })
+            .copied()
+            .chain(cloud)
+            .map(|name| engine_json(name, name == active, config))
             .collect();
         println!("{}", serde_json::to_string_pretty(&list)?);
         return Ok(());
@@ -372,6 +375,54 @@ fn run_engines(json: bool, config: &Config) -> anyhow::Result<()> {
     println!();
     println!("Switch with: voxtype config set engine <NAME>");
     Ok(())
+}
+
+/// One `info engines --json` entry: `name`, `compiled`, `active`, then
+/// `display_name` and `location` (`local` or `cloud`), and for a cloud
+/// engine `credentials`: where its API key comes from, or why there is
+/// none. Never the key itself.
+fn engine_json(name: &str, active: bool, config: &Config) -> serde_json::Value {
+    let mut entry = serde_json::json!({
+        "name": name,
+        "compiled": engine_feature_compiled(name),
+        "active": active,
+    });
+    let Ok(engine) = name.parse::<voxtype::config::TranscriptionEngine>() else {
+        return entry;
+    };
+    let info = engine.info();
+    let cloud = info.location == voxtype::config::EngineLocation::Cloud;
+    entry["display_name"] = serde_json::json!(info.display_name);
+    entry["location"] = serde_json::json!(if cloud { "cloud" } else { "local" });
+    if cloud {
+        entry["credentials"] = serde_json::json!(credentials_text(engine, config));
+    }
+    entry
+}
+
+/// Where a cloud engine's key comes from, for settings surfaces.
+fn credentials_text(engine: voxtype::config::TranscriptionEngine, config: &Config) -> String {
+    if let Some(spec) = engine.info().key {
+        let key_file = config.section(engine).and_then(|s| s.api_key_file());
+        return match spec.resolve(key_file) {
+            Ok(key) => format!("key from {}", key.source),
+            Err(why) => format!("no usable API key: {why}"),
+        };
+    }
+    // Soniox predates the shared resolver.
+    if engine == voxtype::config::TranscriptionEngine::Soniox {
+        let configured = config
+            .soniox
+            .as_ref()
+            .and_then(|s| s.api_key.as_deref())
+            .is_some_and(|k| !k.trim().is_empty());
+        return if configured {
+            "key from [soniox] api_key or SONIOX_API_KEY".to_string()
+        } else {
+            "no usable API key: set SONIOX_API_KEY or [soniox] api_key".to_string()
+        };
+    }
+    "no usable API key (run voxtype doctor)".to_string()
 }
 
 fn run_styles(json: bool, config: &Config) -> anyhow::Result<()> {

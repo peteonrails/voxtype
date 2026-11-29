@@ -75,6 +75,10 @@ pub enum ConfigSetError {
         feature: &'static str,
     },
 
+    /// A profile key or name the CLI refuses, with why.
+    #[error("{0}")]
+    Profile(String),
+
     #[error("config editor: {0}")]
     Editor(#[from] EditorError),
 }
@@ -91,7 +95,8 @@ impl ConfigSetError {
             | ConfigSetError::BadValue(_)
             | ConfigSetError::IncompatibleModel(_)
             | ConfigSetError::EngineNotCompiled { .. }
-            | ConfigSetError::KeyFeatureNotCompiled { .. } => 2,
+            | ConfigSetError::KeyFeatureNotCompiled { .. }
+            | ConfigSetError::Profile(_) => 2,
             ConfigSetError::Editor(_) => 1,
         }
     }
@@ -240,6 +245,7 @@ pub fn select_model(
     engine: &str,
     model: &str,
     language: Option<&str>,
+    keep_source: bool,
 ) -> Result<PathBuf, ConfigSetError> {
     select_model_in(
         path,
@@ -247,6 +253,7 @@ pub fn select_model(
         model,
         language,
         &crate::config::Config::models_dir(),
+        keep_source,
     )
 }
 
@@ -258,6 +265,7 @@ fn select_model_in(
     model: &str,
     language: Option<&str>,
     models_dir: &std::path::Path,
+    keep_source: bool,
 ) -> Result<PathBuf, ConfigSetError> {
     // Every engine `config set engine` offers has a downloadable model.
     // Soniox is a cloud engine with no installed model to select.
@@ -317,8 +325,21 @@ fn select_model_in(
             }
         }
     }
-    editor.set_string("", "engine", engine);
-    sync_dictation_to_engine(&mut editor, engine);
+    if keep_source {
+        // Only the local setup changes; the flipper and the engine in use
+        // stay where they are (the settings panel selecting a local model
+        // while dictating through the cloud).
+        let source = editor.candidate_config()?.dictation_source();
+        fill_dictation_slots(&mut editor)?;
+        editor.set_string("dictation", "local_engine", engine);
+        if editor.get_string("dictation", "source").is_none() {
+            editor.set_string("dictation", "source", source.name());
+        }
+        sync_legacy_engine(&mut editor)?;
+    } else {
+        editor.set_string("", "engine", engine);
+        sync_dictation_to_engine(&mut editor, engine);
+    }
     let candidate = editor.candidate_config()?;
     crate::model_selection::validate_config_backend(&candidate)
         .map_err(ConfigSetError::IncompatibleModel)?;
@@ -538,11 +559,133 @@ fn set_dictation_key(path: PathBuf, found: Found, raw: &str) -> Result<SetOutcom
     })
 }
 
+/// `profiles.<name>.<field>`: one setting of a profile. Writing to a
+/// profile that does not exist creates it.
+fn set_profile_key(
+    path: PathBuf,
+    profile: &schema::ProfileKey,
+    raw: &str,
+) -> Result<SetOutcome, ConfigSetError> {
+    use crate::config::{ProfileEngine, SetupEngine};
+    let Some(spec) = profile.field else {
+        return Err(ConfigSetError::Profile(format!(
+            "Set one field of the profile, for example `voxtype config set {}.engine local`",
+            profile.table()
+        )));
+    };
+    let mut value = schema::validate_value(spec, raw)?;
+    if spec.field == "engine" {
+        let engine = ProfileEngine::parse(raw).map_err(ConfigSetError::Profile)?;
+        if let ProfileEngine::Engine(SetupEngine::Engine(engine)) = engine {
+            if !engine.info().compiled {
+                return Err(ConfigSetError::EngineNotCompiled {
+                    engine: engine.name().to_string(),
+                    hint: crate::setup::install_hint::hint(
+                        crate::setup::install_hint::Need::Feature(engine.name()),
+                    )
+                    .to_string(),
+                });
+            }
+        }
+        value = schema::TypedValue::Str(raw.trim().to_ascii_lowercase());
+    }
+    let mut editor = ConfigEditor::load_from_path(path)?;
+    let table = profile.table();
+    match &value {
+        schema::TypedValue::Bool(b) => editor.set_bool(&table, spec.field, *b),
+        schema::TypedValue::Int(n) => editor.set_int(&table, spec.field, *n),
+        schema::TypedValue::Float(f) => editor.set_float(&table, spec.field, *f),
+        schema::TypedValue::Str(text) => editor.set_string(&table, spec.field, text),
+    }
+    // A profile whose engine cannot run is still written (it may be set up
+    // next), but the warning says what a recording with it will do.
+    let warning = editor
+        .candidate_config()?
+        .for_profile(&profile.name)
+        .err()
+        .map(|why| format!("{why}. Recordings with this profile use plain dictation's setup until that is fixed."));
+    editor.save()?;
+    Ok(SetOutcome {
+        key: profile.dotted_key(),
+        value,
+        path: editor.path().to_path_buf(),
+        restart_required: spec.restart_required,
+        warning,
+        changed: true,
+    })
+}
+
+/// `profiles.<name>` (the whole profile) or `profiles.<name>.<field>`.
+fn unset_profile_key(
+    path: PathBuf,
+    profile: &schema::ProfileKey,
+) -> Result<SetOutcome, ConfigSetError> {
+    let mut editor = ConfigEditor::load_from_path(path)?;
+    let changed = match profile.field {
+        Some(spec) => editor.remove_key(&profile.table(), spec.field),
+        None => editor.remove_key("profiles", &profile.name),
+    };
+    if changed {
+        editor.save()?;
+    }
+    Ok(SetOutcome {
+        key: profile.dotted_key(),
+        value: TypedValue::Str(String::new()),
+        path: editor.path().to_path_buf(),
+        restart_required: false,
+        warning: None,
+        changed,
+    })
+}
+
+/// Rename a profile, keeping its settings, and point any
+/// `[hotkey.profile_modifiers]` entry that named it at the new name.
+pub fn rename_profile(path: PathBuf, old: &str, new: &str) -> Result<PathBuf, ConfigSetError> {
+    for name in [old, new] {
+        if !schema::valid_profile_name(name) {
+            return Err(ConfigSetError::Profile(format!(
+                "Profile name '{name}' can only hold letters, digits, - and _"
+            )));
+        }
+    }
+    let mut editor = ConfigEditor::load_from_path(path)?;
+    let Some(table) = editor.raw_table(&format!("profiles.{old}")) else {
+        return Err(ConfigSetError::Profile(format!(
+            "There is no profile '{old}'"
+        )));
+    };
+    if old == new {
+        return Ok(editor.path().to_path_buf());
+    }
+    if editor.raw_table(&format!("profiles.{new}")).is_some() {
+        return Err(ConfigSetError::Profile(format!(
+            "A profile named '{new}' already exists"
+        )));
+    }
+    editor.overlay_table(&format!("profiles.{new}"), &table);
+    editor.remove_key("profiles", old);
+    if let Some(modifiers) = editor.raw_table("hotkey.profile_modifiers") {
+        let keys: Vec<String> = modifiers
+            .iter()
+            .filter(|(_, item)| item.as_str() == Some(old))
+            .map(|(key, _)| key.to_string())
+            .collect();
+        for key in keys {
+            editor.set_string("hotkey.profile_modifiers", &key, new);
+        }
+    }
+    editor.save()?;
+    Ok(editor.path().to_path_buf())
+}
+
 /// Set any allowlisted key in the config file at `path`.
 ///
 /// `engine` is routed to [`set_engine`] so its long-standing error messages
 /// and exit codes are unchanged.
 pub fn set_key(path: PathBuf, key: &str, raw: &str) -> Result<SetOutcome, ConfigSetError> {
+    if let Some(profile) = schema::find_profile_key(key).map_err(ConfigSetError::Profile)? {
+        return set_profile_key(path, &profile, raw);
+    }
     if key == "engine" {
         let written = set_engine(path, raw)?;
         let warning = ConfigEditor::load_from_path(written.clone())
@@ -633,6 +776,9 @@ pub fn set_key(path: PathBuf, key: &str, raw: &str) -> Result<SetOutcome, Config
 /// reports `changed: false` so the caller can say so instead of claiming it
 /// removed something.
 pub fn unset_key(path: PathBuf, key: &str) -> Result<SetOutcome, ConfigSetError> {
+    if let Some(profile) = schema::find_profile_key(key).map_err(ConfigSetError::Profile)? {
+        return unset_profile_key(path, &profile);
+    }
     let found = lookup(key)?;
     let spec = found.spec();
     let (table, field) = found.target();
@@ -981,6 +1127,122 @@ gguf_backend = "cpu"
         let (_dir, path) = temp_config("");
         set_engine(path.clone(), "whisper").unwrap();
         assert!(editor_at(&path).raw_table("dictation").is_none());
+    }
+
+    #[test]
+    fn profile_fields_are_set_created_and_unset() {
+        let (_dir, path) = temp_config("[profiles.slack]\npost_process_command = \"cat\"\n");
+        let out = set_key(path.clone(), "profiles.cs.engine", "Whisper").unwrap();
+        assert!(!out.restart_required);
+        assert_eq!(out.key, "profiles.cs.engine");
+        set_key(path.clone(), "profiles.cs.language", "cs").unwrap();
+        set_key(path.clone(), "profiles.cs.streaming", "false").unwrap();
+        let config = crate::config::load_config(Some(&path)).unwrap();
+        let cs = config.get_profile("cs").unwrap();
+        assert_eq!(cs.engine.as_deref(), Some("whisper"));
+        assert_eq!(cs.language.as_deref(), Some("cs"));
+        assert_eq!(cs.streaming, Some(false));
+        assert_eq!(
+            config
+                .get_profile("slack")
+                .unwrap()
+                .post_process_command
+                .as_deref(),
+            Some("cat")
+        );
+
+        // A cloud profile with no cloud is written, with a warning.
+        let out = set_key(path.clone(), "profiles.away.engine", "cloud").unwrap();
+        assert!(out.warning.unwrap().contains("No cloud engine"));
+
+        let before = fs::read_to_string(&path).unwrap();
+        for (key, value) in [
+            ("profiles.cs.engine", "bogus"),
+            ("profiles.cs.streaming", "maybe"),
+            ("profiles.cs.colour", "red"),
+            ("profiles.bad name.engine", "local"),
+            ("profiles.cs", "local"),
+        ] {
+            let err = set_key(path.clone(), key, value).unwrap_err();
+            assert_eq!(err.exit_code(), 2, "{key}");
+        }
+        assert_eq!(fs::read_to_string(&path).unwrap(), before);
+
+        assert!(
+            unset_key(path.clone(), "profiles.cs.language")
+                .unwrap()
+                .changed
+        );
+        assert!(
+            !unset_key(path.clone(), "profiles.cs.language")
+                .unwrap()
+                .changed
+        );
+        assert!(unset_key(path.clone(), "profiles.cs").unwrap().changed);
+        let config = crate::config::load_config(Some(&path)).unwrap();
+        assert!(config.get_profile("cs").is_none());
+        assert!(config.get_profile("slack").is_some());
+    }
+
+    #[test]
+    fn renaming_a_profile_keeps_it_and_its_modifier() {
+        let (_dir, path) = temp_config(
+            "[hotkey.profile_modifiers]\nRIGHTSHIFT = \"cs\"\nRIGHTALT = \"slack\"\n\
+             [profiles.cs]\nengine = \"whisper\"\nlanguage = \"cs\"\n[profiles.slack]\noutput_mode = \"paste\"\n",
+        );
+        rename_profile(path.clone(), "cs", "czech").unwrap();
+        let config = crate::config::load_config(Some(&path)).unwrap();
+        assert!(config.get_profile("cs").is_none());
+        assert_eq!(
+            config.get_profile("czech").unwrap().language.as_deref(),
+            Some("cs")
+        );
+        let ed = editor_at(&path);
+        assert_eq!(
+            ed.get_string("hotkey.profile_modifiers", "RIGHTSHIFT")
+                .as_deref(),
+            Some("czech")
+        );
+        assert_eq!(
+            ed.get_string("hotkey.profile_modifiers", "RIGHTALT")
+                .as_deref(),
+            Some("slack")
+        );
+        for (old, new) in [("missing", "x"), ("czech", "slack"), ("czech", "no good")] {
+            assert_eq!(
+                rename_profile(path.clone(), old, new)
+                    .unwrap_err()
+                    .exit_code(),
+                2
+            );
+        }
+    }
+
+    /// `select-model --keep-source` changes the local setup only, so the
+    /// cloud keeps dictating.
+    #[test]
+    fn keep_source_leaves_the_cloud_in_use() {
+        let models = tempfile::tempdir().unwrap();
+        let model = models.path().join("my-finetune.bin");
+        let (_dir, path) = temp_config("engine = \"soniox\"\n[soniox]\nmodel = \"stt-rt-v3\"\n");
+        fs::write(&model, b"lmgg\x00\x01\x02\x03").unwrap();
+        let custom = model.to_str().unwrap();
+        select_model_in(path.clone(), "whisper", custom, None, models.path(), true).unwrap();
+        let config = crate::config::load_config(Some(&path)).unwrap();
+        assert_eq!(config.engine, TranscriptionEngine::Soniox);
+        assert_eq!(
+            config.dictation_source(),
+            crate::config::DictationSource::Cloud
+        );
+        assert_eq!(config.dictation.local_engine.as_deref(), Some("whisper"));
+        assert_eq!(
+            config
+                .for_source(crate::config::DictationSource::Local)
+                .unwrap()
+                .whisper
+                .model,
+            custom
+        );
     }
 
     #[test]
@@ -1929,7 +2191,8 @@ type_delay_ms = 5
             ),
         ] {
             let error =
-                select_model_in(path.clone(), engine, model, language, models.path()).unwrap_err();
+                select_model_in(path.clone(), engine, model, language, models.path(), false)
+                    .unwrap_err();
             assert_eq!(error.exit_code(), 2, "{engine} {model}: {error}");
             assert_eq!(
                 fs::read_to_string(&path).unwrap(),
@@ -2002,7 +2265,7 @@ type_delay_ms = 5
             let models = tempfile::tempdir().unwrap();
             install_model(models.path(), engine, model);
 
-            select_model_in(path.clone(), engine, model, None, models.path())
+            select_model_in(path.clone(), engine, model, None, models.path(), false)
                 .unwrap_or_else(|e| panic!("{engine} {model}: {e}"));
 
             let config = reload(&path);
@@ -2026,7 +2289,7 @@ type_delay_ms = 5
             let (_dir, path) = temp_config(PARAKEET_CONFIG);
             let models = tempfile::tempdir().unwrap();
 
-            let error = select_model_in(path.clone(), engine, model, None, models.path())
+            let error = select_model_in(path.clone(), engine, model, None, models.path(), false)
                 .expect_err(engine);
             assert!(
                 matches!(error, ConfigSetError::IncompatibleModel(_)),
@@ -2055,7 +2318,7 @@ type_delay_ms = 5
             let models = tempfile::tempdir().unwrap();
             install_model(models.path(), engine, model);
 
-            let error = select_model_in(path.clone(), engine, model, None, models.path())
+            let error = select_model_in(path.clone(), engine, model, None, models.path(), false)
                 .expect_err(engine);
             assert!(
                 matches!(error, ConfigSetError::EngineNotCompiled { .. }),
@@ -2079,13 +2342,13 @@ type_delay_ms = 5
         let custom = models.path().join("my-finetune.bin");
         let custom = custom.to_str().unwrap();
 
-        let error = select_model_in(path.clone(), "whisper", custom, None, models.path())
+        let error = select_model_in(path.clone(), "whisper", custom, None, models.path(), false)
             .expect_err("missing file");
         assert!(error.to_string().contains("missing"), "{error}");
         assert_eq!(fs::read_to_string(&path).unwrap(), PARAKEET_CONFIG);
 
         fs::write(custom, b"lmgg\x00\x01\x02\x03").unwrap();
-        select_model_in(path.clone(), "whisper", custom, None, models.path()).unwrap();
+        select_model_in(path.clone(), "whisper", custom, None, models.path(), false).unwrap();
         let config = reload(&path);
         assert_eq!(config.engine.name(), "whisper");
         assert_eq!(config.whisper.model, custom);
