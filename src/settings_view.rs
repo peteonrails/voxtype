@@ -65,6 +65,18 @@ pub struct Profile {
     pub values: BTreeMap<String, Json>,
 }
 
+/// One of the schema's `remote_presets`.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct PresetInfo {
+    pub id: String,
+    pub display_name: String,
+    pub model: String,
+    pub credentials: String,
+    pub ready: Option<bool>,
+    pub key_file: String,
+    pub env_var: String,
+}
+
 /// The parsed schema document.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Schema {
@@ -78,6 +90,9 @@ pub struct Schema {
     /// `cli_features`: options this CLI accepts that older ones reject,
     /// such as `config-set-json`. Empty for a CLI from before the list.
     pub cli_features: Vec<String>,
+    /// The schema's `remote_presets` (Whisper remote presets with their
+    /// names, models and key status), when the CLI sends them.
+    pub remote_presets: Vec<PresetInfo>,
     pub config_path: String,
     /// The engine in effect.
     pub engine: String,
@@ -195,6 +210,31 @@ impl Schema {
             profiles,
             profile_keys,
             raw_profiles: doc.get("profiles").cloned().unwrap_or(Json::Null),
+            remote_presets: doc
+                .get("remote_presets")
+                .and_then(Json::as_array)
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|p| {
+                            Some(PresetInfo {
+                                id: p.get("id")?.as_str()?.to_string(),
+                                display_name: str_of(p, "display_name"),
+                                model: str_of(p, "model"),
+                                credentials: str_of(p, "credentials"),
+                                ready: p.get("ready").and_then(Json::as_bool),
+                                key_file: str_of(p, "key_file"),
+                                env_var: p
+                                    .get("env_vars")
+                                    .and_then(Json::as_array)
+                                    .and_then(|v| v.first())
+                                    .and_then(Json::as_str)
+                                    .unwrap_or_default()
+                                    .to_string(),
+                            })
+                        })
+                        .collect()
+                })
+                .unwrap_or_default(),
             cli_features: doc
                 .get("cli_features")
                 .and_then(Json::as_array)
@@ -820,6 +860,10 @@ pub struct Provider {
     /// The key status is known to be usable (no Add key button).
     pub key_ok: bool,
     pub configured: bool,
+    /// Where `keys set` saves its key, when the CLI says; else the default.
+    pub key_file: String,
+    /// The variable the key can come from, when the CLI says.
+    pub env_var: String,
 }
 
 impl Provider {
@@ -935,8 +979,7 @@ pub fn cloud_providers(schema: &Schema, engines: &[EngineDetails]) -> Vec<Provid
                 false,
             )
         } else {
-            let missing =
-                text.split_whitespace().next().map(str::to_ascii_lowercase) == Some("no".into());
+            let missing = starts_with_no(&text);
             (text, missing, !missing)
         };
         out.push(Provider {
@@ -952,6 +995,8 @@ pub fn cloud_providers(schema: &Schema, engines: &[EngineDetails]) -> Vec<Provid
             key_missing,
             key_ok,
             configured: cloud == name,
+            key_file: String::new(),
+            env_var: String::new(),
         });
     }
     let remote = schema
@@ -968,7 +1013,7 @@ pub fn cloud_providers(schema: &Schema, engines: &[EngineDetails]) -> Vec<Provid
     let remote_model = schema.value_text("whisper.remote_model");
     for id in &presets {
         let configured = cloud == "remote" && preset == *id;
-        out.push(Provider {
+        let mut row = Provider {
             id: format!("remote:{id}"),
             kind: ProviderKind::Preset,
             engine: "remote".into(),
@@ -988,7 +1033,36 @@ pub fn cloud_providers(schema: &Schema, engines: &[EngineDetails]) -> Vec<Provid
             key_missing: false,
             key_ok: false,
             configured,
-        });
+            key_file: String::new(),
+            env_var: String::new(),
+        };
+        // With the schema's preset data the row says what the CLI says;
+        // `ready` decides the key state, the sentence is only shown.
+        if let Some(info) = schema.remote_presets.iter().find(|p| p.id == *id) {
+            if !info.display_name.is_empty() {
+                row.label = info.display_name.clone();
+            }
+            row.model = if configured && !remote_model.is_empty() {
+                remote_model.clone()
+            } else {
+                info.model.clone()
+            };
+            if !info.credentials.is_empty() {
+                row.key_text = info.credentials.clone();
+            }
+            let missing = match info.ready {
+                Some(ready) => Some(!ready),
+                None if !info.credentials.is_empty() => Some(starts_with_no(&info.credentials)),
+                None => None,
+            };
+            if let Some(missing) = missing {
+                row.key_missing = missing;
+                row.key_ok = !missing;
+            }
+            row.key_file = info.key_file.clone();
+            row.env_var = info.env_var.clone();
+        }
+        out.push(row);
     }
     let custom = cloud == "remote" && (preset.is_empty() || !presets.contains(&preset));
     out.push(Provider {
@@ -1012,8 +1086,17 @@ pub fn cloud_providers(schema: &Schema, engines: &[EngineDetails]) -> Vec<Provid
         key_missing: false,
         key_ok: false,
         configured: custom,
+        key_file: String::new(),
+        env_var: String::new(),
     });
     out
+}
+
+/// A credentials sentence that says there is no key ("no usable API key: ...").
+fn starts_with_no(text: &str) -> bool {
+    text.split(|c: char| !c.is_alphanumeric())
+        .next()
+        .is_some_and(|w| w.eq_ignore_ascii_case("no"))
 }
 
 /// What `info engines` reports, else the engine's own `<engine>.model`.
@@ -1053,7 +1136,8 @@ pub struct KeyHelp {
     pub command: Option<String>,
 }
 
-fn key_id(p: &Provider) -> &str {
+/// The id voxtype names a provider's key after: the engine, or the preset.
+pub fn key_id(p: &Provider) -> &str {
     if p.kind == ProviderKind::Preset {
         &p.preset
     } else {
@@ -1062,6 +1146,9 @@ fn key_id(p: &Provider) -> &str {
 }
 
 fn key_env(p: &Provider) -> String {
+    if !p.env_var.is_empty() {
+        return p.env_var.clone();
+    }
     match p.kind {
         ProviderKind::Custom => "VOXTYPE_WHISPER_API_KEY".into(),
         _ if p.engine == "soniox" => "SONIOX_API_KEY".into(),
@@ -1076,9 +1163,14 @@ fn key_env(p: &Provider) -> String {
     }
 }
 
-pub fn key_help(p: &Provider) -> KeyHelp {
+/// `settable`: the window can save the key with `voxtype keys set`.
+pub fn key_help(p: &Provider, settable: bool) -> KeyHelp {
     let heading = format!("API key for {}", p.label);
-    let file = format!("~/.config/voxtype/keys/{}", key_id(p));
+    let file = if p.key_file.is_empty() {
+        format!("~/.config/voxtype/keys/{}", key_id(p))
+    } else {
+        p.key_file.clone()
+    };
     if p.engine == "soniox" {
         return KeyHelp {
             heading,
@@ -1099,6 +1191,18 @@ pub fn key_help(p: &Provider) -> KeyHelp {
             command: None,
         };
     }
+    if settable {
+        return KeyHelp {
+            heading,
+            text: format!(
+                "Paste the key below to save it in {file}, readable only by you (mode 0600). Or \
+                 set {} in the voxtype service's environment. voxtype doctor checks it.",
+                key_env(p)
+            ),
+            command: None,
+        };
+    }
+    let dir = file.rsplit_once('/').map_or(".", |(d, _)| d).to_string();
     KeyHelp {
         heading,
         text: format!(
@@ -1107,20 +1211,8 @@ pub fn key_help(p: &Provider) -> KeyHelp {
              voxtype doctor checks it.",
             key_env(p)
         ),
-        command: Some(format!(
-            "mkdir -p ~/.config/voxtype/keys && (umask 077; cat > {file})"
-        )),
+        command: Some(format!("mkdir -p {dir} && (umask 077; cat > {file})")),
     }
-}
-
-/// Above the key entry when `voxtype keys set` saves the key.
-pub fn key_set_text(p: &Provider) -> String {
-    format!(
-        "Paste the {} API key and press Save key. voxtype saves it to \
-         ~/.config/voxtype/keys/{}, readable only by you (mode 0600). The key is never shown \
-         or logged. voxtype doctor checks it.",
-        p.label, p.engine
-    )
 }
 
 // ------------------------------------------------------------ profiles
@@ -1418,6 +1510,10 @@ pub struct ActiveSetup {
     pub engine: String,
     /// That engine's model.
     pub model: String,
+    /// `false` with `problem` when the daemon cannot run its setup (no
+    /// API key, model not downloaded). `None` from a CLI without it.
+    pub ready: Option<bool>,
+    pub problem: String,
 }
 
 impl ActiveSetup {
@@ -1449,21 +1545,52 @@ impl ActiveSetup {
             cloud,
             engine: engine.to_string(),
             model,
+            ready: d.get("ready").and_then(Json::as_bool),
+            problem: str_of(d, "problem"),
         })
     }
+
+    /// The daemon reports it cannot dictate, and says why.
+    pub fn not_ready(&self) -> bool {
+        self.ready == Some(false) && !self.problem.is_empty()
+    }
+}
+
+/// Whisper remote's name: its preset's (from the schema's
+/// `remote_presets` when sent), else "OpenAI-compatible server".
+pub fn remote_label(schema: &Schema) -> String {
+    let preset = schema.value_text("whisper.remote_provider");
+    if preset.is_empty() {
+        return engine_label("remote");
+    }
+    schema
+        .remote_presets
+        .iter()
+        .find(|p| p.id == preset && !p.display_name.is_empty())
+        .map(|p| p.display_name.clone())
+        .unwrap_or_else(|| preset_label(&preset))
 }
 
 /// The line saying which setup dictation uses now, worded as the panel
 /// words it: "Dictating: Cloud (ElevenLabs)" or "Dictating: Local (Whisper
 /// small)". It describes plain dictation, never a profile's recording.
-/// `remote_preset` names the Whisper remote preset, if any.
-pub fn in_use_text(active: &ActiveSetup, remote_preset: &str) -> String {
-    if active.cloud {
-        let name = if active.engine == "remote" && !remote_preset.is_empty() {
-            preset_label(remote_preset)
+/// `remote_name` is what Whisper remote is called here ([`remote_label`]).
+pub fn in_use_text(active: &ActiveSetup, remote_name: &str) -> String {
+    let name = if active.engine == "remote" && !remote_name.is_empty() {
+        remote_name.to_string()
+    } else {
+        engine_label(&active.engine)
+    };
+    // A daemon that cannot dictate says why, in the tray's words.
+    if active.not_ready() {
+        let cloud = if active.cloud {
+            format!("{name} Cloud: ")
         } else {
-            engine_label(&active.engine)
+            String::new()
         };
+        return format!("Not ready ({cloud}{})", active.problem);
+    }
+    if active.cloud {
         return format!("Dictating: Cloud ({name})");
     }
     let model = active.model.rsplit('/').next().unwrap_or_default();
@@ -2008,11 +2135,17 @@ mod tests {
             providers[3].key_text,
             "Your own server: its address and key go in its settings"
         );
+        // keys set saves it: no command to copy, the entry instead.
+        let settable = key_help(&providers[1], true);
+        assert!(settable.command.is_none());
+        assert!(settable
+            .text
+            .starts_with("Paste the key below to save it in ~/.config/voxtype/keys/groq"));
         // Without locations, the schema's list stands in.
         let old = cloud_providers(&s, &[]);
         assert_eq!(old[0].id, "soniox");
 
-        let groq = key_help(&providers[1]);
+        let groq = key_help(&providers[1], false);
         assert_eq!(
             groq.command.as_deref(),
             Some(
@@ -2020,10 +2153,73 @@ mod tests {
             )
         );
         assert!(groq.text.contains("VOXTYPE_GROQ_API_KEY"));
-        assert!(key_help(&providers[0]).command.is_none());
-        assert!(key_help(&providers[3])
+        assert!(key_help(&providers[0], false).command.is_none());
+        assert!(key_help(&providers[3], false)
             .text
             .contains("VOXTYPE_WHISPER_API_KEY"));
+    }
+
+    #[test]
+    fn remote_presets_from_the_schema_name_and_key_the_rows() {
+        let s = Schema::parse(&json!({
+            "keys": [
+                {"key": "dictation.source", "type": "enum", "value": "cloud"},
+                {"key": "dictation.cloud_engine", "type": "dynamic_enum",
+                 "choices": ["remote"], "value": "remote"},
+                {"key": "whisper.remote_provider", "type": "enum",
+                 "choices": ["groq", "openai"], "value": "groq", "engine": "whisper"},
+                {"key": "whisper.remote_model", "type": "string", "value": null,
+                 "engine": "whisper"},
+            ],
+            "remote_presets": [
+                {"id": "groq", "display_name": "Groq", "model": "whisper-large-v3-turbo",
+                 "credentials": "not checked yet", "ready": false,
+                 "key_file": "~/.config/voxtype/keys/groq", "env_vars": ["GROQ_API_KEY"]},
+                {"id": "openai", "display_name": "OpenAI", "credentials": "no key", "ready": true},
+            ]
+        }))
+        .unwrap();
+        let p = cloud_providers(&s, &[]);
+        assert_eq!(p[0].label, "Groq");
+        assert_eq!(p[0].model, "whisper-large-v3-turbo");
+        // `ready` decides, not the sentence.
+        assert!(p[0].key_missing && !p[0].key_ok);
+        assert!(p[1].key_ok, "ready wins over a sentence starting with no");
+        let help = key_help(&p[0], false);
+        assert!(help.text.contains("GROQ_API_KEY"), "{}", help.text);
+        assert_eq!(remote_label(&s), "Groq");
+    }
+
+    #[test]
+    fn a_daemon_that_cannot_dictate_says_why() {
+        let parse =
+            |d: Json| ActiveSetup::parse(&json!({"class": "idle", "dictation": d})).unwrap();
+        set_engine_display_names(BTreeMap::from([(
+            "elevenlabs".to_string(),
+            "ElevenLabs".to_string(),
+        )]));
+        let cloud = parse(
+            json!({"source": "cloud", "engine": "elevenlabs", "cloud_engine":
+            "elevenlabs", "live": true, "fell_back": false, "ready": false,
+            "problem": "no API key"}),
+        );
+        assert!(cloud.not_ready());
+        assert_eq!(
+            in_use_text(&cloud, ""),
+            "Not ready (ElevenLabs Cloud: no API key)"
+        );
+        let local = parse(
+            json!({"source": "local", "engine": "whisper", "model": "small",
+            "live": true, "ready": false, "problem": "model not downloaded"}),
+        );
+        assert_eq!(in_use_text(&local, ""), "Not ready (model not downloaded)");
+        // Ready, or a CLI without the field: the Dictating line.
+        let ready = parse(
+            json!({"source": "local", "engine": "whisper", "model": "small",
+            "live": true, "ready": true}),
+        );
+        assert!(!ready.not_ready());
+        assert_eq!(in_use_text(&ready, ""), "Dictating: Local (Whisper small)");
     }
 
     #[test]
@@ -2171,7 +2367,7 @@ not a grep line";
             "dictation": {"source": "cloud", "engine": "remote", "model": "whisper-large-v3",
                           "cloud_engine": "remote", "live": true, "fell_back": false}}))
         .unwrap();
-        assert_eq!(in_use_text(&remote, "groq"), "Dictating: Cloud (Groq)");
+        assert_eq!(in_use_text(&remote, "Groq"), "Dictating: Cloud (Groq)");
         assert_eq!(
             in_use_text(&remote, ""),
             "Dictating: Cloud (OpenAI-compatible server)"

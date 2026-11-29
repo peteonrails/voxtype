@@ -485,5 +485,37 @@ fn add_key_saves_through_keys_set_and_never_shows_the_key() {
     assert!(!report.to_string().contains(secret), "{report}");
     let w = widgets(&report);
     assert!(!w.contains(&"addKey:elevenlabs".to_string()), "{w:?}");
+    // What keys set said stays under the field.
+    assert_eq!(report["notices"]["key:elevenlabs"], "Saved", "{report}");
+    assert!(w.contains(&"keyNotice:elevenlabs".to_string()), "{w:?}");
     assert!(!home.config().contains(secret));
+}
+
+#[test]
+fn a_daemon_that_cannot_dictate_says_why() {
+    let config = "engine = \"whisper\"\n[dictation]\nsource = \"cloud\"\n\
+                  local_engine = \"whisper\"\ncloud_engine = \"soniox\"\n";
+    let Some(home) = Home::new(62, config) else {
+        return;
+    };
+    let shim = home.dir.path().join("voxtype-not-ready");
+    std::fs::write(
+        &shim,
+        format!(
+            "#!/bin/sh\ncase \"$*\" in *\"status --format json --extended\"*) \
+             echo '{{\"class\":\"idle\",\"dictation\":{{\"source\":\"cloud\",\
+             \"engine\":\"soniox\",\"cloud_engine\":\"soniox\",\"fell_back\":false,\
+             \"live\":true,\"ready\":false,\"problem\":\"no API key\"}}}}'; \
+             exit 0;; esac\nexec '{}' \"$@\"\n",
+            cli().display()
+        ),
+    )
+    .unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&shim, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let report = home.run(&shim, &[], "", "not-ready");
+    assert_eq!(
+        report["header_in_use"], "Not ready (Soniox Cloud: no API key)",
+        "{report}"
+    );
 }

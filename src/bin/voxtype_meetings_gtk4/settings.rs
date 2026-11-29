@@ -295,6 +295,8 @@ struct App {
     edit_serial: Cell<u64>,
     /// Set once the first full read has drawn the window.
     loaded: Cell<bool>,
+    /// The `key:<id>` tag of a key being saved, for the Saving label.
+    saving_key: RefCell<Option<String>>,
     sections_shown: RefCell<Vec<String>>,
 }
 
@@ -473,7 +475,28 @@ impl App {
         glib::spawn_future_local(async move {
             let out = app.cli.run(job.args.clone(), job.stdin.clone()).await;
             app.notices.borrow_mut().remove(&job.tag);
-            if !out.ok {
+            if job.tag.starts_with("key:") {
+                // What keys set said: its last line, and a warning that an
+                // environment variable still wins over the saved file.
+                let last = |t: &str| {
+                    t.lines()
+                        .map(str::trim)
+                        .rfind(|l| !l.is_empty())
+                        .map(|l| l.trim_start_matches("error:").trim().to_string())
+                };
+                if out.ok {
+                    let mut said = last(&out.stdout).unwrap_or_else(|| "Saved.".into());
+                    if let Some(w) = stderr_warning(&out.stderr) {
+                        said = format!("{said} {w}");
+                    }
+                    app.notices.borrow_mut().insert(job.tag.clone(), said);
+                    app.errors.borrow_mut().remove(&job.tag);
+                } else {
+                    let why = last(&out.stderr).unwrap_or_else(|| out.error_line());
+                    app.errors.borrow_mut().insert(job.tag.clone(), why);
+                }
+                app.saving_key.borrow_mut().take();
+            } else if !out.ok {
                 app.errors
                     .borrow_mut()
                     .insert(job.tag.clone(), out.error_line());
@@ -580,16 +603,26 @@ impl App {
     fn in_use_text(&self) -> Option<String> {
         let d = self.data.borrow();
         let active = d.active.as_ref()?;
-        let preset = d
-            .schema
+        let remote = d.schema.as_ref().map(sv::remote_label).unwrap_or_default();
+        Some(sv::in_use_text(active, &remote))
+    }
+
+    /// The daemon says it cannot dictate: the line is a warning.
+    fn not_ready(&self) -> bool {
+        self.data
+            .borrow()
+            .active
             .as_ref()
-            .map(|s| s.value_text("whisper.remote_provider"))
-            .unwrap_or_default();
-        Some(sv::in_use_text(active, &preset))
+            .is_some_and(sv::ActiveSetup::not_ready)
     }
 
     /// The header line. The flipper card's copy is drawn with the page.
     fn render_in_use(&self) {
+        if self.not_ready() {
+            self.header_in_use.add_css_class("settings-error");
+        } else {
+            self.header_in_use.remove_css_class("settings-error");
+        }
         match self.in_use_text() {
             Some(line) => {
                 self.header_in_use.set_text(&line);
@@ -1420,7 +1453,12 @@ impl App {
             // the flipper (Cloud with nothing set up dictates locally).
             let l = text(line);
             l.set_widget_name("inUseNow");
-            l.add_css_class("settings-label");
+            // "Not ready (...)" is a warning, not a fact.
+            l.add_css_class(if self.not_ready() {
+                "settings-error"
+            } else {
+                "settings-label"
+            });
             l.set_accessible_role(gtk4::AccessibleRole::Status);
             head.append(&l);
         }
@@ -1827,8 +1865,8 @@ impl App {
         }
         outer.append(&line);
 
-        // Once the key is usable there is nothing left to add.
-        if key_open && !p.key_ok {
+        // Stays open after a save, to show what voxtype said about it.
+        if key_open {
             outer.append(&self.key_box(p));
         }
         if p.configured || settings_open {
@@ -1846,34 +1884,39 @@ impl App {
     fn key_box(self: &Rc<Self>, p: &Provider) -> gtk4::Box {
         let b = vbox(6);
         b.set_widget_name(&format!("keyHelp:{}", p.id));
-        let settable = p.kind == ProviderKind::Engine
+        let id = sv::key_id(p).to_string();
+        let settable = p.kind != ProviderKind::Custom
             && self.cli_has("keys-set")
-            && self.data.borrow().key_file_engines.contains(&p.engine);
-        let tag = format!("key:{}", p.engine);
+            && self.data.borrow().key_file_engines.contains(&id);
+        let tag = format!("key:{id}");
+        let help = sv::key_help(p, settable);
+        b.append(&dim(&help.text));
         if settable {
-            b.append(&dim(&sv::key_set_text(p)));
             let row = hbox(8);
             let entry = gtk4::PasswordEntry::new();
             entry.set_widget_name(&format!("keyEntry:{}", p.id));
             entry.set_show_peek_icon(true);
             entry.set_hexpand(true);
-            entry.set_placeholder_text(Some("Paste the API key"));
+            entry.set_placeholder_text(Some(&format!("Paste the {} API key", p.label)));
             entry.update_property(&[Property::Label(&format!("API key for {}", p.label))]);
-            let save = gtk4::Button::with_label("Save key");
+            let saving = self.queue.borrow().iter().any(|j| j.tag == tag)
+                || (self.writing.get() && self.saving_key.borrow().as_deref() == Some(&tag));
+            let save = gtk4::Button::with_label(if saving { "Saving" } else { "Save key" });
             save.set_widget_name(&format!("saveKey:{}", p.id));
             save.add_css_class("suggested-action");
+            save.set_sensitive(!saving);
             let submit = {
-                let (app, entry, engine, tag) =
-                    (self.clone(), entry.clone(), p.engine.clone(), tag.clone());
+                let (app, entry, id, tag) = (self.clone(), entry.clone(), id.clone(), tag.clone());
                 Rc::new(move || {
                     let key = entry.text().to_string();
                     if key.trim().is_empty() {
                         return;
                     }
                     // Out of the widget at once; it lives only in the
-                    // write's stdin from here.
+                    // write's stdin from here, never a command line or log.
                     entry.set_text("");
-                    app.enqueue(&tag, strings(&["keys", "set", &engine]), Some(key));
+                    *app.saving_key.borrow_mut() = Some(tag.clone());
+                    app.enqueue(&tag, strings(&["keys", "set", &id]), Some(key));
                 })
             };
             {
@@ -1884,16 +1927,13 @@ impl App {
             row.append(&entry);
             row.append(&save);
             b.append(&row);
-        } else {
-            let help = sv::key_help(p);
-            b.append(&dim(&help.text));
-            if let Some(cmd) = help.command {
-                b.append(&copy_block(self, &cmd, "the key command"));
-            }
+        } else if let Some(cmd) = help.command {
+            b.append(&copy_block(self, &cmd, "the key command"));
         }
         if let Some(n) = self.notices.borrow().get(&tag) {
             let l = text(n);
-            l.add_css_class("settings-notice");
+            l.add_css_class("settings-dim");
+            l.set_widget_name(&format!("keyNotice:{}", p.id));
             b.append(&l);
         }
         if let Some(e) = self.errors.borrow().get(&tag) {
@@ -2928,6 +2968,7 @@ fn build(app: &gtk4::Application, launch: &Launch) -> Shared {
         download: RefCell::new(None),
         edit_serial: Cell::new(0),
         loaded: Cell::new(false),
+        saving_key: RefCell::new(None),
         sections_shown: RefCell::new(Vec::new()),
     });
     if launch.setup.is_some() {
