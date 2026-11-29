@@ -33,6 +33,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::signal::unix::{signal, SignalKind};
 
+mod first_run;
 mod setups;
 
 /// Runtime-directory marker holding the last model-load failure notified at
@@ -1245,6 +1246,7 @@ pub struct Daemon {
     /// `setups` for the local, cloud and profile setups behind it.
     config: Config,
     setups: setups::Setups,
+    first_run: first_run::FirstRun,
     pending_language: Option<Config>,
     /// When the `record start` being handled was issued, while that start
     /// runs. Lets a cancel racing the start signal survive the #606
@@ -1621,6 +1623,7 @@ impl Daemon {
             start_request: None,
             config,
             setups: setups::Setups::default(),
+            first_run: first_run::FirstRun::default(),
             config_path,
             state_file_path,
             pid_file_path: None,
@@ -3735,6 +3738,12 @@ impl Daemon {
         err: &crate::error::TranscribeError,
     ) {
         self.play_feedback(SoundEvent::Error);
+        if model_override.is_none()
+            && matches!(err, crate::error::TranscribeError::ModelNotFound(_))
+            && self.offer_first_run_for_missing_model()
+        {
+            return;
+        }
         let model = model_override
             .unwrap_or(self.config.model_name())
             .to_string();
@@ -6547,8 +6556,9 @@ impl Daemon {
             "Voxtype keeps running without a loaded model; the next recording tries to load it again"
         );
         // A variant mismatch was already explained; this failure is its
-        // consequence, and a second notice would replace the fix.
-        if !variant_mismatch_notified {
+        // consequence, and a second notice would replace the fix. With
+        // nothing set up at all, the first-run choice is the one notice.
+        if !variant_mismatch_notified && !self.first_run.needed_at_startup {
             self.notify_startup_model_failure(&e).await;
         }
     }
@@ -6947,6 +6957,10 @@ impl Daemon {
             Config::runtime_dir().join(crate::status_json::MODEL_UNAVAILABLE_FILE),
         );
 
+        // Nothing to dictate with yet: the first-run choice replaces the
+        // model-failure notice.
+        self.first_run.needed_at_startup = first_run::needs_choice(&self.config);
+
         // Pre-load transcription model if on_demand_loading is disabled
         if !self.config.on_demand_loading() {
             tracing::info!("Loading transcription model: {}", self.config.model_name());
@@ -6970,6 +6984,7 @@ impl Daemon {
         self.model_manager = Some(model_manager);
         self.init_setups();
         self.warm_other_setup();
+        self.offer_first_run_at_startup();
 
         // Start hotkey listener (if enabled)
         #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -7104,6 +7119,9 @@ impl Daemon {
                                 &self.config.output.notification.urgency).await;
                         }
                     }
+                }
+                Some(event) = self.first_run.rx.recv() => {
+                    self.handle_first_run_event(event, state.is_idle()).await;
                 }
                 // Handle hotkey events (only if hotkey listener is enabled)
                 Some(hotkey_event) = async {

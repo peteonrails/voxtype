@@ -458,6 +458,33 @@ impl Daemon {
         Some(result)
     }
 
+    /// Take the local setup the first-run download wrote to config.toml:
+    /// its engine, its table and the flipper. The next recording (or the
+    /// caller, when idle) switches to it.
+    pub(super) fn adopt_local_setup_from_file(&mut self) {
+        let path = self
+            .config_path
+            .clone()
+            .or_else(Config::resolve_existing_path);
+        let Some(file) = path.and_then(|p| crate::config::load_config(Some(&p)).ok()) else {
+            tracing::warn!("The downloaded model is set up, but config.toml could not be read");
+            return;
+        };
+        let Some(local) = file.setup_engine(DictationSource::Local) else {
+            return;
+        };
+        let base = self.setups.base.get_or_insert_with(|| self.config.clone());
+        base.dictation = file.dictation.clone();
+        copy_section(base, &file, local.engine());
+        base.apply_setup_engine(local);
+        self.setups.seen_mtime = self.config_mtime();
+        tracing::info!(
+            engine = %local.name(),
+            model = %self.plain_config().model_name(),
+            "Local setup ready"
+        );
+    }
+
     /// The setup state when the config is replaced wholesale (a tray
     /// language change): every setup starts again from the new config.
     pub(super) fn reset_setups(&mut self) {

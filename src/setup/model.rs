@@ -1994,6 +1994,14 @@ pub fn valid_model_names() -> Vec<&'static str> {
 }
 
 /// The checkpoint's canonical language scope, or None for an unknown/custom model.
+/// Download size of a Whisper registry model, in MB.
+pub fn whisper_model_size_mb(name: &str) -> Option<u32> {
+    MODELS
+        .iter()
+        .find(|model| model.name == name)
+        .map(|model| model.size_mb)
+}
+
 pub fn whisper_model_english_only(name: &str) -> Option<bool> {
     MODELS
         .iter()
