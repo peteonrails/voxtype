@@ -3,21 +3,28 @@ import qs.Commons
 import qs.Commons as ShellTheme
 import qs.Ui
 
-// The cloud setup: which provider Cloud dictates with, whether each one has
-// an API key, and how to add one.
+// The cloud setup: every cloud provider this voxtype reports, which one Cloud
+// dictates with, and each provider's own settings.
 //
-// The panel builds `providers` from the schema's cloud engine list (so a new
-// cloud engine appears without work here) and, for `remote`, the Whisper
-// remote presets. Use writes the cloud setup only; it never flips dictation
-// to Cloud by itself (the flipper above does that).
+// The panel builds `providers` from `info engines --json` (each engine whose
+// location is cloud, so a build without an engine does not list it) and, for
+// `remote`, the Whisper remote presets the schema offers, plus any other
+// OpenAI-compatible server. Nothing here names a provider.
 //
-// The panel never handles a key. It says where voxtype looks for one, and
-// `voxtype doctor` checks it.
+// One click (or Enter) on a row makes that provider the cloud setup; it
+// writes the setup only and never flips dictation to Cloud (the flipper
+// does that). The current provider's settings open under its row, and any
+// other provider's open with its Settings button. Each provider keeps its
+// own config table, so switching away and back loses nothing.
+//
+// The panel never handles a key. "Add key" says where voxtype looks for one,
+// and `voxtype doctor` checks it.
 Item {
   id: root
 
-  // [{ id, label, kind: "engine"|"preset"|"custom", engine, preset,
-  //    compiled, keyText, keyState: "ok"|"missing"|"" , configured }]
+  // [{ id, label, kind: "engine"|"preset"|"custom", engine, preset, compiled,
+  //    model, streaming (true|false|null), keyText, keyState:
+  //    "ok"|"missing"|"", configured, settingsKeys: [spec] }]
   property var providers: []
   property bool busy: false
   property string errorText: ""
@@ -25,15 +32,30 @@ Item {
   // The flipper is on Cloud but nothing is set up; say so above the list.
   property bool pendingFlip: false
 
+  // For the inline settings, the panel's own form helpers.
+  property var errors: ({})
+  property var choicesFor: function(key) { return [] }
+
   signal useRequested(var provider)
   signal copyRequested(string text, string token)
+  signal setRequested(string key, var value)
+  signal unsetRequested(string key)
+  signal editorFocusChanged(bool active)
+  // A row took keyboard focus; the form scrolls it into view.
+  signal revealRequested(var item)
 
   readonly property color dim: Qt.darker(ShellTheme.Color.foreground, 1.5)
 
-  readonly property var configuredProvider: {
-    for (var i = 0; i < root.providers.length; i++)
-      if (root.providers[i] && root.providers[i].configured) return root.providers[i]
-    return null
+  // Rows opened by hand (provider id -> true): a provider's settings, or
+  // where its key goes, before or without switching to it.
+  property var openSettings: ({})
+  property var openKeyHelp: ({})
+
+  function toggled(map, id) {
+    var next = ({})
+    for (var k in map) if (k !== id) next[k] = map[k]
+    if (!map[id]) next[id] = true
+    return next
   }
 
   // Where the resolver looks, by the id it names the key after: the engine
@@ -56,6 +78,31 @@ Item {
 
   function keyCommand(p) {
     return "mkdir -p ~/.config/voxtype/keys && (umask 077; cat > " + root.keyFile(p) + ")"
+  }
+
+  // Whether a row offers its own key command: Soniox reads its key from its
+  // settings or SONIOX_API_KEY, and a custom server from its remote settings.
+  function hasKeyFile(p) {
+    return p && p.kind !== "custom" && p.engine !== "soniox"
+  }
+
+  function keyHelpText(p) {
+    if (!p) return ""
+    if (p.engine === "soniox")
+      return "Set the API key in the Soniox settings, or set SONIOX_API_KEY in the voxtype service's environment. voxtype doctor checks it."
+    if (p.kind === "custom")
+      return "Point remote_api_key_file in this server's settings at a file holding the key, or set "
+        + root.envVar(p) + " in the voxtype service's environment. voxtype doctor checks it."
+    return "Save the key in " + root.keyFile(p) + ", readable only by you (mode 0600), or set " + root.envVar(p)
+      + " in the voxtype service's environment. To save it, run this in a terminal, paste the key, then press Ctrl+D. voxtype doctor checks it."
+  }
+
+  function facts(p) {
+    var parts = []
+    if (p.model) parts.push(String(p.model))
+    if (p.streaming === true) parts.push("streaming: text appears while you speak")
+    else if (p.streaming === false) parts.push("batch: text arrives when you stop")
+    return parts.join("  ·  ")
   }
 
   implicitHeight: card.implicitHeight
@@ -89,7 +136,7 @@ Item {
 
         Text {
           width: parent.width
-          text: "Cloud dictation sends your audio to the provider you pick, billed to your account there. Your local setup stays as it is."
+          text: "Click a provider to dictate with it when Cloud is on. Cloud dictation sends your audio to that provider, billed to your account there. Each provider keeps its own settings, and your local setup stays as it is."
           color: root.dim
           font.family: Style.font.family
           font.pixelSize: Style.font.caption
@@ -112,96 +159,11 @@ Item {
       Text {
         visible: root.providers.length === 0
         width: parent.width
-        text: "This voxtype build lists no cloud providers."
+        text: "This voxtype build reports no cloud providers."
         color: root.dim
         font.family: Style.font.family
         font.pixelSize: Style.font.caption
         wrapMode: Text.WordWrap
-      }
-
-      Column {
-        width: parent.width
-        spacing: Style.spacing.xxs
-
-        Repeater {
-          model: root.providers
-
-          CursorSurface {
-            id: providerRow
-            required property var modelData
-            readonly property bool configured: modelData.configured === true
-            readonly property bool compiled: modelData.compiled !== false
-
-            objectName: "provider:" + modelData.id
-            width: parent.width
-            implicitHeight: Math.max(Style.space(34), providerText.implicitHeight + Style.spacing.controlGap)
-            height: implicitHeight
-            current: providerRow.configured
-            foreground: ShellTheme.Color.foreground
-
-            Column {
-              id: providerText
-              anchors.left: parent.left
-              anchors.leftMargin: Style.spacing.controlPaddingX
-              anchors.right: providerActions.left
-              anchors.rightMargin: Style.spacing.controlGap
-              anchors.verticalCenter: parent.verticalCenter
-              spacing: 0
-
-              Text {
-                width: parent.width
-                text: String(providerRow.modelData.label)
-                color: providerRow.compiled ? ShellTheme.Color.foreground : root.dim
-                font.family: Style.font.family
-                font.pixelSize: Style.font.body
-                font.bold: providerRow.configured
-                elide: Text.ElideRight
-              }
-
-              Text {
-                objectName: "providerKey:" + providerRow.modelData.id
-                width: parent.width
-                visible: text !== ""
-                text: !providerRow.compiled ? "Not in this voxtype build"
-                  : String(providerRow.modelData.keyText || "")
-                color: String(providerRow.modelData.keyState) === "missing" ? ShellTheme.Color.urgent : root.dim
-                font.family: Style.font.family
-                font.pixelSize: Style.font.caption
-                elide: Text.ElideRight
-              }
-            }
-
-            Row {
-              id: providerActions
-              anchors.right: parent.right
-              anchors.rightMargin: Style.spacing.controlPaddingX
-              anchors.verticalCenter: parent.verticalCenter
-              spacing: Style.spacing.controlGap
-
-              Text {
-                anchors.verticalCenter: parent.verticalCenter
-                visible: providerRow.configured
-                text: "configured"
-                color: ShellTheme.Color.accent
-                font.family: Style.font.family
-                font.pixelSize: Style.font.caption
-                font.bold: true
-              }
-
-              Button {
-                objectName: "useProvider:" + providerRow.modelData.id
-                anchors.verticalCenter: parent.verticalCenter
-                visible: !providerRow.configured && providerRow.compiled
-                enabled: !root.busy
-                opacity: root.busy ? 0.45 : 1.0
-                text: "Use"
-                tooltipText: "Use " + providerRow.modelData.label + " for Cloud"
-                bordered: true
-                onClicked: root.useRequested(providerRow.modelData)
-              }
-            }
-          }
-        }
       }
 
       Text {
@@ -214,80 +176,233 @@ Item {
         wrapMode: Text.WordWrap
       }
 
-      // How to add a key, for the provider in use. The command is selectable
-      // and has a Copy button; nothing is written for the user.
       Column {
-        objectName: "keyHelp"
-        visible: root.configuredProvider !== null
         width: parent.width
         spacing: Style.spacing.xxs
 
-        PanelSectionHeader {
-          text: root.configuredProvider ? "API KEY FOR " + String(root.configuredProvider.label).toUpperCase() : ""
-        }
+        Repeater {
+          model: root.providers
 
-        Text {
-          width: parent.width
-          text: root.configuredProvider === null ? ""
-            : root.configuredProvider.engine === "soniox"
-              ? "Set the API key in the Soniox settings below, or set SONIOX_API_KEY in the voxtype service's environment. voxtype doctor checks it."
-            : root.configuredProvider.kind === "custom"
-              ? "Point remote_api_key_file in the Whisper settings at a file holding the key, or set "
-                + root.envVar(root.configuredProvider) + " in the voxtype service's environment. voxtype doctor checks it."
-              : "Save the key in " + root.keyFile(root.configuredProvider)
-                + ", readable only by you, or set " + root.envVar(root.configuredProvider)
-                + " in the voxtype service's environment. To save it, run this in a terminal, paste the key, then press Ctrl+D. voxtype doctor checks it."
-          color: root.dim
-          font.family: Style.font.family
-          font.pixelSize: Style.font.caption
-          wrapMode: Text.WordWrap
-        }
+          Column {
+            id: entry
+            required property var modelData
+            readonly property string pid: String(modelData.id)
+            readonly property bool configured: modelData.configured === true
+            readonly property bool missingKey: String(modelData.keyState) === "missing"
+            readonly property bool settingsOpen: entry.configured || root.openSettings[entry.pid] === true
+            readonly property bool keyHelpOpen: root.openKeyHelp[entry.pid] === true
+              || (entry.configured && entry.missingKey)
+            readonly property var settingsKeys: modelData.settingsKeys || []
 
-        Item {
-          visible: root.configuredProvider !== null && root.configuredProvider.kind !== "custom"
-            && root.configuredProvider.engine !== "soniox"
-          width: parent.width
-          implicitHeight: Math.max(keyCommandText.implicitHeight, copyKeyCommand.implicitHeight)
+            width: parent.width
+            spacing: Style.spacing.xxs
 
-          TextEdit {
-            id: keyCommandText
-            objectName: "keyCommand"
-            anchors.left: parent.left
-            anchors.right: copyKeyCommand.left
-            anchors.rightMargin: Style.spacing.controlGap
-            anchors.verticalCenter: parent.verticalCenter
-            readOnly: true
-            selectByMouse: true
-            wrapMode: TextEdit.WrapAnywhere
-            text: root.configuredProvider ? root.keyCommand(root.configuredProvider) : ""
-            color: ShellTheme.Color.foreground
-            selectionColor: Util.alpha(ShellTheme.Color.accent, 0.35)
-            font.family: Style.font.family
-            font.pixelSize: Style.font.caption
+            CursorSurface {
+              id: providerRow
+              objectName: "provider:" + entry.pid
+              width: parent.width
+              implicitHeight: Math.max(Style.space(38), providerText.implicitHeight + Style.spacing.controlGap)
+              height: implicitHeight
+              current: entry.configured
+              hasCursor: !entry.configured && (rowMouse.containsMouse || providerRow.activeFocus)
+              foreground: ShellTheme.Color.foreground
+              activeFocusOnTab: true
+
+              function choose() {
+                if (!entry.configured && !root.busy) root.useRequested(entry.modelData)
+              }
+
+              onActiveFocusChanged: if (activeFocus) root.revealRequested(providerRow)
+              Keys.onReturnPressed: providerRow.choose()
+              Keys.onEnterPressed: providerRow.choose()
+              Keys.onSpacePressed: providerRow.choose()
+
+              // The whole row is the switch. The buttons on the right sit
+              // above it, so they keep their own clicks.
+              MouseArea {
+                id: rowMouse
+                anchors.fill: parent
+                hoverEnabled: true
+                cursorShape: entry.configured ? Qt.ArrowCursor : Qt.PointingHandCursor
+                onClicked: providerRow.choose()
+              }
+
+              Column {
+                id: providerText
+                anchors.left: parent.left
+                anchors.leftMargin: Style.spacing.controlPaddingX
+                anchors.right: providerActions.left
+                anchors.rightMargin: Style.spacing.controlGap
+                anchors.verticalCenter: parent.verticalCenter
+                spacing: 0
+
+                Text {
+                  width: parent.width
+                  text: String(entry.modelData.label)
+                  color: ShellTheme.Color.foreground
+                  font.family: Style.font.family
+                  font.pixelSize: Style.font.body
+                  font.bold: entry.configured
+                  elide: Text.ElideRight
+                }
+
+                Text {
+                  objectName: "providerFacts:" + entry.pid
+                  width: parent.width
+                  visible: text !== ""
+                  text: root.facts(entry.modelData)
+                  color: root.dim
+                  font.family: Style.font.family
+                  font.pixelSize: Style.font.caption
+                  elide: Text.ElideRight
+                }
+
+                Text {
+                  objectName: "providerKey:" + entry.pid
+                  width: parent.width
+                  visible: text !== ""
+                  text: String(entry.modelData.keyText || "")
+                  color: entry.missingKey ? ShellTheme.Color.urgent : root.dim
+                  font.family: Style.font.family
+                  font.pixelSize: Style.font.caption
+                  elide: Text.ElideRight
+                }
+              }
+
+              Row {
+                id: providerActions
+                anchors.right: parent.right
+                anchors.rightMargin: Style.spacing.controlPaddingX
+                anchors.verticalCenter: parent.verticalCenter
+                spacing: Style.spacing.controlGap
+
+                Button {
+                  objectName: "addKey:" + entry.pid
+                  anchors.verticalCenter: parent.verticalCenter
+                  visible: String(entry.modelData.keyState) !== "ok"
+                  text: entry.missingKey ? "Add key" : "Key"
+                  iconText: "󰌆"
+                  bordered: true
+                  selected: entry.keyHelpOpen
+                  tooltipText: "Where the API key for " + entry.modelData.label + " goes"
+                  onClicked: root.openKeyHelp = root.toggled(root.openKeyHelp, entry.pid)
+                }
+
+                Button {
+                  objectName: "providerSettings:" + entry.pid
+                  anchors.verticalCenter: parent.verticalCenter
+                  visible: !entry.configured && entry.settingsKeys.length > 0
+                  text: "Settings"
+                  bordered: true
+                  selected: entry.settingsOpen
+                  tooltipText: "Change " + entry.modelData.label + "'s settings without switching to it"
+                  onClicked: root.openSettings = root.toggled(root.openSettings, entry.pid)
+                }
+
+                Text {
+                  objectName: "providerCurrent:" + entry.pid
+                  anchors.verticalCenter: parent.verticalCenter
+                  visible: entry.configured
+                  text: "current"
+                  color: ShellTheme.Color.accent
+                  font.family: Style.font.family
+                  font.pixelSize: Style.font.caption
+                  font.bold: true
+                }
+              }
+            }
+
+            // Where the key goes.
+            Column {
+              objectName: "keyHelp:" + entry.pid
+              visible: entry.keyHelpOpen
+              width: parent.width
+              leftPadding: Style.spacing.controlPaddingX
+              spacing: Style.spacing.xxs
+
+              Text {
+                width: parent.width - parent.leftPadding
+                text: root.keyHelpText(entry.modelData)
+                color: root.dim
+                font.family: Style.font.family
+                font.pixelSize: Style.font.caption
+                wrapMode: Text.WordWrap
+              }
+
+              Item {
+                visible: root.hasKeyFile(entry.modelData)
+                width: parent.width - parent.leftPadding
+                implicitHeight: Math.max(keyCommandText.implicitHeight, copyKeyCommand.implicitHeight)
+
+                TextEdit {
+                  id: keyCommandText
+                  objectName: "keyCommand:" + entry.pid
+                  anchors.left: parent.left
+                  anchors.right: copyKeyCommand.left
+                  anchors.rightMargin: Style.spacing.controlGap
+                  anchors.verticalCenter: parent.verticalCenter
+                  readOnly: true
+                  selectByMouse: true
+                  wrapMode: TextEdit.WrapAnywhere
+                  text: root.keyCommand(entry.modelData)
+                  color: ShellTheme.Color.foreground
+                  selectionColor: Util.alpha(ShellTheme.Color.accent, 0.35)
+                  font.family: Style.font.family
+                  font.pixelSize: Style.font.caption
+                }
+
+                Button {
+                  id: copyKeyCommand
+                  objectName: "copyKeyCommand:" + entry.pid
+                  anchors.right: parent.right
+                  anchors.verticalCenter: parent.verticalCenter
+                  text: "Copy"
+                  iconText: "󰆏"
+                  bordered: true
+                  onClicked: root.copyRequested(keyCommandText.text, "key:" + entry.pid)
+                }
+              }
+
+              Text {
+                visible: root.copyNotice !== "" && root.copyNoticeToken === "key:" + entry.pid
+                width: parent.width - parent.leftPadding
+                text: root.copyNotice
+                color: root.dim
+                font.family: Style.font.family
+                font.pixelSize: Style.font.caption
+                wrapMode: Text.WordWrap
+              }
+            }
+
+            // The provider's own settings, inline.
+            Column {
+              objectName: "providerSettingsRows:" + entry.pid
+              visible: entry.settingsOpen && entry.settingsKeys.length > 0
+              width: parent.width
+              leftPadding: Style.spacing.lg
+              spacing: Style.spacing.md
+
+              Repeater {
+                model: entry.settingsOpen ? entry.settingsKeys : []
+
+                SettingDelegate {
+                  required property var modelData
+                  width: parent.width - parent.leftPadding
+                  spec: modelData
+                  choices: root.choicesFor(String(modelData.key))
+                  errorText: root.errors[String(modelData.key)] || ""
+                  onSetRequested: function(key, value) { root.setRequested(key, value) }
+                  onUnsetRequested: function(key) { root.unsetRequested(key) }
+                  onEditorFocusChanged: function(active) { root.editorFocusChanged(active) }
+                }
+              }
+            }
           }
-
-          Button {
-            id: copyKeyCommand
-            objectName: "copyKeyCommand"
-            anchors.right: parent.right
-            anchors.verticalCenter: parent.verticalCenter
-            text: "Copy"
-            iconText: "󰆏"
-            bordered: true
-            onClicked: root.copyRequested(keyCommandText.text, "key")
-          }
-        }
-
-        Text {
-          visible: root.copyNotice !== ""
-          width: parent.width
-          text: root.copyNotice
-          color: root.dim
-          font.family: Style.font.family
-          font.pixelSize: Style.font.caption
-          wrapMode: Text.WordWrap
         }
       }
     }
   }
+
+  // Which Copy the notice is about; the panel sets it with the notice.
+  property string copyNoticeToken: ""
 }

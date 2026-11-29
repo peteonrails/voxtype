@@ -151,14 +151,27 @@ picks which setup the section edits. Editing a setup never switches to it:
   had, limited to local engines. Use on a model sets the local setup's
   model. While Cloud is in use, the panel puts the source back on Cloud after
   `config select-model`, which would otherwise move dictation to Local.
-- **Cloud setup** lists the cloud engines this voxtype knows (from the
-  schema's `dictation.cloud_engine` choices), the Whisper remote presets when
-  the schema has `whisper.remote_provider`, and any other OpenAI-compatible
-  server. Each row shows where its API key comes from, as `voxtype info
-  engines --json` reports it. Use writes `dictation.cloud_engine` (and
-  `whisper.remote_provider` for a preset). For the provider in use, the card
-  says where voxtype looks for the key and offers a command to save it,
-  with a Copy button. The panel never reads or writes a key.
+- **Cloud setup** lists every cloud provider this voxtype reports: each
+  `voxtype info engines --json` entry whose location is cloud (a build
+  without an engine does not list it), then the Whisper remote presets when
+  the schema has `whisper.remote_provider`, then any other OpenAI-compatible
+  server. Each row shows the provider's name, its model, whether it streams
+  (text appears while you speak) or works in batch (text arrives when you
+  stop), and where its API key comes from. Model and streaming come from
+  `info engines` when it reports them, else from the engine's own `model`,
+  `streaming` or `mode` setting, and are left out otherwise.
+- One click (or Enter on a focused row) makes a provider the cloud setup:
+  `config set dictation.cloud_engine <engine>`, plus `whisper.remote_provider`
+  for a preset. It never flips dictation to Cloud. The current provider's own
+  settings open under its row; any other provider's open with its Settings
+  button. Each provider keeps its own config table, so switching away and back
+  loses nothing.
+- A provider without a usable key shows **Add key**, which says where the key
+  goes (`~/.config/voxtype/keys/<id>`, mode 0600, or the
+  `VOXTYPE_<ID>_API_KEY` variable) and offers a command to save it, with a
+  Copy button. The panel never reads or writes a key.
+- A switcher beside the flipper picks the cloud provider without opening the
+  cloud setup.
 
 Choosing Cloud on the flipper with no cloud provider set up writes nothing.
 It opens the cloud setup, and the provider picked next is also made the
