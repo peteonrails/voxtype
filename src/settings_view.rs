@@ -1,0 +1,1693 @@
+//! What the GTK settings window shows, worked out from
+//! `voxtype config schema --json` with no GTK in sight.
+//!
+//! The window (`voxtype-meetings-gtk4 --settings`) is the third renderer of
+//! the config schema, after `voxtype configure` and the Omarchy panel. It
+//! reads the schema from the `voxtype` CLI it ships beside, because that CLI
+//! (not the window's own build) knows which engines and features are
+//! compiled, and it writes every change back through `voxtype config
+//! set|unset`. Everything here is the pure part of that: which control a key
+//! gets, which keys a page shows, when a restart is owed, the local and
+//! cloud setups, profiles and the first-run choice. The wording matches the
+//! Omarchy panel's, so the two surfaces read the same.
+
+use std::collections::BTreeMap;
+
+use serde_json::Value as Json;
+
+/// The section the window adds after Engine for `[profiles.<name>]`.
+pub const PROFILES_SECTION: &str = "Profiles";
+
+/// Keys the Engine page draws in its own cards rather than as form rows,
+/// once the CLI knows the local and cloud setups.
+pub const SETUP_KEYS: [&str; 4] = [
+    "engine",
+    "dictation.source",
+    "dictation.local_engine",
+    "dictation.cloud_engine",
+];
+
+/// One entry of the schema's `keys` array.
+#[derive(Debug, Clone, PartialEq)]
+pub struct KeyEntry {
+    pub key: String,
+    /// The schema's `type` tag: bool, int, float, string, enum,
+    /// dynamic_enum or map_string.
+    pub ty: String,
+    pub label: String,
+    pub description: String,
+    pub section: String,
+    /// The value in effect.
+    pub value: Json,
+    /// What config.toml literally says, or null when the file leaves it out.
+    pub file_value: Json,
+    pub engine: Option<String>,
+    pub compiled: bool,
+    pub restart_required: bool,
+    pub onnx_model_only: bool,
+    pub notice: Option<String>,
+    pub choices: Vec<String>,
+    pub open: bool,
+    pub min: Option<f64>,
+    pub max: Option<f64>,
+    pub source: Option<String>,
+}
+
+/// A `[profiles.<name>]` table, as far as the window edits it.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Profile {
+    pub engine: Option<String>,
+    pub model: Option<String>,
+    pub language: Option<String>,
+    pub streaming: Option<bool>,
+}
+
+/// The parsed schema document.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Schema {
+    pub keys: Vec<KeyEntry>,
+    pub profiles: BTreeMap<String, Profile>,
+    pub config_path: String,
+    /// The engine in effect.
+    pub engine: String,
+    pub daemon_version_differs: bool,
+    pub daemon_version_label: String,
+}
+
+fn str_of(v: &Json, key: &str) -> String {
+    v.get(key)
+        .and_then(Json::as_str)
+        .unwrap_or_default()
+        .to_string()
+}
+
+fn opt_str(v: &Json, key: &str) -> Option<String> {
+    v.get(key)
+        .and_then(Json::as_str)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
+impl Schema {
+    /// Parse `voxtype config schema --json`. Entries that are not objects
+    /// or have no key are skipped; a field a newer CLI adds is ignored.
+    pub fn parse(doc: &Json) -> Result<Self, String> {
+        let keys = doc
+            .get("keys")
+            .and_then(Json::as_array)
+            .ok_or("The schema has no keys. Is this voxtype too old for the settings window?")?;
+        let keys = keys
+            .iter()
+            .filter(|k| k.get("key").and_then(Json::as_str).is_some())
+            .map(|k| KeyEntry {
+                key: str_of(k, "key"),
+                ty: str_of(k, "type"),
+                label: str_of(k, "label"),
+                description: str_of(k, "description"),
+                section: opt_str(k, "section").unwrap_or_else(|| "Advanced".into()),
+                value: k.get("value").cloned().unwrap_or(Json::Null),
+                file_value: k.get("file_value").cloned().unwrap_or(Json::Null),
+                engine: opt_str(k, "engine"),
+                compiled: k.get("compiled").and_then(Json::as_bool).unwrap_or(true),
+                restart_required: k
+                    .get("restart_required")
+                    .and_then(Json::as_bool)
+                    .unwrap_or(true),
+                onnx_model_only: k
+                    .get("onnx_model_only")
+                    .and_then(Json::as_bool)
+                    .unwrap_or(false),
+                notice: opt_str(k, "notice"),
+                choices: k
+                    .get("choices")
+                    .and_then(Json::as_array)
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(|c| c.as_str().map(str::to_string))
+                            .collect()
+                    })
+                    .unwrap_or_default(),
+                open: k.get("open").and_then(Json::as_bool).unwrap_or(false),
+                min: k.get("min").and_then(Json::as_f64),
+                max: k.get("max").and_then(Json::as_f64),
+                source: opt_str(k, "source"),
+            })
+            .collect();
+        let profiles = doc
+            .get("profiles")
+            .and_then(Json::as_object)
+            .map(|m| {
+                m.iter()
+                    .map(|(name, p)| {
+                        (
+                            name.clone(),
+                            Profile {
+                                engine: opt_str(p, "engine"),
+                                model: opt_str(p, "model"),
+                                language: opt_str(p, "language"),
+                                streaming: p.get("streaming").and_then(Json::as_bool),
+                            },
+                        )
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        Ok(Schema {
+            keys,
+            profiles,
+            config_path: str_of(doc, "config_path"),
+            engine: str_of(doc, "engine"),
+            daemon_version_differs: doc
+                .get("daemon_version_differs")
+                .and_then(Json::as_bool)
+                .unwrap_or(false),
+            daemon_version_label: str_of(doc, "daemon_version_label"),
+        })
+    }
+
+    pub fn key(&self, key: &str) -> Option<&KeyEntry> {
+        self.keys.iter().find(|k| k.key == key)
+    }
+
+    /// A key's value in effect as text, "" when unset.
+    pub fn value_text(&self, key: &str) -> String {
+        self.key(key)
+            .map(|k| json_text(&k.value))
+            .unwrap_or_default()
+    }
+
+    /// The model key for `engine`: its `models` picker.
+    pub fn model_key_for(&self, engine: &str) -> Option<&KeyEntry> {
+        self.keys.iter().find(|k| {
+            k.ty == "dynamic_enum"
+                && k.source.as_deref() == Some("models")
+                && k.engine.as_deref() == Some(engine)
+        })
+    }
+
+    /// Whether this CLI knows the local and cloud setups.
+    pub fn setup_mode(&self) -> bool {
+        self.key("dictation.source").is_some()
+    }
+
+    /// The window's pages, in the order `voxtype configure` lists them
+    /// (a section a newer CLI adds goes last), with Profiles after Engine
+    /// once the CLI knows the setups.
+    pub fn sections(&self) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        for k in &self.keys {
+            if k.compiled && k.ty != "map_string" && !out.contains(&k.section) {
+                out.push(k.section.clone());
+            }
+        }
+        let rank = |s: &String| {
+            crate::config::schema::SECTIONS
+                .iter()
+                .position(|known| known == s)
+                .unwrap_or(usize::MAX)
+        };
+        out.sort_by_key(rank);
+        if self.setup_mode() {
+            let at = out.iter().position(|s| s == "Engine").map_or(0, |p| p + 1);
+            out.insert(at, PROFILES_SECTION.into());
+        }
+        out
+    }
+}
+
+/// A JSON scalar as text: "" for null, `true`/`false`, numbers as written.
+pub fn json_text(v: &Json) -> String {
+    match v {
+        Json::Null => String::new(),
+        Json::String(s) => s.clone(),
+        Json::Bool(b) => b.to_string(),
+        Json::Number(n) => n.to_string(),
+        other => other.to_string(),
+    }
+}
+
+// ------------------------------------------------------------ controls
+
+/// The widget a key gets.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Control {
+    Switch,
+    Int {
+        min: i64,
+        max: i64,
+    },
+    Float {
+        min: f64,
+        max: f64,
+        digits: u32,
+    },
+    /// Free text; `secret` hides what is typed (API keys).
+    Text {
+        secret: bool,
+    },
+    /// A list to pick from; `open` also takes a typed value.
+    Choice {
+        choices: Vec<String>,
+        open: bool,
+    },
+    /// Options found at runtime through `voxtype info <source> --json`
+    /// (models, devices, styles), always also taking a typed value.
+    Dynamic {
+        source: String,
+    },
+    /// Not a row: a map such as the replacements table.
+    None,
+}
+
+/// Digits a float spin button shows for a range.
+pub fn float_digits(min: f64, max: f64) -> u32 {
+    let span = max - min;
+    if span <= 1.0 {
+        2
+    } else if span <= 100.0 {
+        1
+    } else {
+        0
+    }
+}
+
+/// The control for a key, from its schema type.
+pub fn control_for(entry: &KeyEntry) -> Control {
+    match entry.ty.as_str() {
+        "bool" => Control::Switch,
+        "int" => Control::Int {
+            min: entry.min.unwrap_or(i64::MIN as f64) as i64,
+            max: entry.max.unwrap_or(i64::MAX as f64) as i64,
+        },
+        "float" => {
+            let (min, max) = (entry.min.unwrap_or(0.0), entry.max.unwrap_or(1.0));
+            Control::Float {
+                min,
+                max,
+                digits: float_digits(min, max),
+            }
+        }
+        "enum" => Control::Choice {
+            choices: entry.choices.clone(),
+            open: entry.open,
+        },
+        // The engine lists come with their choices and are closed.
+        "dynamic_enum" if !entry.choices.is_empty() => Control::Choice {
+            choices: entry.choices.clone(),
+            open: entry.open,
+        },
+        "dynamic_enum" => Control::Dynamic {
+            source: entry.source.clone().unwrap_or_default(),
+        },
+        "map_string" => Control::None,
+        _ => Control::Text {
+            secret: is_secret(&entry.key),
+        },
+    }
+}
+
+/// Keys whose value is a credential: shown as dots, never echoed.
+pub fn is_secret(key: &str) -> bool {
+    let field = key.rsplit('.').next().unwrap_or(key);
+    field.ends_with("api_key") || field.ends_with("token") || field.ends_with("secret")
+}
+
+/// What a row's edit sends to the CLI.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Write {
+    /// `voxtype config set <key> <value>`
+    Set(String),
+    /// `voxtype config unset <key>`: back to the default.
+    Unset,
+}
+
+/// Turn what was typed or picked into a write, or say why it can't be.
+/// Empty text unsets: an empty value is never a useful setting, and the
+/// CLI rejects one for most keys.
+pub fn write_for(control: &Control, raw: &str) -> Result<Write, String> {
+    let raw = raw.trim();
+    match control {
+        Control::Switch => match raw {
+            "true" | "false" => Ok(Write::Set(raw.into())),
+            _ => Err("Choose on or off.".into()),
+        },
+        Control::Int { min, max } => {
+            if raw.is_empty() {
+                return Ok(Write::Unset);
+            }
+            let n: i64 = raw
+                .parse()
+                .map_err(|_| "Enter a whole number.".to_string())?;
+            if n < *min || n > *max {
+                return Err(format!("Enter a number from {min} to {max}."));
+            }
+            Ok(Write::Set(n.to_string()))
+        }
+        Control::Float { min, max, digits } => {
+            if raw.is_empty() {
+                return Ok(Write::Unset);
+            }
+            let n: f64 = raw.parse().map_err(|_| "Enter a number.".to_string())?;
+            if !n.is_finite() || n < *min || n > *max {
+                return Err(format!("Enter a number from {min} to {max}."));
+            }
+            Ok(Write::Set(format_float(n, *digits)))
+        }
+        Control::Choice { choices, open } => {
+            if raw.is_empty() {
+                return Ok(Write::Unset);
+            }
+            if !open && !choices.iter().any(|c| c == raw) {
+                return Err(format!("Choose one of: {}.", choices.join(", ")));
+            }
+            Ok(Write::Set(raw.into()))
+        }
+        Control::Dynamic { .. } | Control::Text { .. } => {
+            if raw.is_empty() {
+                Ok(Write::Unset)
+            } else {
+                Ok(Write::Set(raw.into()))
+            }
+        }
+        Control::None => Err("This setting is edited elsewhere.".into()),
+    }
+}
+
+/// A float as the CLI expects it, without spin-button noise such as
+/// `0.30000000000000004`.
+pub fn format_float(n: f64, digits: u32) -> String {
+    let s = format!("{:.*}", digits as usize, n);
+    if s.contains('.') {
+        let s = s.trim_end_matches('0').trim_end_matches('.');
+        s.to_string()
+    } else {
+        s
+    }
+}
+
+// ------------------------------------------------------------ the setups
+
+/// Which setup the Engine page is editing. Editing never switches to it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SetupView {
+    Local,
+    Cloud,
+}
+
+impl SetupView {
+    pub fn name(self) -> &'static str {
+        match self {
+            SetupView::Local => "local",
+            SetupView::Cloud => "cloud",
+        }
+    }
+}
+
+/// The local and cloud setups as the schema reports them.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Dictation {
+    pub setup_mode: bool,
+    /// "local" or "cloud".
+    pub source: String,
+    pub local_engine: String,
+    pub cloud_engine: String,
+    /// The engine in effect (the legacy key's meaning without setups).
+    pub engine: String,
+    /// Whether config.toml has a `[dictation]` table yet.
+    pub table_written: bool,
+}
+
+impl Dictation {
+    pub fn from_schema(schema: &Schema) -> Self {
+        let setup_mode = schema.setup_mode();
+        let file = |k: &str| schema.key(k).is_some_and(|e| !e.file_value.is_null());
+        Dictation {
+            setup_mode,
+            source: if setup_mode && schema.value_text("dictation.source") == "cloud" {
+                "cloud".into()
+            } else {
+                "local".into()
+            },
+            local_engine: schema.value_text("dictation.local_engine"),
+            cloud_engine: schema.value_text("dictation.cloud_engine"),
+            engine: schema.engine.clone(),
+            table_written: file("dictation.source")
+                || file("dictation.local_engine")
+                || file("dictation.cloud_engine"),
+        }
+    }
+
+    /// The engine the local setup edits. With no local engine set, Local
+    /// runs Whisper (it never borrows the cloud engine).
+    pub fn local_setup_engine(&self) -> String {
+        if !self.setup_mode {
+            self.engine.clone()
+        } else if self.local_engine.is_empty() {
+            "whisper".into()
+        } else {
+            self.local_engine.clone()
+        }
+    }
+
+    /// The engine whose settings the cloud setup shows: Whisper for remote.
+    pub fn cloud_key_engine(&self) -> String {
+        if self.cloud_engine == "remote" {
+            "whisper".into()
+        } else {
+            self.cloud_engine.clone()
+        }
+    }
+
+    /// Cloud is chosen but nothing is set up, so dictation stays local.
+    pub fn cloud_falls_back(&self) -> bool {
+        self.source == "cloud" && self.cloud_engine.is_empty()
+    }
+
+    /// Whether a setup's tile carries the IN USE badge.
+    pub fn in_use(&self, view: SetupView) -> bool {
+        match view {
+            SetupView::Local => self.source == "local" || self.cloud_falls_back(),
+            SetupView::Cloud => self.source == "cloud" && !self.cloud_engine.is_empty(),
+        }
+    }
+
+    /// The line under DICTATION SOURCE.
+    pub fn status_text(&self, local_title: &str, cloud_title: &str) -> String {
+        if self.cloud_falls_back() {
+            return "Cloud is selected, but no cloud provider is set up, so dictation stays \
+                    local. Pick one under Cloud setup."
+                .into();
+        }
+        let (using, what) = if self.source == "cloud" {
+            ("Cloud", cloud_title)
+        } else {
+            ("Local", local_title)
+        };
+        let what = if what.is_empty() {
+            String::new()
+        } else {
+            format!(" ({what})")
+        };
+        format!(
+            "Dictation uses {using}{what}. A profile can use the other setup from its own shortcut."
+        )
+    }
+
+    /// The setup a new profile starts on: the one plain dictation is not
+    /// using, since a second shortcut for the other setup is the common case.
+    pub fn new_profile_engine(&self) -> &'static str {
+        if self.source == "cloud" && !self.cloud_engine.is_empty() {
+            "local"
+        } else {
+            "cloud"
+        }
+    }
+}
+
+/// An engine's name for people.
+pub fn engine_label(name: &str) -> String {
+    match name {
+        "" => String::new(),
+        "remote" => "OpenAI-compatible server".into(),
+        "gguf" => "GGUF".into(),
+        _ => name
+            .parse::<crate::config::TranscriptionEngine>()
+            .map(|e| e.info().display_name.to_string())
+            .unwrap_or_else(|_| {
+                let mut c = name.chars();
+                c.next()
+                    .map(|f| f.to_uppercase().collect::<String>() + c.as_str())
+                    .unwrap_or_default()
+            }),
+    }
+}
+
+/// Whether a key shows on a page.
+///
+/// `view` is the setup being edited on the Engine page (setup mode only);
+/// elsewhere per-engine keys follow the engine in effect.
+pub fn key_visible(
+    schema: &Schema,
+    dictation: &Dictation,
+    entry: &KeyEntry,
+    view: Option<SetupView>,
+) -> bool {
+    if !entry.compiled || entry.ty == "map_string" {
+        return false;
+    }
+    let engine_page = view.is_some() && dictation.setup_mode;
+    if engine_page && SETUP_KEYS.contains(&entry.key.as_str()) {
+        return false;
+    }
+    if let Some(engine) = &entry.engine {
+        let key_engine = match view {
+            Some(SetupView::Local) if dictation.setup_mode => dictation.local_setup_engine(),
+            Some(SetupView::Cloud) if dictation.setup_mode => dictation.cloud_key_engine(),
+            _ => schema.engine.clone(),
+        };
+        if *engine != key_engine {
+            return false;
+        }
+        // Whisper's table holds both setups when the cloud one is remote:
+        // the cloud setup shows the remote_* keys, the local setup the rest.
+        if engine == "whisper" && engine_page {
+            let remote_key = entry.key.starts_with("whisper.remote_");
+            if (view == Some(SetupView::Cloud)) != remote_key {
+                return false;
+            }
+        }
+        // A GGUF model carries its own architecture, so ONNX-only keys do
+        // nothing for it.
+        if entry.onnx_model_only {
+            let model = schema
+                .model_key_for(engine)
+                .map(|k| json_text(&k.value))
+                .unwrap_or_default();
+            if model.to_ascii_lowercase().ends_with(".gguf") {
+                return false;
+            }
+        }
+    } else if engine_page && view == Some(SetupView::Cloud) {
+        // Engine-wide keys (GPU isolation, loading) belong to the local setup.
+        return false;
+    }
+    true
+}
+
+/// The rows of a page, or of a search across every page.
+pub fn visible_keys<'a>(
+    schema: &'a Schema,
+    dictation: &Dictation,
+    section: &str,
+    view: Option<SetupView>,
+    query: &str,
+) -> Vec<&'a KeyEntry> {
+    let query = query.trim().to_lowercase();
+    schema
+        .keys
+        .iter()
+        .filter(|k| {
+            if query.is_empty() {
+                k.section == section && key_visible(schema, dictation, k, view)
+            } else {
+                key_visible(schema, dictation, k, None)
+                    && [&k.key, &k.label, &k.description, &k.section]
+                        .iter()
+                        .any(|s| s.to_lowercase().contains(&query))
+            }
+        })
+        .collect()
+}
+
+// ------------------------------------------------------------ restart
+
+/// What config.toml said, for every key that needs a restart, when the
+/// running voxtype last read it (the window opening, or the window
+/// restarting voxtype).
+pub fn restart_baseline(schema: &Schema) -> BTreeMap<String, Json> {
+    schema
+        .keys
+        .iter()
+        .filter(|k| k.restart_required)
+        .map(|k| (k.key.clone(), k.file_value.clone()))
+        .collect()
+}
+
+/// Labels of the settings changed since `baseline` that need a restart.
+///
+/// The legacy `engine` key counts on its own only while config.toml has no
+/// `[dictation]` table: with one, writes to the setups keep `engine` in step
+/// with the active engine, and the daemon reads the setups before each
+/// recording. That includes the write that creates the table.
+pub fn restart_changes(baseline: &BTreeMap<String, Json>, schema: &Schema) -> Vec<String> {
+    let dictation = Dictation::from_schema(schema);
+    schema
+        .keys
+        .iter()
+        .filter(|k| k.restart_required)
+        .filter(|k| !(k.key == "engine" && dictation.table_written))
+        .filter(|k| baseline.get(&k.key).unwrap_or(&Json::Null) != &k.file_value)
+        .map(|k| {
+            if k.label.is_empty() {
+                k.key.clone()
+            } else {
+                k.label.clone()
+            }
+        })
+        .collect()
+}
+
+/// The banner line for pending restart changes.
+pub fn restart_banner(changes: &[String]) -> String {
+    match changes {
+        [] => String::new(),
+        [one] => format!("{one} changes when voxtype restarts."),
+        many => format!(
+            "{} and {} change when voxtype restarts.",
+            many[..many.len() - 1].join(", "),
+            many[many.len() - 1]
+        ),
+    }
+}
+
+// ------------------------------------------------------------ cloud providers
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProviderKind {
+    /// A cloud engine (Soniox, ...).
+    Engine,
+    /// A Whisper remote preset (Groq, OpenAI, ...).
+    Preset,
+    /// Any other OpenAI-compatible server.
+    Custom,
+}
+
+/// One row of the cloud setup's provider list.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Provider {
+    pub id: String,
+    pub kind: ProviderKind,
+    /// The `dictation.cloud_engine` value it writes.
+    pub engine: String,
+    /// The `whisper.remote_provider` value it writes, for a preset.
+    pub preset: String,
+    pub label: String,
+    pub compiled: bool,
+    pub key_text: String,
+    pub key_missing: bool,
+    pub configured: bool,
+}
+
+fn preset_label(id: &str) -> String {
+    match id {
+        "groq" => "Groq".into(),
+        "openai" => "OpenAI".into(),
+        "together" => "Together AI".into(),
+        "mistral" => "Mistral".into(),
+        other => engine_label(other),
+    }
+}
+
+/// The providers, from the schema's cloud engine list (so a new cloud
+/// engine appears without work here) and, for `remote`, the Whisper remote
+/// presets.
+///
+/// `compiled` and `credentials` come from `voxtype info engines --json`;
+/// `None` means the CLI did not say.
+pub fn cloud_providers(
+    schema: &Schema,
+    compiled: &dyn Fn(&str) -> Option<bool>,
+    credentials: &dyn Fn(&str) -> Option<String>,
+) -> Vec<Provider> {
+    if !schema.setup_mode() {
+        return Vec::new();
+    }
+    let cloud = schema.value_text("dictation.cloud_engine");
+    let presets = schema
+        .key("whisper.remote_provider")
+        .map(|k| k.choices.clone())
+        .unwrap_or_default();
+    let preset = schema.value_text("whisper.remote_provider");
+    let mut out = Vec::new();
+    let choices = schema
+        .key("dictation.cloud_engine")
+        .map(|k| k.choices.clone())
+        .unwrap_or_default();
+    for name in choices {
+        if name != "remote" {
+            let text = credentials(&name).unwrap_or_default();
+            let (key_text, key_missing) = if text.is_empty() {
+                ("voxtype doctor checks the API key".to_string(), false)
+            } else {
+                let missing =
+                    text.to_ascii_lowercase().starts_with("no ") || text.eq_ignore_ascii_case("no");
+                (text, missing)
+            };
+            out.push(Provider {
+                id: name.clone(),
+                kind: ProviderKind::Engine,
+                engine: name.clone(),
+                preset: String::new(),
+                label: engine_label(&name),
+                compiled: compiled(&name) != Some(false),
+                key_text,
+                key_missing,
+                configured: cloud == name,
+            });
+            continue;
+        }
+        for id in &presets {
+            let env = format!("VOXTYPE_{}_API_KEY", id.to_uppercase());
+            out.push(Provider {
+                id: format!("remote:{id}"),
+                kind: ProviderKind::Preset,
+                engine: "remote".into(),
+                preset: id.clone(),
+                label: format!("{} (Whisper API)", preset_label(id)),
+                compiled: true,
+                key_text: format!("Key from {env} or ~/.config/voxtype/keys/{id}"),
+                key_missing: false,
+                configured: cloud == "remote" && preset == *id,
+            });
+        }
+        out.push(Provider {
+            id: "remote".into(),
+            kind: ProviderKind::Custom,
+            engine: "remote".into(),
+            preset: String::new(),
+            label: if presets.is_empty() {
+                "OpenAI-compatible server".into()
+            } else {
+                "Another OpenAI-compatible server".into()
+            },
+            compiled: true,
+            key_text: "Your own server: its address and key are set once you pick it".into(),
+            key_missing: false,
+            configured: cloud == "remote" && (preset.is_empty() || !presets.contains(&preset)),
+        });
+    }
+    out
+}
+
+/// How to add a key for the provider in use. The window never handles a
+/// key: it says where voxtype looks, and offers a command to copy.
+#[derive(Debug, Clone, PartialEq)]
+pub struct KeyHelp {
+    pub heading: String,
+    pub text: String,
+    pub command: Option<String>,
+}
+
+fn key_id(p: &Provider) -> &str {
+    if p.kind == ProviderKind::Preset {
+        &p.preset
+    } else {
+        &p.engine
+    }
+}
+
+fn key_env(p: &Provider) -> String {
+    match p.kind {
+        ProviderKind::Custom => "VOXTYPE_WHISPER_API_KEY".into(),
+        _ if p.engine == "soniox" => "SONIOX_API_KEY".into(),
+        _ => format!(
+            "VOXTYPE_{}_API_KEY",
+            key_id(p)
+                .to_uppercase()
+                .chars()
+                .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+                .collect::<String>()
+        ),
+    }
+}
+
+pub fn key_help(p: &Provider) -> KeyHelp {
+    let heading = format!("API key for {}", p.label);
+    let file = format!("~/.config/voxtype/keys/{}", key_id(p));
+    if p.engine == "soniox" {
+        return KeyHelp {
+            heading,
+            text: "Set the API key in the Soniox settings below, or set SONIOX_API_KEY in the \
+                   voxtype service's environment. voxtype doctor checks it."
+                .into(),
+            command: None,
+        };
+    }
+    if p.kind == ProviderKind::Custom {
+        return KeyHelp {
+            heading,
+            text: format!(
+                "Point remote_api_key_file in the Whisper settings at a file holding the key, \
+                 or set {} in the voxtype service's environment. voxtype doctor checks it.",
+                key_env(p)
+            ),
+            command: None,
+        };
+    }
+    KeyHelp {
+        heading,
+        text: format!(
+            "Save the key in {file}, readable only by you, or set {} in the voxtype service's \
+             environment. To save it, run this in a terminal, paste the key, then press Ctrl+D. \
+             voxtype doctor checks it.",
+            key_env(p)
+        ),
+        command: Some(format!(
+            "mkdir -p ~/.config/voxtype/keys && (umask 077; cat > {file})"
+        )),
+    }
+}
+
+// ------------------------------------------------------------ profiles
+
+/// Why a profile name can't be used, or `None`. Bare TOML keys only, so the
+/// name needs no quoting on the command line or in config.toml.
+pub fn profile_name_problem(
+    name: &str,
+    profiles: &BTreeMap<String, Profile>,
+    except: &str,
+) -> Option<String> {
+    let n = name.trim();
+    if n.is_empty() {
+        return Some("Give the profile a name.".into());
+    }
+    if !n
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
+        return Some("Use letters, digits, - and _ only.".into());
+    }
+    if n != except && profiles.contains_key(n) {
+        return Some(format!("A profile named {n} already exists."));
+    }
+    None
+}
+
+/// The profile engine picker: follow the flipper, the two setups, then
+/// every engine this build has. `(value, label)`, "" meaning unset.
+pub fn profile_engine_options(
+    schema: &Schema,
+    dictation: &Dictation,
+    cloud_label: Option<&str>,
+    compiled: &dyn Fn(&str) -> Option<bool>,
+) -> Vec<(String, String)> {
+    let flipper = if dictation.source == "cloud" {
+        "Cloud"
+    } else {
+        "Local"
+    };
+    let mut out = vec![
+        (String::new(), format!("Follow the flipper ({flipper})")),
+        (
+            "local".into(),
+            format!("Local ({})", engine_label(&dictation.local_setup_engine())),
+        ),
+        (
+            "cloud".into(),
+            format!("Cloud ({})", cloud_label.unwrap_or("not set up")),
+        ),
+    ];
+    let names = ["dictation.local_engine", "dictation.cloud_engine"]
+        .iter()
+        .filter_map(|k| schema.key(k))
+        .flat_map(|k| k.choices.clone());
+    for name in names {
+        if name == "remote" || compiled(&name) != Some(false) {
+            let label = engine_label(&name);
+            out.push((name, label));
+        }
+    }
+    out
+}
+
+/// The engine whose models a profile's Model picker lists.
+pub fn profile_model_engine(dictation: &Dictation, value: &str) -> String {
+    match value {
+        "local" => dictation.local_setup_engine(),
+        "cloud" => dictation.cloud_key_engine(),
+        "" if dictation.source == "cloud" && !dictation.cloud_engine.is_empty() => {
+            dictation.cloud_key_engine()
+        }
+        "" => dictation.local_setup_engine(),
+        "remote" => String::new(),
+        other => other.to_string(),
+    }
+}
+
+/// The config key of one profile field.
+pub fn profile_key(name: &str, field: &str) -> String {
+    format!("profiles.{name}.{field}")
+}
+
+/// A Hyprland binding that already starts a profile.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Binding {
+    /// "SUPER CTRL + V"
+    pub keys: String,
+    /// "bindings.conf:12", relative to the Hyprland config directory.
+    pub place: String,
+}
+
+/// Profile bindings in `grep -rsHn -- --profile <hypr dir>` output
+/// (`path:line:text`). Commented lines are skipped. Both the hyprlang
+/// (`bind = MODS, KEY, exec, ...`) and Lua (`o.bind("MODS + KEY", ...)`)
+/// forms are read.
+pub fn profile_bindings(lines: &str, hypr_dir: &str) -> BTreeMap<String, Vec<Binding>> {
+    let dir = format!("{}/", hypr_dir.trim_end_matches('/'));
+    let mut found: BTreeMap<String, Vec<Binding>> = BTreeMap::new();
+    for line in lines.lines() {
+        let mut parts = line.splitn(3, ':');
+        let (Some(path), Some(num), Some(text)) = (parts.next(), parts.next(), parts.next()) else {
+            continue;
+        };
+        if num.parse::<u32>().is_err() {
+            continue;
+        }
+        let text = text.trim();
+        if text.starts_with('#') || text.starts_with("--") {
+            continue;
+        }
+        let Some(name) = profile_in(text) else {
+            continue;
+        };
+        let keys = hyprlang_keys(text)
+            .or_else(|| lua_keys(text))
+            .unwrap_or_else(|| "a binding".into());
+        let place = format!("{}:{num}", path.strip_prefix(&dir).unwrap_or(path));
+        found.entry(name).or_default().push(Binding { keys, place });
+    }
+    found
+}
+
+fn profile_in(text: &str) -> Option<String> {
+    let at = text.find("--profile")? + "--profile".len();
+    let rest = text[at..].trim_start_matches(['=', ' ', '"', '\'']);
+    let name: String = rest
+        .chars()
+        .take_while(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+        .collect();
+    (!name.is_empty()).then_some(name)
+}
+
+fn hyprlang_keys(text: &str) -> Option<String> {
+    let (head, rest) = text.split_once('=')?;
+    if !head.trim().starts_with("bind") {
+        return None;
+    }
+    let mut fields = rest.split(',');
+    let mods = fields.next()?.trim();
+    let key = fields.next()?.trim();
+    Some(if mods.is_empty() {
+        key.to_string()
+    } else {
+        format!("{mods} + {key}")
+    })
+}
+
+fn lua_keys(text: &str) -> Option<String> {
+    let at = text.find("bind(")? + "bind(".len();
+    let rest = &text[at..];
+    let quote = rest.chars().next().filter(|c| *c == '"' || *c == '\'')?;
+    let end = rest[1..].find(quote)?;
+    Some(rest[1..1 + end].to_string())
+}
+
+/// The desktop the window runs on, for shortcut advice.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Desktop {
+    Hyprland,
+    Gnome,
+    Kde,
+    Other,
+}
+
+/// `XDG_CURRENT_DESKTOP` (a colon list) and whether
+/// `HYPRLAND_INSTANCE_SIGNATURE` is set.
+pub fn desktop_from(current_desktop: &str, hyprland: bool) -> Desktop {
+    let names: Vec<String> = current_desktop
+        .split(':')
+        .map(|s| s.trim().to_ascii_lowercase())
+        .collect();
+    if hyprland || names.iter().any(|n| n == "hyprland") {
+        Desktop::Hyprland
+    } else if names
+        .iter()
+        .any(|n| n == "gnome" || n == "ubuntu" || n == "unity")
+    {
+        Desktop::Gnome
+    } else if names.iter().any(|n| n == "kde") {
+        Desktop::Kde
+    } else {
+        Desktop::Other
+    }
+}
+
+/// How to give a profile its own shortcut on this desktop.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ShortcutHelp {
+    pub text: String,
+    /// Text to copy: a binding, or the command to bind.
+    pub example: String,
+    /// The desktop's shortcut settings, to open with a button.
+    pub open_settings: Option<(String, Vec<String>)>,
+}
+
+pub fn start_command(name: &str) -> String {
+    format!("voxtype record start --profile {name}")
+}
+
+pub fn toggle_command(name: &str) -> String {
+    format!("voxtype record toggle --profile {name}")
+}
+
+/// Hyprland's push-to-talk binding for a profile, in the config language
+/// the user's Hyprland reads: Lua (`hyprland.lua`, with Omarchy's `o.bind`
+/// helper) or hyprlang.
+pub fn hyprland_example(name: &str, lua: bool) -> String {
+    if lua {
+        format!(
+            "o.bind(\"SUPER + CTRL + V\", \"Voxtype {name} (start)\", \"{}\")\n\
+             o.bind(\"SUPER + CTRL + V\", \"Voxtype {name} (stop)\", \"voxtype record stop\", {{ release = true }})",
+            start_command(name)
+        )
+    } else {
+        format!(
+            "bind = SUPER CTRL, V, exec, {}\nbindr = SUPER CTRL, V, exec, voxtype record stop",
+            start_command(name)
+        )
+    }
+}
+
+pub fn shortcut_help(desktop: Desktop, name: &str, hypr_lua: bool) -> ShortcutHelp {
+    match desktop {
+        Desktop::Hyprland => ShortcutHelp {
+            text: "Add a push-to-talk binding like this to your Hyprland config:".into(),
+            example: hyprland_example(name, hypr_lua),
+            open_settings: None,
+        },
+        Desktop::Gnome => ShortcutHelp {
+            text: "In Settings, open Keyboard, then View and Customize Shortcuts, then Custom \
+                   Shortcuts, and add one that runs this command. GNOME shortcuts fire once per \
+                   press, so the command toggles: press once to start, again to stop."
+                .into(),
+            example: toggle_command(name),
+            open_settings: Some((
+                "Open Keyboard Settings".into(),
+                vec!["gnome-control-center".into(), "keyboard".into()],
+            )),
+        },
+        Desktop::Kde => ShortcutHelp {
+            text: "In System Settings, open Keyboard, then Shortcuts, choose Add New, then \
+                   Command or Script, and give it this command. Press the shortcut once to \
+                   start and again to stop."
+                .into(),
+            example: toggle_command(name),
+            open_settings: Some((
+                "Open Shortcut Settings".into(),
+                vec!["systemsettings".into(), "kcm_keys".into()],
+            )),
+        },
+        Desktop::Other => ShortcutHelp {
+            text: "Bind a key in your desktop's shortcut settings to this command. It toggles: \
+                   press once to start, again to stop."
+                .into(),
+            example: toggle_command(name),
+            open_settings: None,
+        },
+    }
+}
+
+// ------------------------------------------------------------ first run
+
+/// The recommended model in `voxtype setup first-run --json`.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Recommended {
+    pub engine: String,
+    pub model: String,
+    pub download_bytes: u64,
+    pub reason: String,
+}
+
+/// `voxtype setup first-run --json`.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct FirstRun {
+    pub needs_choice: bool,
+    pub local_model_ready: bool,
+    pub cloud_configured: bool,
+    pub recommended: Option<Recommended>,
+}
+
+impl FirstRun {
+    pub fn parse(doc: &Json) -> Option<Self> {
+        let needs_choice = doc.get("needs_choice")?.as_bool()?;
+        Some(FirstRun {
+            needs_choice,
+            local_model_ready: doc
+                .get("local_model_ready")
+                .and_then(Json::as_bool)
+                .unwrap_or(false),
+            cloud_configured: doc
+                .get("cloud_configured")
+                .and_then(Json::as_bool)
+                .unwrap_or(false),
+            recommended: doc
+                .get("recommended")
+                .filter(|r| r.is_object())
+                .map(|r| Recommended {
+                    engine: str_of(r, "engine"),
+                    model: str_of(r, "model"),
+                    download_bytes: r.get("download_bytes").and_then(Json::as_u64).unwrap_or(0),
+                    reason: str_of(r, "reason"),
+                }),
+        })
+    }
+
+    /// The download card's title.
+    pub fn download_title(&self) -> String {
+        match &self.recommended {
+            Some(r) if !r.model.is_empty() => r.model.clone(),
+            _ => "The recommended model".into(),
+        }
+    }
+
+    /// The download card's detail line.
+    pub fn download_detail(&self) -> String {
+        let mut parts = Vec::new();
+        let mut why = String::new();
+        if let Some(r) = &self.recommended {
+            if !r.engine.is_empty() {
+                parts.push(engine_label(&r.engine));
+            }
+            if r.download_bytes > 0 {
+                parts.push(format_bytes(r.download_bytes));
+            }
+            if !r.reason.is_empty() {
+                why = format!("{} ", r.reason);
+            }
+        }
+        let head = if parts.is_empty() {
+            String::new()
+        } else {
+            format!("{}. ", parts.join(", "))
+        };
+        format!("{head}{why}Dictation runs on this computer, and your audio never leaves it.")
+    }
+}
+
+/// Bytes for people: 1.6 GB, 640 MB, 12 KB.
+pub fn format_bytes(n: u64) -> String {
+    const UNITS: [&str; 4] = ["KB", "MB", "GB", "TB"];
+    if n < 1000 {
+        return format!("{n} B");
+    }
+    let mut v = n as f64;
+    let mut unit = "B";
+    for u in UNITS {
+        if v < 1000.0 {
+            break;
+        }
+        v /= 1000.0;
+        unit = u;
+    }
+    if v < 10.0 {
+        format!("{v:.1} {unit}")
+    } else {
+        format!("{v:.0} {unit}")
+    }
+}
+
+/// One line of `--progress-format json` output.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Progress {
+    Bytes { file: String, pct: Option<f64> },
+    Done,
+    Error(String),
+}
+
+pub fn parse_progress(line: &str) -> Option<Progress> {
+    let v: Json = serde_json::from_str(line.trim()).ok()?;
+    match v.get("event")?.as_str()? {
+        "progress" => Some(Progress::Bytes {
+            file: str_of(&v, "file"),
+            pct: v.get("pct").and_then(Json::as_f64),
+        }),
+        "done" => Some(Progress::Done),
+        "error" => Some(Progress::Error(str_of(&v, "message"))),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn entry(key: &str, ty: &str) -> Json {
+        json!({"key": key, "type": ty, "section": "Engine", "label": key,
+               "description": "", "value": null, "file_value": null,
+               "compiled": true, "restart_required": true})
+    }
+
+    fn schema_with(keys: Vec<Json>, extra: Json) -> Schema {
+        let mut doc = json!({"keys": keys, "engine": "whisper", "config_path": "/c.toml"});
+        if let (Some(d), Some(e)) = (doc.as_object_mut(), extra.as_object()) {
+            for (k, v) in e {
+                d.insert(k.clone(), v.clone());
+            }
+        }
+        Schema::parse(&doc).unwrap()
+    }
+
+    fn setup_schema(source: &str, local: Json, cloud: Json, written: bool) -> Schema {
+        let file = |v: &Json| if written { v.clone() } else { Json::Null };
+        let mut keys = vec![
+            json!({"key": "engine", "type": "enum", "section": "Engine", "label": "Engine",
+                   "choices": ["whisper", "parakeet", "soniox"], "value": "whisper",
+                   "file_value": "whisper", "restart_required": true}),
+            json!({"key": "dictation.source", "type": "enum", "section": "Engine",
+                   "choices": ["local", "cloud"], "value": source,
+                   "file_value": file(&json!(source)), "restart_required": false}),
+            json!({"key": "dictation.local_engine", "type": "dynamic_enum",
+                   "source": "local_engines", "section": "Engine",
+                   "choices": ["whisper", "parakeet"], "value": local,
+                   "file_value": file(&local), "restart_required": false}),
+            json!({"key": "dictation.cloud_engine", "type": "dynamic_enum",
+                   "source": "cloud_engines", "section": "Engine",
+                   "choices": ["soniox", "remote"], "value": cloud,
+                   "file_value": file(&cloud), "restart_required": false}),
+            json!({"key": "whisper.remote_provider", "type": "enum", "section": "Engine",
+                   "choices": ["groq", "openai"], "value": null, "engine": "whisper"}),
+        ];
+        keys.push(entry("audio.device", "string"));
+        Schema::parse(&json!({"keys": keys, "engine": "whisper"})).unwrap()
+    }
+
+    #[test]
+    fn every_schema_type_gets_its_control() {
+        let mut keys = vec![
+            entry("a.flag", "bool"),
+            json!({"key": "a.count", "type": "int", "min": 1, "max": 256}),
+            json!({"key": "a.volume", "type": "float", "min": 0.0, "max": 1.0}),
+            json!({"key": "a.delay", "type": "float", "min": 0.0, "max": 30.0}),
+            json!({"key": "a.mode", "type": "enum", "choices": ["x", "y"]}),
+            json!({"key": "a.key", "type": "enum", "choices": ["F9"], "open": true}),
+            json!({"key": "a.model", "type": "dynamic_enum", "source": "models"}),
+            json!({"key": "dictation.local_engine", "type": "dynamic_enum",
+                   "source": "local_engines", "choices": ["whisper"]}),
+            entry("a.prompt", "string"),
+            entry("whisper.remote_api_key", "string"),
+            entry("text.replacements", "map_string"),
+        ];
+        keys.push(entry("a.future", "something_new"));
+        let s = schema_with(keys, json!({}));
+        let c = |k: &str| control_for(s.key(k).unwrap());
+        assert_eq!(c("a.flag"), Control::Switch);
+        assert_eq!(c("a.count"), Control::Int { min: 1, max: 256 });
+        assert_eq!(
+            c("a.volume"),
+            Control::Float {
+                min: 0.0,
+                max: 1.0,
+                digits: 2
+            }
+        );
+        assert_eq!(
+            c("a.delay"),
+            Control::Float {
+                min: 0.0,
+                max: 30.0,
+                digits: 1
+            }
+        );
+        assert_eq!(
+            c("a.mode"),
+            Control::Choice {
+                choices: vec!["x".into(), "y".into()],
+                open: false
+            }
+        );
+        assert!(matches!(c("a.key"), Control::Choice { open: true, .. }));
+        assert_eq!(
+            c("a.model"),
+            Control::Dynamic {
+                source: "models".into()
+            }
+        );
+        assert!(matches!(
+            c("dictation.local_engine"),
+            Control::Choice { open: false, .. }
+        ));
+        assert_eq!(c("a.prompt"), Control::Text { secret: false });
+        assert_eq!(c("whisper.remote_api_key"), Control::Text { secret: true });
+        assert_eq!(c("text.replacements"), Control::None);
+        // A type a newer CLI adds still gets a usable row.
+        assert_eq!(c("a.future"), Control::Text { secret: false });
+    }
+
+    #[test]
+    fn edits_become_set_or_unset() {
+        let int = Control::Int { min: 1, max: 10 };
+        assert_eq!(write_for(&int, " 4 "), Ok(Write::Set("4".into())));
+        assert_eq!(write_for(&int, ""), Ok(Write::Unset));
+        assert!(write_for(&int, "11").is_err());
+        assert!(write_for(&int, "four").is_err());
+        let float = Control::Float {
+            min: 0.0,
+            max: 1.0,
+            digits: 2,
+        };
+        assert_eq!(
+            write_for(&float, "0.30000000000000004"),
+            Ok(Write::Set("0.3".into()))
+        );
+        assert_eq!(write_for(&float, "1"), Ok(Write::Set("1".into())));
+        assert!(write_for(&float, "NaN").is_err());
+        let closed = Control::Choice {
+            choices: vec!["a".into()],
+            open: false,
+        };
+        assert!(write_for(&closed, "b").is_err());
+        let open = Control::Choice {
+            choices: vec!["a".into()],
+            open: true,
+        };
+        assert_eq!(write_for(&open, "b"), Ok(Write::Set("b".into())));
+        assert_eq!(
+            write_for(&Control::Text { secret: false }, "  "),
+            Ok(Write::Unset)
+        );
+        assert_eq!(
+            write_for(&Control::Switch, "true"),
+            Ok(Write::Set("true".into()))
+        );
+    }
+
+    #[test]
+    fn sections_follow_the_schema_with_profiles_after_engine() {
+        let mut audio = entry("audio.device", "string");
+        audio["section"] = json!("Audio");
+        let mut gone = entry("parakeet.model", "string");
+        gone["section"] = json!("Uncompiled");
+        gone["compiled"] = json!(false);
+        let s = setup_schema("local", json!("whisper"), json!(null), false);
+        assert_eq!(s.sections(), vec!["Engine", PROFILES_SECTION]);
+        let mut history = entry("history.enabled", "bool");
+        history["section"] = json!("History");
+        let mut later = entry("future.key", "bool");
+        later["section"] = json!("Future");
+        let legacy = schema_with(
+            vec![later, history, entry("engine", "enum"), audio, gone],
+            json!({}),
+        );
+        assert_eq!(
+            legacy.sections(),
+            vec!["Engine", "Audio", "History", "Future"]
+        );
+    }
+
+    #[test]
+    fn per_engine_keys_follow_the_setup_being_edited() {
+        let mut keys: Vec<Json> = vec![
+            json!({"key": "dictation.source", "type": "enum", "section": "Engine",
+                   "value": "local"}),
+            json!({"key": "dictation.local_engine", "type": "dynamic_enum",
+                   "section": "Engine", "value": "parakeet"}),
+            json!({"key": "dictation.cloud_engine", "type": "dynamic_enum",
+                   "section": "Engine", "value": "remote"}),
+            json!({"key": "engine", "type": "enum", "section": "Engine", "value": "parakeet"}),
+            json!({"key": "parakeet.model", "type": "dynamic_enum", "source": "models",
+                   "section": "Engine", "engine": "parakeet", "value": "nemo.gguf"}),
+            json!({"key": "parakeet.decoder", "type": "enum", "section": "Engine",
+                   "engine": "parakeet", "onnx_model_only": true}),
+            json!({"key": "whisper.model", "type": "dynamic_enum", "source": "models",
+                   "section": "Engine", "engine": "whisper"}),
+            json!({"key": "whisper.remote_endpoint", "type": "string", "section": "Engine",
+                   "engine": "whisper"}),
+            json!({"key": "soniox.model", "type": "string", "section": "Engine",
+                   "engine": "soniox"}),
+            json!({"key": "gpu_isolation", "type": "bool", "section": "Engine"}),
+        ];
+        keys.push(
+            json!({"key": "uncompiled", "type": "bool", "section": "Engine",
+                         "compiled": false}),
+        );
+        let s = Schema::parse(&json!({"keys": keys, "engine": "parakeet"})).unwrap();
+        let d = Dictation::from_schema(&s);
+        let names = |view| -> Vec<String> {
+            visible_keys(&s, &d, "Engine", view, "")
+                .iter()
+                .map(|k| k.key.clone())
+                .collect()
+        };
+        // The GGUF model hides the ONNX-only decoder.
+        assert_eq!(
+            names(Some(SetupView::Local)),
+            ["parakeet.model", "gpu_isolation"]
+        );
+        // Remote is Whisper's remote keys, and nothing engine-wide.
+        assert_eq!(names(Some(SetupView::Cloud)), ["whisper.remote_endpoint"]);
+        // A search crosses sections and follows the engine in effect.
+        let found: Vec<_> = visible_keys(&s, &d, "Audio", None, "MODEL")
+            .iter()
+            .map(|k| k.key.clone())
+            .collect();
+        assert_eq!(found, ["parakeet.model"]);
+    }
+
+    #[test]
+    fn without_setups_the_engine_key_is_a_plain_row() {
+        let keys = vec![
+            json!({"key": "engine", "type": "enum", "section": "Engine", "value": "whisper"}),
+            json!({"key": "whisper.remote_endpoint", "type": "string", "section": "Engine",
+                   "engine": "whisper"}),
+        ];
+        let s = Schema::parse(&json!({"keys": keys, "engine": "whisper"})).unwrap();
+        let d = Dictation::from_schema(&s);
+        assert!(!d.setup_mode);
+        let names: Vec<_> = visible_keys(&s, &d, "Engine", None, "")
+            .iter()
+            .map(|k| k.key.clone())
+            .collect();
+        assert_eq!(names, ["engine", "whisper.remote_endpoint"]);
+    }
+
+    #[test]
+    fn restart_banner_counts_only_keys_that_need_one() {
+        let mut keys = vec![
+            json!({"key": "audio.device", "type": "string", "label": "Microphone",
+                   "file_value": null, "restart_required": true}),
+            json!({"key": "history.enabled", "type": "bool", "label": "History",
+                   "file_value": null, "restart_required": false}),
+            json!({"key": "engine", "type": "enum", "label": "Engine",
+                   "file_value": "whisper", "restart_required": true}),
+        ];
+        let before = Schema::parse(&json!({"keys": keys.clone()})).unwrap();
+        let baseline = restart_baseline(&before);
+        keys[1]["file_value"] = json!(true);
+        let live_only = Schema::parse(&json!({"keys": keys.clone()})).unwrap();
+        assert!(restart_changes(&baseline, &live_only).is_empty());
+        keys[0]["file_value"] = json!("USB");
+        keys[2]["file_value"] = json!("parakeet");
+        let both = Schema::parse(&json!({"keys": keys.clone()})).unwrap();
+        assert_eq!(restart_changes(&baseline, &both), ["Microphone", "Engine"]);
+        assert_eq!(
+            restart_banner(&restart_changes(&baseline, &both)),
+            "Microphone and Engine change when voxtype restarts."
+        );
+        // Once [dictation] exists, the legacy engine key follows the setups,
+        // which the daemon reads live.
+        keys.push(json!({"key": "dictation.source", "type": "enum",
+                         "file_value": "cloud", "restart_required": false}));
+        let with_table = Schema::parse(&json!({"keys": keys})).unwrap();
+        assert_eq!(restart_changes(&baseline, &with_table), ["Microphone"]);
+        assert_eq!(
+            restart_banner(&["A".into(), "B".into(), "C".into()]),
+            "A, B and C change when voxtype restarts."
+        );
+    }
+
+    #[test]
+    fn flipper_text_and_badges_match_the_panel() {
+        let s = setup_schema("cloud", json!("whisper"), json!(null), true);
+        let d = Dictation::from_schema(&s);
+        assert!(d.cloud_falls_back());
+        assert!(d.in_use(SetupView::Local));
+        assert!(!d.in_use(SetupView::Cloud));
+        assert!(d
+            .status_text("", "")
+            .starts_with("Cloud is selected, but no cloud"));
+        assert_eq!(d.new_profile_engine(), "cloud");
+
+        let s = setup_schema("cloud", json!("whisper"), json!("soniox"), true);
+        let d = Dictation::from_schema(&s);
+        assert!(d.table_written);
+        assert!(d.in_use(SetupView::Cloud));
+        assert_eq!(
+            d.status_text("Whisper", "Soniox"),
+            "Dictation uses Cloud (Soniox). A profile can use the other setup from its own shortcut."
+        );
+        assert_eq!(d.new_profile_engine(), "local");
+
+        let s = setup_schema("local", json!(null), json!(null), false);
+        let d = Dictation::from_schema(&s);
+        assert!(!d.table_written);
+        assert_eq!(d.local_setup_engine(), "whisper");
+    }
+
+    #[test]
+    fn providers_list_engines_presets_and_a_custom_server() {
+        let s = setup_schema("cloud", json!("whisper"), json!("remote"), true);
+        let mut doc = json!({"keys": []});
+        doc["keys"] = Json::Array(
+            s.keys
+                .iter()
+                .map(|k| {
+                    let mut v = json!({"key": k.key, "type": k.ty, "choices": k.choices,
+                                       "value": k.value, "file_value": k.file_value});
+                    if k.key == "whisper.remote_provider" {
+                        v["value"] = json!("groq");
+                    }
+                    v
+                })
+                .collect(),
+        );
+        let s = Schema::parse(&doc).unwrap();
+        let providers = cloud_providers(&s, &|n| (n == "soniox").then_some(false), &|n| {
+            (n == "soniox").then(|| "no key found".to_string())
+        });
+        let ids: Vec<_> = providers.iter().map(|p| p.id.as_str()).collect();
+        assert_eq!(ids, ["soniox", "remote:groq", "remote:openai", "remote"]);
+        assert!(!providers[0].compiled);
+        assert!(providers[0].key_missing);
+        assert_eq!(providers[1].label, "Groq (Whisper API)");
+        assert!(providers[1].configured);
+        assert!(!providers[3].configured);
+        assert_eq!(providers[3].label, "Another OpenAI-compatible server");
+
+        let groq = key_help(&providers[1]);
+        assert_eq!(
+            groq.command.as_deref(),
+            Some(
+                "mkdir -p ~/.config/voxtype/keys && (umask 077; cat > ~/.config/voxtype/keys/groq)"
+            )
+        );
+        assert!(groq.text.contains("VOXTYPE_GROQ_API_KEY"));
+        assert!(key_help(&providers[0]).command.is_none());
+        assert!(key_help(&providers[3])
+            .text
+            .contains("VOXTYPE_WHISPER_API_KEY"));
+    }
+
+    #[test]
+    fn profile_names_are_bare_toml_keys() {
+        let mut existing = BTreeMap::new();
+        existing.insert("code".to_string(), Profile::default());
+        assert!(profile_name_problem("", &existing, "").is_some());
+        assert!(profile_name_problem("two words", &existing, "").is_some());
+        assert!(profile_name_problem("ünï", &existing, "").is_some());
+        assert_eq!(
+            profile_name_problem("code", &existing, ""),
+            Some("A profile named code already exists.".into())
+        );
+        assert_eq!(profile_name_problem("code", &existing, "code"), None);
+        assert_eq!(profile_name_problem("meet_2-b", &existing, ""), None);
+    }
+
+    #[test]
+    fn profile_engine_options_lead_with_the_setups() {
+        let s = setup_schema("local", json!("parakeet"), json!("soniox"), true);
+        let d = Dictation::from_schema(&s);
+        let opts = profile_engine_options(&s, &d, Some("Soniox"), &|n| {
+            (n == "parakeet").then_some(false)
+        });
+        let values: Vec<_> = opts.iter().map(|(v, _)| v.as_str()).collect();
+        assert_eq!(
+            values,
+            ["", "local", "cloud", "whisper", "soniox", "remote"]
+        );
+        assert_eq!(opts[0].1, "Follow the flipper (Local)");
+        assert_eq!(opts[2].1, "Cloud (Soniox)");
+        assert_eq!(profile_model_engine(&d, ""), "parakeet");
+        assert_eq!(profile_model_engine(&d, "cloud"), "soniox");
+        assert_eq!(profile_model_engine(&d, "remote"), "");
+    }
+
+    #[test]
+    fn hyprland_bindings_are_found_in_both_config_languages() {
+        let grep = "\
+/home/u/.config/hypr/bindings.conf:12:bind = SUPER CTRL, V, exec, voxtype record start --profile code
+/home/u/.config/hypr/bindings.conf:13:# bind = SUPER, X, exec, voxtype record start --profile old
+/home/u/.config/hypr/bindings.lua:40:o.bind(\"SUPER + M\", \"Meeting (start)\", \"voxtype record start --profile=meeting\")
+/home/u/.config/hypr/bindings.lua:41:-- o.bind(\"SUPER + N\", \"Gone\", \"voxtype record start --profile gone\")
+/elsewhere/x.conf:3:bindd = , F8, Dictate, exec, voxtype record toggle --profile 'code'
+not a grep line";
+        let found = profile_bindings(grep, "/home/u/.config/hypr");
+        assert_eq!(found.len(), 2, "{found:?}");
+        assert_eq!(
+            found["code"],
+            vec![
+                Binding {
+                    keys: "SUPER CTRL + V".into(),
+                    place: "bindings.conf:12".into()
+                },
+                Binding {
+                    keys: "F8".into(),
+                    place: "/elsewhere/x.conf:3".into()
+                },
+            ]
+        );
+        assert_eq!(found["meeting"][0].keys, "SUPER + M");
+    }
+
+    #[test]
+    fn shortcut_advice_fits_the_desktop() {
+        assert_eq!(desktop_from("Hyprland", false), Desktop::Hyprland);
+        assert_eq!(desktop_from("", true), Desktop::Hyprland);
+        assert_eq!(desktop_from("ubuntu:GNOME", false), Desktop::Gnome);
+        assert_eq!(desktop_from("KDE", false), Desktop::Kde);
+        assert_eq!(desktop_from("sway", false), Desktop::Other);
+        let gnome = shortcut_help(Desktop::Gnome, "code", false);
+        assert_eq!(gnome.example, "voxtype record toggle --profile code");
+        assert_eq!(
+            gnome.open_settings.unwrap().1,
+            ["gnome-control-center", "keyboard"]
+        );
+        let kde = shortcut_help(Desktop::Kde, "code", false);
+        assert_eq!(kde.open_settings.unwrap().1, ["systemsettings", "kcm_keys"]);
+        let hypr = shortcut_help(Desktop::Hyprland, "code", false);
+        assert!(hypr
+            .example
+            .starts_with("bind = SUPER CTRL, V, exec, voxtype record start --profile code"));
+        let lua = shortcut_help(Desktop::Hyprland, "code", true);
+        assert_eq!(
+            lua.example,
+            "o.bind(\"SUPER + CTRL + V\", \"Voxtype code (start)\", \"voxtype record start --profile code\")\n\
+             o.bind(\"SUPER + CTRL + V\", \"Voxtype code (stop)\", \"voxtype record stop\", { release = true })"
+        );
+    }
+
+    #[test]
+    fn first_run_reads_the_cli_and_words_the_cards() {
+        assert_eq!(FirstRun::parse(&json!({"error": "unknown"})), None);
+        let fr = FirstRun::parse(&json!({
+            "needs_choice": true, "local_model_ready": false, "cloud_configured": false,
+            "recommended": {"engine": "parakeet", "model": "parakeet-tdt-0.6b-v3",
+                            "download_bytes": 640_000_000u64,
+                            "reason": "Fast on this CPU."}
+        }))
+        .unwrap();
+        assert!(fr.needs_choice);
+        assert_eq!(fr.download_title(), "parakeet-tdt-0.6b-v3");
+        assert_eq!(
+            fr.download_detail(),
+            "Parakeet, 640 MB. Fast on this CPU. Dictation runs on this computer, and your \
+             audio never leaves it."
+        );
+        let bare = FirstRun::parse(&json!({"needs_choice": false})).unwrap();
+        assert_eq!(bare.download_title(), "The recommended model");
+        assert_eq!(format_bytes(1_600_000_000), "1.6 GB");
+        assert_eq!(format_bytes(999), "999 B");
+    }
+
+    #[test]
+    fn progress_lines_parse() {
+        assert_eq!(
+            parse_progress(
+                r#"{"event":"progress","model":"m","file":"a.onnx","bytes":1,"total":4,"pct":25.0}"#
+            ),
+            Some(Progress::Bytes {
+                file: "a.onnx".into(),
+                pct: Some(25.0)
+            })
+        );
+        assert_eq!(
+            parse_progress(r#"{"event":"done","model":"m"}"#),
+            Some(Progress::Done)
+        );
+        assert_eq!(
+            parse_progress(r#"{"event":"error","model":"m","message":"disk full"}"#),
+            Some(Progress::Error("disk full".into()))
+        );
+        assert_eq!(parse_progress("Downloading..."), None);
+    }
+}
