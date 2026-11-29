@@ -33,6 +33,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::signal::unix::{signal, SignalKind};
 
+mod setups;
+
 /// Runtime-directory marker holding the last model-load failure notified at
 /// startup, so restarting into the same failure doesn't repeat the notice.
 const STARTUP_FAILURE_MARKER: &str = "startup_failure_notice";
@@ -625,6 +627,16 @@ fn read_profile_override() -> Option<String> {
 
     tracing::info!("Using profile override: {}", profile_name);
     Some(profile_name)
+}
+
+/// The profile `voxtype record start --profile` named for the next
+/// recording, without consuming the file: the setup is chosen from it before
+/// `prepare_for_recording` reads it for the rest of the recording.
+fn peek_profile_override() -> Option<String> {
+    std::fs::read_to_string(Config::runtime_dir().join("profile_override"))
+        .ok()
+        .map(|name| name.trim().to_string())
+        .filter(|name| !name.is_empty())
 }
 
 /// Remove the profile override file if it exists (for cleanup on cancel/error)
@@ -1229,7 +1241,10 @@ type HistoryTestEagerLoop = (
 );
 
 pub struct Daemon {
+    /// The config of the dictation setup the next recording runs. See
+    /// `setups` for the local, cloud and profile setups behind it.
     config: Config,
+    setups: setups::Setups,
     pending_language: Option<Config>,
     /// When the `record start` being handled was issued, while that start
     /// runs. Lets a cancel racing the start signal survive the #606
@@ -1605,6 +1620,7 @@ impl Daemon {
         Self {
             start_request: None,
             config,
+            setups: setups::Setups::default(),
             config_path,
             state_file_path,
             pid_file_path: None,
@@ -1924,6 +1940,7 @@ impl Daemon {
             self.config.text_language(),
             &self.config,
         );
+        self.reset_setups();
         tracing::info!(language = ?self.config.active_language(), "Tray language applied for next dictation");
         true
     }
@@ -3461,6 +3478,10 @@ impl Daemon {
                 return;
             }
         }
+        // A setup chosen for this recording is already loading its model.
+        if self.setup_loading() {
+            return;
+        }
 
         if self.config.on_demand_loading() {
             // Start model loading in background
@@ -3897,6 +3918,19 @@ impl Daemon {
                 }
             }
         }
+        if let Some(loaded) = self.finish_setup_load().await {
+            return match loaded {
+                Ok(transcriber) => {
+                    transcriber.set_vocabulary(&vocabulary);
+                    Ok(transcriber)
+                }
+                Err(e) => {
+                    tracing::error!("Model loading failed: {}", e);
+                    self.report_model_failure(model_override, &e).await;
+                    Err(())
+                }
+            };
+        }
         if self.config.on_demand_loading() {
             // Wait for background model load task
             if let Some(task) = self.model_load_task.take() {
@@ -4236,11 +4270,15 @@ impl Daemon {
 
         // The CLI checked these before writing the trigger; check again, as
         // anything can write the trigger file.
+        // Meetings start from plain dictation's setup, never from the
+        // profile the last dictation happened to use.
         let meeting_app_config =
-            meeting::start::meeting_transcription_config(&self.config, &options).map_err(|e| {
-                tracing::error!("Refusing to start the meeting: {}", e);
-                crate::error::VoxtypeError::Config(e)
-            })?;
+            meeting::start::meeting_transcription_config(self.plain_config(), &options).map_err(
+                |e| {
+                    tracing::error!("Refusing to start the meeting: {}", e);
+                    crate::error::VoxtypeError::Config(e)
+                },
+            )?;
         let announce_clip = meeting::announce::Clip::for_meeting(&self.config.meeting, &options)
             .map(|clip| {
                 let volume = meeting::announce::volume_for_meeting(&self.config.meeting, &options);
@@ -6930,6 +6968,8 @@ impl Daemon {
         }
 
         self.model_manager = Some(model_manager);
+        self.init_setups();
+        self.warm_other_setup();
 
         // Start hotkey listener (if enabled)
         #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -7078,6 +7118,8 @@ impl Daemon {
                             tracing::debug!("Received HotkeyEvent::Pressed (push-to-talk), state.is_idle() = {}, model_override = {:?}, profile_override = {:?}",
                                 state.is_idle(), model_override, profile_override);
                             if state.is_idle() {
+                                let profile = profile_override.clone().or_else(peek_profile_override);
+                                self.select_setup_for_recording(profile.as_deref()).await;
                                 if !self.accept_model_override(model_override.as_deref()).await {
                                     continue;
                                 }
@@ -7234,6 +7276,8 @@ impl Daemon {
                                 state.is_idle(), state.is_recording(), model_override, profile_override);
 
                             if state.is_idle() {
+                                let profile = profile_override.clone().or_else(peek_profile_override);
+                                self.select_setup_for_recording(profile.as_deref()).await;
                                 if !self.accept_model_override(model_override.as_deref()).await {
                                     continue;
                                 }
@@ -7662,6 +7706,7 @@ impl Daemon {
                     } else {
                         // Read model override from file (set by `voxtype record start --model X`)
                         let model_override = read_model_override();
+                        self.select_setup_for_recording(peek_profile_override().as_deref()).await;
                         if !self.accept_model_override(model_override.as_deref()).await {
                             continue;
                         }
