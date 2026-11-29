@@ -494,6 +494,9 @@ impl App {
         if let Some(audio) = self.audio.as_mut() {
             audio.poll_device_scan();
         }
+        if let Some(engine) = self.engine.as_mut() {
+            engine.poll_offers();
+        }
     }
 
     pub fn refresh_inventory(&mut self) {

@@ -49,6 +49,11 @@ pub struct EngineState {
     /// recommended first. Shown in the guidance pane with the command that
     /// acts on them; the TUI itself never downloads or switches.
     pub upgrade_offers: Vec<String>,
+    /// Upgrade offers still being read by `voxtype setup migrate --json`
+    /// on a background thread; folded in by [`EngineState::poll_offers`].
+    /// The probe can take seconds, and Basics loads this page before the
+    /// first screen, so it never runs on the drawing thread.
+    pending_offers: Option<OfferSlot>,
 }
 
 #[derive(Debug, Clone)]
@@ -379,12 +384,38 @@ fn rows_for_engine_with_mode(engine: &str, whisper_mode: &str) -> Vec<FieldId> {
     rows
 }
 
+/// Where the background upgrade-offer probe leaves its answer.
+type OfferSlot = std::sync::Arc<std::sync::Mutex<Option<Vec<String>>>>;
+
 impl EngineState {
     pub fn load() -> Result<Self, EditorError> {
         let ed = ConfigEditor::load()?;
         let mut state = Self::from_editor(&ed);
-        state.upgrade_offers = read_upgrade_offers();
+        let slot = OfferSlot::default();
+        let answer = slot.clone();
+        // The probe runs against the config path; read it here, since the
+        // test override is per thread.
+        let config = super::config_editor::tui_config_path();
+        std::thread::spawn(move || {
+            let offers = read_upgrade_offers(config);
+            if let Ok(mut slot) = answer.lock() {
+                *slot = Some(offers);
+            }
+        });
+        state.pending_offers = Some(slot);
         Ok(state)
+    }
+
+    /// Take the upgrade offers once the background probe has answered.
+    pub fn poll_offers(&mut self) {
+        let Some(slot) = &self.pending_offers else {
+            return;
+        };
+        let answer = slot.lock().ok().and_then(|mut s| s.take());
+        if let Some(offers) = answer {
+            self.upgrade_offers = offers;
+            self.pending_offers = None;
+        }
     }
 
     fn from_editor(ed: &ConfigEditor) -> Self {
@@ -528,6 +559,7 @@ impl EngineState {
             binary_switch_blocked: None,
             editing: None,
             upgrade_offers: Vec::new(),
+            pending_offers: None,
         };
         state.refresh_binary_match();
         state
@@ -914,9 +946,13 @@ impl EngineState {
     }
 
     pub fn reset(&mut self) {
-        match Self::load() {
-            Ok(fresh) => {
+        // Re-read the file, not the upgrade offers: the probe is slow and
+        // its answer doesn't change with a save.
+        match ConfigEditor::load().map(|ed| Self::from_editor(&ed)) {
+            Ok(mut fresh) => {
                 let cursor = self.cursor;
+                fresh.upgrade_offers = std::mem::take(&mut self.upgrade_offers);
+                fresh.pending_offers = self.pending_offers.take();
                 *self = fresh;
                 let max = self.rows().len().saturating_sub(1);
                 self.cursor = cursor.min(max);
@@ -1722,7 +1758,7 @@ fn upgrade_offer_titles(value: &serde_json::Value) -> Vec<String> {
 /// Asks this same binary, against the config the TUI is editing. Bounded so a
 /// stuck child cannot hold the Engine screen; a build without `setup
 /// migrate` exits non-zero and shows nothing.
-fn read_upgrade_offers() -> Vec<String> {
+fn read_upgrade_offers(config: Option<std::path::PathBuf>) -> Vec<String> {
     use std::io::Read;
     use std::process::{Command, Stdio};
     use std::time::{Duration, Instant};
@@ -1734,7 +1770,7 @@ fn read_upgrade_offers() -> Vec<String> {
         return Vec::new();
     };
     let mut command = Command::new(exe);
-    if let Some(path) = super::config_editor::tui_config_path() {
+    if let Some(path) = config {
         command.arg("--config").arg(path);
     }
     let Ok(mut child) = command
@@ -2230,6 +2266,29 @@ mod tests {
             ]
         );
         assert!(upgrade_offer_titles(&serde_json::Value::Null).is_empty());
+    }
+
+    /// Loading never waits for `voxtype setup migrate`: the offers arrive
+    /// later through `poll_offers`, so the first screen draws at once.
+    #[test]
+    fn upgrade_offers_arrive_after_load_without_blocking_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(&path, "engine = \"parakeet\"\n").unwrap();
+        super::super::config_editor::set_test_config_path(Some(path));
+        let mut state = EngineState::load().unwrap();
+        assert!(state.pending_offers.is_some());
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while state.pending_offers.is_some() && std::time::Instant::now() < deadline {
+            state.poll_offers();
+            std::thread::yield_now();
+        }
+        assert!(state.pending_offers.is_none(), "the probe never answered");
+        // A reset keeps what the probe found instead of asking again.
+        state.upgrade_offers = vec!["Parakeet Ultra".into()];
+        state.reset();
+        assert_eq!(state.upgrade_offers, ["Parakeet Ultra"]);
+        super::super::config_editor::set_test_config_path(None);
     }
 
     #[test]
