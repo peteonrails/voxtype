@@ -585,15 +585,19 @@ pub(crate) async fn dispatch(
                 }
                 println!("Engine/model selection is compatible and installed");
             }
-            Some(ConfigAction::Set { key, value }) => {
-                run_config_set(cli.config.clone(), &key, &value)?;
+            Some(ConfigAction::Set { key, value, json }) => {
+                run_config_set(cli.config.clone(), &key, &value, json)?;
             }
-            Some(ConfigAction::Unset { key }) => {
-                run_config_unset(cli.config.clone(), &key)?;
+            Some(ConfigAction::Unset { key, json }) => {
+                run_config_unset(cli.config.clone(), &key, json)?;
             }
-            Some(ConfigAction::RenameProfile { old, new }) => {
+            Some(ConfigAction::RenameProfile { old, new, json }) => {
                 let path = super::config_set::resolve_config_path_for_write(cli.config.clone())?;
                 match voxtype::config_set::rename_profile(path, &old, &new) {
+                    Ok(path) if json => println!(
+                        "{}",
+                        serde_json::json!({ "old": old, "new": new, "path": path.display().to_string() })
+                    ),
                     Ok(path) => println!("Renamed profile {old} to {new} in {}", path.display()),
                     Err(error) => {
                         eprintln!("error: {error}");

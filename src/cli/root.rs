@@ -1174,6 +1174,44 @@ mod tests {
     }
 
     #[test]
+    fn profile_config_commands_parse() {
+        use crate::cli::ConfigAction;
+        let cli = Cli::parse_from([
+            "voxtype",
+            "config",
+            "set",
+            "profiles.cs.engine",
+            "whisper",
+            "--json",
+        ]);
+        match cli.command {
+            Some(Commands::Config {
+                action: Some(ConfigAction::Set { key, value, json }),
+            }) => {
+                assert_eq!(
+                    (key.as_str(), value.as_str(), json),
+                    ("profiles.cs.engine", "whisper", true)
+                );
+            }
+            _ => panic!("expected config set"),
+        }
+        let cli = Cli::parse_from(["voxtype", "config", "rename-profile", "cs", "czech"]);
+        assert!(matches!(
+            cli.command,
+            Some(Commands::Config {
+                action: Some(ConfigAction::RenameProfile { json: false, .. })
+            })
+        ));
+        let cli = Cli::parse_from(["voxtype", "config", "unset", "profiles.cs", "--json"]);
+        assert!(matches!(
+            cli.command,
+            Some(Commands::Config {
+                action: Some(ConfigAction::Unset { json: true, .. })
+            })
+        ));
+    }
+
+    #[test]
     fn dictation_flags_parse() {
         let cli = Cli::parse_from([
             "voxtype",
