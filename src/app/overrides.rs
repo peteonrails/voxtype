@@ -1057,6 +1057,8 @@ mod tests {
             elevenlabs.commit_strategy,
             config::ElevenLabsCommitStrategy::Vad
         );
+    }
+}
 
 #[cfg(test)]
 mod dictation_flag_tests {
