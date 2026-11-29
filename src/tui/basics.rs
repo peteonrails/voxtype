@@ -52,6 +52,19 @@ const SETTINGS: &[(Section, Want)] = &[
     (Section::Osd, Want::Key("osd.enabled")),
 ];
 
+/// Basics' settings by config key, in order, for `voxtype config schema
+/// --json`. `model` is not a config key: it stands for the configured
+/// engine's model, whose key follows the engine.
+pub fn keys() -> Vec<&'static str> {
+    SETTINGS
+        .iter()
+        .map(|(_, want)| match want {
+            Want::Key(key) => *key,
+            Want::EngineModel => "model",
+        })
+        .collect()
+}
+
 fn row_list(app: &App) -> Vec<Row> {
     let mut list: Vec<Row> = SETTINGS
         .iter()

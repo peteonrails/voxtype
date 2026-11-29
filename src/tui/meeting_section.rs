@@ -27,7 +27,7 @@ pub fn meeting_keys() -> Vec<&'static KeySpec> {
 }
 
 /// Heading for each `[meeting.*]` table.
-fn group_title(table: &str) -> String {
+pub(super) fn group_title(table: &str) -> String {
     match table {
         "meeting" => "General".into(),
         "meeting.audio" => "Audio".into(),

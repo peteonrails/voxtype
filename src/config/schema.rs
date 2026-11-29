@@ -4101,6 +4101,11 @@ fn key_json(spec: &KeySpec, cfg: &Config, editor: &ConfigEditor) -> Json {
     }
     o.insert("section".into(), json!(spec.section));
     o.insert("label".into(), json!(spec.label));
+    // Additive: the heading the TUI shows this key under, on the pages that
+    // have headings (Meeting, History).
+    if let Some(group) = crate::tui::key_group(spec.section, spec.table) {
+        o.insert("group".into(), json!(group));
+    }
     o.insert("description".into(), json!(spec.description));
     o.insert("value".into(), resolve(spec.key, cfg).unwrap_or(Json::Null));
     o.insert("file_value".into(), file_value(editor, spec));
@@ -4144,6 +4149,10 @@ pub fn schema_json(cfg: &Config, path: &Path, editor: &ConfigEditor) -> Json {
         "config_path": path.display().to_string(),
         "engine": cfg.engine.name(),
         "keys": keys,
+        // Additive: the pages `voxtype configure` lists, in order, and the
+        // settings on its Basics page, so a settings panel can follow it.
+        "pages": crate::tui::pages_json(),
+        "basics": crate::tui::basics_keys(),
         // Values set through a command and never stored in config.toml.
         "secrets": [crate::meeting::calendar::source::schema_entry(
             &crate::meeting::calendar::source::Store::new(
@@ -4778,6 +4787,24 @@ mod tests {
         assert!(doc["profiles"].is_object());
         assert!(doc["profile_keys"].is_array());
         assert_eq!(doc["cli_features"], json!(CLI_FEATURES));
+        // The pages are the TUI's: Basics, then every section in order, then
+        // Build. Basics' keys are real keys except `model`.
+        let pages: Vec<&str> = doc["pages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| p["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(pages.first(), Some(&"Basics"));
+        assert_eq!(pages.last(), Some(&"Build"));
+        assert_eq!(&pages[1..pages.len() - 1], SECTIONS);
+        for key in doc["basics"].as_array().unwrap() {
+            let key = key.as_str().unwrap();
+            assert!(
+                key == "model" || scalar_keys().any(|s| s.key == key),
+                "{key}"
+            );
+        }
         let secrets = doc["secrets"].as_array().unwrap();
         assert_eq!(secrets[0]["key"], "meeting.calendar.ics_link");
         assert_eq!(secrets[0]["label"], "Calendar (iCal link)");

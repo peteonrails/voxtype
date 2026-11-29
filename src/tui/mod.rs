@@ -58,6 +58,32 @@ use std::time::Duration;
 use app::{Action, App};
 use section::Section;
 
+/// Every page in list order, as `voxtype config schema --json` reports it,
+/// so a settings panel lists the same pages, in the same order and groups.
+/// `group` changes where the list puts a gap. Basics and Build hold no keys
+/// of their own: Basics shows `basics_keys`, Build the installed builds.
+pub(crate) fn pages_json() -> serde_json::Value {
+    Section::ALL
+        .iter()
+        .map(|s| serde_json::json!({ "name": s.label(), "group": s.group(), "summary": s.summary() }))
+        .collect()
+}
+
+/// Basics' settings by config key; `model` means the engine's model.
+pub(crate) fn basics_keys() -> Vec<&'static str> {
+    basics::keys()
+}
+
+/// The heading a page built from the schema groups `table`'s keys under, or
+/// None on a page without headings.
+pub(crate) fn key_group(section: &str, table: &str) -> Option<String> {
+    match section {
+        "Meeting" => Some(meeting_section::group_title(table)),
+        "History" => Some(history_section::GROUP_TITLE.to_string()),
+        _ => None,
+    }
+}
+
 pub(crate) type Tui = Terminal<CrosstermBackend<Stdout>>;
 
 /// Entry point for the hidden `voxtype configure --probe-audio-devices`

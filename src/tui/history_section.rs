@@ -11,6 +11,8 @@ pub struct HistoryState {
     pub form: SchemaForm,
 }
 
+/// The heading over History's keys, here and in `voxtype config schema --json`.
+pub(super) const GROUP_TITLE: &str = "Collection, retention and privacy";
 impl HistoryState {
     pub fn load() -> Result<Self, EditorError> {
         Ok(Self::from_editor(&ConfigEditor::load()?))
@@ -23,7 +25,7 @@ impl HistoryState {
         Self {
             form: SchemaForm::new(
                 FormOptions {
-                    group_title: |_| "Collection, retention and privacy".into(),
+                    group_title: |_| GROUP_TITLE.into(),
                     master: None,
                     extra_help: |key| {
                         match key {
