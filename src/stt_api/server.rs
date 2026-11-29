@@ -516,19 +516,38 @@ async fn transcribe(request: Request<Incoming>, shared: &Shared) -> Result<Reply
         "API transcription of {:.1}s of audio started",
         duration_secs
     );
-    let job = tokio::task::spawn_blocking(move || {
-        // Held until the engine returns, so a client that hangs up does not
-        // let the next request run beside this one.
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let backend = Arc::clone(&shared.backend);
+    // Run the blocking inference and panic-invalidation guard in a detached
+    // task that owns the semaphore permit. If the HTTP client disconnects
+    // mid-request and Hyper drops this handler future, the watcher still
+    // observes any panic and invalidates the resident engine before releasing
+    // the permit for the next request.
+    tokio::spawn(async move {
         let _permit = permit;
-        run(engine, &samples, &hints, format.timed())
-    });
-    let outcome = match job.await {
-        Ok(outcome) => outcome?,
-        Err(e) => {
-            if e.is_panic() {
-                tracing::error!("The engine panicked during an API transcription");
-                shared.backend.engine_panicked();
+        let outcome = match tokio::task::spawn_blocking(move || {
+            run(engine, &samples, &hints, format.timed())
+        })
+        .await
+        {
+            Ok(outcome) => outcome,
+            Err(e) => {
+                if e.is_panic() {
+                    tracing::error!("The engine panicked during an API transcription");
+                    backend.engine_panicked();
+                }
+                Err(ApiError::server(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "engine_panicked",
+                    "The transcription engine failed. Check the voxtype log.",
+                ))
             }
+        };
+        let _ = tx.send(outcome);
+    });
+    let outcome = match rx.await {
+        Ok(outcome) => outcome?,
+        Err(_) => {
             return Err(ApiError::server(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "engine_panicked",
@@ -585,10 +604,18 @@ fn run(
             .map_err(|e| unavailable(&e.to_string()))?,
     };
     let failed = |e: crate::error::TranscribeError| {
+        let message = match &e {
+            crate::error::TranscribeError::RemoteError(_) => {
+                tracing::warn!("Upstream transcription error during API request: {}", e);
+                "Transcription failed: upstream transcription service returned an error. Check the voxtype log."
+                    .to_string()
+            }
+            _ => format!("Transcription failed: {}", e),
+        };
         ApiError::server(
             StatusCode::INTERNAL_SERVER_ERROR,
             "transcription_failed",
-            format!("Transcription failed: {}", e),
+            message,
         )
     };
     let (text, segments) = if timed {

@@ -119,7 +119,7 @@ where
         match name.as_str() {
             "model" => model = non_empty(value),
             "language" => hints.language = language(value)?,
-            "prompt" => hints.prompt = non_empty(value),
+            "prompt" => hints.prompt = prompt(value)?,
             "response_format" if !value.is_empty() => {
                 response_format = ResponseFormat::parse(value).ok_or_else(|| {
                     ApiError::invalid(
@@ -172,6 +172,17 @@ where
 
 fn non_empty(value: &str) -> Option<String> {
     (!value.is_empty()).then(|| value.to_string())
+}
+
+fn prompt(value: &str) -> Result<Option<String>, ApiError> {
+    if value.contains('\0') {
+        return Err(ApiError::invalid(
+            Some("prompt"),
+            "invalid_value",
+            "The `prompt` field must not contain NUL bytes.",
+        ));
+    }
+    Ok(non_empty(value))
 }
 
 /// ISO-639-1 (two letters) or a three-letter code for languages without one.

@@ -971,6 +971,40 @@ pub fn api_check(
             "Set [api] host = \"127.0.0.1\" (or ::1, or an interface address) and restart the daemon",
         );
     }
+    let url = format!("{}/v1", api.base_url());
+    let exposed = !api.is_loopback();
+    let auth_note = |auth: bool| {
+        if auth {
+            "bearer key required"
+        } else {
+            "no key required"
+        }
+    };
+    // When the daemon is already running and answering /healthz, its live
+    // auth state wins over a shell-only key lookup error (e.g. when the daemon
+    // uses a systemd credential or env var that this shell does not have).
+    if daemon_running {
+        match answered {
+            Some(Ok(false)) if exposed => {
+                return Check::warn(
+                    ID,
+                    format!(
+                        "Local API listening on {} with NO KEY and reachable from the network: anyone \
+                         who can reach this address can use your model",
+                        url
+                    ),
+                    SET_KEY,
+                );
+            }
+            Some(Ok(auth)) => {
+                return Check::ok(
+                    ID,
+                    format!("Local API listening on {} ({})", url, auth_note(auth)),
+                );
+            }
+            _ => {}
+        }
+    }
     let key_source = match key {
         Ok(source) => source,
         Err(e) => {
@@ -979,15 +1013,6 @@ pub fn api_check(
                 format!("{}; the local API does not start", e),
                 "Fix the key file, or remove [api] api_key_file to run without a key",
             )
-        }
-    };
-    let url = format!("{}/v1", api.base_url());
-    let exposed = !api.is_loopback();
-    let auth_note = |auth: bool| {
-        if auth {
-            "bearer key required"
-        } else {
-            "no key required"
         }
     };
     match answered {
@@ -1012,19 +1037,6 @@ pub fn api_check(
                 Check::ok(ID, message)
             }
         }
-        Some(Ok(false)) if exposed => Check::warn(
-            ID,
-            format!(
-                "Local API listening on {} with NO KEY and reachable from the network: anyone \
-                 who can reach this address can use your model",
-                url
-            ),
-            SET_KEY,
-        ),
-        Some(Ok(auth)) => Check::ok(
-            ID,
-            format!("Local API listening on {} ({})", url, auth_note(auth)),
-        ),
         Some(Err(e)) => Check::error(
             ID,
             format!("Local API is enabled but nothing answers at {}: {}", url, e),
@@ -1036,6 +1048,7 @@ pub fn api_check(
             format!("Local API enabled at {} but was not checked", url),
             "Run voxtype doctor again while the daemon is running",
         ),
+        Some(Ok(_)) => unreachable!("handled above when daemon_running is true"),
     }
 }
 
@@ -1637,6 +1650,11 @@ mod tests {
         let check = api_check(&api, true, None, &broken);
         assert_eq!(check.severity, Severity::Error);
         assert!(check.message.contains("does not start"));
+        // When the daemon is already running and answering /healthz, its live
+        // state wins over a shell-only key error (e.g. systemd credential).
+        let check = api_check(&api, true, Some(Ok(true)), &broken);
+        assert_eq!(check.severity, Severity::Ok);
+        assert!(check.message.contains("bearer key required"));
 
         api.host = "0.0.0.0".into();
         let check = api_check(&api, true, Some(Ok(false)), &no_key);
