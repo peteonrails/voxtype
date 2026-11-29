@@ -464,6 +464,31 @@ fn every_cloud_provider_is_a_row_and_a_click_switches() {
 }
 
 #[test]
+fn assemblyai_language_codes_are_editable_in_cloud_settings() {
+    let config = "engine = \"whisper\"\n[dictation]\nsource = \"cloud\"\n\
+                  local_engine = \"whisper\"\ncloud_engine = \"assemblyai\"\n";
+    let Some(home) = Home::new(63, config) else {
+        return;
+    };
+    let report = home.run(
+        &cli(),
+        &["--setup", "cloud"],
+        "type:assemblyai.language_codes=en, es",
+        "assemblyai-languages",
+    );
+    assert_eq!(report["errors"], serde_json::json!({}), "{report}");
+    assert!(widgets(&report).contains(&"assemblyai.language_codes".to_string()));
+    let config: toml::Value = toml::from_str(&home.config()).unwrap();
+    assert_eq!(
+        config["assemblyai"]["language_codes"].as_array().unwrap(),
+        &[
+            toml::Value::String("en".into()),
+            toml::Value::String("es".into())
+        ]
+    );
+}
+
+#[test]
 fn add_key_saves_through_keys_set_and_never_shows_the_key() {
     let config = "engine = \"whisper\"\n[dictation]\nsource = \"cloud\"\n\
                   local_engine = \"whisper\"\ncloud_engine = \"soniox\"\n";

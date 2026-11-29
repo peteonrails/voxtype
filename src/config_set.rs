@@ -603,6 +603,7 @@ fn set_profile_key(
         schema::TypedValue::Int(n) => editor.set_int(&table, spec.field, *n),
         schema::TypedValue::Float(f) => editor.set_float(&table, spec.field, *f),
         schema::TypedValue::Str(text) => editor.set_string(&table, spec.field, text),
+        schema::TypedValue::StringList(items) => editor.set_string_list(&table, spec.field, items),
     }
     // A profile whose engine cannot run is still written (it may be set up
     // next), but the warning says what a recording with it will do.

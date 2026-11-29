@@ -61,6 +61,8 @@ pub enum KeyType {
         max: f64,
     },
     String,
+    /// A TOML string array edited as comma-separated text.
+    StringList,
     /// Closed set of values. `open` means the listed choices are the useful
     /// presets but any non-empty string is accepted — used where the config
     /// field is a free-form string that also has canonical values (an evdev
@@ -90,6 +92,7 @@ impl KeyType {
             KeyType::Int { .. } => "int",
             KeyType::Float { .. } => "float",
             KeyType::String => "string",
+            KeyType::StringList => "string_list",
             KeyType::Enum { .. } => "enum",
             KeyType::DynamicEnum { .. } => "dynamic_enum",
             KeyType::MapString => "map_string",
@@ -1392,6 +1395,16 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         "Timeout",
         "Seconds to wait for AssemblyAI to transcribe a recording. Default 90, as \
          AssemblyAI recommends.",
+    )
+    .for_engine("assemblyai"),
+    spec(
+        "assemblyai.language_codes",
+        "assemblyai",
+        "language_codes",
+        KeyType::StringList,
+        "Engine",
+        "Language codes",
+        "Enter a code such as en, or comma-separated codes such as en, es. Use auto or leave it blank to let AssemblyAI choose.",
     )
     .for_engine("assemblyai"),
     spec(
@@ -3847,6 +3860,7 @@ pub enum TypedValue {
     Int(i64),
     Float(f64),
     Str(String),
+    StringList(Vec<String>),
 }
 
 impl TypedValue {
@@ -3856,6 +3870,7 @@ impl TypedValue {
             TypedValue::Int(n) => json!(n),
             TypedValue::Float(f) => json!(f),
             TypedValue::Str(s) => json!(s),
+            TypedValue::StringList(items) => json!(items),
         }
     }
 
@@ -3866,6 +3881,7 @@ impl TypedValue {
             TypedValue::Int(n) => n.to_string(),
             TypedValue::Float(f) => f.to_string(),
             TypedValue::Str(s) => format!("\"{}\"", s),
+            TypedValue::StringList(items) => json!(items).to_string(),
         }
     }
 }
@@ -3893,6 +3909,8 @@ pub enum ValueError {
     },
     #[error("{key} cannot be set to an empty string. Use `voxtype config unset {key}` instead.")]
     Empty { key: &'static str },
+    #[error("{0}")]
+    InvalidSetting(String),
 }
 
 fn parse_bool(raw: &str) -> Option<bool> {
@@ -3974,9 +3992,19 @@ pub fn validate_value(spec: &KeySpec, raw: &str) -> Result<TypedValue, ValueErro
                 choices: choices.join(", "),
             })
         }
+        KeyType::StringList => {
+            let items = super::AssemblyAiConfig::parse_language_codes(raw);
+            super::AssemblyAiConfig::check_language_codes(items.iter().map(String::as_str))
+                .map_err(ValueError::InvalidSetting)?;
+            Ok(TypedValue::StringList(items))
+        }
         KeyType::String | KeyType::DynamicEnum { .. } | KeyType::MapString => {
             if raw.is_empty() && spec.key != "history.exclude_apps" {
                 return Err(ValueError::Empty { key: spec.key });
+            }
+            if spec.key == "assemblyai.stt_prompt" {
+                super::AssemblyAiConfig::check_stt_prompt(Some(raw))
+                    .map_err(ValueError::InvalidSetting)?;
             }
             Ok(TypedValue::Str(raw.to_string()))
         }
@@ -4020,6 +4048,7 @@ pub fn apply(editor: &mut ConfigEditor, found: &Found, value: &TypedValue) {
         TypedValue::Int(n) => editor.set_int(table, field, *n),
         TypedValue::Float(f) => editor.set_float(table, field, *f),
         TypedValue::Str(s) => editor.set_string(table, field, s),
+        TypedValue::StringList(items) => editor.set_string_list(table, field, items),
     }
 }
 
@@ -4250,6 +4279,7 @@ pub fn resolve(key: &str, cfg: &Config) -> Option<Json> {
         "assemblyai.api_key_file" => opt_str(aai().api_key_file.as_ref()),
         "assemblyai.cleanup" => json!(aai().cleanup),
         "assemblyai.timeout_secs" => json!(aai().timeout_secs),
+        "assemblyai.language_codes" => json!(aai().language_codes),
         "assemblyai.stt_prompt" => opt_str(aai().stt_prompt.as_ref()),
         "assemblyai.llm_instruction" => opt_str(aai().llm_instruction.as_ref()),
         "assemblyai.rewrite_mode" => opt_str(aai().rewrite_mode.as_ref()),
@@ -4553,6 +4583,15 @@ fn file_value(editor: &ConfigEditor, spec: &KeySpec) -> Json {
             .or_else(|| v.as_integer().map(|n| n as f64))
             .map(|f| json!(f))
             .unwrap_or(Json::Null),
+        KeyType::StringList => v
+            .as_array()
+            .map(|items| {
+                json!(items
+                    .iter()
+                    .filter_map(|item| item.as_str())
+                    .collect::<Vec<_>>())
+            })
+            .unwrap_or(Json::Null),
         _ => match v.as_str() {
             Some(s) => json!(s),
             // `whisper.language` accepts an array form; report it in the
@@ -4800,6 +4839,7 @@ mod tests {
             } => "remote".to_string(),
             KeyType::DynamicEnum { .. } => "test-value".to_string(),
             KeyType::String => "test-value".to_string(),
+            KeyType::StringList => "en, es".to_string(),
             KeyType::MapString => "test-value".to_string(),
         }
     }
@@ -4921,6 +4961,38 @@ mod tests {
                 got
             );
         }
+    }
+
+    #[test]
+    fn assemblyai_language_list_round_trips_and_rejects_unknown_codes() {
+        let (_dir, path) = temp_config();
+        let key = "assemblyai.language_codes";
+        for (input, expected) in [
+            ("en", json!(["en"])),
+            ("en, es", json!(["en", "es"])),
+            ("auto", json!([])),
+        ] {
+            let written = config_set::set_key(path.clone(), key, input).unwrap();
+            assert_eq!(written.value.to_json(), expected);
+            let cfg = load_config(Some(&path)).unwrap();
+            let editor = ConfigEditor::load_from_path(path.clone()).unwrap();
+            let doc = schema_json(&cfg, &path, &editor);
+            let entry = doc["keys"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|entry| entry["key"] == key)
+                .unwrap();
+            assert_eq!(entry["type"], "string_list");
+            assert_eq!(entry["value"], expected);
+            assert_eq!(entry["file_value"], expected);
+        }
+
+        let before = fs::read_to_string(&path).unwrap();
+        let error = config_set::set_key(path.clone(), key, "en, en-US").unwrap_err();
+        assert_eq!(error.exit_code(), 2);
+        assert!(error.to_string().contains("en-US"));
+        assert_eq!(fs::read_to_string(&path).unwrap(), before);
     }
 
     /// Invariant 3: every closed enum choice deserializes.
@@ -5572,7 +5644,6 @@ mod tests {
         // Lists, which need a hand edit.
         "output.driver_order",
         "soniox.terms",
-        "assemblyai.language_codes",
     ];
 
     /// Tables of arbitrary keys, also a hand edit.

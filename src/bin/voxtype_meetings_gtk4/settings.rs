@@ -1051,7 +1051,17 @@ impl App {
         left: &gtk4::Box,
     ) -> gtk4::Widget {
         let key = k.key.clone();
-        let value = sv::json_text(&k.value);
+        let value = if k.ty == "string_list" {
+            k.value
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Json::as_str)
+                .collect::<Vec<_>>()
+                .join(", ")
+        } else {
+            sv::json_text(&k.value)
+        };
         let control = sv::control_for(k);
         match &control {
             Control::Switch => {

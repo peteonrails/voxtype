@@ -510,6 +510,15 @@ impl ConfigEditor {
         let previous = fs::read_to_string(&self.path)
             .ok()
             .and_then(|text| toml::from_str::<config::Config>(&text).ok());
+        if let Some(assemblyai) = &next.assemblyai {
+            let old_assemblyai = previous
+                .as_ref()
+                .and_then(|old| old.assemblyai.as_ref())
+                .unwrap_or(config::AssemblyAiConfig::defaults());
+            assemblyai
+                .check_edited_fields(old_assemblyai)
+                .map_err(EditorError::Validate)?;
+        }
         let changed = previous
             .as_ref()
             .is_none_or(|old| old.engine != next.engine || old.model_name() != next.model_name());

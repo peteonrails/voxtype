@@ -85,7 +85,7 @@ Item {
     : (spec ? spec.value : undefined)
 
   readonly property string currentText: currentValue === undefined || currentValue === null
-    ? "" : String(currentValue)
+    ? "" : (specType === "string_list" && Array.isArray(currentValue) ? currentValue.join(", ") : String(currentValue))
 
   // No value at all: the key is unset and the daemon applies its own default,
   // which the description states. A spin box has no "nothing" to show, and

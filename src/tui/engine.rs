@@ -1186,16 +1186,7 @@ impl EngineState {
         // removed rather than written as "", which AssemblyAI would get.
         if self.engine == "assemblyai" || f.aai_section_existed {
             ed.set_bool("assemblyai", "cleanup", f.aai_cleanup);
-            let codes: Vec<String> = if f.aai_languages.trim().eq_ignore_ascii_case("auto") {
-                Vec::new()
-            } else {
-                f.aai_languages
-                    .split(',')
-                    .map(str::trim)
-                    .filter(|code| !code.is_empty())
-                    .map(str::to_string)
-                    .collect()
-            };
+            let codes = crate::config::AssemblyAiConfig::parse_language_codes(&f.aai_languages);
             ed.set_string_list("assemblyai", "language_codes", &codes);
             for (key, value) in [
                 ("stt_prompt", &f.aai_stt_prompt),
@@ -3505,6 +3496,33 @@ mod tests {
         let config: crate::config::Config =
             toml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
         assert_eq!(config.assemblyai.unwrap().check_settings(), Ok(()));
+    }
+
+    #[test]
+    fn invalid_assemblyai_edits_leave_the_config_file_untouched() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let original = "engine = \"assemblyai\"\n[assemblyai]\nlanguage_codes = [\"en\"]\nstt_prompt = \"original\"\n";
+        std::fs::write(&path, original).unwrap();
+
+        for (codes, prompt, invalid_field) in [
+            ("en-US", "original".to_string(), "language_codes"),
+            ("en", "é".repeat(6001), "stt_prompt"),
+        ] {
+            let mut editor = ConfigEditor::load_from_path(path.clone()).unwrap();
+            let mut state = EngineState::from_editor(&editor);
+            state.fields.aai_languages = codes.into();
+            state.fields.aai_stt_prompt = prompt;
+            state.save_to_editor(&mut editor);
+            let feedback = state.feedback.unwrap();
+            assert!(matches!(feedback.level, FeedbackLevel::Err));
+            assert!(
+                feedback.message.contains(invalid_field),
+                "{}",
+                feedback.message
+            );
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
+        }
     }
 
     /// The screen never edits the ElevenLabs key file setting, removes an

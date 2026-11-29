@@ -134,8 +134,35 @@ impl AssemblyAiConfig {
     /// names it, so the engine refuses it at startup instead of on every
     /// recording.
     pub fn check_settings(&self) -> Result<(), String> {
-        if let Some(code) = self
-            .languages()
+        Self::check_language_codes(self.languages())?;
+        if let Some(mode) = self.rewrite_mode() {
+            if !ASSEMBLYAI_REWRITE_MODES.contains(&mode) {
+                return Err(format!(
+                    "[assemblyai] rewrite_mode must be smart or fast, not '{mode}'"
+                ));
+            }
+        }
+        Self::check_stt_prompt(self.stt_prompt())
+    }
+
+    /// Validate changed fields independently, so an existing bad value
+    /// doesn't prevent fixing another field or saving an unrelated edit.
+    pub(crate) fn check_edited_fields(&self, previous: &Self) -> Result<(), String> {
+        let codes = self.languages();
+        if codes != previous.languages() {
+            Self::check_language_codes(codes)?;
+        }
+        let prompt = self.stt_prompt();
+        if prompt != previous.stt_prompt() {
+            Self::check_stt_prompt(prompt)?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn check_language_codes<'a>(
+        codes: impl IntoIterator<Item = &'a str>,
+    ) -> Result<(), String> {
+        if let Some(code) = codes
             .into_iter()
             .find(|code| !ASSEMBLYAI_LANGUAGES.contains(code))
         {
@@ -145,23 +172,28 @@ impl AssemblyAiConfig {
                 ASSEMBLYAI_LANGUAGES.join(", ")
             ));
         }
-        if let Some(mode) = self.rewrite_mode() {
-            if !ASSEMBLYAI_REWRITE_MODES.contains(&mode) {
-                return Err(format!(
-                    "[assemblyai] rewrite_mode must be smart or fast, not '{mode}'"
-                ));
-            }
-        }
-        if let Some(prompt) = self.stt_prompt() {
-            let length = prompt.chars().count();
-            if length > ASSEMBLYAI_STT_PROMPT_LIMIT {
-                return Err(format!(
-                    "[assemblyai] stt_prompt is {length} characters; AssemblyAI takes at most \
-                     {ASSEMBLYAI_STT_PROMPT_LIMIT}"
-                ));
-            }
+        Ok(())
+    }
+
+    pub(crate) fn check_stt_prompt(prompt: Option<&str>) -> Result<(), String> {
+        let length = non_blank(prompt).map_or(0, |prompt| prompt.chars().count());
+        if length > ASSEMBLYAI_STT_PROMPT_LIMIT {
+            return Err(format!(
+                "[assemblyai] stt_prompt is {length} characters; AssemblyAI takes at most \
+                 {ASSEMBLYAI_STT_PROMPT_LIMIT}"
+            ));
         }
         Ok(())
+    }
+
+    /// Parse the comma-separated settings input. Empty or `auto` lets
+    /// AssemblyAI choose.
+    pub(crate) fn parse_language_codes(input: &str) -> Vec<String> {
+        input
+            .split(',')
+            .filter_map(language_code)
+            .map(str::to_string)
+            .collect()
     }
 
     /// `stt_prompt`, or `None` when unset or blank.
@@ -183,14 +215,17 @@ impl AssemblyAiConfig {
     pub fn languages(&self) -> Vec<&str> {
         self.language_codes
             .iter()
-            .map(|code| code.trim())
-            .filter(|code| !code.is_empty() && !code.eq_ignore_ascii_case("auto"))
+            .filter_map(|code| language_code(code))
             .collect()
     }
 }
 
 fn non_blank(value: Option<&str>) -> Option<&str> {
     value.map(str::trim).filter(|value| !value.is_empty())
+}
+
+fn language_code(code: &str) -> Option<&str> {
+    non_blank(Some(code)).filter(|code| !code.eq_ignore_ascii_case("auto"))
 }
 
 impl EngineSection for AssemblyAiConfig {
@@ -209,16 +244,7 @@ impl EngineSection for AssemblyAiConfig {
     }
     /// One code or a comma-separated set; `auto` clears them.
     fn set_language(&mut self, language: &str, _key: &str) -> Result<(), String> {
-        self.language_codes = if language.trim().eq_ignore_ascii_case("auto") {
-            Vec::new()
-        } else {
-            language
-                .split(',')
-                .map(str::trim)
-                .filter(|code| !code.is_empty())
-                .map(str::to_string)
-                .collect()
-        };
+        self.language_codes = Self::parse_language_codes(language);
         Ok(())
     }
     fn api_key_file(&self) -> Option<&str> {
