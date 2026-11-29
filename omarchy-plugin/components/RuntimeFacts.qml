@@ -23,6 +23,8 @@ Item {
   // hides it. Leads the line and is not dimmed: it is the one reading that
   // says what the next dictation does.
   property string dictating: ""
+  // The line is "Not ready (...)": urgent rather than bold.
+  property bool dictatingProblem: false
 
   property string daemonState: ""
   property bool statusKnown: false
@@ -46,7 +48,7 @@ Item {
     var out = []
 
     if (root.dictating !== "")
-      out.push({ text: root.dictating, urgent: false, strong: true })
+      out.push({ text: root.dictating, urgent: root.dictatingProblem, strong: !root.dictatingProblem })
 
     if (root.engine !== "") {
       out.push({
