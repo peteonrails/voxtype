@@ -60,6 +60,9 @@ ShellRoot {
                     tests.check(o.elapsedSecs >= 5, "the clock counts from the session start");
                     tests.check(o.heldDb > -60, "the meter follows the peak");
                     tests.check(!o.quiet && !o.muted, "a loud frame is neither quiet nor muted");
+                    const held = o.heldDb;
+                    fakeAudio.frameReceived(1.0, 0.5, true, Date.now());
+                    tests.check(o.heldDb === held && o._frames.peakDb === 0, "frames are latched on the timer tick");
                     o.lastLoudMs = Date.now() - 1500;
                     o.nowMs = Date.now();
                     tests.check(o.quiet, "a second without a loud frame warns");

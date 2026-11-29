@@ -1,6 +1,6 @@
 // Vector icons for the Luddite OSD: a microphone while dictating, a
-// crossed-out microphone while the default input is muted, and an
-// hourglass while transcribing. Drawn with QtQuick.Shapes so no Nerd
+// crossed-out microphone while the input voxtype records from is muted,
+// and an hourglass while transcribing. Drawn with QtQuick.Shapes so no Nerd
 // Font is needed. Paths are authored on a 24x24 grid; the microphone
 // matches voxtype-shared/StateIcon.qml.
 

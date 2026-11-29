@@ -42,6 +42,9 @@ Item {
     property real heldDb: -120
     property real lastFrameMs: 0
     property real lastLoudMs: 0
+    // Frames arrive every 10 ms. They write this plain object, which notifies
+    // no bindings, and the 50 ms timer copies it into the properties above.
+    property var _frames: ({ peakDb: -120, lastFrameMs: 0, lastLoudMs: 0 })
     property real phaseStartMs: Date.now()
     property real nowMs: Date.now()
 
@@ -91,6 +94,9 @@ Item {
             heldDb = -120;
             lastFrameMs = 0;
             lastLoudMs = phaseStartMs;
+            _frames.peakDb = -120;
+            _frames.lastFrameMs = 0;
+            _frames.lastLoudMs = phaseStartMs;
         }
     }
 
@@ -107,20 +113,25 @@ Item {
             if (!root.recording) return;
             const now = Date.now();
             const db = framePeak > 0 ? 20 * Math.log10(framePeak) : -120;
-            root.lastFrameMs = now;
-            if (db >= -65) root.lastLoudMs = now;
-            if (db > root.heldDb) root.heldDb = db;
+            const f = root._frames;
+            f.lastFrameMs = now;
+            if (db >= -65) f.lastLoudMs = now;
+            if (db > f.peakDb) f.peakDb = db;
         }
     }
 
-    // Clock and peak decay, only while the popup is shown.
+    // Clock, frame latch and peak decay, only while the popup is shown.
     Timer {
         interval: 50
         repeat: true
         running: root.shown
         onTriggered: {
             root.nowMs = Date.now();
-            root.heldDb = Math.max(-120, root.heldDb - 2);
+            const f = root._frames;
+            root.heldDb = Math.max(-120, root.heldDb - 2, f.peakDb);
+            f.peakDb = -120;
+            root.lastFrameMs = f.lastFrameMs;
+            root.lastLoudMs = f.lastLoudMs;
         }
     }
 
@@ -303,7 +314,8 @@ Item {
                         SequentialAnimation on travel {
                             running: root.busy
                             loops: Animation.Infinite
-                            NumberAnimation { to: 1; duration: 750; easing.type: Easing.InOutSine }
+                            // from: 0 restarts each transcription at the left end.
+                            NumberAnimation { from: 0; to: 1; duration: 750; easing.type: Easing.InOutSine }
                             NumberAnimation { to: 0; duration: 750; easing.type: Easing.InOutSine }
                         }
                     }
