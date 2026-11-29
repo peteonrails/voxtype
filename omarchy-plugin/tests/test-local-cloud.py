@@ -21,9 +21,14 @@ Scenarios:
                  cloud_engine and source, and the local setup survives.
   oldcli         a voxtype before [dictation]: no flipper, no Profiles, no
                  first-run page, no writes.
-  profiles       a profile bound in hypr/bindings.conf shows its keys; create
+  profiles       hyprland.conf setup: a profile bound in hypr/bindings.conf
+                 shows its keys and the example is `bind`/`bindr`; create
                  (name checked), edit engine, model, language and streaming,
                  copy the example binding, rename, delete.
+  profileslua    Omarchy's Lua setup: a profile bound with o.bind in
+                 bindings.lua shows its keys, commented and backup-file
+                 bindings are ignored, and the example to copy is the o.bind
+                 start/stop pair with release = true.
   firstrun       no model, no cloud: the panel opens on the choice; Download
                  runs `setup first-run --download` and lands on the local setup.
   firstruncloud  Use the cloud opens the providers; the pick flips to Cloud.
@@ -63,6 +68,8 @@ SCENARIOS = {
     "profiles": {"engine": "parakeet", "dictation": dict(BOTH),
                  "profiles": {"code": {"engine": "local", "language": "en",
                                        "vocabulary": {"terms": ["Rust"], "terms_file": None}}}},
+    "profileslua": {"engine": "parakeet", "dictation": dict(BOTH),
+                    "profiles": {"code": {"engine": "local"}, "meeting": {"engine": "cloud"}}},
     "firstrun": dict(NO_MODEL, engine="parakeet", first_run_pause=2),
     "firstruncloud": dict(NO_MODEL, engine="parakeet"),
     "firstrunfail": dict(NO_MODEL, engine="parakeet", first_run_script="fail"),
@@ -91,6 +98,7 @@ EXPECTED = {
     "firstruncloud": [SET + ["dictation.cloud_engine", "elevenlabs"], SET + ["dictation.source", "cloud"]],
     "firstrunfail": [["setup", "first-run", "--download", "--progress-format", "json"]],
     "firstrunlater": [],
+    "profileslua": [],
 }
 
 # The dictation state each scenario must leave in the fake config.
@@ -102,12 +110,28 @@ FINAL = {
     "firstruncloud": {"source": "cloud", "local_engine": "parakeet", "cloud_engine": "elevenlabs"},
 }
 
-BINDINGS = """# Voxtype
+# Each scenario's ~/.config/hypr. A backup copy that still binds `meeting`
+# must not count, nor a commented-out line.
+CONF_BINDINGS = {
+    "bindings.conf": """# Voxtype
 bind = SUPER, V, exec, voxtype record start
 bind = SUPER CTRL, V, exec, voxtype record start --profile code
 bindr = SUPER CTRL, V, exec, voxtype record stop
 # bind = SUPER ALT, V, exec, voxtype record start --profile meeting
-"""
+""",
+    "bindings.conf.bak.1780615173": "bind = SUPER ALT, V, exec, voxtype record start --profile meeting\n",
+}
+LUA_BINDINGS = {
+    "hyprland.lua": "require(\"bindings\")\n",
+    "bindings.lua": """-- Voxtype push-to-talk
+o.bind("HOME", "Voxtype dictate (start)", "voxtype record start")
+o.bind("HOME", "Voxtype dictate (stop)", "voxtype record stop", { release = true })
+o.bind("SUPER + CTRL + C", "Voxtype code (start)", "voxtype record start --profile code")
+o.bind("SUPER + CTRL + C", "Voxtype code (stop)", "voxtype record stop", { release = true })
+-- o.bind("SUPER + ALT + M", "Voxtype meeting", "voxtype record start --profile meeting")
+""",
+    "bindings.lua.bak.1786600139": 'o.bind("SUPER + ALT + M", "x", "voxtype record start --profile meeting")\n',
+}
 
 
 def writes(calls):
@@ -128,7 +152,8 @@ def run(scenario, shell, evidence):
         r.dev_json(r.fake)
         config = r.root / "config"
         (config / "hypr").mkdir(parents=True)
-        (config / "hypr" / "bindings.conf").write_text(BINDINGS)
+        for name, text in (LUA_BINDINGS if scenario == "profileslua" else CONF_BINDINGS).items():
+            (config / "hypr" / name).write_text(text)
         copied = r.root / "copied.txt"
         copy = r.root / "wl-copy-fake"
         copy.write_text("#!/bin/sh\ncat >> " + str(copied) + "\n")
@@ -162,8 +187,13 @@ def run(scenario, shell, evidence):
         problems.append("[dictation] written: " + json.dumps(final.get("dictation")))
     if scenario == "cloudcard" and "keys/elevenlabs" not in copied_text:
         problems.append("Copy sent " + json.dumps(copied_text))
+    if scenario == "profileslua":
+        want_copy = ('o.bind("SUPER + CTRL + V", "Voxtype meeting (start)", "voxtype record start --profile meeting")\n'
+                     'o.bind("SUPER + CTRL + V", "Voxtype meeting (stop)", "voxtype record stop", { release = true })')
+        if copied_text != want_copy:
+            problems.append("Copy sent " + json.dumps(copied_text))
     if scenario == "profiles":
-        if "--profile meeting" not in copied_text:
+        if not copied_text.startswith("bind = SUPER CTRL, V, exec, voxtype record start --profile meeting"):
             problems.append("Copy sent " + json.dumps(copied_text))
         profiles = final.get("profiles", {})
         if set(profiles) != {"calls"} or profiles["calls"] != {"engine": "parakeet", "model": GGUF}:

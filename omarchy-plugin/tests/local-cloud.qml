@@ -55,6 +55,7 @@ Item {
           else if (s === "oldconfig") tc.driveOldConfig()
           else if (s === "oldcli") tc.driveOldCli()
           else if (s === "profiles") tc.driveProfiles()
+          else if (s === "profileslua") tc.driveProfilesLua()
           else if (s === "firstrun") tc.driveFirstRun()
           else if (s === "firstruncloud") tc.driveFirstRunCloud()
           else if (s === "firstrunfail") tc.driveFirstRunFail()
@@ -314,7 +315,9 @@ Item {
       check(text("profileBinding:meeting") === "", "no meeting profile yet")
       check(byName("profileEngine:code").value === "local", "code engine local")
       check(byName("profileLanguage:code").text === "en", "code language en")
-      check(byName("profileExample:code").text.indexOf("voxtype record start --profile code") !== -1, "example")
+      check(!panel.cliTest.hyprUsesLua, "a hyprland.conf setup")
+      check(byName("profileExample:code").text.indexOf("bind = SUPER CTRL, V, exec, voxtype record start --profile code\nbindr = ") === 0,
+            "conf example: " + byName("profileExample:code").text)
       shot("profiles")
 
       // Create, with the other setup preselected (Local in use -> Cloud).
@@ -370,6 +373,28 @@ Item {
       waitFor(function() { return panel.profiles.code === undefined }, "code deleted")
       settle()
       check(byName("profile:calls") !== null && byName("profile:code") === null, "cards follow")
+    }
+
+    // Omarchy's Lua config: bindings found in bindings.lua, the example is
+    // the o.bind pair.
+    function driveProfilesLua() {
+      panel.activeSection = "Profiles"
+      waitFor(function() { return isShown("profilesView") }, "profiles view")
+      waitFor(function() { return panel.cliTest.hyprUsesLua }, "bindings.lua seen")
+      waitFor(function() { return text("profileBinding:code").indexOf("SUPER + CTRL + C") !== -1 },
+              "lua binding found: " + text("profileBinding:code"))
+      check(text("profileBinding:code").indexOf("bindings.lua:4") !== -1, "where: " + text("profileBinding:code"))
+      // Commented out, and only in a backup copy: not a binding.
+      check(text("profileBinding:meeting").indexOf("No Hyprland binding") === 0
+            && text("profileBinding:meeting").indexOf("bindings.lua") !== -1,
+            "meeting unbound: " + text("profileBinding:meeting"))
+      var example = byName("profileExample:meeting").text
+      check(example.indexOf('o.bind("SUPER + CTRL + V", "Voxtype meeting (start)", "voxtype record start --profile meeting")') === 0,
+            "lua example: " + example)
+      check(example.indexOf('"voxtype record stop", { release = true })') !== -1, "release line: " + example)
+      shot("profiles-lua")
+      press("profileCopy:meeting")
+      waitFor(function() { return panel.copyNotice === "Copied to the clipboard." }, "copied")
     }
 
     function firstRunShown() { return isShown("firstRunPage") }

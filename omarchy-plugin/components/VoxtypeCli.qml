@@ -1561,8 +1561,14 @@ Item {
 
   // Which compositor bindings start a recording with a profile. Read-only:
   // the panel never edits the compositor's config, it only says where a
-  // profile is bound. Hyprland only, as the panel's host is.
+  // profile is bound. Hyprland only, as the panel's host is. Omarchy
+  // configures Hyprland in Lua (bindings.lua, `o.bind(...)`); older and
+  // hand-made setups use hyprland.conf's `bind = ...`, so both are searched,
+  // and backup copies (bindings.lua.bak.*) are not.
   signal bindingsLoaded(var lines)
+  // Whether ~/.config/hypr has bindings.lua or hyprland.lua, which decides
+  // the syntax of the example binding the panel offers.
+  property bool hyprUsesLua: false
   property string hyprConfigDir: {
     var xdg = Quickshell.env("XDG_CONFIG_HOME")
     var base = xdg ? String(xdg) : String(Quickshell.env("HOME") || "") + "/.config"
@@ -1570,9 +1576,28 @@ Item {
   }
 
   function fetchBindings() {
+    if (!hyprListProc.running) {
+      hyprListProc.out = ""
+      hyprListProc.launch(["ls", "-1A", root.hyprConfigDir])
+    }
     if (bindingsProc.running) return
     bindingsProc.out = ""
-    bindingsProc.launch(["grep", "-rsHnE", "--", "--profile[ =]", root.hyprConfigDir])
+    bindingsProc.launch(["grep", "-rsHnE", "--include=*.lua", "--include=*.conf", "--", "--profile[ =]",
+                         root.hyprConfigDir])
+  }
+
+  CliProcess {
+    id: hyprListProc
+    property string out: ""
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: hyprListProc.out = String(text || "")
+    }
+    onExited: function(exitCode) {
+      var names = exitCode === 0 ? hyprListProc.out.split("\n") : []
+      root.hyprUsesLua = names.indexOf("bindings.lua") !== -1 || names.indexOf("hyprland.lua") !== -1
+    }
+    onFailedToStart: root.hyprUsesLua = false
   }
 
   CliProcess {

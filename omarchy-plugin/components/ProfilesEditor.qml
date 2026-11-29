@@ -28,6 +28,9 @@ Item {
   property var modelOptionsFor: function(engine) { return [] }
   // profile name -> [{ keys, where }] from the Hyprland config.
   property var bindings: ({})
+  // The Hyprland config is Lua (Omarchy's bindings.lua), so the example
+  // binding is an `o.bind` call rather than hyprland.conf's `bind =`.
+  property bool luaBindings: false
   // key -> message from the last failed write.
   property var errors: ({})
   property bool busy: false
@@ -70,6 +73,9 @@ Item {
   }
 
   function hyprExample(name) {
+    if (root.luaBindings)
+      return "o.bind(\"SUPER + CTRL + V\", \"Voxtype " + name + " (start)\", \"voxtype record start --profile " + name + "\")\n"
+        + "o.bind(\"SUPER + CTRL + V\", \"Voxtype " + name + " (stop)\", \"voxtype record stop\", { release = true })"
     return "bind = SUPER CTRL, V, exec, voxtype record start --profile " + name + "\n"
       + "bindr = SUPER CTRL, V, exec, voxtype record stop"
   }
@@ -500,7 +506,8 @@ Item {
               width: parent.width
               text: {
                 if (card.boundBy.length === 0)
-                  return "No Hyprland binding starts this profile yet. Bind a key to the command below."
+                  return "No Hyprland binding starts this profile yet. Add one like this to "
+                    + (root.luaBindings ? "~/.config/hypr/bindings.lua:" : "your Hyprland config:")
                 var parts = []
                 for (var i = 0; i < card.boundBy.length; i++)
                   parts.push(card.boundBy[i].keys + "  (" + card.boundBy[i].where + ")")
@@ -541,7 +548,8 @@ Item {
                 text: "Copy"
                 iconText: "󰆏"
                 bordered: true
-                tooltipText: "Copy a Hyprland push-to-talk binding for this profile"
+                tooltipText: root.luaBindings ? "Copy an o.bind push-to-talk pair for bindings.lua"
+                  : "Copy a Hyprland push-to-talk binding for this profile"
                 onClicked: root.copyRequested(exampleText.text, "profile:" + card.name)
               }
             }

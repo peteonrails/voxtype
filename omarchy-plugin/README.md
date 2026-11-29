@@ -163,8 +163,18 @@ The Profiles section lists `[profiles.<name>]`. Each profile chooses the
 engine its recordings use (follow the flipper, Local, Cloud, or one engine)
 and can override the model, language and streaming. A profile is started by
 `voxtype record start --profile <name>`, so each card shows the Hyprland
-bindings that already run it (found by searching `~/.config/hypr` for
-`--profile`), and a push-to-talk binding to copy:
+bindings that already run it, and a push-to-talk binding to copy. The panel
+searches the `.lua` and `.conf` files in `~/.config/hypr` for `--profile`
+(backup copies such as `bindings.lua.bak.*` are skipped). Omarchy configures
+Hyprland in Lua, so when `bindings.lua` or `hyprland.lua` is there the example
+is an `o.bind` pair for `bindings.lua`:
+
+```lua
+o.bind("SUPER + CTRL + V", "Voxtype code (start)", "voxtype record start --profile code")
+o.bind("SUPER + CTRL + V", "Voxtype code (stop)", "voxtype record stop", { release = true })
+```
+
+Otherwise it is the `hyprland.conf` form:
 
 ```hyprlang
 bind = SUPER CTRL, V, exec, voxtype record start --profile code
@@ -560,7 +570,7 @@ Inside the panel:
 | Download the recommended model | `voxtype setup first-run --download --progress-format json` (in panel) |
 | Edit a profile | `voxtype config set profiles.<name>.<engine\|model\|language\|streaming> <value>`, `config unset` to clear one |
 | Delete or rename a profile | `voxtype config unset profiles.<name>`, `voxtype config rename-profile <old> <new>` |
-| Find a profile's Hyprland bindings | `grep -rsHnE -- '--profile[ =]' ~/.config/hypr` |
+| Find a profile's Hyprland bindings | `grep -rsHnE --include=*.lua --include=*.conf -- '--profile[ =]' ~/.config/hypr`, and `ls -1A ~/.config/hypr` to tell a Lua setup |
 | Copy a command or binding (on a click only) | `wl-copy`, with the text on stdin |
 
 ## Development
@@ -603,7 +613,8 @@ Same harness and isolation rules, against `tests/fake-voxtype-dictation.py`,
 which follows the `[dictation]` resolution and write rules (slot filling,
 the legacy `engine` mirror, `select-model` moving the source). A fake
 `wl-copy` records what Copy sends, and a private `XDG_CONFIG_HOME` holds a
-Hyprland binding. Covers the flipper both ways with no restart, the local
+Hyprland config, in Lua for `profileslua` and in `hyprland.conf` syntax for
+`profiles`. Covers the flipper both ways with no restart, the local
 setup keeping Cloud in use, the cloud providers and presets, a config with no
 `[dictation]` table, a voxtype without it, profile create, edit, rename and
 delete, and the first-run page's download, cloud, failure and later paths.

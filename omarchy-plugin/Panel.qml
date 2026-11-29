@@ -508,7 +508,9 @@ Item {
     return out
   }
 
-  // `grep -rsHn` lines from the Hyprland config: path:line:text.
+  // `grep -rsHn` lines from the Hyprland config: path:line:text, in Lua
+  // (`o.bind("SUPER + CTRL + V", "...", "voxtype record start --profile x")`)
+  // or hyprland.conf (`bind = SUPER CTRL, V, exec, ...`).
   function applyBindings(lines) {
     var found = ({})
     var dir = cli.hyprConfigDir + "/"
@@ -516,11 +518,14 @@ Item {
       var m = /^(.*?):(\d+):(.*)$/.exec(String(lines[i] || ""))
       if (!m) continue
       var text = m[3].trim()
-      if (text.charAt(0) === "#") continue
+      // Comments: # in hyprland.conf, -- at the start of a Lua line.
+      if (text.charAt(0) === "#" || text.indexOf("--") === 0) continue
       var named = /--profile[= ]+["']?([A-Za-z0-9_-]+)/.exec(text)
       if (!named) continue
+      var lua = /\bbind\s*\(\s*["']([^"']*)["']/.exec(text)
       var bind = /^bind[a-z]*\s*=\s*([^,]*),\s*([^,]*),/.exec(text)
-      var keys = bind ? ((bind[1].trim() !== "" ? bind[1].trim() + " + " : "") + bind[2].trim()) : "a binding"
+      var keys = lua ? lua[1].trim()
+        : bind ? ((bind[1].trim() !== "" ? bind[1].trim() + " + " : "") + bind[2].trim()) : "a binding"
       var file = m[1].indexOf(dir) === 0 ? m[1].slice(dir.length) : m[1]
       var list = found[named[1]] ? found[named[1]].slice() : []
       list.push({ keys: keys, where: file + ":" + m[2] })
@@ -1754,6 +1759,7 @@ Item {
                 newProfileEngine: root.dictationSource === "cloud" ? "local" : "cloud"
                 modelOptionsFor: function(value) { return root.profileModelOptions(value) }
                 bindings: root.profileBindings
+              luaBindings: cli.hyprUsesLua
                 errors: root.errors
                 busy: cli.writing
                 copyNotice: root.copyNotice
