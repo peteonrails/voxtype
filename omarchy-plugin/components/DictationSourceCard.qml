@@ -27,6 +27,9 @@ Item {
 
   property string errorText: ""
   property string noticeText: ""
+  // What the running daemon dictates with now ("Dictating: Local (Whisper
+  // small)"), or "" when that is not known.
+  property string dictatingText: ""
 
   signal sourceRequested(string source)
   signal setupViewRequested(string view)
@@ -37,6 +40,8 @@ Item {
   readonly property string statusText: {
     if (root.cloudFallsBack)
       return "Cloud is selected, but no cloud provider is set up, so dictation stays local. Pick one under Cloud setup."
+    // The live line above already says which setup is in use.
+    if (root.dictatingText !== "") return "A profile can use the other setup from its own shortcut."
     var using = root.source === "cloud" ? "Cloud" : "Local"
     var what = root.source === "cloud" ? root.cloudTitle : root.localTitle
     return "Dictation uses " + using + (what !== "" ? " (" + what + ")" : "")
@@ -78,6 +83,18 @@ Item {
           spacing: Style.spacing.xxs
 
           PanelSectionHeader { text: "DICTATION SOURCE" }
+
+          Text {
+            objectName: "dictatingNow"
+            visible: root.dictatingText !== ""
+            width: parent.width
+            text: root.dictatingText
+            color: ShellTheme.Color.foreground
+            font.family: Style.font.family
+            font.pixelSize: Style.font.body
+            font.bold: true
+            elide: Text.ElideRight
+          }
 
           Text {
             objectName: "sourceStatus"

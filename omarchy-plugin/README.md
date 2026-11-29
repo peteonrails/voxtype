@@ -134,6 +134,14 @@ one (a provider and its API key). The flipper writes `dictation.source` and
 decides which setup plain dictation uses. It takes effect on the next
 dictation, with no restart.
 
+While the daemon runs, the panel says which setup dictation is using right
+now, from `voxtype status --format json --extended` (its `dictation` object
+and `model`): "Dictating: Cloud (ElevenLabs)" or "Dictating: Local (Whisper
+small)", next to the flipper and first on the status line under the title.
+Cloud picked with no cloud provider set up dictates locally, and the line says
+Local. With the daemon stopped, or a voxtype whose status has no `dictation`,
+the line is hidden rather than guessed.
+
 Under the flipper, one tile per setup says what it holds, and clicking a tile
 picks which setup the section edits. Editing a setup never switches to it:
 
@@ -555,7 +563,7 @@ Inside the panel:
 | Which engines this build has | `voxtype info engines --json` |
 | Input device list | `voxtype info devices --json` |
 | OSD style list | `voxtype info styles --json` |
-| Daemon liveness | `voxtype status --format json` |
+| Daemon liveness, and which setup it dictates with | `voxtype status --format json --extended` (without `--extended` on a CLI that rejects it) |
 | Unit state and main pid | `systemctl --user show voxtype -p ActiveState -p MainPID --value` |
 | Whether the GPU is actually in use | `voxtype info accel --json` |
 | GPU memory (NVIDIA) | `nvidia-smi --query-compute-apps=pid,used_memory --format=csv,noheader` |

@@ -39,6 +39,7 @@ State keys:
   first_run_script  "ok" | "fail" | "slow" for `setup first-run --download`
   first_run_pause   seconds to wait after the first progress line
   set_fail          key -> stderr: that `config set` exits 1
+  daemon            "stopped": `status` reports the stopped class
   features          the schema's `cli_features` (default: all of them;
                     none with old_cli). `config set`/`unset --json` and
                     `--keep-source` are refused (exit 2) when not listed,
@@ -363,7 +364,18 @@ def main():
     elif args[:3] == ["info", "styles", "--json"]:
         print(json.dumps([{"name": "hud", "description": "Heads-up display"}]))
     elif args[:3] == ["status", "--format", "json"]:
-        print(json.dumps({"class": "idle"}))
+        status = {"class": "stopped" if state.get("daemon") == "stopped" else "idle"}
+        if "--extended" in args:
+            source, local, cloud, active = resolved(state)
+            models = {"elevenlabs": "scribe_v2", "soniox": "stt-rt-v6", "remote": "whisper-large-v3-turbo"}
+            models.update(state.get("models", {}))
+            models.setdefault("parakeet", CATALOG["parakeet"][0])
+            models.setdefault("whisper", "base.en")
+            status["model"] = models.get(active, "")
+            if not state.get("old_cli"):
+                status["dictation"] = {"source": source, "engine": active, "local_engine": local,
+                                       "cloud_engine": cloud, "needs_choice": False}
+        print(json.dumps(status))
     elif args[:2] in (["config", "set"], ["config", "unset"]):
         as_json = "--json" in args
         rest = [a for a in args[2:] if a != "--json"]

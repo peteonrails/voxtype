@@ -529,33 +529,58 @@ Item {
 
   // ------------------------------------------------------------- status
 
+  // `--extended` adds the `dictation` object (which setup dictation uses)
+  // and the model. A CLI that rejects the flag gets one retry without it and
+  // is not asked again.
+  property bool statusExtended: true
+  // The parsed `status` object, or null when there was none.
+  signal statusDetailsLoaded(var status)
+
   function fetchStatus() {
     if (statusProc.running) return
     statusProc.out = ""
-    statusProc.launch([root.bin, "status", "--format", "json"])
+    statusProc.err = ""
+    var args = [root.bin, "status", "--format", "json"]
+    if (root.statusExtended) args.push("--extended")
+    statusProc.launch(args)
   }
 
   CliProcess {
     id: statusProc
     property string out: ""
+    property string err: ""
     onFailedToStart: root.cliUnavailable(root.bin)
     stdout: StdioCollector {
       waitForEnd: true
       onStreamFinished: statusProc.out = String(text || "")
     }
+    stderr: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: statusProc.err = String(text || "")
+    }
     onExited: function(exitCode) {
+      if (exitCode !== 0 && root.statusExtended && statusProc.err.indexOf("--extended") !== -1) {
+        root.statusExtended = false
+        Qt.callLater(root.fetchStatus)
+        return
+      }
       if (exitCode !== 0) {
+        root.statusDetailsLoaded(null)
         root.statusLoaded("stopped", false)
         return
       }
       var state = ""
+      var parsed = null
       try {
-        var parsed = JSON.parse(statusProc.out)
+        parsed = JSON.parse(statusProc.out)
         if (parsed && typeof parsed === "object") state = String(parsed["class"] || "")
+        else parsed = null
       } catch (e) {
         state = ""
+        parsed = null
       }
       if (state === "") state = "stopped"
+      root.statusDetailsLoaded(parsed)
       root.statusLoaded(state, state !== "stopped")
     }
   }

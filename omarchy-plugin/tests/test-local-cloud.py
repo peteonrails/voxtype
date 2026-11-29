@@ -44,6 +44,9 @@ Scenarios:
                  printed.
   nofeatures     a CLI with [dictation] but no `cli_features`: no Profiles
                  section, no first-run read, and no --json or --keep-source.
+  daemonstopped  the daemon is stopped: no "Dictating:" line anywhere.
+  cloudfallback  Cloud picked with no cloud engine: "Dictating: Local (...)".
+  dictatingremote Cloud on the Groq remote preset: "Dictating: Cloud (Groq)".
 
 Run inside a desktop-isolated sandbox (no WAYLAND_DISPLAY/DISPLAY, private
 XDG_RUNTIME_DIR); it refuses to run with a display in the environment.
@@ -92,6 +95,12 @@ SCENARIOS["profilewarning"] = {"engine": "parakeet", "dictation": {"source": "lo
 SCENARIOS["nofeatures"] = dict(NO_MODEL, engine="elevenlabs", dictation=dict(BOTH, source="cloud"), features=[],
                                installed={"parakeet": [GGUF], "whisper": ["small.en"]})
 
+SCENARIOS["daemonstopped"] = {"engine": "parakeet", "dictation": dict(BOTH), "daemon": "stopped"}
+SCENARIOS["cloudfallback"] = {"engine": "parakeet", "dictation": {"source": "cloud", "local_engine": "parakeet"},
+                              "models": {"whisper": "small"}}
+SCENARIOS["dictatingremote"] = {"engine": "remote", "dictation": dict(BOTH, source="cloud", cloud_engine="remote"),
+                                "presets": ["groq", "openai"], "remote_provider": "groq"}
+
 PAYLOADS = {"setupcloud": {"setup": "cloud"}, "setuplocal": {"setup": "local"}}
 
 SET = ["config", "set"]
@@ -121,6 +130,9 @@ EXPECTED = {
     "setuplocal": [],
     "profilewarning": [SET + ["profiles.meeting.engine", "cloud"]],
     "nofeatures": [SET + ["dictation.source", "local"], ["config", "select-model", "whisper", "small.en"]],
+    "daemonstopped": [],
+    "cloudfallback": [],
+    "dictatingremote": [],
 }
 
 # The dictation state each scenario must leave in the fake config.

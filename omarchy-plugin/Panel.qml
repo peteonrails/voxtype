@@ -413,7 +413,34 @@ Item {
   // The engine in effect's model, for the facts line: the local model when
   // local runs, the cloud engine's own model key when it has one.
   readonly property string activeModelValue: root.engine === root.localSetupEngine ? root.modelValue
+    // Remote shares Whisper's table; its model is remote_model.
+    : root.dictationSource === "cloud" && root.cloudEngine === "remote" ? root.valueOf("whisper.remote_model")
     : root.valueOf(root.modelKeyFor(root.engine))
+
+  // ------------------------------------------------ what dictation uses now
+  //
+  // From `voxtype status --extended`: its `dictation` object and the model.
+  // Shown only while the daemon runs and the object is there; a stopped
+  // daemon or an older CLI shows nothing rather than a guess.
+  property var liveDictation: null
+
+  function remoteLabel() {
+    var preset = root.valueOf("whisper.remote_provider")
+    return preset !== "" ? (root.presetLabels[preset] || root.engineLabel(preset)) : root.engineLabel("remote")
+  }
+
+  readonly property string dictatingText: {
+    var d = root.liveDictation
+    if (!d || !root.daemonRunning || !d.dictation || !d.dictation.engine) return ""
+    var engine = String(d.dictation.engine)
+    // Cloud picked with nothing set up dictates locally; so does the line.
+    var cloud = String(d.dictation.source) === "cloud" && d.dictation.cloud_engine !== null
+      && d.dictation.cloud_engine !== undefined && d.dictation.cloud_engine !== ""
+    if (cloud) return "Dictating: Cloud (" + (engine === "remote" ? root.remoteLabel() : root.engineLabel(engine)) + ")"
+    var model = d.model ? String(d.model) : ""
+    model = model.slice(model.lastIndexOf("/") + 1)
+    return "Dictating: Local (" + root.engineLabel(engine) + (model !== "" ? " " + model : "") + ")"
+  }
 
   function flipSource(next) {
     root.sourceNotice = ""
@@ -733,6 +760,7 @@ Item {
     root.secretStatus = ({})
     root.infoErrors = ({})
     root.engineInfo = ({})
+    root.liveDictation = null
     root.profiles = ({})
     root.firstRun = null
   }
@@ -1289,6 +1317,7 @@ Item {
       root.engineInfo = info
     }
     onFirstRunLoaded: function(status) { root.firstRun = status }
+    onStatusDetailsLoaded: function(status) { root.liveDictation = status }
     onWriteWarning: function(key, message) {
       root.writeWarnings = root.withEntry(root.writeWarnings, key, message)
       if (key === "dictation.source") root.sourceNotice = message
@@ -1355,6 +1384,8 @@ Item {
       cli.fetchSchema()
       if (key === "engine") cli.fetchModels()
       if ((key.indexOf("dictation.") === 0 || key === "engine") && cli.has("setup-first-run")) cli.fetchFirstRun()
+      // The indicator follows a flip at once, not on the next poll.
+      if (key.indexOf("dictation.") === 0) cli.fetchStatus()
       if (key.indexOf("osd.") === 0) cli.fetchOsdStatus()
       if (key === "osd.frontend" && root.osdFrontendSwitchPending) {
         root.osdFrontendSwitchPending = false
@@ -1602,10 +1633,12 @@ Item {
         }
 
         RuntimeFacts {
+          objectName: "runtimeFacts"
           Layout.fillWidth: true
           visible: !root.degraded
           engine: root.engine
           model: root.activeModelValue
+          dictating: root.dictatingText
           daemonState: root.daemonState
           statusKnown: root.statusKnown
           unitState: root.unitState
@@ -1822,6 +1855,7 @@ Item {
               cloudTitle: root.configuredCloudProvider ? root.configuredCloudProvider.label : ""
               cloudDetail: root.configuredCloudProvider ? root.configuredCloudProvider.keyText : ""
               cloudConfigured: root.cloudEngine !== ""
+            dictatingText: root.dictatingText
               errorText: root.errors["dictation.source"] || ""
               noticeText: root.sourceNotice
               onSourceRequested: function(next) { root.flipSource(next) }

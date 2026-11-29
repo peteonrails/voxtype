@@ -66,6 +66,9 @@ Item {
           else if (s === "setuplocal") tc.driveSetupLocal()
           else if (s === "profilewarning") tc.driveProfileWarning()
           else if (s === "nofeatures") tc.driveNoFeatures()
+          else if (s === "daemonstopped") tc.driveDaemonStopped()
+          else if (s === "cloudfallback") tc.driveCloudFallback()
+          else if (s === "dictatingremote") tc.driveDictatingRemote()
           else tc.check(false, "unknown scenario " + s)
         } catch (e) {
           if (tc.failure === "") tc.failure = String(e && e.message ? e.message : e)
@@ -163,6 +166,11 @@ Item {
 
     function sectionList() { return panel.sections.join(",") }
 
+    function factsLine() {
+      var f = byName("runtimeFacts")
+      return f && shown(f) ? String(f.line) : ""
+    }
+
     // ------------------------------------------------------------ scenarios
 
     // Both setups configured, Local in use: the flipper writes only
@@ -174,7 +182,10 @@ Item {
       check(text("setupTitle:local") === "Parakeet", "local tile: " + text("setupTitle:local"))
       check(text("setupTitle:cloud") === "ElevenLabs", "cloud tile: " + text("setupTitle:cloud"))
       check(isShown("inUse:local") && !isShown("inUse:cloud"), "IN USE on local")
-      check(text("sourceStatus").indexOf("Dictation uses Local (Parakeet)") === 0, "status: " + text("sourceStatus"))
+      waitFor(function() { return text("dictatingNow") === "Dictating: Local (Parakeet parakeet-tdt-0.6b-v3-Q8_0.gguf)" },
+              "live line: " + text("dictatingNow"))
+      check(factsLine().indexOf("Dictating: Local (Parakeet") !== -1, "facts line: " + factsLine())
+      check(text("sourceStatus") === "A profile can use the other setup from its own shortcut.", "status: " + text("sourceStatus"))
       check(sectionList().indexOf("Engine,Profiles") !== -1, "Profiles after Engine: " + sectionList())
       shot("flipper-local")
 
@@ -185,6 +196,8 @@ Item {
       check(isShown("inUse:cloud") && !isShown("inUse:local"), "IN USE moved to cloud")
       check(panel.setupView === "cloud", "editing the cloud setup")
       check(!panel.restartNeeded, "a flip needs no restart")
+      waitFor(function() { return text("dictatingNow") === "Dictating: Cloud (ElevenLabs)" }, "live line: " + text("dictatingNow"))
+      check(factsLine().indexOf("Dictating: Cloud (ElevenLabs)") !== -1, "facts line: " + factsLine())
       check(!isShown("restartBanner") || !byName("restartBanner").active, "no restart banner")
       shot("flipper-cloud")
 
@@ -309,6 +322,8 @@ Item {
       check(sectionList().indexOf("Profiles") === -1, "no Profiles section: " + sectionList())
       check(!panel.showFirstRun, "no first-run page")
       check(panel.localSetupEngine === panel.engine, "catalog follows the engine")
+      wait(300)
+      check(panel.dictatingText === "" && factsLine().indexOf("Dictating") === -1, "no live line without dictation in status")
       shot("old-cli")
     }
 
@@ -505,6 +520,34 @@ Item {
       byName("useModel:small.en").clicked()
       waitFor(function() { return panel.localSetupEngine === "whisper" }, "local engine whisper")
       settle()
+    }
+
+    function driveDaemonStopped() {
+      goEngine()
+      waitFor(function() { return panel.statusKnown && !panel.daemonRunning }, "daemon stopped")
+      wait(300)
+      check(!isShown("dictatingNow") && panel.dictatingText === "", "no live line: " + text("dictatingNow"))
+      check(factsLine().indexOf("Dictating") === -1, "facts line: " + factsLine())
+      check(text("sourceStatus").indexOf("Dictation uses Local (Parakeet)") === 0, "config sentence: " + text("sourceStatus"))
+      shot("daemon-stopped")
+    }
+
+    function driveCloudFallback() {
+      goEngine()
+      waitFor(function() { return text("dictatingNow") === "Dictating: Local (Parakeet parakeet-tdt-0.6b-v3-Q8_0.gguf)" },
+              "falls back to local: " + text("dictatingNow"))
+      check(text("sourceStatus").indexOf("no cloud provider is set up") !== -1, "warning: " + text("sourceStatus"))
+      shot("cloud-fallback")
+    }
+
+    function driveDictatingRemote() {
+      goEngine()
+      waitFor(function() { return text("dictatingNow") === "Dictating: Cloud (Groq)" }, "remote preset: " + text("dictatingNow"))
+      var plain = factsLine().replace(/<[^>]*>/g, "")
+      check(plain.indexOf("Dictating: Cloud (Groq)") === 0, "leads the facts line: " + plain)
+      // Remote's model is remote_model, not the local Whisper model.
+      check(plain.indexOf("base.en") === -1, "no local model for remote: " + plain)
+      shot("dictating-remote")
     }
 
     function driveFirstRunLater() {
