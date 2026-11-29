@@ -37,6 +37,7 @@ mod meeting_watch;
 mod migrate;
 mod overrides;
 mod record;
+mod settings;
 pub(crate) mod sigpipe;
 mod status;
 mod transcribe_file;

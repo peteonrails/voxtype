@@ -183,6 +183,27 @@ EXAMPLES:
         probe_audio_devices: bool,
     },
 
+    /// Open the graphical settings
+    ///
+    /// On Omarchy this opens the Settings panel. On other desktops (GNOME,
+    /// KDE, Sway and others) it opens the settings window, which needs the
+    /// GTK4 window package (voxtype-meetings-gtk4). With neither, or with no
+    /// display, it runs `voxtype configure` in this terminal instead.
+    ///
+    /// Examples:
+    ///   voxtype settings
+    ///   voxtype settings --section Audio
+    ///   voxtype settings --setup cloud
+    Settings {
+        /// Open on this section, such as Audio, Output or Profiles
+        #[arg(long, value_name = "NAME")]
+        section: Option<String>,
+
+        /// Open the Engine section on the local or the cloud setup
+        #[arg(long, value_name = "SETUP", value_parser = ["local", "cloud"])]
+        setup: Option<String>,
+    },
+
     /// Show daemon status (for Waybar/polybar integration)
     Status {
         /// Continuously output status changes as JSON (for Waybar exec)

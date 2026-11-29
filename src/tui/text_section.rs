@@ -1,18 +1,17 @@
-//! Text Cleanup: independent deterministic stages, optional model-assisted
+//! Text cleanup: independent deterministic stages, optional model-assisted
 //! cleanup, and inline editors for the local model path and replacements.
 
 use crossterm::event::{KeyCode, KeyEvent};
 use ratatui::{
     layout::Rect,
-    style::{Color, Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, Borders, Paragraph, Wrap},
     Frame,
 };
 
 use super::app::{Action, App};
 use super::common::{self, FeedbackLevel, FormRowSpec, TextInput, TextInputResult};
 use super::config_editor::{ConfigEditor, EditorError};
+use super::theme;
 
 #[derive(Debug, Clone)]
 pub struct TextState {
@@ -98,7 +97,21 @@ fn total_rows(replacements: &[(String, String)]) -> usize {
     add_row_index(replacements) + 1
 }
 
+/// Cursor positions in the order the page draws them: the deterministic
+/// stages, LARD with its model and language, the other switches, then
+/// the replacements and the Add row.
+fn display_order(replacements: &[(String, String)]) -> Vec<usize> {
+    let mut order = vec![0, 1, 2, 3, 4, 5, toggle_count(), language_row(), 6, 7];
+    order.extend(replacement_start()..total_rows(replacements));
+    order
+}
+
 impl TextState {
+    /// True while any of the page's fields is being typed into.
+    pub fn is_editing(&self) -> bool {
+        self.editing.is_some() || self.model_edit.is_some() || self.language_edit.is_some()
+    }
+
     pub fn load() -> Result<Self, EditorError> {
         let ed = ConfigEditor::load()?;
         Self::from_editor(&ed)
@@ -199,9 +212,11 @@ impl TextState {
         let key = config.engine_language_key();
         let declared = config.text.declared_language();
         match (declared, config.text_language_source()) {
-            (None, Some((code, Engine))) => format!("auto ({code}, from {key})"),
-            (None, Some((code, Model))) => format!("auto ({code}, the model's only language)"),
-            (None, _) => "auto (not known)".to_string(),
+            (None, Some((code, Engine))) => format!("Automatic ({code}, from {key})"),
+            (None, Some((code, Model))) => {
+                format!("Automatic ({code}, the model's only language)")
+            }
+            (None, _) => "Automatic (not known)".to_string(),
             (Some(language), Some((_, Declared))) => language.to_string(),
             (Some(language), Some((code, Engine))) => {
                 format!("{language} (unused: {key} is {code})")
@@ -245,7 +260,10 @@ impl TextState {
         if let Some(problem) = &self.lard_problem {
             self.feedback = Some((
                 FeedbackLevel::Warn,
-                format!("{}. The fix is in the help pane.", problem.message()),
+                format!(
+                    "{}. The explanation below says how to fix it.",
+                    problem.message()
+                ),
             ));
         }
     }
@@ -254,7 +272,10 @@ impl TextState {
         let mut ed = match ConfigEditor::load() {
             Ok(e) => e,
             Err(e) => {
-                self.feedback = Some((FeedbackLevel::Err, format!("load: {}", e)));
+                self.feedback = Some((
+                    FeedbackLevel::Err,
+                    format!("Couldn't read the config: {}", e),
+                ));
                 return Action::None;
             }
         };
@@ -311,7 +332,7 @@ impl TextState {
                     format!("Saved to {}", ed.path().display()),
                 ));
             }
-            Err(e) => self.feedback = Some((FeedbackLevel::Err, format!("save: {}", e))),
+            Err(e) => self.feedback = Some((FeedbackLevel::Err, format!("Not saved: {}", e))),
         }
         Action::None
     }
@@ -323,14 +344,17 @@ impl TextState {
                 .min(total_rows(&fresh.replacements).saturating_sub(1));
             *self = fresh;
             self.cursor = cursor;
-            self.feedback = Some((FeedbackLevel::Ok, "Reverted unsaved changes".to_string()));
+            self.feedback = Some((FeedbackLevel::Ok, "Put back the saved settings".to_string()));
         }
     }
 
+    /// ↑↓ follow the rows as drawn, which group the LARD model and the
+    /// language with the LARD switch rather than in cursor order.
     fn move_field(&mut self, delta: i32) {
-        let len = total_rows(&self.replacements) as i32;
-        let new = (self.cursor as i32 + delta).rem_euclid(len);
-        self.cursor = new as usize;
+        let order = display_order(&self.replacements);
+        let at = order.iter().position(|&c| c == self.cursor).unwrap_or(0) as i32;
+        let next = (at + delta).rem_euclid(order.len() as i32) as usize;
+        self.cursor = order[next];
     }
 
     fn switches(&self) -> [(&'static str, bool); 8] {
@@ -358,7 +382,10 @@ impl TextState {
                 self.punctuation_casing = !self.punctuation_casing
             }
             6 => {
-                self.feedback = Some((FeedbackLevel::Err, "Learned punctuation/casing is not compiled into this build; requires punctuation-casing and its separate model.".into()));
+                self.feedback = Some((
+                    FeedbackLevel::Err,
+                    "This build has no learned punctuation and casing".into(),
+                ));
                 return;
             }
             7 => self.smart_auto_submit = !self.smart_auto_submit,
@@ -486,25 +513,43 @@ fn read_replacements(ed: &ConfigEditor) -> Vec<(String, String)> {
 }
 
 pub fn render(f: &mut Frame, area: Rect, app: &App) {
-    let state = match &app.text {
-        Some(s) => s,
-        None => {
-            let block = Block::default().borders(Borders::ALL).title("Text Cleanup");
-            let inner = block.inner(area);
-            f.render_widget(block, area);
-            f.render_widget(
-                Paragraph::new("Failed to load config; check ~/.config/voxtype/config.toml.")
-                    .wrap(Wrap { trim: true }),
-                inner,
-            );
-            return;
-        }
+    let Some(state) = &app.text else {
+        common::render_load_error(f, area, app);
+        return;
     };
-
-    render_state(f, area, state);
+    let feedback_pair = state
+        .feedback
+        .as_ref()
+        .map(|(lvl, msg)| (*lvl, msg.as_str()));
+    common::render_form_with_guidance(f, area, app, feedback_pair, &rows(state), guidance(state));
 }
 
+/// The page drawn on its own, for tests.
+#[cfg(test)]
 fn render_state(f: &mut Frame, area: Rect, state: &TextState) {
+    let page = common::PageFrame {
+        title: super::section::Section::Text.label(),
+        focused: true,
+        modified: Vec::new(),
+        guidance_scroll: &std::cell::Cell::new(0),
+    };
+    common::render_page(f, area, page, &rows(state), guidance(state));
+}
+
+/// The switches' config keys, in the order of [`TextState::switches`].
+const SWITCH_KEYS: [&str; 8] = [
+    "text.spoken_punctuation",
+    "text.filter_filler_words",
+    "text.collapse_restarts",
+    "text.repair_sentence_breaks",
+    "text.format_numbers",
+    "text.lard_disfluency",
+    "text.punctuation_casing",
+    "text.smart_auto_submit",
+];
+
+/// The page's rows, from its in-memory settings.
+pub fn rows(state: &TextState) -> Vec<FormRowSpec> {
     let editing_idx = state.editing.as_ref().and_then(|e| match e.target {
         EditTarget::Existing(i) => Some(i),
         EditTarget::New => None,
@@ -513,111 +558,77 @@ fn render_state(f: &mut Frame, area: Rect, state: &TextState) {
         state.editing.as_ref().map(|e| e.target),
         Some(EditTarget::New)
     );
+    let casing_compiled = cfg!(feature = "punctuation-casing");
 
-    let mut rows: Vec<FormRowSpec> = Vec::new();
-
-    rows.push(FormRowSpec::new(false, "Clean up text", "deterministic"));
-    let labels = [
-        "Spoken punctuation",
-        "Remove filler words",
-        "Collapse restarts",
-        "Repair sentence breaks",
-        "Format numbers",
-        "LARD disfluency cleanup",
-        "Learned punctuation/casing",
-        "Smart auto-submit",
-    ];
-    for (i, ((_, value), label)) in state.switches().into_iter().zip(labels).enumerate() {
-        if i == 5 {
-            rows.push(FormRowSpec::new(
-                false,
-                "Optional model cleanup",
-                "independent opt-in",
-            ));
-        }
-        if i == 6 {
-            rows.push(FormRowSpec::new(false, "Other text options", ""));
-        }
-        let value = if i == 6 && !cfg!(feature = "punctuation-casing") {
-            format!("{} (not compiled)", yesno(value))
-        } else if let (5, Some(problem)) = (i, &state.lard_problem) {
-            format!("{} ({})", yesno(value), problem.label())
-        } else {
-            yesno(value)
+    let switches = state.switches();
+    let switch_row = |i: usize| {
+        let value = match (i, &state.lard_problem) {
+            (5, Some(problem)) => {
+                format!("{} ({})", common::on_off(switches[i].1), problem.label())
+            }
+            _ => common::on_off(switches[i].1),
         };
-        rows.push(
-            FormRowSpec::new(state.cursor == i, label, value)
-                .dimmed(i == 6 && !cfg!(feature = "punctuation-casing")),
-        );
-    }
+        FormRowSpec::setting(state.cursor == i, SWITCH_KEYS[i], value)
+            .dimmed(i == 6 && !casing_compiled)
+    };
     let model_value = match &state.model_edit {
         Some(input) => input.caret_string(),
         None => state.lard_model_path.clone().unwrap_or_else(|| {
             // Only checked while the switch is on: that is when it matters.
             match (state.lard_disfluency, &state.lard_problem) {
-                (false, _) => "default path (not checked)".into(),
-                (true, None) => "default path (model installed)".into(),
-                (true, Some(problem)) => format!("default path ({})", problem.label()),
+                (false, _) => "Default".into(),
+                (true, None) => "Default (installed)".into(),
+                (true, Some(problem)) => format!("Default ({})", problem.label()),
             }
         }),
     };
-    rows.push(FormRowSpec::new(
-        state.cursor == toggle_count(),
-        "LARD model path",
-        model_value,
-    ));
     let language_value = match &state.language_edit {
         Some(input) => input.caret_string(),
         None => state.language_value(),
     };
-    rows.push(FormRowSpec::new(
+
+    // Drawn in display_order(): headings sit between the groups.
+    let mut rows: Vec<FormRowSpec> = vec![FormRowSpec::heading("Clean up text")];
+    rows.extend((0..5).map(switch_row));
+    rows.push(FormRowSpec::heading("Model cleanup"));
+    rows.push(switch_row(5));
+    rows.push(FormRowSpec::setting(
+        state.cursor == toggle_count(),
+        "text.lard_model_path",
+        model_value,
+    ));
+    rows.push(FormRowSpec::setting(
         state.cursor == language_row(),
-        "Dictation language",
+        "text.language",
         language_value,
     ));
+    rows.push(FormRowSpec::heading("Other"));
+    rows.push(switch_row(6));
+    rows.push(switch_row(7));
 
+    rows.push(FormRowSpec::heading("Replacements"));
     for (i, (k, v)) in state.replacements.iter().enumerate() {
         let row_idx = replacement_start() + i;
-        let label = format!("\"{}\"", k);
         let value = if editing_idx == Some(i) {
             replacement_edit_value(state)
         } else {
-            format!("→ \"{}\"", v)
+            format!("→ {}", v)
         };
-        rows.push(FormRowSpec::new(state.cursor == row_idx, label, value));
+        rows.push(FormRowSpec::new(state.cursor == row_idx, k.clone(), value));
     }
 
     let add_idx = add_row_index(&state.replacements);
-    let add_label = if editing_new {
-        "(new entry)".to_string()
+    let (add_label, add_value) = if editing_new {
+        ("New replacement".to_string(), replacement_edit_value(state))
     } else {
-        "+ Add new replacement".to_string()
-    };
-    let add_value = if editing_new {
-        replacement_edit_value(state)
-    } else {
-        "press Enter".to_string()
+        ("Add a replacement".to_string(), String::new())
     };
     rows.push(FormRowSpec::new(
         state.cursor == add_idx,
         add_label,
         add_value,
     ));
-
-    let feedback_pair = state
-        .feedback
-        .as_ref()
-        .map(|(lvl, msg)| (*lvl, msg.as_str()));
-
-    common::render_form_with_guidance(
-        f,
-        area,
-        "Text Cleanup",
-        state.dirty_since_load,
-        feedback_pair,
-        &rows,
-        guidance(state),
-    );
+    rows
 }
 
 fn replacement_edit_value(state: &TextState) -> String {
@@ -625,22 +636,9 @@ fn replacement_edit_value(state: &TextState) -> String {
         return String::new();
     };
     match edit.phase {
-        EditPhase::Key => format!("editing key: {}", edit.input.caret_string()),
-        EditPhase::Value => format!("\"{}\" → {}", edit.key_buffer, edit.input.caret_string()),
+        EditPhase::Key => edit.input.caret_string(),
+        EditPhase::Value => format!("{} → {}", edit.key_buffer, edit.input.caret_string()),
     }
-}
-
-fn yesno(b: bool) -> String {
-    (if b { "yes" } else { "no" }).to_string()
-}
-
-fn heading(text: impl Into<String>) -> Line<'static> {
-    Line::from(Span::styled(
-        text.into(),
-        Style::default()
-            .fg(Color::Cyan)
-            .add_modifier(Modifier::BOLD),
-    ))
 }
 
 /// Whether LARD is off, running, or on and skipped, with the fix.
@@ -650,7 +648,7 @@ fn lard_status(state: &TextState) -> Line<'static> {
         (true, None) => Line::from("Status: on, model installed, running."),
         (true, Some(problem)) => Line::from(Span::styled(
             format!("Status: not running. {}", problem.summary()),
-            Style::default().fg(Color::Yellow),
+            theme::warn(),
         )),
     }
 }
@@ -659,178 +657,106 @@ fn guidance(state: &TextState) -> Vec<Line<'static>> {
     let total = total_rows(&state.replacements);
     let on_replacement_row = state.cursor >= replacement_start() && state.cursor < total - 1;
     let on_add_row = state.cursor == total - 1;
+    let text = |s: &str| Line::from(s.to_string());
+    let dim = |s: &str| Line::from(Span::styled(s.to_string(), theme::muted()));
 
     if let Some(edit) = state.editing.as_ref() {
-        let header = match edit.phase {
-            EditPhase::Key => "✎ Editing key — Enter for value, Esc to cancel",
-            EditPhase::Value => "✎ Editing value — Enter to commit, Esc to cancel",
-        };
         return vec![
-            Line::from(Span::styled(
-                header,
-                Style::default()
-                    .fg(Color::Yellow)
-                    .add_modifier(Modifier::BOLD),
-            )),
-            Line::from(""),
-            Line::from(
-                "Replacements run as a case-insensitive substring match \
-                 across the transcript before output. The dictated word goes \
-                 on the left, the replacement on the right.",
-            ),
-            Line::from(""),
-            Line::from(Span::styled(
-                "Examples:",
-                Style::default().add_modifier(Modifier::BOLD),
-            )),
-            Line::from("  \"vox type\"  →  \"voxtype\""),
-            Line::from("  \"a i\"       →  \"AI\""),
-            Line::from("  \"slack\"     →  \"Slack\""),
+            text(match edit.phase {
+                EditPhase::Key => "Type the words as you say them, then Enter.",
+                EditPhase::Value => "Type what to write instead, then Enter.",
+            }),
+            dim("For example: vox type → voxtype, hyperland → Hyprland. Esc cancels."),
         ];
     }
 
-    if state.cursor == 0 {
-        return vec![
-            heading("Spoken punctuation"),
-            Line::from(""),
-            Line::from(
-                "Maps words like \"period\", \"comma\", \"question mark\", \
-                 \"new line\" to their symbol equivalents in the transcript.",
+    match state.cursor {
+        0 => vec![text(
+            "Turns spoken words like \"period\", \"comma\" and \"new line\" into \
+             the marks themselves. Helps smaller models that don't punctuate.",
+        )],
+        1 => vec![
+            text("Removes fillers such as uh and um."),
+            dim("The list of fillers is filler_words in the config file."),
+        ],
+        2 => vec![
+            text("Collapses repeated phrases, stutters and \"no, I mean\" retractions."),
+            dim("Off by default: it can remove words you meant."),
+        ],
+        3 => vec![text(
+            "Joins sentences split at a pause and turns statement-shaped \
+             questions back into questions.",
+        )],
+        4 => vec![text(
+            "Writes spoken quantities, money and times as numbers.",
+        )],
+        5 => lard_guidance(state),
+        6 => vec![
+            text(
+                "A separate model that adds punctuation and capitals to engines \
+                 that write neither. Engines that already punctuate are left alone.",
             ),
-            Line::from(""),
-            Line::from(
-                "Useful when the model can't reliably punctuate from prosody \
-                 (smaller Whisper models, accented speech).",
+            dim(if cfg!(feature = "punctuation-casing") {
+                "Set its model up separately; this page doesn't check it."
+            } else {
+                "This build doesn't include it, so the switch can't change here."
+            }),
+        ],
+        7 => vec![
+            text(
+                "Ending a recording with \"submit\" removes the word and presses \
+                 Enter, so you choose when to send.",
             ),
-        ];
-    }
-
-    if state.cursor == 7 {
-        return vec![
-            heading("Smart auto-submit"),
-            Line::from(""),
-            Line::from(
-                "Watches for \"submit\" at the end of a recording. If found, \
-                 voxtype strips it and presses Enter for you.",
-            ),
-            Line::from(""),
-            Line::from(
-                "Pair with [output] auto_submit = false: most dictations \
-                 don't auto-send, but ending with \"submit\" explicitly fires \
-                 Enter.",
-            ),
-        ];
-    }
-
-    if (1..=4).contains(&state.cursor) {
-        let descriptions = [
-            ("Remove filler words", "Remove configured fillers such as uh and um. The filler_words list remains configurable in the config file."),
-            ("Collapse restarts", "Collapse repeated phrases, stutters and explicit retractions. Off by default: false positives can delete intended words."),
-            ("Repair sentence breaks", "Join fragments split at a pause and repair structural questions using deterministic rules. Off by default."),
-            ("Format numbers", "Format dictated quantities, money and times using deterministic rules. Off by default."),
-        ];
-        let (title, description) = descriptions[state.cursor - 1];
-        return vec![heading(title), Line::from(""), Line::from(description), Line::from(""), Line::from("Clean up text stages are independent. They do not enable LARD or download any model.")];
-    }
-    if state.cursor == 5 || state.cursor == toggle_count() {
-        let status = lard_status(state);
-        return vec![
-            heading("LARD disfluency cleanup (opt-in)"),
-            status,
-            Line::from(""),
-            Line::from("English only. It runs when the engine language is English, the model only writes English, or Dictation language below says en. Independent of deterministic cleanup."),
-            Line::from(""),
-            Line::from("Requires a separately installed local VXDF model. Missing/invalid models skip LARD; no automatic download."),
-            Line::from("Setup: voxtype setup lard (downloads and verifies the model)"),
-            Line::from("Model license: CC BY-SA 4.0 (separate from MIT code)"),
-            Line::from("https://creativecommons.org/licenses/by-sa/4.0/"),
-            Line::from("Enter/i edits the model path; blank restores the default path. Esc cancels. Setting a path does not enable LARD or prove the model is installed."),
-        ];
-    }
-    if state.cursor == language_row() {
-        // The LARD warning sends the reader to this pane for the fix, so the
-        // status belongs here whenever the stage is on.
-        let lard = if state.lard_disfluency {
-            vec![
-                Line::from(""),
-                Line::from("LARD disfluency cleanup (English only)"),
-                lard_status(state),
-            ]
-        } else {
-            Vec::new()
-        };
-        return [
-            vec![
-                heading("Dictation language"),
-                Line::from(""),
-                Line::from(
-                    "The language you dictate in, for text cleanup: en, en-US, \
-                 pt-BR and so on, or auto to declare nothing.",
+            dim("Pairs with Press Enter after set to Off on the Output page."),
+        ],
+        c if c == toggle_count() => lard_guidance(state),
+        c if c == language_row() => {
+            let mut lines = vec![
+                text(
+                    "The language you dictate in, for cleanup that depends on it \
+                     (LARD is English only): en, en-US, pt-BR, or blank for \
+                     automatic. It doesn't change transcription.",
                 ),
-                Line::from(""),
-                Line::from(
-                    "Set it when your model handles several languages and detects \
-                 them automatically, so cleanup that depends on the language \
-                 (LARD is English-only) knows what it is reading. It is not \
-                 sent to the engine and does not change transcription.",
+                dim(
+                    "An engine language that is set, or a model that writes only \
+                     one language, wins over this.",
                 ),
-                Line::from(""),
-                Line::from(
-                    "An engine language that is set, and a model that only writes \
-                 one language, already answer the question and win over this.",
-                ),
-                Line::from(""),
-                Line::from("Enter/i edits; blank restores auto. Esc cancels."),
-            ],
-            lard,
-        ]
-        .concat();
+            ];
+            // The LARD warning sends the reader here for the fix, so the
+            // status belongs here whenever the stage is on.
+            if state.lard_disfluency {
+                lines.push(lard_status(state));
+            }
+            lines
+        }
+        _ if on_replacement_row => vec![
+            text("Enter edits this replacement; d removes it."),
+            dim("Replacements run before output and ignore case."),
+        ],
+        _ if on_add_row => vec![
+            text("Fix words voxtype gets wrong, such as names. Enter adds one."),
+            dim("For example: vox type → voxtype, github → GitHub."),
+        ],
+        _ => Vec::new(),
     }
-    if state.cursor == 6 {
-        return vec![heading("Learned punctuation/casing"), Line::from("Separate model-assisted feature, not deterministic cleanup. Requires a punctuation-casing build and its separately set-up model."), Line::from("Only applies to plain CTC-output engines. Engines already providing punctuation/casing are left unchanged."), Line::from(if cfg!(feature = "punctuation-casing") { "Compiled in this client; model availability is not checked here." } else { "Not compiled in this client. Existing config choice is preserved; this switch cannot be changed here." })];
-    }
+}
 
-    if on_replacement_row {
-        let idx = state.cursor - replacement_start();
-        let (k, v) = &state.replacements[idx];
-        return vec![
-            heading("Custom replacement"),
-            Line::from(""),
-            Line::from(format!("  \"{}\"  →  \"{}\"", k, v)),
-            Line::from(""),
-            Line::from(
-                "Press Enter to edit (key first, then value). Press d to \
-                 delete this entry.",
-            ),
-            Line::from(""),
-            Line::from(Span::styled(
-                "Replacements run before output. Match is case-insensitive \
-                 and operates on the whole transcript text.",
-                Style::default().fg(Color::Gray),
-            )),
-        ];
-    }
-
-    if on_add_row {
-        return vec![
-            heading("Add a replacement"),
-            Line::from(""),
-            Line::from(
-                "Press Enter to start a new entry. You'll be prompted for the \
-                 key first, then the value.",
-            ),
-            Line::from(""),
-            Line::from(Span::styled(
-                "Examples:",
-                Style::default().add_modifier(Modifier::BOLD),
-            )),
-            Line::from("  \"vox type\"  →  \"voxtype\""),
-            Line::from("  \"hyperland\" →  \"Hyprland\""),
-            Line::from("  \"github\"    →  \"GitHub\""),
-        ];
-    }
-
-    Vec::new()
+/// The LARD switch and model path share their explanation.
+fn lard_guidance(state: &TextState) -> Vec<Line<'static>> {
+    let dim = |s: &str| Line::from(Span::styled(s.to_string(), theme::muted()));
+    vec![
+        lard_status(state),
+        Line::from(
+            "A small local model that removes disfluencies. English only, and \
+             independent of the switches above.",
+        ),
+        Line::from("It needs its model: voxtype setup lard downloads and checks it."),
+        dim(
+            "Enter on LARD model types a path; blank uses the default. A path \
+             doesn't turn LARD on or install the model.",
+        ),
+        dim("Model license: CC BY-SA 4.0, https://creativecommons.org/licenses/by-sa/4.0/"),
+    ]
 }
 
 pub fn handle_key(app: &mut App, key: KeyEvent) -> Action {
@@ -1085,9 +1011,9 @@ mod tests {
 
     #[test]
     fn cleanup_title_and_opt_in_are_visible() {
-        assert_eq!(super::super::section::Section::Text.label(), "Text Cleanup");
+        assert_eq!(super::super::section::Section::Text.label(), "Text cleanup");
         for spec in crate::config::schema::scalar_keys().filter(|s| s.key.starts_with("text.")) {
-            assert_eq!(spec.section, "Text Cleanup");
+            assert_eq!(spec.section, "Text cleanup");
         }
         let dir = tempfile::tempdir().unwrap();
         let ed = ConfigEditor::load_from_path(dir.path().join("config.toml")).unwrap();
@@ -1104,7 +1030,7 @@ mod tests {
             .iter()
             .map(|c| c.symbol())
             .collect::<String>();
-        assert!(screen.contains("Text Cleanup"));
+        assert!(screen.contains("Text cleanup"));
         assert!(screen.contains("LARD disfluency cleanup"));
         assert!(screen.contains("Clean up text"));
     }
@@ -1145,7 +1071,7 @@ mod tests {
         assert_eq!(level, FeedbackLevel::Warn);
         assert!(message.contains("/nonexistent/voxtype-test/lard.vxdf"));
         let screen = screen_of(&state);
-        assert!(screen.contains("yes (model not installed)"), "{screen}");
+        assert!(screen.contains("On (model not installed)"), "{screen}");
         assert!(screen.contains("Status: not running."));
 
         // Off again: the report goes with it.
@@ -1205,7 +1131,7 @@ mod tests {
                 crate::setup::lard::NotEnglish::Undeclared { .. }
             ))
         ));
-        assert!(screen_of(&state).contains("yes (language not declared)"));
+        assert!(screen_of(&state).contains("On (language not declared)"));
     }
 
     fn type_into_language_row(state: &mut TextState, text: &str) {
@@ -1241,7 +1167,7 @@ mod tests {
         assert!(state.lard_problem.is_some());
         state.cursor = language_row();
         let screen = screen_of(&state);
-        assert!(screen.contains("auto (not known)"), "{screen}");
+        assert!(screen.contains("Automatic (not known)"), "{screen}");
         assert!(screen.contains("Status: not running."), "{screen}");
         // The help pane wraps, so read the fix from its lines.
         let help: String = guidance(&state)
@@ -1298,15 +1224,15 @@ mod tests {
         };
         assert_eq!(
             value_for("[whisper]\nmodel = 'large-v3'\nlanguage = 'fr'\n"),
-            "auto (fr, from whisper.language)"
+            "Automatic (fr, from whisper.language)"
         );
         assert_eq!(
             value_for("[whisper]\nmodel = 'base.en'\nlanguage = 'auto'\n"),
-            "auto (en, the model's only language)"
+            "Automatic (en, the model's only language)"
         );
         assert_eq!(
             value_for("[whisper]\nmodel = 'large-v3'\nlanguage = 'auto'\n"),
-            "auto (not known)"
+            "Automatic (not known)"
         );
         assert_eq!(
             value_for(
@@ -1376,7 +1302,7 @@ mod tests {
             .map(|c| c.symbol())
             .collect::<String>();
         assert!(
-            screen.contains("+ Add new replacement"),
+            screen.contains("Add a replacement"),
             "selected Add row scrolled out: {screen}"
         );
         handle_state_key(&mut state, KeyCode::Enter.into());
@@ -1398,6 +1324,52 @@ mod tests {
         state.cursor = add_row_index(&state.replacements);
         handle_state_key(&mut state, KeyCode::Down.into());
         assert_eq!(state.cursor, 0);
+    }
+
+    /// ↑↓ visit every row once, in the order they're drawn.
+    #[test]
+    fn arrows_follow_the_drawn_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let ed = ConfigEditor::load_from_path(dir.path().join("config.toml")).unwrap();
+        let mut state = TextState::from_editor(&ed).unwrap();
+        state.replacements = vec![("vox".into(), "Vox".into())];
+        let drawn: Vec<usize> = (0..total_rows(&state.replacements))
+            .map(|_| {
+                let at = state.cursor;
+                state.move_field(1);
+                at
+            })
+            .collect();
+        assert_eq!(state.cursor, 0, "wraps back to the top");
+        assert_eq!(drawn, display_order(&state.replacements));
+        let focused: Vec<String> = drawn
+            .iter()
+            .map(|&c| {
+                state.cursor = c;
+                rows(&state)
+                    .into_iter()
+                    .find(|r| r.focused)
+                    .map(|r| r.label)
+                    .unwrap()
+            })
+            .collect();
+        let mut drawn_labels: Vec<String> = rows(&state)
+            .into_iter()
+            .filter(|r| !r.heading)
+            .map(|r| r.label)
+            .collect();
+        drawn_labels.dedup();
+        assert_eq!(focused, drawn_labels);
+    }
+
+    #[test]
+    fn switch_keys_follow_the_switch_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let ed = ConfigEditor::load_from_path(dir.path().join("config.toml")).unwrap();
+        let state = TextState::from_editor(&ed).unwrap();
+        for ((field, _), key) in state.switches().into_iter().zip(SWITCH_KEYS) {
+            assert_eq!(key, format!("text.{field}"));
+        }
     }
 
     #[test]

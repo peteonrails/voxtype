@@ -1,9 +1,9 @@
 # Engine vs binary mismatch detection (#450)
 
-A persistent red banner appears on every TUI section when the configured
+A problem row appears on the TUI's Basics page when the configured
 engine cannot be served by the running binary (e.g. `engine = "parakeet"`
-but `/usr/bin/voxtype` dispatches to a CPU Whisper variant). F2 jumps to
-the General variant picker. The daemon also fires a desktop notification
+but `/usr/bin/voxtype` dispatches to a CPU Whisper variant). Enter on that
+row switches to a build that has the engine; the Build page lists them all. The daemon also fires a desktop notification
 at startup so users who never open the TUI still see the warning.
 
 This file also covers the strum-derived `TranscriptionEngine::name()`
@@ -26,11 +26,8 @@ cargo test --lib setup::variant_check -- --nocapture
 ## Structural verification
 
 ```bash
-grep -c "variant_mismatch\|VariantMismatch" src/tui/app.rs src/tui/mod.rs src/daemon.rs
+grep -c "variant_mismatch\|VariantMismatch" src/tui/app.rs src/tui/basics.rs src/daemon.rs
 # Expected: references in all three
-
-grep -c "KeyCode::F(2)" src/tui/mod.rs
-# Expected: 1 (the F2 binding to jump to General)
 
 grep -c "jump_to_section" src/tui/app.rs src/tui/mod.rs
 # Expected: 2+ (definition + at least one caller)
@@ -68,18 +65,21 @@ grep -c '\.name()' src/menubar.rs src/setup/variant_check.rs
    Expected: desktop notification "Voxtype: parakeet unavailable"
 
 4. `voxtype configure`
-   Expected: red banner across every section reading:
+   Expected: Basics opens with a problem row under the six settings:
    ```
-   ! engine = parakeet but voxtype-avx2 was built without --features parakeet
-     Fix: press F2 to open the variant picker, or run sudo voxtype setup onnx --enable
+   Build                 ! Can't run Parakeet
    ```
+   The explanation under it names the build Enter switches to.
 
-5. Press F2 from any section
-   Expected: jumps to General; variant matrix focused
+5. Move to the Build row on Basics and press Enter
+   Expected: pkexec asks for the password, the build switches, and
+   voxtype restarts. On a source build Enter does nothing and the
+   explanation gives the `cargo build --features` command instead.
 
-6. Press `?` in the TUI
-   Expected: help overlay lists `F2  Jump to General (variant picker)` under Global
+6. Open the Build page from the page list
+   Expected: the build in use is marked `● in use`, the one that suits
+   this machine `★ recommended`
 
-7. Fix the mismatch via the variant picker (or `sudo voxtype setup onnx --enable`)
+7. Fix the mismatch via the Build row (or `sudo voxtype setup onnx --enable`)
 8. Restart the daemon, re-open the TUI
-   Expected: banner gone
+   Expected: the Build problem row is gone

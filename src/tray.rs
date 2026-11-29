@@ -956,11 +956,27 @@ fn dispatch_action(action: TrayAction) {
         return;
     }
     tokio::spawn(async move {
-        // On Omarchy with the Settings panel loaded, open the panel; anything
-        // else (no shell, panel not linked, hung shell) opens the TUI.
+        // On Omarchy with the Settings panel loaded, open the panel. Other
+        // desktops get the GTK settings window when it is installed, and
+        // anything else (no shell, no window, no display) the TUI.
         if action == TrayAction::OpenSettings && open_settings_plugin(&["open"]).await {
             OPENING.store(false, Ordering::Release);
             return;
+        }
+        if action == TrayAction::OpenSettings {
+            if let Some(window) = settings_window(None) {
+                let spawned = Command::from(window).spawn();
+                OPENING.store(false, Ordering::Release);
+                match spawned {
+                    // Reap it when it closes; a second launch hands over to
+                    // the running window and exits at once.
+                    Ok(mut child) => {
+                        let _ = child.wait().await;
+                    }
+                    Err(error) => tracing::warn!(%error, "Could not open the settings window"),
+                }
+                return;
+            }
         }
         let result = async {
             let bin = std::env::current_exe()?;
@@ -993,6 +1009,17 @@ fn dispatch_action(action: TrayAction) {
             }
         }
     });
+}
+
+/// The GTK settings window, for desktops without the Omarchy panel.
+/// `setup` opens it on the `local` or `cloud` setup.
+fn settings_window(setup: Option<&str>) -> Option<std::process::Command> {
+    crate::meeting::view::frontend::settings_window_command(
+        &crate::osd::frontend::SystemProbe,
+        None,
+        None,
+        setup,
+    )
 }
 
 fn is_history_action(action: TrayAction) -> bool {
@@ -1247,6 +1274,18 @@ pub async fn open_cloud_settings() -> bool {
     if !graphical_session() {
         tracing::warn!("No graphical session; run `voxtype configure` to choose a cloud engine");
         return false;
+    }
+    // The GTK settings window, straight on its cloud setup.
+    if let Some(window) = settings_window(Some("cloud")) {
+        match Command::from(window).spawn() {
+            Ok(mut child) => {
+                tokio::spawn(async move {
+                    let _ = child.wait().await;
+                });
+                return true;
+            }
+            Err(error) => tracing::warn!(%error, "Could not open the settings window"),
+        }
     }
     let launcher = std::env::current_exe()
         .ok()

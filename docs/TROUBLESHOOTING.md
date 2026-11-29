@@ -264,6 +264,29 @@ graphical frontend is installed, install a supported terminal or run
   availability, input devices, OSD styles) is left empty rather than showing old
   entries. Run the same command with `--json` in a terminal for the full error.
 
+## Settings window
+
+### Settings opens a terminal instead of a window
+
+`voxtype settings` and the tray's **Settings...** open the settings window only
+when the GTK4 window package is installed and a display is reachable. Install
+`voxtype-meetings-gtk4` (Debian, Ubuntu, Fedora), or build with
+`--features meetings-gtk4`. Without it they fall back to `voxtype configure` in
+a terminal, which edits the same settings.
+
+### "Could not read the settings"
+
+The window runs the `voxtype` CLI beside it for every read and write. Check
+that `voxtype config schema --json` works in a terminal; a config file that
+does not parse is reported there with its line number.
+
+### A change shows "Not restarted"
+
+**Restart voxtype** refuses while a dictation or a meeting is in progress, and
+when the saved engine or model cannot run (for example a model that is not
+downloaded). The banner says which. The setting is saved either way; restart
+once the dictation or meeting ends, or fix the model first.
+
 ## Dictation history
 
 ### No entries after upgrading
