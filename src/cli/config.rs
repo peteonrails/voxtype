@@ -89,6 +89,12 @@ pub enum ConfigAction {
         /// New value. Booleans accept true/false, 1/0, yes/no, on/off.
         #[arg(value_name = "VALUE")]
         value: String,
+
+        /// Print the outcome as JSON on stdout: key, value, path,
+        /// restart_required, warning, changed. Errors stay on stderr with
+        /// the same exit codes.
+        #[arg(long)]
+        json: bool,
     },
 
     /// Remove a configuration value, restoring its built-in default
@@ -107,6 +113,10 @@ pub enum ConfigAction {
         /// Dotted config key to remove
         #[arg(value_name = "KEY")]
         key: String,
+
+        /// Print the outcome as JSON on stdout (the `config set --json` shape)
+        #[arg(long)]
+        json: bool,
     },
 
     /// Rename a profile, keeping its settings and the profile modifier keys that name it
@@ -124,6 +134,10 @@ pub enum ConfigAction {
         old: String,
         /// New profile name
         new: String,
+
+        /// Print the outcome as JSON on stdout: {"old", "new", "path"}
+        #[arg(long)]
+        json: bool,
     },
 
     /// Print resolved configuration values
