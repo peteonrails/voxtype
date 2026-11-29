@@ -256,16 +256,17 @@ Item {
     var op = writeQueue[0]
     writeProc.activeKey = op.key
     writeProc.activeJson = op.json === true
+    writeProc.activeGroup = String(op.group || "")
     writeProc.err = ""
     writeProc.out = ""
     writeProc.launch(op.args)
   }
 
-  function setKey(key, value) {
+  function setKey(key, value, group) {
     var json = root.has("config-set-json")
     var args = [root.bin, "config", "set", String(key), formatValue(value)]
     if (json) args.push("--json")
-    enqueueWrite({ key: String(key), args: args, json: json })
+    enqueueWrite({ key: String(key), args: args, json: json, group: String(group || "") })
   }
 
   // keepSource: make the model the local setup's without moving
@@ -274,14 +275,14 @@ Item {
     var args = [root.bin, "config", "select-model", String(engine), String(model)]
     if (language) args.push("--language", String(language))
     if (keepSource && root.has("select-model-keep-source")) args.push("--keep-source")
-    enqueueWrite({ key: "engine", args: args })
+    enqueueWrite({ key: "engine", args: args, group: "" })
   }
 
-  function unsetKey(key) {
+  function unsetKey(key, group) {
     var json = root.has("config-unset-json")
     var args = [root.bin, "config", "unset", String(key)]
     if (json) args.push("--json")
-    enqueueWrite({ key: String(key), args: args, json: json })
+    enqueueWrite({ key: String(key), args: args, json: json, group: String(group || "") })
   }
 
   // The key path for one replacement. A spoken form with a dot ("e.g.") is
@@ -306,6 +307,7 @@ Item {
     id: writeProc
     property string activeKey: ""
     property bool activeJson: false
+    property string activeGroup: ""
     property string err: ""
     property string out: ""
 
@@ -320,8 +322,13 @@ Item {
     }
     onExited: function(exitCode) {
       var key = writeProc.activeKey
+      var group = writeProc.activeGroup
       var message = writeProc.err
-      root.writeQueue = root.writeQueue.slice(1)
+      var remaining = root.writeQueue.slice(1)
+      if (exitCode !== 0 && group !== "") {
+        remaining = remaining.filter(function(op) { return op.group !== group })
+      }
+      root.writeQueue = remaining
       if (exitCode === 0 && writeProc.activeJson) {
         var warning = ""
         try {

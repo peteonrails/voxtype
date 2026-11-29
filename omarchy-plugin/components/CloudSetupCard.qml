@@ -88,9 +88,7 @@ Item {
   }
 
   function keyCommand(p) {
-    var file = root.keyFile(p)
-    var dir = file.slice(0, file.lastIndexOf("/"))
-    return "mkdir -p " + dir + " && (umask 077; cat > " + file + ")"
+    return "voxtype keys set " + root.keyId(p)
   }
 
   // Whether a row offers its own key command: Soniox reads its key from its
@@ -109,8 +107,8 @@ Item {
     if (root.keyTargets[root.keyId(p)] !== undefined)
       return "Paste the key below to save it in " + root.keyFile(p) + ", readable only by you (mode 0600). Or set "
         + root.envVar(p) + " in the voxtype service's environment. voxtype doctor checks it."
-    return "Save the key in " + root.keyFile(p) + ", readable only by you (mode 0600), or set " + root.envVar(p)
-      + " in the voxtype service's environment. To save it, run this in a terminal, paste the key, then press Ctrl+D. voxtype doctor checks it."
+    return "Save the key in " + root.keyFile(p) + " (mode 0600) by running this command in a terminal and pasting the key, or set " + root.envVar(p)
+      + " in the voxtype service's environment. voxtype doctor checks it."
   }
 
   function facts(p) {

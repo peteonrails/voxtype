@@ -317,7 +317,7 @@ Item {
       check(panel.restartNeeded, "the preset asks for a restart")
       check(isShown("addKey:remote:groq") && byName("addKey:remote:groq").text === "Key", "unknown key status: Key")
       press("addKey:remote:groq")
-      waitFor(function() { return text("keyCommand:remote:groq").indexOf("keys/groq") !== -1 }, "groq key command")
+      waitFor(function() { return text("keyCommand:remote:groq") === "voxtype keys set groq" }, "groq key command: " + text("keyCommand:remote:groq"))
       press("copyKeyCommand:remote:groq")
       waitFor(function() { return panel.copyNotice === "Copied to the clipboard." }, "copied: " + panel.copyNotice)
       // Whisper's remote rows belong to the preset, inline; the local Whisper
@@ -392,8 +392,8 @@ Item {
       check(isShown("addKey:remote:mistral") && byName("addKey:remote:mistral").text === "Add key", "mistral: Add key")
       press("addKey:remote:mistral")
       waitFor(function() { return text("keyCommand:remote:mistral") !== "" }, "mistral key command")
-      check(text("keyCommand:remote:mistral") === "mkdir -p /home/u/.config/voxtype/keys && (umask 077; cat > /home/u/.config/voxtype/keys/mistral)",
-            "uses the preset's key_file: " + text("keyCommand:remote:mistral"))
+      check(text("keyCommand:remote:mistral") === "voxtype keys set mistral",
+            "uses voxtype keys set for the preset: " + text("keyCommand:remote:mistral"))
       shot("presets-json")
     }
 
