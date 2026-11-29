@@ -34,7 +34,7 @@ use std::time::{Duration, Instant};
 use tokio::signal::unix::{signal, SignalKind};
 
 /// Runtime-directory marker holding the last model-load failure notified at
-/// startup, so a systemd restart loop doesn't repeat the same notice.
+/// startup, so restarting into the same failure doesn't repeat the notice.
 const STARTUP_FAILURE_MARKER: &str = "startup_failure_notice";
 
 /// Send a desktop notification with optional engine icon
@@ -142,6 +142,18 @@ fn cap_warning_due(elapsed: Duration, max_duration: Duration) -> Option<Duration
 /// panic warrants discarding cached engine instances (#643).
 fn join_error_poisons_engine(e: &tokio::task::JoinError) -> bool {
     !e.is_cancelled()
+}
+
+/// The tray state for a daemon state. "Ready" would be untrue while the
+/// model the startup preload failed on has not loaded since, so idle shows
+/// the tray's error state until a recording loads it.
+#[cfg(target_os = "linux")]
+fn tray_state_for(state_name: &str, model_failed_at_startup: bool) -> crate::tray::TrayState {
+    use crate::tray::TrayState;
+    match TrayState::from_state_name(state_name) {
+        TrayState::Idle if model_failed_at_startup => TrayState::Error,
+        state => state,
+    }
 }
 
 /// Write state to file for external integrations (e.g., Waybar)
@@ -345,14 +357,6 @@ fn check_cancel_requested() -> bool {
 /// consumed when the next capture starts (#606), not by this path.
 fn cancel_applies_to(state: &State) -> bool {
     state.is_recording() || matches!(state, State::Transcribing { .. })
-}
-
-/// Clean up any stale cancel file on startup
-fn cleanup_cancel_file() {
-    let cancel_file = Config::runtime_dir().join("cancel");
-    if cancel_file.exists() {
-        let _ = std::fs::remove_file(&cancel_file);
-    }
 }
 
 /// Written by `voxtype record start` (and a toggle that starts) just before
@@ -598,6 +602,29 @@ const RECORDING_OVERRIDE_FILES: [&str; 6] = [
 fn discard_recording_overrides_in(runtime_dir: &std::path::Path) {
     for name in RECORDING_OVERRIDE_FILES {
         let _ = std::fs::remove_file(runtime_dir.join(name));
+    }
+}
+
+/// Remove what a previous daemon left behind for a recording it never
+/// finished. A daemon killed mid-recording (SIGKILL, OOM, a crash) never
+/// consumes the overrides `voxtype record start` wrote for it, so the next
+/// daemon would apply them to its first recording, even one started from
+/// the hotkey (#853). Its state file also keeps the dead daemon's last word,
+/// which `voxtype status` reports and `record toggle` acts on until this
+/// daemon writes "idle" once the model has loaded.
+///
+/// Call it after the instance lock is held, so a second `voxtype daemon`
+/// that is about to fail cannot wipe a live daemon's overrides, and before
+/// the PID file is written. `voxtype record` writes no override until the
+/// PID file names a live daemon, so an override meant for a recording on
+/// this daemon is written after this sweep and survives it.
+fn clear_previous_daemon_files(runtime_dir: &Path, state_file: Option<&Path>) {
+    discard_recording_overrides_in(runtime_dir);
+    for name in ["no_osd_override", "cancel", START_REQUEST_FILE] {
+        let _ = std::fs::remove_file(runtime_dir.join(name));
+    }
+    if let Some(path) = state_file {
+        let _ = std::fs::remove_file(path);
     }
 }
 
@@ -1298,6 +1325,9 @@ pub struct Daemon {
     /// File target selected when the streaming session began. Kept across the
     /// recovery handoff because the runtime override is consumed at start.
     streaming_recovery_file_output_path: Option<PathBuf>,
+    /// The output chain a stop disowned, kept to type what the backend
+    /// sends after the stop once the session ends (see `end_streaming`).
+    disowned_streaming_chain: Option<Vec<Box<dyn TextOutput>>>,
 
     /// OSD child supervisor task. Holds the JoinHandle so dropping it (on
     /// daemon shutdown) kill_on_drop's the spawned voxtype-osd process.
@@ -1311,6 +1341,9 @@ pub struct Daemon {
     capture_notices: crate::failure_notice::NoticeGate,
     // Same for a model that won't load.
     model_notices: crate::failure_notice::NoticeGate,
+    // The startup preload failed and no recording has loaded the model since.
+    // The tray shows its error state while this holds.
+    model_failed_at_startup: bool,
     // Background task for loading model on-demand
     model_load_task: Option<
         tokio::task::JoinHandle<
@@ -1630,6 +1663,7 @@ impl Daemon {
             streaming_recovery_audio: Vec::new(),
             streaming_stop_deadline: None,
             streaming_recovery_file_output_path: None,
+            disowned_streaming_chain: None,
 
             osd_supervisor_task: None,
             #[cfg(target_os = "linux")]
@@ -1638,6 +1672,7 @@ impl Daemon {
             model_manager: None,
             capture_notices: Default::default(),
             model_notices: Default::default(),
+            model_failed_at_startup: false,
             model_load_task: None,
             override_cache: None,
             override_load_task: None,
@@ -1943,7 +1978,7 @@ impl Daemon {
         self.note_idle_transition(state_name);
         #[cfg(target_os = "linux")]
         if let Some(tray) = &self.tray {
-            tray.update(crate::tray::TrayState::from_state_name(state_name));
+            tray.update(tray_state_for(state_name, self.model_failed_at_startup));
         }
         if let Some(ref path) = self.state_file_path {
             write_state_file(path, state_name);
@@ -2377,6 +2412,7 @@ impl Daemon {
         self.streaming_recovery_audio.clear();
         self.streaming_stop_deadline = None;
         self.streaming_recovery_file_output_path = None;
+        self.disowned_streaming_chain = None;
 
         let (capture, samples_rx) = match self.start_streaming_capture(track_silence).await {
             Ok(v) => v,
@@ -2693,10 +2729,11 @@ impl Daemon {
     }
 
     /// Stop the microphone for a streaming session and arm the stop
-    /// watchdog. With `disown_output`, drop the typing surface so anything
-    /// the backend still sends lands in the session silently instead of
-    /// typing into whatever window has focus by then; `end_streaming`
-    /// delivers it through the batch output path if nothing was typed.
+    /// watchdog. With `disown_output`, take the typing surface away so
+    /// anything the backend still sends lands in the session silently
+    /// instead of typing into whatever window has focus by then.
+    /// `end_streaming` delivers it once, when the session ends: through the
+    /// batch output path if nothing was typed, else after the typed text.
     async fn request_streaming_stop(
         &mut self,
         audio_capture: &mut Option<Box<dyn AudioCapture>>,
@@ -2705,8 +2742,12 @@ impl Daemon {
     ) {
         self.stop_streaming_capture(audio_capture).await;
         self.arm_streaming_stop_watchdog();
+        // A repeated stop while the backend drains has no chain left to
+        // take; it must not drop the one the first stop kept.
         if disown_output {
-            *streaming_chain = None;
+            if let Some(chain) = streaming_chain.take() {
+                self.disowned_streaming_chain = Some(chain);
+            }
         }
     }
 
@@ -2763,10 +2804,12 @@ impl Daemon {
     /// task; it is cancelled and aborted, so a backend stuck on a dead
     /// socket cannot hold the daemon.
     ///
-    /// A session that typed text finishes as it always has. One that typed
-    /// nothing is not thrown away: after a failure its retained audio goes
-    /// through batch transcription, and text that arrived after the stop
-    /// disowned the typing surface goes through the batch output path.
+    /// A session that typed text types what arrived after a stop disowned
+    /// the typing surface, once, after the typed text (see
+    /// `StreamingSession::deliver_held`). One that typed nothing is not
+    /// thrown away: after a failure its retained audio goes through batch
+    /// transcription, and text that arrived after the stop goes through
+    /// the batch output path.
     async fn end_streaming(
         &mut self,
         state: &mut State,
@@ -2784,6 +2827,7 @@ impl Daemon {
         self.stop_streaming_drain_pump();
         self.streaming_stop_deadline = None;
         let samples = std::mem::take(&mut self.streaming_recovery_audio);
+        let disowned_chain = self.disowned_streaming_chain.take();
 
         // Fold any leftover `partial` in first: the sliding-window engine
         // can confirm a whole short utterance as a single Partial and leave
@@ -2849,6 +2893,36 @@ impl Daemon {
                 *streaming_chain = None;
                 self.deliver_buffered_streaming_text(state, buffered);
                 return;
+            }
+        }
+        // Text the backend sent after a stop disowned the typing surface,
+        // following text that was typed: type it now, once, after that
+        // text. The stop watchdog bounds when this runs, as it bounds the
+        // batch delivery above. Deepgram sends the segment spoken last only
+        // in answer to the stop, so without this the end of a dictation
+        // stopped by `voxtype record stop` would never be typed.
+        if file_output_path.is_none() {
+            if let (Some(chain), Some(session)) =
+                (disowned_chain.as_deref(), streaming_session.as_mut())
+            {
+                let profile = self.recording_profile();
+                let vocabulary = profile
+                    .as_ref()
+                    .and_then(|name| self.profile_vocabularies.get(name));
+                let output = &self.config.output;
+                if let Err(e) = session
+                    .deliver_held(
+                        chain,
+                        Some((&self.text_processor, vocabulary)),
+                        output.pre_output_command.as_deref(),
+                        output.post_output_command.as_deref(),
+                        output.wait_for_modifier_release,
+                        Duration::from_millis(output.modifier_release_timeout_ms),
+                    )
+                    .await
+                {
+                    tracing::error!("Streaming held text delivery failed: {}", e);
+                }
             }
         }
         if let Some(Some(error)) = failure {
@@ -3288,6 +3362,7 @@ impl Daemon {
         self.hold_typed_text_after_stop(state, streaming_chain, streaming_session);
         self.streaming_stop_deadline = None;
         self.streaming_recovery_file_output_path = None;
+        self.disowned_streaming_chain = None;
 
         self.restore_recording_media();
         if streaming_chain.is_some() {
@@ -3579,6 +3654,9 @@ impl Daemon {
                 | crate::config::TranscriptionEngine::Gguf
                 | crate::config::TranscriptionEngine::OpenVino
                 | crate::config::TranscriptionEngine::Soniox
+                | crate::config::TranscriptionEngine::Deepgram
+                | crate::config::TranscriptionEngine::Xai
+                | crate::config::TranscriptionEngine::AssemblyAi
                 | crate::config::TranscriptionEngine::ElevenLabs => {
                     let config = self.config.clone();
                     let vocabulary = vocabulary.clone();
@@ -3616,6 +3694,9 @@ impl Daemon {
                 | crate::config::TranscriptionEngine::Gguf
                 | crate::config::TranscriptionEngine::OpenVino
                 | crate::config::TranscriptionEngine::Soniox
+                | crate::config::TranscriptionEngine::Deepgram
+                | crate::config::TranscriptionEngine::Xai
+                | crate::config::TranscriptionEngine::AssemblyAi
                 | crate::config::TranscriptionEngine::ElevenLabs => {
                     if let Some(ref t) = self.transcriber_preloaded {
                         let transcriber = t.clone();
@@ -3952,6 +4033,15 @@ impl Daemon {
         if result.is_ok() {
             self.recording_engine = self.recording_engine_and_model(model_override).0;
             self.model_notices.clear();
+            if self.model_failed_at_startup && model_override.is_none() {
+                // The model the startup preload could not load has loaded
+                // now, so the next startup failure is news again.
+                self.model_failed_at_startup = false;
+                let _ = std::fs::remove_file(Config::runtime_dir().join(STARTUP_FAILURE_MARKER));
+                let _ = std::fs::remove_file(
+                    Config::runtime_dir().join(crate::status_json::MODEL_UNAVAILABLE_FILE),
+                );
+            }
         } else {
             self.publish_osd_outcome(osd::session::OutcomeKind::Error, 0);
         }
@@ -4023,6 +4113,9 @@ impl Daemon {
                 | crate::config::TranscriptionEngine::Gguf
                 | crate::config::TranscriptionEngine::OpenVino
                 | crate::config::TranscriptionEngine::Soniox
+                | crate::config::TranscriptionEngine::Deepgram
+                | crate::config::TranscriptionEngine::Xai
+                | crate::config::TranscriptionEngine::AssemblyAi
                 | crate::config::TranscriptionEngine::ElevenLabs => {
                     if let Some(t) = self.transcriber_preloaded.clone() {
                         t.set_vocabulary(&vocabulary);
@@ -6557,9 +6650,12 @@ impl Daemon {
             | crate::config::TranscriptionEngine::Gguf
             | crate::config::TranscriptionEngine::OpenVino
             | crate::config::TranscriptionEngine::Soniox
+            | crate::config::TranscriptionEngine::Deepgram
+            | crate::config::TranscriptionEngine::Xai
+            | crate::config::TranscriptionEngine::AssemblyAi
             | crate::config::TranscriptionEngine::ElevenLabs => {
-                // Non-Whisper engines do their own setup; Soniox just validates
-                // API key + endpoint at construction (no model to download).
+                // Non-Whisper engines do their own setup; the cloud engines just
+                // validate API key + endpoint at construction (no model to download).
                 self.transcriber_preloaded = Some(Arc::from(
                     crate::transcribe::create_transcriber(&self.config)?,
                 ));
@@ -6568,10 +6664,44 @@ impl Daemon {
         Ok(())
     }
 
-    /// The model failed to load at startup and the daemon is about to exit.
-    /// Under systemd it is restarted every few seconds and fails the same
-    /// way, so the notice is posted once per distinct failure: a marker in
-    /// the runtime directory remembers the last one until a start succeeds.
+    /// Load the model at startup, and keep running when that fails.
+    ///
+    /// A daemon that exited here took the tray, status, OSD, meetings and
+    /// history down with it, and systemd restarted it into the same failure
+    /// every few seconds. Running on leaves all of that working, and the
+    /// first recording loads the model again the way on-demand loading
+    /// does, so a model downloaded since recovers without a restart. That
+    /// recording reports its own failure through the per-recording notice.
+    /// Sets `model_failed_at_startup` when the model did not load.
+    async fn preload_at_startup(
+        &mut self,
+        model_manager: &mut ModelManager,
+        variant_mismatch_notified: bool,
+    ) {
+        let Err(e) = self.preload_transcriber(model_manager) else {
+            tracing::info!("Model loaded, ready for voice input");
+            return;
+        };
+        self.model_failed_at_startup = true;
+        let _ = std::fs::write(
+            Config::runtime_dir().join(crate::status_json::MODEL_UNAVAILABLE_FILE),
+            format!("{e}\n"),
+        );
+        tracing::error!("Failed to preload model: {}", e);
+        tracing::warn!(
+            "Voxtype keeps running without a loaded model; the next recording tries to load it again"
+        );
+        // A variant mismatch was already explained; this failure is its
+        // consequence, and a second notice would replace the fix.
+        if !variant_mismatch_notified {
+            self.notify_startup_model_failure(&e).await;
+        }
+    }
+
+    /// The model failed to load at startup. Each restart (a config edit, a
+    /// login, `systemctl --user restart voxtype`) fails the same way, so
+    /// the notice is posted once per distinct failure: a marker in the
+    /// runtime directory remembers the last one until a model loads.
     async fn notify_startup_model_failure(&self, err: &crate::error::TranscribeError) {
         let model = self.config.model_name();
         let key = format!("{}|{}|{}", self.config.engine.name(), model, err);
@@ -6589,12 +6719,15 @@ impl Daemon {
     /// the configured engine (e.g. `engine = "parakeet"` but the wrapper
     /// dispatches to a CPU Whisper variant — the Ryan case from #450).
     /// Logged at WARN regardless, so journalctl users see it too.
+    /// Also covers a GGUF model whose `gguf_backend` this build's worker
+    /// lacks (`gguf_backend = "vulkan"` on voxtype-avx512), which otherwise
+    /// surfaces only as a worker "backend error" in the journal.
     /// Returns whether it notified.
     fn warn_on_variant_mismatch(&self) -> bool {
         let inventory = crate::setup::binary::inventory();
         let Some(mismatch) = crate::setup::variant_check::detect_mismatch(&self.config, &inventory)
         else {
-            return false;
+            return self.warn_on_gguf_backend_mismatch();
         };
 
         let active = mismatch
@@ -6609,6 +6742,26 @@ impl Daemon {
             feature = mismatch.required_feature,
             active = active,
             "Variant mismatch at daemon startup: {}",
+            body
+        );
+        crate::notification::send_sync(&title, &body);
+        true
+    }
+
+    /// The GGUF half of [`Self::warn_on_variant_mismatch`]. Returns whether
+    /// it notified.
+    fn warn_on_gguf_backend_mismatch(&self) -> bool {
+        let Some(mismatch) = crate::setup::variant_check::gguf_backend_mismatch(&self.config)
+        else {
+            return false;
+        };
+        let title = format!("Voxtype: {} unavailable", mismatch.backend_label());
+        let body = mismatch.explanation();
+        tracing::warn!(
+            section = mismatch.section,
+            backend = %mismatch.requested,
+            worker = %mismatch.worker,
+            "GGUF backend mismatch at daemon startup: {}",
             body
         );
         crate::notification::send_sync(&title, &body);
@@ -6724,14 +6877,14 @@ impl Daemon {
             self.config.hotkey.mode = crate::config::ActivationMode::Toggle;
         }
 
-        // Clean up any stale cancel and profile override files from previous runs
-        cleanup_cancel_file();
+        // Drop a previous daemon's unfinished recording: its overrides,
+        // triggers and state word. Must stay between the instance lock above
+        // and write_pid_file below.
+        clear_previous_daemon_files(&Config::runtime_dir(), self.state_file_path.as_deref());
         // The GGUF worker rewrites this once it has bound a backend; a report
         // from a previous daemon must not describe this one.
         let _ =
             std::fs::remove_file(Config::runtime_dir().join(crate::status_json::GGUF_STATUS_FILE));
-        let _ = std::fs::remove_file(Config::runtime_dir().join(START_REQUEST_FILE));
-        cleanup_profile_override();
 
         // Clean up any stale meeting command files
         cleanup_meeting_files();
@@ -6936,23 +7089,22 @@ impl Daemon {
         // Initialize model manager for multi-model support (Whisper only)
         let mut model_manager = ModelManager::new(&self.config.whisper, self.config_path.clone());
 
+        // A previous daemon's verdict on the model is not this one's.
+        let _ = std::fs::remove_file(
+            Config::runtime_dir().join(crate::status_json::MODEL_UNAVAILABLE_FILE),
+        );
+
         // Pre-load transcription model if on_demand_loading is disabled
         if !self.config.on_demand_loading() {
             tracing::info!("Loading transcription model: {}", self.config.model_name());
-            if let Err(e) = self.preload_transcriber(&mut model_manager) {
-                tracing::error!("Failed to preload model: {}", e);
-                // A variant mismatch was already explained; this failure is
-                // its consequence, and a second notice would replace the fix.
-                if !variant_mismatch_notified {
-                    self.notify_startup_model_failure(&e).await;
-                }
-                return Err(crate::error::VoxtypeError::Transcribe(e));
-            }
-            tracing::info!("Model loaded, ready for voice input");
+            self.preload_at_startup(&mut model_manager, variant_mismatch_notified)
+                .await;
         } else {
             tracing::info!("On-demand loading enabled, model will be loaded when recording starts");
         }
-        let _ = std::fs::remove_file(Config::runtime_dir().join(STARTUP_FAILURE_MARKER));
+        if !self.model_failed_at_startup {
+            let _ = std::fs::remove_file(Config::runtime_dir().join(STARTUP_FAILURE_MARKER));
+        }
 
         // Log secondary model if configured
         if let Some(ref secondary) = self.config.whisper.secondary_model {
@@ -8433,6 +8585,129 @@ while True:
         assert!(!daemon.apply_pending_language(true));
     }
 
+    /// The startup preload failing used to end the daemon, and systemd
+    /// restarted it into the same failure, so the tray, status, meetings and
+    /// history went with it. It keeps running now, marked as failed so the
+    /// tray does not claim to be ready.
+    #[tokio::test]
+    async fn a_model_that_fails_to_preload_leaves_the_daemon_running() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = crate::config::Config::default();
+        config.whisper.model = dir.path().join("missing.bin").to_string_lossy().into();
+        config.whisper.on_demand_loading = false;
+        config.audio.feedback.enabled = false;
+        let mut daemon = super::Daemon::new(config.clone(), None);
+        let mut manager = ModelManager::new(&config.whisper, None);
+        // A variant mismatch already explained the failure, so no desktop
+        // notice is posted from a unit test.
+        daemon.preload_at_startup(&mut manager, true).await;
+        assert!(daemon.model_failed_at_startup);
+        assert!(daemon.transcriber_preloaded.is_none());
+    }
+
+    #[tokio::test]
+    async fn a_model_that_preloads_is_not_flagged() {
+        let mut config = crate::config::Config::default();
+        // On-demand loading makes preload a no-op that succeeds.
+        config.whisper.on_demand_loading = true;
+        let mut daemon = super::Daemon::new(config.clone(), None);
+        let mut manager = ModelManager::new(&config.whisper, None);
+        daemon.preload_at_startup(&mut manager, true).await;
+        assert!(!daemon.model_failed_at_startup);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_tray_does_not_say_ready_while_the_startup_model_is_broken() {
+        use crate::tray::TrayState;
+        assert_eq!(super::tray_state_for("idle", false), TrayState::Idle);
+        assert_eq!(super::tray_state_for("idle", true), TrayState::Error);
+        // Busy states are still shown as they are.
+        assert_eq!(
+            super::tray_state_for("recording", true),
+            TrayState::Recording
+        );
+        assert_eq!(
+            super::tray_state_for("transcribing", true),
+            TrayState::Transcribing
+        );
+    }
+
+    /// After a failed startup preload, the first recording loads the model
+    /// again, so a model fixed since then works without a restart, and the
+    /// startup marker is cleared so the next startup failure notifies.
+    #[cfg(all(target_os = "linux", feature = "cohere-gguf"))]
+    #[tokio::test]
+    async fn a_model_that_failed_at_startup_loads_on_the_next_recording() {
+        if std::env::var_os("VOXTYPE_PRELOAD_RECOVERY_CHILD").is_none() {
+            let fixture = tempfile::tempdir().unwrap();
+            let worker = fixture.path().join("worker.py");
+            let python = std::process::Command::new("python3")
+                .args(["-c", "import sys; print(sys.executable)"])
+                .output()
+                .expect("python3 is required for the isolated protocol fixture");
+            assert!(python.status.success());
+            crate::test_support::write_script(
+                &worker,
+                &format!(
+                    "#!{}\n{}",
+                    String::from_utf8(python.stdout).unwrap().trim(),
+                    r#"import sys,json,struct
+print('READY',flush=True)
+while True:
+    count=sys.stdin.buffer.read(4)
+    if not count: break
+    size=struct.unpack('<I',count)[0]*4
+    data=b''
+    while len(data)<size: data+=sys.stdin.buffer.read(size-len(data))
+    print(json.dumps({'ok':True,'text':'RECOVERED'}),flush=True)
+"#
+                ),
+            );
+            let runtime = fixture.path().join("runtime");
+            std::fs::create_dir_all(&runtime).unwrap();
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "daemon::tests::a_model_that_failed_at_startup_loads_on_the_next_recording",
+                    "--nocapture",
+                ])
+                .env("VOXTYPE_PRELOAD_RECOVERY_CHILD", "1")
+                .env("VOXTYPE_GGUF_WORKER", &worker)
+                .env("XDG_RUNTIME_DIR", &runtime)
+                .status()
+                .unwrap();
+            assert!(status.success());
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let model = dir.path().join("cohere-transcribe-03-2026-Q4_K_M.gguf");
+        let mut cfg = crate::config::Config::default();
+        cfg.set_model_for(
+            crate::config::TranscriptionEngine::Cohere,
+            model.to_str().unwrap(),
+        );
+        cfg.cohere.as_mut().unwrap().on_demand_loading = false;
+        cfg.audio.feedback.enabled = false;
+        let marker = Config::runtime_dir().join(super::STARTUP_FAILURE_MARKER);
+        std::fs::create_dir_all(marker.parent().unwrap()).unwrap();
+        std::fs::write(&marker, "earlier failure").unwrap();
+
+        let mut daemon = super::Daemon::new(cfg.clone(), None);
+        let mut manager = ModelManager::new(&cfg.whisper, None);
+        // The model file does not exist yet.
+        daemon.preload_at_startup(&mut manager, true).await;
+        assert!(daemon.model_failed_at_startup);
+        assert!(daemon.transcriber_preloaded.is_none());
+
+        std::fs::write(&model, b"protocol fixture, not a model").unwrap();
+        daemon.prepare_for_recording(None);
+        let transcriber = daemon.get_transcriber_for_recording(None).await.unwrap();
+        assert_eq!(transcriber.transcribe(&[0.0; 16]).unwrap(), "RECOVERED");
+        assert!(!daemon.model_failed_at_startup);
+        assert!(!marker.exists());
+    }
+
     use super::*;
     use crate::config::{TranscriptionEngine, WhisperMode};
     use crate::transcribe::StreamingTranscriber;
@@ -9874,6 +10149,57 @@ while True:
     }
 
     #[test]
+    fn a_new_daemon_drops_a_killed_daemons_recording_files() {
+        // #853: `record start --file=... --no-auto-submit
+        // --no-smart-auto-submit`, then SIGKILL mid-recording. The next
+        // daemon must not send its first hotkey recording to that file.
+        let dir = TempDir::new().unwrap();
+        let runtime = dir.path();
+        fs::write(runtime.join("output_mode_override"), "file:/tmp/out.txt").unwrap();
+        fs::write(runtime.join("auto_submit_override"), "false").unwrap();
+        fs::write(runtime.join("smart_auto_submit_override"), "false").unwrap();
+        fs::write(runtime.join("shift_enter_override"), "true").unwrap();
+        fs::write(runtime.join("model_override"), "large-v3").unwrap();
+        fs::write(runtime.join("profile_override"), "slack").unwrap();
+        fs::write(runtime.join("no_osd_override"), "true").unwrap();
+        fs::write(runtime.join("cancel"), "1").unwrap();
+        fs::write(runtime.join(START_REQUEST_FILE), "1").unwrap();
+        let state_file = runtime.join("state");
+        fs::write(&state_file, "recording").unwrap();
+        // Held or owned by the starting daemon, or not ours at all.
+        fs::write(runtime.join("voxtype.lock"), "4242").unwrap();
+        fs::write(runtime.join("pid"), "4141").unwrap();
+        fs::write(runtime.join("unrelated"), "keep").unwrap();
+
+        clear_previous_daemon_files(runtime, Some(&state_file));
+
+        for name in RECORDING_OVERRIDE_FILES.iter().copied().chain([
+            "no_osd_override",
+            "cancel",
+            START_REQUEST_FILE,
+            "state",
+        ]) {
+            assert!(!runtime.join(name).exists(), "{name} survived a restart");
+        }
+        for name in ["voxtype.lock", "pid", "unrelated"] {
+            assert!(runtime.join(name).exists(), "{name} was removed");
+        }
+    }
+
+    #[test]
+    fn a_new_daemon_without_a_state_file_still_drops_overrides() {
+        let dir = TempDir::new().unwrap();
+        fs::write(dir.path().join("output_mode_override"), "clipboard").unwrap();
+        fs::write(dir.path().join("state"), "recording").unwrap();
+
+        clear_previous_daemon_files(dir.path(), None);
+
+        assert!(!dir.path().join("output_mode_override").exists());
+        // state_file disabled in config: the file is not this daemon's.
+        assert!(dir.path().join("state").exists());
+    }
+
+    #[test]
     fn override_file_list_matches_the_readers() {
         // Every per-recording override the daemon reads must be discarded.
         for name in [
@@ -11066,6 +11392,62 @@ while True:
             assert_eq!(chain.is_some(), keeps_surface, "{engine}");
             assert!(daemon.streaming_stop_deadline.is_some(), "{engine}");
         }
+    }
+
+    /// A stop that disowns the typing surface holds what the backend sends
+    /// after it. When earlier text was typed, the held tail must still be
+    /// typed after it, once, when the session ends. Deepgram sends the
+    /// segment spoken last only in answer to the stop, so `voxtype record
+    /// stop` hits this on every dictation with a pause in it.
+    #[tokio::test]
+    async fn text_held_after_a_disowning_stop_follows_the_typed_text() {
+        let dir = TempDir::new().unwrap();
+        let fake = Arc::new(FakeStreamingTranscriber {
+            mode: FakeStreamingMode::Error,
+            recovered_text: "unused",
+            batch_calls: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+        });
+        let mut daemon = recovery_test_daemon(fake, &dir.path().join("out.txt"));
+        let mut state = non_file_streaming_state();
+        let typed = Arc::new(std::sync::Mutex::new(None));
+        let mut chain: Option<Vec<Box<dyn TextOutput>>> = Some(vec![Box::new(RecordingOutput {
+            got: typed.clone(),
+            succeed: true,
+        })]);
+        let mut session = Some(StreamingSession::new());
+        session
+            .as_mut()
+            .unwrap()
+            .commit_segment(chain.as_ref().unwrap(), "Hello world.", None, None, None)
+            .await
+            .unwrap();
+        // A second stop while the backend drains (record stop pressed
+        // twice, or silence auto-stop then record stop) must not lose it.
+        for _ in 0..2 {
+            daemon
+                .request_streaming_stop(&mut None, &mut chain, true)
+                .await;
+        }
+        assert!(chain.is_none());
+        session
+            .as_mut()
+            .unwrap()
+            .commit_segment_silent(" How are you?");
+
+        daemon
+            .end_streaming(
+                &mut state,
+                &mut None,
+                &mut None,
+                &mut session,
+                &mut chain,
+                StreamingEndReason::Completed,
+            )
+            .await;
+
+        assert_eq!(typed.lock().unwrap().as_deref(), Some(" How are you?"));
+        assert!(daemon.transcription_task.is_none());
+        assert!(state.is_idle());
     }
 
     /// #1004: a start sent while the last dictation was being delivered is

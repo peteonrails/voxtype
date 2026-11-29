@@ -1,9 +1,9 @@
 use super::{
-    AudioConfig, CohereConfig, DolphinConfig, ElevenLabsConfig, GgufConfig, HotkeyConfig,
-    MeetingConfig, MoonshineConfig, OmnilingualConfig, OpenVinoConfig, OutputConfig,
-    ParaformerConfig, ParakeetConfig, ParakeetModelType, Profile, SenseVoiceConfig, SonioxConfig,
-    StatusConfig, StreamingConfig, StreamingRecoveryConfig, TextConfig, TranscriptionEngine,
-    VadConfig, WhisperConfig,
+    AssemblyAiConfig, AudioConfig, CohereConfig, DeepgramConfig, DolphinConfig, ElevenLabsConfig,
+    EngineLanguage, EngineSection, GgufConfig, HotkeyConfig, MeetingConfig, MoonshineConfig,
+    OmnilingualConfig, OpenVinoConfig, OutputConfig, ParaformerConfig, ParakeetConfig, Profile,
+    SenseVoiceConfig, SonioxConfig, StatusConfig, StreamingConfig, StreamingRecoveryConfig,
+    TextConfig, TranscriptionEngine, VadConfig, WhisperConfig, XaiConfig,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -14,16 +14,6 @@ static CONFIG_PATH_OVERRIDE: std::sync::OnceLock<PathBuf> = std::sync::OnceLock:
 
 fn default_state_file() -> Option<String> {
     Some("auto".to_string())
-}
-
-/// What an engine's own settings say about the language it writes.
-pub(crate) enum EngineLanguage<'a> {
-    /// One explicit language.
-    Fixed(&'a str),
-    /// Detection limited to a set: a Whisper language array, Soniox hints.
-    OneOf(Vec<&'a str>),
-    /// Automatic detection, or an engine with no language setting.
-    Open,
 }
 
 /// Where [`Config::text_language`] got its answer.
@@ -95,6 +85,13 @@ pub struct Config {
     #[serde(default)]
     pub soniox: Option<SonioxConfig>,
 
+    /// xAI Grok STT (optional, used when engine = "xai")
+    #[serde(default)]
+    pub xai: Option<XaiConfig>,
+
+    /// AssemblyAI Dictation API (optional, used when engine = "assemblyai")
+    #[serde(default)]
+    pub assemblyai: Option<AssemblyAiConfig>,
     /// ElevenLabs Scribe cloud transcription configuration
     /// (optional, only used when engine = "elevenlabs")
     #[serde(default)]
@@ -112,6 +109,11 @@ pub struct Config {
     /// `[streaming]` so changing recovery cannot override legacy tuning.
     #[serde(default)]
     pub streaming_recovery: Option<StreamingRecoveryConfig>,
+
+    /// Deepgram cloud STT configuration, streaming and batch
+    /// (optional, only used when engine = "deepgram")
+    #[serde(default)]
+    pub deepgram: Option<DeepgramConfig>,
 
     /// Text processing configuration (replacements, spoken punctuation)
     #[serde(default)]
@@ -229,9 +231,12 @@ impl Default for Config {
             gguf: None,
             openvino: None,
             soniox: None,
+            xai: None,
+            assemblyai: None,
             elevenlabs: None,
             streaming: None,
             streaming_recovery: None,
+            deepgram: None,
             text: TextConfig::default(),
             vad: VadConfig::default(),
             status: StatusConfig::default(),
@@ -255,42 +260,10 @@ impl Config {
     /// Hyprland/Sway/River. New streaming backends plug into this gate without
     /// editing the daemon.
     pub fn streaming_active(&self) -> bool {
-        match self.engine {
-            // Same sliding-window engine and the same libinput held-key
-            // hazard as OpenVino below — this arm was missing until now,
-            // which meant push-to-talk users with `[whisper] streaming =
-            // true` never got auto-promoted to toggle mode and could hit
-            // the exact stuck-recording bug this gate exists to prevent.
-            TranscriptionEngine::Whisper => self.whisper.streaming,
-            TranscriptionEngine::Parakeet => {
-                self.parakeet.as_ref().map(|p| p.streaming).unwrap_or(false)
-            }
-            // Missing [soniox] section → don't auto-promote PTT. The
-            // transcriber will fail to initialize anyway (no api_key); we
-            // shouldn't change hotkey behaviour for a config that can't
-            // run. Same shape as the Parakeet arm: explicit opt-in only.
-            TranscriptionEngine::Soniox => self
-                .soniox
-                .as_ref()
-                .map(|s| s.streaming && !s.async_api)
-                .unwrap_or(false),
-            // Same reasoning as Parakeet/Soniox: an absent [openvino] section
-            // means the transcriber can't initialize anyway, so don't
-            // auto-promote push-to-talk to toggle for a config that can't
-            // run. Missing this arm previously left recording permanently
-            // stuck open on the first real NPU/GPU streaming session, since
-            // typing at the cursor while a key is physically held clobbers
-            // libinput's held-key tracking on Hyprland/Sway/River.
-            TranscriptionEngine::OpenVino => {
-                self.openvino.as_ref().map(|o| o.streaming).unwrap_or(false)
-            }
-            TranscriptionEngine::ElevenLabs => self
-                .elevenlabs
-                .as_ref()
-                .map(ElevenLabsConfig::uses_realtime_api)
-                .unwrap_or(false),
-            _ => false,
-        }
+        // A missing section means a config that cannot run (or runs on
+        // defaults that do not stream), so push-to-talk is left alone.
+        self.active_section()
+            .is_some_and(|section| section.streaming_active())
     }
 
     /// Returns true when startup must replace push-to-talk with toggle mode.
@@ -578,58 +551,109 @@ impl Config {
         Ok(())
     }
 
+    /// The configured section of `engine`, or `None` when the config has no
+    /// table for it. Whisper's section always exists, and so does the
+    /// section of a cloud engine on the shared key resolver, which runs on
+    /// its defaults without a table. One of the two
+    /// exhaustive matches over engines in the config (#472).
+    pub fn section(&self, engine: TranscriptionEngine) -> Option<&dyn EngineSection> {
+        fn dyn_ref<T: EngineSection>(section: &Option<T>) -> Option<&dyn EngineSection> {
+            section.as_ref().map(|s| s as &dyn EngineSection)
+        }
+        match engine {
+            TranscriptionEngine::Whisper => Some(&self.whisper),
+            TranscriptionEngine::Parakeet => dyn_ref(&self.parakeet),
+            TranscriptionEngine::Moonshine => dyn_ref(&self.moonshine),
+            TranscriptionEngine::SenseVoice => dyn_ref(&self.sensevoice),
+            TranscriptionEngine::Paraformer => dyn_ref(&self.paraformer),
+            TranscriptionEngine::Dolphin => dyn_ref(&self.dolphin),
+            TranscriptionEngine::Omnilingual => dyn_ref(&self.omnilingual),
+            TranscriptionEngine::Cohere => dyn_ref(&self.cohere),
+            TranscriptionEngine::Gguf => dyn_ref(&self.gguf),
+            TranscriptionEngine::OpenVino => dyn_ref(&self.openvino),
+            TranscriptionEngine::Soniox => dyn_ref(&self.soniox),
+            // A missing [deepgram] table runs on the defaults.
+            TranscriptionEngine::Deepgram => match &self.deepgram {
+                Some(deepgram) => Some(deepgram),
+                None => Some(DeepgramConfig::defaults()),
+            },
+            // A missing [xai] table runs on the defaults.
+            TranscriptionEngine::Xai => match &self.xai {
+                Some(xai) => Some(xai),
+                None => Some(XaiConfig::defaults()),
+            },
+            // A missing [assemblyai] table runs on the defaults.
+            TranscriptionEngine::AssemblyAi => match &self.assemblyai {
+                Some(assemblyai) => Some(assemblyai),
+                None => Some(AssemblyAiConfig::defaults()),
+            },
+            TranscriptionEngine::ElevenLabs => dyn_ref(&self.elevenlabs),
+        }
+    }
+
+    /// Run `change` on the section of `engine`. A config without a table
+    /// for it gets one, from the engine's defaults, only when `change`
+    /// succeeds, so a refused change leaves the config exactly as it was.
+    /// The other exhaustive match over engines in the config (#472).
+    pub fn update_section<R, E>(
+        &mut self,
+        engine: TranscriptionEngine,
+        change: impl FnOnce(&mut dyn EngineSection) -> Result<R, E>,
+    ) -> Result<R, E> {
+        fn update<T: EngineSection + Default, R, E>(
+            slot: &mut Option<T>,
+            change: impl FnOnce(&mut dyn EngineSection) -> Result<R, E>,
+        ) -> Result<R, E> {
+            match slot {
+                Some(section) => change(section),
+                None => {
+                    let mut section = T::default();
+                    let result = change(&mut section)?;
+                    *slot = Some(section);
+                    Ok(result)
+                }
+            }
+        }
+        match engine {
+            TranscriptionEngine::Whisper => change(&mut self.whisper),
+            TranscriptionEngine::Parakeet => update(&mut self.parakeet, change),
+            TranscriptionEngine::Moonshine => update(&mut self.moonshine, change),
+            TranscriptionEngine::SenseVoice => update(&mut self.sensevoice, change),
+            TranscriptionEngine::Paraformer => update(&mut self.paraformer, change),
+            TranscriptionEngine::Dolphin => update(&mut self.dolphin, change),
+            TranscriptionEngine::Omnilingual => update(&mut self.omnilingual, change),
+            TranscriptionEngine::Cohere => update(&mut self.cohere, change),
+            TranscriptionEngine::Gguf => update(&mut self.gguf, change),
+            TranscriptionEngine::OpenVino => update(&mut self.openvino, change),
+            TranscriptionEngine::Soniox => update(&mut self.soniox, change),
+            TranscriptionEngine::Deepgram => update(&mut self.deepgram, change),
+            TranscriptionEngine::Xai => update(&mut self.xai, change),
+            TranscriptionEngine::AssemblyAi => update(&mut self.assemblyai, change),
+            TranscriptionEngine::ElevenLabs => update(&mut self.elevenlabs, change),
+        }
+    }
+
+    /// The active engine's API key and where it came from, for a cloud
+    /// engine that uses the shared resolver; `None` for every other engine.
+    /// A missing table means the engine's defaults, so only the
+    /// environment, the systemd credential and the default key file apply.
+    pub fn active_api_key(
+        &self,
+    ) -> Option<Result<super::credentials::ApiKey, super::credentials::KeyError>> {
+        let spec = self.engine.info().key?;
+        let key_file = self.active_section().and_then(|s| s.api_key_file());
+        Some(spec.resolve(key_file))
+    }
+
+    /// The active engine's section, if the config has one.
+    pub fn active_section(&self) -> Option<&dyn EngineSection> {
+        self.section(self.engine)
+    }
+
     /// Check if on-demand model loading is enabled for the active engine
     pub fn on_demand_loading(&self) -> bool {
-        match self.engine {
-            TranscriptionEngine::Whisper => self.whisper.on_demand_loading,
-            TranscriptionEngine::Parakeet => self
-                .parakeet
-                .as_ref()
-                .map(|p| p.on_demand_loading)
-                .unwrap_or(false),
-            TranscriptionEngine::Moonshine => self
-                .moonshine
-                .as_ref()
-                .map(|m| m.on_demand_loading)
-                .unwrap_or(false),
-            TranscriptionEngine::SenseVoice => self
-                .sensevoice
-                .as_ref()
-                .map(|s| s.on_demand_loading)
-                .unwrap_or(false),
-            TranscriptionEngine::Paraformer => self
-                .paraformer
-                .as_ref()
-                .map(|p| p.on_demand_loading)
-                .unwrap_or(false),
-            TranscriptionEngine::Dolphin => self
-                .dolphin
-                .as_ref()
-                .map(|d| d.on_demand_loading)
-                .unwrap_or(false),
-            TranscriptionEngine::Omnilingual => self
-                .omnilingual
-                .as_ref()
-                .map(|o| o.on_demand_loading)
-                .unwrap_or(false),
-            TranscriptionEngine::Cohere => self
-                .cohere
-                .as_ref()
-                .map(|c| c.on_demand_loading)
-                .unwrap_or(false),
-            TranscriptionEngine::Gguf => self
-                .gguf
-                .as_ref()
-                .map(|g| g.on_demand_loading)
-                .unwrap_or(false),
-            TranscriptionEngine::OpenVino => self
-                .openvino
-                .as_ref()
-                .map(|o| o.on_demand_loading)
-                .unwrap_or(false),
-            // Soniox is a cloud backend; nothing to load on demand.
-            TranscriptionEngine::Soniox | TranscriptionEngine::ElevenLabs => false,
-        }
+        self.active_section()
+            .is_some_and(|section| section.on_demand_loading())
     }
 
     /// The one language the active engine was told to write, if its own
@@ -655,72 +679,69 @@ impl Config {
     /// Engines disagree about where language lives, and several do not take
     /// a language at all (they detect it, or their model is single-language).
     pub(crate) fn engine_language(&self) -> EngineLanguage<'_> {
-        let code = match self.engine {
-            TranscriptionEngine::Whisper => match &self.whisper.language {
-                super::language::LanguageConfig::Single(code) => Some(code.as_str()),
-                // A constrained detection set is not one language.
-                super::language::LanguageConfig::Multiple(codes) => {
-                    return EngineLanguage::OneOf(codes.iter().map(String::as_str).collect())
-                }
-            },
-            TranscriptionEngine::Cohere => self.cohere.as_ref().map(|c| c.language.as_str()),
-            TranscriptionEngine::Gguf => self.gguf.as_ref().map(|g| g.language.as_str()),
-            TranscriptionEngine::SenseVoice => {
-                self.sensevoice.as_ref().map(|s| s.language.as_str())
-            }
-            // The OpenVINO engine runs Whisper checkpoints and passes this
-            // language to them exactly as `whisper.language` is passed.
-            TranscriptionEngine::OpenVino => self.openvino.as_ref().map(|o| o.language.as_str()),
-            TranscriptionEngine::ElevenLabs => self
-                .elevenlabs
-                .as_ref()
-                .and_then(|e| e.language_code.as_deref()),
-            // Hints narrow what Soniox detects; they never pin one language.
-            TranscriptionEngine::Soniox => {
-                let hints = self
-                    .soniox
-                    .as_ref()
-                    .map(|s| s.language_hints.as_slice())
-                    .unwrap_or_default();
-                return if hints.is_empty() {
-                    EngineLanguage::Open
-                } else {
-                    EngineLanguage::OneOf(hints.iter().map(String::as_str).collect())
-                };
-            }
-            // Parakeet, Moonshine, Paraformer, Dolphin and Omnilingual have
-            // no language setting: they detect it, or their model is fixed
-            // to one. `model_language` knows which.
-            TranscriptionEngine::Parakeet
-            | TranscriptionEngine::Moonshine
-            | TranscriptionEngine::Paraformer
-            | TranscriptionEngine::Dolphin
-            | TranscriptionEngine::Omnilingual => None,
-        };
-
-        match code {
-            None | Some("" | "auto") => EngineLanguage::Open,
-            Some(code) => EngineLanguage::Fixed(code),
+        // Engines without a language setting detect it, or their model is
+        // fixed to one; `model_language` knows which.
+        if self.engine.info().language_key.is_none() {
+            return EngineLanguage::Open;
         }
+        self.active_section()
+            .map_or(EngineLanguage::Open, |section| section.language())
     }
 
     /// The config key [`Self::engine_language`] reads for the active engine,
     /// for messages that tell the user what to change. Engines without a
     /// language setting name `text.language`, the only one that applies.
     pub(crate) fn engine_language_key(&self) -> &'static str {
-        match self.engine {
-            TranscriptionEngine::Whisper => "whisper.language",
-            TranscriptionEngine::Cohere => "cohere.language",
-            TranscriptionEngine::Gguf => "gguf.language",
-            TranscriptionEngine::SenseVoice => "sensevoice.language",
-            TranscriptionEngine::OpenVino => "openvino.language",
-            TranscriptionEngine::Soniox => "soniox.language_hints",
-            TranscriptionEngine::ElevenLabs => "elevenlabs.language_code",
-            TranscriptionEngine::Parakeet
-            | TranscriptionEngine::Moonshine
-            | TranscriptionEngine::Paraformer
-            | TranscriptionEngine::Dolphin
-            | TranscriptionEngine::Omnilingual => "text.language",
+        self.engine.info().language_key.unwrap_or("text.language")
+    }
+
+    /// Point the active engine's own language setting at `language`, the
+    /// value of `--language`, `VOXTYPE_LANGUAGE` or a per-recording
+    /// `record start --language`. Returns the key it set.
+    ///
+    /// Only Whisper takes a comma-separated set (constrained detection), and
+    /// Soniox reads one as its language hints, with `auto` clearing them.
+    /// Every other engine with a language setting takes one code. Cohere has
+    /// no automatic detection and takes only the codes its checkpoint knows.
+    ///
+    /// `Err` says why nothing changed: an engine with no language setting
+    /// (its model decides), or a value that engine cannot take. Callers warn
+    /// and keep the configured language rather than refuse to start.
+    pub fn set_engine_language(&mut self, language: &str) -> Result<&'static str, String> {
+        let language = language.trim();
+        let key = self.engine_language_key();
+        let engine = self.engine;
+        if language.is_empty() {
+            return Err(format!("An empty language leaves {key} unchanged"));
+        }
+        if engine.info().language_key.is_none() {
+            return Err(format!(
+                "The {} engine has no language setting (its model decides the \
+                 language), so language '{language}' is ignored. For text cleanup, \
+                 set text.language instead",
+                engine.name()
+            ));
+        }
+        self.update_section(engine, |section| section.set_language(language, key))?;
+        Ok(key)
+    }
+
+    /// [`Self::set_engine_language`] for a language given outside the
+    /// config file (`source` names where), warning once per process when
+    /// the active engine cannot take it. Daemons reload their config, and
+    /// one warning in the log is enough.
+    pub fn apply_language_override(&mut self, language: &str, source: &str) {
+        static WARNED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+        match self.set_engine_language(language) {
+            Ok(key) => tracing::debug!("{source}: {key} = {language:?}"),
+            Err(why) => {
+                let message = format!("{source}: {why}");
+                let mut warned = WARNED.lock().unwrap_or_else(|e| e.into_inner());
+                if !warned.contains(&message) {
+                    tracing::warn!("{message}");
+                    warned.push(message);
+                }
+            }
         }
     }
 
@@ -820,22 +841,10 @@ impl Config {
     /// punctuation restoration and true-casing. This is an allow-list so a
     /// new engine keeps its native output until its behavior is tested.
     pub fn needs_punctuation_casing(&self) -> bool {
-        match self.engine {
-            TranscriptionEngine::Parakeet => self
-                .parakeet
-                .as_ref()
-                .is_some_and(|config| config.model_type == Some(ParakeetModelType::Ctc)),
-            // SenseVoice's built-in ITN supplies punctuation. Preserve it
-            // when enabled instead of lowercasing and reclassifying it.
-            TranscriptionEngine::SenseVoice => self
-                .sensevoice
-                .as_ref()
-                .is_some_and(|config| !config.use_itn),
-            TranscriptionEngine::Paraformer
-            | TranscriptionEngine::Dolphin
-            | TranscriptionEngine::Omnilingual => true,
-            _ => false,
-        }
+        self.engine.info().always_plain_text
+            || self
+                .active_section()
+                .is_some_and(|section| section.needs_punctuation_casing())
     }
 
     /// Whether the active engine will run its streaming pipeline.
@@ -846,75 +855,16 @@ impl Config {
     /// of their settings will not apply (#581) rather than letting them
     /// silently do nothing.
     pub fn streaming_enabled(&self) -> bool {
-        match self.engine {
-            TranscriptionEngine::Parakeet => self.parakeet.as_ref().is_some_and(|p| p.streaming),
-            TranscriptionEngine::Soniox => self
-                .soniox
-                .as_ref()
-                .is_some_and(|s| s.streaming && !s.async_api),
-            _ => false,
-        }
+        self.active_section()
+            .is_some_and(|section| section.streaming_enabled())
     }
 
     /// Get the model name/path for the active engine (for logging)
     pub fn model_name(&self) -> &str {
-        match self.engine {
-            TranscriptionEngine::Whisper => &self.whisper.model,
-            TranscriptionEngine::Parakeet => self
-                .parakeet
-                .as_ref()
-                .map(|p| p.model.as_str())
-                .unwrap_or("parakeet (not configured)"),
-            TranscriptionEngine::Moonshine => self
-                .moonshine
-                .as_ref()
-                .map(|m| m.model.as_str())
-                .unwrap_or("moonshine (not configured)"),
-            TranscriptionEngine::SenseVoice => self
-                .sensevoice
-                .as_ref()
-                .map(|s| s.model.as_str())
-                .unwrap_or("sensevoice (not configured)"),
-            TranscriptionEngine::Paraformer => self
-                .paraformer
-                .as_ref()
-                .map(|p| p.model.as_str())
-                .unwrap_or("paraformer (not configured)"),
-            TranscriptionEngine::Dolphin => self
-                .dolphin
-                .as_ref()
-                .map(|d| d.model.as_str())
-                .unwrap_or("dolphin (not configured)"),
-            TranscriptionEngine::Omnilingual => self
-                .omnilingual
-                .as_ref()
-                .map(|o| o.model.as_str())
-                .unwrap_or("omnilingual (not configured)"),
-            TranscriptionEngine::Cohere => self
-                .cohere
-                .as_ref()
-                .map(|c| c.model.as_str())
-                .unwrap_or("cohere (not configured)"),
-            TranscriptionEngine::Gguf => self
-                .gguf
-                .as_ref()
-                .map(|g| g.model.as_str())
-                .unwrap_or("gguf (not configured)"),
-            TranscriptionEngine::OpenVino => self
-                .openvino
-                .as_ref()
-                .map(|o| o.model.as_str())
-                .unwrap_or("openvino (not configured)"),
-            TranscriptionEngine::Soniox => self
-                .soniox
-                .as_ref()
-                .map(|s| s.model.as_str())
-                .unwrap_or("soniox (not configured)"),
-            TranscriptionEngine::ElevenLabs => self.elevenlabs.as_ref().map_or(
-                super::engines::DEFAULT_ELEVENLABS_REALTIME_MODEL,
-                ElevenLabsConfig::active_model,
-            ),
-        }
+        self.active_section()
+            .map_or(self.engine.info().unconfigured_model, |section| {
+                section.model()
+            })
     }
 
     /// The active engine's GGUF settings when it runs a `.gguf` model. voxtype
@@ -922,27 +872,9 @@ impl Config {
     /// so they run on `<section>.gguf_backend` whatever the main binary's
     /// variant is.
     pub fn active_gguf(&self) -> Option<ActiveGguf<'_>> {
-        use crate::model_selection::is_gguf;
-        let (section, model, backend) = match self.engine {
-            TranscriptionEngine::Gguf => self
-                .gguf
-                .as_ref()
-                .map(|g| ("gguf", g.model.as_str(), g.gguf_backend.as_str()))?,
-            TranscriptionEngine::Parakeet => {
-                self.parakeet
-                    .as_ref()
-                    .filter(|p| is_gguf(&p.model))
-                    .map(|p| ("parakeet", p.model.as_str(), p.gguf_backend.as_str()))?
-            }
-            TranscriptionEngine::Cohere => self
-                .cohere
-                .as_ref()
-                .filter(|c| is_gguf(&c.model))
-                .map(|c| ("cohere", c.model.as_str(), c.gguf_backend.as_str()))?,
-            _ => return None,
-        };
+        let (model, backend) = self.active_section()?.gguf()?;
         Some(ActiveGguf {
-            section,
+            section: self.engine.name(),
             model,
             backend,
         })
@@ -951,60 +883,12 @@ impl Config {
     /// Make `engine` active with `model` as its model, materializing the
     /// engine's section from defaults when the config doesn't have one.
     pub fn set_model_for(&mut self, engine: TranscriptionEngine, model: &str) {
-        let model = model.to_string();
         self.engine = engine;
-        match engine {
-            TranscriptionEngine::Whisper => self.whisper.model = model,
-            TranscriptionEngine::Parakeet => {
-                let parakeet = self.parakeet.get_or_insert_with(Default::default);
-                if parakeet.model != model {
-                    // A TDT/CTC hint belongs to the old model; let the new
-                    // one be auto-detected.
-                    parakeet.model_type = None;
-                }
-                parakeet.model = model;
-            }
-            TranscriptionEngine::Moonshine => {
-                self.moonshine.get_or_insert_with(Default::default).model = model
-            }
-            TranscriptionEngine::SenseVoice => {
-                self.sensevoice.get_or_insert_with(Default::default).model = model
-            }
-            TranscriptionEngine::Paraformer => {
-                self.paraformer.get_or_insert_with(Default::default).model = model
-            }
-            TranscriptionEngine::Dolphin => {
-                self.dolphin.get_or_insert_with(Default::default).model = model
-            }
-            TranscriptionEngine::Omnilingual => {
-                self.omnilingual.get_or_insert_with(Default::default).model = model
-            }
-            TranscriptionEngine::Cohere => {
-                self.cohere.get_or_insert_with(Default::default).model = model
-            }
-            TranscriptionEngine::Gguf => {
-                let gguf = self.gguf.get_or_insert_with(Default::default);
-                if gguf.model != model || gguf.architecture.is_empty() {
-                    if let Some(entry) = crate::setup::model::find_pending_gguf_model(&model)
-                        .filter(|entry| entry.runnable)
-                    {
-                        gguf.architecture = entry.arch.to_string();
-                        gguf.language = entry.languages.first().copied().unwrap_or("auto").into();
-                    }
-                }
-                gguf.model = model;
-            }
-            TranscriptionEngine::OpenVino => {
-                self.openvino.get_or_insert_with(Default::default).model = model
-            }
-            TranscriptionEngine::Soniox => {
-                self.soniox.get_or_insert_with(Default::default).model = model
-            }
-            TranscriptionEngine::ElevenLabs => self
-                .elevenlabs
-                .get_or_insert_with(Default::default)
-                .set_active_model(model),
-        }
+        let set: Result<(), std::convert::Infallible> = self.update_section(engine, |section| {
+            section.set_model(model);
+            Ok(())
+        });
+        let Ok(()) = set;
     }
 
     /// Get a named profile by name
@@ -1022,6 +906,7 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::super::hotkey::default_hotkey_key;
+    use super::super::ParakeetModelType;
     use super::super::{ActivationMode, ElevenLabsMode, OutputMode};
     use super::*;
 
@@ -1281,7 +1166,7 @@ mod tests {
         language.and_then(|l| l.split(['-', '_']).next()) == Some("en")
     }
 
-    const ENGINES: [TranscriptionEngine; 11] = [
+    const ENGINES: [TranscriptionEngine; 12] = [
         TranscriptionEngine::Whisper,
         TranscriptionEngine::Parakeet,
         TranscriptionEngine::Moonshine,
@@ -1293,6 +1178,7 @@ mod tests {
         TranscriptionEngine::Gguf,
         TranscriptionEngine::OpenVino,
         TranscriptionEngine::Soniox,
+        TranscriptionEngine::Deepgram,
     ];
 
     /// `engine` active with `model`, every other setting at its default.
@@ -1318,6 +1204,12 @@ mod tests {
             }
             TranscriptionEngine::OpenVino => {
                 config.openvino.as_mut().unwrap().language = language.into()
+            }
+            TranscriptionEngine::Deepgram => {
+                config
+                    .deepgram
+                    .get_or_insert_with(Default::default)
+                    .language = language.into()
             }
             other => panic!("{} has no language key", other.name()),
         }
@@ -1377,6 +1269,7 @@ mod tests {
             TranscriptionEngine::Gguf => &["auto", "en", "en-US", "ja", "ru"],
             TranscriptionEngine::SenseVoice => &["auto", "en", "zh", "yue"],
             TranscriptionEngine::OpenVino => &["auto", "en", "fr", "pt"],
+            TranscriptionEngine::Deepgram => &["auto", "multi", "en", "en-US", "fr"],
             _ => &[],
         };
         configs.extend(
@@ -1462,7 +1355,8 @@ mod tests {
             TranscriptionEngine::Whisper
             | TranscriptionEngine::Gguf
             | TranscriptionEngine::SenseVoice
-            | TranscriptionEngine::OpenVino => with_engine_language(config, "auto"),
+            | TranscriptionEngine::OpenVino
+            | TranscriptionEngine::Deepgram => with_engine_language(config, "auto"),
             // Cohere has no automatic setting; the rest have no key.
             _ => config,
         }
@@ -1610,6 +1504,18 @@ mod tests {
                         assert_eq!(before, None, "{context}");
                         continue;
                     }
+                    // Deepgram is newer than the resolution `before` models,
+                    // so it has no old answer: its own language is the answer,
+                    // and "auto" or "multi" pin none.
+                    if engine == TranscriptionEngine::Deepgram {
+                        let own = config.deepgram.as_ref().unwrap().language.as_str();
+                        let expected = match own {
+                            "auto" | "multi" => config.model_language(),
+                            code => Some(code),
+                        };
+                        assert_eq!(now, expected, "{context}");
+                        continue;
+                    }
                     match before {
                         // An engine language that was set is still the answer.
                         Some(code) => assert_eq!(now, Some(code), "{context}"),
@@ -1633,6 +1539,22 @@ mod tests {
             }
         }
         assert!(checked > 300, "{checked} configurations");
+    }
+
+    /// A config with no `[deepgram]` table runs on `DeepgramConfig`'s
+    /// defaults, so its language is the default one, as for the model.
+    #[test]
+    fn deepgram_without_a_table_reports_the_default_language() {
+        let config = Config {
+            engine: TranscriptionEngine::Deepgram,
+            deepgram: None,
+            ..Config::default()
+        };
+        assert_eq!(
+            config.active_language(),
+            Some(crate::config::DEEPGRAM_DEFAULT_LANGUAGE)
+        );
+        assert_eq!(config.model_name(), crate::config::DEEPGRAM_DEFAULT_MODEL);
     }
 
     /// The multilingual defaults, spelled out: automatic detection and
@@ -1905,5 +1827,144 @@ mod tests {
             ),
             ("scribe_v9_future", "scribe_v9_live")
         );
+    }
+    /// xAI takes one language, detects with none, has one model, and runs
+    /// on the defaults without an [xai] table.
+    #[test]
+    fn xai_language_and_model_follow_its_section() {
+        let mut config = Config {
+            engine: TranscriptionEngine::Xai,
+            ..Config::default()
+        };
+        assert_eq!(config.model_name(), "grok-stt");
+        assert_eq!(config.active_language(), None);
+        assert!(!config.on_demand_loading());
+        assert!(!config.streaming_active());
+        assert_eq!(config.set_engine_language("de"), Ok("xai.language"));
+        assert_eq!(config.active_language(), Some("de"));
+        assert!(config.set_engine_language("de,fr").is_err());
+        assert_eq!(config.set_engine_language("auto"), Ok("xai.language"));
+        assert_eq!(config.active_language(), None);
+    }
+
+    /// `--language` and `VOXTYPE_LANGUAGE` reach the active engine's own
+    /// key, the one `active_language` reads, for every engine that has one
+    /// (#860).
+    /// AssemblyAI takes one language or a set, `auto` clears it, it has one
+    /// model, and it runs on the defaults without an [assemblyai] table.
+    #[test]
+    fn assemblyai_language_and_model_follow_its_section() {
+        let mut config = Config {
+            engine: TranscriptionEngine::AssemblyAi,
+            ..Config::default()
+        };
+        assert_eq!(config.model_name(), "dictation");
+        assert_eq!(config.active_language(), None);
+        assert!(!config.on_demand_loading());
+        assert!(!config.streaming_active());
+        assert_eq!(
+            config.set_engine_language("de"),
+            Ok("assemblyai.language_codes")
+        );
+        assert_eq!(config.active_language(), Some("de"));
+        assert!(config.set_engine_language("en,es").is_ok());
+        assert_eq!(config.active_language(), None);
+        assert!(
+            matches!(config.engine_language(), EngineLanguage::OneOf(ref c) if c == &["en", "es"])
+        );
+        assert!(config.set_engine_language("auto").is_ok());
+        assert!(matches!(config.engine_language(), EngineLanguage::Open));
+    }
+
+    #[test]
+    fn a_language_override_reaches_every_engine_with_a_language_setting() {
+        for engine in ENGINES {
+            let mut config = Config {
+                engine,
+                ..Config::default()
+            };
+            let result = config.set_engine_language("de");
+            match engine {
+                TranscriptionEngine::Whisper
+                | TranscriptionEngine::Cohere
+                | TranscriptionEngine::Gguf
+                | TranscriptionEngine::SenseVoice
+                | TranscriptionEngine::OpenVino
+                | TranscriptionEngine::Deepgram => {
+                    assert_eq!(
+                        result,
+                        Ok(config.engine_language_key()),
+                        "{}",
+                        engine.name()
+                    );
+                    assert_eq!(config.active_language(), Some("de"), "{}", engine.name());
+                }
+                TranscriptionEngine::Soniox => {
+                    assert_eq!(result, Ok("soniox.language_hints"));
+                    assert_eq!(config.soniox.as_ref().unwrap().language_hints, ["de"]);
+                }
+                _ => {
+                    let why = result.unwrap_err();
+                    assert!(why.contains("has no language setting"), "{why}");
+                    assert_eq!(config.active_language(), None, "{}", engine.name());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_language_override_leaves_other_engines_alone() {
+        let mut config = Config {
+            engine: TranscriptionEngine::Cohere,
+            ..Config::default()
+        };
+        config.set_engine_language("fr").unwrap();
+        assert_eq!(config.cohere.as_ref().unwrap().language, "fr");
+        assert_eq!(
+            config.whisper.language,
+            crate::config::LanguageConfig::default()
+        );
+    }
+
+    #[test]
+    fn values_an_engine_cannot_take_keep_the_configured_language() {
+        let mut cohere = Config {
+            engine: TranscriptionEngine::Cohere,
+            ..Config::default()
+        };
+        cohere.set_engine_language("en").unwrap();
+        for value in ["auto", "xx", "en,fr", "", "  "] {
+            assert!(cohere.set_engine_language(value).is_err(), "{value:?}");
+            assert_eq!(cohere.active_language(), Some("en"), "{value:?}");
+        }
+
+        let mut gguf = Config {
+            engine: TranscriptionEngine::Gguf,
+            ..Config::default()
+        };
+        let before = gguf.gguf.clone().unwrap_or_default().language;
+        assert!(gguf.set_engine_language("en,fr").is_err());
+        assert_eq!(gguf.gguf.unwrap_or_default().language, before);
+    }
+
+    #[test]
+    fn whisper_takes_a_set_and_soniox_reads_one_as_hints() {
+        let mut whisper = Config::default();
+        whisper.set_engine_language("en, fr").unwrap();
+        assert_eq!(
+            whisper.whisper.language,
+            crate::config::LanguageConfig::Multiple(vec!["en".into(), "fr".into()])
+        );
+        whisper.set_engine_language("auto").unwrap();
+        assert!(whisper.whisper.language.is_auto());
+
+        let mut soniox = Config {
+            engine: TranscriptionEngine::Soniox,
+            ..Config::default()
+        };
+        soniox.set_engine_language("en,de").unwrap();
+        assert_eq!(soniox.soniox.as_ref().unwrap().language_hints, ["en", "de"]);
+        soniox.set_engine_language("auto").unwrap();
+        assert!(soniox.soniox.as_ref().unwrap().language_hints.is_empty());
     }
 }

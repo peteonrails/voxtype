@@ -226,6 +226,46 @@ translate = false
 # enabled = true
 # stop_timeout_secs = 30
 
+# --- Deepgram cloud transcription ---
+# Select with the root setting: engine = "deepgram"
+# The API key never goes in this file: set DEEPGRAM_API_KEY, or put the key
+# alone in ~/.config/voxtype/keys/deepgram (chmod 600).
+# Dictation streams 16 kHz mono audio to Deepgram's realtime API while you
+# speak; with streaming = false, the finished recording is sent as a WAV.
+# [deepgram]
+# api_key_file = "~/.config/voxtype/keys/deepgram"   # the default
+# model = "nova-3"
+# language = "en"       # BCP-47 code, "auto" (finished recordings only), or "multi"
+# smart_format = true
+# mip_opt_out = true
+# streaming = true
+# endpointing_ms = 300  # streaming: silence that ends a segment; unset uses Deepgram's default
+# timeout_secs = 30
+# endpoint = "https://api.deepgram.com/v1/listen"
+# --- xAI Grok cloud transcription ---
+# Select with the root setting: engine = "xai"
+# The API key never goes in this file: set XAI_API_KEY, or put the key
+# alone in ~/.config/voxtype/keys/xai (chmod 600).
+# The finished recording is sent to xAI when you stop recording.
+# [xai]
+# api_key_file = "~/.config/voxtype/keys/xai"   # the default
+# language = "en"       # ISO 639-1 code; unset or "auto" detects the language
+# format = true         # numbers and dates as written; needs a language
+# timeout_secs = 120
+# --- AssemblyAI Dictation (cloud) ---
+# Select with the root setting: engine = "assemblyai"
+# The API key never goes in this file: set ASSEMBLYAI_API_KEY, or put the
+# key alone in ~/.config/voxtype/keys/assemblyai (chmod 600).
+# The finished recording is sent to AssemblyAI when you stop recording.
+# [assemblyai]
+# api_key_file = "~/.config/voxtype/keys/assemblyai"   # the default
+# cleanup = true          # filler words and self-corrections removed
+# language_codes = []     # e.g. ["en"] or ["en", "es"]; empty lets AssemblyAI decide
+# stt_prompt = "A standup about the Hyprland port"     # context, up to 6000 characters
+# llm_instruction = "Rewrite as a bulleted list"       # replaces the default cleanup
+# rewrite_mode = "smart"  # or "fast"
+# timeout_secs = 90
+
 [output]
 # Primary output mode: "type" or "clipboard"
 # - type: Simulates keyboard input at cursor position (requires ydotool)

@@ -1,7 +1,8 @@
 use super::parse::parse_config_salvaging;
 use super::{
-    Config, ElevenLabsCommitStrategy, ElevenLabsConfig, ElevenLabsMode, ElevenLabsRegion,
-    LanguageConfig, OpenVinoConfig, OutputMode, SonioxConfig, TranscriptionEngine,
+    AssemblyAiConfig, Config, DeepgramConfig, ElevenLabsCommitStrategy, ElevenLabsConfig,
+    ElevenLabsMode, ElevenLabsRegion, OpenVinoConfig, OutputMode, SonioxConfig,
+    TranscriptionEngine, XaiConfig,
 };
 use crate::error::VoxtypeError;
 use std::path::{Path, PathBuf};
@@ -216,6 +217,11 @@ pub fn load_config(path: Option<&Path>) -> Result<Config, VoxtypeError> {
             Err(_) => tracing::warn!("Unknown VOXTYPE_ENGINE value: {}", engine),
         }
     }
+    // The active engine's language, before the engine-specific variables
+    // below so `VOXTYPE_GGUF_LANGUAGE` still wins for GGUF (#860).
+    if let Ok(lang) = std::env::var("VOXTYPE_LANGUAGE") {
+        config.apply_language_override(&lang, "VOXTYPE_LANGUAGE");
+    }
     if let Ok(model) = std::env::var("VOXTYPE_GGUF_MODEL") {
         config.gguf.get_or_insert_with(Default::default).model = model;
     }
@@ -247,9 +253,6 @@ pub fn load_config(path: Option<&Path>) -> Result<Config, VoxtypeError> {
     }
     if let Ok(value) = std::env::var("VOXTYPE_GGUF_STREAMING") {
         config.gguf.get_or_insert_with(Default::default).streaming = parse_bool_env(&value);
-    }
-    if let Ok(lang) = std::env::var("VOXTYPE_LANGUAGE") {
-        config.whisper.language = LanguageConfig::from_comma_separated(&lang);
     }
     if let Ok(val) = std::env::var("VOXTYPE_TRANSLATE") {
         config.whisper.translate = parse_bool_env(&val);
@@ -444,6 +447,63 @@ pub fn load_config(path: Option<&Path>) -> Result<Config, VoxtypeError> {
             .region = region;
     }
 
+    // Deepgram. The key itself is read from the environment by the engine;
+    // only the file that holds it is a setting.
+    if let Ok(path) = std::env::var("VOXTYPE_DEEPGRAM_API_KEY_FILE") {
+        config
+            .deepgram
+            .get_or_insert_with(DeepgramConfig::default)
+            .api_key_file = Some(path);
+    }
+    // xAI. The key itself is read from the environment by the engine; only
+    // the file that holds it is a setting.
+    if let Ok(path) = std::env::var("VOXTYPE_XAI_API_KEY_FILE") {
+        config
+            .xai
+            .get_or_insert_with(XaiConfig::default)
+            .api_key_file = Some(path);
+    }
+    if let Ok(endpoint) = std::env::var("VOXTYPE_XAI_ENDPOINT") {
+        config.xai.get_or_insert_with(XaiConfig::default).endpoint = Some(endpoint);
+    }
+    // AssemblyAI. The key itself is read from the environment by the
+    // engine; only the file that holds it is a setting.
+    if let Ok(path) = std::env::var("VOXTYPE_ASSEMBLYAI_API_KEY_FILE") {
+        config
+            .assemblyai
+            .get_or_insert_with(AssemblyAiConfig::default)
+            .api_key_file = Some(path);
+    }
+    if let Ok(val) = std::env::var("VOXTYPE_ASSEMBLYAI_CLEANUP") {
+        config
+            .assemblyai
+            .get_or_insert_with(AssemblyAiConfig::default)
+            .cleanup = parse_bool_env(&val);
+    }
+    if let Ok(endpoint) = std::env::var("VOXTYPE_ASSEMBLYAI_ENDPOINT") {
+        config
+            .assemblyai
+            .get_or_insert_with(AssemblyAiConfig::default)
+            .endpoint = endpoint;
+    }
+    if let Ok(prompt) = std::env::var("VOXTYPE_ASSEMBLYAI_STT_PROMPT") {
+        config
+            .assemblyai
+            .get_or_insert_with(AssemblyAiConfig::default)
+            .stt_prompt = Some(prompt);
+    }
+    if let Ok(instruction) = std::env::var("VOXTYPE_ASSEMBLYAI_LLM_INSTRUCTION") {
+        config
+            .assemblyai
+            .get_or_insert_with(AssemblyAiConfig::default)
+            .llm_instruction = Some(instruction);
+    }
+    if let Ok(mode) = std::env::var("VOXTYPE_ASSEMBLYAI_REWRITE_MODE") {
+        config
+            .assemblyai
+            .get_or_insert_with(AssemblyAiConfig::default)
+            .rewrite_mode = Some(mode);
+    }
     // ElevenLabs. Any provider-specific environment value materializes the
     // optional section so environment-only source-build configurations work.
     const ELEVENLABS_ENV_VARS: [&str; 9] = [

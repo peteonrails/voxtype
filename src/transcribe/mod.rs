@@ -14,13 +14,17 @@
 //! - Optionally Dolphin via ONNX Runtime (when `dolphin` feature is enabled)
 //! - Optionally Omnilingual via ONNX Runtime (when `omnilingual` feature is enabled)
 //! - Optionally OpenVINO Whisper for Intel NPU/CPU/GPU (when `openvino-whisper` feature is enabled)
+//! - Deepgram cloud transcription, streamed over WebSocket or sent whole over HTTPS (available in every binary)
 
+pub mod audio;
 pub mod cli;
 #[cfg(feature = "elevenlabs")]
 mod elevenlabs;
+pub mod deepgram;
 pub mod lines;
 mod metadata;
 pub use metadata::RuntimeMetadata;
+pub mod assemblyai;
 #[cfg(feature = "parakeet")]
 pub mod parakeet_streaming;
 pub mod remote;
@@ -33,6 +37,7 @@ pub mod whisper;
 /// Deliberately not feature-gated: see the module docs.
 pub mod window;
 pub mod worker;
+pub mod xai;
 
 pub use sliding_window::{SlidingWindowConfig, SlidingWindowStreamingTranscriber};
 pub use streaming::{SegmentId, StreamHandle, StreamingEvent, StreamingTranscriber};
@@ -428,6 +433,14 @@ pub fn create_transcriber(config: &Config) -> Result<Box<dyn Transcriber>, Trans
             })?;
             Ok(Box::new(soniox::SonioxTranscriber::new(cfg.clone())?))
         }
+        TranscriptionEngine::Xai => {
+            let cfg = config.xai.clone().unwrap_or_default();
+            Ok(Box::new(xai::XaiTranscriber::new(&cfg)?))
+        }
+        TranscriptionEngine::AssemblyAi => {
+            let cfg = config.assemblyai.clone().unwrap_or_default();
+            Ok(Box::new(assemblyai::AssemblyAiTranscriber::new(&cfg)?))
+        }
         #[cfg(feature = "openvino-whisper")]
         TranscriptionEngine::OpenVino => {
             let default_config = crate::config::OpenVinoConfig::default();
@@ -459,6 +472,11 @@ pub fn create_transcriber(config: &Config) -> Result<Box<dyn Transcriber>, Trans
             "ElevenLabs engine requested but voxtype was not compiled with --features elevenlabs"
                 .to_string(),
         )),
+        // Every [deepgram] field has a default and the key can come from
+        // the environment, so a missing table means the defaults.
+        TranscriptionEngine::Deepgram => Ok(Box::new(deepgram::DeepgramTranscriber::new(
+            config.deepgram.clone().unwrap_or_default(),
+        )?)),
     }
 }
 

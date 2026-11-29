@@ -48,12 +48,41 @@ fn apply_transcribe_model(config: &mut config::Config, model: &str) {
     }
 }
 
+/// Route `--language` to the active engine's own language setting (#860).
+///
+/// `VOXTYPE_LANGUAGE` was already applied when the config loaded, to the
+/// engine chosen then. When `--engine` or `--model` picked another engine
+/// and no `--language` was given, the variable is applied again so it
+/// reaches the engine that will run, as config layering promises. The
+/// engine-specific `--gguf-language` and `VOXTYPE_GGUF_LANGUAGE` stay more
+/// specific than either for GGUF.
+fn apply_language(
+    config: &mut config::Config,
+    cli: &Cli,
+    engine_from_env: config::TranscriptionEngine,
+) {
+    let gguf_specific = config.engine == config::TranscriptionEngine::Gguf
+        && (cli.gguf_language.is_some() || std::env::var_os("VOXTYPE_GGUF_LANGUAGE").is_some());
+    if let Some(language) = &cli.language {
+        if !(config.engine == config::TranscriptionEngine::Gguf && cli.gguf_language.is_some()) {
+            config.apply_language_override(language, "--language");
+        }
+    } else if config.engine != engine_from_env && !gguf_specific {
+        if let Ok(language) = std::env::var("VOXTYPE_LANGUAGE") {
+            config.apply_language_override(&language, "VOXTYPE_LANGUAGE");
+        }
+    }
+}
+
 /// Apply every `cli.<flag>` onto `config` in place. Returns `top_level_model`
 /// (a clone of `cli.model`) which is consumed downstream by
 /// `send_record_command` so a subcommand-level `--model` can still defer to
 /// the global flag when the subcommand didn't set its own.
 pub(crate) fn apply_cli_overrides(config: &mut config::Config, cli: &Cli) -> Option<String> {
     let top_level_model = cli.model.clone();
+    // The engine the config file and VOXTYPE_ENGINE chose, before --engine
+    // or --model can change it. See `apply_language`.
+    let engine_from_env = config.engine;
     if let Some(enabled) = cli.tray {
         config.tray.enabled = enabled;
     }
@@ -235,13 +264,7 @@ pub(crate) fn apply_cli_overrides(config: &mut config::Config, cli: &Cli) -> Opt
     if let Some(ref prompt) = cli.initial_prompt {
         config.whisper.initial_prompt = Some(prompt.clone());
     }
-    if let Some(ref lang) = cli.language {
-        if config.engine == config::TranscriptionEngine::Gguf {
-            config.gguf.get_or_insert_with(Default::default).language = lang.clone();
-        } else {
-            config.whisper.language = config::LanguageConfig::from_comma_separated(lang);
-        }
-    }
+    apply_language(config, cli, engine_from_env);
     if cli.translate {
         config.whisper.translate = true;
     }
@@ -299,6 +322,60 @@ pub(crate) fn apply_cli_overrides(config: &mut config::Config, cli: &Cli) -> Opt
             .soniox
             .get_or_insert_with(config::SonioxConfig::default)
             .region = region.clone();
+    }
+    if let Some(ref path) = cli.deepgram_api_key_file {
+        config
+            .deepgram
+            .get_or_insert_with(config::DeepgramConfig::default)
+            .api_key_file = Some(path.clone());
+    }
+    if let Some(ref path) = cli.xai_api_key_file {
+        config
+            .xai
+            .get_or_insert_with(config::XaiConfig::default)
+            .api_key_file = Some(path.clone());
+    }
+    if let Some(ref endpoint) = cli.xai_endpoint {
+        config
+            .xai
+            .get_or_insert_with(config::XaiConfig::default)
+            .endpoint = Some(endpoint.clone());
+    }
+    if let Some(ref path) = cli.assemblyai_api_key_file {
+        config
+            .assemblyai
+            .get_or_insert_with(config::AssemblyAiConfig::default)
+            .api_key_file = Some(path.clone());
+    }
+    if let Some(cleanup) = cli.assemblyai_cleanup {
+        config
+            .assemblyai
+            .get_or_insert_with(config::AssemblyAiConfig::default)
+            .cleanup = cleanup;
+    }
+    if let Some(ref endpoint) = cli.assemblyai_endpoint {
+        config
+            .assemblyai
+            .get_or_insert_with(config::AssemblyAiConfig::default)
+            .endpoint = endpoint.clone();
+    }
+    if let Some(ref prompt) = cli.assemblyai_stt_prompt {
+        config
+            .assemblyai
+            .get_or_insert_with(config::AssemblyAiConfig::default)
+            .stt_prompt = Some(prompt.clone());
+    }
+    if let Some(ref instruction) = cli.assemblyai_llm_instruction {
+        config
+            .assemblyai
+            .get_or_insert_with(config::AssemblyAiConfig::default)
+            .llm_instruction = Some(instruction.clone());
+    }
+    if let Some(ref mode) = cli.assemblyai_rewrite_mode {
+        config
+            .assemblyai
+            .get_or_insert_with(config::AssemblyAiConfig::default)
+            .rewrite_mode = Some(mode.clone());
     }
 
     // ElevenLabs overrides. Any provider-specific CLI flag materializes the

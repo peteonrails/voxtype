@@ -222,6 +222,23 @@ impl ConfigEditor {
         self.dirty = true;
     }
 
+    /// Write a TOML array of strings, such as `language_codes`.
+    pub fn set_string_list(&mut self, table: &str, key: &str, values: &[String]) {
+        let array: toml_edit::Array = values.iter().map(String::as_str).collect();
+        self.record_set(table, key, Value::Array(array), false);
+    }
+
+    /// A TOML array of strings; non-string items are skipped.
+    pub fn get_string_list(&self, table: &str, key: &str) -> Option<Vec<String>> {
+        let array = self.value(table, key)?.as_array()?;
+        Some(
+            array
+                .iter()
+                .filter_map(|v| v.as_str().map(str::to_string))
+                .collect(),
+        )
+    }
+
     pub fn set_int(&mut self, table: &str, key: &str, value: i64) {
         self.record_set(table, key, Value::from(value), false);
     }

@@ -158,6 +158,26 @@ its next safe boundary. Generic `config set` edits do not imply a full hot reloa
 If the file's engine/model no longer matches the daemon, the tray rejects the
 change rather than changing the wrong checkpoint.
 
+### Language from the command line
+
+`--language` and `VOXTYPE_LANGUAGE` set the language of whichever engine is
+active, with the flag winning over the variable and both winning over the
+config file:
+
+```bash
+voxtype --engine cohere --language de daemon     # sets cohere.language
+VOXTYPE_LANGUAGE=fr voxtype daemon               # sets the active engine's language
+voxtype --language en,fr daemon                  # Whisper: detect between the two
+```
+
+Whisper takes a code, `auto` or a set; Cohere one of its 14 codes; GGUF,
+SenseVoice and OpenVINO one code or `auto`; Soniox reads the value as its
+language hints. Parakeet, Moonshine, Paraformer, Dolphin and Omnilingual have no
+language setting, because their model decides, so for them the value is ignored
+with a warning, as is a value the engine cannot take (such as `auto` for
+Cohere). See [Overriding the language for any
+engine](CONFIGURATION.md#overriding-the-language-for-any-engine).
+
 For this native `ItemIsMenu=true` route, repeated-click menu toggling belongs to
 the tray host. The current Omarchy host always reopens the same menu; the local
 candidate includes a separately tested minimal host patch, not an automatic shell
@@ -1054,6 +1074,33 @@ on_recording_stop = false
 on_transcription = true
 ```
 
+### Cloud Backend: Deepgram
+
+Deepgram transcribes in the cloud without running a model on your computer, using your own Deepgram account. It ships in every Voxtype binary and is never selected unless you choose it. Audio leaves your machine when it is selected.
+
+The API key stays out of `config.toml`. Put it alone in the default key file, or set `DEEPGRAM_API_KEY` in the daemon's environment. [Cloud engine API keys](CONFIGURATION.md#cloud-engine-api-keys) lists every place voxtype looks, including a systemd credential.
+
+```bash
+mkdir -p ~/.config/voxtype/keys
+install -m 600 /dev/null ~/.config/voxtype/keys/deepgram
+$EDITOR ~/.config/voxtype/keys/deepgram        # paste the key, save
+```
+
+Then configure:
+
+```toml
+engine = "deepgram"
+
+[deepgram]
+model = "nova-3"
+language = "en"
+smart_format = true
+mip_opt_out = true
+streaming = true
+```
+
+With `streaming = true` (the default), audio streams to Deepgram while you speak and each phrase is typed when Deepgram finalizes it at a pause, so the last words appear a fraction of a second after you stop. Streaming switches the built-in push-to-talk hotkey to toggle mode, as Soniox does. With `streaming = false`, Voxtype uploads one completed WAV after recording stops, then inserts the transcript. `voxtype transcribe` and meeting mode always send finished recordings. See [DEEPGRAM.md](DEEPGRAM.md) for credentials, privacy, language detection, and error handling.
+
 ### Cloud Backend: Soniox
 
 For a cloud streaming alternative to the local engines above, voxtype supports [Soniox](https://soniox.com). Different trade-off space: paid SaaS, no local model, 60+ languages with strong Hungarian/EU coverage, sub-second partials at the cursor.
@@ -1071,6 +1118,54 @@ language_hints = ["en"]
 ```
 
 See [SONIOX.md](SONIOX.md) for the full reference (realtime vs async modes, performance tips with dotoold, privacy considerations).
+
+### Cloud Backend: xAI Grok STT
+
+xAI's Grok speech-to-text runs in the cloud with your own xAI API key. When you stop recording, Voxtype sends the recording to xAI and types the transcript, so it works with push-to-talk and needs no local model or GPU. Audio leaves your machine when it is selected, and Voxtype never selects it on its own.
+
+Keep the key out of `config.toml`: put it alone in the default key file, or set `XAI_API_KEY` in the daemon's environment. [Cloud engine API keys](CONFIGURATION.md#cloud-engine-api-keys) lists every place voxtype looks, including a systemd credential.
+
+```bash
+mkdir -p ~/.config/voxtype/keys
+install -m 600 /dev/null ~/.config/voxtype/keys/xai
+$EDITOR ~/.config/voxtype/keys/xai        # paste the key, save
+voxtype config set engine xai
+voxtype doctor
+```
+
+```toml
+engine = "xai"
+
+[xai]
+language = "en"   # omit or "auto" to detect the language
+```
+
+See [XAI.md](XAI.md) for language, formatting and error handling.
+
+### Cloud Backend: AssemblyAI Dictation
+
+AssemblyAI's Dictation API runs in the cloud with your own AssemblyAI API key. When you stop recording, Voxtype sends the recording to AssemblyAI and types a cleaned-up transcript: filler words ("um", "uh") and self-corrections are removed, and punctuation and capitals are fixed, without a separate post-processing step. It works with push-to-talk and needs no local model or GPU. Audio leaves your machine when it is selected, and Voxtype never selects it on its own.
+
+Keep the key out of `config.toml`: put it alone in the default key file, or set `ASSEMBLYAI_API_KEY` in the daemon's environment. [Cloud engine API keys](CONFIGURATION.md#cloud-engine-api-keys) lists every place voxtype looks, including a systemd credential.
+
+```bash
+mkdir -p ~/.config/voxtype/keys
+install -m 600 /dev/null ~/.config/voxtype/keys/assemblyai
+$EDITOR ~/.config/voxtype/keys/assemblyai        # paste the key, save
+voxtype config set engine assemblyai
+voxtype doctor
+```
+
+```toml
+engine = "assemblyai"
+
+[assemblyai]
+cleanup = true            # false types the words exactly as spoken
+language_codes = ["en"]   # empty lets AssemblyAI decide
+# llm_instruction = "Rewrite as a bulleted list"   # replaces the default cleanup
+```
+
+Your profile vocabulary is sent along as key terms. See [CONFIGURATION.md](CONFIGURATION.md#assemblyai) for every option.
 
 ### Streaming Recovery
 
@@ -1741,14 +1836,14 @@ engine = "cohere"
 
 [cohere]
 model = "cohere-transcribe-int8"  # Default model
-language = "en"                    # One of: ar, de, en, es, fr, hi, it, ja, ko, nl, pt, ru, tr, zh
+language = "en"                    # One of: ar, de, el, en, es, fr, it, ja, ko, nl, pl, pt, vi, zh
 # threads = 4
 # on_demand_loading = false
 ```
 
 **Supported languages:**
 
-Arabic (`ar`), German (`de`), English (`en`, default), Spanish (`es`), French (`fr`), Hindi (`hi`), Italian (`it`), Japanese (`ja`), Korean (`ko`), Dutch (`nl`), Portuguese (`pt`), Russian (`ru`), Turkish (`tr`), Mandarin Chinese (`zh`).
+Arabic (`ar`), German (`de`), Greek (`el`), English (`en`, default), Spanish (`es`), French (`fr`), Italian (`it`), Japanese (`ja`), Korean (`ko`), Dutch (`nl`), Polish (`pl`), Portuguese (`pt`), Vietnamese (`vi`), Mandarin Chinese (`zh`).
 
 **Installing:**
 
@@ -3086,8 +3181,8 @@ Each profile can override these settings:
 - If a profile doesn't specify an option, the default from your config is used
 - Unknown profile names log a warning and fall back to default behavior
 - Profiles work with all recording modes (evdev hotkey, compositor keybindings)
-- Profile terms bias Whisper-compatible and Soniox backends without replacing
-  an explicit backend prompt or Soniox terms list
+- Profile terms bias Whisper-compatible, Soniox and Deepgram backends without
+  replacing an explicit backend prompt or Soniox terms list
 - Vocabulary correction runs when batch or streaming text becomes final;
   provisional streaming text is left untouched
 - `[text.replacements]` runs after vocabulary correction and can override it

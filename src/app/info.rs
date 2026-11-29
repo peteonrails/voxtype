@@ -341,6 +341,27 @@ fn run_models(json: bool, only: Option<&str>, verify: bool) -> anyhow::Result<()
     Ok(())
 }
 
+/// Whether an engine runs on this machine or sends audio to a provider, and
+/// for a cloud engine whether its API key is set and where from. The key
+/// itself is never read into the output.
+fn cloud_key_status(name: &str, config: &Config) -> Option<String> {
+    let engine: voxtype::config::TranscriptionEngine = name.parse().ok()?;
+    if let Some(spec) = engine.info().key {
+        let key_file = config.section(engine).and_then(|s| s.api_key_file());
+        return Some(match spec.resolve(key_file) {
+            Ok(key) => format!("API key from {}", key.source),
+            Err(_) => "no usable API key (run voxtype doctor)".to_string(),
+        });
+    }
+    // Soniox predates the shared resolver: its key is `[soniox] api_key` or
+    // SONIOX_API_KEY.
+    (engine.info().location == voxtype::config::EngineLocation::Cloud).then(|| {
+        let set = config.soniox.as_ref().is_some_and(|s| s.api_key.is_some())
+            || std::env::var("SONIOX_API_KEY").is_ok_and(|k| !k.trim().is_empty());
+        if set { "API key set" } else { "no API key" }.to_string()
+    })
+}
+
 fn run_engines(json: bool, config: &Config) -> anyhow::Result<()> {
     let active = config.engine.name();
 
@@ -348,11 +369,21 @@ fn run_engines(json: bool, config: &Config) -> anyhow::Result<()> {
         let list: Vec<serde_json::Value> = ENGINE_NAMES
             .iter()
             .map(|name| {
-                serde_json::json!({
+                let key = cloud_key_status(name, config);
+                let display_name = name
+                    .parse::<voxtype::config::TranscriptionEngine>()
+                    .map_or(*name, |engine| engine.info().display_name);
+                let mut entry = serde_json::json!({
                     "name": name,
+                    "display_name": display_name,
                     "compiled": engine_feature_compiled(name),
                     "active": *name == active,
-                })
+                    "location": if key.is_some() { "cloud" } else { "local" },
+                });
+                if let Some(key) = key {
+                    entry["credentials"] = serde_json::json!(key);
+                }
+                entry
             })
             .collect();
         println!("{}", serde_json::to_string_pretty(&list)?);
@@ -367,10 +398,14 @@ fn run_engines(json: bool, config: &Config) -> anyhow::Result<()> {
             "        "
         };
         let mark = if *name == active { " ● active" } else { "" };
-        println!("  {}  {}{}", compiled, name, mark);
+        match cloud_key_status(name, config) {
+            Some(key) => println!("  {}  {} (cloud: {}){}", compiled, name, key, mark),
+            None => println!("  {}  {}{}", compiled, name, mark),
+        }
     }
     println!();
     println!("Switch with: voxtype config set engine <NAME>");
+    println!("Cloud engines send audio to their provider and are never selected by default.");
     Ok(())
 }
 

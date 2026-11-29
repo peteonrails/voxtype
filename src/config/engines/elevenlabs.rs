@@ -185,6 +185,38 @@ impl Default for ElevenLabsConfig {
     }
 }
 
+impl super::EngineSection for ElevenLabsConfig {
+    /// The model of the selected mode: `realtime_model` when streaming.
+    fn model(&self) -> &str {
+        self.active_model()
+    }
+    fn set_model(&mut self, model: &str) {
+        self.set_active_model(model.to_string());
+    }
+    fn streaming_active(&self) -> bool {
+        self.uses_realtime_api()
+    }
+    fn streaming_enabled(&self) -> bool {
+        self.uses_realtime_api()
+    }
+    fn language(&self) -> super::EngineLanguage<'_> {
+        match self.language_code.as_deref() {
+            Some(code) => super::EngineLanguage::Fixed(code),
+            None => super::EngineLanguage::Open,
+        }
+    }
+    /// One code; `auto` clears it so ElevenLabs detects the language.
+    fn set_language(&mut self, language: &str, key: &str) -> Result<(), String> {
+        let code = super::section::one_code(language, "elevenlabs", key)?;
+        if code.eq_ignore_ascii_case("auto") {
+            self.language_code = None;
+        } else {
+            self.set_language_code(&code);
+        }
+        Ok(())
+    }
+}
+
 impl std::fmt::Debug for ElevenLabsConfig {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
