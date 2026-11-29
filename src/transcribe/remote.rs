@@ -786,9 +786,27 @@ impl RemoteTranscriber {
                 };
             }
             Err(ureq::Error::Transport(t)) => {
-                return Err(RemoteFailure::Unreachable(TranscribeError::NetworkError(
-                    format!("Request failed: {}", t),
-                )))
+                // Client/config errors (malformed URL, unknown scheme, bad
+                // proxy credentials) are not transient server outages and must
+                // not silently switch dictation to the local model.
+                let is_config_error = matches!(
+                    t.kind(),
+                    ureq::ErrorKind::InvalidUrl
+                        | ureq::ErrorKind::UnknownScheme
+                        | ureq::ErrorKind::ProxyUnauthorized
+                );
+                let err = if is_config_error {
+                    RemoteFailure::Refused(TranscribeError::ConfigError(format!(
+                        "Request failed: {}",
+                        t
+                    )))
+                } else {
+                    RemoteFailure::Unreachable(TranscribeError::NetworkError(format!(
+                        "Request failed: {}",
+                        t
+                    )))
+                };
+                return Err(err);
             }
         };
         let text = response.into_string().map_err(|e| {

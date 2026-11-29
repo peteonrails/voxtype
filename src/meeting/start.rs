@@ -64,11 +64,13 @@ pub fn shares_dictation_transcriber(dictation: &Config, meeting: &Config) -> boo
     if dictation.on_demand_loading() {
         return false;
     }
-    // Cloud engines are lightweight HTTP/WebSocket clients with no local model
-    // memory cost, and dictation mutates its resident instance's vocabulary
-    // per profile. Give meetings their own instance so dictation terms never
-    // leak into meeting requests.
-    if dictation.engine.info().location == crate::config::EngineLocation::Cloud {
+    // Remote clients carry per-profile vocabulary. Give meetings their own
+    // instance to keep dictation terms out of meeting requests and keep a
+    // remote Whisper meeting's fallback load independent of dictation.
+    if dictation.engine.info().location == crate::config::EngineLocation::Cloud
+        || (dictation.engine == TranscriptionEngine::Whisper
+            && dictation.whisper.effective_mode() == WhisperMode::Remote)
+    {
         return false;
     }
     // GPU isolation spawns a worker per transcription; sharing its prepared
