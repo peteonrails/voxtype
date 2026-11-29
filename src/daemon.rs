@@ -7090,6 +7090,7 @@ impl Daemon {
 
         loop {
             self.apply_pending_language(state.is_idle());
+            self.refresh_setups_when_idle(state.is_idle());
             tokio::select! {
                 Some(language) = async {
                     #[cfg(target_os = "linux")]

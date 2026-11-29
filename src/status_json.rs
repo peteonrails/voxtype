@@ -56,37 +56,96 @@ pub struct ExtendedStatusInfo {
     pub dictation: Option<DictationStatus>,
 }
 
+/// Runtime-directory file where a running daemon publishes the setup plain
+/// dictation uses, as it resolved it (flags, environment and config file
+/// together), so `status --extended` reports what the daemon does rather
+/// than what config.toml alone says.
+pub const DICTATION_STATUS_FILE: &str = "dictation_status.json";
+
 /// The `dictation` object of extended status: which source plain
 /// dictation uses and the engine of each setup.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct DictationStatus {
-    /// `local` or `cloud`.
+    /// `local` or `cloud`: what the switch says.
     pub source: String,
-    /// The engine plain dictation runs now.
+    /// The engine plain dictation runs now (`remote` for Whisper's remote
+    /// mode). With `fell_back`, the local engine.
     pub engine: String,
+    /// The model of that engine (the remote model for `remote`).
+    #[serde(default)]
+    pub model: String,
     /// `null` when that setup has no engine.
     pub local_engine: Option<String>,
     pub cloud_engine: Option<String>,
+    /// Cloud is selected but has no engine, so dictation runs locally.
+    #[serde(default)]
+    pub fell_back: bool,
     /// No local model on disk and no cloud engine: settings surfaces show
     /// the first-run choice (`voxtype setup first-run`).
     pub needs_choice: bool,
+    /// Reported by the running daemon (true), or worked out from the
+    /// config file because no daemon is running (false).
+    #[serde(default)]
+    pub live: bool,
 }
 
 impl DictationStatus {
+    /// The setup `config` resolves to, as a daemon started with it would
+    /// run it. `live` is false; the daemon's own report sets it.
     pub fn from_config(config: &config::Config) -> Self {
-        use config::DictationSource;
+        use config::{DictationSource, SetupEngine};
+        let engine = config.legacy_setup_engine();
+        let model = match engine {
+            SetupEngine::Remote => config.whisper.remote_model.clone().unwrap_or_default(),
+            SetupEngine::Engine(_) => config.model_name().to_string(),
+        };
+        let cloud_configured = config.setup_configured(DictationSource::Cloud);
         Self {
             source: config.dictation_source().name().to_string(),
-            engine: config.legacy_setup_engine().name().to_string(),
+            engine: engine.name().to_string(),
+            model,
             local_engine: config
                 .setup_engine(DictationSource::Local)
                 .map(|e| e.name().to_string()),
             cloud_engine: config
                 .setup_engine(DictationSource::Cloud)
                 .map(|e| e.name().to_string()),
-            needs_choice: !config.setup_configured(DictationSource::Cloud)
-                && !crate::first_run::local_model_ready(config),
+            fell_back: config.dictation_source() == DictationSource::Cloud && !cloud_configured,
+            needs_choice: !cloud_configured && !crate::first_run::local_model_ready(config),
+            live: false,
         }
+    }
+
+    /// Write the running daemon's setup for `status --extended`. Atomic, so
+    /// a reader never sees half a file.
+    pub fn publish(&self, runtime_dir: &std::path::Path) -> std::io::Result<()> {
+        let path = runtime_dir.join(DICTATION_STATUS_FILE);
+        let tmp = runtime_dir.join(format!("{DICTATION_STATUS_FILE}.tmp"));
+        std::fs::write(&tmp, serde_json::to_vec(self)?)?;
+        std::fs::rename(tmp, path)
+    }
+
+    /// The running daemon's report, if it published one.
+    pub fn read_live(runtime_dir: &std::path::Path) -> Option<Self> {
+        let text = std::fs::read_to_string(runtime_dir.join(DICTATION_STATUS_FILE)).ok()?;
+        let mut status: Self = serde_json::from_str(&text).ok()?;
+        status.live = true;
+        Some(status)
+    }
+
+    /// What `status --extended` reports: the daemon's own report while one
+    /// runs, else the setup the config file resolves to. A daemon that
+    /// predates the report also gets the config file's answer, with
+    /// `live: false`.
+    pub fn current(
+        file_config: &config::Config,
+        runtime_dir: &std::path::Path,
+        daemon_alive: bool,
+    ) -> Self {
+        daemon_alive
+            .then(|| Self::read_live(runtime_dir))
+            .flatten()
+            .unwrap_or_else(|| Self::from_config(file_config))
     }
 
     /// One tooltip line: "Source: Cloud (soniox)", or that the cloud is
@@ -97,9 +156,10 @@ impl DictationStatus {
         } else {
             "Local"
         };
-        match (self.source.as_str(), &self.cloud_engine) {
-            ("cloud", None) => format!("Source: {label} (not set up, dictating locally)"),
-            _ => format!("Source: {label} ({})", self.engine),
+        if self.fell_back {
+            format!("Source: {label} (not set up, dictating locally)")
+        } else {
+            format!("Source: {label} ({})", self.engine)
         }
     }
 }
@@ -157,16 +217,34 @@ impl ExtendedStatusInfo {
             backend,
             model_upgrade: model_upgrade_for(config),
             osd_frontend_active: osd_frontend_active(config, inv.daemon_pid.is_some()),
-            dictation: Some(DictationStatus::from_config(config)),
+            dictation: Some(DictationStatus::current(
+                config,
+                &config::Config::runtime_dir(),
+                inv.daemon_pid.is_some(),
+            )),
         }
     }
 
     /// Recompute the upgrade object, for `status --follow` after an offer
     /// was accepted, declined or cleaned up.
     pub fn refresh_model_upgrade(&mut self, config: &config::Config) {
+        let alive = crate::daemon_status::is_daemon_running();
         self.model_upgrade = model_upgrade_for(config);
-        self.osd_frontend_active =
-            osd_frontend_active(config, crate::daemon_status::is_daemon_running());
+        self.osd_frontend_active = osd_frontend_active(config, alive);
+        self.refresh_dictation(config, alive);
+    }
+
+    /// Re-read the dictation setup, for `status --follow` after a flip.
+    /// Returns whether it changed.
+    pub fn refresh_dictation(&mut self, config: &config::Config, daemon_alive: bool) -> bool {
+        let next = Some(DictationStatus::current(
+            config,
+            &config::Config::runtime_dir(),
+            daemon_alive,
+        ));
+        let changed = next != self.dictation;
+        self.dictation = next;
+        changed
     }
 }
 
@@ -618,9 +696,12 @@ mod tests {
             DictationStatus {
                 source: "cloud".into(),
                 engine: "soniox".into(),
+                model: config.model_name().to_string(),
                 local_engine: Some("parakeet".into()),
                 cloud_engine: Some("soniox".into()),
+                fell_back: false,
                 needs_choice: false,
+                live: false,
             }
         );
         let ext = ExtendedStatusInfo {
@@ -646,6 +727,82 @@ mod tests {
         config.resolve_dictation();
         let line = DictationStatus::from_config(&config).tooltip_line();
         assert!(line.contains("not set up"), "{line}");
+    }
+
+    fn resolved(toml: &str) -> config::Config {
+        let mut config: config::Config = toml::from_str(toml).unwrap();
+        config.resolve_dictation();
+        config
+    }
+
+    /// The file says Local, but VOXTYPE_DICTATION_SOURCE=cloud in the
+    /// daemon's environment put it on the cloud. While the daemon runs,
+    /// status reports the daemon's setup, not the file's.
+    #[test]
+    fn a_running_daemon_reports_its_env_pinned_setup() {
+        let runtime = tempfile::tempdir().unwrap();
+        let toml = "engine = \"parakeet\"\n[soniox]\nmodel = \"stt-rt-v3\"\n\
+                    [dictation]\nsource = \"local\"\ncloud_engine = \"soniox\"\n";
+        let file = resolved(toml);
+        let mut daemon = resolved(toml);
+        daemon.set_dictation_source(config::DictationSource::Cloud); // the env variable
+        DictationStatus::from_config(&daemon)
+            .publish(runtime.path())
+            .unwrap();
+
+        let live = DictationStatus::current(&file, runtime.path(), true);
+        assert!(live.live);
+        assert_eq!(live.source, "cloud");
+        assert_eq!(live.engine, "soniox");
+        assert_eq!(live.model, "stt-rt-v3");
+
+        // No daemon: the config file's answer, marked as such. A stale
+        // report from a daemon that has exited is ignored.
+        let offline = DictationStatus::current(&file, runtime.path(), false);
+        assert!(!offline.live);
+        assert_eq!(offline.source, "local");
+        assert_eq!(offline.engine, "parakeet");
+
+        // A daemon that predates the report: the file's answer, not live.
+        let empty = tempfile::tempdir().unwrap();
+        assert!(!DictationStatus::current(&file, empty.path(), true).live);
+    }
+
+    /// Cloud with nothing set up dictates locally, and says so.
+    #[test]
+    fn cloud_with_nothing_set_up_reports_the_fallback() {
+        let runtime = tempfile::tempdir().unwrap();
+        let config = resolved(
+            "engine = \"whisper\"\n[whisper]\nmodel = \"small\"\n[dictation]\nsource = \"cloud\"\n",
+        );
+        DictationStatus::from_config(&config)
+            .publish(runtime.path())
+            .unwrap();
+        let live = DictationStatus::current(&config, runtime.path(), true);
+        assert!(live.live && live.fell_back);
+        assert_eq!(live.source, "cloud");
+        assert_eq!(
+            (live.engine.as_str(), live.model.as_str()),
+            ("whisper", "small")
+        );
+        assert_eq!(live.cloud_engine, None);
+        assert!(live
+            .tooltip_line()
+            .contains("not set up, dictating locally"));
+
+        let json = serde_json::to_value(&live).unwrap();
+        for key in [
+            "source",
+            "engine",
+            "model",
+            "local_engine",
+            "cloud_engine",
+            "fell_back",
+            "needs_choice",
+            "live",
+        ] {
+            assert!(json.get(key).is_some(), "{key}");
+        }
     }
 
     /// Meeting fields are additive and only appear when both `extended` and
