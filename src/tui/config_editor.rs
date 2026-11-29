@@ -115,7 +115,26 @@ pub fn set_tui_config_path(path: Option<PathBuf>) {
 /// rather than calling `Config::default_path()` directly, or it will disagree
 /// with what the sections actually read and write.
 pub fn tui_config_path() -> Option<PathBuf> {
+    #[cfg(test)]
+    if let Some(path) = TEST_CONFIG_PATH.with(|p| p.borrow().clone()) {
+        return Some(path);
+    }
     resolve_tui_config_path(TUI_CONFIG_PATH.get())
+}
+
+#[cfg(test)]
+thread_local! {
+    static TEST_CONFIG_PATH: std::cell::RefCell<Option<PathBuf>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Point this test thread's `ConfigEditor::load()` at `path`, so a test
+/// can drive whole pages (and the app) without reading or writing the
+/// real config. Each test runs on its own thread, so tests can't see each
+/// other's file.
+#[cfg(test)]
+pub fn set_test_config_path(path: Option<PathBuf>) {
+    TEST_CONFIG_PATH.with(|p| *p.borrow_mut() = path);
 }
 
 /// Pure form of `tui_config_path`, taking the override explicitly so the

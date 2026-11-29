@@ -494,6 +494,9 @@ impl App {
         if let Some(audio) = self.audio.as_mut() {
             audio.poll_device_scan();
         }
+        if let Some(engine) = self.engine.as_mut() {
+            engine.poll_offers();
+        }
     }
 
     pub fn refresh_inventory(&mut self) {
@@ -894,7 +897,89 @@ pub fn decide_apply(
 /// the config can't be read: the TUI must still open to fix it.
 fn detect_variant_mismatch(inventory: &Inventory) -> Option<VariantMismatch> {
     let cfg = load_edited_config()?;
-    variant_check::detect_mismatch(&cfg, inventory)
+    let mut inventory = inventory.clone();
+    inventory.compiled_features = runnable_features(&inventory);
+    variant_check::detect_mismatch(&cfg, &inventory)
+}
+
+/// The engines the voxtype on PATH was built with, when that isn't this
+/// binary: `None` when this binary is that voxtype, or it can't be asked.
+///
+/// Dictation runs the installed voxtype (the service starts it from PATH),
+/// so that build decides whether an engine runs, not this one. A source
+/// build of `voxtype configure` without the GGUF client would otherwise
+/// tell a healthy GGUF setup it can't run. Asked once per run.
+fn service_engines() -> Option<&'static [&'static str]> {
+    static ENGINES: std::sync::OnceLock<Option<Vec<&'static str>>> = std::sync::OnceLock::new();
+    ENGINES.get_or_init(probe_service_engines).as_deref()
+}
+
+fn probe_service_engines() -> Option<Vec<&'static str>> {
+    use std::io::Read;
+    use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
+    use strum::IntoEnumIterator;
+    // Unit tests run as the test harness, never against an installed voxtype.
+    if cfg!(test) {
+        return None;
+    }
+    let installed = std::env::split_paths(&std::env::var_os("PATH")?)
+        .map(|dir| dir.join("voxtype"))
+        .find(|p| p.is_file())?;
+    let this = std::env::current_exe().ok()?;
+    if std::fs::canonicalize(&installed).ok()? == std::fs::canonicalize(this).ok()? {
+        return None;
+    }
+    let mut child = Command::new(&installed)
+        .args(["info", "engines", "--json"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) if status.success() => break,
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(10)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    }
+    let mut out = String::new();
+    child.stdout.take()?.read_to_string(&mut out).ok()?;
+    let listed: Vec<serde_json::Value> = serde_json::from_str(&out).ok()?;
+    Some(
+        crate::config::TranscriptionEngine::iter()
+            .map(|e| e.name())
+            .filter(|name| {
+                listed.iter().any(|entry| {
+                    entry["name"].as_str() == Some(*name)
+                        && entry["compiled"].as_bool() == Some(true)
+                })
+            })
+            .collect(),
+    )
+}
+
+/// The features that decide which engines run: the installed voxtype's
+/// engines when this binary isn't it, else this binary's features.
+pub fn runnable_features(inventory: &Inventory) -> Vec<&'static str> {
+    match service_engines() {
+        Some(engines) => engines.to_vec(),
+        None => inventory.compiled_features.clone(),
+    }
+}
+
+/// Whether the voxtype that does the dictating can run `engine`.
+pub fn engine_runs(engine: &str) -> bool {
+    match service_engines() {
+        Some(engines) => engines.contains(&engine),
+        None => crate::config_set::engine_feature_compiled(engine),
+    }
 }
 
 /// The config this TUI edits, parsed.
