@@ -135,7 +135,7 @@ impl KeySpec {
     /// Find the key in the order the module documents. `key_file` is the
     /// engine's `api_key_file` setting.
     pub fn resolve(&self, key_file: Option<&str>) -> Result<ApiKey, KeyError> {
-        self.resolve_with(key_file, |var| std::env::var(var).ok())
+        self.resolve_with(key_file, process_env)
     }
 
     /// [`Self::resolve`] with the environment supplied by the caller, so
@@ -392,7 +392,7 @@ impl KeySpec {
 
 /// The configured key file with `~/` expanded, or `None` when unset or blank.
 pub fn configured_path(key_file: Option<&str>) -> Option<PathBuf> {
-    configured_path_with(key_file, &|var| std::env::var(var).ok())
+    configured_path_with(key_file, &process_env)
 }
 
 fn configured_path_with(
@@ -406,12 +406,52 @@ fn configured_path_with(
     })
 }
 
+/// A variable from the process environment, for [`KeySpec::resolve`].
+///
+/// In unit tests, the variables that point at key files on disk (`HOME`,
+/// `XDG_CONFIG_HOME`, `CREDENTIALS_DIRECTORY`) are only honored when they
+/// point inside the temporary directory, where a test put them on purpose.
+/// Otherwise `HOME` and `XDG_CONFIG_HOME` name an empty scratch directory
+/// and there is no credentials directory, so no test can read the real
+/// keys of the person running it.
+fn process_env(var: &str) -> Option<String> {
+    let value = std::env::var(var).ok();
+    #[cfg(test)]
+    if matches!(var, "HOME" | "XDG_CONFIG_HOME" | "CREDENTIALS_DIRECTORY") {
+        let inside_temp = value
+            .as_deref()
+            .is_some_and(|path| PathBuf::from(path).starts_with(std::env::temp_dir()));
+        if !inside_temp {
+            return (var != "CREDENTIALS_DIRECTORY").then(|| test_sandbox().display().to_string());
+        }
+    }
+    value
+}
+
+/// The account's home directory, or the test sandbox in unit tests.
+fn account_home() -> Option<PathBuf> {
+    #[cfg(test)]
+    return Some(test_sandbox().to_path_buf());
+    #[cfg(not(test))]
+    dirs::home_dir()
+}
+
+/// An empty directory that stands in for the home and config directories
+/// in unit tests, shared by the whole test process.
+#[cfg(test)]
+fn test_sandbox() -> &'static Path {
+    static SANDBOX: std::sync::OnceLock<tempfile::TempDir> = std::sync::OnceLock::new();
+    SANDBOX
+        .get_or_init(|| tempfile::tempdir().expect("test key sandbox"))
+        .path()
+}
+
 /// `HOME` from `env`, or the account's home directory.
 fn home(env: &impl Fn(&str) -> Option<String>) -> Option<PathBuf> {
     env("HOME")
         .filter(|home| !home.is_empty())
         .map(PathBuf::from)
-        .or_else(dirs::home_dir)
+        .or_else(account_home)
 }
 
 /// The file's permission bits when group or others can read or write it,
@@ -667,6 +707,23 @@ mod tests {
         assert!(SPEC
             .resolve_with(None, s.env(&[("EXAMPLE_API_KEY", "two words")]))
             .is_err());
+    }
+
+    /// Outside the temporary directory, the process's home, config home and
+    /// credentials directory are replaced in unit tests, so `resolve` can
+    /// never find the real key of whoever runs them.
+    #[test]
+    fn unit_tests_never_read_real_key_files() {
+        for var in ["HOME", "XDG_CONFIG_HOME"] {
+            let value = PathBuf::from(process_env(var).unwrap());
+            assert!(value.starts_with(std::env::temp_dir()), "{var}: {value:?}");
+        }
+        let default = SPEC.default_path(&process_env).unwrap();
+        assert!(default.starts_with(std::env::temp_dir()), "{default:?}");
+        if let Some(dir) = process_env("CREDENTIALS_DIRECTORY") {
+            assert!(PathBuf::from(dir).starts_with(std::env::temp_dir()));
+        }
+        assert!(account_home().unwrap().starts_with(std::env::temp_dir()));
     }
 
     #[test]

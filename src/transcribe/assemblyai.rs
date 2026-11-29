@@ -43,15 +43,31 @@ pub struct AssemblyAiTranscriber {
     active_vocabulary: Mutex<Vec<String>>,
 }
 
+/// Written out so the key never reaches a log line or a test failure.
 impl std::fmt::Debug for AssemblyAiTranscriber {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let Self {
+            endpoint,
+            cleanup,
+            language_codes,
+            stt_prompt,
+            llm_instruction,
+            rewrite_mode,
+            timeout,
+            api_key: _,
+            active_vocabulary,
+        } = self;
         f.debug_struct("AssemblyAiTranscriber")
-            .field("endpoint", &self.endpoint)
-            .field("cleanup", &self.cleanup)
-            .field("language_codes", &self.language_codes)
-            .field("rewrite_mode", &self.rewrite_mode)
-            .field("timeout", &self.timeout)
-            .finish_non_exhaustive()
+            .field("endpoint", endpoint)
+            .field("cleanup", cleanup)
+            .field("language_codes", language_codes)
+            .field("stt_prompt", stt_prompt)
+            .field("llm_instruction", llm_instruction)
+            .field("rewrite_mode", rewrite_mode)
+            .field("timeout", timeout)
+            .field("api_key", &"<redacted>")
+            .field("active_vocabulary", active_vocabulary)
+            .finish()
     }
 }
 
@@ -559,7 +575,9 @@ mod tests {
     #[test]
     fn debug_output_never_contains_the_key() {
         let t = transcriber(ASSEMBLYAI_DEFAULT);
-        assert!(!format!("{t:?}").contains("aai-test-key"));
+        let debug = format!("{t:?}");
+        assert!(!debug.contains("aai-test-key"), "{debug}");
+        assert!(debug.contains("<redacted>"), "{debug}");
     }
 
     #[test]
