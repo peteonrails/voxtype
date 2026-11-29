@@ -73,15 +73,30 @@ Item {
     return "profiles." + name + "." + field
   }
 
+  function shellArg(s) {
+    var v = String(s || "")
+    if (/^[A-Za-z0-9_./:@%+=,-]+$/.test(v)) return v
+    return "'" + v.replace(/'/g, "'\\''") + "'"
+  }
+
+  function luaString(s) {
+    return "\"" + String(s || "")
+      .replace(/\\/g, "\\\\")
+      .replace(/"/g, "\\\"")
+      .replace(/\n/g, "\\n")
+      .replace(/\r/g, "\\r") + "\""
+  }
+
   function startCommand(name) {
-    return "voxtype record start --profile " + name
+    return "voxtype record start --profile " + root.shellArg(name)
   }
 
   function hyprExample(name) {
+    var cmd = root.startCommand(name)
     if (root.luaBindings)
-      return "o.bind(\"SUPER + CTRL + V\", \"Voxtype " + name + " (start)\", \"voxtype record start --profile " + name + "\")\n"
-        + "o.bind(\"SUPER + CTRL + V\", \"Voxtype " + name + " (stop)\", \"voxtype record stop\", { release = true })"
-    return "bind = SUPER CTRL, V, exec, voxtype record start --profile " + name + "\n"
+      return "o.bind(\"SUPER + CTRL + V\", " + root.luaString("Voxtype " + name + " (start)") + ", " + root.luaString(cmd) + ")\n"
+        + "o.bind(\"SUPER + CTRL + V\", " + root.luaString("Voxtype " + name + " (stop)") + ", \"voxtype record stop\", { release = true })"
+    return "bind = SUPER CTRL, V, exec, " + cmd + "\n"
       + "bindr = SUPER CTRL, V, exec, voxtype record stop"
   }
 

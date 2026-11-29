@@ -600,12 +600,14 @@ Item {
   function useCloudProvider(p) {
     root.clearError("dictation.cloud_engine")
     root.clearError("whisper.remote_provider")
-    cli.setKey("dictation.cloud_engine", p.engine)
-    if (p.kind === "preset") cli.setKey("whisper.remote_provider", p.preset)
-    else if (p.kind === "custom" && root.fileValueOf("whisper.remote_provider") !== "") cli.unsetKey("whisper.remote_provider")
+    var group = "cloud-provider:" + Date.now()
+    cli.setKey("dictation.cloud_engine", p.engine, group)
+    if (p.kind === "preset") cli.setKey("whisper.remote_provider", p.preset, group)
+    else if (p.kind === "custom" && root.fileValueOf("whisper.remote_provider") !== "")
+      cli.unsetKey("whisper.remote_provider", group)
     if (root.pendingCloudFlip) {
       root.pendingCloudFlip = false
-      cli.setKey("dictation.source", "cloud")
+      cli.setKey("dictation.source", "cloud", group)
     }
   }
 

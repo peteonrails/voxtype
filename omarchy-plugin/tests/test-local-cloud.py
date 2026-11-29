@@ -301,7 +301,7 @@ def run(scenario, shell, evidence):
         problems.append("final [dictation] " + json.dumps(final.get("dictation")) + ", expected " + json.dumps(want))
     if scenario in ("oldcli", "firstrunlater") and final.get("dictation") is not None:
         problems.append("[dictation] written: " + json.dumps(final.get("dictation")))
-    if scenario == "cloudcard" and "keys/groq" not in copied_text:
+    if scenario == "cloudcard" and copied_text.strip() != "voxtype keys set groq":
         problems.append("Copy sent " + json.dumps(copied_text))
     if scenario == "addkey":
         if final.get("keys_saved") != {"deepgram": "dg-test-key-123", "elevenlabs": "el-test-key-456"}:
