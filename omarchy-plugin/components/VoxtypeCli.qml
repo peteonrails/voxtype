@@ -844,6 +844,14 @@ Item {
   property string upgradeOfferId: ""
   readonly property bool upgrading: upgradeOfferId !== ""
 
+  // The first-run page's "Download a model" runs `setup first-run
+  // --download`, which picks the recommended model itself and makes it the
+  // local setup. It shares this slot and its NDJSON progress, and reports
+  // through firstRunFinished: like an upgrade's accept, it does more than a
+  // plain download.
+  property bool firstRunDownload: false
+  signal firstRunFinished(bool ok, string message)
+
   // Negative until the child reports a percentage. A build whose `setup
   // --download` predates --progress-format json prints human-readable lines
   // that parse to nothing, which is what indeterminate means here: the UI shows
@@ -873,6 +881,7 @@ Item {
   function startDownload(name, argument, engine) {
     if (root.downloading || downloadProc.running) return
     root.upgradeOfferId = ""
+    root.firstRunDownload = false
     root.downloadModel = String(name)
     root.downloadArgument = argument ? String(argument) : String(name)
     root.downloadEngine = engine ? String(engine) : ""
@@ -890,8 +899,26 @@ Item {
   // shows it, and every Download button still goes flat while it runs.
   function startUpgrade(offerId, model) {
     if (root.downloading || downloadProc.running || migrateProc.running) return
+    root.firstRunDownload = false
     root.upgradeOfferId = String(offerId)
     root.downloadModel = String(model || offerId)
+    root.downloadArgument = ""
+    root.downloadEngine = ""
+    root.downloadPct = -1
+    root.downloadFile = ""
+    root.downloadError = ""
+    root.downloadStderr = ""
+    root.downloadCancelling = false
+    root.downloadJsonMode = true
+    root.launchDownload(root.downloadModel)
+  }
+
+  // `model` only labels the busy slot: the CLI picks the recommended model.
+  function startFirstRunDownload(model) {
+    if (root.downloading || downloadProc.running) return
+    root.upgradeOfferId = ""
+    root.firstRunDownload = true
+    root.downloadModel = String(model || "recommended")
     root.downloadArgument = ""
     root.downloadEngine = ""
     root.downloadPct = -1
@@ -906,7 +933,9 @@ Item {
   function launchDownload(name) {
     var args = root.upgrading
       ? [root.bin, "setup", "migrate", "--accept", root.upgradeOfferId, "--yes"]
-      : [root.bin, "setup", "--download", "--no-post-install", "--model", root.downloadArgument]
+      : root.firstRunDownload
+        ? [root.bin, "setup", "first-run", "--download"]
+        : [root.bin, "setup", "--download", "--no-post-install", "--model", root.downloadArgument]
     if (root.downloadJsonMode) {
       args.push("--progress-format")
       args.push("json")
@@ -965,15 +994,18 @@ Item {
     onFailedToStart: {
       var model = root.downloadModel
       var offerId = root.upgradeOfferId
+      var firstRun = root.firstRunDownload
       var message = "Could not run " + root.bin
       root.downloadModel = ""
       root.upgradeOfferId = ""
+      root.firstRunDownload = false
       root.downloadPct = -1
       root.downloadFile = ""
       root.downloadError = ""
       root.downloadStderr = ""
       root.downloadCancelling = false
       if (offerId !== "") root.upgradeFinished(offerId, false, message)
+      else if (firstRun) root.firstRunFinished(false, message)
       else root.downloadFinished(model, false, message)
       root.cliUnavailable(root.bin)
     }
@@ -1004,9 +1036,11 @@ Item {
 
       var message = root.downloadError !== "" ? root.downloadError : root.downloadStderr
       var offerId = root.upgradeOfferId
+      var firstRun = root.firstRunDownload
 
       root.downloadModel = ""
       root.upgradeOfferId = ""
+      root.firstRunDownload = false
       root.downloadPct = -1
       root.downloadFile = ""
       root.downloadError = ""
@@ -1021,6 +1055,13 @@ Item {
         else if (cancelled) root.upgradeFinished(offerId, false, "")
         else root.upgradeFinished(offerId, false,
                                   message || ("voxtype setup migrate --accept exited " + exitCode))
+        return
+      }
+
+      if (firstRun) {
+        if (exitCode === 0) root.firstRunFinished(true, "")
+        else if (cancelled) root.firstRunFinished(false, "")
+        else root.firstRunFinished(false, message || ("voxtype setup first-run --download exited " + exitCode))
         return
       }
 
@@ -1470,6 +1511,122 @@ Item {
           : ("voxtype " + secretActionProc.action + " exited " + exitCode)
       }
       root.secretActionFinished(secretActionProc.key, secretActionProc.action, exitCode === 0, message, result)
+    }
+  }
+
+  // ------------------------------------------------------------ first run
+  //
+  // `setup first-run --json` says whether this install can dictate yet: no
+  // usable local model and no cloud setup is when the panel opens on the
+  // choice page. A CLI without the subcommand exits non-zero, which reads as
+  // "nothing to choose": the page never shows.
+
+  signal firstRunLoaded(var status)
+
+  function fetchFirstRun() {
+    if (firstRunProc.running) return
+    firstRunProc.out = ""
+    firstRunProc.launch([root.bin, "setup", "first-run", "--json"])
+  }
+
+  CliProcess {
+    id: firstRunProc
+    property string out: ""
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: firstRunProc.out = String(text || "")
+    }
+    onExited: function(exitCode) {
+      var parsed = null
+      if (exitCode === 0) {
+        try { parsed = JSON.parse(firstRunProc.out) } catch (e) { parsed = null }
+      }
+      root.firstRunLoaded(parsed && typeof parsed === "object" ? parsed : null)
+    }
+    onFailedToStart: root.cliUnavailable(root.bin)
+  }
+
+  // ------------------------------------------------------------ profiles
+  //
+  // Profiles are written through `config set profiles.<name>.<field>` like
+  // any other key, so they share the write queue, its errors and its
+  // re-read. Delete is an unset of the whole table. Rename has its own
+  // subcommand, because a profile holds more than the panel edits
+  // (vocabulary, post-processing) and a copy would lose it.
+
+  function renameProfile(from, to) {
+    enqueueWrite({ key: "profiles." + String(from),
+                   args: [root.bin, "config", "rename-profile", String(from), String(to)] })
+  }
+
+  // Which compositor bindings start a recording with a profile. Read-only:
+  // the panel never edits the compositor's config, it only says where a
+  // profile is bound. Hyprland only, as the panel's host is.
+  signal bindingsLoaded(var lines)
+  property string hyprConfigDir: {
+    var xdg = Quickshell.env("XDG_CONFIG_HOME")
+    var base = xdg ? String(xdg) : String(Quickshell.env("HOME") || "") + "/.config"
+    return base + "/hypr"
+  }
+
+  function fetchBindings() {
+    if (bindingsProc.running) return
+    bindingsProc.out = ""
+    bindingsProc.launch(["grep", "-rsHnE", "--", "--profile[ =]", root.hyprConfigDir])
+  }
+
+  CliProcess {
+    id: bindingsProc
+    property string out: ""
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: bindingsProc.out = String(text || "")
+    }
+    // grep exits 1 for no match and 2 for a missing directory: both are "no
+    // bindings found".
+    onExited: function(exitCode) {
+      root.bindingsLoaded(exitCode === 0 ? bindingsProc.out.split("\n") : [])
+    }
+    onFailedToStart: root.bindingsLoaded([])
+  }
+
+  // ------------------------------------------------------------ copy
+  //
+  // Only on a click: the panel never writes the clipboard by itself.
+  property string copyCommand: "wl-copy"
+  signal copyFinished(string token, bool ok, string message)
+
+  function copyText(text, token) {
+    if (copyProc.running || copyProc.startPending) return
+    copyProc.text = String(text || "")
+    copyProc.token = String(token || "")
+    copyProc.err = ""
+    copyProc.stdinEnabled = true
+    copyProc.launch([root.copyCommand])
+  }
+
+  CliProcess {
+    id: copyProc
+    property string text: ""
+    property string token: ""
+    property string err: ""
+    stderr: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: copyProc.err = String(text || "").trim()
+    }
+    onExited: function(code) {
+      root.copyFinished(copyProc.token, code === 0,
+                        code === 0 ? "" : "Could not copy: " + (copyProc.err || root.copyCommand + " exited " + code))
+    }
+    onFailedToStart: root.copyFinished(copyProc.token, false,
+      "Copying needs " + root.copyCommand + " (the wl-clipboard package), which is not installed.")
+  }
+  // CliProcess handles `started` itself, so the write hangs off a Connections.
+  Connections {
+    target: copyProc
+    function onStarted() {
+      copyProc.write(copyProc.text)
+      copyProc.stdinEnabled = false
     }
   }
 

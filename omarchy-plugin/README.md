@@ -124,6 +124,74 @@ sets `keepLoaded: true` — the panel is instantiated with the shell so its IPC
 target exists from the start. Adding or removing that flag needs a full
 `omarchy-restart-shell`; `rescanPlugins` alone will not re-instantiate it.
 
+## Local and cloud dictation
+
+With a voxtype that has the `[dictation]` table (1.4.0 and later), the
+Engine section starts with the Local/Cloud flipper. Voxtype keeps two setups
+side by side: a local one (an engine and model on this computer) and a cloud
+one (a provider and its API key). The flipper writes `dictation.source` and
+decides which setup plain dictation uses. It takes effect on the next
+dictation, with no restart.
+
+Under the flipper, one tile per setup says what it holds, and clicking a tile
+picks which setup the section edits. Editing a setup never switches to it:
+
+- **Local setup** is the engine picker and model catalog the section always
+  had, limited to local engines. Use on a model sets the local setup's
+  model. While Cloud is in use, the panel puts the source back on Cloud after
+  `config select-model`, which would otherwise move dictation to Local.
+- **Cloud setup** lists the cloud engines this voxtype knows (from the
+  schema's `dictation.cloud_engine` choices), the Whisper remote presets when
+  the schema has `whisper.remote_provider`, and any other OpenAI-compatible
+  server. Each row shows where its API key comes from, as `voxtype info
+  engines --json` reports it. Use writes `dictation.cloud_engine` (and
+  `whisper.remote_provider` for a preset). For the provider in use, the card
+  says where voxtype looks for the key and offers a command to save it,
+  with a Copy button. The panel never reads or writes a key.
+
+Choosing Cloud on the flipper with no cloud provider set up writes nothing.
+It opens the cloud setup, and the provider picked next is also made the
+source.
+
+A voxtype without `[dictation]` shows the Engine section as before, and a
+config without the table works as it always did: the first write to any
+`dictation.*` key fills both setups from the legacy `engine` key.
+
+### Profiles
+
+The Profiles section lists `[profiles.<name>]`. Each profile chooses the
+engine its recordings use (follow the flipper, Local, Cloud, or one engine)
+and can override the model, language and streaming. A profile is started by
+`voxtype record start --profile <name>`, so each card shows the Hyprland
+bindings that already run it (found by searching `~/.config/hypr` for
+`--profile`), and a push-to-talk binding to copy:
+
+```hyprlang
+bind = SUPER CTRL, V, exec, voxtype record start --profile code
+bindr = SUPER CTRL, V, exec, voxtype record stop
+```
+
+The panel never edits the Hyprland config. A new profile starts on the setup
+that plain dictation is not using, since that is what a second shortcut is
+usually for.
+
+### First run
+
+When `voxtype setup first-run --json` reports `needs_choice` (no usable local
+model and no cloud setup), the panel opens on a choice instead of the
+settings:
+
+- **Download a model** runs `voxtype setup first-run --download`, which
+  downloads the model recommended for this computer with progress and makes
+  it the local setup.
+- **Use the cloud** opens the Engine section's cloud setup.
+- **Choose later** shows the settings. The page comes back on the next
+  summon until dictation is set up.
+
+The payload `{"setup":"cloud"}` (or `"local"`) opens the Engine section on
+that setup, past the first-run page; it is what the daemon's "Use the cloud"
+notice opens.
+
 ## Dictation history
 
 Use `voxtype history view` to open history through the available graphical
@@ -487,6 +555,13 @@ Inside the panel:
 | OSD frontend, and whether to offer Quickshell | `voxtype setup osd --status --json` |
 | Switch on the OSD offer | `voxtype setup osd --use-auto`, then the restart above |
 | Not now on the OSD offer | `voxtype setup osd --dismiss-offer` |
+| The flipper, and each setup's engine | `voxtype config set dictation.source <local\|cloud>`, `dictation.local_engine`, `dictation.cloud_engine` |
+| Whether to open on the first-run choice | `voxtype setup first-run --json` |
+| Download the recommended model | `voxtype setup first-run --download --progress-format json` (in panel) |
+| Edit a profile | `voxtype config set profiles.<name>.<engine\|model\|language\|streaming> <value>`, `config unset` to clear one |
+| Delete or rename a profile | `voxtype config unset profiles.<name>`, `voxtype config rename-profile <old> <new>` |
+| Find a profile's Hyprland bindings | `grep -rsHnE -- '--profile[ =]' ~/.config/hypr` |
+| Copy a command or binding (on a click only) | `wl-copy`, with the text on stdin |
 
 ## Development
 
@@ -517,6 +592,21 @@ Quickshell, hidden once dismissed, hidden for an older CLI, Switch, a failed
 Switch, Not now, a failed Not now), the Style row with and without Quickshell,
 the restart banner clearing when the pid changes (on the poll and on reopen,
 and not before), and an unset Threads row.
+
+### Local/cloud, profiles and first-run tests
+
+```bash
+python3 omarchy-plugin/tests/test-local-cloud.py [--evidence DIR] [--scenario NAME]
+```
+
+Same harness and isolation rules, against `tests/fake-voxtype-dictation.py`,
+which follows the `[dictation]` resolution and write rules (slot filling,
+the legacy `engine` mirror, `select-model` moving the source). A fake
+`wl-copy` records what Copy sends, and a private `XDG_CONFIG_HOME` holds a
+Hyprland binding. Covers the flipper both ways with no restart, the local
+setup keeping Cloud in use, the cloud providers and presets, a config with no
+`[dictation]` table, a voxtype without it, profile create, edit, rename and
+delete, and the first-run page's download, cloud, failure and later paths.
 
 ### CLI failure and section refresh tests
 

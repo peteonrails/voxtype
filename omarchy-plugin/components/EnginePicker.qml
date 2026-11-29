@@ -23,6 +23,9 @@ Item {
   // binary was not built with cannot be selected.
   property var engineAvailability: ({})
 
+  property string heading: "TRANSCRIPTION ENGINE"
+  property string configuredLabel: "Configured: "
+  property string description: "Browse models without changing your configuration. Download adds weights only. GGUF Use saves the selected model and engine together; other engines can select models while configured. Restart separately to apply."
   property string errorText: ""
   property bool showDetails: false
   property bool downloadBusy: false
@@ -84,10 +87,10 @@ Item {
           width: parent.width - engineDropdown.width - Style.spacing.controlGap
           spacing: Style.spacing.xxs
 
-          PanelSectionHeader { text: "TRANSCRIPTION ENGINE" }
+          PanelSectionHeader { text: root.heading }
 
           Text {
-            text: "Configured: " + (root.activeEngine || "unknown")
+            text: root.configuredLabel + (root.activeEngine || "unknown")
             color: ShellTheme.Color.foreground
             font.family: Style.font.family
             font.pixelSize: Style.font.title
@@ -96,7 +99,7 @@ Item {
 
           Text {
             width: parent.width
-            text: "Browse models without changing your configuration. Download adds weights only. GGUF Use saves the selected model and engine together; other engines can select models while configured. Restart separately to apply."
+            text: root.description
             color: root.dim
             font.family: Style.font.family
             font.pixelSize: Style.font.caption

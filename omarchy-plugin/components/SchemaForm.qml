@@ -71,10 +71,44 @@ Item {
   readonly property string query: String(searchText).trim().toLowerCase()
   readonly property bool searching: query !== ""
 
+  // ------------------------------------------------ the local and cloud setups
+  //
+  // With a CLI that knows `[dictation]`, the Engine section edits one of the
+  // two setups at a time (the panel's DictationSourceCard picks which), and
+  // its engine rows are that setup's engine rather than the one in effect.
+  // Without it, `setupMode` stays false and nothing below changes.
+  property bool setupMode: false
+  property string setupView: "local"
+  // The local setup's engine.
+  property string localEngine: engine
+  // The engine whose rows the cloud setup shows: the cloud engine, "whisper"
+  // for remote, or "" when nothing is set up.
+  property string cloudKeyEngine: ""
+  // The cloud setup's provider card, shown above its engine's rows.
+  property Component cloudCard: null
+  // Keys the panel draws itself (the flipper's) and the form must not repeat.
+  property var hiddenKeys: []
+
+  readonly property bool editingCloud: setupMode && showEngineCard && setupView === "cloud"
+  readonly property bool editingLocal: setupMode && showEngineCard && setupView !== "cloud"
+
+  // The engine whose per-engine keys render: the edited setup's on the Engine
+  // section, the one in effect everywhere else.
+  readonly property string keyEngine: root.editingCloud ? root.cloudKeyEngine
+    : root.editingLocal ? root.localEngine : root.engine
+
   function appliesToEngine(spec) {
     if (!spec) return false
     if (spec.engine === undefined || spec.engine === null || spec.engine === "") return true
-    return String(spec.engine) === root.engine
+    if (String(spec.engine) !== root.keyEngine) return false
+    // Whisper's table holds both setups when the cloud one is remote: the
+    // cloud setup shows the remote_* keys, the local setup the rest.
+    if (String(spec.engine) === "whisper" && root.setupMode && root.showEngineCard) {
+      var remoteKey = String(spec.key).indexOf("whisper.remote_") === 0
+      if (root.editingCloud) return remoteKey
+      return !remoteKey
+    }
+    return true
   }
 
   // `onnx_model_only` keys (Parakeet's decoder type) do nothing for a GGUF
@@ -188,7 +222,7 @@ Item {
 
   readonly property var visibleKeys: {
     // Do not show editors for the configured engine below another catalog.
-    if (root.showEngineCard && root.catalogEngine !== root.engine) return []
+    if (root.showEngineCard && !root.editingCloud && root.catalogEngine !== root.localEngine) return []
     var out = []
     var listed = root.withSecrets(root.keys)
     for (var i = 0; i < listed.length; i++) {
@@ -202,6 +236,7 @@ Item {
         if (String(spec.section || "") !== root.activeSection) continue
         if (root.showEngineCard && (String(spec.key) === "engine" || String(spec.key) === root.modelKey)) continue
       }
+      if (root.hiddenKeys.indexOf(String(spec.key)) !== -1) continue
       out.push(spec)
     }
     // Stable grouping also works with older schemas: only advertised keys
@@ -401,9 +436,14 @@ Item {
     // section that has to stay on screen while the model list is scrolled.
     EnginePicker {
       Layout.fillWidth: true
-      visible: root.showEngineCard
+      visible: root.showEngineCard && !root.editingCloud
       engine: root.catalogEngine
-      activeEngine: root.engine
+      activeEngine: root.localEngine
+      heading: root.setupMode ? "LOCAL ENGINE" : "TRANSCRIPTION ENGINE"
+      configuredLabel: root.setupMode ? "Local setup: " : "Configured: "
+      description: root.setupMode
+        ? "Browse models without changing your local setup. Download adds weights only. Use makes a model the local setup's model, and never switches dictation to Local. Restart to load a new model."
+        : "Browse models without changing your configuration. Download adds weights only. GGUF Use saves the selected model and engine together; other engines can select models while configured. Restart separately to apply."
       engineChoices: root.engineChoices
       engineAvailability: root.engineAvailability
       errorText: root.engineError
@@ -423,12 +463,21 @@ Item {
         width: scroller.availableWidth
         spacing: Style.spacing.panelGap
 
+        // The cloud setup's provider list, in place of the model catalog.
+        Loader {
+          objectName: "cloudCardSlot"
+          width: parent.width
+          active: root.editingCloud && root.cloudCard !== null
+          visible: active
+          sourceComponent: root.cloudCard
+        }
+
         // First thing in the Engine section, above the catalog it would change.
         UpgradeOfferBanner {
           id: upgradeBanner
           objectName: "upgradeOfferBanner"
           width: parent.width
-          visible: root.showEngineCard && active
+          visible: root.showEngineCard && !root.editingCloud && active
           status: root.upgradeStatus
           busyOfferId: root.upgradeBusyOfferId
           downloadPct: root.downloadPct
@@ -461,11 +510,11 @@ Item {
 
         EngineModelCard {
           width: parent.width
-          visible: root.showEngineCard
+          visible: root.showEngineCard && !root.editingCloud
           engine: root.catalogEngine
           engines: root.engines
           modelKey: root.catalogModelKey
-          modelValue: root.catalogEngine === root.engine ? root.modelValue : ""
+          modelValue: root.catalogEngine === root.localEngine ? root.modelValue : ""
           language: root.catalogLanguage
           downloadingModel: root.downloadingModel
           otherDownloadBusy: root.downloadBusy
@@ -507,7 +556,8 @@ Item {
 
         Text {
           width: parent.width
-          visible: !root.showReplacements && root.visibleKeys.length === 0 && !(root.showEngineCard && root.catalogEngine !== root.engine)
+          visible: !root.showReplacements && root.visibleKeys.length === 0 && !root.editingCloud
+            && !(root.showEngineCard && root.catalogEngine !== root.localEngine)
           text: root.searching
             ? ("Nothing matches \"" + root.searchText.trim() + "\".")
             : "This section has no settings for the current engine."
