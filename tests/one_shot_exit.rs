@@ -17,7 +17,10 @@ use std::os::unix::process::ExitStatusExt;
 use std::process::Command;
 
 fn voxtype() -> Command {
-    Command::new(env!("CARGO_BIN_EXE_voxtype"))
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_voxtype"));
+    // Never a real display: a build with the GTK windows would open them.
+    cmd.env_remove("DISPLAY").env_remove("WAYLAND_DISPLAY");
+    cmd
 }
 
 /// A `transcribe` run that fails before any engine loads still leaves through
