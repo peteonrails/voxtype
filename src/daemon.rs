@@ -2417,42 +2417,8 @@ impl Daemon {
         // `mode = "file"`) session accumulates into `finalized_text` instead
         // of typing, gated on `file_output_path`; its chain goes unused.
         let output_override = read_output_mode_override();
-        let output_override_set = output_override.is_some();
         let file_output_path = self.resolve_file_output_path(&output_override, None);
         let output_config = apply_output_override(&self.config.output, output_override);
-
-        if self.config.engine == crate::config::TranscriptionEngine::ElevenLabs {
-            let profile_name = self.recording_profile();
-            let profile = profile_name.and_then(|name| self.config.get_profile(&name));
-            if let Err(error) = crate::transcribe::validate_elevenlabs_realtime_output(
-                &output_config,
-                profile,
-                output_override_set,
-            ) {
-                tracing::error!("Cannot start ElevenLabs realtime transcription: {error}");
-                let _ = handle.cancel.send(());
-                handle.task.abort();
-                self.disarm_dead_input_guard();
-                self.cut_streaming_audio();
-                self.end_external_session(false).await;
-                let mut c = capture;
-                let _ = c.stop().await;
-                self.restore_recording_media();
-                self.discard_recording_overrides();
-                self.play_feedback(SoundEvent::Error);
-                send_notification(
-                    "ElevenLabs Realtime Unavailable",
-                    &error.to_string(),
-                    self.config.output.notification.show_engine_icon,
-                    self.config.engine,
-                    "critical",
-                )
-                .await;
-                // Handled: falling back to batch would silently ignore the
-                // configured mode.
-                return true;
-            }
-        }
 
         *audio_capture = Some(capture);
         *streaming_handle = Some(handle);
