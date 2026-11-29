@@ -13,8 +13,8 @@ use futures_util::StreamExt;
 use http_body_util::{BodyStream, Full};
 use hyper::body::Incoming;
 use hyper::header::{
-    HeaderValue, AUTHORIZATION, CONTENT_LENGTH, CONTENT_TYPE, HOST, ORIGIN, RETRY_AFTER,
-    WWW_AUTHENTICATE,
+    HeaderValue, AUTHORIZATION, CONNECTION, CONTENT_LENGTH, CONTENT_TYPE, HOST, ORIGIN,
+    RETRY_AFTER, WWW_AUTHENTICATE,
 };
 use hyper::{Method, Request, Response, StatusCode};
 use hyper_util::rt::{TokioIo, TokioTimer};
@@ -644,6 +644,9 @@ fn error_reply(error: &ApiError) -> Reply {
     *reply.status_mut() = error.status;
     let headers = reply.headers_mut();
     headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
+    // Error replies may arrive before the request body is consumed (401, 403,
+    // 413), so tell HTTP/1.1 clients not to pool and reuse the connection.
+    headers.insert(CONNECTION, HeaderValue::from_static("close"));
     if let Some(secs) = error.retry_after {
         headers.insert(RETRY_AFTER, HeaderValue::from(secs));
     }
