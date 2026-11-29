@@ -6,6 +6,7 @@
 //! 3. Environment variables (VOXTYPE_*)
 //! 4. CLI arguments (highest priority)
 
+mod api;
 mod audio;
 mod default_config;
 mod dictation;
@@ -29,6 +30,7 @@ pub(crate) mod text;
 mod vad;
 mod whisper;
 
+pub use api::{ApiConfig, ApiOverrides, DEFAULT_API_PORT};
 pub use audio::{AudioConfig, AudioFeedbackConfig, DeadInputConfig};
 pub use default_config::{
     default_config_content, generated_config_content, new_config_content, DEFAULT_CONFIG,

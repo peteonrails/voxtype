@@ -7,7 +7,7 @@
 //! - Auto-detect: Let Whisper detect from all ~99 supported languages
 //! - Constrained auto-detect: Detect from a user-specified subset of languages
 
-use super::{RuntimeMetadata, TimedSegment, Transcriber};
+use super::{RequestHints, RuntimeMetadata, TimedSegment, Transcriber};
 use crate::config::{Config, LanguageConfig, WhisperConfig};
 use crate::error::TranscribeError;
 use std::path::PathBuf;
@@ -137,6 +137,7 @@ impl WhisperTranscriber {
         retry: bool,
         timed: bool,
         prompt: Option<&'a str>,
+        request: Option<&RequestHints>,
     ) -> FullParams<'a, 'b> {
         let mut params = if retry {
             FullParams::new(SamplingStrategy::BeamSearch {
@@ -152,7 +153,12 @@ impl WhisperTranscriber {
             None => params.set_language(None),
         }
 
-        params.set_translate(self.translate);
+        // An API transcription request is never translated; OpenAI keeps
+        // that for its translations endpoint.
+        params.set_translate(self.translate && request.is_none());
+        if let Some(temperature) = request.and_then(|r| r.temperature) {
+            params.set_temperature(temperature);
+        }
         params.set_n_threads(self.threads as i32);
 
         // Disable output we don't need
@@ -204,9 +210,16 @@ impl WhisperTranscriber {
         selected_language: Option<&str>,
         duration_secs: f32,
         retry: bool,
+        request: Option<&RequestHints>,
     ) -> Result<String, TranscribeError> {
-        let segments =
-            self.run_full_segments(samples, selected_language, duration_secs, retry, false)?;
+        let segments = self.run_full_segments(
+            samples,
+            selected_language,
+            duration_secs,
+            retry,
+            false,
+            request,
+        )?;
         let text: String = segments.iter().map(|s| s.text.as_str()).collect();
         Ok(text.trim().to_string())
     }
@@ -221,19 +234,24 @@ impl WhisperTranscriber {
         duration_secs: f32,
         retry: bool,
         timed: bool,
+        request: Option<&RequestHints>,
     ) -> Result<Vec<RawSegment>, TranscribeError> {
         let vocabulary = self
             .active_vocabulary
             .lock()
             .map(|terms| terms.clone())
             .unwrap_or_default();
-        let prompt = super::prompt_with_vocabulary(self.initial_prompt.as_deref(), &vocabulary);
+        let base_prompt = request
+            .and_then(|r| r.prompt.as_deref())
+            .or(self.initial_prompt.as_deref());
+        let prompt = super::prompt_with_vocabulary(base_prompt, &vocabulary);
         let params = self.build_params(
             selected_language,
             duration_secs,
             retry,
             timed,
             prompt.as_deref(),
+            request,
         );
 
         self.with_state(|state| {
@@ -274,8 +292,25 @@ impl WhisperTranscriber {
 
     /// The language to decode in, per the configured mode, recorded for
     /// [`Transcriber::last_detected_language`].
-    fn select_language(&self, samples: &[f32]) -> Result<Option<String>, TranscribeError> {
-        let selected_language: Option<String> = if self.language.is_auto() {
+    fn select_language(
+        &self,
+        samples: &[f32],
+        request: Option<&RequestHints>,
+    ) -> Result<Option<String>, TranscribeError> {
+        let requested = request.and_then(|r| r.language.as_deref()).filter(|code| {
+            let known = whisper_rs::get_lang_id(code).is_some();
+            if !known {
+                tracing::warn!(
+                    "Whisper does not know the requested language {:?}; using the configured one",
+                    code
+                );
+            }
+            known
+        });
+        let selected_language: Option<String> = if let Some(code) = requested {
+            tracing::debug!("Using the language the request asked for: {}", code);
+            Some(code.to_string())
+        } else if self.language.is_auto() {
             // Unconstrained auto-detection: let Whisper detect from all languages
             tracing::debug!("Using unconstrained language auto-detection");
             None
@@ -363,6 +398,155 @@ impl WhisperTranscriber {
 
         Ok(selected)
     }
+
+    /// One plain decode, as configured (`request` is `None`) or for a local
+    /// API request.
+    fn decode_text(
+        &self,
+        samples: &[f32],
+        request: Option<&RequestHints>,
+    ) -> Result<String, TranscribeError> {
+        self.decoded.store(false, Ordering::Relaxed);
+        // A failure below must not leave the previous call's language
+        // standing as this call's.
+        if let Ok(mut guard) = self.last_language.lock() {
+            *guard = None;
+        }
+        if samples.is_empty() {
+            return Err(TranscribeError::AudioFormat(
+                "Empty audio buffer".to_string(),
+            ));
+        }
+
+        let duration_secs = samples.len() as f32 / 16000.0;
+        tracing::debug!(
+            "Transcribing {:.2}s of audio ({} samples)",
+            duration_secs,
+            samples.len()
+        );
+
+        let start = std::time::Instant::now();
+
+        let selected_language = self.select_language(samples, request)?;
+
+        let mut result = self.run_full(
+            samples,
+            selected_language.as_deref(),
+            duration_secs,
+            false,
+            request,
+        )?;
+
+        if self.context_window_optimization && calculate_audio_ctx(duration_secs).is_some() {
+            if let Some(trimmed) = drop_restarted_copy(&result) {
+                tracing::warn!(
+                    "Whisper repeated the transcript for {:.2}s audio; keeping the first copy",
+                    duration_secs
+                );
+                result = trimmed;
+            }
+        }
+
+        if duration_secs >= 1.0 && has_repetition_loop(&result) {
+            tracing::warn!(
+                "Whisper looped on a phrase for {:.2}s audio; retrying with beam search",
+                duration_secs
+            );
+            let retry_result = self.run_full(
+                samples,
+                selected_language.as_deref(),
+                duration_secs,
+                true,
+                request,
+            )?;
+            if !is_degenerate_transcript(&retry_result) {
+                result = retry_result;
+            }
+            result = collapse_repetition_loops(&result);
+        } else if duration_secs >= 1.0 && is_degenerate_transcript(&result) {
+            tracing::warn!(
+                "Whisper returned degenerate transcript {:?} for {:.2}s audio; retrying with beam search",
+                result,
+                duration_secs
+            );
+            let retry_result = self.run_full(
+                samples,
+                selected_language.as_deref(),
+                duration_secs,
+                true,
+                request,
+            )?;
+            if is_degenerate_transcript(&retry_result) {
+                tracing::warn!(
+                    "Whisper retry also returned degenerate transcript {:?}; treating as empty",
+                    retry_result
+                );
+                result.clear();
+            } else {
+                tracing::info!("Whisper retry recovered transcript");
+                result = retry_result;
+            }
+        }
+
+        super::log_transcription("Transcription", start, &result);
+
+        Ok(result)
+    }
+
+    /// One timed decode. See [`Self::decode_text`].
+    fn decode_timed(
+        &self,
+        samples: &[f32],
+        request: Option<&RequestHints>,
+    ) -> Result<Vec<TimedSegment>, TranscribeError> {
+        self.decoded.store(false, Ordering::Relaxed);
+        // A failure below must not leave the previous call's language
+        // standing as this call's.
+        if let Ok(mut guard) = self.last_language.lock() {
+            *guard = None;
+        }
+        if samples.is_empty() {
+            return Err(TranscribeError::AudioFormat(
+                "Empty audio buffer".to_string(),
+            ));
+        }
+        let duration_secs = samples.len() as f32 / 16000.0;
+        let start = std::time::Instant::now();
+        let language = self.select_language(samples, request)?;
+
+        let raw = self.run_full_segments(
+            samples,
+            language.as_deref(),
+            duration_secs,
+            false,
+            true,
+            request,
+        )?;
+        let mut segments = timed_segments(&raw, duration_secs);
+        if segments.is_empty() && duration_secs >= 1.0 && !raw.is_empty() {
+            tracing::warn!(
+                "Whisper returned only degenerate segments for {:.2}s audio; retrying with beam search",
+                duration_secs
+            );
+            let raw = self.run_full_segments(
+                samples,
+                language.as_deref(),
+                duration_secs,
+                true,
+                true,
+                request,
+            )?;
+            segments = timed_segments(&raw, duration_secs);
+        }
+
+        tracing::info!(
+            "Timed transcription of {:.2}s completed in {:.2}s: {} segment(s)",
+            duration_secs,
+            start.elapsed().as_secs_f32(),
+            segments.len()
+        );
+        Ok(segments)
+    }
 }
 
 impl Transcriber for WhisperTranscriber {
@@ -388,76 +572,17 @@ impl Transcriber for WhisperTranscriber {
     }
 
     fn transcribe(&self, samples: &[f32]) -> Result<String, TranscribeError> {
-        self.decoded.store(false, Ordering::Relaxed);
-        // A failure below must not leave the previous call's language
-        // standing as this call's.
-        if let Ok(mut guard) = self.last_language.lock() {
-            *guard = None;
-        }
-        if samples.is_empty() {
-            return Err(TranscribeError::AudioFormat(
-                "Empty audio buffer".to_string(),
-            ));
-        }
+        self.decode_text(samples, None)
+    }
 
-        let duration_secs = samples.len() as f32 / 16000.0;
-        tracing::debug!(
-            "Transcribing {:.2}s of audio ({} samples)",
-            duration_secs,
-            samples.len()
-        );
-
-        let start = std::time::Instant::now();
-
-        let selected_language = self.select_language(samples)?;
-
-        let mut result =
-            self.run_full(samples, selected_language.as_deref(), duration_secs, false)?;
-
-        if self.context_window_optimization && calculate_audio_ctx(duration_secs).is_some() {
-            if let Some(trimmed) = drop_restarted_copy(&result) {
-                tracing::warn!(
-                    "Whisper repeated the transcript for {:.2}s audio; keeping the first copy",
-                    duration_secs
-                );
-                result = trimmed;
-            }
-        }
-
-        if duration_secs >= 1.0 && has_repetition_loop(&result) {
-            tracing::warn!(
-                "Whisper looped on a phrase for {:.2}s audio; retrying with beam search",
-                duration_secs
-            );
-            let retry_result =
-                self.run_full(samples, selected_language.as_deref(), duration_secs, true)?;
-            if !is_degenerate_transcript(&retry_result) {
-                result = retry_result;
-            }
-            result = collapse_repetition_loops(&result);
-        } else if duration_secs >= 1.0 && is_degenerate_transcript(&result) {
-            tracing::warn!(
-                "Whisper returned degenerate transcript {:?} for {:.2}s audio; retrying with beam search",
-                result,
-                duration_secs
-            );
-            let retry_result =
-                self.run_full(samples, selected_language.as_deref(), duration_secs, true)?;
-            if is_degenerate_transcript(&retry_result) {
-                tracing::warn!(
-                    "Whisper retry also returned degenerate transcript {:?}; treating as empty",
-                    retry_result
-                );
-                result.clear();
-            } else {
-                tracing::info!("Whisper retry recovered transcript");
-                result = retry_result;
-            }
-        }
-
-        super::log_transcription("Transcription", start, &result);
-
-        Ok(result)
+    /// The request's language (when Whisper knows it), prompt and
+    /// temperature replace the configured ones, and translation is off.
+    fn transcribe_with_hints(
+        &self,
+        samples: &[f32],
+        hints: &RequestHints,
+    ) -> Result<String, TranscribeError> {
+        self.decode_text(samples, Some(hints))
     }
 
     /// Whisper times its own segments, so one decode of a whole meeting
@@ -465,41 +590,15 @@ impl Transcriber for WhisperTranscriber {
     /// pause-delimited phrase) with real start and end times. Meeting mode
     /// relies on this to keep a single call per chunk for Whisper.
     fn transcribe_timed(&self, samples: &[f32]) -> Result<Vec<TimedSegment>, TranscribeError> {
-        self.decoded.store(false, Ordering::Relaxed);
-        // A failure below must not leave the previous call's language
-        // standing as this call's.
-        if let Ok(mut guard) = self.last_language.lock() {
-            *guard = None;
-        }
-        if samples.is_empty() {
-            return Err(TranscribeError::AudioFormat(
-                "Empty audio buffer".to_string(),
-            ));
-        }
-        let duration_secs = samples.len() as f32 / 16000.0;
-        let start = std::time::Instant::now();
-        let language = self.select_language(samples)?;
+        self.decode_timed(samples, None)
+    }
 
-        let raw =
-            self.run_full_segments(samples, language.as_deref(), duration_secs, false, true)?;
-        let mut segments = timed_segments(&raw, duration_secs);
-        if segments.is_empty() && duration_secs >= 1.0 && !raw.is_empty() {
-            tracing::warn!(
-                "Whisper returned only degenerate segments for {:.2}s audio; retrying with beam search",
-                duration_secs
-            );
-            let raw =
-                self.run_full_segments(samples, language.as_deref(), duration_secs, true, true)?;
-            segments = timed_segments(&raw, duration_secs);
-        }
-
-        tracing::info!(
-            "Timed transcription of {:.2}s completed in {:.2}s: {} segment(s)",
-            duration_secs,
-            start.elapsed().as_secs_f32(),
-            segments.len()
-        );
-        Ok(segments)
+    fn transcribe_timed_with_hints(
+        &self,
+        samples: &[f32],
+        hints: &RequestHints,
+    ) -> Result<Vec<TimedSegment>, TranscribeError> {
+        self.decode_timed(samples, Some(hints))
     }
 
     fn last_detected_language(&self) -> Option<String> {

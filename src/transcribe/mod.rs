@@ -125,6 +125,24 @@ pub struct TimedSegment {
     pub end_secs: f32,
 }
 
+/// Per-request options from the local speech-to-text API (`[api]`). Each is
+/// a hint: an engine that cannot act on one transcribes as configured.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct RequestHints {
+    /// ISO-639-1 code the caller says the audio is in.
+    pub language: Option<String>,
+    /// Text to condition the decoder on, replacing the configured prompt.
+    pub prompt: Option<String>,
+    /// Sampling temperature, 0 to 1.
+    pub temperature: Option<f32>,
+}
+
+impl RequestHints {
+    pub fn is_empty(&self) -> bool {
+        self.language.is_none() && self.prompt.is_none() && self.temperature.is_none()
+    }
+}
+
 /// Log a finished transcription: how long `what` took and how long the text
 /// is at info, the text itself only at debug.
 ///
@@ -164,6 +182,27 @@ pub trait Transcriber: Send + Sync {
                 end_secs: duration,
             }])
         }
+    }
+
+    /// Transcribe one local API request. Engines that can honor the
+    /// request's language, prompt or temperature override this; the default
+    /// ignores them and transcribes as configured.
+    fn transcribe_with_hints(
+        &self,
+        samples: &[f32],
+        _hints: &RequestHints,
+    ) -> Result<String, TranscribeError> {
+        self.transcribe(samples)
+    }
+
+    /// [`Self::transcribe_timed`] for one local API request. See
+    /// [`Self::transcribe_with_hints`].
+    fn transcribe_timed_with_hints(
+        &self,
+        samples: &[f32],
+        _hints: &RequestHints,
+    ) -> Result<Vec<TimedSegment>, TranscribeError> {
+        self.transcribe_timed(samples)
     }
 
     /// Whether transcribing a short clip costs proportionally less than a
