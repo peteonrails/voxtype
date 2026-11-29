@@ -107,6 +107,22 @@ fn elongated_filler_pattern(word: &str) -> String {
     }
 }
 
+/// Whether this process has not logged `line` before, recording it.
+fn first_lard_notice(line: &str) -> bool {
+    static SEEN: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+    note_once(&mut SEEN.lock().unwrap_or_else(|e| e.into_inner()), line)
+}
+
+/// [`first_lard_notice`] against `seen`.
+fn note_once(seen: &mut Vec<String>, line: &str) -> bool {
+    if seen.iter().any(|known| known == line) {
+        false
+    } else {
+        seen.push(line.to_string());
+        true
+    }
+}
+
 impl TextProcessor {
     /// Create a new text processor from configuration
     /// Build a processor for a language-agnostic context.
@@ -240,11 +256,19 @@ impl TextProcessor {
                     let problem = root
                         .and_then(crate::setup::lard::problem)
                         .unwrap_or(problem);
-                    tracing::warn!(
+                    let line = format!(
                         "LARD cleanup unavailable; preserving text. {}. Fix: {}",
                         problem.message(),
                         problem.fix()
                     );
+                    // A processor is built per run and per setup, so the
+                    // same reason would repeat; `voxtype doctor` keeps
+                    // reporting it. A changed reason warns again.
+                    if first_lard_notice(&line) {
+                        tracing::warn!("{line}");
+                    } else {
+                        tracing::info!("{line}");
+                    }
                     None
                 }
             }
@@ -901,6 +925,23 @@ fn clean_punctuation_spacing(text: &str, tight: &[char]) -> String {
 
 #[cfg(test)]
 mod tests {
+    /// The same LARD notice warns once per process; a different one (the
+    /// configuration changed) warns again.
+    #[test]
+    fn a_lard_notice_warns_once_per_reason() {
+        let mut seen = Vec::new();
+        assert!(super::note_once(
+            &mut seen,
+            "nothing says your Soniox dictation is English"
+        ));
+        assert!(!super::note_once(
+            &mut seen,
+            "nothing says your Soniox dictation is English"
+        ));
+        assert!(super::note_once(&mut seen, "text.language is de"));
+        assert!(!super::note_once(&mut seen, "text.language is de"));
+    }
+
     fn lard_processor(language: &str, model: &std::path::Path) -> super::TextProcessor {
         let config: crate::config::TextConfig = toml::from_str(&format!(
             "lard_disfluency = true\nlard_model_path = {:?}\nfilter_filler_words = false",
