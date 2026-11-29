@@ -1306,6 +1306,9 @@ pub struct Daemon {
     /// The output chain a stop disowned, kept to type what the backend
     /// sends after the stop once the session ends (see `end_streaming`).
     disowned_streaming_chain: Option<Vec<Box<dyn TextOutput>>>,
+    /// When the first stop request of the streaming session came, for the
+    /// stop-to-delivery log line.
+    streaming_stopped_at: Option<std::time::Instant>,
 
     /// OSD child supervisor task. Holds the JoinHandle so dropping it (on
     /// daemon shutdown) kill_on_drop's the spawned voxtype-osd process.
@@ -1642,6 +1645,7 @@ impl Daemon {
             streaming_stop_deadline: None,
             streaming_recovery_file_output_path: None,
             disowned_streaming_chain: None,
+            streaming_stopped_at: None,
 
             osd_supervisor_task: None,
             #[cfg(target_os = "linux")]
@@ -2391,6 +2395,7 @@ impl Daemon {
         self.streaming_stop_deadline = None;
         self.streaming_recovery_file_output_path = None;
         self.disowned_streaming_chain = None;
+        self.streaming_stopped_at = None;
 
         let (capture, samples_rx) = match self.start_streaming_capture(track_silence).await {
             Ok(v) => v,
@@ -2683,6 +2688,9 @@ impl Daemon {
         streaming_chain: &mut Option<Vec<Box<dyn TextOutput>>>,
         disown_output: bool,
     ) {
+        if self.streaming_stopped_at.is_none() {
+            self.streaming_stopped_at = Some(std::time::Instant::now());
+        }
         self.stop_streaming_capture(audio_capture).await;
         self.arm_streaming_stop_watchdog();
         // A repeated stop while the backend drains has no chain left to
@@ -2701,6 +2709,19 @@ impl Daemon {
             .as_ref()
             .and_then(|transcriber| transcriber.as_streaming())
             .and_then(|streaming| streaming.revises_typed_partials())
+    }
+
+    /// Log how long the streaming session took from its stop request to the
+    /// delivery of its last text, once, at info so it can be measured for
+    /// every engine. `how` names the path the text took.
+    fn log_stop_to_delivery(&mut self, how: &str) {
+        if let Some(stopped_at) = self.streaming_stopped_at.take() {
+            tracing::info!(
+                "Streaming stop to delivered text: {} ms ({} engine, {how})",
+                stopped_at.elapsed().as_millis(),
+                self.config.engine.name()
+            );
+        }
     }
 
     fn streaming_recovery_enabled(&self) -> bool {
@@ -2829,6 +2850,7 @@ impl Daemon {
                     tracing::error!("Streaming held text delivery failed: {}", e);
                 }
             }
+            self.log_stop_to_delivery("typed at the cursor");
         }
         if let Some(Some(error)) = failure {
             self.history_note(|pending| {
@@ -2910,6 +2932,7 @@ impl Daemon {
                 }
             }
             output::deferred_notice::flush().await;
+            self.log_stop_to_delivery("file output");
 
             *state = State::Idle;
             self.update_state("idle");
@@ -3262,6 +3285,8 @@ impl Daemon {
         self.streaming_stop_deadline = None;
         self.streaming_recovery_file_output_path = None;
         self.disowned_streaming_chain = None;
+        // A cancelled session delivers nothing to time.
+        self.streaming_stopped_at = None;
 
         self.restore_recording_media();
         if streaming_chain.is_some() {
@@ -5951,6 +5976,9 @@ impl Daemon {
             _ => false,
         };
         self.handle_transcription_result_inner(state, result).await;
+        // A streaming session that typed nothing, or failed and was
+        // recovered, delivers its text through the batch result path.
+        self.log_stop_to_delivery("batch output");
         // The dictation is over whichever way it ended.
         self.recording_profile = None;
         if failed {
@@ -11068,6 +11096,88 @@ while True:
 
         assert!(daemon.transcription_task.is_none());
         assert!(state.is_idle());
+    }
+
+    /// Every streaming stop logs, at info, how long it took from the stop
+    /// request to the last text being delivered, with the engine's name. A
+    /// cancelled session logs nothing.
+    #[test]
+    fn a_streaming_stop_logs_the_time_to_delivered_text() {
+        let test = "daemon::tests::a_streaming_stop_logs_the_time_to_delivered_text";
+        if !crate::test_support::own_process(test, |_| {}) {
+            return;
+        }
+        let capture = crate::test_support::LogCapture::at(tracing::Level::INFO);
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let mut config = Config {
+                engine: TranscriptionEngine::ElevenLabs,
+                state_file: None,
+                ..Config::default()
+            };
+            config.audio.feedback.enabled = false;
+            let mut daemon = Daemon::new(config, None);
+            let mut state = non_file_streaming_state();
+            let typed = Arc::new(std::sync::Mutex::new(None));
+            let mut chain: Option<Vec<Box<dyn TextOutput>>> =
+                Some(vec![Box::new(RecordingOutput {
+                    got: typed.clone(),
+                    succeed: true,
+                })]);
+            let mut session = Some(StreamingSession::new());
+            session
+                .as_mut()
+                .unwrap()
+                .commit_segment(chain.as_ref().unwrap(), "Hello.", None, None, None)
+                .await
+                .unwrap();
+            daemon
+                .request_streaming_stop(&mut None, &mut chain, true)
+                .await;
+            session.as_mut().unwrap().commit_segment_silent(" World.");
+            daemon
+                .end_streaming(
+                    &mut state,
+                    &mut None,
+                    &mut None,
+                    &mut session,
+                    &mut chain,
+                    StreamingEndReason::Completed,
+                )
+                .await;
+            assert_eq!(typed.lock().unwrap().as_deref(), Some(" World."));
+
+            // Cancelled after its stop: nothing was delivered to time.
+            let mut state = non_file_streaming_state();
+            let mut chain: Option<Vec<Box<dyn TextOutput>>> = Some(Vec::new());
+            let mut session = Some(StreamingSession::new());
+            daemon
+                .request_streaming_stop(&mut None, &mut chain, true)
+                .await;
+            daemon
+                .teardown_streaming_to_idle(
+                    &mut state,
+                    &mut None,
+                    &mut None,
+                    &mut session,
+                    &mut chain,
+                    osd::session::OutcomeKind::Cancelled,
+                )
+                .await;
+        });
+        let logged = capture.text();
+        let lines: Vec<&str> = logged
+            .lines()
+            .filter(|line| line.contains("Streaming stop to delivered text: "))
+            .collect();
+        assert_eq!(lines.len(), 1, "{logged}");
+        assert!(
+            lines[0].contains(" ms (elevenlabs engine, typed at the cursor)"),
+            "{logged}"
+        );
     }
 
     /// A push-to-talk or signal stop takes the typing surface away from an
