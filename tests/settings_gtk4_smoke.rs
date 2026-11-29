@@ -1,0 +1,271 @@
+//! The GTK4 settings window (`voxtype-meetings-gtk4 --settings`), headless:
+//! GTK's Broadway backend draws into a private `gtk4-broadwayd`, the window
+//! reads and writes an isolated config through the real `voxtype` CLI, and
+//! reports what it shows as JSON before quitting. Skips when gtk4-broadwayd
+//! is missing. Set `VOXTYPE_SETTINGS_GTK4_SHOT_DIR` to also save each window
+//! as a PNG.
+
+#![cfg(all(unix, feature = "meetings-gtk4"))]
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::Duration;
+
+struct Broadway(std::process::Child);
+
+impl Drop for Broadway {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+fn broadway(runtime: &Path, display: u32) -> Option<Broadway> {
+    let child = Command::new("gtk4-broadwayd")
+        .arg(format!(":{display}"))
+        .env("XDG_RUNTIME_DIR", runtime)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    std::thread::sleep(Duration::from_millis(500));
+    Some(Broadway(child))
+}
+
+/// A private home with `config` as its config.toml, and a Broadway display.
+struct Home {
+    dir: tempfile::TempDir,
+    display: u32,
+    _broadway: Broadway,
+}
+
+impl Home {
+    fn new(display: u32, config: &str) -> Option<Self> {
+        let dir = tempfile::tempdir().unwrap();
+        let runtime = dir.path().join("run");
+        std::fs::create_dir_all(&runtime).unwrap();
+        std::fs::create_dir_all(dir.path().join("config/voxtype")).unwrap();
+        std::fs::write(dir.path().join("config/voxtype/config.toml"), config).unwrap();
+        let broadway = broadway(&runtime, display)?;
+        Some(Home {
+            dir,
+            display,
+            _broadway: broadway,
+        })
+    }
+
+    fn config(&self) -> String {
+        std::fs::read_to_string(self.dir.path().join("config/voxtype/config.toml")).unwrap()
+    }
+
+    /// Run the window with `args`, take `steps`, and return its report.
+    fn run(&self, cli: &Path, args: &[&str], steps: &str, shot: &str) -> serde_json::Value {
+        let root = self.dir.path();
+        let out = Command::new(env!("CARGO_BIN_EXE_voxtype-meetings-gtk4"))
+            .arg("--settings")
+            .args(args)
+            .env("GDK_BACKEND", "broadway")
+            .env("BROADWAY_DISPLAY", format!(":{}", self.display))
+            .env("XDG_RUNTIME_DIR", root.join("run"))
+            .env("HOME", root)
+            .env("XDG_DATA_HOME", root.join("data"))
+            .env("XDG_CONFIG_HOME", root.join("config"))
+            .env("XDG_CURRENT_DESKTOP", "GNOME")
+            .env("VOXTYPE_SETTINGS_CLI", cli)
+            .env("VOXTYPE_MEETINGS_GTK4_SMOKE", "4")
+            .env("VOXTYPE_SETTINGS_SMOKE_STEPS", steps)
+            .envs(std::env::var_os("VOXTYPE_SETTINGS_GTK4_SHOT_DIR").map(|d| {
+                (
+                    "VOXTYPE_MEETINGS_GTK4_SHOT",
+                    PathBuf::from(d).join(format!("settings-{shot}.png")),
+                )
+            }))
+            .env_remove("WAYLAND_DISPLAY")
+            .env_remove("DISPLAY")
+            .env_remove("DBUS_SESSION_BUS_ADDRESS")
+            .env_remove("HYPRLAND_INSTANCE_SIGNATURE")
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let line = stdout
+            .lines()
+            .rfind(|l| l.starts_with('{'))
+            .unwrap_or_else(|| panic!("no report: {stdout}"));
+        serde_json::from_str(line).unwrap()
+    }
+}
+
+fn cli() -> PathBuf {
+    PathBuf::from(env!("CARGO_BIN_EXE_voxtype"))
+}
+
+fn widgets(report: &serde_json::Value) -> Vec<String> {
+    report["widgets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|w| w.as_str().unwrap().to_string())
+        .collect()
+}
+
+#[test]
+fn the_engine_page_shows_the_local_setup() {
+    let Some(home) = Home::new(51, "engine = \"whisper\"\n") else {
+        eprintln!("skipping: gtk4-broadwayd is not available");
+        return;
+    };
+    let report = home.run(&cli(), &[], "", "engine");
+    assert_eq!(report["screen"], "settings", "{report}");
+    assert_eq!(report["section"], "Engine");
+    assert_eq!(report["schema_error"], "");
+    let sections = report["sections"].as_array().unwrap();
+    assert_eq!(sections[0], "Engine");
+    assert_eq!(sections[1], "Profiles");
+    let w = widgets(&report);
+    for name in [
+        "source:local",
+        "source:cloud",
+        "setupTile:local",
+        "dictation.local_engine",
+        "whisper.model",
+    ] {
+        assert!(w.contains(&name.to_string()), "{name} missing: {w:?}");
+    }
+    // The setup keys are drawn by the cards, not repeated as rows.
+    assert!(!w.contains(&"dictation.source".to_string()));
+    assert_eq!(report["banner"], serde_json::Value::Null);
+}
+
+#[test]
+fn cloud_with_no_provider_waits_for_one_then_flips() {
+    let Some(home) = Home::new(52, "engine = \"whisper\"\n") else {
+        return;
+    };
+    let report = home.run(
+        &cli(),
+        &[],
+        "click:source:cloud;click:useProvider:soniox",
+        "cloud",
+    );
+    assert_eq!(report["setup"], "cloud", "{report}");
+    assert_eq!(report["errors"], serde_json::json!({}), "{report}");
+    let config = home.config();
+    assert!(config.contains("cloud_engine = \"soniox\""), "{config}");
+    assert!(config.contains("source = \"cloud\""), "{config}");
+    assert!(config.contains("local_engine = \"whisper\""), "{config}");
+    // The setups are live: no restart is owed.
+    assert_eq!(report["banner"], serde_json::Value::Null, "{report}");
+}
+
+#[test]
+fn a_restart_setting_raises_the_banner() {
+    let Some(home) = Home::new(53, "engine = \"whisper\"\n") else {
+        return;
+    };
+    let report = home.run(
+        &cli(),
+        &["--section", "Audio"],
+        "type:audio.device=USB Mic",
+        "banner",
+    );
+    assert!(home.config().contains("device = \"USB Mic\""));
+    let banner = report["banner"].as_str().unwrap_or_default();
+    assert!(
+        banner.starts_with("Microphone changes when voxtype restarts."),
+        "{report}"
+    );
+    // No daemon runs in this home, so there is nothing to restart.
+    assert_eq!(report["restart_button"], false);
+    assert!(banner.contains("isn't running"), "{banner}");
+}
+
+#[test]
+fn search_crosses_sections() {
+    let Some(home) = Home::new(54, "engine = \"whisper\"\n") else {
+        return;
+    };
+    let report = home.run(&cli(), &[], "search:microphone", "search");
+    let w = widgets(&report);
+    assert!(w.contains(&"audio.device".to_string()), "{w:?}");
+    assert!(!w.contains(&"whisper.model".to_string()), "{w:?}");
+}
+
+#[test]
+fn first_run_offers_both_ways_and_can_wait() {
+    let Some(home) = Home::new(55, "engine = \"whisper\"\n") else {
+        return;
+    };
+    // A CLI with `setup first-run` (track A), in front of the real one.
+    let shim = home.dir.path().join("voxtype-shim");
+    std::fs::write(
+        &shim,
+        format!(
+            "#!/bin/sh\ncase \"$*\" in *\"setup first-run --json\"*) \
+             echo '{{\"needs_choice\":true,\"recommended\":{{\"engine\":\"parakeet\",\
+             \"model\":\"parakeet-tdt-0.6b-v3\",\"download_bytes\":640000000}}}}'; exit 0;; esac\n\
+             exec '{}' \"$@\"\n",
+            cli().display()
+        ),
+    )
+    .unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&shim, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let report = home.run(&shim, &[], "", "first-run");
+    assert_eq!(report["screen"], "first-run", "{report}");
+    let w = widgets(&report);
+    for name in ["firstRunDownload", "firstRunCloud", "firstRunLater"] {
+        assert!(w.contains(&name.to_string()), "{name}: {w:?}");
+    }
+    let later = home.run(&shim, &[], "click:firstRunLater", "first-run-later");
+    assert_eq!(later["screen"], "settings", "{later}");
+    let cloud = home.run(&shim, &[], "click:firstRunCloud", "first-run-cloud");
+    assert_eq!(cloud["screen"], "settings", "{cloud}");
+    assert_eq!(cloud["setup"], "cloud", "{cloud}");
+    // `--setup cloud` (the daemon's "Use the cloud") skips the choice.
+    let direct = home.run(&shim, &["--setup", "cloud"], "", "setup-cloud");
+    assert_eq!(direct["screen"], "settings");
+    assert_eq!(direct["setup"], "cloud");
+}
+
+#[test]
+fn an_old_cli_without_first_run_or_setups_still_works() {
+    let Some(home) = Home::new(56, "engine = \"whisper\"\n") else {
+        return;
+    };
+    // A CLI from before 1.4.0: no dictation keys in the schema.
+    let shim = home.dir.path().join("voxtype-old");
+    std::fs::write(
+        &shim,
+        format!(
+            "#!/bin/sh\ncase \"$*\" in *\"config schema --json\"*) \
+             '{}' \"$@\" | python3 -c 'import json,sys; d=json.load(sys.stdin); \
+             d[\"keys\"]=[k for k in d[\"keys\"] if not k[\"key\"].startswith(\"dictation.\")]; \
+             print(json.dumps(d))'; exit;; esac\nexec '{}' \"$@\"\n",
+            cli().display(),
+            cli().display()
+        ),
+    )
+    .unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&shim, std::fs::Permissions::from_mode(0o755)).unwrap();
+    if Command::new("python3").arg("--version").output().is_err() {
+        return;
+    }
+    let report = home.run(&shim, &[], "", "old-cli");
+    assert_eq!(report["screen"], "settings", "{report}");
+    let sections = report["sections"].as_array().unwrap();
+    assert!(
+        !sections.contains(&serde_json::json!("Profiles")),
+        "{report}"
+    );
+    let w = widgets(&report);
+    assert!(w.contains(&"engine".to_string()), "{w:?}");
+    assert!(!w.contains(&"source:cloud".to_string()), "{w:?}");
+}
