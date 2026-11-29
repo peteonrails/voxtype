@@ -319,6 +319,25 @@ impl ModelManager {
         Ok(None)
     }
 
+    /// The primary model for the local API, without loading one: `None`
+    /// when a local model would have to be loaded first. Remote, CLI and
+    /// gpu_isolation transcribers cost nothing to create, so those are
+    /// always returned.
+    pub fn resident_transcriber(
+        &mut self,
+    ) -> Result<Option<Arc<dyn Transcriber>>, TranscribeError> {
+        if self.config.effective_mode() != WhisperMode::Local || self.config.gpu_isolation {
+            return self.get_transcriber(None).map(Some);
+        }
+        Ok(self
+            .loaded_models
+            .get_mut(&self.config.model)
+            .map(|loaded| {
+                loaded.last_used = Instant::now();
+                Arc::clone(&loaded.transcriber)
+            }))
+    }
+
     /// Get a prepared transcriber (if available) or create one
     ///
     /// This checks for a prepared subprocess transcriber first,

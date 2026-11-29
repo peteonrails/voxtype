@@ -2960,6 +2960,71 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         "Also save the focused window's title. Off by default: titles can hold email subjects, document names and URLs.",
     )
     .live(),
+    // -- Local API ------------------------------------------------------------
+    // The listener is bound once at daemon start, so every key needs a restart.
+    spec(
+        "api.enabled",
+        "api",
+        "enabled",
+        KeyType::Bool,
+        "Advanced",
+        "Local speech-to-text API",
+        "Serve an OpenAI-compatible POST /v1/audio/transcriptions from the daemon, using the model it already has loaded. Restart the daemon after changing.",
+    ),
+    spec(
+        "api.host",
+        "api",
+        "host",
+        KeyType::String,
+        "Advanced",
+        "API address",
+        "IP address the API listens on. 127.0.0.1 accepts this machine only; any other address exposes an API with no authentication to the network.",
+    ),
+    spec(
+        "api.port",
+        "api",
+        "port",
+        KeyType::Int { min: 1, max: 65535 },
+        "Advanced",
+        "API port",
+        "TCP port the API listens on.",
+    ),
+    spec(
+        "api.max_upload_mb",
+        "api",
+        "max_upload_mb",
+        KeyType::Int { min: 1, max: 2048 },
+        "Advanced",
+        "API upload limit (MB)",
+        "Largest audio file the API accepts. Larger uploads get HTTP 413.",
+    ),
+    spec(
+        "api.max_audio_secs",
+        "api",
+        "max_audio_secs",
+        KeyType::Int { min: 1, max: 86_400 },
+        "Advanced",
+        "API audio limit (seconds)",
+        "Longest audio the API transcribes. Longer files get HTTP 400.",
+    ),
+    spec(
+        "api.max_queued_requests",
+        "api",
+        "max_queued_requests",
+        KeyType::Int { min: 0, max: 1000 },
+        "Advanced",
+        "API queue length",
+        "Requests that may wait while another API request is transcribing. Requests past this get HTTP 429.",
+    ),
+    spec(
+        "api.api_key_file",
+        "api",
+        "api_key_file",
+        KeyType::String,
+        "Advanced",
+        "API key file",
+        "File holding the bearer key API clients must send. Unset, the key comes from VOXTYPE_LOCAL_API_KEY, the systemd credential voxtype-local-api-key or ~/.config/voxtype/keys/local-api; with none of those the API needs no key.",
+    ),
 ];
 
 // ---------------------------------------------------------------------------
@@ -3741,6 +3806,13 @@ pub fn resolve(key: &str, cfg: &Config) -> Option<Json> {
         "history.exclude_apps" => json!(cfg.history.exclude_apps.join(",")),
         "history.record_app" => json!(cfg.history.record_app),
         "history.record_window_title" => json!(cfg.history.record_window_title),
+        "api.enabled" => json!(cfg.api.enabled),
+        "api.host" => json!(cfg.api.host),
+        "api.port" => json!(cfg.api.port),
+        "api.max_upload_mb" => json!(cfg.api.max_upload_mb),
+        "api.max_audio_secs" => json!(cfg.api.max_audio_secs),
+        "api.max_queued_requests" => json!(cfg.api.max_queued_requests),
+        "api.api_key_file" => opt_str(cfg.api.api_key_file.as_ref()),
 
         _ => return None,
     };

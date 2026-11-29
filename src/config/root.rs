@@ -142,6 +142,10 @@ pub struct Config {
     #[serde(default)]
     pub history: super::HistoryConfig,
 
+    /// Local OpenAI-compatible speech-to-text API. Off unless enabled.
+    #[serde(default)]
+    pub api: super::ApiConfig,
+
     /// Optional path to state file for external integrations (e.g., Waybar)
     /// When set, the daemon writes current state ("idle", "recording", "transcribing")
     /// to this file whenever state changes.
@@ -234,6 +238,7 @@ impl Default for Config {
             omarchy: OmarchyConfig::default(),
             meeting: MeetingConfig::default(),
             history: super::HistoryConfig::default(),
+            api: super::ApiConfig::default(),
             state_file: default_state_file(),
             profiles: HashMap::new(),
         }

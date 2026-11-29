@@ -348,6 +348,7 @@ skill already sits at that path.
 - [Profiles](#profiles)
 - [Voice Activity Detection](#voice-activity-detection)
 - [Meeting Mode](#meeting-mode)
+- [Local Speech-to-Text API](#local-speech-to-text-api)
 - [Tips & Best Practices](#tips--best-practices)
 - [Keyboard Shortcuts](#keyboard-shortcuts)
 - [Integration Examples](#integration-examples)
@@ -3332,6 +3333,351 @@ echo_cancel = "disabled"
 ```
 
 ---
+
+## Local Speech-to-Text API
+
+The daemon can serve an OpenAI-compatible speech-to-text API next to hotkey
+dictation: `POST /v1/audio/transcriptions` and `GET /v1/models`. Anything
+that takes an OpenAI base URL can then transcribe with the model voxtype
+already has loaded, with no second server and no second copy of the model.
+That includes the OpenAI SDKs, Pipecat (`OpenAISTTService`), LiveKit Agents
+(`openai.STT`), VoiceMode (`VOICEMODE_STT_BASE_URLS`), and aider.
+
+The API is off by default. Turn it on in the config file and restart the
+daemon:
+
+```toml
+[api]
+enabled = true
+```
+
+```bash
+systemctl --user restart voxtype
+voxtype doctor        # "Local API listening on http://127.0.0.1:8573/v1"
+```
+
+`--api` and `VOXTYPE_API_ENABLED=true` turn it on for one run instead. Every
+`[api]` setting is listed in the [configuration reference](CONFIGURATION.md#api).
+
+**Base URL:** `http://127.0.0.1:8573/v1`. Unless you
+[set a key](#requiring-a-key), no API key is needed; clients that insist on
+one can send any value.
+
+### Examples
+
+```bash
+# Plain JSON: {"text": "...", "usage": {...}}
+curl http://127.0.0.1:8573/v1/audio/transcriptions \
+  -F file=@recording.wav -F model=whisper-1
+
+# Just the text
+curl http://127.0.0.1:8573/v1/audio/transcriptions \
+  -F file=@recording.mp3 -F model=whisper-1 -F response_format=text
+
+# Subtitles, with a language hint
+curl http://127.0.0.1:8573/v1/audio/transcriptions \
+  -F file=@talk.m4a -F model=whisper-1 -F language=de -F response_format=srt
+```
+
+The OpenAI Python SDK, unmodified apart from its base URL:
+
+```python
+from openai import OpenAI
+
+client = OpenAI(base_url="http://127.0.0.1:8573/v1", api_key="unused")
+with open("recording.wav", "rb") as f:
+    result = client.audio.transcriptions.create(model="whisper-1", file=f)
+print(result.text)
+```
+
+The OpenAI Node SDK:
+
+```javascript
+import fs from "node:fs";
+import OpenAI from "openai";
+
+const client = new OpenAI({ baseURL: "http://127.0.0.1:8573/v1", apiKey: "unused" });
+const result = await client.audio.transcriptions.create({
+  model: "whisper-1",
+  file: fs.createReadStream("recording.wav"),
+});
+console.log(result.text);
+```
+
+VoiceMode: `export VOICEMODE_STT_BASE_URLS=http://127.0.0.1:8573/v1`.
+
+### Which model to send
+
+The `model` field does not choose a model. Every request is transcribed by
+the engine and model the daemon is configured with, the same one dictation
+uses, whatever name the client sends; a request without `model` is accepted
+too. Send `whisper-1`, which most tools use by default, or the id
+`GET /v1/models` lists first (the configured model, such as `base.en` or
+`parakeet-tdt-0.6b-v3`). Sending one of those two keeps a client working if
+a later release lets `model` pick between loaded models. To change the
+model, change voxtype's own configuration.
+
+### While you are dictating or in a meeting
+
+The API never starts work on the model while you are using it:
+
+- **During a dictation** (recording, transcribing or typing), requests get
+  HTTP 503 with `Retry-After: 2`.
+- **While a meeting runs**, is paused or is being finalized, and during
+  `voxtype meeting soundcheck`, requests get HTTP 503 with `Retry-After: 30`.
+- **API requests run one at a time.** A request that arrives while another
+  is transcribing waits its turn. At most `max_queued_requests` (default 4)
+  wait; more get HTTP 429 with `Retry-After: 1`.
+
+The OpenAI SDKs retry 429 and 503 on their own and honor `Retry-After`.
+
+Your hotkey always works. If you start a dictation while an API request is
+transcribing, the recording starts at once and the API request is allowed
+to finish; your dictation's transcription can share the CPU or GPU with it
+for that moment. Keep `max_audio_secs` modest on slow machines if that
+matters to you.
+
+### Audio formats
+
+WAV (PCM or float, any sample rate, mono or stereo) is decoded by voxtype
+itself. MP3, M4A, MP4, OGG/Opus, WebM, FLAC and the other formats OpenAI
+accepts are decoded with `ffmpeg` when it is installed; without it they are
+refused with an error that says so. Uploads are limited to 25 MB
+(`max_upload_mb`) and 600 seconds of audio (`max_audio_secs`).
+
+### What it does not do
+
+- **No text cleanup.** The API returns what the engine produced. Spoken
+  punctuation, replacements, filler removal and LLM post-processing are for
+  dictation and are not applied.
+- **Language, prompt and temperature are hints.** The built-in Whisper
+  engine uses all three, and never translates an API request even when
+  `[whisper] translate = true`. Other engines, Whisper with
+  `gpu_isolation`, and remote or CLI Whisper transcribe in their configured
+  language and ignore the prompt and temperature.
+- **No streaming** (`stream=true` is refused), no `/v1/audio/translations`,
+  and no word timestamps. `timestamp_granularities[]` is accepted and
+  ignored; `verbose_json` carries segment timings.
+- **No key unless you set one.** See [Requiring a key](#requiring-a-key).
+
+### Security
+
+The API listens on 127.0.0.1, so only programs on this machine can reach it.
+It refuses requests that carry an `Origin` header, which browsers add when a
+web page makes the request, so a site you visit cannot use it. While it
+listens on loopback it also refuses requests whose `Host` is not
+`localhost`, `127.0.0.1` or `[::1]`, which blocks DNS rebinding.
+
+> **Warning:** Setting `[api] host` to anything other than a loopback
+> address (for example `0.0.0.0` or a LAN address) lets every machine that
+> can reach that address use your transcription model. Without a key it
+> needs no password at all, and with one the key still travels unencrypted
+> over plain HTTP. Do that only on a network you trust, always with a key,
+> or put a TLS proxy in front of it and keep voxtype on 127.0.0.1. The
+> daemon log and `voxtype doctor` both warn loudly while the API is exposed
+> without a key.
+
+#### Requiring a key
+
+The API needs no key by default. Once a key is set, every request except
+`GET /healthz` must send it as `Authorization: Bearer <key>`; a missing or
+wrong key gets HTTP 401 with code `invalid_api_key`. The comparison takes
+the same time whatever the key, so timing reveals nothing about it.
+
+The daemon takes the key from the first of these that is set:
+
+1. the `VOXTYPE_LOCAL_API_KEY` environment variable;
+2. the file named by `[api] api_key_file` (also `--api-key-file` and
+   `VOXTYPE_API_KEY_FILE`);
+3. the systemd credential `voxtype-local-api-key`
+   (`$CREDENTIALS_DIRECTORY/voxtype-local-api-key`);
+4. `~/.config/voxtype/keys/local-api` (under `$XDG_CONFIG_HOME` when set).
+
+Never put the key itself in `config.toml`. The simplest setup is the default
+file:
+
+```bash
+mkdir -p ~/.config/voxtype/keys
+openssl rand -hex 32 > ~/.config/voxtype/keys/local-api
+chmod 600 ~/.config/voxtype/keys/local-api
+systemctl --user restart voxtype
+voxtype doctor        # "Local API listening on ... (bearer key required)"
+```
+
+A key file named in `[api] api_key_file` that is missing, empty or
+unreadable stops the API from starting (the daemon logs why and shows a
+notification) rather than starting it without the key you asked for. The
+key is read when the daemon starts, so restart it after changing the key.
+
+To keep the key out of your files entirely, hand it to the service as a
+systemd credential with a drop-in (`systemctl --user edit voxtype`):
+
+```ini
+[Service]
+LoadCredential=voxtype-local-api-key:%h/.config/voxtype/keys/local-api
+```
+
+Clients send the key the usual OpenAI way:
+
+```bash
+curl http://127.0.0.1:8573/v1/audio/transcriptions \
+  -H "Authorization: Bearer $(cat ~/.config/voxtype/keys/local-api)" \
+  -F file=@recording.wav -F model=whisper-1
+```
+
+```python
+from pathlib import Path
+from openai import OpenAI
+
+key = (Path.home() / ".config/voxtype/keys/local-api").read_text().strip()
+client = OpenAI(base_url="http://127.0.0.1:8573/v1", api_key=key)
+```
+
+The SDKs also read `OPENAI_API_KEY` when `api_key` is not passed.
+`voxtype doctor` says whether a key is required and where it comes from,
+never the key itself, and warns when the key file is readable by other
+users.
+
+### Running under systemd
+
+The API runs inside the voxtype daemon, so the existing `voxtype.service`
+user unit covers it: it starts and stops with the daemon, and its log lines
+(`Local API ...`) are in `journalctl --user -u voxtype`. There is nothing
+else to install.
+
+The daemon also accepts a listening socket from systemd socket activation.
+With a socket unit holding the port, clients that connect while the daemon
+restarts wait for it instead of getting "connection refused", and a client
+can start the daemon by connecting. Create
+`~/.config/systemd/user/voxtype-api.socket`:
+
+```ini
+[Unit]
+Description=Voxtype local speech-to-text API socket
+
+[Socket]
+ListenStream=127.0.0.1:8573
+Service=voxtype.service
+
+[Install]
+WantedBy=sockets.target
+```
+
+Then `systemctl --user daemon-reload && systemctl --user enable --now
+voxtype-api.socket` and restart voxtype. `[api] enabled = true` is still
+required; the daemon uses the socket it is given instead of binding
+`host:port`, and `ListenStream` decides the address. Keep `[api] host` and
+`port` the same as `ListenStream` so `voxtype doctor` checks the right
+address.
+
+### API reference
+
+All paths are under the base URL's host: `http://127.0.0.1:8573`.
+
+#### `POST /v1/audio/transcriptions`
+
+Request: `multipart/form-data`.
+
+| Field | Required | Values |
+|-------|----------|--------|
+| `file` | yes | The audio file. See [Audio formats](#audio-formats). |
+| `model` | no | Any string. See [Which model to send](#which-model-to-send). |
+| `language` | no | ISO-639-1 code (`en`, `de`); three-letter codes are accepted for languages without one. Case-insensitive. |
+| `prompt` | no | Text to steer the decoder. Replaces `[whisper] initial_prompt` for the request. |
+| `response_format` | no | `json` (default), `text`, `verbose_json`, `srt`, `vtt` |
+| `temperature` | no | `0` to `1` |
+| `stream` | no | `false`, or left out. `true` is refused. |
+
+Other fields (`timestamp_granularities[]`, `include[]`, `chunking_strategy`)
+are accepted and ignored.
+
+Responses, all with status 200:
+
+| `response_format` | `Content-Type` | Body |
+|-------------------|----------------|------|
+| `json` | `application/json` | `{"text": "...", "usage": {"type": "duration", "seconds": 3}}` |
+| `text` | `text/plain; charset=utf-8` | The text and a newline |
+| `verbose_json` | `application/json` | See below |
+| `srt` | `text/plain; charset=utf-8` | SubRip cues, `HH:MM:SS,mmm` |
+| `vtt` | `text/vtt; charset=utf-8` | `WEBVTT` header and cues, `HH:MM:SS.mmm` |
+
+`usage.seconds` is the decoded audio's length, rounded up. `verbose_json`:
+
+```json
+{
+  "task": "transcribe",
+  "language": "english",
+  "duration": 4.0,
+  "text": "one two three four",
+  "segments": [
+    {"id": 0, "seek": 0, "start": 0.0, "end": 2.0, "text": " one two",
+     "tokens": [], "temperature": 0.0, "avg_logprob": 0.0,
+     "compression_ratio": 0.0, "no_speech_prob": 0.0}
+  ],
+  "usage": {"type": "duration", "seconds": 4}
+}
+```
+
+`language` is the English name of the request's `language`, else the
+language the engine reports, else `unknown`. Times are seconds, rounded to
+hundredths. Engines that do not time their output return one segment
+covering the whole file. `seek`, `tokens`, `avg_logprob`,
+`compression_ratio` and `no_speech_prob` are placeholders present for
+client compatibility.
+
+#### `GET /v1/models` and `GET /v1/models/{id}`
+
+```json
+{"object": "list", "data": [
+  {"id": "base.en", "object": "model", "created": 0, "owned_by": "voxtype"},
+  {"id": "whisper-1", "object": "model", "created": 0, "owned_by": "voxtype"}
+]}
+```
+
+The first entry is the configured model (a model configured as a path is
+listed by its file name). `GET /v1/models/{id}` returns one of these
+objects, or 404 `model_not_found`.
+
+#### `GET /healthz`
+
+`{"status": "ok", "auth": false}` while the daemon is running. `auth` says
+whether the other endpoints require a key. This endpoint never does.
+
+#### Errors
+
+Every error has OpenAI's shape:
+
+```json
+{"error": {"message": "...", "type": "invalid_request_error", "param": "language", "code": "invalid_language_format"}}
+```
+
+| Status | `type` | `code` | When |
+|--------|--------|--------|------|
+| 400 | `invalid_request_error` | `missing_required_parameter` | No `file` field |
+| 400 | `invalid_request_error` | `empty_file` | `file` is empty |
+| 400 | `invalid_request_error` | `invalid_content_type` | The body is not `multipart/form-data` |
+| 400 | `invalid_request_error` | `invalid_multipart` | The multipart body is malformed |
+| 400 | `invalid_request_error` | `invalid_value` | Bad `response_format` or `temperature` (`param` says which) |
+| 400 | `invalid_request_error` | `invalid_language_format` | `language` is not a language code |
+| 400 | `invalid_request_error` | `unsupported_value` | `stream=true` |
+| 400 | `invalid_request_error` | `unsupported_file_format` | Not WAV, and ffmpeg is not installed |
+| 400 | `invalid_request_error` | `invalid_file_format` | The file could not be decoded |
+| 400 | `invalid_request_error` | `audio_too_short` | Under 0.1 seconds of audio |
+| 400 | `invalid_request_error` | `audio_too_long` | Over `max_audio_secs` |
+| 401 | `invalid_request_error` | `invalid_api_key` | A key is set and the request's `Authorization: Bearer` header is missing or wrong |
+| 403 | `invalid_request_error` | `forbidden` | The request came from a web page, or named a non-loopback `Host` |
+| 404 | `invalid_request_error` | `unknown_url` | No such endpoint |
+| 404 | `invalid_request_error` | `model_not_found` | `GET /v1/models/{id}` for an unlisted id |
+| 405 | `invalid_request_error` | `method_not_allowed` | Wrong method for the endpoint |
+| 408 | `invalid_request_error` | `request_timeout` | The upload took over 120 seconds |
+| 413 | `invalid_request_error` | `file_too_large` | Over `max_upload_mb` |
+| 429 | `requests` | `rate_limit_exceeded` | The queue is full (`Retry-After: 1`) |
+| 500 | `server_error` | `transcription_failed` | The engine returned an error |
+| 500 | `server_error` | `engine_panicked` | The engine crashed; the daemon reloads it |
+| 500 | `server_error` | `decode_failed` | ffmpeg could not run or timed out |
+| 503 | `server_error` | `engine_busy` | A dictation is under way (`Retry-After: 2`) |
+| 503 | `server_error` | `meeting_in_progress` | A meeting is running (`Retry-After: 30`) |
+| 503 | `server_error` | `model_unavailable` | The model could not be loaded |
 
 ## Tips & Best Practices
 

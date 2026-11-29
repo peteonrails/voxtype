@@ -101,6 +101,7 @@ pub mod output;
 pub mod setup;
 pub mod state;
 pub mod status_json;
+pub mod stt_api;
 #[cfg(all(test, unix))]
 pub(crate) mod test_support;
 pub mod text;

@@ -21,7 +21,8 @@ voxtype doctor
 
 It checks your model files, VAD model, LARD cleanup model, GPU runtime libraries, audio device,
 output tools, display environment of the systemd service, input device
-access, notifications, OSD and meeting-mode tools, and the systemd unit, and
+access, notifications, OSD and meeting-mode tools, the systemd unit and the
+local API, and
 prints the exact fix for anything that is wrong (`✗` means broken, `!` means
 degraded). Only features enabled in your config are checked. Most of the
 problems below show up there with the fix on the next line.
@@ -388,6 +389,7 @@ what is wrong instead of showing an empty pane:
 - [No Meeting Window Appears](#no-meeting-window-appears)
 - [Action Items: Todoist and Reminders](#action-items-todoist-and-reminders)
 - [Meeting Titles: The Calendar Title Was Not Used](#meeting-titles-the-calendar-title-was-not-used)
+- [Local Speech-to-Text API](#local-speech-to-text-api)
 - [Systemd Service Issues](#systemd-service-issues)
 - [Debug Mode](#debug-mode)
 
@@ -2528,6 +2530,90 @@ A meeting takes its title from the calendar only when it started without a title
 - **A calendar command: "ran past 3 s"**: raise `[meeting.calendar] timeout_secs`. **"printed something other than the calendar JSON"**: run the command yourself (`bash -lc '<command>'`) and check it prints one JSON object and nothing else; a login profile that prints a greeting breaks it.
 
 Voxtype never logs the iCal link itself, only its server, so these lines are safe to share in a bug report.
+
+## Local Speech-to-Text API
+
+Start with `voxtype doctor`: its **Local API** line says whether the API is
+off, listening, or enabled but not answering. Errors from the API carry a
+`code` field; the full list is in the
+[user manual](USER_MANUAL.md#errors).
+
+### "Connection refused" on port 8573
+
+- The API is off by default. Set `[api] enabled = true` and restart the
+  daemon: `systemctl --user restart voxtype`. Config changes to `[api]` only
+  apply after a restart.
+- Another program may hold the port. The daemon logs it and keeps running
+  without the API:
+  ```bash
+  journalctl --user -u voxtype | grep 'Local API'
+  ss -ltnp | grep 8573
+  ```
+  Pick another `[api] port` and restart.
+- `[api] host` must be an IP address. A host name is refused (`voxtype
+  doctor` says so).
+
+### HTTP 401 `invalid_api_key`
+
+A key is set (`voxtype doctor` says "bearer key required"), and the request
+sent none or the wrong one. Send `Authorization: Bearer <key>`; with the
+OpenAI SDKs pass `api_key=` or set `OPENAI_API_KEY`. The daemon reads the
+key when it starts, so a key changed since then needs
+`systemctl --user restart voxtype`. Remember that `VOXTYPE_LOCAL_API_KEY` in
+your shell is not the service's environment: check what the service sees
+with `systemctl --user show-environment`, or use the key file.
+
+### "Voxtype: local API not started" about a key file
+
+`[api] api_key_file` names a file that is missing, empty, unreadable or
+holds something that cannot be sent in a header (quotes, spaces). The API
+stays off rather than running without the key you asked for. Fix the file,
+or remove `api_key_file`, and restart the daemon.
+
+### HTTP 503 `engine_busy` or `meeting_in_progress`
+
+The API does not use the model while you are dictating or while a meeting is
+running or paused. This is deliberate. Retry after the `Retry-After` header
+(the OpenAI SDKs do this on their own), or end the meeting.
+
+### HTTP 429 `rate_limit_exceeded`
+
+Requests run one at a time and at most `[api] max_queued_requests` wait.
+Send fewer requests at once, or raise the limit.
+
+### HTTP 400 `unsupported_file_format`
+
+Only WAV is decoded without help. Install `ffmpeg` for MP3, M4A, OGG/Opus,
+WebM and FLAC (`sudo pacman -S ffmpeg`, `sudo apt install ffmpeg`,
+`sudo dnf install ffmpeg-free`), then send the request again. The daemon
+looks for ffmpeg on each request, so it needs no restart, but ffmpeg must be
+on the `PATH` of the voxtype service (`systemctl --user show-environment`).
+
+### HTTP 403 `forbidden`
+
+The API refuses requests from web pages (requests with an `Origin` header)
+and, while it listens on loopback, requests addressed to any host name other
+than `localhost`, `127.0.0.1` or `[::1]`. Call it from a program, and use one
+of those names in the URL. A proxy in front of voxtype must not forward the
+browser's `Origin` header and must address voxtype as `127.0.0.1`.
+
+### HTTP 413, or 400 `audio_too_long`
+
+The upload is over `[api] max_upload_mb` (25 MB) or the audio is over
+`[api] max_audio_secs` (600 seconds). Raise them, or split the file.
+
+### The `language` or `prompt` field seems to be ignored
+
+Both are hints. The built-in Whisper engine uses them. Other engines,
+Whisper with `gpu_isolation = true`, and remote or CLI Whisper transcribe in
+their configured language and ignore the prompt. Set the language in
+voxtype's configuration instead.
+
+### The text differs from what dictation types
+
+Dictation runs the [cleanup pipeline](USER_MANUAL.md#dictation-cleanup) and
+any post-processing command before typing. The API returns the engine's
+text without them.
 
 ## Systemd Service Issues
 

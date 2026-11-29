@@ -118,6 +118,17 @@ pub(crate) fn apply_cli_overrides(config: &mut config::Config, cli: &Cli) -> Opt
     // win over the file afterwards.
     history.set_cli();
 
+    config::ApiOverrides {
+        enabled: cli.api,
+        host: cli.api_host.clone(),
+        port: cli.api_port,
+        max_upload_mb: cli.api_max_upload_mb,
+        max_audio_secs: cli.api_max_audio_secs,
+        max_queued_requests: cli.api_max_queued_requests,
+        api_key_file: cli.api_key_file.clone(),
+    }
+    .apply(&mut config.api);
+
     if cli.clipboard {
         config.output.mode = config::OutputMode::Clipboard;
     }

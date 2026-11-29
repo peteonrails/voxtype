@@ -505,6 +505,27 @@ enabled = true
 # Window titles can hold email subjects, document names and URLs.
 # record_window_title = false
 
+# Local speech-to-text API: an OpenAI-compatible POST /v1/audio/transcriptions
+# served by the daemon with the model it already has loaded, for tools that
+# take an OpenAI base URL (http://127.0.0.1:8573/v1). Off by default.
+# Restart the daemon after changing.
+# [api]
+# enabled = false
+# Any address other than loopback exposes the API to the network; set a key
+# (api_key_file below) if you do that.
+# host = "127.0.0.1"
+# port = 8573
+# max_upload_mb = 25
+# max_audio_secs = 600
+# Requests allowed to wait while another API request transcribes; the rest
+# get HTTP 429.
+# max_queued_requests = 4
+# Require `Authorization: Bearer <key>` on every request except /healthz.
+# The key is read from VOXTYPE_LOCAL_API_KEY, this file, the systemd
+# credential voxtype-local-api-key, or ~/.config/voxtype/keys/local-api;
+# with none of them the API needs no key. Never put the key itself here.
+# api_key_file = "~/.config/voxtype/keys/local-api"
+
 # Native Linux system tray is enabled by default. Set false to opt out.
 # [tray]
 # enabled = true

@@ -188,6 +188,24 @@ pub fn load_config(path: Option<&Path>) -> Result<Config, VoxtypeError> {
         config.history.record_window_title = parse_bool_env(&value);
     }
 
+    // Local speech-to-text API
+    if let Ok(value) = std::env::var("VOXTYPE_API_ENABLED") {
+        config.api.enabled = parse_bool_env(&value);
+    }
+    if let Ok(value) = std::env::var("VOXTYPE_API_HOST") {
+        config.api.host = value.trim().to_string();
+    }
+    env_number("VOXTYPE_API_PORT", &mut config.api.port);
+    env_number("VOXTYPE_API_MAX_UPLOAD_MB", &mut config.api.max_upload_mb);
+    env_number("VOXTYPE_API_MAX_AUDIO_SECS", &mut config.api.max_audio_secs);
+    if let Ok(value) = std::env::var("VOXTYPE_API_KEY_FILE") {
+        config.api.api_key_file = Some(value.trim().to_string()).filter(|v| !v.is_empty());
+    }
+    env_number(
+        "VOXTYPE_API_MAX_QUEUED_REQUESTS",
+        &mut config.api.max_queued_requests,
+    );
+
     // Override from environment variables
     // Hotkey
     if let Ok(key) = std::env::var("VOXTYPE_HOTKEY") {
@@ -522,6 +540,17 @@ pub fn save_config(config: &Config, path: &Path) -> Result<(), VoxtypeError> {
         .map_err(|e| VoxtypeError::Config(format!("Failed to write config: {}", e)))?;
 
     Ok(())
+}
+
+/// Set `target` from a numeric environment variable, warning and keeping the
+/// current value when it does not parse.
+fn env_number<T: std::str::FromStr>(name: &str, target: &mut T) {
+    if let Ok(value) = std::env::var(name) {
+        match value.trim().parse() {
+            Ok(parsed) => *target = parsed,
+            Err(_) => tracing::warn!("{} must be a whole number, ignoring {:?}", name, value),
+        }
+    }
 }
 
 #[cfg(test)]

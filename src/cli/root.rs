@@ -1058,6 +1058,94 @@ pub struct Cli {
     )]
     pub history_record_window_title: Option<bool>,
 
+    // -- Local API --
+    /// Serve the OpenAI-compatible speech-to-text API from the daemon. Use
+    /// --api=false to turn it off for this run.
+    #[arg(
+        long,
+        value_name = "BOOL",
+        num_args = 0..=1,
+        default_missing_value = "true",
+        require_equals = true,
+        help_heading = "Local API",
+        long_help = "Serve an OpenAI-compatible speech-to-text API from the daemon\n\
+        ([api] enabled): POST /v1/audio/transcriptions and GET /v1/models,\n\
+        using the model the daemon already has loaded. Listens on\n\
+        http://127.0.0.1:8573 unless --api-host/--api-port say otherwise.\n\
+        Example: voxtype --api daemon\n\
+        Then: curl http://127.0.0.1:8573/v1/audio/transcriptions -F file=@a.wav -F model=whisper-1"
+    )]
+    pub api: Option<bool>,
+
+    /// Address the local API listens on (default 127.0.0.1)
+    #[arg(
+        long,
+        value_name = "ADDR",
+        help_heading = "Local API",
+        hide_short_help = true,
+        long_help = "IP address the local API listens on ([api] host). The default,\n\
+        127.0.0.1, accepts connections from this machine only. Any other\n\
+        address exposes an API with no authentication to the network.\n\
+        Example: --api-host ::1"
+    )]
+    pub api_host: Option<String>,
+
+    /// TCP port the local API listens on (default 8573)
+    #[arg(
+        long,
+        value_name = "PORT",
+        help_heading = "Local API",
+        hide_short_help = true
+    )]
+    pub api_port: Option<u16>,
+
+    /// Largest upload the local API accepts, in MB (default 25)
+    #[arg(
+        long,
+        value_name = "MB",
+        value_parser = clap::value_parser!(u32).range(1..=2048),
+        help_heading = "Local API",
+        hide_short_help = true
+    )]
+    pub api_max_upload_mb: Option<u32>,
+
+    /// Longest audio the local API transcribes, in seconds (default 600)
+    #[arg(
+        long,
+        value_name = "SECS",
+        value_parser = clap::value_parser!(u32).range(1..=86_400),
+        help_heading = "Local API",
+        hide_short_help = true
+    )]
+    pub api_max_audio_secs: Option<u32>,
+
+    /// Local API requests that may wait for a busy model (default 4)
+    #[arg(
+        long,
+        value_name = "N",
+        help_heading = "Local API",
+        hide_short_help = true,
+        long_help = "How many local API requests may wait while another API request is\n\
+        transcribing ([api] max_queued_requests). Requests past this get\n\
+        HTTP 429. 0 turns waiting off: a second request is refused at once."
+    )]
+    pub api_max_queued_requests: Option<u32>,
+
+    /// File holding the bearer key local API clients must send
+    #[arg(
+        long,
+        value_name = "FILE",
+        help_heading = "Local API",
+        hide_short_help = true,
+        long_help = "File holding the bearer key local API clients must send ([api]\n\
+        api_key_file). With a key set, every request except /healthz needs\n\
+        `Authorization: Bearer <key>`. Without one the API needs no key. The\n\
+        key can also come from VOXTYPE_LOCAL_API_KEY, the systemd credential\n\
+        voxtype-local-api-key, or ~/.config/voxtype/keys/local-api.\n\
+        Example: --api-key-file ~/.config/voxtype/keys/local-api"
+    )]
+    pub api_key_file: Option<String>,
+
     #[command(subcommand)]
     pub command: Option<Commands>,
 }
@@ -1206,6 +1294,34 @@ mod tests {
         assert_eq!(cli.history, Some(false));
         let cli = Cli::parse_from(["voxtype"]);
         assert_eq!(cli.history, None);
+    }
+
+    #[test]
+    fn api_flags_parse() {
+        let cli = Cli::parse_from([
+            "voxtype",
+            "--api",
+            "--api-host",
+            "::1",
+            "--api-port",
+            "9100",
+            "--api-max-upload-mb",
+            "10",
+            "--api-max-queued-requests",
+            "0",
+            "daemon",
+        ]);
+        assert_eq!(cli.api, Some(true));
+        assert_eq!(cli.api_host.as_deref(), Some("::1"));
+        assert_eq!(cli.api_port, Some(9100));
+        assert_eq!(cli.api_max_upload_mb, Some(10));
+        assert_eq!(cli.api_max_audio_secs, None);
+        assert_eq!(cli.api_max_queued_requests, Some(0));
+        assert_eq!(cli.api_key_file, None);
+
+        let cli = Cli::parse_from(["voxtype", "--api=false"]);
+        assert_eq!(cli.api, Some(false));
+        assert!(Cli::try_parse_from(["voxtype", "--api-max-upload-mb", "0"]).is_err());
     }
 
     #[test]
