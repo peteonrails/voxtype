@@ -41,11 +41,22 @@ const BYTES_PER_FRAME: usize = SAMPLES_PER_FRAME * size_of::<i16>();
 const SESSION_START_TIMEOUT: Duration = Duration::from_secs(10);
 const PRE_SESSION_AUDIO_LIMIT_SAMPLES: usize = SAMPLE_RATE as usize * 10;
 const FINAL_DRAIN_TIMEOUT: Duration = Duration::from_secs(10);
-const POST_FINAL_QUIET_PERIOD: Duration = Duration::from_secs(1);
 /// How long the drain waits after the stop's first committed transcript when
-/// that transcript may have answered a VAD commit instead (see
-/// `SessionPhase::DrainingAwaitingFinal`).
+/// that transcript may have answered a provider commit in flight instead, and
+/// its word timings cannot settle it (see `Ambiguity`). Live sessions showed
+/// the partial for speech after an in-flight VAD commit arriving 1.1 s after
+/// that commit's final and the stop's own final 2.5 s after it, so this is
+/// the shortest wait that still catches them.
 const AMBIGUOUS_FINAL_QUIET_PERIOD: Duration = Duration::from_secs(3);
+/// How far a word's end timing may run past where the provider's VAD put the
+/// end of speech. Generous: a larger margin only leaves more stops waiting.
+const VAD_TIMING_MARGIN_SECS: f64 = 0.5;
+/// The shortest speech the provider's VAD counts (`min_speech_duration_ms`).
+const MIN_SPEECH_SECS: f64 = 0.1;
+/// Audio sent since the last committed transcript after which the provider
+/// may commit on its own even without VAD (about 36 s), so a commit of its
+/// own can be in flight at the stop.
+const LONG_SEGMENT_SECS: f64 = 30.0;
 const STREAM_EVENT_CHANNEL_CAPACITY: usize = 64;
 const WEBSOCKET_CLOSE_TIMEOUT: Duration = Duration::from_secs(1);
 // Keep finalization responsive even if the provider has a large ready backlog.
@@ -68,6 +79,9 @@ fn realtime_url(config: &ElevenLabsConfig) -> Result<reqwest::Url, TranscribeErr
             .append_pair("commit_strategy", &config.commit_strategy.to_string())
             .append_pair("no_verbatim", &config.no_verbatim.to_string());
         if config.commit_strategy == ElevenLabsCommitStrategy::Vad {
+            // Word timings tell whether the stop's first final can have
+            // answered a VAD commit in flight (`Ambiguity::VadInFlight`).
+            query.append_pair("include_timestamps", "true");
             query
                 .append_pair(
                     "vad_silence_threshold_secs",
@@ -116,7 +130,8 @@ impl StreamingTranscriber for ElevenLabsTranscriber {
         let request = realtime_request(&self.config, &self.api_key)?;
         let api_key = self.api_key.clone();
         let type_partials = self.config.types_partial_transcripts();
-        let vad_commits = self.config.commit_strategy == ElevenLabsCommitStrategy::Vad;
+        let vad_silence_secs = (self.config.commit_strategy == ElevenLabsCommitStrategy::Vad)
+            .then_some(f64::from(self.config.vad_silence_threshold_secs));
         let (events_tx, events_rx) = mpsc::channel(STREAM_EVENT_CHANNEL_CAPACITY);
         let (cancel_tx, cancel_rx) = oneshot::channel();
 
@@ -131,7 +146,7 @@ impl StreamingTranscriber for ElevenLabsTranscriber {
                 request,
                 &api_key,
                 type_partials,
-                vad_commits,
+                vad_silence_secs,
                 samples_rx,
                 &events_tx,
                 cancel_rx,
@@ -179,15 +194,34 @@ impl PcmFrameAccumulator {
 struct RealtimeAudioEncoder {
     frames: PcmFrameAccumulator,
     final_commit_sent: bool,
+    /// Samples taken in so far: where the stop's commit falls in the audio.
+    samples: usize,
+    /// `samples` when the last committed transcript arrived.
+    samples_at_last_commit: usize,
 }
 
 impl RealtimeAudioEncoder {
+    /// Seconds of audio sent, the end of the audio the stop's commit closes.
+    fn audio_secs(&self) -> f64 {
+        self.samples as f64 / f64::from(SAMPLE_RATE)
+    }
+
+    /// Seconds of audio sent since the last committed transcript arrived.
+    fn secs_since_commit(&self) -> f64 {
+        (self.samples - self.samples_at_last_commit) as f64 / f64::from(SAMPLE_RATE)
+    }
+
+    fn note_commit_received(&mut self) {
+        self.samples_at_last_commit = self.samples;
+    }
+
     fn push(&mut self, samples: &[f32]) -> Result<Vec<String>, TranscribeError> {
         if self.final_commit_sent {
             return Err(TranscribeError::InferenceFailed(
                 "Cannot send ElevenLabs audio after the final commit".to_string(),
             ));
         }
+        self.samples += samples.len();
 
         self.frames
             .push(samples)
@@ -277,13 +311,27 @@ fn serialize_input_audio_chunk(pcm16le: &[u8], commit: bool) -> Result<String, T
     })
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq)]
 enum WireMessage {
-    SessionStarted { session_id: String },
-    Partial { text: String },
-    Committed { text: String },
-    CommittedWithTimestamps { text: String },
-    ProviderError { kind: String, message: String },
+    SessionStarted {
+        session_id: String,
+    },
+    Partial {
+        text: String,
+    },
+    Committed {
+        text: String,
+    },
+    /// `last_word_end` is the end of the last word in seconds, when the
+    /// provider sent word timings.
+    CommittedWithTimestamps {
+        text: String,
+        last_word_end: Option<f64>,
+    },
+    ProviderError {
+        kind: String,
+        message: String,
+    },
     Unknown,
 }
 
@@ -300,6 +348,21 @@ struct SessionStartedPayload {
 #[derive(Debug, Deserialize)]
 struct TranscriptPayload {
     text: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct TimestampedPayload {
+    text: String,
+    #[serde(default)]
+    words: Option<Vec<WordTiming>>,
+}
+
+#[derive(Debug, Deserialize)]
+struct WordTiming {
+    #[serde(default)]
+    end: Option<f64>,
+    #[serde(rename = "type", default)]
+    kind: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -368,9 +431,20 @@ fn parse_wire_message(payload: &str, api_key: &str) -> Result<WireMessage, Trans
             Ok(WireMessage::Committed { text: parsed.text })
         }
         "committed_transcript_with_timestamps" => {
-            let parsed: TranscriptPayload =
+            let parsed: TimestampedPayload =
                 parse_payload(&value, "committed_transcript_with_timestamps", api_key)?;
-            Ok(WireMessage::CommittedWithTimestamps { text: parsed.text })
+            let last_word_end = parsed
+                .words
+                .unwrap_or_default()
+                .iter()
+                .filter(|word| word.kind.as_deref() != Some("spacing"))
+                .filter_map(|word| word.end)
+                .filter(|end| end.is_finite())
+                .reduce(f64::max);
+            Ok(WireMessage::CommittedWithTimestamps {
+                text: parsed.text,
+                last_word_end,
+            })
         }
         message_type if PROVIDER_ERROR_EVENTS.contains(&message_type) => {
             let parsed: ProviderErrorPayload = parse_payload(&value, message_type, api_key)?;
@@ -592,6 +666,9 @@ fn common_prefix_char_count(left: &str, right: &str) -> usize {
 struct ProcessedIncoming {
     events: Vec<StreamingEvent>,
     committed: bool,
+    /// `Some` for word timings that follow a committed transcript, holding
+    /// the end of its last word if the provider sent one.
+    word_timings: Option<Option<f64>>,
 }
 
 fn process_incoming_text(
@@ -613,9 +690,14 @@ fn process_message(
     }
 
     let committed = matches!(message, WireMessage::Committed { .. });
+    let word_timings = match &message {
+        WireMessage::CommittedWithTimestamps { last_word_end, .. } => Some(*last_word_end),
+        _ => None,
+    };
     Ok(ProcessedIncoming {
         events: reconciler.process(message),
         committed,
+        word_timings,
     })
 }
 
@@ -641,6 +723,7 @@ fn process_drain_text(
             return Ok(ProcessedIncoming {
                 events: Vec::new(),
                 committed: false,
+                word_timings: None,
             });
         }
     }
@@ -689,6 +772,9 @@ async fn deliver_drain_text(
     if processed.committed {
         lifecycle.note_committed();
     }
+    if let Some(last_word_end) = processed.word_timings {
+        lifecycle.note_word_timings(last_word_end);
+    }
     Ok(())
 }
 
@@ -706,26 +792,43 @@ fn is_new_speech(partial: &str, last_committed: &str) -> bool {
     !partial.is_empty() && partial != words(last_committed)
 }
 
+/// Why the first committed transcript after the stop's commit may not be
+/// its answer. The protocol carries no request ID, so a commit the provider
+/// made on its own just before the stop can answer first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Ambiguity {
+    /// Only the stop's commit can be answered.
+    None,
+    /// VAD commits are on and speech was open at the stop: a VAD commit may
+    /// be in flight. Word timings can settle it.
+    VadInFlight,
+    /// Enough audio went without a commit that the provider may have
+    /// committed on its own.
+    LongSegment,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SessionPhase {
     Connecting,
     AwaitingSession,
     Streaming,
     FinalizingCommit,
-    /// The stop's commit went out and no final has answered it yet. With
-    /// `first_final_ambiguous`, the first final may answer a VAD commit that
-    /// was in flight instead, with the stop's own final still to come.
+    /// The stop's commit went out and no final has answered it yet.
     DrainingAwaitingFinal {
-        first_final_ambiguous: bool,
+        ambiguity: Ambiguity,
     },
-    /// A final answered and the provider has reported no new speech since.
-    /// The drain ends if it stays quiet until `quiet_until`.
-    DrainingFinalConfirmed {
+    /// A final arrived that may have answered a provider commit, with the
+    /// stop's own final still to come. The drain ends if it stays quiet until
+    /// `quiet_until`, or as soon as the question is settled.
+    DrainingFinalUnsettled {
+        ambiguity: Ambiguity,
         quiet_until: tokio::time::Instant,
     },
     /// After a final, the provider reported speech it has not committed. The
     /// stop's commit covers it, so its final is still outstanding.
     DrainingSpeechOutstanding,
+    /// The stop's commit is answered and everything spoken is final.
+    DrainComplete,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -755,20 +858,36 @@ enum SessionDecision {
 #[derive(Debug)]
 struct RealtimeLifecycle {
     phase: SessionPhase,
-    /// The provider also commits on its own VAD.
-    vad_commits: bool,
+    /// The provider's VAD silence threshold in seconds, when it also commits
+    /// on its own VAD.
+    vad_silence_secs: Option<f64>,
+    /// Seconds of audio the stop's commit closes.
+    stop_audio_secs: f64,
+    /// Whether enough audio went uncommitted at the stop for the provider to
+    /// have committed on its own.
+    long_segment: bool,
 }
 
 impl RealtimeLifecycle {
     fn new() -> Self {
         Self {
             phase: SessionPhase::Connecting,
-            vad_commits: false,
+            vad_silence_secs: None,
+            stop_audio_secs: 0.0,
+            long_segment: false,
         }
     }
 
-    fn with_vad_commits(mut self, vad_commits: bool) -> Self {
-        self.vad_commits = vad_commits;
+    /// VAD commits with the default silence threshold, for tests.
+    #[cfg(test)]
+    fn with_vad_commits(self, vad_commits: bool) -> Self {
+        self.with_vad_silence(vad_commits.then_some(f64::from(
+            ElevenLabsConfig::default().vad_silence_threshold_secs,
+        )))
+    }
+
+    fn with_vad_silence(mut self, vad_silence_secs: Option<f64>) -> Self {
+        self.vad_silence_secs = vad_silence_secs;
         self
     }
 
@@ -784,46 +903,103 @@ impl RealtimeLifecycle {
         self.phase = SessionPhase::FinalizingCommit;
     }
 
-    /// The stop's commit went out. The protocol does not say which commit a
-    /// committed transcript answers, so with VAD commits and speech still
-    /// open, the first final may answer a VAD commit that was in flight.
-    fn explicit_commit_sent(&mut self, speech_open: bool) {
-        self.phase = SessionPhase::DrainingAwaitingFinal {
-            first_final_ambiguous: self.vad_commits && speech_open,
-        };
+    /// Where the stop's commit falls: the seconds of audio it closes, and
+    /// whether the audio since the last commit is long enough for the
+    /// provider to have committed on its own.
+    fn note_stop_audio(&mut self, audio_secs: f64, secs_since_commit: f64) {
+        self.stop_audio_secs = audio_secs;
+        self.long_segment = secs_since_commit >= LONG_SEGMENT_SECS;
     }
 
-    /// A committed transcript arrived. After the stop's commit it confirms a
-    /// final, and the provider must then stay quiet for a while before the
-    /// drain ends: longer after an ambiguous first final, so a slow answer to
-    /// the stop's own commit is not dropped. Returns whether it confirmed one.
+    /// The stop's commit went out. The protocol does not say which commit a
+    /// committed transcript answers, so with VAD commits and speech still
+    /// open, or a long uncommitted segment, the first final may answer a
+    /// commit the provider made on its own.
+    fn explicit_commit_sent(&mut self, speech_open: bool) {
+        let ambiguity = if self.vad_silence_secs.is_some() && speech_open {
+            Ambiguity::VadInFlight
+        } else if self.long_segment {
+            Ambiguity::LongSegment
+        } else {
+            Ambiguity::None
+        };
+        self.phase = SessionPhase::DrainingAwaitingFinal { ambiguity };
+    }
+
+    /// A committed transcript arrived, and the daemon has it. After the
+    /// stop's commit it confirms a final. Unless another commit can answer
+    /// first, that final is the stop's answer: everything sent is final and
+    /// the drain completes at once. Otherwise the drain waits for the
+    /// question to settle. Returns whether it confirmed one.
     fn note_committed(&mut self) -> bool {
-        let quiet_period = match self.phase {
+        self.phase = match self.phase {
             SessionPhase::DrainingAwaitingFinal {
-                first_final_ambiguous: true,
-            } => AMBIGUOUS_FINAL_QUIET_PERIOD,
-            SessionPhase::DrainingAwaitingFinal { .. }
-            | SessionPhase::DrainingFinalConfirmed { .. }
-            | SessionPhase::DrainingSpeechOutstanding => POST_FINAL_QUIET_PERIOD,
+                ambiguity: Ambiguity::None,
+            } => SessionPhase::DrainComplete,
+            SessionPhase::DrainingAwaitingFinal { ambiguity } => {
+                SessionPhase::DrainingFinalUnsettled {
+                    ambiguity,
+                    quiet_until: tokio::time::Instant::now() + AMBIGUOUS_FINAL_QUIET_PERIOD,
+                }
+            }
+            // A second final after an unsettled one, or the final for speech
+            // reported after one, answers the stop's commit: at most one
+            // provider commit can answer before it.
+            SessionPhase::DrainingFinalUnsettled { .. }
+            | SessionPhase::DrainingSpeechOutstanding
+            | SessionPhase::DrainComplete => SessionPhase::DrainComplete,
             _ => return false,
         };
-        self.phase = SessionPhase::DrainingFinalConfirmed {
-            quiet_until: tokio::time::Instant::now() + quiet_period,
-        };
         true
+    }
+
+    /// Word timings for the last final arrived. A VAD commit needs the
+    /// provider's silence threshold of quiet after the last word, so when
+    /// the audio the stop's commit closes leaves no room for that silence
+    /// and then more speech, the final covers everything sent: either it
+    /// answered the stop's commit, or a VAD commit with nothing spoken
+    /// after it.
+    fn note_word_timings(&mut self, last_word_end: Option<f64>) {
+        let SessionPhase::DrainingFinalUnsettled {
+            ambiguity: Ambiguity::VadInFlight,
+            ..
+        } = self.phase
+        else {
+            return;
+        };
+        let (Some(silence), Some(word_end)) = (self.vad_silence_secs, last_word_end) else {
+            return;
+        };
+        // A word ending after the audio sent means timings measured some
+        // other way: nothing can be concluded.
+        if word_end > self.stop_audio_secs + VAD_TIMING_MARGIN_SECS {
+            return;
+        }
+        let gap = self.stop_audio_secs - word_end;
+        if gap < silence - VAD_TIMING_MARGIN_SECS + MIN_SPEECH_SECS {
+            self.phase = SessionPhase::DrainComplete;
+        }
     }
 
     /// Whether a final answered the stop's commit.
     fn final_received(&self) -> bool {
         matches!(
             self.phase,
-            SessionPhase::DrainingFinalConfirmed { .. } | SessionPhase::DrainingSpeechOutstanding
+            SessionPhase::DrainingFinalUnsettled { .. }
+                | SessionPhase::DrainingSpeechOutstanding
+                | SessionPhase::DrainComplete
         )
+    }
+
+    /// Whether the drain is over: the stop's final is in and nothing spoken
+    /// can still be outstanding.
+    fn drain_complete(&self) -> bool {
+        self.phase == SessionPhase::DrainComplete
     }
 
     /// The provider reported new speech after a final: its final is due.
     fn note_speech_after_final(&mut self) {
-        if self.final_received() {
+        if matches!(self.phase, SessionPhase::DrainingFinalUnsettled { .. }) {
             self.phase = SessionPhase::DrainingSpeechOutstanding;
         }
     }
@@ -831,7 +1007,7 @@ impl RealtimeLifecycle {
     /// When the drain ends if the provider stays quiet.
     fn quiet_deadline(&self) -> Option<tokio::time::Instant> {
         match self.phase {
-            SessionPhase::DrainingFinalConfirmed { quiet_until } => Some(quiet_until),
+            SessionPhase::DrainingFinalUnsettled { quiet_until, .. } => Some(quiet_until),
             _ => None,
         }
     }
@@ -841,11 +1017,15 @@ impl RealtimeLifecycle {
             SessionSignal::Cancelled => SessionDecision::EndCleanly,
             SessionSignal::FatalError => SessionDecision::Fail(SessionFailure::FatalError),
             SessionSignal::SocketClosed => match self.phase {
-                SessionPhase::DrainingFinalConfirmed { .. } => SessionDecision::EndCleanly,
+                SessionPhase::DrainingFinalUnsettled { .. } | SessionPhase::DrainComplete => {
+                    SessionDecision::EndCleanly
+                }
                 _ => SessionDecision::Fail(SessionFailure::SocketClosedBeforeFinal),
             },
             SessionSignal::QuietPeriodElapsed => match self.phase {
-                SessionPhase::DrainingFinalConfirmed { .. } => SessionDecision::EndCleanly,
+                SessionPhase::DrainingFinalUnsettled { .. } | SessionPhase::DrainComplete => {
+                    SessionDecision::EndCleanly
+                }
                 _ => SessionDecision::Continue,
             },
             SessionSignal::DrainDeadlineElapsed => match self.phase {
@@ -855,7 +1035,9 @@ impl RealtimeLifecycle {
                 SessionPhase::DrainingSpeechOutstanding => {
                     SessionDecision::Fail(SessionFailure::SpeechUncommittedAtDeadline)
                 }
-                SessionPhase::DrainingFinalConfirmed { .. } => SessionDecision::EndCleanly,
+                SessionPhase::DrainingFinalUnsettled { .. } | SessionPhase::DrainComplete => {
+                    SessionDecision::EndCleanly
+                }
                 _ => SessionDecision::Continue,
             },
         }
@@ -1131,12 +1313,12 @@ async fn run_streaming_session(
     request: Request<()>,
     api_key: &str,
     type_partials: bool,
-    vad_commits: bool,
+    vad_silence_secs: Option<f64>,
     mut samples_rx: mpsc::Receiver<Vec<f32>>,
     events_tx: &mpsc::Sender<StreamingEvent>,
     cancel_rx: oneshot::Receiver<()>,
 ) -> SessionExit {
-    let mut lifecycle = RealtimeLifecycle::new().with_vad_commits(vad_commits);
+    let mut lifecycle = RealtimeLifecycle::new().with_vad_silence(vad_silence_secs);
     let mut cancel = CancelSignal::new(cancel_rx);
     let mut pre_session = PreSessionAudioBuffer::default();
     let mut samples_closed = false;
@@ -1199,9 +1381,16 @@ async fn run_streaming_session(
     )
     .await;
 
+    // Close in the background: the session's end, and with it the typing
+    // of its last phrase, must not wait on the provider's side of the close.
+    // The daemon aborts this task once it has `Ended`, so the close runs as
+    // a task of its own.
     if should_attempt_close(&exit) {
-        let _ =
-            tokio::time::timeout(WEBSOCKET_CLOSE_TIMEOUT, write.send(Message::Close(None))).await;
+        tokio::spawn(async move {
+            let _ = tokio::time::timeout(WEBSOCKET_CLOSE_TIMEOUT, write.send(Message::Close(None)))
+                .await;
+            drop(read);
+        });
     }
     exit
 }
@@ -1383,6 +1572,9 @@ where
                                 Ok(processed) => processed,
                                 Err(error) => return fatal_exit(lifecycle, error),
                             };
+                            if processed.committed {
+                                encoder.note_commit_received();
+                            }
                             match emit_streaming_events(events_tx, processed.events, cancel).await {
                                 AsyncDelivery::Delivered => {}
                                 AsyncDelivery::Cancelled => return cancelled_exit(lifecycle),
@@ -1461,6 +1653,7 @@ where
     R: futures_util::Stream<Item = Result<Message, WebSocketError>> + Unpin,
 {
     lifecycle.begin_finalization();
+    lifecycle.note_stop_audio(encoder.audio_secs(), encoder.secs_since_commit());
     let drain_deadline = tokio::time::Instant::now() + FINAL_DRAIN_TIMEOUT;
     let mut messages = match encoder.finish() {
         Ok(messages) => messages,
@@ -1507,6 +1700,11 @@ where
         return exit;
     }
     loop {
+        // The stop's final is with the daemon: end now, so it is delivered
+        // without waiting for anything else the provider might still send.
+        if lifecycle.drain_complete() {
+            return SessionExit::Clean;
+        }
         let current_quiet_deadline = lifecycle.quiet_deadline();
         let quiet_timer = async move {
             match current_quiet_deadline {
@@ -1941,6 +2139,85 @@ mod tests {
         assert_eq!(seen.commits, 1, "one explicit commit when the input closes");
     }
 
+    /// The stop's final ends the stream as soon as it arrives: no quiet
+    /// period, and no wait for the provider's side of the close, which runs
+    /// afterwards. The fake never closes on its own.
+    // tungstenite's handshake callback signature returns its large
+    // `ErrorResponse`; not ours to shrink.
+    #[allow(clippy::result_large_err)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_stop_final_ends_the_stream_without_waiting() {
+        use crate::config::ElevenLabsMode;
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let host = listener.local_addr().unwrap().to_string();
+        let (closed_tx, closed_rx) = oneshot::channel::<()>();
+        tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+            ws.send(Message::Text(
+                r#"{"message_type":"session_started","session_id":"s1","config":{}}"#.into(),
+            ))
+            .await
+            .unwrap();
+            while let Some(Ok(message)) = ws.next().await {
+                match message {
+                    Message::Text(text) if text.contains(r#""commit":true"#) => {
+                        ws.send(Message::Text(
+                            r#"{"message_type":"committed_transcript","text":"hello"}"#.into(),
+                        ))
+                        .await
+                        .unwrap();
+                    }
+                    Message::Close(_) => {
+                        let _ = closed_tx.send(());
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+        });
+
+        let _origin = super::super::test_origin::set(host);
+        let config = ElevenLabsConfig {
+            mode: ElevenLabsMode::Realtime,
+            commit_strategy: ElevenLabsCommitStrategy::Manual,
+            ..ElevenLabsConfig::default()
+        };
+        let transcriber =
+            ElevenLabsTranscriber::with_api_key(&config, API_KEY.to_string()).unwrap();
+        let (samples_tx, samples_rx) = mpsc::channel(8);
+        let mut handle = transcriber.start_stream(samples_rx).unwrap();
+        samples_tx.send(vec![0.25; 1_600]).await.unwrap();
+        // Let the session start before the stop.
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let stopped = std::time::Instant::now();
+        drop(samples_tx);
+
+        let mut finals = String::new();
+        loop {
+            let event = tokio::time::timeout(Duration::from_secs(5), handle.events.recv())
+                .await
+                .expect("the stream ends")
+                .expect("Ended before the channel closes");
+            match event {
+                StreamingEvent::Final { text, .. } => finals.push_str(&text),
+                StreamingEvent::Error(error) => panic!("stream error: {error}"),
+                StreamingEvent::Ended => break,
+                _ => {}
+            }
+        }
+        let to_ended = stopped.elapsed();
+        assert_eq!(finals, "hello");
+        // Before, a final waited out a one-second quiet period and then the
+        // close. On loopback the whole stop takes a few milliseconds.
+        assert!(to_ended < Duration::from_millis(500), "{to_ended:?}");
+        tokio::time::timeout(Duration::from_secs(2), closed_rx)
+            .await
+            .expect("the socket is still closed, in the background")
+            .unwrap();
+    }
+
     /// Only partials mode types partials it later revises, so only it asks
     /// the daemon to end the session when one misses the cursor, and names
     /// the setting that turns that off.
@@ -2167,6 +2444,7 @@ mod tests {
             let expected_query = BTreeMap::from([
                 ("audio_format".to_string(), "pcm_16000".to_string()),
                 ("commit_strategy".to_string(), "vad".to_string()),
+                ("include_timestamps".to_string(), "true".to_string()),
                 ("language_code".to_string(), "en".to_string()),
                 ("min_silence_duration_ms".to_string(), "100".to_string()),
                 ("min_speech_duration_ms".to_string(), "100".to_string()),
@@ -2337,6 +2615,7 @@ mod tests {
                 }"#,
                 WireMessage::CommittedWithTimestamps {
                     text: "hello world".to_string(),
+                    last_word_end: Some(0.9),
                 },
             ),
             (
@@ -2763,6 +3042,7 @@ mod tests {
                 },
                 WireMessage::CommittedWithTimestamps {
                     text: "one transcript".to_string(),
+                    last_word_end: None,
                 },
             ],
         );
@@ -3072,7 +3352,7 @@ mod tests {
                 EventView::Final(String::new(), 0),
             ]
         );
-        assert!(lifecycle.quiet_deadline().is_some());
+        assert!(lifecycle.drain_complete());
         assert_eq!(
             (reconciler.typed_partial.as_str(), reconciler.segment_id),
             ("", 1)
@@ -3132,7 +3412,7 @@ mod tests {
         assert_eq!(
             lifecycle.phase,
             SessionPhase::DrainingAwaitingFinal {
-                first_final_ambiguous: false
+                ambiguity: Ambiguity::None
             }
         );
         assert_eq!(
@@ -3155,7 +3435,7 @@ mod tests {
         .await
         .unwrap();
 
-        assert!(lifecycle.quiet_deadline().is_some());
+        assert!(lifecycle.drain_complete());
         assert!(matches!(
             events_rx.recv().await,
             Some(StreamingEvent::Final { text, .. }) if text == "done"
@@ -3197,6 +3477,12 @@ mod tests {
                 r#"{"message_type":"session_started","session_id":"s"}"#,
             ))
             .unwrap();
+        // Speech still open at the stop, with VAD commits on.
+        server_tx
+            .send(text(
+                r#"{"message_type":"partial_transcript","text":"first"}"#,
+            ))
+            .unwrap();
         let server = tokio::spawn(async move {
             commit_rx.recv().await.unwrap();
             server_tx
@@ -3223,7 +3509,7 @@ mod tests {
         drop(samples_tx);
         let (events_tx, mut events_rx) = mpsc::channel(16);
         let (_cancel_tx, cancel_rx) = oneshot::channel();
-        let mut lifecycle = RealtimeLifecycle::new();
+        let mut lifecycle = RealtimeLifecycle::new().with_vad_commits(true);
         lifecycle.connected();
         let exit = run_connected_session(
             &mut write,
@@ -3299,6 +3585,27 @@ mod tests {
         before_commit: &[&str],
         after_commit: &[(u64, &str)],
     ) -> (Vec<StreamingEvent>, SessionExit, Duration) {
+        drain_events_after_audio(
+            0,
+            type_partials,
+            vad_commits,
+            queue,
+            before_commit,
+            after_commit,
+        )
+        .await
+    }
+
+    /// `drain_events_against_script` after `audio_samples` of silence were
+    /// sent, so the stop's commit closes that much audio.
+    async fn drain_events_after_audio(
+        audio_samples: usize,
+        type_partials: bool,
+        vad_commits: bool,
+        queue: DaemonQueue,
+        before_commit: &[&str],
+        after_commit: &[(u64, &str)],
+    ) -> (Vec<StreamingEvent>, SessionExit, Duration) {
         let (server_tx, mut server_rx) = mpsc::unbounded_channel::<Message>();
         let mut read = Box::pin(futures_util::stream::poll_fn(move |cx| {
             server_rx.poll_recv(cx).map(|message| message.map(Ok))
@@ -3349,6 +3656,10 @@ mod tests {
         let (_cancel_tx, cancel_rx) = oneshot::channel();
         let mut lifecycle = RealtimeLifecycle::new().with_vad_commits(vad_commits);
         lifecycle.connected();
+        let mut pre_session = PreSessionAudioBuffer::default();
+        if audio_samples > 0 {
+            pre_session.push(vec![0.0; audio_samples]).unwrap();
+        }
         let started = tokio::time::Instant::now();
         let exit = run_connected_session(
             &mut write,
@@ -3358,7 +3669,7 @@ mod tests {
             &mut samples_rx,
             &events_tx,
             &mut CancelSignal::new(cancel_rx),
-            PreSessionAudioBuffer::default(),
+            pre_session,
             true,
             tokio::time::Instant::now() + SESSION_START_TIMEOUT,
             &mut lifecycle,
@@ -3431,33 +3742,166 @@ mod tests {
         assert_eq!(finals, ["first", " second"]);
     }
 
-    /// Where the first final cannot have answered a VAD commit, the drain
-    /// still ends one quiet period after it.
+    /// Word timings for `text`, whose last word ends at `end` seconds.
+    fn timings_json(text: &str, end: f64) -> String {
+        format!(
+            r#"{{"message_type":"committed_transcript_with_timestamps","text":"{text}","language_code":"en","words":[{{"text":"{text}","start":{start},"end":{end},"type":"word"}}]}}"#,
+            start = (end - 0.3).max(0.0)
+        )
+    }
+
+    /// Two seconds of audio at 16 kHz.
+    const TWO_SECONDS: usize = 32_000;
+
+    /// A commit the provider sends after the stop's answer cannot carry new
+    /// speech: the stop's commit closed all the audio sent. The drain does
+    /// not wait for it, and it is never typed a second time.
     #[tokio::test(start_paused = true)]
-    async fn an_unambiguous_final_ends_the_drain_after_one_quiet_period() {
+    async fn a_late_commit_after_the_stops_answer_is_not_waited_for_or_typed_twice() {
+        let (finals, exit, elapsed) = drain_against_script(
+            false,
+            &[PARTIAL_FIRST],
+            &[(0, COMMITTED_FIRST), (200, COMMITTED_FIRST)],
+        )
+        .await;
+        assert!(matches!(exit, SessionExit::Clean), "{exit:?}");
+        assert_eq!(finals, ["first"]);
+        assert_eq!(elapsed, Duration::ZERO);
+    }
+
+    /// After a final that may have answered a VAD commit, a later commit is
+    /// the stop's own answer. It is delivered and ends the drain as it
+    /// arrives, with no quiet period after it.
+    #[tokio::test(start_paused = true)]
+    async fn a_late_extra_commit_after_an_unsettled_final_is_delivered_at_once() {
+        let (finals, exit, elapsed) = drain_against_script(
+            true,
+            &[PARTIAL_FIRST],
+            &[(0, COMMITTED_FIRST), (400, COMMITTED_SECOND)],
+        )
+        .await;
+        assert!(matches!(exit, SessionExit::Clean), "{exit:?}");
+        assert_eq!(finals, ["first", " second"]);
+        assert_eq!(elapsed, Duration::from_millis(400));
+    }
+
+    /// With VAD commits and speech open at the stop, the first final's word
+    /// timings settle whether it covers everything sent. A last word that
+    /// ends 0.4 s before the end of the audio leaves no room for the VAD's
+    /// 1.5 s of silence and more speech after it, so the drain ends at
+    /// once. One that ends 1.7 s before leaves room, so the drain waits.
+    #[tokio::test(start_paused = true)]
+    async fn word_timings_settle_an_ambiguous_final() {
+        let settled = timings_json("first", 1.6);
+        let (events, exit, elapsed) = drain_events_after_audio(
+            TWO_SECONDS,
+            false,
+            true,
+            DaemonQueue::Draining,
+            &[PARTIAL_FIRST],
+            &[(0, COMMITTED_FIRST), (0, &settled)],
+        )
+        .await;
+        assert!(matches!(exit, SessionExit::Clean), "{exit:?}");
+        assert_eq!(text_after_stop(&events), "first");
+        assert_eq!(elapsed, Duration::ZERO);
+
+        let unsettled = timings_json("first", 0.3);
+        let (events, exit, elapsed) = drain_events_after_audio(
+            TWO_SECONDS,
+            false,
+            true,
+            DaemonQueue::Draining,
+            &[PARTIAL_FIRST],
+            &[
+                (0, COMMITTED_FIRST),
+                (0, &unsettled),
+                (900, COMMITTED_SECOND),
+            ],
+        )
+        .await;
+        assert!(matches!(exit, SessionExit::Clean), "{exit:?}");
+        assert_eq!(text_after_stop(&events), "first second");
+        assert_eq!(elapsed, Duration::from_millis(900));
+
+        let (_, exit, elapsed) = drain_events_after_audio(
+            TWO_SECONDS,
+            false,
+            true,
+            DaemonQueue::Draining,
+            &[PARTIAL_FIRST],
+            &[(0, COMMITTED_FIRST), (0, &unsettled)],
+        )
+        .await;
+        assert!(matches!(exit, SessionExit::Clean), "{exit:?}");
+        assert_eq!(elapsed, AMBIGUOUS_FINAL_QUIET_PERIOD);
+    }
+
+    /// Timings settle only a possible VAD commit in flight, and only when
+    /// they can be trusted.
+    #[test]
+    fn word_timings_settle_only_what_they_can() {
+        let unsettled = |vad_commits: bool, open: bool, secs_since_commit: f64| {
+            let mut lifecycle = RealtimeLifecycle::new().with_vad_commits(vad_commits);
+            lifecycle.connected();
+            lifecycle.session_started();
+            lifecycle.begin_finalization();
+            lifecycle.note_stop_audio(5.0, secs_since_commit);
+            lifecycle.explicit_commit_sent(open);
+            assert!(lifecycle.note_committed());
+            lifecycle
+        };
+
+        let mut close_to_the_end = unsettled(true, true, 5.0);
+        assert!(!close_to_the_end.drain_complete());
+        close_to_the_end.note_word_timings(Some(4.6));
+        assert!(close_to_the_end.drain_complete());
+
+        for word_end in [None, Some(3.0), Some(9.0)] {
+            let mut lifecycle = unsettled(true, true, 5.0);
+            lifecycle.note_word_timings(word_end);
+            assert!(!lifecycle.drain_complete(), "{word_end:?}");
+            assert!(lifecycle.quiet_deadline().is_some(), "{word_end:?}");
+        }
+
+        // A long segment without VAD: the provider may have committed on
+        // its own, and its commits need no silence, so timings settle
+        // nothing and the drain waits.
+        let mut long = unsettled(false, true, LONG_SEGMENT_SECS);
+        long.note_word_timings(Some(4.9));
+        assert!(!long.drain_complete());
+
+        // Neither: the first final is the stop's answer.
+        let plain = unsettled(false, true, 5.0);
+        assert!(plain.drain_complete());
+    }
+
+    /// Where the first final cannot have answered another commit, it is the
+    /// stop's answer: the drain ends the moment it arrives, with no quiet
+    /// period before the daemon gets to type it.
+    #[tokio::test(start_paused = true)]
+    async fn an_unambiguous_final_ends_the_drain_at_once() {
         for (vad_commits, before_commit) in [(false, &[PARTIAL_FIRST][..]), (true, &[][..])] {
             let (finals, exit, elapsed) =
                 drain_against_script(vad_commits, before_commit, &[(200, COMMITTED_FIRST)]).await;
             assert!(matches!(exit, SessionExit::Clean), "{exit:?}");
             assert_eq!(finals, ["first"]);
-            assert_eq!(
-                elapsed,
-                Duration::from_millis(200) + POST_FINAL_QUIET_PERIOD
-            );
+            assert_eq!(elapsed, Duration::from_millis(200));
         }
     }
 
-    /// A stale echo of the committed text is not new speech.
+    /// A stale echo of the committed text is not new speech: after a final
+    /// that may have answered a VAD commit, it does not extend the wait.
     #[tokio::test(start_paused = true)]
     async fn an_echo_of_the_final_does_not_hold_the_drain_open() {
         let (finals, _, elapsed) = drain_against_script(
-            false,
+            true,
             &[PARTIAL_FIRST],
             &[(0, COMMITTED_FIRST), (100, PARTIAL_FIRST)],
         )
         .await;
         assert_eq!(finals, ["first"]);
-        assert_eq!(elapsed, POST_FINAL_QUIET_PERIOD);
+        assert_eq!(elapsed, AMBIGUOUS_FINAL_QUIET_PERIOD);
     }
 
     fn partial_json(text: &str) -> String {
@@ -3469,11 +3913,11 @@ mod tests {
     }
 
     /// An echo that differs from the final only in case and punctuation is
-    /// still an echo: the drain ends one quiet period after the final.
+    /// still an echo: it does not extend the wait after the final.
     #[tokio::test(start_paused = true)]
     async fn an_echo_in_another_case_does_not_hold_the_drain_open() {
         let (finals, exit, elapsed) = drain_against_script(
-            false,
+            true,
             &[&partial_json("Hello")],
             &[
                 (0, &committed_json("Hello.")),
@@ -3483,7 +3927,7 @@ mod tests {
         .await;
         assert!(matches!(exit, SessionExit::Clean), "{exit:?}");
         assert_eq!(finals, ["Hello."]);
-        assert_eq!(elapsed, POST_FINAL_QUIET_PERIOD);
+        assert_eq!(elapsed, AMBIGUOUS_FINAL_QUIET_PERIOD);
     }
 
     /// New speech after the final whose commit never comes is not a clean
@@ -3495,7 +3939,7 @@ mod tests {
         for type_partials in [false, true] {
             let (events, exit, elapsed) = drain_events_against_script(
                 type_partials,
-                false,
+                true,
                 DaemonQueue::Draining,
                 &[PARTIAL_FIRST],
                 &[(0, COMMITTED_FIRST), (100, PARTIAL_SECOND)],
@@ -3590,7 +4034,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_phrase_that_starts_like_the_final_is_new_speech() {
         let (finals, exit, _) = drain_against_script(
-            false,
+            true,
             &[&partial_json("turn left")],
             &[
                 (0, &committed_json("turn left")),
