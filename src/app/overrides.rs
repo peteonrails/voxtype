@@ -424,6 +424,12 @@ pub(crate) fn apply_cli_overrides(config: &mut config::Config, cli: &Cli) -> Opt
             .get_or_insert_with(config::AssemblyAiConfig::default)
             .endpoint = endpoint.clone();
     }
+    if let Some(secs) = cli.assemblyai_timeout_secs {
+        config
+            .assemblyai
+            .get_or_insert_with(config::AssemblyAiConfig::default)
+            .timeout_secs = secs;
+    }
     if let Some(ref prompt) = cli.assemblyai_stt_prompt {
         config
             .assemblyai

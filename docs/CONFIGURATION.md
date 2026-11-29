@@ -2898,9 +2898,9 @@ Profile vocabulary (`[profiles.<name>.vocabulary]`) is sent as `keyterms_prompt`
 The key never goes in `config.toml`. Voxtype reads it from `VOXTYPE_ASSEMBLYAI_API_KEY`, `ASSEMBLYAI_API_KEY`, the file named by `api_key_file`, the systemd credential `voxtype-assemblyai-api-key`, or the default key file `~/.config/voxtype/keys/assemblyai`, in that order. See [Cloud engine API keys](#cloud-engine-api-keys).
 
 ```bash
-mkdir -p ~/.config/voxtype/keys
-install -m 600 /dev/null ~/.config/voxtype/keys/assemblyai
-$EDITOR ~/.config/voxtype/keys/assemblyai        # paste the key, save
+KEY_FILE="${XDG_CONFIG_HOME:-$HOME/.config}/voxtype/keys/assemblyai"
+install -d -m 700 "$(dirname "$KEY_FILE")"
+(umask 077; touch "$KEY_FILE") && $EDITOR "$KEY_FILE"   # paste the key, save
 voxtype config set engine assemblyai
 ```
 
