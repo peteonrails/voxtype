@@ -1202,6 +1202,20 @@ mod tests {
             }
         }
 
+        /// Wait briefly for a process killed via process-group signal to be
+        /// torn down by the kernel (SIGKILL delivery to non-child group
+        /// members is asynchronous after `kill(-pgid, SIGKILL)` returns).
+        fn wait_pid_gone(pid: i32) -> bool {
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while Instant::now() < deadline {
+                if !pid_alive(pid) {
+                    return true;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            !pid_alive(pid)
+        }
+
         fn read_pid(path: &Path) -> i32 {
             for _ in 0..100 {
                 if let Ok(s) = std::fs::read_to_string(path) {
@@ -1253,8 +1267,8 @@ mod tests {
 
             assert!(matches!(exit, PreviewExit::TimedOut), "{exit:?}");
             assert!(started.elapsed() < Duration::from_secs(10));
-            assert!(!pid_alive(read_pid(&leader)), "frontend still running");
-            assert!(!pid_alive(read_pid(&helper)), "helper process left behind");
+            assert!(wait_pid_gone(read_pid(&leader)), "frontend still running");
+            assert!(wait_pid_gone(read_pid(&helper)), "helper process left behind");
 
             // The frontend saw only the private locations.
             let env = std::fs::read_to_string(&env_dump).unwrap();
