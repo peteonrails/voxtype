@@ -1315,7 +1315,22 @@ yay -S dotool
 # dotool_xkb_layout = "de"  # German, French ("fr"), etc.
 ```
 
-**Solution 2:** Set up ydotool as your typing backend. Unlike dotool, ydotool requires a daemon to be running:
+**Solution 2 (KDE Plasma only):** Use kwtype, which types through KWin's own Fake Input protocol. It needs no uinput access or daemon, and it types umlauts and other characters outside your keyboard layout. It is opt-in, so name it in `driver_order`:
+
+```bash
+# Arch (AUR):
+yay -S kwtype-git
+# Other distributions: build it from https://github.com/Sporif/KWtype
+```
+
+```toml
+[output]
+driver_order = ["kwtype", "dotool", "clipboard"]
+```
+
+Install kwtype with its `kwtype.desktop` file (the meson install does this). KWin grants Fake Input only to programs that desktop file names, so a bare binary copied onto `PATH` fails with "Failed to authenticate fake input protoccol within timeout" (the typo is kwtype's own), and voxtype moves on to the next driver.
+
+**Solution 3:** Set up ydotool as your typing backend. Unlike dotool, ydotool requires a daemon to be running:
 
 ```bash
 # 1. Install ydotool
@@ -1351,7 +1366,7 @@ mode = "paste"      # Copies to clipboard, then simulates Ctrl+V
 | Hyprland | ✓ | ✓ | ✓ | wtype |
 | Sway | ✓ | ✓ | ✓ | wtype |
 | River | ✓ | ✓ | ✓ | wtype |
-| KDE Plasma (Wayland) | ✗ | ✓ | ✓ | dotool |
+| KDE Plasma (Wayland) | ✗ | ✓ | ✓ | dotool, or kwtype (opt-in) |
 | GNOME (Wayland) | ✗ | ✓ | ✓ | dotool |
 | X11 (any desktop) | ✗ | ✓ | ✓ | dotool |
 

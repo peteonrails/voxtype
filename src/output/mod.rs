@@ -36,6 +36,7 @@ pub mod fallback;
 pub mod focus;
 pub mod hyprland;
 // modifier_guard is evdev-based; macOS has its own osascript modifier handling.
+pub mod kwtype;
 #[cfg(target_os = "linux")]
 pub mod modifier_guard;
 #[cfg(target_os = "macos")]
@@ -306,7 +307,7 @@ pub trait TextOutput: Send + Sync {
     fn name(&self) -> &'static str;
 }
 
-/// Default driver order for type mode. New drivers (xdotool) are opt-in
+/// Default driver order for type mode. New drivers (xdotool, kwtype) are opt-in
 /// through `driver_order` and never added here, so an upgrade does not
 /// change which driver types a user's text.
 #[cfg(not(target_os = "macos"))]
@@ -358,6 +359,13 @@ fn create_driver_output(
             pre_type_delay_ms,
             config.auto_submit,
             config.append_text.clone(),
+        )),
+        OutputDriver::Kwtype => Box::new(kwtype::KwtypeOutput::new(
+            config.type_delay_ms,
+            pre_type_delay_ms,
+            config.auto_submit,
+            config.append_text.clone(),
+            config.shift_enter_newlines,
         )),
         OutputDriver::Ydotool => Box::new(ydotool::YdotoolOutput::new(
             config.type_delay_ms,
@@ -638,8 +646,10 @@ pub struct OutputOptions<'a> {
 /// keybindings when modifiers are held. Used to filter the chain when the
 /// modifier-release wait times out.
 fn is_keystroke_method(name: &str) -> bool {
-    matches!(name, "wtype" | "eitype" | "dotool" | "xdotool" | "ydotool")
-        || name.starts_with("paste")
+    matches!(
+        name,
+        "wtype" | "eitype" | "dotool" | "xdotool" | "kwtype" | "ydotool"
+    ) || name.starts_with("paste")
 }
 
 /// True when any method in the chain synthesizes keystrokes, so the
@@ -874,8 +884,9 @@ mod tests {
     /// types a user's text.
     #[cfg(not(target_os = "macos"))]
     #[test]
-    fn xdotool_is_opt_in_and_never_in_the_default_chain() {
+    fn opt_in_drivers_are_never_in_the_default_chain() {
         assert!(!DEFAULT_DRIVER_ORDER.contains(&OutputDriver::Xdotool));
+        assert!(!DEFAULT_DRIVER_ORDER.contains(&OutputDriver::Kwtype));
         assert_eq!(
             DEFAULT_DRIVER_ORDER,
             &[
@@ -896,6 +907,7 @@ mod tests {
         assert!(is_keystroke_method("dotool"));
         assert!(is_keystroke_method("ydotool"));
         assert!(is_keystroke_method("xdotool"));
+        assert!(is_keystroke_method("kwtype"));
         assert!(is_keystroke_method("paste (clipboard + keystroke)"));
         assert!(!is_keystroke_method("clipboard (wl-copy)"));
         assert!(!is_keystroke_method("clipboard (xclip/xsel)"));

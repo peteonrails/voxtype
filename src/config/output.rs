@@ -424,6 +424,8 @@ pub enum OutputDriver {
     Dotool,
     /// xdotool - X11 via XTEST, no daemon required
     Xdotool,
+    /// kwtype - KDE Plasma Wayland via KWin's Fake Input protocol
+    Kwtype,
     /// ydotool - Works on X11/Wayland/TTY, requires daemon
     Ydotool,
     /// Clipboard via wl-copy (Wayland)
@@ -450,6 +452,7 @@ impl std::fmt::Display for OutputDriver {
             OutputDriver::Eitype => write!(f, "eitype"),
             OutputDriver::Dotool => write!(f, "dotool"),
             OutputDriver::Xdotool => write!(f, "xdotool"),
+            OutputDriver::Kwtype => write!(f, "kwtype"),
             OutputDriver::Ydotool => write!(f, "ydotool"),
             OutputDriver::Clipboard => write!(f, "clipboard"),
             OutputDriver::Xclip => write!(f, "xclip"),
@@ -467,12 +470,13 @@ impl std::str::FromStr for OutputDriver {
             "eitype" => Ok(OutputDriver::Eitype),
             "dotool" => Ok(OutputDriver::Dotool),
             "xdotool" => Ok(OutputDriver::Xdotool),
+            "kwtype" => Ok(OutputDriver::Kwtype),
             "ydotool" => Ok(OutputDriver::Ydotool),
             "clipboard" => Ok(OutputDriver::Clipboard),
             "xclip" => Ok(OutputDriver::Xclip),
             "hyprland" => Ok(OutputDriver::Hyprland),
             _ => Err(format!(
-                "Unknown driver '{}'. Valid options: wtype, eitype, dotool, xdotool, ydotool, clipboard, xclip, hyprland",
+                "Unknown driver '{}'. Valid options: wtype, eitype, dotool, xdotool, kwtype, ydotool, clipboard, xclip, hyprland",
                 s
             )),
         }
@@ -571,6 +575,10 @@ mod tests {
             OutputDriver::Xdotool
         );
         assert_eq!(
+            "KWtype".parse::<OutputDriver>().unwrap(),
+            OutputDriver::Kwtype
+        );
+        assert_eq!(
             "ydotool".parse::<OutputDriver>().unwrap(),
             OutputDriver::Ydotool
         );
@@ -604,6 +612,7 @@ mod tests {
         assert_eq!(OutputDriver::Wtype.to_string(), "wtype");
         assert_eq!(OutputDriver::Dotool.to_string(), "dotool");
         assert_eq!(OutputDriver::Xdotool.to_string(), "xdotool");
+        assert_eq!(OutputDriver::Kwtype.to_string(), "kwtype");
         assert_eq!(OutputDriver::Ydotool.to_string(), "ydotool");
         assert_eq!(OutputDriver::Clipboard.to_string(), "clipboard");
         assert_eq!(OutputDriver::Xclip.to_string(), "xclip");
