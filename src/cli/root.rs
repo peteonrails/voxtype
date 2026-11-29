@@ -264,6 +264,27 @@ pub struct Cli {
     )]
     pub remote_endpoint: Option<String>,
 
+    /// Hosted provider preset for remote mode: fills in the endpoint, model
+    /// and API key variable (e.g. GROQ_API_KEY). Explicit --remote-* flags win
+    #[arg(
+        long,
+        value_name = "PROVIDER",
+        value_parser = ["groq", "openai", "together", "mistral"],
+        help_heading = "Whisper",
+        hide_short_help = true
+    )]
+    pub remote_provider: Option<String>,
+
+    /// Request path appended to the remote endpoint, for servers that don't
+    /// use the OpenAI paths (e.g. /inference for a stock whisper.cpp server)
+    #[arg(
+        long,
+        value_name = "PATH",
+        help_heading = "Whisper",
+        hide_short_help = true
+    )]
+    pub remote_path: Option<String>,
+
     /// Model name to send to remote server
     #[arg(
         long,
@@ -281,6 +302,35 @@ pub struct Cli {
         hide_short_help = true
     )]
     pub remote_api_key: Option<String>,
+
+    /// File holding the remote API key, so it stays out of config.toml and
+    /// shell history
+    #[arg(
+        long,
+        value_name = "FILE",
+        help_heading = "Whisper",
+        hide_short_help = true
+    )]
+    pub remote_api_key_file: Option<String>,
+
+    /// Timeout in seconds for remote transcription requests (default: 30)
+    #[arg(
+        long,
+        value_name = "SECS",
+        help_heading = "Whisper",
+        hide_short_help = true
+    )]
+    pub remote_timeout_secs: Option<u64>,
+
+    /// Send language=auto explicitly when language is "auto" (needed by
+    /// whisper.cpp's server, rejected by OpenAI)
+    #[arg(long, help_heading = "Whisper", hide_short_help = true)]
+    pub remote_send_auto_language: bool,
+
+    /// Transcribe locally with [whisper] model when the remote server is
+    /// unreachable (connection, timeout, 5xx, 408, 429), instead of failing
+    #[arg(long, help_heading = "Whisper", hide_short_help = true)]
+    pub remote_fallback: bool,
 
     // -- Soniox --
     /// API key for Soniox (or use SONIOX_API_KEY env var)

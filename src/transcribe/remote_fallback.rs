@@ -1,0 +1,411 @@
+//! Opt-in fallback from the remote backend to local Whisper (#843).
+//!
+//! With `[whisper] remote_fallback = true`, a recording whose remote request
+//! cannot reach a working server is transcribed locally with `[whisper]
+//! model` instead of being lost. The local model is loaded on the first
+//! fallback, not at startup, so a remote setup that never fails never pays
+//! for it in memory.
+//!
+//! What counts as unreachable is decided by [`RemoteTranscriber`]: transport
+//! failures (DNS, connection refused, TLS, timeouts), 5xx answers, and 408
+//! and 429. Other 4xx answers (a bad key, a wrong model or path) are
+//! configuration errors: falling back on them would hide the mistake behind
+//! working dictation, so they stay errors.
+//!
+//! The user is told once per outage: the first fallback posts a desktop
+//! notification, later ones only log, and the next successful remote request
+//! ends the outage so a later one is announced again.
+
+use super::remote::{RemoteFailure, RemoteTranscriber};
+use super::{TimedSegment, Transcriber};
+use crate::config::{WhisperConfig, WhisperMode};
+use crate::error::TranscribeError;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+
+/// Builds the local transcriber on first use.
+type LocalFactory =
+    Box<dyn Fn() -> Result<Box<dyn Transcriber>, TranscribeError> + Send + Sync + 'static>;
+
+/// Tells the user, once per outage, that the local model was used.
+type Notify = Arc<dyn Fn(&str, &str) + Send + Sync + 'static>;
+
+pub struct RemoteFallbackTranscriber {
+    remote: RemoteTranscriber,
+    make_local: LocalFactory,
+    local: Mutex<Option<Arc<dyn Transcriber>>>,
+    /// The latest vocabulary, replayed onto the local transcriber when it is
+    /// created after the vocabulary was set.
+    vocabulary: Mutex<Vec<String>>,
+    /// Set from the first fallback until a remote request succeeds again.
+    in_outage: AtomicBool,
+    notify: Notify,
+    local_model: String,
+}
+
+impl RemoteFallbackTranscriber {
+    /// Remote transcription with local Whisper (`config.model`) as the
+    /// fallback, announced with a desktop notification.
+    pub fn new(
+        config: &WhisperConfig,
+        config_path: Option<std::path::PathBuf>,
+    ) -> Result<Self, TranscribeError> {
+        let mut local_config = config.clone();
+        local_config.mode = Some(WhisperMode::Local);
+        local_config.backend = None;
+        let notify: Notify = Arc::new(crate::notification::send_sync);
+        Self::with_parts(
+            RemoteTranscriber::new(config)?,
+            config.model.clone(),
+            Box::new(move || {
+                super::create_transcriber_with_config_path(&local_config, config_path.clone())
+            }),
+            notify,
+        )
+    }
+
+    fn with_parts(
+        remote: RemoteTranscriber,
+        local_model: String,
+        make_local: LocalFactory,
+        notify: Notify,
+    ) -> Result<Self, TranscribeError> {
+        tracing::info!(
+            "Remote fallback enabled: local model '{}' is used when the remote server is unreachable",
+            local_model
+        );
+        Ok(Self {
+            remote,
+            make_local,
+            local: Mutex::new(None),
+            vocabulary: Mutex::new(Vec::new()),
+            in_outage: AtomicBool::new(false),
+            notify,
+            local_model,
+        })
+    }
+
+    /// The local transcriber, created on first use.
+    fn local(&self) -> Result<Arc<dyn Transcriber>, TranscribeError> {
+        let mut slot = self
+            .local
+            .lock()
+            .map_err(|_| TranscribeError::InitFailed("fallback lock poisoned".into()))?;
+        if let Some(local) = slot.as_ref() {
+            return Ok(local.clone());
+        }
+        tracing::info!(
+            "Loading local model '{}' for remote fallback",
+            self.local_model
+        );
+        let local: Arc<dyn Transcriber> = Arc::from((self.make_local)()?);
+        if let Ok(terms) = self.vocabulary.lock() {
+            if !terms.is_empty() {
+                local.set_vocabulary(&terms);
+            }
+        }
+        *slot = Some(local.clone());
+        Ok(local)
+    }
+
+    /// A remote request succeeded: end any outage.
+    fn reached(&self) {
+        if self.in_outage.swap(false, Ordering::SeqCst) {
+            tracing::info!("Remote transcription server reachable again");
+        }
+    }
+
+    /// The remote server could not be reached: log, announce the outage
+    /// once, and run `local` on the local transcriber.
+    fn fall_back<T>(
+        &self,
+        failure: TranscribeError,
+        local: impl FnOnce(&dyn Transcriber) -> Result<T, TranscribeError>,
+    ) -> Result<T, TranscribeError> {
+        tracing::warn!(
+            "Remote transcription unreachable ({}); using local model '{}'",
+            failure,
+            self.local_model
+        );
+        let transcriber = match self.local() {
+            Ok(t) => t,
+            Err(e) => {
+                tracing::error!("Remote fallback could not load the local model: {}", e);
+                // The remote failure is what the user needs to fix first.
+                return Err(failure);
+            }
+        };
+        let result = local(transcriber.as_ref())?;
+        if !self.in_outage.swap(true, Ordering::SeqCst) {
+            (self.notify)(
+                "Voxtype: remote transcription unreachable",
+                &format!(
+                    "Used the local model ({}) instead. Voxtype keeps trying the \
+                     remote server first and tells you again if a later outage starts.",
+                    self.local_model
+                ),
+            );
+        }
+        Ok(result)
+    }
+}
+
+impl Transcriber for RemoteFallbackTranscriber {
+    fn transcribe(&self, samples: &[f32]) -> Result<String, TranscribeError> {
+        match self.remote.transcribe_reporting(samples) {
+            Ok(text) => {
+                self.reached();
+                Ok(text)
+            }
+            Err(RemoteFailure::Unreachable(e)) => self.fall_back(e, |t| t.transcribe(samples)),
+            Err(RemoteFailure::Refused(e)) => Err(e),
+        }
+    }
+
+    fn transcribe_timed(&self, samples: &[f32]) -> Result<Vec<TimedSegment>, TranscribeError> {
+        match self.remote.transcribe_timed_reporting(samples) {
+            Ok(segments) => {
+                self.reached();
+                Ok(segments)
+            }
+            Err(RemoteFailure::Unreachable(e)) => {
+                self.fall_back(e, |t| t.transcribe_timed(samples))
+            }
+            Err(RemoteFailure::Refused(e)) => Err(e),
+        }
+    }
+
+    fn prepare(&self) {
+        self.remote.prepare();
+    }
+
+    fn set_vocabulary(&self, terms: &[String]) {
+        self.remote.set_vocabulary(terms);
+        if let Ok(mut vocabulary) = self.vocabulary.lock() {
+            vocabulary.clear();
+            vocabulary.extend_from_slice(terms);
+        }
+        if let Ok(slot) = self.local.try_lock() {
+            if let Some(local) = slot.as_ref() {
+                local.set_vocabulary(terms);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::net::TcpListener;
+    use std::sync::atomic::AtomicUsize;
+    use std::time::Duration;
+
+    const TIMEOUT: Duration = Duration::from_secs(60);
+
+    /// Answer one request per entry of `replies` on a loopback port, in
+    /// order. Nothing here reaches a real provider.
+    fn serve(replies: Vec<(&'static str, &'static str)>) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            for (status, body) in replies {
+                let Ok((stream, _)) = listener.accept() else {
+                    return;
+                };
+                let _ = stream.set_read_timeout(Some(TIMEOUT));
+                let mut reader = BufReader::new(stream);
+                let mut length = 0usize;
+                loop {
+                    let mut line = String::new();
+                    if reader.read_line(&mut line).unwrap_or(0) == 0 {
+                        break;
+                    }
+                    if line == "\r\n" {
+                        break;
+                    }
+                    if let Some((name, value)) = line.split_once(':') {
+                        if name.eq_ignore_ascii_case("content-length") {
+                            length = value.trim().parse().unwrap_or(0);
+                        }
+                    }
+                }
+                let mut sink = vec![0; length];
+                let _ = reader.read_exact(&mut sink);
+                let mut stream = reader.into_inner();
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+            }
+        });
+        format!("http://{address}")
+    }
+
+    /// An endpoint where nothing listens.
+    fn closed_port() -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        drop(listener);
+        format!("http://{address}")
+    }
+
+    struct FakeLocal {
+        vocabulary: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl Transcriber for FakeLocal {
+        fn transcribe(&self, _samples: &[f32]) -> Result<String, TranscribeError> {
+            Ok("local text".to_string())
+        }
+        fn set_vocabulary(&self, terms: &[String]) {
+            *self.vocabulary.lock().unwrap() = terms.to_vec();
+        }
+    }
+
+    struct Harness {
+        fallback: RemoteFallbackTranscriber,
+        loads: Arc<AtomicUsize>,
+        notices: Arc<AtomicUsize>,
+        vocabulary: Arc<Mutex<Vec<String>>>,
+    }
+
+    fn harness(endpoint: String, local_loads: bool) -> Harness {
+        let config = WhisperConfig {
+            mode: Some(WhisperMode::Remote),
+            remote_endpoint: Some(endpoint),
+            remote_timeout_secs: Some(TIMEOUT.as_secs()),
+            remote_fallback: true,
+            ..Default::default()
+        };
+        let loads = Arc::new(AtomicUsize::new(0));
+        let notices = Arc::new(AtomicUsize::new(0));
+        let vocabulary = Arc::new(Mutex::new(Vec::new()));
+        let (l, v) = (loads.clone(), vocabulary.clone());
+        let make_local: LocalFactory = Box::new(move || {
+            l.fetch_add(1, Ordering::SeqCst);
+            if local_loads {
+                Ok(Box::new(FakeLocal {
+                    vocabulary: v.clone(),
+                }) as Box<dyn Transcriber>)
+            } else {
+                Err(TranscribeError::ModelNotFound("base.en".into()))
+            }
+        });
+        let n = notices.clone();
+        let notify: Notify = Arc::new(move |_, _| {
+            n.fetch_add(1, Ordering::SeqCst);
+        });
+        let fallback = RemoteFallbackTranscriber::with_parts(
+            RemoteTranscriber::new(&config).unwrap(),
+            "base.en".into(),
+            make_local,
+            notify,
+        )
+        .unwrap();
+        Harness {
+            fallback,
+            loads,
+            notices,
+            vocabulary,
+        }
+    }
+
+    const AUDIO: [f32; 160] = [0.0; 160];
+
+    #[test]
+    fn a_refused_connection_falls_back_and_notifies_once() {
+        let h = harness(closed_port(), true);
+        assert_eq!(h.fallback.transcribe(&AUDIO).unwrap(), "local text");
+        assert_eq!(h.fallback.transcribe(&AUDIO).unwrap(), "local text");
+        assert_eq!(h.notices.load(Ordering::SeqCst), 1);
+        assert_eq!(h.loads.load(Ordering::SeqCst), 1, "local model loaded once");
+    }
+
+    #[test]
+    fn server_errors_and_rate_limits_fall_back() {
+        for status in [
+            "500 Internal Server Error",
+            "503 Service Unavailable",
+            "429 Too Many Requests",
+            "408 Request Timeout",
+        ] {
+            let h = harness(serve(vec![(status, r#"{"error":"x"}"#)]), true);
+            assert_eq!(
+                h.fallback.transcribe(&AUDIO).unwrap(),
+                "local text",
+                "{status}"
+            );
+        }
+    }
+
+    #[test]
+    fn auth_and_request_errors_do_not_fall_back() {
+        for status in [
+            "401 Unauthorized",
+            "403 Forbidden",
+            "404 Not Found",
+            "400 Bad Request",
+        ] {
+            let h = harness(serve(vec![(status, r#"{"error":"x"}"#)]), true);
+            let err = h.fallback.transcribe(&AUDIO).unwrap_err();
+            assert!(err.to_string().contains(&status[..3]), "{status}: {err}");
+            assert_eq!(h.loads.load(Ordering::SeqCst), 0, "{status}");
+            assert_eq!(h.notices.load(Ordering::SeqCst), 0, "{status}");
+        }
+    }
+
+    #[test]
+    fn a_reachable_server_ends_the_outage_so_the_next_one_is_announced() {
+        let h = harness(
+            serve(vec![
+                ("503 Service Unavailable", "{}"),
+                ("200 OK", r#"{"text":"remote text"}"#),
+                ("503 Service Unavailable", "{}"),
+            ]),
+            true,
+        );
+        assert_eq!(h.fallback.transcribe(&AUDIO).unwrap(), "local text");
+        assert_eq!(h.fallback.transcribe(&AUDIO).unwrap(), "remote text");
+        assert_eq!(h.fallback.transcribe(&AUDIO).unwrap(), "local text");
+        assert_eq!(h.notices.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn timed_transcription_falls_back_too() {
+        let h = harness(closed_port(), true);
+        let segments = h.fallback.transcribe_timed(&AUDIO).unwrap();
+        assert_eq!(segments.len(), 1);
+        assert_eq!(segments[0].text, "local text");
+    }
+
+    #[test]
+    fn vocabulary_set_before_the_first_fallback_reaches_the_local_model() {
+        let h = harness(closed_port(), true);
+        h.fallback.set_vocabulary(&["Voxtype".into()]);
+        h.fallback.transcribe(&AUDIO).unwrap();
+        assert_eq!(*h.vocabulary.lock().unwrap(), vec!["Voxtype".to_string()]);
+    }
+
+    #[test]
+    fn a_local_model_that_cannot_load_reports_the_remote_failure() {
+        let h = harness(closed_port(), false);
+        let err = h.fallback.transcribe(&AUDIO).unwrap_err();
+        assert!(matches!(err, TranscribeError::NetworkError(_)), "{err}");
+        assert_eq!(h.notices.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn the_factory_only_wraps_when_asked() {
+        let mut config = WhisperConfig {
+            mode: Some(WhisperMode::Remote),
+            remote_endpoint: Some("http://localhost:9".into()),
+            ..Default::default()
+        };
+        assert!(!config.remote_fallback, "off by default");
+        assert!(super::super::create_transcriber_with_config_path(&config, None).is_ok());
+        config.remote_fallback = true;
+        assert!(super::super::create_transcriber_with_config_path(&config, None).is_ok());
+    }
+}

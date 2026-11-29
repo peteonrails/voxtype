@@ -36,6 +36,7 @@ pub mod parakeet;
 pub mod progress;
 pub mod punctuation;
 pub mod quickshell;
+pub mod remote;
 pub mod skill;
 pub mod systemd;
 pub mod vad;

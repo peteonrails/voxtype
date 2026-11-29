@@ -14,9 +14,13 @@
 //! `json` from then on and one segment per chunk, as before.
 
 use super::{TimedSegment, Transcriber};
-use crate::config::{LanguageConfig, WhisperConfig};
+use crate::config::{
+    remote_provider, AutoLanguage, LanguageConfig, RemoteProvider, WhisperConfig,
+    REMOTE_PROVIDER_IDS,
+};
 use crate::error::TranscribeError;
 use std::io::Cursor;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::Duration;
 use ureq::serde_json;
@@ -26,6 +30,8 @@ use ureq::serde_json;
 pub struct RemoteTranscriber {
     /// Base endpoint URL (e.g., "http://192.168.1.100:8080")
     endpoint: String,
+    /// The `remote_provider` preset, if one is configured.
+    provider: Option<&'static RemoteProvider>,
     /// Model name to send to server
     model: String,
     /// Language configuration
@@ -40,11 +46,215 @@ pub struct RemoteTranscriber {
     active_vocabulary: Mutex<Vec<String>>,
     /// Send an explicit `language=auto` field instead of omitting it
     send_auto_language: bool,
+    /// Request path override for servers that don't use the OpenAI paths
+    path: Option<String>,
     /// Request timeout
     timeout: Duration,
     /// Whether the server returns segments for `verbose_json`: unknown
     /// until the first timed request, then kept for the transcriber's life.
     verbose_json: Mutex<Option<bool>>,
+}
+
+/// OpenAI's gpt-transcribe family takes `languages[]` instead of
+/// `language`. Matched on the model, so a custom endpoint serving it gets
+/// the right field too.
+fn uses_language_list(model: &str) -> bool {
+    let model = model.trim();
+    model.starts_with("gpt-transcribe") || model.starts_with("gpt-live-transcribe")
+}
+
+/// A configured string, unless it is missing or blank.
+fn set(value: &Option<String>) -> Option<&str> {
+    value.as_deref().map(str::trim).filter(|v| !v.is_empty())
+}
+
+/// The preset `remote_provider` names, `None` when it is unset.
+fn resolve_provider(
+    config: &WhisperConfig,
+) -> Result<Option<&'static RemoteProvider>, TranscribeError> {
+    let Some(id) = set(&config.remote_provider) else {
+        return Ok(None);
+    };
+    remote_provider(id).map(Some).ok_or_else(|| {
+        TranscribeError::ConfigError(format!(
+            "Unknown remote_provider '{}'. Choose one of: {}, or unset it to use \
+             remote_endpoint directly.",
+            id,
+            REMOTE_PROVIDER_IDS.join(", ")
+        ))
+    })
+}
+
+/// The API key.
+///
+/// Without a preset this is unchanged from before presets existed:
+/// `remote_api_key` (which `--remote-api-key` and `VOXTYPE_WHISPER_API_KEY`
+/// also set), then `remote_api_key_file` if given, else no key.
+///
+/// With a preset, an explicit `remote_api_key` still wins, so a config that
+/// already names a key keeps working. After that [`preset_key`] looks in the
+/// order the other cloud engines use. A preset with no key is an error now
+/// rather than a 401 on the first dictation.
+fn resolve_api_key(
+    config: &WhisperConfig,
+    preset: Option<&RemoteProvider>,
+    env: &impl Fn(&str) -> Option<String>,
+) -> Result<Option<String>, TranscribeError> {
+    if let Some(key) = set(&config.remote_api_key) {
+        return Ok(Some(key.to_string()));
+    }
+    if let Some(key) = env("VOXTYPE_WHISPER_API_KEY")
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+    {
+        return Ok(Some(key));
+    }
+    let key_file = set(&config.remote_api_key_file);
+    let Some(p) = preset else {
+        let Some(file) = key_file else {
+            return Ok(None);
+        };
+        let path = crate::llm::expand_home(file);
+        return crate::llm::read_key(&path)
+            .map(Some)
+            .map_err(|e| TranscribeError::ConfigError(format!("remote_api_key_file: {}", e)));
+    };
+    let (key, source) = preset_key(p, key_file, env)?;
+    // Every provider takes the key in a header, and a key is visible ASCII.
+    // Refuse anything else now rather than on the first request.
+    if !key.bytes().all(|b| b.is_ascii_graphic()) {
+        return Err(TranscribeError::ConfigError(format!(
+            "{} API key from {} contains characters that cannot be sent in an HTTP \
+             header. Check it for stray quotes, or spaces or line breaks inside the key.",
+            p.name, source
+        )));
+    }
+    tracing::debug!("{} API key from {}", p.name, source);
+    Ok(Some(key))
+}
+
+/// A preset's key and where it came from (never logged together), read
+/// from the first of:
+///
+/// 1. `VOXTYPE_<ID>_API_KEY`, then the provider's own variable;
+/// 2. the file named by `remote_api_key_file` (an error when unreadable);
+/// 3. `$CREDENTIALS_DIRECTORY/voxtype-<id>-api-key`, a systemd credential;
+/// 4. `$XDG_CONFIG_HOME/voxtype/keys/<id>` (or under `~/.config`).
+///
+/// This is the order the shared cloud engine key resolver uses; the remote
+/// engine moves onto that resolver once it lands.
+fn preset_key(
+    p: &RemoteProvider,
+    key_file: Option<&str>,
+    env: &impl Fn(&str) -> Option<String>,
+) -> Result<(String, String), TranscribeError> {
+    for var in p.key_env {
+        if let Some(key) = env(var).map(|v| v.trim().to_string()) {
+            if !key.is_empty() {
+                return Ok((key, format!("environment variable {}", var)));
+            }
+        }
+    }
+    let home = || {
+        env("HOME")
+            .filter(|h| !h.is_empty())
+            .map(PathBuf::from)
+            .or_else(dirs::home_dir)
+    };
+    if let Some(file) = key_file {
+        let path = match file.strip_prefix("~/") {
+            Some(rest) => home().map_or_else(|| PathBuf::from(file), |h| h.join(rest)),
+            None => PathBuf::from(file),
+        };
+        return read_key_file(p, &path, "remote_api_key_file");
+    }
+    if let Some(dir) = env("CREDENTIALS_DIRECTORY").filter(|d| !d.trim().is_empty()) {
+        let path = PathBuf::from(dir).join(format!("voxtype-{}-api-key", p.id));
+        if path.exists() {
+            return read_key_file(p, &path, "systemd credential");
+        }
+    }
+    let default_file = env("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .filter(|d| d.is_absolute())
+        .or_else(|| home().map(|h| h.join(".config")))
+        .map(|d| d.join("voxtype").join("keys").join(p.id));
+    if let Some(path) = default_file.as_ref().filter(|path| path.exists()) {
+        return read_key_file(p, path, "key file");
+    }
+    let default_file = default_file
+        .map(|f| f.display().to_string())
+        .unwrap_or_else(|| format!("~/.config/voxtype/keys/{}", p.id));
+    Err(TranscribeError::ConfigError(format!(
+        "{} needs an API key. Put it in {} (or {}) for the voxtype service, \
+         in the file {}, or in a file named by [whisper] remote_api_key_file.",
+        p.name,
+        p.key_env[0],
+        p.api_key_env(),
+        default_file,
+    )))
+}
+
+/// The trimmed key in `path`. A file that is there but unreadable or empty
+/// is an error, not a missing key, so a broken file isn't skipped silently.
+fn read_key_file(
+    p: &RemoteProvider,
+    path: &Path,
+    what: &str,
+) -> Result<(String, String), TranscribeError> {
+    let source = format!("{} {}", what, path.display());
+    let text = std::fs::read_to_string(path).map_err(|e| {
+        TranscribeError::ConfigError(format!(
+            "{} API key {} cannot be read: {}",
+            p.name,
+            source,
+            e.kind()
+        ))
+    })?;
+    let key = text.trim();
+    if key.is_empty() {
+        return Err(TranscribeError::ConfigError(format!(
+            "{} API key {} cannot be read: the file is empty",
+            p.name, source
+        )));
+    }
+    Ok((key.to_string(), source))
+}
+
+/// A failed remote request, sorted by whether the server could be used at
+/// all. The opt-in local fallback (#843) acts only on [`Unreachable`].
+///
+/// [`Unreachable`]: RemoteFailure::Unreachable
+#[derive(Debug)]
+pub enum RemoteFailure {
+    /// No usable answer: DNS, connection, TLS and timeout failures, a
+    /// connection dropped mid-response, a 5xx answer, or 408 and 429,
+    /// which ask the client to come back later.
+    Unreachable(TranscribeError),
+    /// The server answered and refused the request, or the request was
+    /// never sent: a bad key, model or path (the other 4xx answers), a
+    /// reply without text, or a local audio or config problem. Falling
+    /// back on these would hide a mistake the user has to fix.
+    Refused(TranscribeError),
+}
+
+impl RemoteFailure {
+    pub fn into_error(self) -> TranscribeError {
+        match self {
+            RemoteFailure::Unreachable(e) | RemoteFailure::Refused(e) => e,
+        }
+    }
+}
+
+impl From<TranscribeError> for RemoteFailure {
+    fn from(e: TranscribeError) -> Self {
+        RemoteFailure::Refused(e)
+    }
+}
+
+/// HTTP statuses that mean "not now" rather than "not this request".
+fn status_is_unavailable(code: u16) -> bool {
+    code >= 500 || code == 408 || code == 429
 }
 
 /// What came back for a request.
@@ -58,15 +268,37 @@ enum Reply {
 impl RemoteTranscriber {
     /// Create a new remote transcriber from config
     pub fn new(config: &WhisperConfig) -> Result<Self, TranscribeError> {
-        let endpoint = config
-            .remote_endpoint
-            .as_ref()
+        Self::with_env(config, |name| std::env::var(name).ok())
+    }
+
+    /// [`Self::new`] with the environment lookup passed in, so tests don't
+    /// depend on the keys exported in the shell that runs them.
+    fn with_env(
+        config: &WhisperConfig,
+        env: impl Fn(&str) -> Option<String>,
+    ) -> Result<Self, TranscribeError> {
+        let preset = resolve_provider(config)?;
+
+        let endpoint = set(&config.remote_endpoint)
+            .map(str::to_string)
+            .or_else(|| preset.map(|p| p.endpoint.to_string()))
             .ok_or_else(|| {
                 TranscribeError::ConfigError(
-                    "remote_endpoint is required when mode = 'remote'".into(),
+                    "remote_endpoint is required when mode = 'remote'. Set it, or pick a \
+                     hosted provider with remote_provider (see `voxtype setup remote --list`)."
+                        .into(),
                 )
-            })?
-            .clone();
+            })?;
+
+        if let Some(p) = preset {
+            if config.translate && p.translation_model.is_none() {
+                return Err(TranscribeError::ConfigError(format!(
+                    "{} has no translation endpoint. Set translate = false, or pick a \
+                     provider that translates.",
+                    p.name
+                )));
+            }
+        }
 
         // Validate endpoint URL format
         if !endpoint.starts_with("http://") && !endpoint.starts_with("https://") {
@@ -87,16 +319,16 @@ impl RemoteTranscriber {
             );
         }
 
-        // Check for API key in config or environment
-        let api_key = config
-            .remote_api_key
-            .clone()
-            .or_else(|| std::env::var("VOXTYPE_WHISPER_API_KEY").ok());
+        let api_key = resolve_api_key(config, preset, &env)?;
 
-        let model = config
-            .remote_model
-            .clone()
-            .unwrap_or_else(|| "whisper-1".to_string());
+        let model = match (set(&config.remote_model), preset) {
+            (Some(model), _) => model.to_string(),
+            (None, Some(p)) if config.translate => {
+                p.translation_model.unwrap_or(p.model).to_string()
+            }
+            (None, Some(p)) => p.model.to_string(),
+            (None, None) => "whisper-1".to_string(),
+        };
 
         let timeout = Duration::from_secs(config.remote_timeout_secs.unwrap_or(30));
 
@@ -110,7 +342,8 @@ impl RemoteTranscriber {
         }
 
         tracing::info!(
-            "Configured remote transcriber: endpoint={}, model={}, timeout={}s",
+            "Configured remote transcriber: provider={}, endpoint={}, model={}, timeout={}s",
+            preset.map(|p| p.id).unwrap_or("custom"),
             endpoint,
             model,
             timeout.as_secs()
@@ -122,8 +355,14 @@ impl RemoteTranscriber {
             .filter(|s| !s.is_empty())
             .cloned();
 
+        // Known up front for providers without segment timestamps, so the
+        // first meeting chunk doesn't spend a request finding out.
+        let verbose_known =
+            (preset.is_some_and(|p| !p.segments) || uses_language_list(&model)).then_some(false);
+
         Ok(Self {
             endpoint,
+            provider: preset,
             model,
             language: config.language.clone(),
             translate: config.translate,
@@ -131,31 +370,61 @@ impl RemoteTranscriber {
             initial_prompt,
             active_vocabulary: Mutex::new(Vec::new()),
             send_auto_language: config.remote_send_auto_language,
+            path: config
+                .remote_path
+                .as_deref()
+                .map(str::trim)
+                .filter(|p| !p.is_empty())
+                .map(|p| {
+                    if p.starts_with('/') {
+                        p.to_string()
+                    } else {
+                        format!("/{}", p)
+                    }
+                }),
             timeout,
-            verbose_json: Mutex::new(None),
+            verbose_json: Mutex::new(verbose_known),
         })
     }
 
-    fn request_url(&self) -> String {
-        // Determine the API path based on whether we're doing transcription or translation
-        let path = if self.translate {
-            "/v1/audio/translations"
-        } else {
-            "/v1/audio/transcriptions"
-        };
+    /// Provider, URL and model, for `voxtype doctor`. Never the key.
+    pub fn describe(&self) -> String {
+        match self.provider {
+            Some(p) => format!("{} ({}, model {})", p.name, self.request_url(), self.model),
+            None => format!("{} (model {})", self.request_url(), self.model),
+        }
+    }
 
-        // Reuse a final /v1 path component without treating a hostname,
-        // query value or fragment as part of the API path (#603, #722).
+    /// Path to request on the remote server: the `remote_path` override,
+    /// or the OpenAI path for transcription or translation.
+    fn request_path(&self) -> &str {
+        match self.path {
+            Some(ref path) => path,
+            None if self.translate => "/v1/audio/translations",
+            None => "/v1/audio/transcriptions",
+        }
+    }
+
+    fn request_url(&self) -> String {
+        let path = self.request_path();
+
         let mut url = match reqwest::Url::parse(&self.endpoint) {
             Ok(url) => url,
             // Preserve the existing HTTP client's error handling for malformed URLs.
             Err(_) => return format!("{}{}", self.endpoint.trim_end_matches('/'), path),
         };
         let trimmed = url.path().trim_end_matches('/');
-        let base = trimmed
-            .strip_suffix("/v1")
-            .unwrap_or(trimmed)
-            .trim_end_matches('/');
+        // An explicit remote_path is appended as written. The OpenAI paths
+        // reuse a final /v1 path component without treating a hostname,
+        // query value or fragment as part of the API path (#603, #722).
+        let base = if self.path.is_some() {
+            trimmed
+        } else {
+            trimmed
+                .strip_suffix("/v1")
+                .unwrap_or(trimmed)
+                .trim_end_matches('/')
+        };
         let request_path = format!("{base}{path}");
         url.set_path(&request_path);
         url.to_string()
@@ -191,6 +460,41 @@ impl RemoteTranscriber {
         Ok(buffer.into_inner())
     }
 
+    /// The language fields to send.
+    ///
+    /// gpt-transcribe takes `languages[]`, one field per language, in place
+    /// of `language`, and OpenAI asks for never both. Everything else takes
+    /// one `language`: the primary one, since the other APIs have no list.
+    /// For `language = "auto"` the field is left out (OpenAI rejects the
+    /// value `auto`) unless the server needs it: whisper.cpp's server falls
+    /// back to its own `-l` default without it, and so does Together.
+    fn language_fields(&self) -> Vec<(&'static str, String)> {
+        if uses_language_list(&self.model) {
+            if self.language.is_auto() {
+                return Vec::new();
+            }
+            return self
+                .language
+                .as_vec()
+                .into_iter()
+                .map(|lang| ("languages[]", lang))
+                .collect();
+        }
+        if !self.language.is_auto() {
+            return vec![("language", self.language.primary().to_string())];
+        }
+        let send_auto = match self.provider.map(|p| p.auto_language) {
+            Some(AutoLanguage::Send) => true,
+            Some(AutoLanguage::Never) => false,
+            Some(AutoLanguage::Omit) | None => self.send_auto_language,
+        };
+        if send_auto {
+            vec![("language", "auto".to_string())]
+        } else {
+            Vec::new()
+        }
+    }
+
     /// Build the multipart form body for the API request
     #[cfg(test)]
     fn build_multipart_body(&self, wav_data: &[u8]) -> (String, Vec<u8>) {
@@ -208,51 +512,46 @@ impl RemoteTranscriber {
         );
 
         let mut body = Vec::new();
+        let mut field = |name: &str, value: &[u8]| {
+            body.extend_from_slice(format!("--{}\r\n", boundary).as_bytes());
+            body.extend_from_slice(
+                format!("Content-Disposition: form-data; name=\"{}\"\r\n\r\n", name).as_bytes(),
+            );
+            body.extend_from_slice(value);
+            body.extend_from_slice(b"\r\n");
+        };
 
-        // Add file field
+        // Model before file: Together reads the model to route the upload
+        // and documents this order; other servers take any order.
+        field("model", self.model.as_bytes());
+
+        for (name, value) in self.language_fields() {
+            field(name, value.as_bytes());
+        }
+
+        // Preserve the configured prompt and append active profile terms.
+        if self.provider.is_none_or(|p| p.prompt) {
+            let vocabulary = self
+                .active_vocabulary
+                .lock()
+                .map(|terms| terms.clone())
+                .unwrap_or_default();
+            let prompt = super::prompt_with_vocabulary(self.initial_prompt.as_deref(), &vocabulary);
+            if let Some(ref prompt) = prompt {
+                field("prompt", prompt.as_bytes());
+            }
+        }
+
+        if self.provider.is_none_or(|p| p.response_format) {
+            field("response_format", format.as_bytes());
+        }
+
         body.extend_from_slice(format!("--{}\r\n", boundary).as_bytes());
         body.extend_from_slice(
             b"Content-Disposition: form-data; name=\"file\"; filename=\"audio.wav\"\r\n",
         );
         body.extend_from_slice(b"Content-Type: audio/wav\r\n\r\n");
         body.extend_from_slice(wav_data);
-        body.extend_from_slice(b"\r\n");
-
-        // Add model field
-        body.extend_from_slice(format!("--{}\r\n", boundary).as_bytes());
-        body.extend_from_slice(b"Content-Disposition: form-data; name=\"model\"\r\n\r\n");
-        body.extend_from_slice(self.model.as_bytes());
-        body.extend_from_slice(b"\r\n");
-
-        // Add language field (omitted in auto-detect mode unless the server
-        // needs an explicit "auto", e.g. whisper.cpp server which otherwise
-        // falls back to its own -l default)
-        // For language arrays, use the primary language since remote APIs don't support arrays
-        if !self.language.is_auto() || self.send_auto_language {
-            body.extend_from_slice(format!("--{}\r\n", boundary).as_bytes());
-            body.extend_from_slice(b"Content-Disposition: form-data; name=\"language\"\r\n\r\n");
-            body.extend_from_slice(self.language.primary().as_bytes());
-            body.extend_from_slice(b"\r\n");
-        }
-
-        // Preserve the configured prompt and append active profile terms.
-        let vocabulary = self
-            .active_vocabulary
-            .lock()
-            .map(|terms| terms.clone())
-            .unwrap_or_default();
-        let prompt = super::prompt_with_vocabulary(self.initial_prompt.as_deref(), &vocabulary);
-        if let Some(ref prompt) = prompt {
-            body.extend_from_slice(format!("--{}\r\n", boundary).as_bytes());
-            body.extend_from_slice(b"Content-Disposition: form-data; name=\"prompt\"\r\n\r\n");
-            body.extend_from_slice(prompt.as_bytes());
-            body.extend_from_slice(b"\r\n");
-        }
-
-        // Add response_format field
-        body.extend_from_slice(format!("--{}\r\n", boundary).as_bytes());
-        body.extend_from_slice(b"Content-Disposition: form-data; name=\"response_format\"\r\n\r\n");
-        body.extend_from_slice(format.as_bytes());
         body.extend_from_slice(b"\r\n");
 
         // End boundary
@@ -266,7 +565,7 @@ impl RemoteTranscriber {
     /// Send `samples` asking for `format`. Transport failures and 5xx
     /// answers are errors; a 4xx answer or a non-JSON body is
     /// [`Reply::Rejected`].
-    fn request(&self, samples: &[f32], format: &str) -> Result<Reply, TranscribeError> {
+    fn request(&self, samples: &[f32], format: &str) -> Result<Reply, RemoteFailure> {
         let wav_data = self.encode_wav(samples)?;
         tracing::debug!("Encoded WAV: {} bytes", wav_data.len());
         let (boundary, body) = self.build_multipart_body_as(&wav_data, format);
@@ -285,22 +584,44 @@ impl RemoteTranscriber {
             Err(ureq::Error::Status(code, resp)) => {
                 let body = resp.into_string().unwrap_or_default();
                 let message = format!("Server returned {}: {}", code, body);
-                return if (400..500).contains(&code) {
-                    Ok(Reply::Rejected(message))
+                return if status_is_unavailable(code) {
+                    Err(RemoteFailure::Unreachable(TranscribeError::RemoteError(
+                        message,
+                    )))
                 } else {
-                    Err(TranscribeError::RemoteError(message))
+                    Ok(Reply::Rejected(message))
                 };
             }
             Err(ureq::Error::Transport(t)) => {
-                return Err(TranscribeError::NetworkError(format!(
-                    "Request failed: {}",
-                    t
-                )))
+                // Client/config errors (malformed URL, unknown scheme, bad
+                // proxy credentials) are not transient server outages and must
+                // not silently switch dictation to the local model.
+                let is_config_error = matches!(
+                    t.kind(),
+                    ureq::ErrorKind::InvalidUrl
+                        | ureq::ErrorKind::UnknownScheme
+                        | ureq::ErrorKind::ProxyUnauthorized
+                );
+                let err = if is_config_error {
+                    RemoteFailure::Refused(TranscribeError::ConfigError(format!(
+                        "Request failed: {}",
+                        t
+                    )))
+                } else {
+                    RemoteFailure::Unreachable(TranscribeError::NetworkError(format!(
+                        "Request failed: {}",
+                        t
+                    )))
+                };
+                return Err(err);
             }
         };
-        let text = response
-            .into_string()
-            .map_err(|e| TranscribeError::RemoteError(format!("Failed to read response: {}", e)))?;
+        let text = response.into_string().map_err(|e| {
+            RemoteFailure::Unreachable(TranscribeError::RemoteError(format!(
+                "Failed to read response: {}",
+                e
+            )))
+        })?;
         Ok(match serde_json::from_str(&text) {
             Ok(json) => Reply::Json(json),
             Err(e) => Reply::Rejected(format!("Failed to parse response: {}", e)),
@@ -320,10 +641,10 @@ impl RemoteTranscriber {
     }
 
     /// A plain `json` request, the way dictation always asks.
-    fn transcribe_json(&self, samples: &[f32]) -> Result<String, TranscribeError> {
+    fn transcribe_json(&self, samples: &[f32]) -> Result<String, RemoteFailure> {
         match self.request(samples, "json")? {
-            Reply::Json(json) => Self::reply_text(&json),
-            Reply::Rejected(message) => Err(TranscribeError::RemoteError(message)),
+            Reply::Json(json) => Ok(Self::reply_text(&json)?),
+            Reply::Rejected(message) => Err(TranscribeError::RemoteError(message).into()),
         }
     }
 
@@ -385,17 +706,12 @@ fn verbose_segments(json: &serde_json::Value, duration_secs: f32) -> Option<Vec<
     Some(out)
 }
 
-impl Transcriber for RemoteTranscriber {
-    fn set_vocabulary(&self, terms: &[String]) {
-        if let Ok(mut active) = self.active_vocabulary.lock() {
-            active.clear();
-            active.extend_from_slice(terms);
-        }
-    }
-
-    fn transcribe(&self, samples: &[f32]) -> Result<String, TranscribeError> {
+impl RemoteTranscriber {
+    /// [`Transcriber::transcribe`], with the failure sorted for the local
+    /// fallback.
+    pub fn transcribe_reporting(&self, samples: &[f32]) -> Result<String, RemoteFailure> {
         if samples.is_empty() {
-            return Err(TranscribeError::AudioFormat("Empty audio buffer".into()));
+            return Err(TranscribeError::AudioFormat("Empty audio buffer".into()).into());
         }
 
         let duration_secs = samples.len() as f32 / 16000.0;
@@ -414,12 +730,25 @@ impl Transcriber for RemoteTranscriber {
         Ok(text)
     }
 
-    /// Ask for the server's segment timestamps (`verbose_json`), once per
-    /// call while the server is known or presumed to have them. See the
-    /// module docs for how a server without them is detected and remembered.
-    fn transcribe_timed(&self, samples: &[f32]) -> Result<Vec<TimedSegment>, TranscribeError> {
+    /// [`Transcriber::transcribe_timed`], with the failure sorted for the
+    /// local fallback. Asks for the server's segment timestamps
+    /// (`verbose_json`), once per call while the server is known or
+    /// presumed to have them. See the module docs for how a server without
+    /// them is detected and remembered.
+    pub fn transcribe_timed_reporting(
+        &self,
+        samples: &[f32],
+    ) -> Result<Vec<TimedSegment>, RemoteFailure> {
+        self.transcribe_timed_inner(samples, false)
+    }
+
+    fn transcribe_timed_inner(
+        &self,
+        samples: &[f32],
+        retry_unavailable_4xx_as_json: bool,
+    ) -> Result<Vec<TimedSegment>, RemoteFailure> {
         if samples.is_empty() {
-            return Err(TranscribeError::AudioFormat("Empty audio buffer".into()));
+            return Err(TranscribeError::AudioFormat("Empty audio buffer".into()).into());
         }
         let duration_secs = samples.len() as f32 / 16000.0;
         if self.verbose_supported() == Some(false) {
@@ -427,7 +756,18 @@ impl Transcriber for RemoteTranscriber {
         }
 
         let start = std::time::Instant::now();
-        match self.request(samples, "verbose_json")? {
+        let reply = match self.request(samples, "verbose_json") {
+            Ok(reply) => reply,
+            Err(RemoteFailure::Unreachable(TranscribeError::RemoteError(message)))
+                if retry_unavailable_4xx_as_json
+                    && (message.starts_with("Server returned 408:")
+                        || message.starts_with("Server returned 429:")) =>
+            {
+                Reply::Rejected(message)
+            }
+            Err(other) => return Err(other),
+        };
+        match reply {
             Reply::Json(json) => match verbose_segments(&json, duration_secs) {
                 Some(segments) => {
                     self.remember_verbose(true);
@@ -456,6 +796,25 @@ impl Transcriber for RemoteTranscriber {
                 Ok(one_segment(text, duration_secs))
             }
         }
+    }
+}
+
+impl Transcriber for RemoteTranscriber {
+    fn set_vocabulary(&self, terms: &[String]) {
+        if let Ok(mut active) = self.active_vocabulary.lock() {
+            active.clear();
+            active.extend_from_slice(terms);
+        }
+    }
+
+    fn transcribe(&self, samples: &[f32]) -> Result<String, TranscribeError> {
+        self.transcribe_reporting(samples)
+            .map_err(RemoteFailure::into_error)
+    }
+
+    fn transcribe_timed(&self, samples: &[f32]) -> Result<Vec<TimedSegment>, TranscribeError> {
+        self.transcribe_timed_inner(samples, true)
+            .map_err(RemoteFailure::into_error)
     }
 }
 
@@ -708,6 +1067,18 @@ mod tests {
         );
         assert_eq!(t.transcribe_timed(&audio).unwrap().len(), 1);
         assert_eq!(server.join().unwrap(), vec!["verbose_json", "json", "json"]);
+    }
+
+    #[test]
+    fn remote_only_timed_retries_plain_json_after_429_on_verbose_json() {
+        let (config, server) = scripted(vec![(429, r#"{"error":"try again"}"#), (200, PLAIN)]);
+        let t = RemoteTranscriber::new(&config).unwrap();
+        let audio = vec![0.0f32; 16000 * 10];
+        assert_eq!(
+            spans(&t.transcribe_timed(&audio).unwrap()),
+            vec![("We ship. Agreed.", 0.0, 10.0)]
+        );
+        assert_eq!(server.join().unwrap(), vec!["verbose_json", "json"]);
     }
 
     #[test]
@@ -1176,10 +1547,56 @@ mod tests {
 
         // Verify translate flag is stored correctly
         assert!(transcriber.translate);
-
+        assert_eq!(transcriber.request_path(), "/v1/audio/translations");
         assert_eq!(
             transcriber.request_url(),
             "http://localhost:8080/v1/audio/translations"
+        );
+    }
+
+    #[test]
+    fn test_remote_path_overrides_openai_paths() {
+        for translate in [false, true] {
+            let config = WhisperConfig {
+                mode: Some(crate::config::WhisperMode::Remote),
+                translate,
+                remote_endpoint: Some("http://localhost:8080".to_string()),
+                remote_path: Some("/inference".to_string()),
+                ..Default::default()
+            };
+
+            let transcriber = RemoteTranscriber::new(&config).unwrap();
+            assert_eq!(transcriber.request_path(), "/inference");
+            assert_eq!(transcriber.request_url(), "http://localhost:8080/inference");
+        }
+    }
+
+    #[test]
+    fn test_remote_path_gets_leading_slash() {
+        let config = WhisperConfig {
+            mode: Some(crate::config::WhisperMode::Remote),
+            remote_endpoint: Some("http://localhost:8080".to_string()),
+            remote_path: Some("inference".to_string()),
+            ..Default::default()
+        };
+
+        let transcriber = RemoteTranscriber::new(&config).unwrap();
+        assert_eq!(transcriber.request_path(), "/inference");
+    }
+
+    #[test]
+    fn test_remote_path_is_appended_without_v1_reuse() {
+        let config = WhisperConfig {
+            mode: Some(crate::config::WhisperMode::Remote),
+            remote_endpoint: Some("https://example.com/v1/".to_string()),
+            remote_path: Some("/audio/transcriptions".to_string()),
+            ..Default::default()
+        };
+
+        let transcriber = RemoteTranscriber::new(&config).unwrap();
+        assert_eq!(
+            transcriber.request_url(),
+            "https://example.com/v1/audio/transcriptions"
         );
     }
 
@@ -1219,5 +1636,380 @@ mod tests {
 
         let transcriber = RemoteTranscriber::new(&config).unwrap();
         assert_eq!(transcriber.timeout, Duration::from_secs(30));
+    }
+
+    /// No variables, and a home directory with no key files in it, so the
+    /// tests never see a key on the machine that runs them.
+    fn no_env(name: &str) -> Option<String> {
+        (name == "HOME").then(|| "/nonexistent/voxtype-test-home".to_string())
+    }
+
+    fn preset_config(provider: &str) -> WhisperConfig {
+        WhisperConfig {
+            mode: Some(crate::config::WhisperMode::Remote),
+            remote_provider: Some(provider.to_string()),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_preset_fills_endpoint_model_and_key_variable() {
+        let env = |name: &str| (name == "GROQ_API_KEY").then(|| "gsk-test".to_string());
+        let t = RemoteTranscriber::with_env(&preset_config("groq"), env).unwrap();
+        assert_eq!(
+            t.request_url(),
+            "https://api.groq.com/openai/v1/audio/transcriptions"
+        );
+        assert_eq!(t.model, "whisper-large-v3-turbo");
+        assert_eq!(t.api_key.as_deref(), Some("gsk-test"));
+    }
+
+    #[test]
+    fn explicit_remote_settings_win_over_the_preset() {
+        let config = WhisperConfig {
+            remote_endpoint: Some("https://proxy.example/v1".to_string()),
+            remote_model: Some("whisper-large-v3".to_string()),
+            remote_api_key: Some("from-config".to_string()),
+            ..preset_config("groq")
+        };
+        let env = |_: &str| Some("from-env".to_string());
+        let t = RemoteTranscriber::with_env(&config, env).unwrap();
+        assert_eq!(
+            t.request_url(),
+            "https://proxy.example/v1/audio/transcriptions"
+        );
+        assert_eq!(t.model, "whisper-large-v3");
+        assert_eq!(t.api_key.as_deref(), Some("from-config"));
+    }
+
+    #[test]
+    fn voxtype_key_variable_beats_the_provider_variable() {
+        let env = |name: &str| match name {
+            "VOXTYPE_WHISPER_API_KEY" => Some("voxtype".to_string()),
+            "OPENAI_API_KEY" => Some("openai".to_string()),
+            _ => None,
+        };
+        let t = RemoteTranscriber::with_env(&preset_config("openai"), env).unwrap();
+        assert_eq!(t.api_key.as_deref(), Some("voxtype"));
+    }
+
+    #[test]
+    fn a_key_file_is_read_and_trimmed() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("key");
+        std::fs::write(&file, "  sk-file\n").unwrap();
+        let config = WhisperConfig {
+            remote_api_key_file: Some(file.display().to_string()),
+            ..preset_config("openai")
+        };
+        let t = RemoteTranscriber::with_env(&config, no_env).unwrap();
+        assert_eq!(t.api_key.as_deref(), Some("sk-file"));
+    }
+
+    #[test]
+    fn a_missing_key_file_names_the_path() {
+        let config = WhisperConfig {
+            remote_api_key_file: Some("/nonexistent/voxtype-key".to_string()),
+            ..preset_config("openai")
+        };
+        let err = RemoteTranscriber::with_env(&config, no_env).unwrap_err();
+        assert!(
+            err.to_string().contains("/nonexistent/voxtype-key"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn a_preset_without_a_key_fails_early_and_names_the_variable() {
+        let err = RemoteTranscriber::with_env(&preset_config("together"), no_env).unwrap_err();
+        assert!(err.to_string().contains("TOGETHER_API_KEY"), "{err}");
+    }
+
+    #[test]
+    fn an_unknown_preset_lists_the_choices() {
+        let err = RemoteTranscriber::with_env(&preset_config("acme"), no_env).unwrap_err();
+        let message = err.to_string();
+        assert!(
+            message.contains("acme") && message.contains("groq"),
+            "{message}"
+        );
+    }
+
+    #[test]
+    fn no_preset_keeps_the_old_behavior() {
+        let config = WhisperConfig {
+            mode: Some(crate::config::WhisperMode::Remote),
+            remote_endpoint: Some("http://localhost:8080".to_string()),
+            ..Default::default()
+        };
+        let t = RemoteTranscriber::with_env(&config, no_env).unwrap();
+        assert_eq!(t.model, "whisper-1");
+        assert_eq!(t.api_key, None);
+        let err = RemoteTranscriber::with_env(
+            &WhisperConfig {
+                mode: Some(crate::config::WhisperMode::Remote),
+                ..Default::default()
+            },
+            no_env,
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("remote_endpoint is required"));
+    }
+
+    #[test]
+    fn translation_uses_the_preset_translation_model() {
+        let config = WhisperConfig {
+            translate: true,
+            ..preset_config("groq")
+        };
+        let env = |_: &str| Some("k".to_string());
+        let t = RemoteTranscriber::with_env(&config, env).unwrap();
+        assert_eq!(t.model, "whisper-large-v3");
+        assert!(t.request_url().ends_with("/audio/translations"));
+    }
+
+    #[test]
+    fn translation_on_a_provider_without_it_is_a_config_error() {
+        for id in ["mistral", "openai"] {
+            let config = WhisperConfig {
+                translate: true,
+                ..preset_config(id)
+            };
+            let env = |_: &str| Some("k".to_string());
+            let err = RemoteTranscriber::with_env(&config, env).unwrap_err();
+            assert!(err.to_string().contains("translat"), "{id}: {err}");
+        }
+    }
+
+    /// Every preset produces a request the loopback fixture would accept:
+    /// an https URL on the OpenAI path and a non-empty model.
+    #[test]
+    fn every_preset_builds_an_openai_style_request() {
+        let env = |_: &str| Some("k".to_string());
+        for p in crate::config::REMOTE_PROVIDERS {
+            let t = RemoteTranscriber::with_env(&preset_config(p.id), env).unwrap();
+            let url = t.request_url();
+            assert!(url.starts_with("https://"), "{}: {url}", p.id);
+            assert!(url.ends_with("/v1/audio/transcriptions"), "{}: {url}", p.id);
+            assert!(!url.contains("/v1/v1"), "{}: {url}", p.id);
+        }
+    }
+
+    /// Answer one request on a loopback port with `status` and `body`, and
+    /// hand back what the client sent.
+    fn serve_once(
+        status: &'static str,
+        body: &'static str,
+    ) -> (std::net::SocketAddr, std::thread::JoinHandle<String>) {
+        use std::io::Write;
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("fixture accept");
+            let request = read_request(&mut stream, 1 << 20).expect("fixture request");
+            let _ = write!(
+                stream,
+                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            String::from_utf8_lossy(&request).into_owned()
+        });
+        (address, server)
+    }
+
+    /// A preset's model and key variable reach the wire. The endpoint is
+    /// pointed at a loopback fixture: no provider is ever called.
+    #[test]
+    fn a_preset_request_carries_its_model_and_key() {
+        let (address, server) = serve_once("200 OK", r#"{"text":"hello"}"#);
+        let config = WhisperConfig {
+            remote_endpoint: Some(format!("http://{address}")),
+            remote_timeout_secs: Some(FIXTURE_TIMEOUT.as_secs()),
+            ..preset_config("groq")
+        };
+        let env = |name: &str| (name == "GROQ_API_KEY").then(|| "gsk-fixture".to_string());
+        let t = RemoteTranscriber::with_env(&config, env).unwrap();
+        assert_eq!(t.transcribe(&[0.0; 160]).unwrap(), "hello");
+        let request = server.join().unwrap();
+        assert!(
+            request.starts_with("POST /v1/audio/transcriptions "),
+            "{request}"
+        );
+        let lower = request.to_ascii_lowercase();
+        assert!(lower.contains("authorization: bearer gsk-fixture\r\n"));
+        assert!(request.contains("name=\"model\"\r\n\r\nwhisper-large-v3-turbo\r\n"));
+    }
+
+    fn body_for(config: &WhisperConfig) -> String {
+        let env = |_: &str| Some("k".to_string());
+        let t = RemoteTranscriber::with_env(config, env).unwrap();
+        t.set_vocabulary(&["Voxtype".into()]);
+        let (_, body) = t.build_multipart_body(&[0u8; 8]);
+        String::from_utf8_lossy(&body).into_owned()
+    }
+
+    #[test]
+    fn model_comes_before_file_in_the_body() {
+        let body = body_for(&preset_config("together"));
+        let model = body.find("name=\"model\"").unwrap();
+        let file = body.find("name=\"file\"").unwrap();
+        assert!(model < file, "{body}");
+    }
+
+    #[test]
+    fn together_sends_auto_language_explicitly() {
+        let config = WhisperConfig {
+            language: LanguageConfig::Single("auto".into()),
+            ..preset_config("together")
+        };
+        assert!(body_for(&config).contains("name=\"language\"\r\n\r\nauto\r\n"));
+    }
+
+    #[test]
+    fn mistral_never_sends_auto_prompt_or_response_format() {
+        let config = WhisperConfig {
+            language: LanguageConfig::Single("auto".into()),
+            remote_send_auto_language: true,
+            initial_prompt: Some("Context.".into()),
+            ..preset_config("mistral")
+        };
+        let body = body_for(&config);
+        for absent in [
+            "name=\"language\"",
+            "name=\"prompt\"",
+            "name=\"response_format\"",
+        ] {
+            assert!(!body.contains(absent), "{absent} in {body}");
+        }
+        let config = WhisperConfig {
+            language: LanguageConfig::Single("de".into()),
+            ..preset_config("mistral")
+        };
+        assert!(body_for(&config).contains("name=\"language\"\r\n\r\nde\r\n"));
+    }
+
+    #[test]
+    fn gpt_transcribe_sends_a_language_list_and_never_language() {
+        let config = WhisperConfig {
+            language: LanguageConfig::Multiple(vec!["en".into(), "fr".into()]),
+            ..preset_config("openai")
+        };
+        let body = body_for(&config);
+        assert!(
+            body.contains("name=\"languages[]\"\r\n\r\nen\r\n"),
+            "{body}"
+        );
+        assert!(
+            body.contains("name=\"languages[]\"\r\n\r\nfr\r\n"),
+            "{body}"
+        );
+        assert!(!body.contains("name=\"language\""), "{body}");
+
+        let config = WhisperConfig {
+            language: LanguageConfig::Single("auto".into()),
+            remote_send_auto_language: true,
+            ..preset_config("openai")
+        };
+        let body = body_for(&config);
+        assert!(!body.contains("languages[]") && !body.contains("name=\"language\""));
+    }
+
+    #[test]
+    fn a_model_override_under_the_openai_preset_gets_the_singular_field() {
+        let config = WhisperConfig {
+            remote_model: Some("whisper-1".into()),
+            language: LanguageConfig::Single("en".into()),
+            ..preset_config("openai")
+        };
+        let body = body_for(&config);
+        assert!(body.contains("name=\"language\"\r\n\r\nen\r\n"), "{body}");
+        assert!(!body.contains("languages[]"), "{body}");
+    }
+
+    #[test]
+    fn providers_without_segments_skip_the_verbose_json_probe() {
+        let env = |_: &str| Some("k".to_string());
+        for (id, known) in [
+            ("groq", None),
+            ("together", None),
+            ("openai", Some(false)),
+            ("mistral", Some(false)),
+        ] {
+            let t = RemoteTranscriber::with_env(&preset_config(id), env).unwrap();
+            assert_eq!(t.verbose_supported(), known, "{id}");
+        }
+    }
+
+    #[test]
+    fn the_voxtype_provider_variable_beats_the_provider_variable_and_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("key");
+        std::fs::write(&file, "from-file").unwrap();
+        let config = WhisperConfig {
+            remote_api_key_file: Some(file.display().to_string()),
+            ..preset_config("groq")
+        };
+        let both = |name: &str| match name {
+            "VOXTYPE_GROQ_API_KEY" => Some("voxtype-groq".to_string()),
+            "GROQ_API_KEY" => Some("groq".to_string()),
+            _ => None,
+        };
+        let t = RemoteTranscriber::with_env(&config, both).unwrap();
+        assert_eq!(t.api_key.as_deref(), Some("voxtype-groq"));
+        let provider_only = |name: &str| (name == "GROQ_API_KEY").then(|| "groq".to_string());
+        let t = RemoteTranscriber::with_env(&config, provider_only).unwrap();
+        assert_eq!(t.api_key.as_deref(), Some("groq"));
+    }
+
+    #[test]
+    fn systemd_credentials_and_the_default_key_file_are_found_in_that_order() {
+        let creds = tempfile::tempdir().unwrap();
+        let home = tempfile::tempdir().unwrap();
+        let keys = home.path().join("voxtype").join("keys");
+        std::fs::create_dir_all(&keys).unwrap();
+        std::fs::write(keys.join("mistral"), "from-default\n").unwrap();
+        let creds_dir = creds.path().display().to_string();
+        let config_home = home.path().display().to_string();
+        let env = move |name: &str| match name {
+            "CREDENTIALS_DIRECTORY" => Some(creds_dir.clone()),
+            "XDG_CONFIG_HOME" => Some(config_home.clone()),
+            _ => None,
+        };
+        let t = RemoteTranscriber::with_env(&preset_config("mistral"), &env).unwrap();
+        assert_eq!(t.api_key.as_deref(), Some("from-default"));
+        std::fs::write(creds.path().join("voxtype-mistral-api-key"), "from-creds").unwrap();
+        let t = RemoteTranscriber::with_env(&preset_config("mistral"), &env).unwrap();
+        assert_eq!(t.api_key.as_deref(), Some("from-creds"));
+    }
+
+    #[test]
+    fn a_custom_endpoint_ignores_provider_variables() {
+        let config = WhisperConfig {
+            mode: Some(crate::config::WhisperMode::Remote),
+            remote_endpoint: Some("http://localhost:8080".to_string()),
+            ..Default::default()
+        };
+        let env = |name: &str| (name == "OPENAI_API_KEY").then(|| "leak".to_string());
+        let t = RemoteTranscriber::with_env(&config, env).unwrap();
+        assert_eq!(t.api_key, None);
+    }
+
+    #[test]
+    fn an_empty_default_key_file_is_an_error_not_a_skip() {
+        let home = tempfile::tempdir().unwrap();
+        let keys = home.path().join("voxtype").join("keys");
+        std::fs::create_dir_all(&keys).unwrap();
+        std::fs::write(keys.join("groq"), "  \n").unwrap();
+        let config_home = home.path().display().to_string();
+        let env = move |name: &str| (name == "XDG_CONFIG_HOME").then(|| config_home.clone());
+        let err = RemoteTranscriber::with_env(&preset_config("groq"), env).unwrap_err();
+        assert!(err.to_string().contains("empty"), "{err}");
+    }
+
+    #[test]
+    fn a_key_with_a_line_break_is_refused() {
+        let env = |name: &str| (name == "GROQ_API_KEY").then(|| "gsk\rInjected: 1".to_string());
+        let err = RemoteTranscriber::with_env(&preset_config("groq"), env).unwrap_err();
+        assert!(err.to_string().contains("HTTP header"), "{err}");
     }
 }

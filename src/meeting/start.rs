@@ -65,6 +65,15 @@ pub fn shares_dictation_transcriber(dictation: &Config, meeting: &Config) -> boo
     if dictation.on_demand_loading() {
         return false;
     }
+    // Remote Whisper is a lightweight HTTP client (and with fallback enabled
+    // lazily loads a local model under a mutex). Give meetings their own
+    // instance so dictation profile vocabulary never leaks into meetings and
+    // a meeting fallback load never contends with dictation's vocabulary lock.
+    if dictation.engine == TranscriptionEngine::Whisper
+        && dictation.whisper.effective_mode() == crate::config::WhisperMode::Remote
+    {
+        return false;
+    }
     // GPU isolation spawns a worker per transcription; sharing its prepared
     // worker between dictation and the meeting would hand one of them a
     // process the other is about to use. Each keeps its own, as before.

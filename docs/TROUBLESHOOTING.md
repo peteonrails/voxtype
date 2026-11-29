@@ -1978,6 +1978,126 @@ model = "tiny.en"
 
 ---
 
+## Remote Backend Issues
+
+### "Server returned 404" with `mode = "remote"`
+
+The server doesn't serve the path voxtype requested. By default voxtype
+sends audio to the OpenAI path `/v1/audio/transcriptions`
+(`/v1/audio/translations` when `translate = true`), appended to
+`remote_endpoint`.
+
+A stock whisper.cpp server only serves `/inference`. Tell voxtype to use
+it:
+
+```toml
+[whisper]
+mode = "remote"
+remote_endpoint = "http://192.168.1.100:8080"
+remote_path = "/inference"
+```
+
+Or start the server with `--inference-path /v1/audio/transcriptions` and
+leave `remote_path` unset. For one run, `--remote-path /inference` or
+`VOXTYPE_REMOTE_PATH=/inference` overrides the config.
+
+`remote_path` is appended to `remote_endpoint` exactly as written, so
+don't put the path in both. Without `remote_path`, an endpoint that already
+ends in `/v1` is fine: voxtype doesn't add a second `/v1`.
+
+### "<Provider> needs an API key" with `remote_provider` set
+
+A provider preset found no key in any of the places it looks. Put the key
+in `~/.config/voxtype/keys/<provider>` (for example
+`~/.config/voxtype/keys/groq`), or give the voxtype service the
+provider's variable. A variable exported in your shell does not reach the
+systemd service:
+
+```bash
+systemctl --user edit voxtype
+# [Service]
+# Environment=GROQ_API_KEY=...
+systemctl --user restart voxtype
+```
+
+`voxtype setup remote --status` shows whether a key is found.
+`voxtype doctor` checks the same thing, with the environment of the shell
+it runs in.
+
+### "remote_api_key_file: Could not read the API key"
+
+The file named by `remote_api_key_file` is missing, unreadable or empty.
+Check the path (a leading `~/` is expanded) and that it holds only the
+key. Unlike the default `~/.config/voxtype/keys/<provider>`, a file you
+name explicitly must exist.
+
+### "Unknown remote_provider"
+
+`[whisper] remote_provider` accepts `groq`, `openai`, `together` and
+`mistral`. To use any other service, unset `remote_provider` and set
+`remote_endpoint` and `remote_model` instead.
+
+### "<Provider> has no translation endpoint"
+
+`translate = true` with the `openai` or `mistral` preset. OpenAI retires
+its translation endpoint on 2027-02-26 and `gpt-transcribe` can't
+translate; Mistral has no translation endpoint. Set `translate = false`, or
+use Groq or Together, which translate to English.
+
+### "Server returned 401" or "Server returned 403" from a hosted provider
+
+The provider refused the key. Check that the key is current in your
+account and that it is the one voxtype picks up: an explicit
+`remote_api_key` or `VOXTYPE_WHISPER_API_KEY` is used before a preset's own
+variables and key files.
+
+### "Voxtype: remote transcription unreachable" notification
+
+`remote_fallback = true` is on and the remote server gave no usable
+answer, so voxtype transcribed the recording with the local model
+(`[whisper] model`) instead. The journal says why:
+
+```bash
+journalctl --user -u voxtype | grep "Remote transcription unreachable"
+```
+
+The notification appears once per outage. Voxtype keeps trying the server
+first, and logs "Remote transcription server reachable again" when it
+answers.
+
+### Dictation fails instead of falling back to the local model
+
+- `remote_fallback` is off by default. Turn it on with
+  `voxtype config set whisper.remote_fallback true` and restart voxtype.
+- Only an unreachable server falls back: no connection, a timeout, 5xx,
+  408 or 429. A 401 or 403 (rejected key), 400, 404 or 422 (wrong model,
+  path or field) still fails, because the config needs fixing. The error
+  names the status.
+- The local model must be downloaded. If it can't load, the original
+  remote error is reported and the journal says "Remote fallback could not
+  load the local model". Run `voxtype setup model` while online, or check
+  `voxtype doctor`.
+- A dead link takes up to `remote_timeout_secs` (30 by default) to fail.
+  Lower it to fall back sooner.
+
+### Remote transcription ignores `language = "auto"` and always gives English
+
+whisper.cpp's server falls back to its own `-l` setting (English by default)
+when a request has no `language` field, and voxtype leaves the field out for
+`language = "auto"` because OpenAI rejects the value `auto`. For a
+whisper.cpp server, send it explicitly:
+
+```toml
+[whisper]
+remote_send_auto_language = true
+```
+
+For one run: `--remote-send-auto-language` or
+`VOXTYPE_REMOTE_SEND_AUTO_LANGUAGE=1`. Leave it off for OpenAI and other
+hosted providers.
+
+---
+
 ## Soniox Backend Issues
 
 ### "Soniox API key required: set [soniox] api_key or SONIOX_API_KEY"

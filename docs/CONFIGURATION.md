@@ -1393,17 +1393,79 @@ In meeting mode the remote backend asks for `response_format=verbose_json` to ge
 
 > **Privacy Notice**: Remote transcription sends your audio over the network. This feature was designed for users who self-host Whisper servers on their own hardware. While it can also connect to cloud services like OpenAI, users with privacy concerns should carefully consider the implications. See [User Manual - Remote Whisper Servers](USER_MANUAL.md#remote-whisper-servers) for details.
 
+### remote_provider
+
+**Type:** String
+**Default:** None (no preset)
+**Required:** No
+
+Picks a hosted speech-to-text provider by name, so you don't have to look up its URL and model ids. Accepted values: `groq`, `openai`, `together`, `mistral`. A preset is only used when you set it; leaving it unset keeps remote mode exactly as it was, driven by `remote_endpoint`.
+
+A preset fills in:
+
+| Provider | `remote_provider` | Endpoint | Default model | Key variable | Translation |
+|----------|-------------------|----------|---------------|--------------|-------------|
+| Groq | `groq` | `https://api.groq.com/openai/v1` | `whisper-large-v3-turbo` | `GROQ_API_KEY` | Yes, with `whisper-large-v3` |
+| OpenAI | `openai` | `https://api.openai.com/v1` | `gpt-transcribe` | `OPENAI_API_KEY` | No |
+| Together AI | `together` | `https://api.together.ai/v1` | `openai/whisper-large-v3` | `TOGETHER_API_KEY` | Yes |
+| Mistral (Voxtral) | `mistral` | `https://api.mistral.ai/v1` | `voxtral-mini-transcribe-3` | `MISTRAL_API_KEY` | No |
+
+`remote_endpoint` and `remote_model` override the preset's values when you set them, for example to pick `whisper-large-v3` on Groq or `voxtral-small-transcribe-3` on Mistral.
+
+A preset also sends each request the way that provider documents it:
+
+- **OpenAI** `gpt-transcribe` takes a `languages[]` list instead of `language`, so a language list in `[whisper] language` is sent whole. It returns no segment timestamps. OpenAI shuts down `whisper-1`, `gpt-4o-transcribe` and its translation endpoint on 2027-02-26, so the preset offers no translation.
+- **Together** treats a request without `language` as English, so `language = "auto"` is sent as `language=auto`.
+- **Mistral** rejects `language=auto` and doesn't document `prompt` or `response_format`, so voxtype leaves those fields out. Your `initial_prompt` is not sent to Mistral.
+
+With `translate = true`, a provider without translation is a configuration error at startup rather than a silent transcription.
+
+**API key.** A preset looks for the key in this order and uses the first it finds:
+
+1. `remote_api_key` or `VOXTYPE_WHISPER_API_KEY`, as before presets
+2. `VOXTYPE_<PROVIDER>_API_KEY`, for example `VOXTYPE_GROQ_API_KEY`
+3. The provider's own variable, for example `GROQ_API_KEY`
+4. The file named by [`remote_api_key_file`](#remote_api_key_file)
+5. `$CREDENTIALS_DIRECTORY/voxtype-<provider>-api-key`, from systemd's `LoadCredential=`
+6. `~/.config/voxtype/keys/<provider>` (`$XDG_CONFIG_HOME/voxtype/keys/<provider>`)
+
+The last one needs no other setting, so the easiest way to keep the key out of config.toml is:
+
+```bash
+install -d -m 700 ~/.config/voxtype/keys
+install -m 600 /dev/null ~/.config/voxtype/keys/groq
+$EDITOR ~/.config/voxtype/keys/groq
+```
+
+If no key is found, voxtype reports it at startup and in `voxtype doctor`, before the first dictation.
+
+**Example:**
+```toml
+[whisper]
+mode = "remote"
+remote_provider = "groq"
+```
+
+`voxtype setup remote --provider groq` writes the same two lines. Provider documentation: [Groq](https://console.groq.com/docs/speech-to-text), [OpenAI](https://developers.openai.com/api/docs/guides/speech-to-text), [Together AI](https://docs.together.ai/docs/inference/transcription/overview), [Mistral](https://docs.mistral.ai/studio/audio/speech-to-text).
+
+**CLI override:**
+```bash
+voxtype --whisper-mode remote --remote-provider groq daemon
+```
+
+**Environment variable:** `VOXTYPE_REMOTE_PROVIDER`
+
 ### remote_endpoint
 
 **Type:** String
-**Default:** None
-**Required:** Yes (when `backend = "remote"`)
+**Default:** None, or the preset's endpoint when `remote_provider` is set
+**Required:** Yes (when `backend = "remote"` and no `remote_provider` is set)
 
 The base URL of the remote Whisper server. Must include the protocol (`http://` or `https://`). Voxtype appends `/v1/audio/transcriptions` (or `/v1/audio/translations` when translating). A final `/v1` in the base URL is reused rather than duplicated; trailing slashes are accepted.
 
 For example, `https://api.openai.com` and `https://api.openai.com/v1/` both target `/v1/audio/transcriptions`. An OpenAI-compatible router base of `https://openrouter.ai/api` or `https://openrouter.ai/api/v1` targets `/api/v1/audio/transcriptions`. Prefix paths are preserved, and any query string remains after the completed request path.
 
-Use a base URL, not a full request URL such as one ending in `/audio/transcriptions` or `/inference`. This setting does not override the request path or switch to `chat/completions`; the provider and selected `remote_model` must support the audio transcription or translation route.
+Use a base URL, not a full request URL such as one ending in `/audio/transcriptions` or `/inference`. To change the request path, set [`remote_path`](#remote_path). Neither setting switches to `chat/completions`; the provider and selected `remote_model` must support the audio transcription or translation route.
 
 **Examples:**
 ```toml
@@ -1419,6 +1481,35 @@ remote_endpoint = "https://api.openai.com"
 
 **Security note:** Voxtype logs a warning if you use HTTP (unencrypted) for non-localhost endpoints, as your audio would be transmitted in the clear.
 
+### remote_path
+
+**Type:** String
+**Default:** `"/v1/audio/transcriptions"` (`"/v1/audio/translations"` when `translate = true`)
+**Required:** No
+
+The request path appended to `remote_endpoint`. The defaults match the OpenAI API, which most compatible servers implement. A stock whisper.cpp `server` does not: it only serves `/inference`, so a request to the default path returns 404.
+
+When this option is set, the same path is used for both transcription and translation, since servers with a custom path generally do not split the two. A leading `/` is added if you omit it.
+
+**Example:**
+```toml
+[whisper]
+mode = "remote"
+remote_endpoint = "http://192.168.1.100:8080"
+remote_path = "/inference"
+```
+
+If you run whisper.cpp's server with `--inference-path`, set `remote_path` to the same value.
+
+`remote_path` is appended to the path of `remote_endpoint` as written. The automatic reuse of a trailing `/v1` in `remote_endpoint` only applies to the default OpenAI paths.
+
+**CLI override:**
+```bash
+voxtype --remote-path /inference daemon
+```
+
+**Environment variable:** `VOXTYPE_REMOTE_PATH`
+
 ### remote_model
 
 **Type:** String
@@ -1428,7 +1519,8 @@ remote_endpoint = "https://api.openai.com"
 The model name to send to the remote server.
 
 - For **whisper.cpp server**: This is ignored (the server uses whatever model it was started with)
-- For **OpenAI API**: Must be `"whisper-1"`
+- For **OpenAI API**: `"gpt-transcribe"`. OpenAI shuts down `"whisper-1"` and `"gpt-4o-transcribe"` on 2027-02-26.
+- With **`remote_provider`** set: defaults to the preset's model (see [remote_provider](#remote_provider))
 - For **other providers**: Check their documentation
 
 **Example:**
@@ -1438,6 +1530,13 @@ backend = "remote"
 remote_endpoint = "https://api.openai.com"
 remote_model = "whisper-1"
 ```
+
+**CLI override:**
+```bash
+voxtype --remote-model whisper-large-v3-turbo daemon
+```
+
+**Environment variable:** `VOXTYPE_REMOTE_MODEL`
 
 ### remote_api_key
 
@@ -1462,6 +1561,31 @@ remote_endpoint = "https://api.openai.com"
 remote_api_key = "sk-..."
 ```
 
+### remote_api_key_file
+
+**Type:** String (path)
+**Default:** None
+**Required:** No
+
+A file that holds only the API key, so the key stays out of config.toml. A leading `~/` is expanded and surrounding whitespace is ignored. A missing or empty file is a configuration error.
+
+Without `remote_provider`, the order is `remote_api_key`, then `VOXTYPE_WHISPER_API_KEY`, then this file. With a preset, the provider's environment variables come before this file; see [remote_provider](#remote_provider).
+
+**Example:**
+```toml
+[whisper]
+mode = "remote"
+remote_endpoint = "https://my-server.example"
+remote_api_key_file = "~/.config/voxtype/keys/my-server"
+```
+
+**CLI override:**
+```bash
+voxtype --remote-api-key-file ~/.config/voxtype/keys/my-server daemon
+```
+
+**Environment variable:** `VOXTYPE_REMOTE_API_KEY_FILE`
+
 ### remote_timeout_secs
 
 **Type:** Integer
@@ -1477,6 +1601,13 @@ backend = "remote"
 remote_endpoint = "http://192.168.1.100:8080"
 remote_timeout_secs = 60  # 60 second timeout for long recordings
 ```
+
+**CLI override:**
+```bash
+voxtype --remote-timeout-secs 60 daemon
+```
+
+**Environment variable:** `VOXTYPE_REMOTE_TIMEOUT_SECS`
 
 ### remote_send_auto_language
 
@@ -1499,6 +1630,50 @@ remote_endpoint = "http://192.168.1.100:8080"
 language = "auto"
 remote_send_auto_language = true
 ```
+
+**CLI override:**
+```bash
+voxtype --remote-send-auto-language daemon
+```
+
+**Environment variable:** `VOXTYPE_REMOTE_SEND_AUTO_LANGUAGE`
+
+### remote_fallback
+
+**Type:** Boolean
+**Default:** `false`
+**Required:** No
+
+When the remote server can't be reached, transcribe the recording with the local Whisper model set by [`model`](#model) instead of losing it. Off by default: with it off, an unreachable server fails the dictation as before.
+
+What counts as unreachable:
+
+- No connection: DNS failure, connection refused, TLS failure, the network is down
+- A timeout (`remote_timeout_secs`) or a connection dropped mid-answer
+- An HTTP 5xx answer, or 408 (Request Timeout) or 429 (Too Many Requests)
+
+Every other error still fails, so a mistake doesn't hide behind working dictation: a rejected key (401, 403), a wrong model or path (400, 404, 422) and the like. Fix those in the config.
+
+Voxtype tries the remote server first on every recording. The local model is loaded the first time it is needed, so it costs no memory until the first outage, and that first fallback takes as long as loading the model. After that it stays loaded until the daemon restarts, so later outages fall back without the wait. A desktop notification says the local model was used, once per outage: later fallbacks only log, and the next recording the server answers ends the outage, so a later outage is announced again.
+
+Download the local model while you're online (`voxtype setup model`); `voxtype doctor` warns when it is missing. The fallback covers dictation and meeting chunks. It works with `remote_provider` presets and custom endpoints alike.
+
+**Example:**
+```toml
+[whisper]
+mode = "remote"
+remote_provider = "groq"
+remote_fallback = true
+model = "base.en"            # used only when Groq can't be reached
+remote_timeout_secs = 10     # give up on a dead link sooner
+```
+
+**CLI override:**
+```bash
+voxtype --remote-fallback daemon
+```
+
+**Environment variable:** `VOXTYPE_REMOTE_FALLBACK`
 
 ### whisper_cli_path
 
@@ -5406,6 +5581,13 @@ Any config file setting can be overridden via environment variable. These are ap
 | `VOXTYPE_GPU_DEVICE` | integer | `whisper.gpu_device` |
 | `VOXTYPE_ON_DEMAND_LOADING` | bool | `whisper.on_demand_loading` |
 | `VOXTYPE_REMOTE_ENDPOINT` | string | `whisper.remote_endpoint` |
+| `VOXTYPE_REMOTE_PATH` | string | `whisper.remote_path` |
+| `VOXTYPE_REMOTE_PROVIDER` | string | `whisper.remote_provider` |
+| `VOXTYPE_REMOTE_API_KEY_FILE` | string | `whisper.remote_api_key_file` |
+| `VOXTYPE_REMOTE_MODEL` | string | `whisper.remote_model` |
+| `VOXTYPE_REMOTE_TIMEOUT_SECS` | integer | `whisper.remote_timeout_secs` |
+| `VOXTYPE_REMOTE_SEND_AUTO_LANGUAGE` | bool | `whisper.remote_send_auto_language` |
+| `VOXTYPE_REMOTE_FALLBACK` | bool | `whisper.remote_fallback` |
 | `VOXTYPE_WHISPER_API_KEY` | string | `whisper.remote_api_key` |
 
 **Streaming recovery:**

@@ -306,8 +306,26 @@ pub(crate) fn apply_cli_overrides(config: &mut config::Config, cli: &Cli) -> Opt
     if let Some(ref model) = cli.remote_model {
         config.whisper.remote_model = Some(model.clone());
     }
+    if let Some(ref provider) = cli.remote_provider {
+        config.whisper.remote_provider = Some(provider.clone());
+    }
+    if let Some(ref file) = cli.remote_api_key_file {
+        config.whisper.remote_api_key_file = Some(file.clone());
+    }
+    if let Some(ref path) = cli.remote_path {
+        config.whisper.remote_path = Some(path.clone());
+    }
     if let Some(ref key) = cli.remote_api_key {
         config.whisper.remote_api_key = Some(key.clone());
+    }
+    if let Some(secs) = cli.remote_timeout_secs {
+        config.whisper.remote_timeout_secs = Some(secs);
+    }
+    if cli.remote_send_auto_language {
+        config.whisper.remote_send_auto_language = true;
+    }
+    if cli.remote_fallback {
+        config.whisper.remote_fallback = true;
     }
 
     // Soniox overrides
@@ -580,5 +598,43 @@ fn apply_llm_overrides(config: &mut config::Config, cli: &Cli) {
     }
     if let Some(file) = &cli.summary_openai_api_key_file {
         summary.openai_api_key_file = Some(file.clone());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::Parser;
+
+    #[test]
+    fn remote_flags_override_the_whisper_config() {
+        let cli = Cli::parse_from([
+            "voxtype",
+            "--remote-path",
+            "/inference",
+            "--remote-timeout-secs",
+            "90",
+            "--remote-send-auto-language",
+            "--remote-fallback",
+        ]);
+        let mut config = config::Config::default();
+        apply_cli_overrides(&mut config, &cli);
+        assert_eq!(config.whisper.remote_path.as_deref(), Some("/inference"));
+        assert_eq!(config.whisper.remote_timeout_secs, Some(90));
+        assert!(config.whisper.remote_send_auto_language);
+        assert!(config.whisper.remote_fallback);
+    }
+
+    #[test]
+    fn absent_remote_flags_leave_the_config_alone() {
+        let cli = Cli::parse_from(["voxtype"]);
+        let mut config = config::Config::default();
+        config.whisper.remote_timeout_secs = Some(45);
+        config.whisper.remote_send_auto_language = true;
+        apply_cli_overrides(&mut config, &cli);
+        assert_eq!(config.whisper.remote_timeout_secs, Some(45));
+        assert!(config.whisper.remote_send_auto_language);
+        assert_eq!(config.whisper.remote_path, None);
+        assert!(!config.whisper.remote_fallback);
     }
 }
