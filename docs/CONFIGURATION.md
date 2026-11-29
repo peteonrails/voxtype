@@ -153,6 +153,10 @@ Selects which speech-to-text engine to use for transcription.
 - `dolphin` - Dictation-optimized CTC via ONNX Runtime (Chinese + English)
 - `omnilingual` - FunASR Omnilingual CTC via ONNX Runtime (50+ languages)
 - `cohere` - Cohere Transcribe via transcribe.cpp/GGUF or legacy ONNX Runtime (14 languages)
+- `deepgram` - Deepgram cloud transcription: realtime WebSocket streaming or pre-recorded HTTPS (built in)
+- `soniox` - Soniox WebSocket/REST cloud transcription (built in)
+- `xai` - xAI Grok speech-to-text in the cloud, with your own xAI API key (see [`[xai]`](#xai))
+- `assemblyai` - AssemblyAI's Dictation API in the cloud, with your own AssemblyAI API key (see [`[assemblyai]`](#assemblyai))
 
 **Example:**
 ```toml
@@ -185,10 +189,11 @@ new engine to take effect.
 
 **Notes:**
 - First selection through `config set engine`, the TUI, or a schema-backed settings client seeds the compiled model default only when no model was saved. Existing explicit ONNX model names/paths and other settings are not migrated. The top-level default engine remains Whisper; this is not a global switch to Cohere.
-- Whisper, Remote Whisper, and Soniox run in every binary. Shared GGUF, Cohere GGUF, and Parakeet GGUF need their GGUF client features and a matching `voxtype-gguf-worker`; `gpu-vulkan` enables all three clients. Their ONNX models and the other ONNX engines require an ONNX-enabled binary (`voxtype-*-onnx-*`).
+- Whisper, Remote Whisper, Deepgram, and Soniox run in every binary. Shared GGUF, Cohere GGUF, and Parakeet GGUF need their GGUF client features and a matching `voxtype-gguf-worker`; `gpu-vulkan` enables all three clients. Their ONNX models and the other ONNX engines require an ONNX-enabled binary (`voxtype-*-onnx-*`).
 - Each ONNX engine reads its own `[<engine>]` section (e.g. `[parakeet]`, `[cohere]`)
 - See [PARAKEET.md](PARAKEET.md) for detailed Parakeet setup instructions
 - See [MOONSHINE.md](MOONSHINE.md) for detailed Moonshine setup instructions
+- See [DEEPGRAM.md](DEEPGRAM.md) for Deepgram credentials, privacy, and request behavior
 - Cohere Transcribe is the largest model voxtype ships (~3 GB int8); use `voxtype setup model` to download it
 
 ---
@@ -2026,6 +2031,43 @@ language = "en"
 
 ---
 
+## [deepgram]
+
+Configuration for the Deepgram cloud engine. This section is only used when `engine = "deepgram"`.
+
+Deepgram is a paid cloud STT provider. No model runs on your machine. With `streaming = true` (the default), dictation streams to Deepgram's realtime API over WebSocket while you speak, and each phrase is typed when Deepgram finalizes it at a pause. A finished recording (`voxtype transcribe`, meeting chunks, and dictation with `streaming = false`) goes to Deepgram's pre-recorded API in one request.
+
+**Privacy:** Audio is sent to a third-party service. Use the local engines (Whisper, Parakeet, etc.) if you cannot send dictation off-device.
+
+| Option | Environment Variable | Default | Description |
+|--------|---------------------|---------|-------------|
+| `api_key_file` | `VOXTYPE_DEEPGRAM_API_KEY_FILE` | unset | File holding the API key and nothing else (`~/` is expanded). CLI: `--deepgram-api-key-file` |
+| `model` | - | `"nova-3"` | Deepgram model |
+| `language` | - | `"en"` | BCP-47 code, `"auto"` (finished recordings only; a streamed dictation is English), or `"multi"` |
+| `smart_format` | - | `true` | Punctuation, numerals, dates and related formatting |
+| `mip_opt_out` | - | `true` | Exclude the audio from Deepgram's Model Improvement Program |
+| `streaming` | - | `true` | Stream while recording; `false` sends the finished recording |
+| `endpointing_ms` | - | unset | Streaming only: milliseconds of silence that end a segment |
+| `timeout_secs` | - | `30` | Wait for Deepgram: the whole request for a finished recording; the connection and the last transcript when streaming |
+| `endpoint` | - | `"https://api.deepgram.com/v1/listen"` | `/v1/listen` endpoint; streaming uses the same URL over `wss://`. HTTPS is required except for localhost |
+
+### API key
+
+The key never goes in `config.toml`. Voxtype reads it from `VOXTYPE_DEEPGRAM_API_KEY`, `DEEPGRAM_API_KEY`, the file named by `api_key_file`, the systemd credential `voxtype-deepgram-api-key`, or the default key file `~/.config/voxtype/keys/deepgram`, in that order. See [Cloud engine API keys](#cloud-engine-api-keys).
+
+```bash
+mkdir -p ~/.config/voxtype/keys
+install -m 600 /dev/null ~/.config/voxtype/keys/deepgram
+$EDITOR ~/.config/voxtype/keys/deepgram        # paste the key, save
+voxtype config set engine deepgram
+```
+
+`voxtype doctor` reports which source the key came from (never the key) and warns when the key file can be read by other users.
+
+Profile vocabulary reaches Deepgram as `keyterm` (nova-3) or `keywords` (older models). See [DEEPGRAM.md](DEEPGRAM.md) for request behavior.
+
+---
+
 ## [soniox]
 
 Configuration for the Soniox cloud streaming WebSocket STT engine. This section is only used when `engine = "soniox"`.
@@ -2257,6 +2299,75 @@ The Soniox backend pulls in a small WebSocket client (tokio-tungstenite + rustls
 
 ---
 
+## [xai]
+
+Configuration for the xAI Grok speech-to-text engine. This section is only used when `engine = "xai"`, and a missing section runs on the defaults below.
+
+xAI is a paid cloud provider: you use your own xAI API key and xAI bills your account. No model runs on your machine. When recording stops, Voxtype sends the finished recording to `POST https://api.x.ai/v1/stt` in one request and types the transcript. There are no live partials.
+
+**Privacy:** Audio is sent to a third-party service. Use the local engines (Whisper, Parakeet, etc.) if you cannot send dictation off-device. Voxtype never selects a cloud engine on its own.
+
+| Option | CLI flag | Environment variable | Default | Description |
+|--------|----------|---------------------|---------|-------------|
+| `api_key_file` | `--xai-api-key-file` | `VOXTYPE_XAI_API_KEY_FILE` | unset | File holding the API key and nothing else (`~/` is expanded) |
+| `language` | `--language` | `VOXTYPE_LANGUAGE` | unset | ISO 639-1 code such as `en` or `ru`. Unset, empty or `auto` detects the language |
+| `format` | - | - | `true` | Write numbers, dates and the like the way they are read. xAI applies it only with a `language` |
+| `timeout_secs` | - | - | `120` | Seconds to wait for the whole request (at least 5) |
+| `endpoint` | `--xai-endpoint` | `VOXTYPE_XAI_ENDPOINT` | `"https://api.x.ai/v1/stt"` | HTTPS is required except on localhost |
+
+### API key
+
+The key never goes in `config.toml`. Voxtype reads it from `VOXTYPE_XAI_API_KEY`, `XAI_API_KEY`, the file named by `api_key_file`, the systemd credential `voxtype-xai-api-key`, or the default key file `~/.config/voxtype/keys/xai`, in that order. See [Cloud engine API keys](#cloud-engine-api-keys).
+
+```bash
+mkdir -p ~/.config/voxtype/keys
+install -m 600 /dev/null ~/.config/voxtype/keys/xai
+$EDITOR ~/.config/voxtype/keys/xai        # paste the key, save
+voxtype config set engine xai
+```
+
+`voxtype doctor` reports which source the key came from (never the key) and warns when the key file can be read by other users.
+
+---
+
+## [assemblyai]
+
+Configuration for the AssemblyAI Dictation engine. This section is only used when `engine = "assemblyai"`, and a missing section runs on the defaults below.
+
+AssemblyAI is a paid cloud provider: you use your own AssemblyAI API key and AssemblyAI bills your account. No model runs on your machine. When recording stops, Voxtype sends the finished recording to the Dictation API in one request. The answer holds the words as spoken and a cleaned-up version with filler words and self-corrections removed and punctuation fixed. Voxtype types the cleaned-up version unless `cleanup = false`, and falls back to the words as spoken when the cleanup failed or came back empty.
+
+Voxtype uses the `/v1/transcribe` endpoint, which takes a finished recording of up to 20 minutes. AssemblyAI's `/v1/transcribe/live` endpoint is for audio uploaded while it is still being recorded (up to 120 seconds), which Voxtype does not do.
+
+**Privacy:** Audio is sent to a third-party service. Use the local engines (Whisper, Parakeet, etc.) if you cannot send dictation off-device. Voxtype never selects a cloud engine on its own.
+
+| Option | CLI flag | Environment variable | Default | Description |
+|--------|----------|---------------------|---------|-------------|
+| `api_key_file` | `--assemblyai-api-key-file` | `VOXTYPE_ASSEMBLYAI_API_KEY_FILE` | unset | File holding the API key and nothing else (`~/` is expanded) |
+| `cleanup` | `--assemblyai-cleanup` | `VOXTYPE_ASSEMBLYAI_CLEANUP` | `true` | Type the cleaned-up transcript; `false` types the words as spoken |
+| `language_codes` | `--language` | `VOXTYPE_LANGUAGE` | `[]` | Languages to expect, such as `["en"]` or `["en", "es"]`. Empty lets AssemblyAI decide. `--language en,es` sets a list and `auto` clears it. AssemblyAI takes `en`, `es`, `de`, `fr`, `it`, `pt`, `tr`, `nl`, `sv`, `no`, `da`, `fi`, `hi`, `vi`, `ar`, `he`, `ja`, `ur`, `zh`, `ko`, `ca`, `gl`, `ru`, `ro`, `et`, `fa`, `yue`, `af`, `mr`, `zu`, `xh` and `nn`; any other code stops the engine at startup |
+| `stt_prompt` | `--assemblyai-stt-prompt` | `VOXTYPE_ASSEMBLYAI_STT_PROMPT` | unset | Context for the transcription, such as the topic or how names are spelled. Up to 6000 characters |
+| `llm_instruction` | `--assemblyai-llm-instruction` | `VOXTYPE_ASSEMBLYAI_LLM_INSTRUCTION` | unset | Replaces AssemblyAI's default cleanup task, for example `"Rewrite as a bulleted list"`. Unset keeps the default cleanup |
+| `rewrite_mode` | `--assemblyai-rewrite-mode` | `VOXTYPE_ASSEMBLYAI_REWRITE_MODE` | unset | `smart` (AssemblyAI's default) or `fast`. Any other value stops the engine at startup |
+| `timeout_secs` | - | - | `90` | Seconds to wait for the whole request (at least 5). AssemblyAI recommends 90 |
+| `endpoint` | `--assemblyai-endpoint` | `VOXTYPE_ASSEMBLYAI_ENDPOINT` | `"https://dictation.assemblyai.com/v1/transcribe"` | HTTPS is required except on localhost |
+
+Profile vocabulary (`[profiles.<name>.vocabulary]`) is sent as `keyterms_prompt`, so names and jargon come out spelled the way you write them. AssemblyAI takes up to 100 terms of 8000 characters in all; Voxtype sends the first terms that fit and logs a warning about the rest.
+
+### API key
+
+The key never goes in `config.toml`. Voxtype reads it from `VOXTYPE_ASSEMBLYAI_API_KEY`, `ASSEMBLYAI_API_KEY`, the file named by `api_key_file`, the systemd credential `voxtype-assemblyai-api-key`, or the default key file `~/.config/voxtype/keys/assemblyai`, in that order. See [Cloud engine API keys](#cloud-engine-api-keys).
+
+```bash
+KEY_FILE="${XDG_CONFIG_HOME:-$HOME/.config}/voxtype/keys/assemblyai"
+install -d -m 700 "$(dirname "$KEY_FILE")"
+(umask 077; touch "$KEY_FILE") && $EDITOR "$KEY_FILE"   # paste the key, save
+voxtype config set engine assemblyai
+```
+
+`voxtype doctor` reports which source the key came from (never the key) and warns when the key file can be read by other users.
+
+---
+
 ## [openvino]
 
 Configuration for the OpenVINO Whisper speech-to-text engine. This section is only used when `engine = "openvino"`. The x86_64 ONNX release binaries include the feature, and source builds can enable it with `--features openvino-whisper`. OpenVINO is loaded at runtime only when this engine is selected, so a missing runtime does not affect other engines.
@@ -2373,6 +2484,43 @@ Build from source with:
 ```bash
 cargo build --release --features openvino-whisper
 ```
+
+---
+
+## Cloud engine API keys
+
+Cloud engines that use your own provider account need its API key. The key never goes in `config.toml`. Voxtype reads it from the first of these that is set, where `<engine>` is the engine's name (`deepgram`, `xai`, `assemblyai`):
+
+1. `VOXTYPE_<ENGINE>_API_KEY`, for example `VOXTYPE_DEEPGRAM_API_KEY`
+2. The provider's usual variable, for example `DEEPGRAM_API_KEY`
+3. The file named by `[<engine>] api_key_file` (`~/` is expanded)
+4. A systemd credential: `$CREDENTIALS_DIRECTORY/voxtype-<engine>-api-key`
+5. The default key file: `$XDG_CONFIG_HOME/voxtype/keys/<engine>`, which is `~/.config/voxtype/keys/<engine>` on most systems
+
+The environment wins, so a key exported for one session overrides the others. A file holds the key and nothing else; whitespace around it is trimmed. An `api_key_file` that is missing or empty stops the engine with an error naming the file. The systemd credential and the default key file are read only when they exist.
+
+The simplest setup is the default key file, which needs no setting at all:
+
+```bash
+mkdir -p ~/.config/voxtype/keys
+install -m 600 /dev/null ~/.config/voxtype/keys/deepgram
+$EDITOR ~/.config/voxtype/keys/deepgram        # paste the key, save
+```
+
+If your dotfiles track `~/.config/voxtype`, keep `keys/` out of the repository, or use a systemd credential instead. An encrypted credential is never stored in plain text and is handed only to the voxtype service (systemd 256 or newer for `--user`):
+
+```bash
+mkdir -p ~/.config/credstore.encrypted
+# Paste the key, then press Ctrl-D:
+systemd-creds encrypt --user --name=voxtype-deepgram-api-key - \
+    ~/.config/credstore.encrypted/voxtype-deepgram-api-key
+systemctl --user edit voxtype
+#   [Service]
+#   LoadCredentialEncrypted=voxtype-deepgram-api-key:%h/.config/credstore.encrypted/voxtype-deepgram-api-key
+systemctl --user restart voxtype
+```
+
+`voxtype doctor` reports which source the key came from, never the key, and warns when the key file it read can be opened by other users. `voxtype info engines` shows the same for every cloud engine.
 
 ---
 
@@ -3512,9 +3660,10 @@ post_process_timeout_ms = 45000
 Canonical spellings for product names, people, acronyms, and jargon used by
 this profile. Voxtype sends the terms through each backend's native vocabulary
 mechanism when one exists: the local Whisper and whisper-cli prompts, the
-OpenAI-compatible remote `prompt` field, and Soniox `context.terms`. An
-explicit `[whisper] initial_prompt` or `[soniox] terms` list is preserved and
-the profile terms are appended.
+OpenAI-compatible remote `prompt` field, Soniox `context.terms`, and Deepgram
+`keyterm` (nova-3) or `keywords` (older models). An explicit
+`[whisper] initial_prompt` or `[soniox] terms` list is preserved and the
+profile terms are appended.
 
 When text becomes final, Voxtype also corrects only unambiguous phonetic
 near-matches. Provisional streaming text is not corrected. Exact
@@ -5407,6 +5556,15 @@ Any config file setting can be overridden via environment variable. These are ap
 | `VOXTYPE_ON_DEMAND_LOADING` | bool | `whisper.on_demand_loading` |
 | `VOXTYPE_REMOTE_ENDPOINT` | string | `whisper.remote_endpoint` |
 | `VOXTYPE_WHISPER_API_KEY` | string | `whisper.remote_api_key` |
+| `VOXTYPE_DEEPGRAM_API_KEY` | string | Deepgram API key (also read from `DEEPGRAM_API_KEY`); wins over `deepgram.api_key_file` |
+| `VOXTYPE_DEEPGRAM_API_KEY_FILE` | path | `deepgram.api_key_file` |
+| `VOXTYPE_ASSEMBLYAI_API_KEY` | string | AssemblyAI API key (also read from `ASSEMBLYAI_API_KEY`); wins over `assemblyai.api_key_file` |
+| `VOXTYPE_ASSEMBLYAI_API_KEY_FILE` | path | `assemblyai.api_key_file` |
+| `VOXTYPE_ASSEMBLYAI_CLEANUP` | bool | `assemblyai.cleanup` |
+| `VOXTYPE_ASSEMBLYAI_ENDPOINT` | string | `assemblyai.endpoint` |
+| `VOXTYPE_ASSEMBLYAI_STT_PROMPT` | string | `assemblyai.stt_prompt` |
+| `VOXTYPE_ASSEMBLYAI_LLM_INSTRUCTION` | string | `assemblyai.llm_instruction` |
+| `VOXTYPE_ASSEMBLYAI_REWRITE_MODE` | string | `assemblyai.rewrite_mode` |
 
 **Streaming recovery:**
 

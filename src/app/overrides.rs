@@ -323,6 +323,66 @@ pub(crate) fn apply_cli_overrides(config: &mut config::Config, cli: &Cli) -> Opt
             .get_or_insert_with(config::SonioxConfig::default)
             .region = region.clone();
     }
+    if let Some(ref path) = cli.deepgram_api_key_file {
+        config
+            .deepgram
+            .get_or_insert_with(config::DeepgramConfig::default)
+            .api_key_file = Some(path.clone());
+    }
+    if let Some(ref path) = cli.xai_api_key_file {
+        config
+            .xai
+            .get_or_insert_with(config::XaiConfig::default)
+            .api_key_file = Some(path.clone());
+    }
+    if let Some(ref endpoint) = cli.xai_endpoint {
+        config
+            .xai
+            .get_or_insert_with(config::XaiConfig::default)
+            .endpoint = Some(endpoint.clone());
+    }
+    if let Some(ref path) = cli.assemblyai_api_key_file {
+        config
+            .assemblyai
+            .get_or_insert_with(config::AssemblyAiConfig::default)
+            .api_key_file = Some(path.clone());
+    }
+    if let Some(cleanup) = cli.assemblyai_cleanup {
+        config
+            .assemblyai
+            .get_or_insert_with(config::AssemblyAiConfig::default)
+            .cleanup = cleanup;
+    }
+    if let Some(ref endpoint) = cli.assemblyai_endpoint {
+        config
+            .assemblyai
+            .get_or_insert_with(config::AssemblyAiConfig::default)
+            .endpoint = endpoint.clone();
+    }
+    if let Some(secs) = cli.assemblyai_timeout_secs {
+        config
+            .assemblyai
+            .get_or_insert_with(config::AssemblyAiConfig::default)
+            .timeout_secs = secs;
+    }
+    if let Some(ref prompt) = cli.assemblyai_stt_prompt {
+        config
+            .assemblyai
+            .get_or_insert_with(config::AssemblyAiConfig::default)
+            .stt_prompt = Some(prompt.clone());
+    }
+    if let Some(ref instruction) = cli.assemblyai_llm_instruction {
+        config
+            .assemblyai
+            .get_or_insert_with(config::AssemblyAiConfig::default)
+            .llm_instruction = Some(instruction.clone());
+    }
+    if let Some(ref mode) = cli.assemblyai_rewrite_mode {
+        config
+            .assemblyai
+            .get_or_insert_with(config::AssemblyAiConfig::default)
+            .rewrite_mode = Some(mode.clone());
+    }
 
     // Audio overrides
     if let Some(ref device) = cli.audio_device {

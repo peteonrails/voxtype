@@ -51,9 +51,8 @@ pub fn meeting_transcription_config(
 /// rather than a server, a CLI or the cloud.
 fn needs_local_model(config: &Config) -> bool {
     match config.engine {
-        TranscriptionEngine::Soniox => false,
         TranscriptionEngine::Whisper => config.whisper.effective_mode() == WhisperMode::Local,
-        _ => true,
+        engine => engine.info().local_model,
     }
 }
 
@@ -63,6 +62,13 @@ fn needs_local_model(config: &Config) -> bool {
 /// including the Soniox async switch meetings make, means a separate load.
 pub fn shares_dictation_transcriber(dictation: &Config, meeting: &Config) -> bool {
     if dictation.on_demand_loading() {
+        return false;
+    }
+    // Cloud engines are lightweight HTTP/WebSocket clients with no local model
+    // memory cost, and dictation mutates its resident instance's vocabulary
+    // per profile. Give meetings their own instance so dictation terms never
+    // leak into meeting requests.
+    if dictation.engine.info().location == crate::config::EngineLocation::Cloud {
         return false;
     }
     // GPU isolation spawns a worker per transcription; sharing its prepared
@@ -168,6 +174,20 @@ mod tests {
             .with_meeting_mode_overrides(&MeetingStartOptions::default())
             .unwrap();
         assert!(!shares_dictation_transcriber(&dictation, &meeting));
+    }
+
+    #[test]
+    fn deepgram_meetings_need_no_local_model() {
+        let mut dictation = resident(TranscriptionEngine::Whisper);
+        dictation.deepgram = Some(crate::config::DeepgramConfig {
+            api_key_file: Some("~/deepgram.key".into()),
+            ..Default::default()
+        });
+        let meeting = meeting_transcription_config(&dictation, &opts(Some("deepgram"), None, None));
+        assert_eq!(
+            meeting.map(|config| config.engine),
+            Ok(TranscriptionEngine::Deepgram)
+        );
     }
 
     #[test]

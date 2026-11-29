@@ -378,6 +378,9 @@ what is wrong instead of showing an empty pane:
   - [Copied to clipboard, paste manually](#copied-to-clipboard-paste-manually-notification)
   - [Transcription not delivered](#transcription-not-delivered-notification)
 - [Performance Issues](#performance-issues)
+- [Deepgram Backend Issues](#deepgram-backend-issues)
+- [xAI Backend Issues](#xai-backend-issues)
+- [AssemblyAI Backend Issues](#assemblyai-backend-issues)
 - [Soniox Backend Issues](#soniox-backend-issues)
 - [Media Does Not Pause While Recording (Omarchy Quattro)](#media-does-not-pause-while-recording-omarchy-quattro)
 - [Quickshell OSD Issues](#quickshell-osd-issues)
@@ -1975,6 +1978,151 @@ model = "tiny.en"
 1. Ensure voxtype is running with normal priority
 2. Check for other applications using evdev
 3. Try a different hotkey
+
+---
+
+## Deepgram Backend Issues
+
+### "Deepgram API key required"
+
+The daemon found no key. The systemd user service does not see variables exported in your shell, which is the usual reason a key that works in a terminal is missing from the service. Put the key in the default key file, which needs no setting:
+
+```bash
+mkdir -p ~/.config/voxtype/keys
+install -m 600 /dev/null ~/.config/voxtype/keys/deepgram
+$EDITOR ~/.config/voxtype/keys/deepgram        # paste the key, save
+systemctl --user restart voxtype
+```
+
+[Cloud engine API keys](CONFIGURATION.md#cloud-engine-api-keys) lists the other places voxtype looks, including a systemd credential. The environment wins when more than one is set.
+
+An `api_key` written directly in `[deepgram]` is not read: keys stay out of `config.toml`. Move it to a key file.
+
+### "Deepgram API key file ... cannot be read"
+
+`[deepgram] api_key_file` names a file that is missing, unreadable or empty. Voxtype stops rather than falling back, so a typo in the path is not mistaken for a missing key. Check the path (`~/` is expanded) and that the file holds the key.
+
+### `voxtype doctor` warns the key file is readable by other users
+
+Run the `chmod 600` the warning names. The key file should be readable by you alone.
+
+### Deepgram authentication, billing, or rate-limit errors
+
+HTTP 401 means the key was rejected, 403 that the key's project has no access to the requested model (check `[deepgram] model`), 402 indicates insufficient credit, and 429 means the account is rate limited. Check the Deepgram console, then retry the recording after resolving the account condition.
+
+### Deepgram timeout or network error
+
+Confirm the machine can reach `https://api.deepgram.com` over HTTPS (streaming uses `wss://` to the same host). Increase `[deepgram] timeout_secs` if a proxy or slow connection routinely exceeds 30 seconds. Voxtype does not retry a failed request; when a stream fails before any text was typed, streaming recovery sends the recording once to the pre-recorded API.
+
+### "Deepgram closed the connection during recording"
+
+Deepgram ended the stream before recording stopped, for example after a network drop or when the key was revoked. The message carries Deepgram's close code and reason. When the stream ended before any text was typed, Voxtype transcribes the recording through the pre-recorded API instead (see `[streaming_recovery]`); otherwise the words after the drop are lost. Set `[deepgram] streaming = false` to always send the finished recording.
+
+### Streamed dictation in the wrong language
+
+Deepgram detects the language of finished recordings only. With `language = "auto"`, a streamed dictation is transcribed as English. Set `[deepgram] language` to the language you speak, or `"multi"` for code-switching.
+
+### Deepgram returns an empty or malformed result
+
+A missing channel alternative or malformed JSON is reported as a transcription error. A recording with no words gives an empty transcript, and nothing is typed. Check the journal for the category; Voxtype does not log the request audio or credential.
+
+See [DEEPGRAM.md](DEEPGRAM.md) for the complete provider configuration.
+
+---
+
+## xAI Backend Issues
+
+### "xAI API key required"
+
+The daemon found no key. The systemd user service does not see variables exported in your shell, which is the usual reason a key that works in a terminal is missing from the service. Put the key in the default key file, which needs no setting:
+
+```bash
+mkdir -p ~/.config/voxtype/keys
+install -m 600 /dev/null ~/.config/voxtype/keys/xai
+$EDITOR ~/.config/voxtype/keys/xai        # paste the key, save
+systemctl --user restart voxtype
+```
+
+[Cloud engine API keys](CONFIGURATION.md#cloud-engine-api-keys) lists the other places voxtype looks, including a systemd credential.
+
+An `api_key` written directly in `[xai]` is not read: keys stay out of `config.toml`.
+
+### "xAI API key file ... cannot be read"
+
+`[xai] api_key_file` names a file that is missing, unreadable or empty. Voxtype stops rather than falling back, so a typo in the path is not mistaken for a missing key. Check the path (`~/` is expanded).
+
+### "xAI rejected the API key" or "has no access to speech-to-text"
+
+HTTP 401 means xAI did not accept the key; 403 means the key's team cannot use speech-to-text. Check the key in the xAI console. 429 means a rate or spending limit was reached.
+
+### "xAI refused the request"
+
+HTTP 400 usually means a `language` xAI does not know. Use an ISO 639-1 code such as `en`, or remove `language` to detect it.
+
+### xAI timeout or network error
+
+Confirm the machine can reach `https://api.x.ai`. Raise `[xai] timeout_secs` for long recordings on a slow connection. Voxtype does not retry a failed request.
+
+### `voxtype doctor` warns the key file is readable by other users
+
+Run the `chmod 600` the warning names.
+
+See [XAI.md](XAI.md) for the full engine reference.
+
+---
+
+## AssemblyAI Backend Issues
+
+### "AssemblyAI API key required"
+
+The daemon found no key. The systemd user service does not see variables exported in your shell, which is the usual reason a key that works in a terminal is missing from the service. Put the key in the default key file, which needs no setting:
+
+```bash
+KEY_FILE="${XDG_CONFIG_HOME:-$HOME/.config}/voxtype/keys/assemblyai"
+install -d -m 700 "$(dirname "$KEY_FILE")"
+(umask 077; touch "$KEY_FILE") && $EDITOR "$KEY_FILE"   # paste the key, save
+systemctl --user restart voxtype
+```
+
+[Cloud engine API keys](CONFIGURATION.md#cloud-engine-api-keys) lists the other places voxtype looks, including a systemd credential.
+
+An `api_key` written directly in `[assemblyai]` is not read: keys stay out of `config.toml`.
+
+### "AssemblyAI API key file ... cannot be read"
+
+`[assemblyai] api_key_file` names a file that is missing, unreadable or empty. Voxtype stops rather than falling back, so a typo in the path is not mistaken for a missing key. Check the path (`~/` is expanded).
+
+### "AssemblyAI rejected the API key", "out of credit" or "rate limit reached"
+
+HTTP 401 means AssemblyAI did not accept the key, 402 that the account has no credit left, 403 that the key cannot use the Dictation API, and 429 that the account is rate limited. Check the AssemblyAI dashboard.
+
+### "AssemblyAI refused the request settings"
+
+HTTP 400 means AssemblyAI would not take one of the settings Voxtype sent. The message ends with AssemblyAI's own reason. Voxtype checks `language_codes`, `rewrite_mode` and the length of `stt_prompt` at startup, so the usual cause left is an `llm_instruction` AssemblyAI cannot use. Empty the setting the reason names.
+
+### "the recording is too long for AssemblyAI" or "cannot read the audio format"
+
+HTTP 413 means the recording is over 20 minutes, the Dictation API's limit. HTTP 415 should not happen, since Voxtype always sends WAV; report it if it does.
+
+### "AssemblyAI is over capacity" or "could not reach its transcription service"
+
+HTTP 503, 502 or 504: AssemblyAI's side is busy or down. Record again in a moment. Voxtype does not retry on its own.
+
+### The cleanup did not happen
+
+When AssemblyAI's cleanup fails, the request still succeeds and Voxtype types the words as spoken, with a warning in the log naming AssemblyAI's reason (`journalctl --user -u voxtype | grep AssemblyAI`).
+
+### The typed text leaves out words I said
+
+That is the cleanup: filler words and self-corrections are removed on purpose. Set `[assemblyai] cleanup = false` to type the words exactly as spoken.
+
+### AssemblyAI timeout or network error
+
+Confirm the machine can reach `https://dictation.assemblyai.com`. Raise `[assemblyai] timeout_secs` for long recordings on a slow connection. Voxtype does not retry a failed request, so a repeated hotkey press cannot duplicate text.
+
+### `voxtype doctor` warns the key file is readable by other users
+
+Run the `chmod 600` the warning names.
 
 ---
 

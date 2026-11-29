@@ -1,0 +1,570 @@
+//! API keys for cloud transcription engines.
+//!
+//! A cloud engine never reads its key from config.toml. The key comes from
+//! the first of these that is set:
+//!
+//! 1. `VOXTYPE_<ENGINE>_API_KEY`, then the provider's usual variable;
+//! 2. the file named by `<engine>.api_key_file`;
+//! 3. `$CREDENTIALS_DIRECTORY/voxtype-<engine>-api-key`, a systemd
+//!    credential (`LoadCredential=` in the user service), or the name in
+//!    [`KeySpec::credential`];
+//! 4. `$XDG_CONFIG_HOME/voxtype/keys/<engine>` (or
+//!    `~/.config/voxtype/keys/<engine>`), the default key file.
+//!
+//! The environment wins, following voxtype's layering (environment over
+//! config file), so a key exported for one session overrides the rest. An
+//! explicit key file that is missing is an error; the systemd credential
+//! and the default file are only read when they exist.
+//!
+//! The transcriber, `voxtype doctor` and `voxtype info engines` all resolve
+//! the key here, so they agree about whether one is set and where it came
+//! from. Nothing here ever logs or formats the key itself.
+
+use std::fmt;
+use std::path::{Path, PathBuf};
+
+/// How one cloud engine finds its API key.
+#[derive(Debug, Clone, Copy)]
+pub struct KeySpec {
+    /// Provider name for messages, such as "Deepgram".
+    pub provider: &'static str,
+    /// The engine's config table, such as "deepgram". It also names the
+    /// default key file (`keys/<section>`) and, unless `credential` says
+    /// otherwise, the systemd credential (`voxtype-<section>-api-key`).
+    pub section: &'static str,
+    /// Environment variables holding the key itself, in the order they are
+    /// read. The voxtype-prefixed name comes first so it can override a
+    /// provider variable that other tools also read.
+    pub env_vars: &'static [&'static str],
+    /// The systemd credential's name when the derived
+    /// `voxtype-<section>-api-key` does not fit. Engines leave it `None`;
+    /// the local API sets `voxtype-local-api-key` for section `local-api`.
+    pub credential: Option<&'static str>,
+}
+
+/// Where a key came from. Names the source, never holds the key.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum KeySource {
+    /// An environment variable.
+    Env(&'static str),
+    /// The file named by `<engine>.api_key_file`.
+    File(PathBuf),
+    /// A systemd credential in `$CREDENTIALS_DIRECTORY`.
+    Credential(PathBuf),
+    /// The default key file under the config directory.
+    Default(PathBuf),
+}
+
+impl KeySource {
+    /// The file the key was read from, for the doctor's permission check.
+    /// Systemd credentials are excluded: systemd owns their permissions.
+    pub fn user_file(&self) -> Option<&Path> {
+        match self {
+            KeySource::File(path) | KeySource::Default(path) => Some(path),
+            KeySource::Env(_) | KeySource::Credential(_) => None,
+        }
+    }
+}
+
+impl fmt::Display for KeySource {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            KeySource::Env(var) => write!(f, "environment variable {var}"),
+            KeySource::File(path) => write!(f, "key file {}", path.display()),
+            KeySource::Credential(path) => write!(f, "systemd credential {}", path.display()),
+            KeySource::Default(path) => write!(f, "default key file {}", path.display()),
+        }
+    }
+}
+
+/// A resolved key. `Debug` leaves the key out so it cannot reach a log by
+/// accident.
+#[derive(Clone)]
+pub struct ApiKey {
+    key: String,
+    pub source: KeySource,
+}
+
+impl ApiKey {
+    /// The key, for the request header and nothing else.
+    pub fn expose(&self) -> &str {
+        &self.key
+    }
+}
+
+impl fmt::Debug for ApiKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ApiKey")
+            .field("key", &"<redacted>")
+            .field("source", &self.source)
+            .finish()
+    }
+}
+
+/// Why no usable key was found. Messages name sources, never key contents.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum KeyError {
+    #[error(
+        "{provider} API key required: set {env}, put the key in {}, or point [{section}] \
+         api_key_file at a file that holds it",
+        default_file.display()
+    )]
+    Missing {
+        provider: &'static str,
+        section: &'static str,
+        env: &'static str,
+        default_file: PathBuf,
+    },
+    #[error("{provider} API key file {} cannot be read: {reason}", path.display())]
+    File {
+        provider: &'static str,
+        path: PathBuf,
+        reason: String,
+    },
+    #[error(
+        "{provider} API key from {from} contains characters that cannot be sent in an HTTP \
+         header. Check it for stray quotes, or spaces or line breaks inside the key."
+    )]
+    Unsendable {
+        provider: &'static str,
+        from: KeySource,
+    },
+}
+
+impl KeySpec {
+    /// Find the key in the order the module documents. `key_file` is the
+    /// engine's `api_key_file` setting.
+    pub fn resolve(&self, key_file: Option<&str>) -> Result<ApiKey, KeyError> {
+        self.resolve_with(key_file, process_env)
+    }
+
+    /// [`Self::resolve`] with the environment supplied by the caller, so
+    /// tests do not have to mutate the process environment. `env` also
+    /// answers `CREDENTIALS_DIRECTORY`, `XDG_CONFIG_HOME` and `HOME`.
+    pub fn resolve_with(
+        &self,
+        key_file: Option<&str>,
+        env: impl Fn(&str) -> Option<String>,
+    ) -> Result<ApiKey, KeyError> {
+        let key = self.find(key_file, &env)?;
+        // Every provider sends the key in a header, and a key is visible
+        // ASCII. Refuse anything else here, at startup, rather than on the
+        // first request.
+        if !key.key.bytes().all(|b| b.is_ascii_graphic()) {
+            return Err(KeyError::Unsendable {
+                provider: self.provider,
+                from: key.source,
+            });
+        }
+        Ok(key)
+    }
+
+    fn find(
+        &self,
+        key_file: Option<&str>,
+        env: &impl Fn(&str) -> Option<String>,
+    ) -> Result<ApiKey, KeyError> {
+        for var in self.env_vars {
+            if let Some(value) = env(var) {
+                let key = value.trim();
+                if !key.is_empty() {
+                    return Ok(ApiKey {
+                        key: key.to_string(),
+                        source: KeySource::Env(var),
+                    });
+                }
+            }
+        }
+        if let Some(path) = configured_path_with(key_file, env) {
+            return self.read_file(path.clone(), KeySource::File(path));
+        }
+        if let Some(path) = self.credential_path(env).filter(|path| path.exists()) {
+            return self.read_file(path.clone(), KeySource::Credential(path));
+        }
+        let default_file = self.default_path(env);
+        if let Some(path) = default_file.as_ref().filter(|path| path.exists()) {
+            return self.read_file(path.clone(), KeySource::Default(path.clone()));
+        }
+        Err(KeyError::Missing {
+            provider: self.provider,
+            section: self.section,
+            env: self.env_vars.last().copied().unwrap_or_default(),
+            default_file: default_file.unwrap_or_else(|| {
+                PathBuf::from(format!("~/.config/voxtype/keys/{}", self.section))
+            }),
+        })
+    }
+
+    /// The systemd credential's name: `credential` when set, otherwise
+    /// `voxtype-<section>-api-key`.
+    pub fn credential_name(&self) -> String {
+        match self.credential {
+            Some(name) => name.to_string(),
+            None => format!("voxtype-{}-api-key", self.section),
+        }
+    }
+
+    /// `$CREDENTIALS_DIRECTORY/<credential name>`, when systemd set the
+    /// directory.
+    pub fn credential_path(&self, env: &impl Fn(&str) -> Option<String>) -> Option<PathBuf> {
+        let dir = env("CREDENTIALS_DIRECTORY").filter(|dir| !dir.trim().is_empty())?;
+        Some(PathBuf::from(dir).join(self.credential_name()))
+    }
+
+    /// `$XDG_CONFIG_HOME/voxtype/keys/<section>`, or under `~/.config` when
+    /// `XDG_CONFIG_HOME` is unset or not absolute (as the XDG spec says).
+    pub fn default_path(&self, env: &impl Fn(&str) -> Option<String>) -> Option<PathBuf> {
+        let config_home = env("XDG_CONFIG_HOME")
+            .map(PathBuf::from)
+            .filter(|dir| dir.is_absolute())
+            .or_else(|| home(env).map(|home| home.join(".config")))?;
+        Some(config_home.join("voxtype").join("keys").join(self.section))
+    }
+
+    fn read_file(&self, path: PathBuf, source: KeySource) -> Result<ApiKey, KeyError> {
+        let text = std::fs::read_to_string(&path).map_err(|e| KeyError::File {
+            provider: self.provider,
+            path: path.clone(),
+            reason: e.kind().to_string(),
+        })?;
+        let key = text.trim();
+        if key.is_empty() {
+            return Err(KeyError::File {
+                provider: self.provider,
+                path,
+                reason: "the file is empty".into(),
+            });
+        }
+        Ok(ApiKey {
+            key: key.to_string(),
+            source,
+        })
+    }
+
+    /// Whether any of this engine's key variables is set to something
+    /// non-blank, for status displays that should not read files.
+    pub fn env_key_set(&self) -> bool {
+        self.env_vars
+            .iter()
+            .filter_map(|var| std::env::var(var).ok())
+            .any(|value| !value.trim().is_empty())
+    }
+}
+
+/// The configured key file with `~/` expanded, or `None` when unset or blank.
+pub fn configured_path(key_file: Option<&str>) -> Option<PathBuf> {
+    configured_path_with(key_file, &process_env)
+}
+
+fn configured_path_with(
+    key_file: Option<&str>,
+    env: &impl Fn(&str) -> Option<String>,
+) -> Option<PathBuf> {
+    let path = key_file.map(str::trim).filter(|path| !path.is_empty())?;
+    Some(match path.strip_prefix("~/") {
+        Some(rest) => home(env).map_or_else(|| PathBuf::from(path), |home| home.join(rest)),
+        None => PathBuf::from(path),
+    })
+}
+
+/// A variable from the process environment, for [`KeySpec::resolve`].
+///
+/// In unit tests, the variables that point at key files on disk (`HOME`,
+/// `XDG_CONFIG_HOME`, `CREDENTIALS_DIRECTORY`) are only honored when they
+/// point inside the temporary directory, where a test put them on purpose.
+/// Otherwise `HOME` and `XDG_CONFIG_HOME` name an empty scratch directory
+/// and there is no credentials directory, so no test can read the real
+/// keys of the person running it.
+fn process_env(var: &str) -> Option<String> {
+    let value = std::env::var(var).ok();
+    #[cfg(test)]
+    if matches!(var, "HOME" | "XDG_CONFIG_HOME" | "CREDENTIALS_DIRECTORY") {
+        let inside_temp = value
+            .as_deref()
+            .is_some_and(|path| PathBuf::from(path).starts_with(std::env::temp_dir()));
+        if !inside_temp {
+            return (var != "CREDENTIALS_DIRECTORY").then(|| test_sandbox().display().to_string());
+        }
+    }
+    value
+}
+
+/// The account's home directory, or the test sandbox in unit tests.
+fn account_home() -> Option<PathBuf> {
+    #[cfg(test)]
+    return Some(test_sandbox().to_path_buf());
+    #[cfg(not(test))]
+    dirs::home_dir()
+}
+
+/// An empty directory that stands in for the home and config directories
+/// in unit tests, shared by the whole test process.
+#[cfg(test)]
+fn test_sandbox() -> &'static Path {
+    static SANDBOX: std::sync::OnceLock<tempfile::TempDir> = std::sync::OnceLock::new();
+    SANDBOX
+        .get_or_init(|| tempfile::tempdir().expect("test key sandbox"))
+        .path()
+}
+
+/// `HOME` from `env`, or the account's home directory.
+fn home(env: &impl Fn(&str) -> Option<String>) -> Option<PathBuf> {
+    env("HOME")
+        .filter(|home| !home.is_empty())
+        .map(PathBuf::from)
+        .or_else(account_home)
+}
+
+/// The file's permission bits when group or others can read or write it,
+/// so `voxtype doctor` can suggest `chmod 600`. `None` when the file is
+/// private or cannot be inspected.
+pub fn loose_permissions(path: &Path) -> Option<u32> {
+    use std::os::unix::fs::PermissionsExt;
+    let mode = std::fs::metadata(path).ok()?.permissions().mode() & 0o777;
+    (mode & 0o077 != 0).then_some(mode)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SPEC: KeySpec = KeySpec {
+        provider: "Example",
+        section: "example",
+        env_vars: &["VOXTYPE_EXAMPLE_API_KEY", "EXAMPLE_API_KEY"],
+        credential: None,
+    };
+
+    /// A scratch home with a config directory, credentials directory and
+    /// key file location, plus extra variables.
+    struct Scratch {
+        dir: tempfile::TempDir,
+    }
+
+    impl Scratch {
+        fn new() -> Self {
+            Self {
+                dir: tempfile::tempdir().unwrap(),
+            }
+        }
+        fn path(&self, rel: &str) -> PathBuf {
+            self.dir.path().join(rel)
+        }
+        fn write(&self, rel: &str, contents: &str) -> String {
+            let path = self.path(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, contents).unwrap();
+            path.display().to_string()
+        }
+        /// The environment: HOME and XDG_CONFIG_HOME in the scratch dir,
+        /// CREDENTIALS_DIRECTORY too, then `extra`.
+        fn env<'a>(
+            &'a self,
+            extra: &'a [(&'a str, &'a str)],
+        ) -> impl Fn(&str) -> Option<String> + 'a {
+            move |var| {
+                if let Some((_, value)) = extra.iter().find(|(name, _)| *name == var) {
+                    return Some(value.to_string());
+                }
+                match var {
+                    "HOME" => Some(self.path("home").display().to_string()),
+                    "XDG_CONFIG_HOME" => Some(self.path("config").display().to_string()),
+                    "CREDENTIALS_DIRECTORY" => Some(self.path("creds").display().to_string()),
+                    _ => None,
+                }
+            }
+        }
+    }
+
+    const CREDENTIAL: &str = "creds/voxtype-example-api-key";
+    const DEFAULT: &str = "config/voxtype/keys/example";
+
+    #[test]
+    fn every_source_in_order() {
+        let s = Scratch::new();
+        let file = s.write("explicit.key", "file-key\n");
+        s.write(CREDENTIAL, "credential-key");
+        s.write(DEFAULT, "default-key");
+        let both = [
+            ("EXAMPLE_API_KEY", "provider-key"),
+            ("VOXTYPE_EXAMPLE_API_KEY", "voxtype-key"),
+        ];
+
+        let key = SPEC.resolve_with(Some(&file), s.env(&both)).unwrap();
+        assert_eq!(key.expose(), "voxtype-key");
+        assert_eq!(key.source, KeySource::Env("VOXTYPE_EXAMPLE_API_KEY"));
+
+        let key = SPEC
+            .resolve_with(Some(&file), s.env(&[("EXAMPLE_API_KEY", "provider-key")]))
+            .unwrap();
+        assert_eq!(key.source, KeySource::Env("EXAMPLE_API_KEY"));
+
+        let key = SPEC.resolve_with(Some(&file), s.env(&[])).unwrap();
+        assert_eq!(key.expose(), "file-key");
+        assert_eq!(key.source, KeySource::File(file.clone().into()));
+
+        let key = SPEC.resolve_with(None, s.env(&[])).unwrap();
+        assert_eq!(key.expose(), "credential-key");
+        assert_eq!(key.source, KeySource::Credential(s.path(CREDENTIAL)));
+
+        std::fs::remove_file(s.path(CREDENTIAL)).unwrap();
+        let key = SPEC.resolve_with(None, s.env(&[])).unwrap();
+        assert_eq!(key.expose(), "default-key");
+        assert_eq!(key.source, KeySource::Default(s.path(DEFAULT)));
+    }
+
+    #[test]
+    fn a_credential_name_override_replaces_the_derived_one() {
+        let local = KeySpec {
+            provider: "local",
+            section: "local-api",
+            env_vars: &["VOXTYPE_LOCAL_API_KEY"],
+            credential: Some("voxtype-local-api-key"),
+        };
+        assert_eq!(SPEC.credential_name(), "voxtype-example-api-key");
+        assert_eq!(local.credential_name(), "voxtype-local-api-key");
+
+        let s = Scratch::new();
+        s.write("creds/voxtype-local-api-api-key", "derived-key");
+        s.write("creds/voxtype-local-api-key", "override-key");
+        let key = local.resolve_with(None, s.env(&[])).unwrap();
+        assert_eq!(key.expose(), "override-key");
+        assert_eq!(
+            key.source,
+            KeySource::Credential(s.path("creds/voxtype-local-api-key"))
+        );
+        // The default key file still follows the section.
+        std::fs::remove_file(s.path("creds/voxtype-local-api-key")).unwrap();
+        s.write("config/voxtype/keys/local-api", "default-key");
+        let key = local.resolve_with(None, s.env(&[])).unwrap();
+        assert_eq!(key.expose(), "default-key");
+    }
+
+    #[test]
+    fn a_blank_variable_does_not_hide_the_next_source() {
+        let s = Scratch::new();
+        let file = s.write("explicit.key", "  file-key\r\n");
+        let key = SPEC
+            .resolve_with(Some(&file), s.env(&[("VOXTYPE_EXAMPLE_API_KEY", "  ")]))
+            .unwrap();
+        assert_eq!(key.expose(), "file-key");
+    }
+
+    #[test]
+    fn the_default_file_falls_back_to_dot_config_under_home() {
+        let s = Scratch::new();
+        s.write("home/.config/voxtype/keys/example", "home-key");
+        let key = SPEC
+            .resolve_with(None, s.env(&[("XDG_CONFIG_HOME", "relative/ignored")]))
+            .unwrap();
+        assert_eq!(key.expose(), "home-key");
+        assert!(matches!(key.source, KeySource::Default(_)));
+    }
+
+    #[test]
+    fn a_tilde_key_file_is_under_home() {
+        let s = Scratch::new();
+        s.write("home/keys/example.key", "tilde-key");
+        let key = SPEC
+            .resolve_with(Some("~/keys/example.key"), s.env(&[]))
+            .unwrap();
+        assert_eq!(key.expose(), "tilde-key");
+    }
+
+    #[test]
+    fn no_source_names_the_ways_to_set_a_key() {
+        let s = Scratch::new();
+        let message = SPEC.resolve_with(None, s.env(&[])).unwrap_err().to_string();
+        assert!(message.contains("EXAMPLE_API_KEY"), "{message}");
+        assert!(message.contains("[example] api_key_file"), "{message}");
+        assert!(message.contains("voxtype/keys/example"), "{message}");
+        assert!(SPEC.resolve_with(Some("  "), s.env(&[])).is_err());
+    }
+
+    #[test]
+    fn an_explicit_key_file_must_exist_and_hold_a_key() {
+        let s = Scratch::new();
+        // The default file would answer, but a broken explicit file is
+        // reported rather than skipped.
+        s.write(DEFAULT, "default-key");
+        let missing = s.path("nope").display().to_string();
+        assert!(matches!(
+            SPEC.resolve_with(Some(&missing), s.env(&[])),
+            Err(KeyError::File { .. })
+        ));
+        let empty = s.write("empty.key", "\n");
+        let error = SPEC.resolve_with(Some(&empty), s.env(&[])).unwrap_err();
+        assert!(error.to_string().contains("empty"), "{error}");
+    }
+
+    #[test]
+    fn an_empty_implicit_file_is_an_error() {
+        let s = Scratch::new();
+        s.write(CREDENTIAL, "");
+        assert!(matches!(
+            SPEC.resolve_with(None, s.env(&[])),
+            Err(KeyError::File { .. })
+        ));
+    }
+
+    #[test]
+    fn unsendable_keys_are_refused_without_echoing_them() {
+        let s = Scratch::new();
+        let error = SPEC
+            .resolve_with(
+                None,
+                s.env(&[("EXAMPLE_API_KEY", "\u{201c}secret\u{201d}")]),
+            )
+            .unwrap_err();
+        assert!(matches!(error, KeyError::Unsendable { .. }));
+        assert!(!error.to_string().contains("secret"), "{error}");
+        assert!(SPEC
+            .resolve_with(None, s.env(&[("EXAMPLE_API_KEY", "two words")]))
+            .is_err());
+    }
+
+    /// Outside the temporary directory, the process's home, config home and
+    /// credentials directory are replaced in unit tests, so `resolve` can
+    /// never find the real key of whoever runs them.
+    #[test]
+    fn unit_tests_never_read_real_key_files() {
+        for var in ["HOME", "XDG_CONFIG_HOME"] {
+            let value = PathBuf::from(process_env(var).unwrap());
+            assert!(value.starts_with(std::env::temp_dir()), "{var}: {value:?}");
+        }
+        let default = SPEC.default_path(&process_env).unwrap();
+        assert!(default.starts_with(std::env::temp_dir()), "{default:?}");
+        if let Some(dir) = process_env("CREDENTIALS_DIRECTORY") {
+            assert!(PathBuf::from(dir).starts_with(std::env::temp_dir()));
+        }
+        assert!(account_home().unwrap().starts_with(std::env::temp_dir()));
+    }
+
+    #[test]
+    fn debug_output_never_contains_the_key() {
+        let s = Scratch::new();
+        let key = SPEC
+            .resolve_with(None, s.env(&[("EXAMPLE_API_KEY", "hunter2-secret")]))
+            .unwrap();
+        assert!(!format!("{key:?}").contains("hunter2"));
+    }
+
+    #[test]
+    fn only_user_key_files_get_a_permission_check() {
+        assert_eq!(KeySource::Env("X").user_file(), None);
+        assert_eq!(KeySource::Credential("/c".into()).user_file(), None);
+        assert!(KeySource::File("/f".into()).user_file().is_some());
+        assert!(KeySource::Default("/d".into()).user_file().is_some());
+    }
+
+    #[test]
+    fn loose_permissions_flags_group_and_world_access() {
+        use std::os::unix::fs::PermissionsExt;
+        let s = Scratch::new();
+        let path = PathBuf::from(s.write("k", "k"));
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        assert_eq!(loose_permissions(&path), None);
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert_eq!(loose_permissions(&path), Some(0o644));
+    }
+}
