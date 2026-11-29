@@ -184,6 +184,57 @@ pub fn local_model_ready_in(config: &Config, models_dir: &std::path::Path) -> bo
         == crate::model_catalog::ModelHealth::Present
 }
 
+/// Why plain dictation with `config` cannot run, in a few words for status
+/// lines ("no API key", "model not downloaded"), or `None` when it can.
+///
+/// A cloud engine needs a key its resolver finds (the check `info engines`
+/// reports); remote Whisper needs a server address; a local engine needs
+/// its model. Never a fallback: a source that cannot run is reported, not
+/// swapped for the other one.
+pub fn dictation_problem(config: &Config) -> Option<String> {
+    use crate::config::credentials::KeyError;
+    use crate::config::{EngineLocation, SetupEngine};
+    match config.legacy_setup_engine() {
+        SetupEngine::Remote => config
+            .whisper
+            .remote_endpoint
+            .as_deref()
+            .map(str::trim)
+            .filter(|endpoint| !endpoint.is_empty())
+            .is_none()
+            .then(|| "no server address".to_string()),
+        SetupEngine::Engine(engine) => {
+            let info = engine.info();
+            if !info.compiled {
+                return Some("engine not in this build".to_string());
+            }
+            if info.location == EngineLocation::Local {
+                return (!local_model_ready(config)).then(|| "model not downloaded".to_string());
+            }
+            if let Some(spec) = info.key {
+                let key_file = config.section(engine).and_then(|s| s.api_key_file());
+                return match spec.resolve(key_file) {
+                    Ok(_) => None,
+                    Err(KeyError::Missing { .. }) => Some("no API key".to_string()),
+                    Err(KeyError::File { .. }) => Some("API key file unreadable".to_string()),
+                    Err(KeyError::Unsendable { .. }) => Some("API key unusable".to_string()),
+                };
+            }
+            // Soniox predates the shared resolver; SONIOX_API_KEY is read
+            // into its section at load.
+            if engine == TranscriptionEngine::Soniox {
+                let has_key = config
+                    .soniox
+                    .as_ref()
+                    .and_then(|s| s.api_key.as_deref())
+                    .is_some_and(|key| !key.trim().is_empty());
+                return (!has_key).then(|| "no API key".to_string());
+            }
+            None
+        }
+    }
+}
+
 /// A model written as a path rather than a catalog name.
 fn is_model_path(model: &str) -> bool {
     model.contains('/') || model.starts_with('~')
@@ -256,6 +307,7 @@ fn human_size(bytes: u64) -> String {
     }
 }
 
+#[cfg(target_os = "linux")]
 pub mod notify {
     //! The first-run notification over `org.freedesktop.Notifications`,
     //! with action buttons, and the progress notification of the download.
@@ -430,11 +482,11 @@ pub async fn download_with_progress(
         .stderr(std::process::Stdio::null())
         .kill_on_drop(true);
     let mut child = command.spawn()?;
-    let mut progress = notify::Progress::start().await.ok();
+    let mut progress = Reporter::start().await;
     let summary = format!("Downloading {}", recommended.model);
-    if let Some(p) = progress.as_mut() {
-        p.show(&summary, "Starting...", Some(0.0), false).await;
-    }
+    progress
+        .show(&summary, "Starting...", Some(0.0), false)
+        .await;
     let mut error = None;
     if let Some(stdout) = child.stdout.take() {
         let mut lines = tokio::io::BufReader::new(stdout).lines();
@@ -449,10 +501,9 @@ pub async fn download_with_progress(
                     // A notification per whole percent is plenty.
                     if (pct as i64) > shown {
                         shown = pct as i64;
-                        if let Some(p) = progress.as_mut() {
-                            p.show(&summary, &format!("{pct:.0}%"), Some(pct), false)
-                                .await;
-                        }
+                        progress
+                            .show(&summary, &format!("{pct:.0}%"), Some(pct), false)
+                            .await;
                     }
                 }
                 "error" => error = event.message,
@@ -462,28 +513,155 @@ pub async fn download_with_progress(
     }
     let status = child.wait().await?;
     if status.success() {
-        if let Some(p) = progress.as_mut() {
-            p.show(
+        progress
+            .show(
                 "Model ready",
                 &format!("Dictation uses {} now.", recommended.model),
                 Some(100.0),
                 true,
             )
             .await;
-        }
         Ok(())
     } else {
         let message = error.unwrap_or_else(|| format!("the download exited with {status}"));
-        if let Some(p) = progress.as_mut() {
-            p.show(
+        progress
+            .show(
                 "Model download failed",
                 &format!("{message}. Retry with: voxtype setup first-run --download"),
                 None,
                 true,
             )
             .await;
-        }
         anyhow::bail!(message)
+    }
+}
+
+/// Where download progress goes: on Linux one notification with a
+/// progress bar, replaced in place; elsewhere a plain notification at the
+/// start, at each quarter and at the end.
+struct Reporter {
+    #[cfg(target_os = "linux")]
+    progress: Option<notify::Progress>,
+    #[cfg(not(target_os = "linux"))]
+    last_quarter: Option<i64>,
+}
+
+impl Reporter {
+    async fn start() -> Self {
+        Self {
+            #[cfg(target_os = "linux")]
+            progress: notify::Progress::start().await.ok(),
+            #[cfg(not(target_os = "linux"))]
+            last_quarter: None,
+        }
+    }
+
+    async fn show(&mut self, summary: &str, body: &str, pct: Option<f64>, done: bool) {
+        #[cfg(target_os = "linux")]
+        if let Some(p) = self.progress.as_mut() {
+            p.show(summary, body, pct, done).await;
+        }
+        #[cfg(not(target_os = "linux"))]
+        if let Some(quarter) = progress_milestone(self.last_quarter, pct, done) {
+            self.last_quarter = Some(quarter);
+            crate::notification::send(summary, body).await;
+        }
+    }
+}
+
+/// Whether a plain notification should report this progress: the start,
+/// each new quarter, and the end (`done`). Returns the quarter to remember.
+pub fn progress_milestone(last: Option<i64>, pct: Option<f64>, done: bool) -> Option<i64> {
+    if done {
+        return Some(4);
+    }
+    let quarter = (pct?.clamp(0.0, 100.0) / 25.0).floor() as i64;
+    (last.is_none_or(|last| quarter > last) && quarter < 4).then_some(quarter)
+}
+
+/// The macOS first-run dialog's buttons, left to right.
+pub const DIALOG_LATER: &str = "Later";
+pub const DIALOG_CLOUD: &str = "Use the cloud";
+pub const DIALOG_DOWNLOAD: &str = "Download a model";
+
+/// A string as an AppleScript literal, quotes included.
+fn applescript_string(text: &str) -> String {
+    format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\""))
+}
+
+/// The AppleScript of the macOS first-run dialog: the Linux notice's title
+/// and body, buttons Later, Use the cloud and Download a model (default).
+/// No cancel button, so every answer comes back as `button returned:`.
+pub fn dialog_script(recommended: &Recommendation) -> String {
+    let (title, body) = wording(recommended);
+    format!(
+        "display dialog {} with title {} buttons {{{}, {}, {}}} default button {} with icon note",
+        applescript_string(&body),
+        applescript_string(title),
+        applescript_string(DIALOG_LATER),
+        applescript_string(DIALOG_CLOUD),
+        applescript_string(DIALOG_DOWNLOAD),
+        applescript_string(DIALOG_DOWNLOAD),
+    )
+}
+
+/// The choice in `osascript`'s output for [`dialog_script`]
+/// (`button returned:Download a model`). Anything else is `Later`.
+pub fn choice_from_dialog(stdout: &str) -> Choice {
+    let button = stdout
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("button returned:"))
+        .map(|rest| rest.split(", gave up:").next().unwrap_or(rest).trim());
+    match button {
+        Some(DIALOG_DOWNLOAD) => Choice::Download,
+        Some(DIALOG_CLOUD) => Choice::Cloud,
+        _ => Choice::Later,
+    }
+}
+
+/// The AppleScript that opens `voxtype configure` in Terminal. The binary
+/// path is single-quoted for the shell, then made an AppleScript string.
+pub fn terminal_configure_script(bin: &std::path::Path) -> String {
+    let shell = format!(
+        "'{}' configure",
+        bin.display().to_string().replace('\'', "'\\''")
+    );
+    format!(
+        "tell application \"Terminal\"\nactivate\ndo script {}\nend tell",
+        applescript_string(&shell)
+    )
+}
+
+/// The macOS first-run dialog and the Use the cloud action. Blocking:
+/// run them on a blocking thread.
+#[cfg(target_os = "macos")]
+pub mod macos {
+    use super::{Choice, Recommendation};
+
+    /// Show the dialog and wait for the answer. `Err` when osascript could
+    /// not show it; the caller falls back to the plain notification.
+    pub fn ask(recommended: &Recommendation) -> anyhow::Result<Choice> {
+        let out = std::process::Command::new("osascript")
+            .args(["-e", &super::dialog_script(recommended)])
+            .stdin(std::process::Stdio::null())
+            .output()?;
+        if !out.status.success() {
+            anyhow::bail!("osascript exited with {}", out.status);
+        }
+        Ok(super::choice_from_dialog(&String::from_utf8_lossy(
+            &out.stdout,
+        )))
+    }
+
+    /// Open `voxtype configure` in Terminal.
+    pub fn open_configure() -> anyhow::Result<()> {
+        let bin = std::env::current_exe()?;
+        let status = std::process::Command::new("osascript")
+            .args(["-e", &super::terminal_configure_script(&bin)])
+            .stdin(std::process::Stdio::null())
+            .status()?;
+        anyhow::ensure!(status.success(), "osascript exited with {status}");
+        Ok(())
     }
 }
 
@@ -577,6 +755,68 @@ mod tests {
         assert!(local_model_ready_in(&config, models.path()));
     }
 
+    fn resolved(toml: &str) -> Config {
+        let mut config: Config = toml::from_str(toml).unwrap();
+        config.resolve_dictation();
+        config
+    }
+
+    #[test]
+    fn a_cloud_engine_without_a_key_is_not_ready() {
+        let without = resolved("engine = \"soniox\"\n[soniox]\nmodel = \"stt-rt-v3\"\n");
+        assert_eq!(dictation_problem(&without).as_deref(), Some("no API key"));
+        let with =
+            resolved("engine = \"soniox\"\n[soniox]\nmodel = \"stt-rt-v3\"\napi_key = \"k\"\n");
+        assert_eq!(dictation_problem(&with), None);
+        // Remote Whisper needs a server; a key is optional for self-hosted.
+        let remote = resolved("[whisper]\nmode = \"remote\"\n");
+        assert_eq!(
+            dictation_problem(&remote).as_deref(),
+            Some("no server address")
+        );
+        let remote =
+            resolved("[whisper]\nmode = \"remote\"\nremote_endpoint = \"http://gpu:8080\"\n");
+        assert_eq!(dictation_problem(&remote), None);
+    }
+
+    #[test]
+    fn a_local_engine_without_its_model_is_not_ready() {
+        let missing = whisper_config("/nonexistent/voxtype-test/ggml-missing.bin");
+        assert_eq!(
+            dictation_problem(&missing).as_deref(),
+            Some("model not downloaded")
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("my-finetune.bin");
+        std::fs::write(&path, b"lmgg\x00\x01\x02\x03").unwrap();
+        assert_eq!(
+            dictation_problem(&whisper_config(path.to_str().unwrap())),
+            None
+        );
+    }
+
+    /// Cloud selected with a key-less cloud engine reports the cloud as not
+    /// ready rather than falling back to local.
+    #[test]
+    fn status_reports_the_problem_without_crossing_sources() {
+        let config = resolved(
+            "engine = \"whisper\"\n[soniox]\nmodel = \"stt-rt-v3\"\n\
+             [dictation]\nsource = \"cloud\"\ncloud_engine = \"soniox\"\n",
+        );
+        let status = crate::status_json::DictationStatus::from_config(&config);
+        assert_eq!(
+            (status.source.as_str(), status.engine.as_str()),
+            ("cloud", "soniox")
+        );
+        assert!(!status.fell_back);
+        assert!(!status.ready);
+        assert_eq!(status.problem.as_deref(), Some("no API key"));
+        assert_eq!(
+            status.idle_note(None).unwrap().waybar_text(),
+            "Voxtype not ready (Soniox Cloud: no API key)"
+        );
+    }
+
     #[test]
     fn progress_events_parse() {
         let event: ProgressEvent = serde_json::from_str(
@@ -587,6 +827,68 @@ mod tests {
         let event: ProgressEvent =
             serde_json::from_str(r#"{"event":"error","model":"m","message":"boom"}"#).unwrap();
         assert_eq!(event.message.as_deref(), Some("boom"));
+    }
+
+    #[test]
+    fn dialog_buttons_map_to_choices() {
+        assert_eq!(
+            choice_from_dialog("button returned:Download a model\n"),
+            Choice::Download
+        );
+        assert_eq!(
+            choice_from_dialog("button returned:Use the cloud"),
+            Choice::Cloud
+        );
+        assert_eq!(choice_from_dialog("button returned:Later"), Choice::Later);
+        assert_eq!(
+            choice_from_dialog("button returned:Use the cloud, gave up:false"),
+            Choice::Cloud
+        );
+        assert_eq!(choice_from_dialog(""), Choice::Later);
+        assert_eq!(
+            choice_from_dialog("button returned:Something"),
+            Choice::Later
+        );
+    }
+
+    #[test]
+    fn the_dialog_script_quotes_its_text() {
+        let mut pick = recommend_for(GPU_ULTRA, None);
+        pick.model = "odd \"name\" \\ here".into();
+        let script = dialog_script(&pick);
+        assert!(script.starts_with("display dialog \""));
+        assert!(script.contains(r#"odd \"name\" \\ here"#), "{script}");
+        assert!(script.contains(
+            r#"buttons {"Later", "Use the cloud", "Download a model"} default button "Download a model""#
+        ));
+        assert!(script.contains(r#"with title "Voxtype needs a way to transcribe""#));
+    }
+
+    #[test]
+    fn terminal_script_quotes_the_binary() {
+        let script = terminal_configure_script(std::path::Path::new(
+            "/Applications/Voxtype's.app/Contents/MacOS/voxtype",
+        ));
+        assert!(script.contains("do script \"'/Applications/Voxtype'\\\\''s.app/Contents/MacOS/voxtype' configure\""), "{script}");
+        assert!(script.starts_with("tell application \"Terminal\""));
+    }
+
+    #[test]
+    fn plain_progress_reports_quarters() {
+        let mut last = None;
+        let mut shown = Vec::new();
+        for pct in [0.0, 3.0, 24.0, 25.0, 40.0, 50.0, 99.0, 100.0] {
+            if let Some(q) = progress_milestone(last, Some(pct), false) {
+                last = Some(q);
+                shown.push(pct);
+            }
+        }
+        // 99 is the first report in the last quarter; 100 waits for done.
+        assert_eq!(shown, vec![0.0, 25.0, 50.0, 99.0]);
+        assert_eq!(progress_milestone(Some(2), Some(80.0), false), Some(3));
+        assert_eq!(progress_milestone(Some(3), Some(100.0), false), None);
+        assert_eq!(progress_milestone(Some(3), None, true), Some(4));
+        assert_eq!(progress_milestone(None, None, false), None);
     }
 
     #[test]

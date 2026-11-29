@@ -396,6 +396,17 @@ fn engine_json(name: &str, active: bool, config: &Config) -> serde_json::Value {
     entry["location"] = serde_json::json!(if cloud { "cloud" } else { "local" });
     if cloud {
         entry["credentials"] = serde_json::json!(credentials_text(engine, config));
+        // The configured model, or the engine's default without a table,
+        // and whether it streams, so a settings screen hardcodes neither.
+        let mut probe = config.clone();
+        let Ok((model, streaming)) = probe.update_section(engine, |section| {
+            Ok::<_, std::convert::Infallible>((
+                section.model().to_string(),
+                section.streaming_active(),
+            ))
+        });
+        entry["model"] = serde_json::json!(model);
+        entry["streaming"] = serde_json::json!(streaming);
     }
     entry
 }
@@ -618,5 +629,33 @@ fn print_variants_text(inv: &setup::binary::Inventory, config: &Config) {
             "  installed"
         };
         println!("    {:<22} {}", status.variant.display(), mark);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Cloud entries carry the model and streaming mode, defaults included,
+    /// so settings screens need not hardcode either.
+    #[test]
+    fn cloud_entries_report_model_and_streaming() {
+        let bare = Config::default();
+        let entry = engine_json("soniox", false, &bare);
+        assert_eq!(entry["location"], "cloud");
+        assert!(entry["model"].as_str().is_some_and(|m| !m.is_empty()));
+        assert!(entry["streaming"].is_boolean());
+        assert!(entry["credentials"].as_str().is_some());
+
+        let config: Config =
+            toml::from_str("[soniox]\nmodel = \"stt-async-v6\"\nasync_api = true\n").unwrap();
+        let entry = engine_json("soniox", false, &config);
+        assert_eq!(entry["model"], "stt-async-v6");
+        assert_eq!(entry["streaming"], false);
+
+        // Local entries stay as they were.
+        let entry = engine_json("whisper", true, &bare);
+        assert_eq!(entry["location"], "local");
+        assert!(entry.get("model").is_none());
     }
 }

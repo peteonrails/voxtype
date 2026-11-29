@@ -233,7 +233,7 @@ voxtype setup first-run --download   # download the recommended model for this M
 voxtype configure
 ```
 
-Installing downloads no speech model. Until there is a model or a cloud engine, Voxtype posts a notification that says which of the two commands above to run. `voxtype setup first-run` on its own shows the recommended model and why.
+Installing downloads no speech model. Until there is a model or a cloud engine, Voxtype asks how to transcribe in a dialog: **Download a model** (the recommended one for this Mac, with progress notifications), **Use the cloud** (opens `voxtype configure` in Terminal) or **Later**, which leaves a notification naming the two commands above. `voxtype setup first-run` on its own shows the recommended model and why.
 
 Or download `voxtype-1.3.1-macos-universal.dmg` from the [latest release](https://github.com/peteonrails/voxtype/releases/latest). First launch opens a setup wizard that walks you through accessibility permissions and the FN-key hotkey; run `voxtype setup first-run --download` (or `voxtype configure` for the cloud) to choose how to transcribe.
 

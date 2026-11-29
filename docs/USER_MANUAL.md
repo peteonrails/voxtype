@@ -392,8 +392,11 @@ notification with two buttons:
   `voxtype configure`) so you can pick a cloud engine. The cloud sends your
   audio to the provider you choose.
 
-On macOS the notification has no buttons; it names the two commands below
-instead.
+On macOS the choice is a dialog with three buttons: **Download a model**
+(the default), **Use the cloud**, which opens `voxtype configure` in Terminal,
+and **Later**. Download progress arrives as notifications at each quarter.
+Later, or a dialog that cannot be shown, leaves a notification naming the two
+commands below.
 
 The same choice from a terminal:
 

@@ -10,19 +10,19 @@ use std::time::Instant;
 use super::Daemon;
 use crate::config::{Config, DictationSource};
 use crate::first_run;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 use crate::first_run::Choice;
 
 /// What the background flow reports back to the event loop.
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "linux", target_os = "macos")), allow(dead_code))]
 pub(super) enum FirstRunEvent {
     /// The recommended model is on disk and config.toml names it.
     Downloaded,
 }
 
 pub(super) struct FirstRun {
-    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    #[cfg_attr(not(any(target_os = "linux", target_os = "macos")), allow(dead_code))]
     tx: tokio::sync::mpsc::UnboundedSender<FirstRunEvent>,
     /// Read by the event loop directly: a method borrowing all of the
     /// daemon would conflict with the other `select!` arms.
@@ -116,8 +116,63 @@ impl Daemon {
                 busy.store(false, Ordering::Release);
             });
         }
-        // macOS notifications have no buttons here: say what to run.
-        #[cfg(not(target_os = "linux"))]
+        // macOS: a native dialog with the same three choices. Later, or a
+        // dialog that could not be shown, leaves the plain notification.
+        #[cfg(target_os = "macos")]
+        {
+            let tx = self.first_run.tx.clone();
+            let config_path = self.config_path.clone();
+            tokio::spawn(async move {
+                let asked = recommended.clone();
+                let choice = match tokio::task::spawn_blocking(move || {
+                    first_run::macos::ask(&asked)
+                })
+                .await
+                {
+                    Ok(Ok(choice)) => choice,
+                    Ok(Err(e)) => {
+                        tracing::warn!("Could not show the first-run dialog: {e}");
+                        Choice::Later
+                    }
+                    Err(e) => {
+                        tracing::warn!("The first-run dialog failed: {e}");
+                        Choice::Later
+                    }
+                };
+                match choice {
+                    Choice::Download => {
+                        tracing::info!("Downloading {} for the local setup", recommended.model);
+                        match first_run::download_with_progress(
+                            config_path.as_deref(),
+                            &recommended,
+                        )
+                        .await
+                        {
+                            Ok(()) => {
+                                let _ = tx.send(FirstRunEvent::Downloaded);
+                            }
+                            Err(e) => tracing::error!("Model download failed: {e}"),
+                        }
+                    }
+                    Choice::Cloud => {
+                        let opened =
+                            tokio::task::spawn_blocking(first_run::macos::open_configure).await;
+                        if !matches!(opened, Ok(Ok(()))) {
+                            tracing::warn!("Could not open voxtype configure: {opened:?}");
+                            let (summary, body) = first_run::plain_notice(&recommended);
+                            crate::notification::send(summary, &body).await;
+                        }
+                    }
+                    Choice::Later => {
+                        let (summary, body) = first_run::plain_notice(&recommended);
+                        crate::notification::send(summary, &body).await;
+                    }
+                }
+                busy.store(false, Ordering::Release);
+            });
+        }
+        // Elsewhere: say what to run.
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
         tokio::spawn(async move {
             let (summary, body) = first_run::plain_notice(&recommended);
             crate::notification::send(summary, &body).await;

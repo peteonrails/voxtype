@@ -942,6 +942,22 @@ voxtype config set dictation.cloud_engine soniox   # or remote, ...
 `local_engine` a cloud one). `voxtype config schema --json` lists the
 choices this build has.
 
+### The tray or Waybar says "Not ready"
+
+"Not ready (Deepgram Cloud: no API key)" means plain dictation's engine
+cannot run, and says why. Voxtype does not switch to the other source on its
+own, so a cloud setup without a key never dictates locally behind your back.
+
+- `no API key`: save one with `voxtype keys set <engine>` (it reads the key
+  from standard input), or set the provider's variable. `voxtype keys status`
+  shows where each engine's key comes from, and what wins over the saved file.
+- `no server address`: remote Whisper needs `[whisper] remote_endpoint`.
+- `model not downloaded`: `voxtype setup first-run --download`, or pick a
+  model with `voxtype setup model`.
+
+`voxtype status --format json --extended` carries the same reason as
+`dictation.problem`.
+
 ### Flipping Local/Cloud has no effect until a restart
 
 A running daemon reads `[dictation]` again before each recording. It does not
