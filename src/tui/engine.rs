@@ -1862,6 +1862,10 @@ fn remote_provider_guidance(current: Option<&str>) -> Vec<Line<'static>> {
     lines
 }
 
+fn heading(text: impl Into<String>) -> Line<'static> {
+    Line::from(Span::styled(text.into(), theme::heading()))
+}
+
 fn cycle_str(choices: &[&'static str], current: &str, delta: i32) -> String {
     if choices.is_empty() {
         return current.to_string();
@@ -2612,24 +2616,6 @@ fn field_guidance(state: &EngineState) -> Vec<Line<'_>> {
              knows ar, de, en, es, fr, hi, it, ja, ko, nl, pt, ru, tr and zh.",
         )],
         FieldId::OvDevice => openvino_device_guidance(&f.ov_device),
-        FieldId::OvLanguage => vec![
-            heading("OpenVINO · language"),
-            Line::from(""),
-            Line::from("Two-letter language code passed to Whisper."),
-            Line::from(""),
-            Line::from(Span::styled(
-                "English-only .en models ignore this setting. Choose a multilingual model for other languages.",
-                Style::default().fg(Color::Gray),
-            )),
-        ],
-        FieldId::OvThreads => vec![
-            heading("OpenVINO · threads"),
-            Line::from(""),
-            Line::from(
-                "CPU thread count. It is ignored by the current OpenVINO GenAI Whisper pipeline API.",
-            ),
-        ],
-        FieldId::OvOnDemandLoading => on_demand_guidance("OpenVINO"),
 
         FieldId::DgModel => vec![
             heading("Deepgram · model"),

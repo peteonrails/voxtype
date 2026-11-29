@@ -1312,9 +1312,16 @@ gguf_backend = "cpu"
 
         let models = tempfile::tempdir().unwrap();
         let before = fs::read_to_string(&path).unwrap();
-        let error = select_model_in(path.clone(), "assemblyai", "dictation", None, models.path(), false)
-            .unwrap_err()
-            .to_string();
+        let error = select_model_in(
+            path.clone(),
+            "assemblyai",
+            "dictation",
+            None,
+            models.path(),
+            false,
+        )
+        .unwrap_err()
+        .to_string();
         assert!(
             error.contains("voxtype config set engine assemblyai"),
             "{error}"
@@ -2277,8 +2284,8 @@ type_delay_ms = 5
         let (_dir, path) = temp_config(original);
         let models = tempfile::tempdir().unwrap();
         for (engine, model) in [("soniox", "stt-rt-v6"), ("deepgram", "nova-3")] {
-            let error =
-                select_model_in(path.clone(), engine, model, None, models.path(), false).unwrap_err();
+            let error = select_model_in(path.clone(), engine, model, None, models.path(), false)
+                .unwrap_err();
             let message = error.to_string();
             assert!(message.contains("has none"), "{engine}: {message}");
             assert!(
