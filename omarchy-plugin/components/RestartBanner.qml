@@ -13,6 +13,8 @@ Item {
   property bool active: false
   property bool restarting: false
   property string message: "Changes take effect after restart."
+  // Drawn as the status line: no box, the message and the button on one row.
+  property bool flat: false
 
   signal restartRequested()
 
@@ -24,7 +26,7 @@ Item {
   // whichever of the message or the button is taller, plus the same padding on
   // every side. The button used to sit against the right edge on a hardcoded
   // 38px band that took no account of how tall the button actually was.
-  readonly property int pad: Style.spacing.controlPaddingX
+  readonly property int pad: root.flat ? 0 : Style.spacing.controlPaddingX
 
   BorderSurface {
     id: banner
@@ -33,9 +35,10 @@ Item {
     implicitHeight: Math.max(bannerText.implicitHeight, restartButton.implicitHeight)
       + root.pad * 2
     height: implicitHeight
-    color: Util.alpha(ShellTheme.Color.accent, 0.12)
+    color: root.flat ? "transparent" : Util.alpha(ShellTheme.Color.accent, 0.12)
     radius: Style.cornerRadius
-    borderSpec: Border.flat(Util.alpha(ShellTheme.Color.accent, 0.45), Math.max(1, Style.normalBorderWidth))
+    borderSpec: root.flat ? Border.none()
+      : Border.flat(Util.alpha(ShellTheme.Color.accent, 0.45), Math.max(1, Style.normalBorderWidth))
 
     Text {
       id: bannerText
@@ -44,8 +47,8 @@ Item {
       anchors.right: restartButton.left
       anchors.rightMargin: Style.spacing.controlGap
       anchors.verticalCenter: parent.verticalCenter
-      text: root.message
-      color: ShellTheme.Color.foreground
+      text: (root.flat ? "● " : "") + root.message
+      color: root.flat ? ShellTheme.Color.warning : ShellTheme.Color.foreground
       font.family: Style.font.family
       font.pixelSize: Style.font.bodySmall
       wrapMode: Text.WordWrap

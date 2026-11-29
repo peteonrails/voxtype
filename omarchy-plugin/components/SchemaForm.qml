@@ -39,6 +39,28 @@ Item {
   property Item overlayHost: null
   property string replacementsSectionName: "Replacements"
 
+  // ------------------------------------------------ the TUI's page layout
+  //
+  // Basics: the settings most people change, found by config key on the
+  // pages that own them (the panel resolves which keys), then the problems
+  // that stop dictation, each a row whose button fixes it. A schema without
+  // `pages` leaves basicsSection empty and nothing here shows.
+  property string basicsSection: ""
+  property var basicsKeys: []
+  // [{ id, label, value, detail, action }]
+  property var problems: []
+  // key -> the panel's label for that row (Basics calls dictation.source "Engine").
+  property var rowLabels: ({})
+  // Replacements sit at the bottom of Text cleanup instead of on a page of
+  // their own, as on the TUI.
+  property string textCleanupSection: ""
+  property bool foldReplacements: false
+  // The Build page, drawn by the panel.
+  property string buildSection: ""
+  property Component buildPage: null
+
+  signal problemFixRequested(string id)
+
   signal setRequested(string key, var value)
   signal unsetRequested(string key)
   signal engineChangeRequested(string name)
@@ -215,12 +237,30 @@ Item {
     return "Engine"
   }
 
-  readonly property bool showReplacements: !searching && activeSection === replacementsSectionName
+  readonly property bool showBasics: !searching && basicsSection !== "" && activeSection === basicsSection
+  readonly property bool showBuild: !searching && buildSection !== "" && activeSection === buildSection
+  readonly property bool replacementsFolded: !searching && foldReplacements && textCleanupSection !== ""
+    && activeSection === textCleanupSection
+  readonly property bool showReplacements: (!searching && activeSection === replacementsSectionName)
+    || replacementsFolded
+  readonly property var shownProblems: showBasics ? problems : []
   readonly property bool showEngineCard: !searching && activeSection === engineSection
   readonly property bool showOsdOffer: !searching && osdOfferActive
     && (activeSection === osdSection || showEngineCard)
 
   readonly property var visibleKeys: {
+    if (root.showBasics) {
+      var basics = []
+      for (var b = 0; b < root.basicsKeys.length; b++) {
+        for (var bk = 0; bk < root.keys.length; bk++) {
+          if (root.keys[bk] && String(root.keys[bk].key) === String(root.basicsKeys[b])) {
+            basics.push(root.keys[bk])
+            break
+          }
+        }
+      }
+      return basics
+    }
     // Do not show editors for the configured engine below another catalog.
     if (root.showEngineCard && !root.editingCloud && root.catalogEngine !== root.localEngine) return []
     var out = []
@@ -292,6 +332,17 @@ Item {
   // Canonical URL from assets/models/lard-disfluency-v1.MODEL_CARD.md.
   readonly property string lardLicenseUrl: "https://creativecommons.org/licenses/by-sa/4.0/"
 
+  // The schema's `group`: one heading per config table on Meeting and
+  // History, drawn where the group changes.
+  function tableHeading(index) {
+    if (root.searching || root.showBasics) return ""
+    var spec = visibleKeys[index]
+    var group = spec && spec.group ? String(spec.group) : ""
+    if (group === "") return ""
+    var before = index > 0 ? visibleKeys[index - 1] : null
+    return before && String(before.group || "") === group ? "" : group
+  }
+
   function cleanupHeading(index) {
     var group = cleanupGroup(visibleKeys[index].key)
     if (group === "") return ""
@@ -360,9 +411,13 @@ Item {
   property int highlightIndex: -1
 
   readonly property int leadingRows: showGpuPreset ? 1 : 0
-  readonly property int rowCount: leadingRows + visibleKeys.length
+  readonly property int rowCount: leadingRows + visibleKeys.length + shownProblems.length
 
-  onActiveSectionChanged: root.highlightIndex = -1
+  // A new page starts at its top, not at the last page's scroll position.
+  onActiveSectionChanged: {
+    root.highlightIndex = -1
+    if (scroller.contentItem) scroller.contentItem.contentY = 0
+  }
   onSearchTextChanged: root.highlightIndex = -1
 
   // A schema refetch can shorten the list under the cursor.
@@ -389,6 +444,12 @@ Item {
       gpuPreset.toggle()
       return
     }
+    var problemAt = root.highlightIndex - root.leadingRows - root.visibleKeys.length
+    if (problemAt >= 0) {
+      var fix = problemRows.itemAt(problemAt)
+      if (fix) fix.activate()
+      return
+    }
     var row = rows.itemAt(root.highlightIndex - root.leadingRows)
     if (row && row.control && typeof row.control.activate === "function") row.control.activate()
   }
@@ -406,6 +467,8 @@ Item {
 
   function rowItem(index) {
     if (root.showGpuPreset && index === 0) return gpuPreset
+    var problemAt = index - root.leadingRows - root.visibleKeys.length
+    if (problemAt >= 0) return problemRows.itemAt(problemAt)
     return rows.itemAt(index - root.leadingRows)
   }
 
@@ -453,6 +516,7 @@ Item {
 
     ScrollView {
       id: scroller
+      objectName: "formScroller"
       Layout.fillWidth: true
       Layout.fillHeight: true
       clip: true
@@ -543,20 +607,18 @@ Item {
           onSetRequested: function(key, value) { root.setRequested(key, value) }
         }
 
-        ReplacementsEditor {
+        Loader {
+          objectName: "buildPageSlot"
           width: parent.width
-          visible: root.showReplacements
-          replacements: root.replacements
-          errorText: root.replacementsError
-          overlayHost: root.overlayHost
-          onSetRequested: function(from, to) { root.replacementSetRequested(from, to) }
-          onUnsetRequested: function(from) { root.replacementUnsetRequested(from) }
-          onEditorFocusChanged: function(active) { root.noteEditorFocus(active) }
+          active: root.showBuild && root.buildPage !== null
+          visible: active
+          sourceComponent: root.buildPage
         }
 
         Text {
           width: parent.width
           visible: !root.showReplacements && root.visibleKeys.length === 0 && !root.editingCloud
+            && !root.showBasics && !root.showBuild
             && !(root.showEngineCard && root.catalogEngine !== root.localEngine)
           text: root.searching
             ? ("Nothing matches \"" + root.searchText.trim() + "\".")
@@ -594,6 +656,12 @@ Item {
             PanelSectionHeader {
               visible: root.cleanupHeading(entry.index) !== ""
               text: root.cleanupHeading(entry.index)
+            }
+
+            PanelSectionHeader {
+              objectName: "tableHeading"
+              visible: root.tableHeading(entry.index) !== ""
+              text: root.tableHeading(entry.index)
             }
 
             Text {
@@ -658,6 +726,8 @@ Item {
                 anchors.leftMargin: Style.spacing.md
                 anchors.rightMargin: Style.spacing.md
                 spec: entry.isSecret ? null : entry.modelData
+                labelOverride: root.rowLabels[String(entry.modelData.key)] || ""
+                compact: root.showBasics
                 choices: root.choicesFor(String(entry.modelData.key))
                 dynamicOptions: root.optionsForSource(entry.modelData.source)
                 errorText: root.errors[String(entry.modelData.key)] || ""
@@ -674,6 +744,32 @@ Item {
 
             PanelSeparator {}
           }
+        }
+
+        Repeater {
+          id: problemRows
+          model: root.shownProblems
+
+          BasicsProblemRow {
+            required property var modelData
+            required property int index
+            objectName: "problem:" + String(modelData.id)
+            width: column.width
+            problem: modelData
+            highlighted: root.highlightIndex === root.leadingRows + root.visibleKeys.length + index
+            onFixRequested: function(id) { root.problemFixRequested(id) }
+          }
+        }
+
+        ReplacementsEditor {
+          width: parent.width
+          visible: root.showReplacements
+          replacements: root.replacements
+          errorText: root.replacementsError
+          overlayHost: root.overlayHost
+          onSetRequested: function(from, to) { root.replacementSetRequested(from, to) }
+          onUnsetRequested: function(from) { root.replacementUnsetRequested(from) }
+          onEditorFocusChanged: function(active) { root.noteEditorFocus(active) }
         }
       }
     }

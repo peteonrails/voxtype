@@ -220,6 +220,41 @@ Both open the panel if it is closed and jump to the setup if it is open.
 `shell toggle` with the same payload opens it too, but closes a panel that is
 already up.
 
+## Pages
+
+With a voxtype whose `config schema --json` has `pages` (1.4.1 and later),
+the panel lists the same pages as `voxtype configure`, in the same order and
+groups, with a gap between groups:
+
+- **Basics**, the first page: the six settings most people change, found by
+  config key from the schema's `basics` list (Engine, Model, Hotkey, Hotkey
+  mode, Output, On-screen display). It edits the same keys as the pages that
+  own them, so a change shows on both. With `[dictation]`, the Engine row is
+  the Local/Cloud choice (`dictation.source`, under the schema's label for
+  `engine`) and the Model row is the model of the setup in use. Below the
+  settings, problems that stop dictation are rows of their own, each with
+  the button that fixes it: the model file is not downloaded (Download), the
+  build cannot run the engine (Show builds), or the cloud engine has no API
+  key (Set up, which opens the cloud setup).
+- **Engine, Hotkey, Audio, Voice detection, Output, Text cleanup**. Profiles,
+  which the TUI does not have, follows Engine. Replacements are at the bottom
+  of Text cleanup instead of on a page of their own.
+- **Notifications, On-screen display, Status**.
+- **Meeting, History, Advanced, Build**. Meeting and History group their
+  settings under the schema's `group` headings. Build says which version is
+  installed and running, what it runs on, and which engines the build has;
+  switching builds opens `voxtype configure`.
+
+A closed setting with two to four values shows them all as buttons, the
+current one marked, instead of a dropdown. Enter on the row steps to the next
+value. State is in two places: each row's marker for a value set in the
+config file, and the status line under the pages, which says a restart is
+needed (with the button that restarts) or, with nothing pending, what voxtype
+is running.
+
+A voxtype without `pages` gets the earlier layout: the schema's sections in
+the order its keys come, and Replacements as its own section.
+
 ## Dictation history
 
 Use `voxtype history view` to open history through the available graphical
@@ -636,6 +671,22 @@ Hyprland config, in Lua for `profileslua` and in `hyprland.conf` syntax for
 setup keeping Cloud in use, the cloud providers and presets, a config with no
 `[dictation]` table, a voxtype without it, profile create, edit, rename and
 delete, and the first-run page's download, cloud, failure and later paths.
+
+### Page layout test
+
+```bash
+python3 omarchy-plugin/tests/test-basics-layout.py --bin target/debug/voxtype \
+  [--theme dark] [--theme light] [--evidence DIR] [--scenario local|cloud]
+```
+
+Same harness and isolation rules, against `tests/fake-voxtype-dictation.py`
+carrying the schema of the build named by `--bin` (asked only for `config
+schema --json` against an empty config in the test's directory), so the pages,
+labels and groups are the real ones. `--theme` draws the screenshots in a light
+(Catppuccin Latte) or dark (Tokyo Night) Omarchy theme through a private
+`HOME`. Covers the page order and groups, Basics' rows by key for Local and
+for Cloud, the problem rows, inline choices writing config values,
+Replacements inside Text cleanup, Meeting's headings and the Build page.
 
 ### History error test
 

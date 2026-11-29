@@ -197,6 +197,111 @@ Item {
   }
 
   readonly property string replacementsSectionName: "Replacements"
+
+  // ------------------------------------------------ the TUI's page layout
+  //
+  // A schema with `pages` (voxtype 1.4.1 and later) lists the pages
+  // `voxtype configure` shows, in its order and groups, and `basics` the
+  // settings on its first page. The panel follows both, so the two surfaces
+  // name and order their pages alike. Without them the panel lists the
+  // schema's sections in the order its keys come, as it always did.
+  property var pages: []
+  property var schemaBasics: []
+  readonly property string basicsSectionName: "Basics"
+  readonly property string buildSectionName: "Build"
+  readonly property bool tuiLayout: root.pages.length > 0
+  // The section holding the text cleanup keys, where Replacements go.
+  readonly property string textCleanupSection: {
+    var spec = root.specOf("text.spoken_punctuation")
+    return spec ? String(spec.section || "") : ""
+  }
+  readonly property var groupStarts: {
+    var out = []
+    for (var i = 1; i < root.pages.length; i++)
+      if (root.pages[i].group !== root.pages[i - 1].group) out.push(root.canonicalSection(root.pages[i].name))
+    // Profiles join the Engine page's group, so a gap above Hotkey stays put.
+    return out
+  }
+
+  // Which setup Basics shows: the one plain dictation uses. Cloud picked with
+  // nothing set up dictates locally, so it shows Local.
+  readonly property bool basicsShowsCloud: root.setupMode && root.dictationSource === "cloud" && root.cloudEngine !== ""
+
+  // The model row's key follows the engine Basics shows. A cloud engine's
+  // model is a plain string key (elevenlabs.model); remote's is Whisper's
+  // remote_model.
+  readonly property string basicsModelKey: {
+    if (!root.basicsShowsCloud) return root.modelKey
+    if (root.cloudEngine === "remote") return root.specOf("whisper.remote_model") ? "whisper.remote_model" : ""
+    return root.specOf(root.cloudEngine + ".model") ? root.cloudEngine + ".model" : ""
+  }
+
+  readonly property var basicsKeys: {
+    var out = []
+    for (var i = 0; i < root.schemaBasics.length; i++) {
+      var key = String(root.schemaBasics[i])
+      if (key === "engine") out.push(root.setupMode ? "dictation.source" : "engine")
+      else if (key === "model") { if (root.basicsModelKey !== "") out.push(root.basicsModelKey) }
+      else out.push(key)
+    }
+    return out
+  }
+
+  readonly property var basicsLabels: {
+    var engineSpec = root.specOf("engine")
+    var out = ({})
+    out["dictation.source"] = engineSpec && engineSpec.label ? String(engineSpec.label) : "Engine"
+    return out
+  }
+
+  // What the Basics engine row says under Local / Cloud.
+  readonly property string basicsEngineNote: {
+    if (!root.setupMode) return ""
+    var local = "Local: " + root.engineLabel(root.localSetupEngine)
+    var cloud = root.configuredCloudProvider ? "Cloud: " + root.configuredCloudProvider.label
+      : "Cloud: not set up. Picking Cloud opens its setup."
+    return local + ". " + cloud + (root.configuredCloudProvider ? "." : "") + " The Engine page sets up both."
+  }
+
+  // Problems that stop dictation, as rows on Basics: what is wrong, why,
+  // and the button that fixes it. Each is judged only once the reading it
+  // depends on has arrived, so a slow `info` call never flashes a problem.
+  readonly property var basicsProblems: {
+    var out = []
+    if (!root.tuiLayout) return out
+    if (!root.basicsShowsCloud) {
+      var engine = root.localSetupEngine
+      if (root.engineAvailability[engine] === false)
+        out.push({ id: "build", label: "Build", value: "Can't run " + root.engineLabel(engine),
+                   detail: "The installed voxtype build doesn't include " + root.engineLabel(engine)
+                     + ". Choose another engine, or switch builds on the Build page.",
+                   action: "Show builds" })
+      var info = root.engines[engine]
+      if (info && info.models && root.modelValue !== "" && !root.localModelInstalled) {
+        var busy = cli.downloading && cli.downloadModel === root.modelValue
+        out.push({ id: "download", label: "Model file",
+                   value: busy ? (cli.downloadPct >= 0 ? "Downloading " + Math.round(cli.downloadPct) + "%" : "Downloading")
+                     : "Not downloaded",
+                   detail: "voxtype can't transcribe until " + root.modelValue + " is downloaded.",
+                   action: busy ? "Cancel" : (cli.downloading ? "" : "Download") })
+      }
+    } else if (root.cloudEngine !== "remote") {
+      var key = root.keyStatus(root.cloudEngine)
+      if (key.state === "missing")
+        out.push({ id: "key", label: "API key", value: "Not set", detail: key.text, action: "Set up" })
+    }
+    return out
+  }
+
+  function fixProblem(id) {
+    if (id === "build") root.activeSection = root.buildSectionName
+    else if (id === "key") root.chooseCloudFirst()
+    else if (id === "download") {
+      if (cli.downloading) { cli.cancelDownload(); return }
+      root.browsingEngine = ""
+      root.startModelDownload(root.modelValue)
+    }
+  }
   readonly property bool degraded: schemaError !== "" || cliMissing !== ""
 
   readonly property var modelOptions: {
@@ -917,6 +1022,19 @@ Item {
   }
 
   function requestSet(key, value) {
+    if (String(key) === "dictation.source") {
+      // Basics' engine row. Cloud with nothing set up opens its setup.
+      if (value === "cloud" && root.cloudEngine === "") {
+        form.revertRow("dictation.source")
+        root.chooseCloudFirst()
+      } else root.flipSource(String(value))
+      return
+    }
+    // GGUF models are chosen together with their engine.
+    if (String(key) === root.modelKey && root.localSetupEngine === "gguf") {
+      cli.selectModel("gguf", String(value), "", root.setupMode)
+      return
+    }
     if (String(key) === "osd.style") root.setStyle(value)
     else cli.setKey(key, value)
   }
@@ -1003,6 +1121,9 @@ Item {
     function section(name: string): string {
       var wanted = root.canonicalSection(name || "")
       if (wanted === "") return "usage: section <name>"
+      // Replacements live inside Text cleanup on the TUI's layout.
+      if (wanted === root.replacementsSectionName && root.tuiLayout && root.textCleanupSection !== "")
+        wanted = root.textCleanupSection
       if (root.opened && root.view === "settings") {
         // The tray's "Model update available" lands here on an open panel,
         // and so can a jump made after the binary or config changed. Re-read
@@ -1161,6 +1282,16 @@ Item {
     root.configPath = next.config_path ? String(next.config_path) : ""
     root.replacements = (next.replacements && typeof next.replacements === "object") ? next.replacements : ({})
     root.profiles = (next.profiles && typeof next.profiles === "object") ? next.profiles : ({})
+    var pages = []
+    if (next.pages && next.pages.length !== undefined)
+      for (var pi = 0; pi < next.pages.length; pi++)
+        if (next.pages[pi] && next.pages[pi].name)
+          pages.push({ name: String(next.pages[pi].name), group: next.pages[pi].group })
+    root.pages = pages
+    var basics = []
+    if (next.basics && next.basics.length !== undefined)
+      for (var bi = 0; bi < next.basics.length; bi++) basics.push(String(next.basics[bi]))
+    root.schemaBasics = basics
     root.sections = computeSections(root.keys, next.replacements !== undefined)
     root.engineChoices = root.setupMode ? root.choicesOf("dictation.local_engine") : computeEngineChoices(root.keys)
     if (root.setupViewFromSource) {
@@ -1179,6 +1310,32 @@ Item {
   // Sidebar order is schema order: the first time a section name appears in
   // keys[] is where it sits.
   function computeSections(list, hasReplacements) {
+    var found = schemaSections(list)
+    if (!root.tuiLayout) {
+      if (hasReplacements) found.push(root.replacementsSectionName)
+      return found
+    }
+    // The TUI's pages, in its order. A page the schema has no keys for (for
+    // the engine in use) is left out, Basics and Build are the panel's own,
+    // and Profiles, which the TUI does not have, follows Engine.
+    var out = []
+    for (var i = 0; i < root.pages.length; i++) {
+      var name = root.canonicalSection(root.pages[i].name)
+      if (name === root.basicsSectionName) { if (root.schemaBasics.length > 0) out.push(name) }
+      else if (name === root.buildSectionName) out.push(name)
+      else if (found.indexOf(name) !== -1) out.push(name)
+      if (name === root.engineSection && found.indexOf(root.profilesSectionName) !== -1) out.push(root.profilesSectionName)
+    }
+    // Anything the page list does not name still gets a page, after its own.
+    for (var j = 0; j < found.length; j++)
+      if (out.indexOf(found[j]) === -1) out.push(found[j])
+    if (hasReplacements && out.indexOf(root.textCleanupSection) === -1) out.push(root.replacementsSectionName)
+    return out
+  }
+
+  // Sidebar order is schema order: the first time a section name appears in
+  // keys[] is where it sits.
+  function schemaSections(list) {
     var out = []
     var seen = ({})
     for (var i = 0; i < list.length; i++) {
@@ -1198,7 +1355,6 @@ Item {
       if (root.profilesSupported && String(spec.key) === "engine") out.push(root.profilesSectionName)
     }
     if (root.profilesSupported && out.indexOf(root.profilesSectionName) === -1) out.push(root.profilesSectionName)
-    if (hasReplacements) out.push(root.replacementsSectionName)
     return out
   }
 
@@ -1610,7 +1766,7 @@ Item {
       id: settingsCard
       anchors.fill: parent
       cardWidth: Style.space(900)
-      cardHeight: Style.space(640)
+      cardHeight: Style.space(700)
       keyBlocked: sidebar.searchActive || form.editorActive || root.profileEditors > 0
       onDismissed: root.dismiss()
 
@@ -1649,41 +1805,6 @@ Item {
             cli.openConfigEditor(root.configPath)
           })
           onCloseRequested: root.dismiss()
-        }
-
-        RuntimeFacts {
-          objectName: "runtimeFacts"
-          Layout.fillWidth: true
-          visible: !root.degraded
-          engine: root.engine
-          model: root.activeModelValue
-          dictating: root.dictatingText
-          daemonState: root.daemonState
-          statusKnown: root.statusKnown
-          unitState: root.unitState
-          mainPid: root.mainPid
-          vramLabel: root.vramLabel
-          vramText: root.vramText
-        }
-
-        // A PanelSeparator binds its own width to its parent, which fights a
-        // layout for control of it; inside a ColumnLayout the rule is a plain
-        // rectangle instead.
-        Rectangle {
-          Layout.fillWidth: true
-          implicitHeight: 1
-          color: Util.alpha(ShellTheme.Color.foreground, 0.12)
-        }
-
-        RestartBanner {
-          objectName: "restartBanner"
-          Layout.fillWidth: true
-          active: root.restartNeeded || root.restartError !== ""
-          restarting: cli.restarting
-          message: root.restartError !== ""
-            ? root.restartError
-            : "Changes take effect after restart."
-          onRestartRequested: cli.restartDaemon()
         }
 
         PluginCopyBanner {
@@ -1828,6 +1949,7 @@ Item {
             Layout.fillHeight: true
             Layout.preferredWidth: Style.space(180)
             sections: root.sections
+            groupStarts: root.groupStarts
             activeSection: root.activeSection
             searching: root.searchText.trim() !== ""
             onSectionSelected: function(section) {
@@ -2013,7 +2135,28 @@ Item {
                 root.secretNotices = root.withEntry(root.secretNotices, String(spec.key), "")
                 cli.clearSecret(spec)
               }
-              rowNotes: ({ "osd.style": root.osdStyleHelp })
+              rowNotes: ({ "osd.style": root.osdStyleHelp, "dictation.source": root.basicsEngineNote })
+              basicsSection: root.tuiLayout ? root.basicsSectionName : ""
+              basicsKeys: root.basicsKeys
+              problems: root.basicsProblems
+              rowLabels: root.basicsLabels
+              textCleanupSection: root.textCleanupSection
+              foldReplacements: root.tuiLayout
+              buildSection: root.tuiLayout ? root.buildSectionName : ""
+              buildPage: Component {
+                BuildPage {
+                  voxtypeVersion: root.voxtypeVersion
+                  daemonVersionLabel: root.daemonVersionLabel
+                  accelState: root.accelState
+                  accelBackend: root.accelBackend
+                  accelEvidence: root.accelEvidence
+                  engineChoices: root.engineChoices
+                  engineAvailability: root.engineAvailability
+                  engineLabel: function(name) { return root.engineLabel(name) }
+                  onOpenTuiRequested: root.dismissThen(function() { cli.openTui() })
+                }
+              }
+              onProblemFixRequested: function(id) { root.fixProblem(id) }
               // An empty "Your name" shows the account's full name to type in.
               rowPlaceholders: ({ "meeting.my_name": root.myNameSuggestion })
               rowNotices: ({ "osd.style": root.osdStyleNotice })
@@ -2021,6 +2164,47 @@ Item {
               onReplacementUnsetRequested: function(from) { cli.unsetReplacement(from) }
             }
           }
+        }
+
+        // ------------------------------------------------ the status line
+        //
+        // State shows in two places only, as on the TUI: each row's own
+        // marker, and this line, which says what a restart would change or,
+        // with nothing pending, what voxtype is running.
+        Rectangle {
+          Layout.fillWidth: true
+          implicitHeight: 1
+          visible: !root.degraded
+          color: Util.alpha(ShellTheme.Color.foreground, 0.12)
+        }
+
+        RestartBanner {
+          objectName: "restartBanner"
+          Layout.fillWidth: true
+          flat: true
+          active: root.restartNeeded || root.restartError !== ""
+          restarting: cli.restarting
+          message: root.restartError !== ""
+            ? root.restartError
+            : "Changes take effect after restart."
+          onRestartRequested: cli.restartDaemon()
+        }
+
+        RuntimeFacts {
+          objectName: "runtimeFacts"
+          Layout.fillWidth: true
+          // One status line: the restart message when there is one, else
+          // what voxtype is running.
+          visible: !root.degraded && !(root.restartNeeded || root.restartError !== "")
+          engine: root.engine
+          model: root.activeModelValue
+          dictating: root.dictatingText
+          daemonState: root.daemonState
+          statusKnown: root.statusKnown
+          unitState: root.unitState
+          mainPid: root.mainPid
+          vramLabel: root.vramLabel
+          vramText: root.vramText
         }
       }
     }

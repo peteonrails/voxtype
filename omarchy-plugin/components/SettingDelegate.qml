@@ -38,6 +38,12 @@ Item {
   // Shown in an empty text field (not for a custom enum value).
   property string placeholder: ""
   property int labelColumnWidth: Style.space(280)
+  // The panel's own label for the row, over the schema's: Basics shows
+  // dictation.source as "Engine".
+  property string labelOverride: ""
+  // Basics draws its rows short: the label, the panel's note and the
+  // control. The description and key are on the setting's own page.
+  property bool compact: false
 
   // The form's keyboard cursor is on this row: ring the control so it is clear
   // what Enter will hit.
@@ -54,7 +60,8 @@ Item {
 
   readonly property string specKey: spec ? String(spec.key) : ""
   readonly property string specType: spec ? String(spec.type) : "string"
-  readonly property string specLabel: specKey === "text.lard_disfluency"
+  readonly property string specLabel: root.labelOverride !== "" ? root.labelOverride
+    : specKey === "text.lard_disfluency"
     ? "LARD disfluency cleanup"
     : ((spec && spec.label) ? String(spec.label) : specKey)
   readonly property string specDescription: (spec && spec.description) ? String(spec.description) : ""
@@ -108,6 +115,10 @@ Item {
     if (specType === "bool") return "bool"
     if (specType === "enum" || specType === "dynamic_enum") {
       if (root.customEditing) return "text"
+      // A closed set of a few values shows all of them, the current one
+      // marked, as the TUI does ("Show the choices").
+      if (specType === "enum" && !root.openEnum && root.choices.length >= 2 && root.choices.length <= 4)
+        return "inline"
       return optionList.length > 8 ? "searchable" : "dropdown"
     }
     if (specType === "int") return "int"
@@ -134,6 +145,19 @@ Item {
     if (root.currentText !== "" && !seen[root.currentText])
       out.unshift({ value: root.currentText, label: root.currentText })
     if (root.openEnum) out.push({ value: root.customSentinel, label: "Custom value…" })
+    return out
+  }
+
+  // A config value as a word: push_to_talk reads "Push to talk".
+  function choiceWord(value) {
+    var s = String(value).replace(/_/g, " ")
+    return s.length > 0 ? s.charAt(0).toUpperCase() + s.slice(1) : s
+  }
+
+  readonly property var inlineOptions: {
+    var out = []
+    for (var i = 0; i < root.choices.length; i++)
+      out.push({ value: String(root.choices[i]), label: root.choiceWord(root.choices[i]) })
     return out
   }
 
@@ -173,6 +197,13 @@ Item {
     }
     if (root.controlKind === "dropdown") {
       dropdown.open()
+      return
+    }
+    // Enter steps to the next choice, as it does on the TUI's inline rows.
+    if (root.controlKind === "inline") {
+      var at = -1
+      for (var i = 0; i < root.choices.length; i++) if (String(root.choices[i]) === root.currentText) at = i
+      root.apply(String(root.choices[(at + 1) % root.choices.length]))
       return
     }
     if (root.controlKind === "searchable") {
@@ -221,7 +252,7 @@ Item {
     }
 
     Text {
-      visible: root.specDescription !== ""
+      visible: root.specDescription !== "" && !root.compact
       width: parent.width
       text: root.specDescription
       color: root.dim
@@ -263,6 +294,7 @@ Item {
     }
 
     Text {
+      visible: !root.compact
       text: root.specKey
       color: Qt.darker(ShellTheme.Color.foreground, 2.0)
       font.family: Style.font.family
@@ -291,7 +323,7 @@ Item {
 
     PanelActionButton {
       anchors.verticalCenter: parent.verticalCenter
-      visible: root.modified
+      visible: root.modified && !root.compact
       iconText: "󰜉"
       tooltipText: "Reset to default"
       onClicked: {
@@ -305,8 +337,22 @@ Item {
     id: controlArea
     anchors.right: parent.right
     anchors.verticalCenter: parent.verticalCenter
-    width: Style.spacing.dropdownWidth
+    width: root.controlKind === "inline" ? Math.max(Style.spacing.dropdownWidth, inlineGroup.implicitWidth)
+      : Style.spacing.dropdownWidth
     height: root.controlAreaHeight
+
+    ButtonGroup {
+      id: inlineGroup
+      objectName: "inlineChoices"
+      anchors.right: parent.right
+      anchors.verticalCenter: parent.verticalCenter
+      visible: root.controlKind === "inline"
+      focusable: false
+      spacing: Style.spacing.xxs
+      options: root.inlineOptions
+      value: root.currentText
+      onChanged: function(next) { if (next !== root.currentText) root.apply(next) }
+    }
 
     ToggleSwitch {
       anchors.right: parent.right

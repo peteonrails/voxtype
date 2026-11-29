@@ -44,6 +44,13 @@ State keys:
   live_dictation    fields that override the status `dictation` object, as
                     the daemon's own report can differ from the file (an
                     environment variable pinning the source)
+  real_schema       path of a `voxtype config schema --json` from a real
+                    build: its other keys (with their values, and file
+                    values from `real_values`), `pages` and `basics` are
+                    added to the fake's, so the page layout can be drawn
+                    from the real labels. Writes to those keys go to
+                    `real_values`.
+  accel             the `info accel --json` answer; absent: exit 2
   features          the schema's `cli_features` (default: all of them;
                     none with old_cli). `config set`/`unset --json` and
                     `--keep-source` are refused (exit 2) when not listed,
@@ -182,10 +189,32 @@ def schema(state):
         {"key": "profiles.<name>." + f, "field": f, "type": kind, "section": "Profiles", "label": f.title(),
          "description": "", "restart_required": False}
         for f, kind in (("engine", "dynamic_enum"), ("model", "string"), ("language", "string"), ("streaming", "bool"))]
-    return {"schema_version": 1, "voxtype_version": "1.4.0-dev", "profile_keys": doc_profile_keys,
+    doc = {}
+    if state.get("real_schema"):
+        with open(state["real_schema"]) as f:
+            real = json.load(f)
+        have = {k["key"] for k in keys}
+        values = state.get("real_values", {})
+        for k in real["keys"]:
+            if k["key"] in have or k["key"] == "engine" or k["key"].startswith("dictation."):
+                continue
+            if k.get("engine") not in (None, "whisper", "parakeet", "soniox", "elevenlabs"):
+                continue
+            k = dict(k)
+            if k["key"] in values:
+                k["value"] = k["file_value"] = values[k["key"]]
+            keys.append(k)
+        real_labels = {k["key"]: k["label"] for k in real["keys"]}
+        for k in keys:
+            k["label"] = real_labels.get(k["key"], k["label"])
+            k["section"] = next((r["section"] for r in real["keys"] if r["key"] == k["key"]), k["section"])
+        doc = {"pages": real.get("pages", []), "basics": real.get("basics", [])}
+    out = {"schema_version": 1, "voxtype_version": "1.4.0-dev", "profile_keys": doc_profile_keys,
             "cli_features": features(state),
             "config_path": os.environ.get("FAKE_VOXTYPE_CONFIG", ""), "engine": keys[0]["value"],
-            "replacements": {}, "profiles": state.get("profiles", {}), "keys": keys}
+            "replacements": state.get("replacements", {}), "profiles": state.get("profiles", {}), "keys": keys}
+    out.update(doc)
+    return out
 
 
 def models_json(state):
@@ -285,6 +314,9 @@ def config_set(state, key, value):
     if key == "engine":
         state["engine"] = value
         return 0
+    if state.get("real_schema"):
+        state.setdefault("real_values", {})[key] = value
+        return 0
     print("error: the fake does not set " + key, file=sys.stderr)
     return 2
 
@@ -363,6 +395,8 @@ def main():
         print(json.dumps(models_json(state)))
     elif args[:3] == ["info", "engines", "--json"]:
         print(json.dumps(engines_json(state)))
+    elif args[:3] == ["info", "accel", "--json"] and state.get("accel"):
+        print(json.dumps(state["accel"]))
     elif args[:3] == ["info", "devices", "--json"]:
         print(json.dumps([{"name": "Built-in Microphone", "default": True}]))
     elif args[:3] == ["info", "styles", "--json"]:
