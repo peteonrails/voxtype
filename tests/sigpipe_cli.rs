@@ -46,6 +46,8 @@ impl Fixture {
 
     fn command(&self) -> Command {
         let mut command = Command::new(env!("CARGO_BIN_EXE_voxtype"));
+        // Never a real display: a build with the GTK windows would open them.
+        command.env_remove("DISPLAY").env_remove("WAYLAND_DISPLAY");
         command
             .args(["--quiet", "--config"])
             .arg(&self.config)
