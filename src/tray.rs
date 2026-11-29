@@ -917,11 +917,27 @@ fn dispatch_action(action: TrayAction) {
         return;
     }
     tokio::spawn(async move {
-        // On Omarchy with the Settings panel loaded, open the panel; anything
-        // else (no shell, panel not linked, hung shell) opens the TUI.
+        // On Omarchy with the Settings panel loaded, open the panel. Other
+        // desktops get the GTK settings window when it is installed, and
+        // anything else (no shell, no window, no display) the TUI.
         if action == TrayAction::OpenSettings && open_settings_plugin(&["open"]).await {
             OPENING.store(false, Ordering::Release);
             return;
+        }
+        if action == TrayAction::OpenSettings {
+            if let Some(window) = settings_window() {
+                let spawned = Command::from(window).spawn();
+                OPENING.store(false, Ordering::Release);
+                match spawned {
+                    // Reap it when it closes; a second launch hands over to
+                    // the running window and exits at once.
+                    Ok(mut child) => {
+                        let _ = child.wait().await;
+                    }
+                    Err(error) => tracing::warn!(%error, "Could not open the settings window"),
+                }
+                return;
+            }
         }
         let result = async {
             let bin = std::env::current_exe()?;
@@ -954,6 +970,16 @@ fn dispatch_action(action: TrayAction) {
             }
         }
     });
+}
+
+/// The GTK settings window, for desktops without the Omarchy panel.
+fn settings_window() -> Option<std::process::Command> {
+    crate::meeting::view::frontend::settings_window_command(
+        &crate::osd::frontend::SystemProbe,
+        None,
+        None,
+        None,
+    )
 }
 
 fn is_history_action(action: TrayAction) -> bool {

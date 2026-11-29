@@ -15,7 +15,7 @@
 //! so every branch is testable with a fake.
 
 use crate::osd::frontend::{quickshell_available, OsdProbe};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// Environment variable that overrides `[meeting] view`.
 pub const VIEW_ENV: &str = "VOXTYPE_MEETING_VIEW";
@@ -87,6 +87,35 @@ fn gtk4(probe: &dyn OsdProbe) -> Result<PathBuf, String> {
 }
 
 /// Resolve `configured` against what this system can run.
+/// The settings window in the same GTK4 app (`voxtype-meetings-gtk4
+/// --settings`), when it is installed and a display is present. `section`
+/// opens a page, such as Audio; `setup` opens the Engine page on the
+/// `local` or `cloud` setup.
+pub fn settings_window_command(
+    probe: &dyn OsdProbe,
+    config: Option<&Path>,
+    section: Option<&str>,
+    setup: Option<&str>,
+) -> Option<std::process::Command> {
+    let path = gtk4(probe).ok()?;
+    let mut command = std::process::Command::new(path);
+    command.arg("--settings");
+    if let Some(config) = config {
+        command.arg("--config").arg(config);
+    }
+    if let Some(section) = section {
+        command.args(["--section", section]);
+    }
+    if let Some(setup) = setup {
+        command.args(["--setup", setup]);
+    }
+    command
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    Some(command)
+}
+
 pub fn resolve(configured: ViewFrontend, probe: &dyn OsdProbe) -> ViewResolution {
     let done = |active, path, reason: String| ViewResolution {
         configured,
@@ -310,6 +339,31 @@ mod tests {
 
         let r = resolve(ViewFrontend::Gtk4, &Fake::default());
         assert!(r.reason.contains("not installed"), "{}", r.reason);
+    }
+
+    #[test]
+    fn settings_window_needs_the_gtk4_app_and_a_display() {
+        let mut p = quickshell_desktop();
+        let cmd =
+            settings_window_command(&p, Some(Path::new("/c.toml")), Some("Audio"), Some("cloud"))
+                .unwrap();
+        assert_eq!(cmd.get_program(), "/usr/lib/voxtype/voxtype-meetings-gtk4");
+        let args: Vec<_> = cmd.get_args().map(|a| a.to_str().unwrap()).collect();
+        assert_eq!(
+            args,
+            [
+                "--settings",
+                "--config",
+                "/c.toml",
+                "--section",
+                "Audio",
+                "--setup",
+                "cloud"
+            ]
+        );
+        p.display = false;
+        p.wayland = false;
+        assert!(settings_window_command(&p, None, None, None).is_none());
     }
 
     #[test]

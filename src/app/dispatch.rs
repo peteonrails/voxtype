@@ -591,6 +591,10 @@ pub(crate) async fn dispatch(
             }
         }
 
+        Commands::Settings { section, setup } => {
+            super::settings::run(cli.config.clone(), section, setup).await?;
+        }
+
         Commands::Status {
             follow,
             format,

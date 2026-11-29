@@ -71,7 +71,7 @@ pub(crate) async fn run(
     }
 }
 
-async fn ipc_ok(program: &std::path::Path, args: &[&std::ffi::OsStr]) -> bool {
+pub(super) async fn ipc_ok(program: &std::path::Path, args: &[&std::ffi::OsStr]) -> bool {
     let mut command = tokio::process::Command::new(program);
     command
         .args(args)
