@@ -1233,8 +1233,9 @@ pub async fn open_cloud_settings() -> bool {
 /// The cloud setup through the shell's registry, for a panel that predates
 /// the `setup` verb but takes the payload form: `omarchy-shell shell summon
 /// io.voxtype.settings '{"setup":"cloud"}'`. Summon never closes an open
-/// panel. A shell without the plugin may exit 0 and print `unknown`, which
-/// counts as not opened.
+/// panel. The shell's summon answers `ok` when it opened the panel and
+/// `unknown` when the plugin is missing or disabled, exiting 0 both times,
+/// so only `ok` counts.
 async fn summon_panel_cloud_setup(shell: Option<std::path::PathBuf>) -> bool {
     let Some(shell) = shell else {
         return false;
@@ -1251,16 +1252,9 @@ async fn summon_panel_cloud_setup(shell: Option<std::path::PathBuf>) -> bool {
         .stderr(std::process::Stdio::null())
         .kill_on_drop(true);
     match tokio::time::timeout(SETTINGS_PLUGIN_TIMEOUT, command.output()).await {
-        Ok(Ok(out)) => out.status.success() && !summon_reply_is_unknown(&out.stdout),
+        Ok(Ok(out)) => out.status.success() && String::from_utf8_lossy(&out.stdout).trim() == "ok",
         _ => false,
     }
-}
-
-/// Whether a `shell summon` reply says the plugin is not there.
-fn summon_reply_is_unknown(stdout: &[u8]) -> bool {
-    String::from_utf8_lossy(stdout)
-        .trim()
-        .eq_ignore_ascii_case("unknown")
 }
 
 /// Asks the Omarchy Settings plugin to open on its Engine section.
@@ -1672,12 +1666,13 @@ mod tests {
         assert_eq!(log.trim(), "io.voxtype.settings open");
     }
 
-    /// An older panel takes the cloud setup only through `shell summon`;
-    /// a shell without the plugin answers `unknown`, which is no answer.
+    /// An older panel takes the cloud setup only through `shell summon`,
+    /// which answers `ok` when it opened the panel and `unknown` (exit 0)
+    /// when the plugin is missing or disabled.
     #[tokio::test]
-    async fn summon_opens_the_cloud_setup_unless_the_plugin_is_unknown() {
+    async fn summon_counts_only_an_ok_answer() {
         let dir = tempfile::tempdir().unwrap();
-        let shell = fake_shell(dir.path(), "");
+        let shell = fake_shell(dir.path(), "ok");
         assert!(summon_panel_cloud_setup(Some(shell)).await);
         let log = std::fs::read_to_string(dir.path().join("omarchy-shell.log")).unwrap();
         assert_eq!(
@@ -1685,9 +1680,11 @@ mod tests {
             r#"shell summon io.voxtype.settings {"setup":"cloud"}"#
         );
 
-        let dir = tempfile::tempdir().unwrap();
-        let shell = fake_shell(dir.path(), "unknown");
-        assert!(!summon_panel_cloud_setup(Some(shell)).await);
+        for answer in ["unknown", ""] {
+            let dir = tempfile::tempdir().unwrap();
+            let shell = fake_shell(dir.path(), answer);
+            assert!(!summon_panel_cloud_setup(Some(shell)).await, "{answer:?}");
+        }
         assert!(!summon_panel_cloud_setup(None).await);
     }
 
