@@ -32,15 +32,16 @@ fn short_tempdir() -> tempfile::TempDir {
 /// installed has real OSD frontends in /usr/bin, and a test must only ever
 /// find its stand-ins.
 fn sandbox_path(bin_dir: &Path) -> String {
+    let host_path = std::env::var_os("PATH").unwrap_or_default();
     for tool in ["sh", "sleep", "env", "grep", "sed", "mv", "cat"] {
         let link = bin_dir.join(tool);
         if link.exists() {
             continue;
         }
-        let target = ["/usr/bin", "/bin"]
-            .iter()
-            .map(|d| Path::new(d).join(tool))
-            .find(|p| p.exists())
+        let target = std::env::split_paths(&host_path)
+            .chain(["/usr/bin", "/bin"].into_iter().map(PathBuf::from))
+            .map(|d| d.join(tool))
+            .find(|p| p.is_file())
             .unwrap_or_else(|| panic!("{tool} not found"));
         std::os::unix::fs::symlink(target, link).unwrap();
     }
