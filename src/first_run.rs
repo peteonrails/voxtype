@@ -180,8 +180,16 @@ pub fn local_model_ready_in(config: &Config, models_dir: &std::path::Path) -> bo
     if is_model_path(model) {
         return crate::llm::expand_home(model).exists();
     }
-    crate::model_catalog::model_health_in(models_dir, engine.name(), model)
-        == crate::model_catalog::ModelHealth::Present
+    match crate::model_catalog::model_health_in(models_dir, engine.name(), model) {
+        crate::model_catalog::ModelHealth::Present => true,
+        crate::model_catalog::ModelHealth::Corrupt(_) => false,
+        crate::model_catalog::ModelHealth::Missing => {
+            // Preserve compatibility with existing Whisper configs that name a
+            // bare *.bin file in models_dir, the current directory, or ./models/.
+            engine == TranscriptionEngine::Whisper
+                && crate::transcribe::whisper::resolve_model_path_in(models_dir, model).is_ok()
+        }
+    }
 }
 
 /// Why plain dictation with `config` cannot run, in a few words for status
@@ -751,6 +759,19 @@ mod tests {
             !local_model_ready_in(&config, models.path()),
             "a damaged download counted as ready"
         );
+        std::fs::write(&file, b"lmgg\x00\x01\x02\x03").unwrap();
+        assert!(local_model_ready_in(&config, models.path()));
+    }
+
+    /// Existing Whisper configs may name a bare `.bin` filename (such as a
+    /// quantized model) rather than a catalog slug; the Whisper loader accepts
+    /// it, so readiness must too.
+    #[test]
+    fn a_bare_whisper_bin_filename_in_models_dir_is_ready() {
+        let models = tempfile::tempdir().unwrap();
+        let config = whisper_config("ggml-large-v3-turbo-q5_0.bin");
+        assert!(!local_model_ready_in(&config, models.path()));
+        let file = models.path().join("ggml-large-v3-turbo-q5_0.bin");
         std::fs::write(&file, b"lmgg\x00\x01\x02\x03").unwrap();
         assert!(local_model_ready_in(&config, models.path()));
     }
