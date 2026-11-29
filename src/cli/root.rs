@@ -1186,11 +1186,17 @@ mod tests {
         ]);
         match cli.command {
             Some(Commands::Config {
-                action: Some(ConfigAction::Set { key, value, json }),
+                action:
+                    Some(ConfigAction::Set {
+                        key,
+                        value,
+                        stdin,
+                        json,
+                    }),
             }) => {
                 assert_eq!(
-                    (key.as_str(), value.as_str(), json),
-                    ("profiles.cs.engine", "whisper", true)
+                    (key.as_str(), value.as_deref(), stdin, json),
+                    ("profiles.cs.engine", Some("whisper"), false, true)
                 );
             }
             _ => panic!("expected config set"),

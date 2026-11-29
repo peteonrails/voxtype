@@ -98,6 +98,9 @@ pub fn settings_window_command(
     setup: Option<&str>,
 ) -> Option<std::process::Command> {
     let path = gtk4(probe).ok()?;
+    if !probe.gtk4_supports_settings(&path) {
+        return None;
+    }
     let mut command = std::process::Command::new(path);
     command.arg("--settings");
     if let Some(config) = config {
@@ -271,6 +274,7 @@ mod tests {
         wayland: bool,
         display: bool,
         missing: Vec<String>,
+        supports_settings: bool,
     }
 
     impl OsdProbe for Fake {
@@ -291,6 +295,9 @@ mod tests {
         fn missing_libraries(&self, _binary: &Path) -> Vec<String> {
             self.missing.clone()
         }
+        fn gtk4_supports_settings(&self, _binary: &Path) -> bool {
+            self.supports_settings
+        }
     }
 
     fn quickshell_desktop() -> Fake {
@@ -299,6 +306,7 @@ mod tests {
             programs: vec!["qs"],
             wayland: true,
             display: true,
+            supports_settings: true,
             ..Default::default()
         }
     }
@@ -364,6 +372,10 @@ mod tests {
         p.display = false;
         p.wayland = false;
         assert!(settings_window_command(&p, None, None, None).is_none());
+
+        let mut old = quickshell_desktop();
+        old.supports_settings = false;
+        assert!(settings_window_command(&old, None, None, None).is_none());
     }
 
     #[test]

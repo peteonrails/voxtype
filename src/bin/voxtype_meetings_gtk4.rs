@@ -1456,9 +1456,14 @@ fn main() -> glib::ExitCode {
     if std::env::args().any(|arg| arg == "--settings") {
         return settings::run();
     }
-    // Before GTK starts: the release check runs this where there is no display.
+    // Before GTK starts: the release check and settings-window probe run
+    // these where there is no display.
     if std::env::args().nth(1).as_deref() == Some("--version") {
         println!("voxtype-meetings-gtk4 {}", env!("CARGO_PKG_VERSION"));
+        return glib::ExitCode::SUCCESS;
+    }
+    if std::env::args().nth(1).as_deref() == Some("--supports-settings") {
+        println!("settings");
         return glib::ExitCode::SUCCESS;
     }
     // The smoke test runs without a session bus, where a unique

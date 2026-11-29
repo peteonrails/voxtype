@@ -4163,6 +4163,7 @@ pub fn schema_json(cfg: &Config, path: &Path, editor: &ConfigEditor) -> Json {
 pub const CLI_FEATURES: &[&str] = &[
     // `config set ... --json` and `config unset ... --json`.
     "config-set-json",
+    "config-set-stdin",
     "config-unset-json",
     // `config rename-profile OLD NEW`, and its `--json`.
     "config-rename-profile",

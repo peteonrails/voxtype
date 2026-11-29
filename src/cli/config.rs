@@ -87,8 +87,18 @@ pub enum ConfigAction {
         key: String,
 
         /// New value. Booleans accept true/false, 1/0, yes/no, on/off.
-        #[arg(value_name = "VALUE")]
-        value: String,
+        /// Omit when passing `--stdin`.
+        #[arg(
+            value_name = "VALUE",
+            required_unless_present = "stdin",
+            conflicts_with = "stdin"
+        )]
+        value: Option<String>,
+
+        /// Read the new value from stdin (trimmed) so secrets stay out of
+        /// process arguments.
+        #[arg(long)]
+        stdin: bool,
 
         /// Print the outcome as JSON on stdout: key, value, path,
         /// restart_required, warning, changed. Errors stay on stderr with
