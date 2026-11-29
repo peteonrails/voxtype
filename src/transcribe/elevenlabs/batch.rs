@@ -6,7 +6,7 @@ use std::time::Duration;
 use reqwest::StatusCode;
 
 use super::{
-    api_origin, f32_to_pcm16le, redact_and_bound, sensitive_api_key_header, ElevenLabsTranscriber,
+    api_base, f32_to_pcm16le, redact_and_bound, sensitive_api_key_header, ElevenLabsTranscriber,
     API_KEY_HEADER, SAMPLE_RATE,
 };
 use crate::{config::ElevenLabsConfig, error::TranscribeError};
@@ -144,7 +144,7 @@ fn build_batch_client() -> Result<reqwest::Client, TranscribeError> {
 }
 
 fn batch_url(config: &ElevenLabsConfig) -> Result<reqwest::Url, TranscribeError> {
-    let endpoint = format!("https://{}/v1/speech-to-text", api_origin(config.region));
+    let endpoint = format!("{}/v1/speech-to-text", api_base(config.region, false));
     reqwest::Url::parse(&endpoint).map_err(|error| {
         TranscribeError::ConfigError(format!("Invalid ElevenLabs batch endpoint: {error}"))
     })
@@ -284,6 +284,110 @@ mod tests {
             API_KEY.to_string(),
         )
         .expect("valid test transcriber")
+    }
+
+    /// One request to a local fake of the API, answered with `body`.
+    /// Returns the request as the fake read it.
+    fn fake_batch_api(
+        status: &'static str,
+        body: &'static str,
+    ) -> (String, std::thread::JoinHandle<String>) {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let host = listener.local_addr().unwrap().to_string();
+        let server = std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            let mut request = Vec::new();
+            let mut buffer = [0u8; 8192];
+            loop {
+                let read = socket.read(&mut buffer).unwrap();
+                if read == 0 {
+                    break;
+                }
+                request.extend_from_slice(&buffer[..read]);
+                let Some(end) = request.windows(4).position(|w| w == b"\r\n\r\n") else {
+                    continue;
+                };
+                let headers = String::from_utf8_lossy(&request[..end]).to_ascii_lowercase();
+                let length = headers
+                    .lines()
+                    .find_map(|line| line.strip_prefix("content-length: "))
+                    .and_then(|value| value.trim().parse::<usize>().ok())
+                    .unwrap_or(0);
+                if request.len() >= end + 4 + length {
+                    break;
+                }
+            }
+            write!(
+                socket,
+                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\n\
+                 Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            )
+            .unwrap();
+            String::from_utf8_lossy(&request).into_owned()
+        });
+        (host, server)
+    }
+
+    /// The whole batch path against a local fake of the API: the multipart
+    /// fields ElevenLabs documents, the key in its header only, and the
+    /// response's `text` typed.
+    #[test]
+    fn transcribes_a_recording_against_a_fake_api() {
+        let (host, server) = fake_batch_api(
+            "200 OK",
+            r#"{"language_code":"eng","language_probability":0.98,"text":"hello world","words":[]}"#,
+        );
+        let _origin = super::super::test_origin::set(host);
+
+        let text = batch_transcriber().transcribe(&[0.1; 16_000]).unwrap();
+
+        let request = server.join().unwrap();
+        assert_eq!(text, "hello world");
+        assert!(request.starts_with("POST /v1/speech-to-text "), "{request}");
+        assert!(
+            request
+                .to_ascii_lowercase()
+                .contains(&format!("xi-api-key: {API_KEY}")),
+            "{request}"
+        );
+        assert_eq!(
+            request.matches(API_KEY).count(),
+            1,
+            "the key goes only in its header"
+        );
+        for (name, value) in [
+            ("model_id", "scribe_v3"),
+            ("file_format", "pcm_s16le_16"),
+            ("language_code", "en"),
+            ("no_verbatim", "false"),
+        ] {
+            assert!(
+                request.contains(&format!("name=\"{name}\"\r\n\r\n{value}\r\n")),
+                "{name} = {value} missing from {request}"
+            );
+        }
+        assert!(request.contains("name=\"file\"; filename="), "{request}");
+    }
+
+    /// A refused key comes back as the remediation, with the key redacted.
+    #[test]
+    fn a_refused_key_against_a_fake_api_names_the_key_settings() {
+        let (host, server) = fake_batch_api(
+            "401 Unauthorized",
+            r#"{"detail":{"status":"invalid_api_key","message":"Invalid xi-api-key elevenlabs-secret-key"}}"#,
+        );
+        let _origin = super::super::test_origin::set(host);
+
+        let error = batch_transcriber()
+            .transcribe(&[0.1; 16_000])
+            .unwrap_err()
+            .to_string();
+
+        server.join().unwrap();
+        assert!(error.contains("ELEVENLABS_API_KEY"), "{error}");
+        assert!(!error.contains(API_KEY), "{error}");
     }
 
     #[test]

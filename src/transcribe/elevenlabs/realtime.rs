@@ -22,7 +22,7 @@ use tokio_tungstenite::{
 };
 
 use super::{
-    api_origin, f32_to_pcm16le, redact_and_bound, sensitive_api_key_header, ElevenLabsTranscriber,
+    api_base, f32_to_pcm16le, redact_and_bound, sensitive_api_key_header, ElevenLabsTranscriber,
     API_KEY_HEADER, SAMPLE_RATE,
 };
 use crate::{
@@ -53,8 +53,8 @@ const MAX_PRE_COMMIT_DRAIN_MESSAGES: usize = 64;
 
 fn realtime_url(config: &ElevenLabsConfig) -> Result<reqwest::Url, TranscribeError> {
     let endpoint = format!(
-        "wss://{}/v1/speech-to-text/realtime",
-        api_origin(config.region)
+        "{}/v1/speech-to-text/realtime",
+        api_base(config.region, true)
     );
     let mut url = reqwest::Url::parse(&endpoint).map_err(|error| {
         TranscribeError::ConfigError(format!("Invalid ElevenLabs realtime endpoint: {error}"))
@@ -161,8 +161,10 @@ impl PcmFrameAccumulator {
 
         let complete_bytes = self.pending.len() / BYTES_PER_FRAME * BYTES_PER_FRAME;
         let frames = self.pending[..complete_bytes]
-            .chunks_exact(BYTES_PER_FRAME)
-            .map(<[u8]>::to_vec)
+            .as_chunks::<BYTES_PER_FRAME>()
+            .0
+            .iter()
+            .map(|frame| frame.to_vec())
             .collect();
         self.pending.drain(..complete_bytes);
         frames
@@ -319,6 +321,9 @@ const PROVIDER_ERROR_EVENTS: &[&str] = &[
     "chunk_size_exceeded",
     "insufficient_audio_activity",
     "transcriber_error",
+    // Documented after the client was written: a request the service
+    // refuses, such as previous_text sent after the first chunk.
+    "invalid_request",
 ];
 
 /// serde quotes the response text it cannot use, which may hold the key.
@@ -373,6 +378,11 @@ fn parse_wire_message(payload: &str, api_key: &str) -> Result<WireMessage, Trans
                 kind: message_type.to_string(),
                 message: redact_and_bound(&parsed.error, api_key),
             })
+        }
+        // A notice the service sends without ending the session.
+        "warning" => {
+            tracing::debug!("ElevenLabs realtime warning");
+            Ok(WireMessage::Unknown)
         }
         _ => {
             // Do not log or retain the provider-controlled event name because a
@@ -1792,6 +1802,145 @@ mod tests {
 
     const API_KEY: &str = "elevenlabs-secret-key";
 
+    /// What the local fake of the realtime API saw.
+    #[derive(Debug, Default)]
+    struct SeenSession {
+        uri: String,
+        key: Option<String>,
+        audio_bytes: usize,
+        commits: usize,
+    }
+
+    /// The whole realtime path against a local fake of the WebSocket API:
+    /// the query and key header ElevenLabs documents, base64 PCM chunks, one
+    /// explicit commit when the input closes, and the committed transcript
+    /// back as a final.
+    // tungstenite's handshake callback signature returns its large
+    // `ErrorResponse`; not ours to shrink.
+    #[allow(clippy::result_large_err)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn streams_a_recording_against_a_fake_api() {
+        use crate::config::ElevenLabsMode;
+        use tokio_tungstenite::tungstenite::handshake::server::{
+            Request as HandshakeRequest, Response,
+        };
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let host = listener.local_addr().unwrap().to_string();
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let seen = Arc::new(Mutex::new(SeenSession::default()));
+            let handshake = seen.clone();
+            let mut ws = tokio_tungstenite::accept_hdr_async(
+                stream,
+                move |request: &HandshakeRequest, response: Response| {
+                    let mut seen = handshake.lock().unwrap();
+                    seen.uri = request.uri().to_string();
+                    seen.key = request
+                        .headers()
+                        .get("xi-api-key")
+                        .map(|value| value.to_str().unwrap().to_string());
+                    Ok(response)
+                },
+            )
+            .await
+            .unwrap();
+            ws.send(Message::Text(
+                r#"{"message_type":"session_started","session_id":"s1","config":{}}"#.into(),
+            ))
+            .await
+            .unwrap();
+            while let Some(Ok(message)) = ws.next().await {
+                let Message::Text(text) = message else {
+                    if matches!(message, Message::Close(_)) {
+                        break;
+                    }
+                    continue;
+                };
+                let chunk: serde_json::Value = serde_json::from_str(&text).unwrap();
+                assert_eq!(chunk["message_type"], "input_audio_chunk");
+                assert_eq!(chunk["sample_rate"], 16_000);
+                let audio = base64::engine::general_purpose::STANDARD
+                    .decode(chunk["audio_base_64"].as_str().unwrap())
+                    .unwrap();
+                let commit = chunk["commit"].as_bool().unwrap();
+                {
+                    let mut seen = seen.lock().unwrap();
+                    seen.audio_bytes += audio.len();
+                    seen.commits += usize::from(commit);
+                }
+                if commit {
+                    ws.send(Message::Text(
+                        r#"{"message_type":"committed_transcript","text":"hello world"}"#.into(),
+                    ))
+                    .await
+                    .unwrap();
+                }
+            }
+            Arc::try_unwrap(seen).unwrap().into_inner().unwrap()
+        });
+
+        let _origin = super::super::test_origin::set(host);
+        let config = ElevenLabsConfig {
+            mode: ElevenLabsMode::Realtime,
+            commit_strategy: ElevenLabsCommitStrategy::Manual,
+            language_code: Some("en".to_string()),
+            ..ElevenLabsConfig::default()
+        };
+        let transcriber =
+            ElevenLabsTranscriber::with_api_key(&config, API_KEY.to_string()).unwrap();
+        let (samples_tx, samples_rx) = mpsc::channel(8);
+        let mut handle = transcriber.start_stream(samples_rx).unwrap();
+        samples_tx.send(vec![0.25; 3_200]).await.unwrap();
+        drop(samples_tx);
+
+        let mut finals = String::new();
+        let mut ended = false;
+        while let Ok(Some(event)) =
+            tokio::time::timeout(Duration::from_secs(15), handle.events.recv()).await
+        {
+            match event {
+                StreamingEvent::Final { text, .. } => finals.push_str(&text),
+                StreamingEvent::Error(error) => panic!("stream error: {error}"),
+                StreamingEvent::Ended => {
+                    ended = true;
+                    break;
+                }
+                _ => {}
+            }
+        }
+        assert!(ended, "the stream ends after the commit is answered");
+        assert_eq!(finals, "hello world");
+
+        let seen = tokio::time::timeout(Duration::from_secs(15), server)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            seen.uri.starts_with("/v1/speech-to-text/realtime?"),
+            "{}",
+            seen.uri
+        );
+        for pair in [
+            "model_id=scribe_v3_live",
+            "audio_format=pcm_16000",
+            "commit_strategy=manual",
+            "no_verbatim=false",
+            "language_code=en",
+        ] {
+            assert!(seen.uri.contains(pair), "{pair} missing from {}", seen.uri);
+        }
+        assert!(
+            !seen.uri.contains("vad_"),
+            "manual commits send no VAD tuning: {}",
+            seen.uri
+        );
+        assert!(!seen.uri.contains(API_KEY), "the key never goes in the URL");
+        assert_eq!(seen.key.as_deref(), Some(API_KEY));
+        assert_eq!(seen.audio_bytes, 3_200 * 2, "16-bit PCM, every sample sent");
+        assert_eq!(seen.commits, 1, "one explicit commit when the input closes");
+    }
+
     /// Only partials mode types partials it later revises, so only it asks
     /// the daemon to end the session when one misses the cursor, and names
     /// the setting that turns that off.
@@ -2642,6 +2791,29 @@ mod tests {
         );
         assert!(!error.contains(API_KEY));
         assert_eq!(reconciler.segment_id, 0);
+    }
+
+    /// `invalid_request` ends the session like the other documented error
+    /// types, and a `warning` does not.
+    #[test]
+    fn invalid_request_is_fatal_and_a_warning_is_not() {
+        let mut reconciler = TranscriptReconciler::new(false);
+        let error = process_incoming_text(
+            r#"{"message_type":"invalid_request","error":"previous_text after the first chunk"}"#,
+            API_KEY,
+            &mut reconciler,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(error.contains("invalid_request"), "{error}");
+
+        let warning = process_incoming_text(
+            r#"{"message_type":"warning","warning":"audio is quiet"}"#,
+            API_KEY,
+            &mut reconciler,
+        )
+        .unwrap();
+        assert!(warning.events.is_empty());
     }
 
     /// serde quotes a string it cannot use, so a response that echoes the

@@ -32,6 +32,50 @@ fn api_origin(region: ElevenLabsRegion) -> &'static str {
     }
 }
 
+/// The base URL requests go to: `https://` on the region's host, or `wss://`
+/// for the realtime WebSocket. Tests point it at a local server.
+fn api_base(region: ElevenLabsRegion, websocket: bool) -> String {
+    #[cfg(test)]
+    if let Some(host) = test_origin::get() {
+        return format!("{}://{host}", if websocket { "ws" } else { "http" });
+    }
+    format!(
+        "{}://{}",
+        if websocket { "wss" } else { "https" },
+        api_origin(region)
+    )
+}
+
+/// A local fake of the API for the calling thread's requests. Nothing
+/// outside tests can change where requests go: the region picks the host.
+#[cfg(test)]
+pub(crate) mod test_origin {
+    use std::cell::RefCell;
+
+    thread_local! {
+        static ORIGIN: RefCell<Option<String>> = const { RefCell::new(None) };
+    }
+
+    pub(super) fn get() -> Option<String> {
+        ORIGIN.with(|origin| origin.borrow().clone())
+    }
+
+    /// Send this thread's requests to `host` (`127.0.0.1:port`) until the
+    /// guard is dropped.
+    pub(crate) fn set(host: String) -> Guard {
+        ORIGIN.with(|origin| *origin.borrow_mut() = Some(host));
+        Guard
+    }
+
+    pub(crate) struct Guard;
+
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            ORIGIN.with(|origin| *origin.borrow_mut() = None);
+        }
+    }
+}
+
 fn sensitive_api_key_header(api_key: &str) -> Result<HeaderValue, TranscribeError> {
     let mut value = HeaderValue::from_str(api_key).map_err(|_| {
         TranscribeError::ConfigError(
