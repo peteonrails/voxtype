@@ -26,6 +26,9 @@ fn info_devices_lists_default_once_or_reports_no_sound_server_in_time() {
     let dir = tempfile::tempdir().unwrap();
     let mut child = KillGuard(Some(
         Command::new(env!("CARGO_BIN_EXE_voxtype"))
+            // Never a real display: a build with the GTK windows would open them.
+            .env_remove("DISPLAY")
+            .env_remove("WAYLAND_DISPLAY")
             .args(["info", "devices", "--json"])
             .env("HOME", dir.path())
             .env("XDG_RUNTIME_DIR", dir.path().join("runtime"))

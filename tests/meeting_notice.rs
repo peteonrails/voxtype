@@ -33,6 +33,9 @@ impl Scratch {
 
     fn voxtype_env(&self, args: &[&str], env: &[(&str, &str)]) -> Output {
         Command::new(env!("CARGO_BIN_EXE_voxtype"))
+            // Never a real display: a build with the GTK windows would open them.
+            .env_remove("DISPLAY")
+            .env_remove("WAYLAND_DISPLAY")
             .env_remove("VOXTYPE_MEETING_ANNOUNCE_RECORDING")
             .env_remove("VOXTYPE_MEETING_ANNOUNCEMENT_FILE")
             .env("XDG_CONFIG_HOME", self.path("config"))

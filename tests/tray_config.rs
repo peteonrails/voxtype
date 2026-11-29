@@ -12,6 +12,8 @@ fn cli_env_file_precedence_and_comment_preserving_writes() {
     .unwrap();
     let run = |args: &[&str], env: Option<&str>| {
         let mut command = Command::new(env!("CARGO_BIN_EXE_voxtype"));
+        // Never a real display: a build with the GTK windows would open them.
+        command.env_remove("DISPLAY").env_remove("WAYLAND_DISPLAY");
         command
             .arg("--config")
             .arg(&path)
