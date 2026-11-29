@@ -5,7 +5,7 @@
 //! - Remote OpenAI-compatible Whisper API (whisper.cpp server, OpenAI, etc.)
 //! - CLI subprocess using whisper-cli (fallback for glibc 2.42+ compatibility)
 //! - Subprocess isolation for GPU memory release
-//! - Optionally ElevenLabs Scribe cloud transcription (when `elevenlabs` feature is enabled)
+//! - ElevenLabs Scribe cloud transcription, batch or realtime streaming
 //! - Optionally NVIDIA Parakeet via ONNX Runtime (when `parakeet` feature is enabled)
 //!   or transcribe.cpp GGUF in voxtype-gguf-worker (when `parakeet-gguf` is enabled)
 //! - Optionally Moonshine via ONNX Runtime (when `moonshine` feature is enabled)

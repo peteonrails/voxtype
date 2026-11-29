@@ -4,14 +4,15 @@ Verify ElevenLabs cleanup, manual commit, partial correction, correction drivers
 
 ## Prerequisites
 
-- Build with the `elevenlabs` feature.
-- Load a restricted `ELEVENLABS_API_KEY` through the environment. Do not put it on the command line.
+- Any build: the engine is in every binary.
+- Load a restricted key through `ELEVENLABS_API_KEY` or `~/.config/voxtype/keys/elevenlabs` (`chmod 600`). Do not put it on the command line or in `config.toml`.
+- `voxtype doctor` names the key's source and reports the engine ready.
 - Accept the ElevenLabs Scribe terms.
 - Open a disposable text editor and keep its caret at the end of streamed text.
 - Install at least one BackSpace-capable driver: `wtype`, `dotool` or `dotoold` with `dotoolc`, or `ydotool` with its daemon.
 
 ```bash
-cargo build --features elevenlabs
+cargo build
 ```
 
 Use a temporary config file or restore your normal config after each test.
@@ -121,7 +122,9 @@ Release the hotkey after a visible partial revision.
 Expected:
 
 - Voxtype sends one explicit commit and waits for the bounded final response.
-- An identical final commits the corrected partial without typing it twice.
+- Nothing is typed or deleted while the final drains: the stop took the typing surface away.
+- When the final arrives, only what it adds after the typed text is typed, once.
+- A final that changes words typed before the stop types nothing more; the log says the revision reached typed text.
 - The daemon returns to idle after the final drain.
 
 Repeat with:

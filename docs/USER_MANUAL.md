@@ -1180,10 +1180,14 @@ stop_timeout_secs = 30
 ### Cloud Backend: ElevenLabs
 
 ElevenLabs Scribe supports batch transcription after release, committed-only
-realtime typing, and revisable provisional partial typing.
+realtime typing, and revisable provisional partial typing. It is built into
+every binary. Audio goes to ElevenLabs, and your own ElevenLabs account is
+billed.
 
-Build with `--features elevenlabs`, set `ELEVENLABS_API_KEY`, and use manual
-partials with provider cleanup for live cleanup:
+Put the API key in `ELEVENLABS_API_KEY` or alone in
+`~/.config/voxtype/keys/elevenlabs` (`chmod 600`), never in `config.toml`.
+`voxtype doctor` shows which one it found. Then use manual partials with
+provider cleanup for live cleanup:
 
 ```toml
 engine = "elevenlabs"
@@ -1209,10 +1213,12 @@ until release or the provider's automatic long-session commit. Use
 `mode = "batch"` for one transcript after release.
 
 Built-in evdev hotkeys support push-to-talk in every mode. If compositor
-bindings call `voxtype record`, use toggle for `realtime` and `partials` so
-synthetic typing cannot hide the compositor's key-release binding. See
+bindings call `voxtype record`, `realtime` and `partials` run as toggle, as
+every streaming engine does, so synthetic typing cannot hide the compositor's
+key-release binding. After you stop, the last phrase is typed once ElevenLabs
+commits it, after the text already there. See
 [CONFIGURATION.md](CONFIGURATION.md#elevenlabs) for every option and output
-driver requirements.
+driver requirements, and `voxtype configure` to change them.
 
 ### Creating a Custom Configuration
 

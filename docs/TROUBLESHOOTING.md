@@ -2129,6 +2129,40 @@ Run the `chmod 600` the warning names.
 
 ## ElevenLabs Backend Issues
 
+### "ElevenLabs API key required"
+
+The daemon found no key. The systemd user service does not see variables exported in your shell, which is the usual reason a key that works in a terminal is missing from the service. Put the key in the default key file, which needs no setting:
+
+```bash
+mkdir -p ~/.config/voxtype/keys
+install -m 600 /dev/null ~/.config/voxtype/keys/elevenlabs
+$EDITOR ~/.config/voxtype/keys/elevenlabs        # paste the key, save
+systemctl --user restart voxtype
+```
+
+[Cloud engine API keys](CONFIGURATION.md#cloud-engine-api-keys) lists the other places voxtype looks, including a systemd credential.
+
+An `api_key` written directly in `[elevenlabs]` is not read: keys stay out of `config.toml`.
+
+### "ElevenLabs API key file ... cannot be read"
+
+`[elevenlabs] api_key_file` names a file that is missing, unreadable or empty. Voxtype stops rather than falling back, so a typo in the path is not mistaken for a missing key. Check the path (`~/` is expanded).
+
+### `voxtype doctor` warns the key file is readable by other users
+
+Run the `chmod 600` the warning names.
+
+### "ElevenLabs authentication failed", "access denied" or "terms have not been accepted"
+
+ElevenLabs did not accept the key, the key cannot use speech-to-text, or the account has not accepted the Scribe terms in the ElevenLabs dashboard. A residency region (`eu`, `india`, `singapore`) also needs an account enabled for it; try `region = "global"` to tell the two apart.
+
+### The last phrase is not typed after I stop
+
+When you stop, Voxtype closes the microphone and ElevenLabs commits the last phrase. That phrase is typed once ElevenLabs answers, after the text already there. Two things stop it:
+
+- ElevenLabs did not answer before `[streaming_recovery] stop_timeout_secs`. The log says the backend did not finish before the stop deadline. Check the network.
+- In `mode = "partials"`, the final phrase changed words already typed before the stop. Voxtype sends no BackSpace after a stop, since focus may have moved, so nothing more is typed and history records the dictation as not fully delivered. `mode = "realtime"` types only committed phrases and avoids this.
+
 ### "Streaming output stopped" or partial revisions do not rewind
 
 ElevenLabs changed a provisional tail, but Voxtype could not send the required
