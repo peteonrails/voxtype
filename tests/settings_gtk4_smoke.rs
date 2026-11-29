@@ -265,3 +265,77 @@ fn an_old_cli_without_first_run_or_setups_still_works() {
     assert!(w.contains(&"engine".to_string()), "{w:?}");
     assert!(!w.contains(&"source:cloud".to_string()), "{w:?}");
 }
+
+#[test]
+fn profiles_are_created_edited_renamed_and_deleted() {
+    let config = "engine = \"whisper\"\n[dictation]\nsource = \"local\"\n\
+                  local_engine = \"whisper\"\n[profiles.code]\nengine = \"local\"\n";
+    let Some(home) = Home::new(57, config) else {
+        return;
+    };
+    let report = home.run(
+        &cli(),
+        &["--section", "Profiles"],
+        "type:newProfileName=meeting;type:profiles.meeting.language=cs;\
+         click:profiles.code.streaming:on;select:profiles.code.output_mode=1",
+        "profiles",
+    );
+    assert_eq!(report["errors"], serde_json::json!({}), "{report}");
+    let written = home.config();
+    assert!(written.contains("[profiles.meeting]"), "{written}");
+    assert!(written.contains("language = \"cs\""), "{written}");
+    assert!(written.contains("streaming = true"), "{written}");
+    assert!(written.contains("output_mode = "), "{written}");
+    // A new profile starts on the setup plain dictation is not using; with
+    // no cloud engine yet, the CLI warns and the window shows it.
+    assert!(written.contains("engine = \"cloud\""), "{written}");
+    assert!(
+        report["notices"]["profiles.meeting.engine"].is_string(),
+        "{report}"
+    );
+    // Profile fields are read per recording: no restart is owed.
+    assert_eq!(report["banner"], serde_json::Value::Null, "{report}");
+
+    let report = home.run(
+        &cli(),
+        &["--section", "Profiles"],
+        "click:renameButton:meeting;type:rename:meeting=calls;click:deleteButton:code;\
+         click:deleteConfirm:code",
+        "profiles-rename",
+    );
+    assert_eq!(report["errors"], serde_json::json!({}), "{report}");
+    let written = home.config();
+    assert!(written.contains("[profiles.calls]"), "{written}");
+    assert!(!written.contains("[profiles.meeting]"), "{written}");
+    assert!(!written.contains("[profiles.code]"), "{written}");
+}
+
+#[test]
+fn a_cli_without_profile_editing_shows_profiles_read_only() {
+    let config = "engine = \"whisper\"\n[profiles.code]\nengine = \"local\"\n";
+    let Some(home) = Home::new(58, config) else {
+        return;
+    };
+    if Command::new("python3").arg("--version").output().is_err() {
+        return;
+    }
+    let shim = home.dir.path().join("voxtype-no-profiles");
+    std::fs::write(
+        &shim,
+        format!(
+            "#!/bin/sh\ncase \"$*\" in *\"config schema --json\"*) \
+             '{}' \"$@\" | python3 -c 'import json,sys; d=json.load(sys.stdin); \
+             d.pop(\"profile_keys\", None); print(json.dumps(d))'; exit;; esac\n\
+             exec '{}' \"$@\"\n",
+            cli().display(),
+            cli().display()
+        ),
+    )
+    .unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&shim, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let report = home.run(&shim, &["--section", "Profiles"], "", "profiles-read-only");
+    let w = widgets(&report);
+    assert!(w.contains(&"profilesReadOnly".to_string()), "{w:?}");
+    assert!(!w.contains(&"newProfileName".to_string()), "{w:?}");
+}

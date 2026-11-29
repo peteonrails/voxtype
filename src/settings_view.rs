@@ -60,6 +60,9 @@ pub struct Profile {
     pub model: Option<String>,
     pub language: Option<String>,
     pub streaming: Option<bool>,
+    /// Every field the table has, as the schema reports it (null when
+    /// unset), for the fields drawn from `profile_keys`.
+    pub values: BTreeMap<String, Json>,
 }
 
 /// The parsed schema document.
@@ -67,6 +70,11 @@ pub struct Profile {
 pub struct Schema {
     pub keys: Vec<KeyEntry>,
     pub profiles: BTreeMap<String, Profile>,
+    /// The per-profile fields, `key` holding the field name. Empty for a
+    /// CLI that cannot edit profiles.
+    pub profile_keys: Vec<KeyEntry>,
+    /// `profiles` as the schema sent it, for the restart comparison.
+    pub raw_profiles: Json,
     pub config_path: String,
     /// The engine in effect.
     pub engine: String,
@@ -88,6 +96,43 @@ fn opt_str(v: &Json, key: &str) -> Option<String> {
         .map(str::to_string)
 }
 
+/// One entry of a schema key list.
+fn key_entry(k: &Json) -> KeyEntry {
+    KeyEntry {
+        key: str_of(k, "key"),
+        ty: str_of(k, "type"),
+        label: str_of(k, "label"),
+        description: str_of(k, "description"),
+        section: opt_str(k, "section").unwrap_or_else(|| "Advanced".into()),
+        value: k.get("value").cloned().unwrap_or(Json::Null),
+        file_value: k.get("file_value").cloned().unwrap_or(Json::Null),
+        engine: opt_str(k, "engine"),
+        compiled: k.get("compiled").and_then(Json::as_bool).unwrap_or(true),
+        restart_required: k
+            .get("restart_required")
+            .and_then(Json::as_bool)
+            .unwrap_or(true),
+        onnx_model_only: k
+            .get("onnx_model_only")
+            .and_then(Json::as_bool)
+            .unwrap_or(false),
+        notice: opt_str(k, "notice"),
+        choices: k
+            .get("choices")
+            .and_then(Json::as_array)
+            .map(|a| {
+                a.iter()
+                    .filter_map(|c| c.as_str().map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default(),
+        open: k.get("open").and_then(Json::as_bool).unwrap_or(false),
+        min: k.get("min").and_then(Json::as_f64),
+        max: k.get("max").and_then(Json::as_f64),
+        source: opt_str(k, "source"),
+    }
+}
+
 impl Schema {
     /// Parse `voxtype config schema --json`. Entries that are not objects
     /// or have no key are skipped; a field a newer CLI adds is ignored.
@@ -99,40 +144,24 @@ impl Schema {
         let keys = keys
             .iter()
             .filter(|k| k.get("key").and_then(Json::as_str).is_some())
-            .map(|k| KeyEntry {
-                key: str_of(k, "key"),
-                ty: str_of(k, "type"),
-                label: str_of(k, "label"),
-                description: str_of(k, "description"),
-                section: opt_str(k, "section").unwrap_or_else(|| "Advanced".into()),
-                value: k.get("value").cloned().unwrap_or(Json::Null),
-                file_value: k.get("file_value").cloned().unwrap_or(Json::Null),
-                engine: opt_str(k, "engine"),
-                compiled: k.get("compiled").and_then(Json::as_bool).unwrap_or(true),
-                restart_required: k
-                    .get("restart_required")
-                    .and_then(Json::as_bool)
-                    .unwrap_or(true),
-                onnx_model_only: k
-                    .get("onnx_model_only")
-                    .and_then(Json::as_bool)
-                    .unwrap_or(false),
-                notice: opt_str(k, "notice"),
-                choices: k
-                    .get("choices")
-                    .and_then(Json::as_array)
-                    .map(|a| {
-                        a.iter()
-                            .filter_map(|c| c.as_str().map(str::to_string))
-                            .collect()
-                    })
-                    .unwrap_or_default(),
-                open: k.get("open").and_then(Json::as_bool).unwrap_or(false),
-                min: k.get("min").and_then(Json::as_f64),
-                max: k.get("max").and_then(Json::as_f64),
-                source: opt_str(k, "source"),
-            })
+            .map(key_entry)
             .collect();
+        // Per-profile fields, from a CLI that can edit profiles (1.4.0).
+        // `key` is `profiles.<name>.<field>`; `field` names the field.
+        let profile_keys = doc
+            .get("profile_keys")
+            .and_then(Json::as_array)
+            .map(|a| {
+                a.iter()
+                    .filter_map(|k| {
+                        let field = k.get("field")?.as_str()?.to_string();
+                        let mut entry = key_entry(k);
+                        entry.key = field;
+                        Some(entry)
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
         let profiles = doc
             .get("profiles")
             .and_then(Json::as_object)
@@ -146,6 +175,12 @@ impl Schema {
                                 model: opt_str(p, "model"),
                                 language: opt_str(p, "language"),
                                 streaming: p.get("streaming").and_then(Json::as_bool),
+                                values: p
+                                    .as_object()
+                                    .map(|o| {
+                                        o.iter().map(|(k, v)| (k.clone(), v.clone())).collect()
+                                    })
+                                    .unwrap_or_default(),
                             },
                         )
                     })
@@ -155,6 +190,8 @@ impl Schema {
         Ok(Schema {
             keys,
             profiles,
+            profile_keys,
+            raw_profiles: doc.get("profiles").cloned().unwrap_or(Json::Null),
             config_path: str_of(doc, "config_path"),
             engine: str_of(doc, "engine"),
             daemon_version_differs: doc
@@ -605,12 +642,65 @@ pub fn visible_keys<'a>(
 /// running voxtype last read it (the window opening, or the window
 /// restarting voxtype).
 pub fn restart_baseline(schema: &Schema) -> BTreeMap<String, Json> {
-    schema
+    let mut out: BTreeMap<String, Json> = schema
         .keys
         .iter()
         .filter(|k| k.restart_required)
         .map(|k| (k.key.clone(), k.file_value.clone()))
-        .collect()
+        .collect();
+    out.insert(PROFILES_RESTART_KEY.into(), restart_profiles(schema));
+    out
+}
+
+/// The baseline entry for the part of `[profiles]` a running daemon read
+/// at startup.
+const PROFILES_RESTART_KEY: &str = "profiles";
+
+/// The part of `profiles` that needs a restart: each profile without the
+/// fields the daemon reads per recording (`profile_keys` entries with
+/// `restart_required` false), without null fields and without an empty
+/// vocabulary. A profile left with nothing is dropped, so creating,
+/// renaming or deleting one that sets only live fields needs no restart.
+/// A CLI without `profile_keys` has no live fields, so every profile change
+/// needs one, as the panel does.
+pub fn restart_profiles(schema: &Schema) -> Json {
+    let live: Vec<&str> = schema
+        .profile_keys
+        .iter()
+        .filter(|k| !k.restart_required)
+        .map(|k| k.key.as_str())
+        .collect();
+    let Some(profiles) = schema.raw_profiles.as_object() else {
+        return Json::Object(Default::default());
+    };
+    let mut out = serde_json::Map::new();
+    for (name, entry) in profiles {
+        let Some(fields) = entry.as_object() else {
+            continue;
+        };
+        let kept: serde_json::Map<String, Json> = fields
+            .iter()
+            .filter(|(field, value)| {
+                !live.contains(&field.as_str())
+                    && !value.is_null()
+                    && !empty_vocabulary(field, value)
+            })
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        if !kept.is_empty() {
+            out.insert(name.clone(), Json::Object(kept));
+        }
+    }
+    Json::Object(out)
+}
+
+fn empty_vocabulary(field: &str, value: &Json) -> bool {
+    field == "vocabulary"
+        && value
+            .get("terms")
+            .and_then(Json::as_array)
+            .is_none_or(|t| t.is_empty())
+        && value.get("terms_file").is_none_or(Json::is_null)
 }
 
 /// Labels of the settings changed since `baseline` that need a restart.
@@ -634,6 +724,12 @@ pub fn restart_changes(baseline: &BTreeMap<String, Json>, schema: &Schema) -> Ve
                 k.label.clone()
             }
         })
+        .chain(
+            baseline
+                .get(PROFILES_RESTART_KEY)
+                .filter(|before| **before != restart_profiles(schema))
+                .map(|_| PROFILES_SECTION.to_string()),
+        )
         .collect()
 }
 
@@ -913,6 +1009,22 @@ pub fn profile_model_engine(dictation: &Dictation, value: &str) -> String {
         other => other.to_string(),
     }
 }
+
+/// A profile field as a row: its `profile_keys` entry with this profile's
+/// key and value. Set means written, so the value is also the file value.
+pub fn profile_field(spec: &KeyEntry, name: &str, profile: &Profile) -> KeyEntry {
+    let value = profile.values.get(&spec.key).cloned().unwrap_or(Json::Null);
+    KeyEntry {
+        key: profile_key(name, &spec.key),
+        value: value.clone(),
+        file_value: value,
+        restart_required: false,
+        ..spec.clone()
+    }
+}
+
+/// Profile fields the Profiles page draws itself, with the panel's wording.
+pub const PROFILE_CARD_FIELDS: [&str; 4] = ["engine", "model", "language", "streaming"];
 
 /// The config key of one profile field.
 pub fn profile_key(name: &str, field: &str) -> String {
@@ -1491,6 +1603,69 @@ mod tests {
             restart_banner(&["A".into(), "B".into(), "C".into()]),
             "A, B and C change when voxtype restarts."
         );
+    }
+
+    #[test]
+    fn live_profile_fields_need_no_restart() {
+        let doc = |profiles: Json, keys: bool| {
+            let mut d = json!({"keys": [], "profiles": profiles});
+            if keys {
+                d["profile_keys"] = json!([
+                    {"key": "profiles.<name>.engine", "field": "engine", "type": "dynamic_enum",
+                     "restart_required": false},
+                    {"key": "profiles.<name>.language", "field": "language", "type": "string",
+                     "restart_required": false},
+                ]);
+            }
+            Schema::parse(&d).unwrap()
+        };
+        let empty_vocab = json!({"terms": [], "terms_file": null});
+        let before = doc(
+            json!({"code": {"engine": "local", "vocabulary": empty_vocab}}),
+            true,
+        );
+        let baseline = restart_baseline(&before);
+        // A live field, a new profile with live fields only, a rename.
+        let after = doc(
+            json!({"code2": {"engine": "cloud", "language": "en", "vocabulary": empty_vocab},
+                   "meeting": {"engine": "cloud", "model": null}}),
+            true,
+        );
+        assert!(restart_changes(&baseline, &after).is_empty());
+        // Vocabulary is read at startup.
+        let vocab = doc(
+            json!({"code": {"engine": "local", "vocabulary": {"terms": ["Kubernetes"]}}}),
+            true,
+        );
+        assert_eq!(restart_changes(&baseline, &vocab), [PROFILES_SECTION]);
+        // An older CLI lists no live fields, so any profile change counts.
+        let old_before = doc(json!({"code": {"engine": "local"}}), false);
+        let old_after = doc(json!({"code": {"engine": "cloud"}}), false);
+        assert_eq!(
+            restart_changes(&restart_baseline(&old_before), &old_after),
+            [PROFILES_SECTION]
+        );
+    }
+
+    #[test]
+    fn profile_fields_become_rows_for_their_profile() {
+        let s = Schema::parse(&json!({
+            "keys": [],
+            "profile_keys": [{"key": "profiles.<name>.output_mode", "field": "output_mode",
+                              "type": "enum", "choices": ["type", "paste"],
+                              "label": "Output", "restart_required": false}],
+            "profiles": {"code": {"output_mode": "paste", "engine": null}}
+        }))
+        .unwrap();
+        let row = profile_field(&s.profile_keys[0], "code", &s.profiles["code"]);
+        assert_eq!(row.key, "profiles.code.output_mode");
+        assert_eq!(row.value, json!("paste"));
+        assert_eq!(row.file_value, json!("paste"));
+        assert!(!row.restart_required);
+        assert!(matches!(
+            control_for(&row),
+            Control::Choice { open: false, .. }
+        ));
     }
 
     #[test]

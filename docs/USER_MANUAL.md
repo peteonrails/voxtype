@@ -571,7 +571,8 @@ typing in **Search settings** finds a setting in any section.
   The window never asks for or stores a key itself.
 - **Profiles** lists `[profiles.<name>]`. Each profile can follow the flipper,
   use Local or Cloud, or use one engine, with its own model, language and
-  streaming. Each card says how to start the profile from its own shortcut:
+  streaming, and its own output mode and cleanup command. Profile changes
+  apply to the next recording without a restart. Each card says how to start the profile from its own shortcut:
   a binding to copy on Hyprland (and the bindings that already start it), or
   the command to add in GNOME's or KDE's keyboard shortcut settings, with a
   button that opens them.

@@ -267,6 +267,8 @@ struct App {
     data: RefCell<Data>,
     view: RefCell<View>,
     errors: RefCell<HashMap<String, String>>,
+    /// Warnings from writes that succeeded, by key.
+    notices: RefCell<HashMap<String, String>>,
     queue: RefCell<VecDeque<Job>>,
     writing: Cell<bool>,
     restarting: Cell<bool>,
@@ -372,12 +374,30 @@ impl App {
         self.pump();
     }
 
+    /// Whether the CLI is from the 1.4.0 cycle: it can edit profiles, takes
+    /// `--json` on writes and `--keep-source` on select-model.
+    fn modern_cli(&self) -> bool {
+        self.data
+            .borrow()
+            .schema
+            .as_ref()
+            .is_some_and(|s| !s.profile_keys.is_empty())
+    }
+
     fn set(self: &Rc<Self>, key: &str, value: &str) {
-        self.enqueue(key, strings(&["config", "set", key, value]), None);
+        let mut args = strings(&["config", "set", key, value]);
+        if self.modern_cli() {
+            args.push("--json".into());
+        }
+        self.enqueue(key, args, None);
     }
 
     fn unset(self: &Rc<Self>, key: &str) {
-        self.enqueue(key, strings(&["config", "unset", key]), None);
+        let mut args = strings(&["config", "unset", key]);
+        if self.modern_cli() {
+            args.push("--json".into());
+        }
+        self.enqueue(key, args, None);
     }
 
     fn write(self: &Rc<Self>, key: &str, w: Write) {
@@ -389,12 +409,21 @@ impl App {
     }
 
     /// A GGUF model goes through `config select-model`, which also records
-    /// its architecture. With a `[dictation]` table that command moves
-    /// dictation to Local, so while Cloud is in use the source is put back:
-    /// editing a setup never switches to it. Without a table the first
-    /// write fills both setups from the legacy engine key, so the source is
-    /// written first or the cloud engine would be lost.
+    /// its architecture. Editing a setup never switches to it, so it runs
+    /// with `--keep-source`. An older CLI moves dictation to Local when the
+    /// file has a `[dictation]` table, so while Cloud is in use the source is
+    /// put back; without a table the first write fills both setups from the
+    /// legacy engine key, so the source is written first or the cloud engine
+    /// would be lost.
     fn select_gguf_model(self: &Rc<Self>, model: &str) {
+        if self.modern_cli() {
+            self.enqueue(
+                "gguf.model",
+                strings(&["config", "select-model", "gguf", model, "--keep-source"]),
+                None,
+            );
+            return;
+        }
         let dictation = self.schema().map(|s| Dictation::from_schema(&s));
         let keep_cloud = dictation
             .as_ref()
@@ -425,18 +454,15 @@ impl App {
         let app = self.clone();
         glib::spawn_future_local(async move {
             let out = app.cli.run(job.args.clone(), job.stdin.clone()).await;
+            app.notices.borrow_mut().remove(&job.tag);
             if !out.ok {
-                let mut why = out.error_line();
-                // A voxtype from before profile editing (track A of 1.4.0).
-                if job.tag.starts_with("profiles.")
-                    && (why.contains("unknown config key")
-                        || why.contains("unrecognized subcommand"))
-                {
-                    why = "This voxtype can't edit profiles yet. Edit [profiles] in \
-                           config.toml, or update voxtype."
-                        .into();
-                }
-                app.errors.borrow_mut().insert(job.tag.clone(), why);
+                app.errors
+                    .borrow_mut()
+                    .insert(job.tag.clone(), out.error_line());
+            } else if let Some(warning) = write_warning(&out.stdout) {
+                // Saved, with something to know: a profile on Cloud before
+                // a cloud engine is set up, say.
+                app.notices.borrow_mut().insert(job.tag.clone(), warning);
             }
             app.writing.set(false);
             if app.queue.borrow().is_empty() {
@@ -815,6 +841,11 @@ impl App {
         let help = dim(help.trim());
         left.append(&help);
         if let Some(n) = &k.notice {
+            let l = text(n);
+            l.add_css_class("settings-notice");
+            left.append(&l);
+        }
+        if let Some(n) = self.notices.borrow().get(&k.key) {
             let l = text(n);
             l.add_css_class("settings-notice");
             left.append(&l);
@@ -1595,6 +1626,24 @@ impl App {
             .map(|p| p.label.clone());
         let compiled = self.compiled_fn();
         let options = sv::profile_engine_options(schema, d, cloud_label.as_deref(), &compiled);
+        // A voxtype from before 1.4.0's profile commands lists no
+        // profile_keys and cannot write profiles: show them, read-only.
+        let editable = !schema.profile_keys.is_empty();
+        if !editable {
+            let l = text(
+                "This voxtype can't edit profiles yet. Edit [profiles] in config.toml, or \
+                 update voxtype.",
+            );
+            l.add_css_class("settings-notice");
+            l.set_widget_name("profilesReadOnly");
+            page.append(&l);
+            for (pname, profile) in &schema.profiles {
+                let card = self.profile_card(schema, d, pname, profile, &options);
+                card.set_sensitive(false);
+                page.append(&card);
+            }
+            return;
+        }
 
         // New profile.
         let create = card();
@@ -1709,6 +1758,9 @@ impl App {
         let delete = gtk4::Button::with_label("Delete");
         delete.update_property(&[Property::Label(&format!("Delete {name}"))]);
         let confirm = gtk4::Button::with_label(&format!("Delete {name}?"));
+        rename.set_widget_name(&format!("renameButton:{name}"));
+        delete.set_widget_name(&format!("deleteButton:{name}"));
+        confirm.set_widget_name(&format!("deleteConfirm:{name}"));
         confirm.add_css_class("destructive-action");
         confirm.set_visible(false);
         let keep = gtk4::Button::with_label("Keep");
@@ -1969,13 +2021,39 @@ impl App {
         );
         c.append(&grid);
 
+        // Messages for the card's own fields and the profile itself; the
+        // rows below show their own.
         let prefix = format!("profiles.{name}");
-        for (k, e) in self.errors.borrow().iter() {
-            if k == &prefix || k.starts_with(&format!("{prefix}.")) {
-                let l = text(e);
-                l.add_css_class("settings-error");
+        let own = |k: &str| {
+            k == prefix
+                || sv::PROFILE_CARD_FIELDS
+                    .iter()
+                    .any(|f| k == sv::profile_key(name, f))
+        };
+        for (k, n) in self.notices.borrow().iter() {
+            if own(k) {
+                let l = text(n);
+                l.add_css_class("settings-notice");
                 c.append(&l);
             }
+        }
+        for (k, e) in self.errors.borrow().iter() {
+            if own(k) {
+                let l = text(e);
+                l.add_css_class("settings-error");
+                l.set_accessible_role(gtk4::AccessibleRole::Alert);
+                c.append(&l);
+            }
+        }
+        // The rest of the profile's fields, from the schema, so a field the
+        // CLI adds appears here without work.
+        let dictation = Dictation::from_schema(schema);
+        for spec in &schema.profile_keys {
+            if sv::PROFILE_CARD_FIELDS.contains(&spec.key.as_str()) {
+                continue;
+            }
+            let row = sv::profile_field(spec, name, profile);
+            c.append(&self.key_row(schema, &dictation, &row, false));
         }
 
         // How it is started.
@@ -2351,6 +2429,15 @@ fn progress_line(dl: &Download) -> gtk4::Widget {
     b.upcast()
 }
 
+/// The `warning` in a `config set|unset --json` outcome, if there is one.
+fn write_warning(stdout: &str) -> Option<String> {
+    let v: Json = serde_json::from_str(stdout.trim()).ok()?;
+    v.get("warning")?
+        .as_str()
+        .filter(|w| !w.trim().is_empty())
+        .map(str::to_string)
+}
+
 /// A closed choice as people read it.
 fn choice_label(key: &str, value: &str) -> String {
     if value.is_empty() {
@@ -2511,6 +2598,7 @@ fn build(app: &gtk4::Application, launch: &Launch) -> Shared {
             copy_notice: String::new(),
         }),
         errors: RefCell::new(HashMap::new()),
+        notices: RefCell::new(HashMap::new()),
         queue: RefCell::new(VecDeque::new()),
         writing: Cell::new(false),
         restarting: Cell::new(false),
@@ -2597,6 +2685,7 @@ fn smoke_report(app: &App) -> Json {
         "banner": app.banner.is_visible().then(|| app.banner_label.text().to_string()),
         "restart_button": app.banner_restart.is_visible(),
         "errors": app.errors.borrow().clone(),
+        "notices": app.notices.borrow().clone(),
         "schema_error": d.schema_error,
         "status": app.status.text().to_string(),
     })
@@ -2794,6 +2883,17 @@ mod tests {
         };
         assert_eq!(o.error_line(), "unknown engine 'x'");
         assert_eq!(Output::default().error_line(), "voxtype reported an error.");
+    }
+
+    #[test]
+    fn write_warnings_come_from_the_json_outcome() {
+        let out = r#"{"key":"profiles.x.engine","value":"cloud","path":"/c","restart_required":false,"warning":"No cloud engine is set up.","changed":true}"#;
+        assert_eq!(
+            write_warning(out).as_deref(),
+            Some("No cloud engine is set up.")
+        );
+        assert_eq!(write_warning(r#"{"warning":null}"#), None);
+        assert_eq!(write_warning("Set x = y in /c"), None);
     }
 
     #[test]
