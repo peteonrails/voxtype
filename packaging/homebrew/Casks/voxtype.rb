@@ -81,9 +81,8 @@ cask "voxtype" do
     File.write(plist_path, plist_content)
 
     # No model is downloaded at install. The first launch creates the
-    # config, and the daemon then says what to run: a model with
-    # `voxtype setup first-run --download`, or the cloud with
-    # `voxtype configure`.
+    # config, and the daemon then asks in a dialog: download a model, or
+    # use the cloud.
 
     # Load the LaunchAgent to start the daemon
     # It will work once user grants permissions
@@ -118,7 +117,8 @@ cask "voxtype" do
     1. Click "Grant Access" for Input Monitoring (hotkey detection)
     2. Click "Grant Access" for Microphone (recording)
 
-    Voxtype downloads no speech model at install. Choose how to transcribe:
+    Voxtype downloads no speech model at install. On first start it asks in
+    a dialog whether to download one or use the cloud, or from Terminal:
       voxtype setup first-run              # see the recommended model for this Mac
       voxtype setup first-run --download   # download it and dictate on this Mac
       voxtype configure                    # or pick a cloud engine instead
