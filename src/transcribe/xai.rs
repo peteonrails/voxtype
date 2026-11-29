@@ -23,14 +23,23 @@ pub struct XaiTranscriber {
     api_key: String,
 }
 
+/// Written out so the key never reaches a log line or a test failure.
 impl std::fmt::Debug for XaiTranscriber {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let Self {
+            endpoint,
+            language,
+            format,
+            timeout,
+            api_key: _,
+        } = self;
         f.debug_struct("XaiTranscriber")
-            .field("endpoint", &self.endpoint)
-            .field("language", &self.language)
-            .field("format", &self.format)
-            .field("timeout", &self.timeout)
-            .finish_non_exhaustive()
+            .field("endpoint", endpoint)
+            .field("language", language)
+            .field("format", format)
+            .field("timeout", timeout)
+            .field("api_key", &"<redacted>")
+            .finish()
     }
 }
 
@@ -442,7 +451,9 @@ mod tests {
     #[test]
     fn debug_output_never_contains_the_key() {
         let t = transcriber("https://api.x.ai/v1/stt", None);
-        assert!(!format!("{t:?}").contains("xai-test-key"));
+        let debug = format!("{t:?}");
+        assert!(!debug.contains("xai-test-key"), "{debug}");
+        assert!(debug.contains("<redacted>"), "{debug}");
     }
 
     #[test]

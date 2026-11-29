@@ -61,9 +61,9 @@ const SILENCE_PRIMER_MS: u64 = 300;
 const FINALIZE_FRAME: &str = r#"{"type":"Finalize"}"#;
 const CLOSE_STREAM_FRAME: &str = r#"{"type":"CloseStream"}"#;
 
-#[derive(Debug)]
 pub struct DeepgramTranscriber {
     config: DeepgramConfig,
+    /// Never formatted: `Debug` prints `<redacted>` in its place.
     api_key: String,
     /// The pre-recorded endpoint, `https://` (or `http://` on loopback).
     rest_url: Url,
@@ -71,6 +71,26 @@ pub struct DeepgramTranscriber {
     ws_url: Url,
     /// Vocabulary for the next request, set per recording by the daemon.
     active_vocabulary: Mutex<Vec<String>>,
+}
+
+/// Written out so the key never reaches a log line or a test failure.
+impl std::fmt::Debug for DeepgramTranscriber {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let Self {
+            config,
+            api_key: _,
+            rest_url,
+            ws_url,
+            active_vocabulary,
+        } = self;
+        f.debug_struct("DeepgramTranscriber")
+            .field("config", config)
+            .field("api_key", &"<redacted>")
+            .field("rest_url", rest_url)
+            .field("ws_url", ws_url)
+            .field("active_vocabulary", active_vocabulary)
+            .finish()
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -912,12 +932,26 @@ mod tests {
         assert_eq!(transcriber.api_key, "config-key");
     }
 
+    /// With the variables cleared, the resolver's unit-test sandbox stands
+    /// in for the config home and credentials directory, so the real
+    /// default key file of whoever runs the tests cannot answer.
     #[test]
     fn missing_key_is_rejected() {
         let _guard = env_lock();
         clear_key_env();
         let error = DeepgramTranscriber::new(DeepgramConfig::default()).unwrap_err();
         assert!(error.to_string().contains("DEEPGRAM_API_KEY"));
+    }
+
+    #[test]
+    fn debug_output_never_contains_the_key() {
+        let transcriber = new_transcriber(DeepgramConfig {
+            api_key_file: Some(key_file("dg-debug-secret")),
+            ..DeepgramConfig::default()
+        });
+        let debug = format!("{transcriber:?}");
+        assert!(!debug.contains("dg-debug-secret"), "{debug}");
+        assert!(debug.contains("<redacted>"), "{debug}");
     }
 
     #[test]
