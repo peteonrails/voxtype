@@ -309,6 +309,9 @@ impl Daemon {
             return;
         }
         self.refresh_setups_from_file();
+        // Readiness can change without a config change (a key file added
+        // or removed), so check it again as each recording starts.
+        self.publish_dictation_status();
         let (key, config, problem) = self.wanted_setup(profile);
         if let Some(why) = problem {
             tracing::warn!("{why}; using the {key} setup");

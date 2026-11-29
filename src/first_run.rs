@@ -184,6 +184,57 @@ pub fn local_model_ready_in(config: &Config, models_dir: &std::path::Path) -> bo
         == crate::model_catalog::ModelHealth::Present
 }
 
+/// Why plain dictation with `config` cannot run, in a few words for status
+/// lines ("no API key", "model not downloaded"), or `None` when it can.
+///
+/// A cloud engine needs a key its resolver finds (the check `info engines`
+/// reports); remote Whisper needs a server address; a local engine needs
+/// its model. Never a fallback: a source that cannot run is reported, not
+/// swapped for the other one.
+pub fn dictation_problem(config: &Config) -> Option<String> {
+    use crate::config::credentials::KeyError;
+    use crate::config::{EngineLocation, SetupEngine};
+    match config.legacy_setup_engine() {
+        SetupEngine::Remote => config
+            .whisper
+            .remote_endpoint
+            .as_deref()
+            .map(str::trim)
+            .filter(|endpoint| !endpoint.is_empty())
+            .is_none()
+            .then(|| "no server address".to_string()),
+        SetupEngine::Engine(engine) => {
+            let info = engine.info();
+            if !info.compiled {
+                return Some("engine not in this build".to_string());
+            }
+            if info.location == EngineLocation::Local {
+                return (!local_model_ready(config)).then(|| "model not downloaded".to_string());
+            }
+            if let Some(spec) = info.key {
+                let key_file = config.section(engine).and_then(|s| s.api_key_file());
+                return match spec.resolve(key_file) {
+                    Ok(_) => None,
+                    Err(KeyError::Missing { .. }) => Some("no API key".to_string()),
+                    Err(KeyError::File { .. }) => Some("API key file unreadable".to_string()),
+                    Err(KeyError::Unsendable { .. }) => Some("API key unusable".to_string()),
+                };
+            }
+            // Soniox predates the shared resolver; SONIOX_API_KEY is read
+            // into its section at load.
+            if engine == TranscriptionEngine::Soniox {
+                let has_key = config
+                    .soniox
+                    .as_ref()
+                    .and_then(|s| s.api_key.as_deref())
+                    .is_some_and(|key| !key.trim().is_empty());
+                return (!has_key).then(|| "no API key".to_string());
+            }
+            None
+        }
+    }
+}
+
 /// A model written as a path rather than a catalog name.
 fn is_model_path(model: &str) -> bool {
     model.contains('/') || model.starts_with('~')
@@ -702,6 +753,68 @@ mod tests {
         );
         std::fs::write(&file, b"lmgg\x00\x01\x02\x03").unwrap();
         assert!(local_model_ready_in(&config, models.path()));
+    }
+
+    fn resolved(toml: &str) -> Config {
+        let mut config: Config = toml::from_str(toml).unwrap();
+        config.resolve_dictation();
+        config
+    }
+
+    #[test]
+    fn a_cloud_engine_without_a_key_is_not_ready() {
+        let without = resolved("engine = \"soniox\"\n[soniox]\nmodel = \"stt-rt-v3\"\n");
+        assert_eq!(dictation_problem(&without).as_deref(), Some("no API key"));
+        let with =
+            resolved("engine = \"soniox\"\n[soniox]\nmodel = \"stt-rt-v3\"\napi_key = \"k\"\n");
+        assert_eq!(dictation_problem(&with), None);
+        // Remote Whisper needs a server; a key is optional for self-hosted.
+        let remote = resolved("[whisper]\nmode = \"remote\"\n");
+        assert_eq!(
+            dictation_problem(&remote).as_deref(),
+            Some("no server address")
+        );
+        let remote =
+            resolved("[whisper]\nmode = \"remote\"\nremote_endpoint = \"http://gpu:8080\"\n");
+        assert_eq!(dictation_problem(&remote), None);
+    }
+
+    #[test]
+    fn a_local_engine_without_its_model_is_not_ready() {
+        let missing = whisper_config("/nonexistent/voxtype-test/ggml-missing.bin");
+        assert_eq!(
+            dictation_problem(&missing).as_deref(),
+            Some("model not downloaded")
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("my-finetune.bin");
+        std::fs::write(&path, b"lmgg\x00\x01\x02\x03").unwrap();
+        assert_eq!(
+            dictation_problem(&whisper_config(path.to_str().unwrap())),
+            None
+        );
+    }
+
+    /// Cloud selected with a key-less cloud engine reports the cloud as not
+    /// ready rather than falling back to local.
+    #[test]
+    fn status_reports_the_problem_without_crossing_sources() {
+        let config = resolved(
+            "engine = \"whisper\"\n[soniox]\nmodel = \"stt-rt-v3\"\n\
+             [dictation]\nsource = \"cloud\"\ncloud_engine = \"soniox\"\n",
+        );
+        let status = crate::status_json::DictationStatus::from_config(&config);
+        assert_eq!(
+            (status.source.as_str(), status.engine.as_str()),
+            ("cloud", "soniox")
+        );
+        assert!(!status.fell_back);
+        assert!(!status.ready);
+        assert_eq!(status.problem.as_deref(), Some("no API key"));
+        assert_eq!(
+            status.idle_note(None).unwrap().waybar_text(),
+            "Voxtype not ready (Soniox Cloud: no API key)"
+        );
     }
 
     #[test]

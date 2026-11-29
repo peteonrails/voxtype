@@ -56,6 +56,51 @@ pub struct ExtendedStatusInfo {
     pub dictation: Option<DictationStatus>,
 }
 
+/// A report from a daemon that predates `ready` made no claim either way.
+fn ready_by_default() -> bool {
+    true
+}
+
+/// What the idle status says about the dictation source, beyond "Ready".
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum IdleNote {
+    /// Ready, on a cloud engine: its label, "Soniox Cloud".
+    Ready(String),
+    /// Plain dictation cannot run. `label` names a cloud source.
+    NotReady {
+        label: Option<String>,
+        problem: String,
+    },
+}
+
+impl IdleNote {
+    /// The tray's idle line: "Ready (Soniox Cloud)", "Not ready (Soniox
+    /// Cloud: no API key)" or "Not ready (model not downloaded)".
+    pub fn tray_text(&self) -> String {
+        match self {
+            IdleNote::Ready(label) => format!("Ready ({label})"),
+            IdleNote::NotReady {
+                label: Some(label),
+                problem,
+            } => format!("Not ready ({label}: {problem})"),
+            IdleNote::NotReady {
+                label: None,
+                problem,
+            } => format!("Not ready ({problem})"),
+        }
+    }
+
+    /// Waybar's idle tooltip.
+    pub fn waybar_text(&self) -> String {
+        match self {
+            IdleNote::Ready(label) => {
+                format!("Voxtype ready ({label}) - hold hotkey to record")
+            }
+            not_ready => format!("Voxtype n{}", &not_ready.tray_text()[1..]),
+        }
+    }
+}
+
 /// Runtime-directory file where a running daemon publishes the setup plain
 /// dictation uses, as it resolved it (flags, environment and config file
 /// together), so `status --extended` reports what the daemon does rather
@@ -83,6 +128,13 @@ pub struct DictationStatus {
     /// No local model on disk and no cloud engine: settings surfaces show
     /// the first-run choice (`voxtype setup first-run`).
     pub needs_choice: bool,
+    /// Plain dictation's engine can run: a cloud engine has a usable key,
+    /// remote Whisper a server, a local engine its model.
+    #[serde(default = "ready_by_default")]
+    pub ready: bool,
+    /// Why it cannot, in a few words ("no API key"); `null` when ready.
+    #[serde(default)]
+    pub problem: Option<String>,
     /// Reported by the running daemon (true), or worked out from the
     /// config file because no daemon is running (false).
     #[serde(default)]
@@ -100,6 +152,7 @@ impl DictationStatus {
             SetupEngine::Engine(_) => config.model_name().to_string(),
         };
         let cloud_configured = config.setup_configured(DictationSource::Cloud);
+        let problem = crate::first_run::dictation_problem(config);
         Self {
             source: config.dictation_source().name().to_string(),
             engine: engine.name().to_string(),
@@ -112,6 +165,8 @@ impl DictationStatus {
                 .map(|e| e.name().to_string()),
             fell_back: config.dictation_source() == DictationSource::Cloud && !cloud_configured,
             needs_choice: !cloud_configured && !crate::first_run::local_model_ready(config),
+            ready: problem.is_none(),
+            problem,
             live: false,
         }
     }
@@ -172,13 +227,26 @@ impl DictationStatus {
         Some(format!("{name} Cloud"))
     }
 
-    /// The live daemon's cloud label, for a status reader without
-    /// `--extended`: `None` without a running daemon or on the local setup.
-    pub fn live_cloud_label(daemon_alive: bool) -> Option<String> {
+    /// What the idle status adds to "Ready": the cloud source, or why
+    /// plain dictation cannot run. `None` for a ready local setup.
+    pub fn idle_note(&self, remote_preset: Option<&str>) -> Option<IdleNote> {
+        let label = self.cloud_label(remote_preset);
+        match (&self.problem, label) {
+            (Some(problem), label) if !self.ready => Some(IdleNote::NotReady {
+                label,
+                problem: problem.clone(),
+            }),
+            (_, label) => label.map(IdleNote::Ready),
+        }
+    }
+
+    /// The live daemon's idle note, for a status reader without
+    /// `--extended`: `None` without a running daemon.
+    pub fn live_idle_note(daemon_alive: bool) -> Option<IdleNote> {
         if !daemon_alive {
             return None;
         }
-        Self::read_live(&config::Config::runtime_dir())?.cloud_label(None)
+        Self::read_live(&config::Config::runtime_dir())?.idle_note(None)
     }
 
     /// One tooltip line: "Source: Cloud (soniox)", or that the cloud is
@@ -468,12 +536,14 @@ fn display_preset(id: &str) -> String {
 /// when the model is unavailable, the text is exactly what it was.
 fn idle_tooltip_with(
     model_unavailable: bool,
-    cloud: Option<&str>,
+    note: Option<&IdleNote>,
 ) -> std::borrow::Cow<'static, str> {
-    match cloud {
-        Some(label) if !model_unavailable => {
-            format!("Voxtype ready ({label}) - hold hotkey to record").into()
-        }
+    match note {
+        // A source that cannot run names why ("no API key"), which is more
+        // use than the generic failed-to-load line the same failure also
+        // leaves behind.
+        Some(note @ IdleNote::NotReady { .. }) => note.waybar_text().into(),
+        Some(note) if !model_unavailable => note.waybar_text().into(),
         _ => idle_tooltip(model_unavailable).into(),
     }
 }
@@ -501,22 +571,23 @@ pub fn format_state_json(
     format_state_json_with_source(state, icons, extended, meeting, None)
 }
 
-/// [`format_state_json`] with the cloud label of the live setup for the
-/// idle tooltip, for output without `--extended` (Waybar's default exec).
-/// With `--extended` the label comes from its `dictation` object. `text`,
+/// [`format_state_json`] with the live setup's idle note (a cloud source,
+/// or why dictation cannot run) for the idle tooltip, for output without
+/// `--extended` (Waybar's default exec). With `--extended` the note comes
+/// from its `dictation` object. `text`,
 /// `alt` and `class` never change, so Waybar icons and CSS keep working.
 pub fn format_state_json_with_source(
     state: &str,
     icons: &config::ResolvedIcons,
     extended: Option<&ExtendedStatusInfo>,
     meeting: Option<&MeetingStatusInfo>,
-    cloud_label: Option<&str>,
+    idle_note: Option<&IdleNote>,
 ) -> String {
-    let extended_label = extended
+    let extended_note = extended
         .and_then(|info| info.dictation.as_ref())
-        .and_then(|dictation| dictation.cloud_label(None));
-    let cloud = cloud_label.or(extended_label.as_deref());
-    let idle = idle_tooltip_with(state == "idle" && model_unavailable(), cloud);
+        .and_then(|dictation| dictation.idle_note(None));
+    let note = idle_note.or(extended_note.as_ref());
+    let idle = idle_tooltip_with(state == "idle" && model_unavailable(), note);
     let (text, base_tooltip) = match state {
         "recording" => (&icons.recording, "Recording..."),
         "streaming" => (&icons.streaming, "Streaming live..."),
@@ -782,6 +853,8 @@ mod tests {
                 cloud_engine: Some("soniox".into()),
                 fell_back: false,
                 needs_choice: false,
+                ready: false,
+                problem: Some("no API key".into()),
                 live: false,
             }
         );
@@ -869,15 +942,17 @@ mod tests {
             cloud_engine: (!fell_back && source == "cloud").then(|| engine.into()),
             fell_back,
             needs_choice: false,
+            ready: true,
+            problem: None,
             live: true,
         };
-        let plain = |label: Option<String>| -> serde_json::Value {
+        let plain = |note: Option<IdleNote>| -> serde_json::Value {
             serde_json::from_str(&format_state_json_with_source(
                 "idle",
                 &icons,
                 None,
                 None,
-                label.as_deref(),
+                note.as_ref(),
             ))
             .unwrap()
         };
@@ -888,7 +963,7 @@ mod tests {
             status("local", "parakeet", false),
             status("cloud", "parakeet", true),
         ] {
-            assert_eq!(local.cloud_label(None), None);
+            assert_eq!(local.idle_note(None), None);
             assert_eq!(
                 format_state_json_with_source("idle", &icons, None, None, None),
                 today
@@ -896,7 +971,7 @@ mod tests {
         }
 
         // Cloud: the label in the tooltip, nothing else changes.
-        let cloud = plain(status("cloud", "soniox", false).cloud_label(None));
+        let cloud = plain(status("cloud", "soniox", false).idle_note(None));
         assert_eq!(
             cloud["tooltip"],
             "Voxtype ready (Soniox Cloud) - hold hotkey to record"
@@ -910,7 +985,7 @@ mod tests {
             (Some("I"), Some("idle"), Some("idle"))
         );
         assert_eq!(
-            plain(status("cloud", "remote", false).cloud_label(None))["tooltip"],
+            plain(status("cloud", "remote", false).idle_note(None))["tooltip"],
             "Voxtype ready (Remote Cloud) - hold hotkey to record"
         );
         // Other states keep their text.
@@ -919,7 +994,7 @@ mod tests {
             &icons,
             None,
             None,
-            Some("Soniox Cloud"),
+            Some(&IdleNote::Ready("Soniox Cloud".into())),
         ))
         .unwrap();
         assert_eq!(recording["tooltip"], "Recording...");
@@ -940,6 +1015,27 @@ mod tests {
             .unwrap()
             .starts_with("Voxtype ready (Soniox Cloud) - hold hotkey to record\n"));
         assert_eq!(json["class"], "idle");
+    }
+
+    /// A source that cannot run names its reason even where the same
+    /// failure left the generic "model failed to load" marker behind.
+    #[test]
+    fn a_not_ready_reason_wins_over_the_generic_failure() {
+        let not_ready = IdleNote::NotReady {
+            label: Some("Soniox Cloud".into()),
+            problem: "no API key".into(),
+        };
+        assert_eq!(
+            idle_tooltip_with(true, Some(&not_ready)),
+            "Voxtype not ready (Soniox Cloud: no API key)"
+        );
+        assert_eq!(
+            idle_tooltip_with(false, Some(&not_ready)),
+            "Voxtype not ready (Soniox Cloud: no API key)"
+        );
+        let ready = IdleNote::Ready("Soniox Cloud".into());
+        assert_eq!(idle_tooltip_with(true, Some(&ready)), idle_tooltip(true));
+        assert_eq!(idle_tooltip_with(true, None), idle_tooltip(true));
     }
 
     /// Cloud with nothing set up dictates locally, and says so.

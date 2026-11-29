@@ -226,7 +226,8 @@ fn a_flip_reaches_the_waybar_follower() {
         "Voxtype ready (Soniox Cloud) - hold hotkey to record"
     );
 
-    // Flip to local: the next line has today's plain text.
+    // Flip to local: the local model in the config does not exist, so the
+    // next line says Local is not ready, and why, rather than "ready".
     std::fs::write(&config, CONFIG).unwrap();
     let deadline = Instant::now() + Duration::from_secs(15);
     loop {
@@ -234,7 +235,7 @@ fn a_flip_reaches_the_waybar_follower() {
         let line = rx
             .recv_timeout(left)
             .expect("the follower printed nothing after the flip");
-        if tooltip(&line) == "Voxtype ready - hold hotkey to record" {
+        if tooltip(&line) == "Voxtype not ready (model not downloaded)" {
             break;
         }
     }

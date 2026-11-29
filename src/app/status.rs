@@ -89,7 +89,7 @@ pub(crate) async fn run_status(
 
         if format == "json" {
             let meeting_info = ext_info.as_ref().map(|_| read_meeting_status_info());
-            let cloud = plain_cloud_label(ext_info.is_some());
+            let cloud = plain_idle_note(ext_info.is_some());
             println!(
                 "{}",
                 format_state_json_with_source(
@@ -97,7 +97,7 @@ pub(crate) async fn run_status(
                     &icons,
                     ext_info.as_ref(),
                     meeting_info.as_ref(),
-                    cloud.as_deref()
+                    cloud.as_ref()
                 )
             );
         } else {
@@ -120,7 +120,7 @@ pub(crate) async fn run_status(
     let state = state.trim();
     if format == "json" {
         let meeting_info = ext_info.as_ref().map(|_| read_meeting_status_info());
-        let cloud = plain_cloud_label(ext_info.is_some());
+        let cloud = plain_idle_note(ext_info.is_some());
         println!(
             "{}",
             format_state_json_with_source(
@@ -128,7 +128,7 @@ pub(crate) async fn run_status(
                 &icons,
                 ext_info.as_ref(),
                 meeting_info.as_ref(),
-                cloud.as_deref()
+                cloud.as_ref()
             )
         );
     } else {
@@ -156,7 +156,7 @@ pub(crate) async fn run_status(
     }
 
     let mut last_state = state.to_string();
-    let mut last_cloud = plain_cloud_label(ext_info.is_some());
+    let mut last_cloud = plain_idle_note(ext_info.is_some());
 
     loop {
         match rx.recv_timeout(Duration::from_millis(500)) {
@@ -181,7 +181,7 @@ pub(crate) async fn run_status(
                         }
                         // Without --extended, only the idle text's label.
                         None => {
-                            let cloud = plain_cloud_label(false);
+                            let cloud = plain_idle_note(false);
                             let changed = cloud != last_cloud;
                             last_cloud = cloud;
                             changed
@@ -205,7 +205,7 @@ pub(crate) async fn run_status(
                                     &icons,
                                     ext_info.as_ref(),
                                     meeting_info.as_ref(),
-                                    last_cloud.as_deref()
+                                    last_cloud.as_ref()
                                 )
                             );
                         } else {
@@ -242,12 +242,13 @@ pub(crate) async fn run_status(
     Ok(())
 }
 
-/// The live daemon's cloud label for the idle text, when the output has no
-/// `--extended` object to carry it (Waybar's default exec). With
-/// `--extended`, the label comes from that object instead.
-fn plain_cloud_label(extended: bool) -> Option<String> {
+/// The live daemon's idle note (a cloud source, or why dictation cannot
+/// run) for the idle text, when the output has no `--extended` object to
+/// carry it (Waybar's default exec). With `--extended`, the note comes from
+/// that object instead.
+fn plain_idle_note(extended: bool) -> Option<voxtype::status_json::IdleNote> {
     if extended {
         return None;
     }
-    DictationStatus::live_cloud_label(is_daemon_running())
+    DictationStatus::live_idle_note(is_daemon_running())
 }

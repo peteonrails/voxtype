@@ -247,9 +247,10 @@ struct VoxtypeTray {
     starting: Option<std::time::Instant>,
     /// Tells the tray task to arm the start timeout.
     start_clicked: Option<mpsc::UnboundedSender<()>>,
-    /// "Soniox Cloud" while plain dictation goes to a cloud engine; `None`
-    /// on the local setup. See [`cloud_source_label`].
-    source: Option<String>,
+    /// The idle line when it says more than "Ready": "Ready (Soniox
+    /// Cloud)", or "Not ready (Soniox Cloud: no API key)". See
+    /// [`crate::status_json::IdleNote`].
+    source: Option<crate::status_json::IdleNote>,
 }
 
 impl VoxtypeTray {
@@ -267,14 +268,23 @@ impl VoxtypeTray {
     /// Idle names a cloud source, "Ready (Soniox Cloud)", so audio going to
     /// a provider is never a surprise; the local setup stays plain "Ready".
     fn status_text(&self) -> String {
+        // A setup that cannot run (a cloud engine with no key) also leaves
+        // the error state behind; its reason says more than "Dictation
+        // failed".
+        if let (TrayState::Error, Some(note @ crate::status_json::IdleNote::NotReady { .. })) =
+            (self.state, &self.source)
+        {
+            return note.tray_text();
+        }
         if self.state != TrayState::Idle {
             return self.state.tooltip_body().to_string();
         }
         match self.meeting_state() {
-            MeetingTrayState::Idle => match &self.source {
-                Some(label) => format!("{} ({label})", self.state.tooltip_body()),
-                None => self.state.tooltip_body().to_string(),
-            },
+            MeetingTrayState::Idle => self
+                .source
+                .as_ref()
+                .map(|note| note.tray_text())
+                .unwrap_or_else(|| self.state.tooltip_body().to_string()),
             MeetingTrayState::Starting => "Starting meeting...".to_string(),
             MeetingTrayState::Recording => "Meeting in progress".to_string(),
             MeetingTrayState::Paused => "Meeting paused".to_string(),
@@ -776,7 +786,7 @@ fn spawn_inner(
     mut upgrade_rx: mpsc::UnboundedReceiver<UpgradeMenu>,
     mut meeting_rx: watch::Receiver<MeetingMenu>,
     mut history_rx: watch::Receiver<HistoryMenu>,
-    mut source_rx: watch::Receiver<Option<String>>,
+    mut source_rx: watch::Receiver<Option<crate::status_json::IdleNote>>,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let initial = *rx.borrow_and_update();
@@ -1416,7 +1426,7 @@ pub struct TrayRuntime {
     meeting_tx: watch::Sender<MeetingMenu>,
     history_tx: watch::Sender<HistoryMenu>,
     history_refresh: Option<tokio::task::JoinHandle<()>>,
-    source_tx: watch::Sender<Option<String>>,
+    source_tx: watch::Sender<Option<crate::status_json::IdleNote>>,
 }
 impl TrayRuntime {
     pub fn start(enabled: bool) -> Option<Self> {
@@ -1620,7 +1630,7 @@ impl TrayRuntime {
         status: &crate::status_json::DictationStatus,
         remote_preset: Option<&str>,
     ) {
-        let label = cloud_source_label(status, remote_preset);
+        let label = status.idle_note(remote_preset);
         self.source_tx.send_if_modified(|old| {
             let changed = *old != label;
             *old = label;
@@ -2581,6 +2591,8 @@ mod tests {
             cloud_engine: (source == "cloud" && !fell_back).then(|| engine.into()),
             fell_back,
             needs_choice: false,
+            ready: true,
+            problem: None,
             live: true,
         }
     }
@@ -2622,7 +2634,7 @@ mod tests {
     fn idle_text_carries_the_cloud_source_and_other_states_do_not() {
         let log = Arc::new(Mutex::new(Vec::new()));
         let mut tray = meeting_tray(TrayState::Idle, MeetingMenu::default(), log.clone());
-        tray.source = cloud_source_label(&dictation("cloud", "soniox", false), None);
+        tray.source = dictation("cloud", "soniox", false).idle_note(None);
         assert_eq!(tray.status_text(), "Ready (Soniox Cloud)");
         assert_eq!(tray.tool_tip().title, "Voxtype: Ready (Soniox Cloud)");
         assert_eq!(
@@ -2636,8 +2648,44 @@ mod tests {
         assert_eq!(tray.status_text(), "Meeting in progress");
 
         let mut local = meeting_tray(TrayState::Idle, MeetingMenu::default(), log);
-        local.source = cloud_source_label(&dictation("local", "parakeet", false), None);
+        local.source = dictation("local", "parakeet", false).idle_note(None);
         assert_eq!(local.status_text(), "Ready");
+    }
+
+    /// A source that cannot run says so instead of "Ready", and never
+    /// pretends to be the other source.
+    #[test]
+    fn a_source_that_cannot_run_reads_not_ready() {
+        let not_ready = |source: &str, engine: &str, problem: &str| {
+            let mut status = dictation(source, engine, false);
+            status.ready = false;
+            status.problem = Some(problem.into());
+            status.idle_note(None)
+        };
+        assert_eq!(
+            not_ready("cloud", "soniox", "no API key")
+                .map(|n| n.tray_text())
+                .as_deref(),
+            Some("Not ready (Soniox Cloud: no API key)")
+        );
+        assert_eq!(
+            not_ready("local", "parakeet", "model not downloaded")
+                .map(|n| n.tray_text())
+                .as_deref(),
+            Some("Not ready (model not downloaded)")
+        );
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let mut tray = meeting_tray(TrayState::Idle, MeetingMenu::default(), log);
+        tray.source = not_ready("cloud", "soniox", "no API key");
+        assert_eq!(
+            tray.tool_tip().title,
+            "Voxtype: Not ready (Soniox Cloud: no API key)"
+        );
+        // The startup failure the missing key causes shows the same reason.
+        tray.state = TrayState::Error;
+        assert_eq!(tray.status_text(), "Not ready (Soniox Cloud: no API key)");
+        tray.state = TrayState::Recording;
+        assert_eq!(tray.status_text(), "Recording...");
     }
 
     /// The daemon's update reaches the tray's label, and only a change
@@ -2659,11 +2707,17 @@ mod tests {
         let mut rx = runtime.source_tx.subscribe();
         runtime.update_dictation(&dictation("cloud", "soniox", false), None);
         assert!(rx.has_changed().unwrap());
-        assert_eq!(rx.borrow_and_update().as_deref(), Some("Soniox Cloud"));
+        assert_eq!(
+            rx.borrow_and_update()
+                .as_ref()
+                .map(|n| n.tray_text())
+                .as_deref(),
+            Some("Ready (Soniox Cloud)")
+        );
         runtime.update_dictation(&dictation("cloud", "soniox", false), None);
         assert!(!rx.has_changed().unwrap());
         runtime.update_dictation(&dictation("local", "parakeet", false), None);
-        assert_eq!(rx.borrow_and_update().as_deref(), None);
+        assert_eq!(*rx.borrow_and_update(), None);
     }
 
     #[test]
