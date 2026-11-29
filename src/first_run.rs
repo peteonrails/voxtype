@@ -211,6 +211,24 @@ pub fn wording(recommended: &Recommendation) -> (&'static str, String) {
     )
 }
 
+/// The notice where notifications have no buttons (macOS): what to run.
+pub fn plain_notice(recommended: &Recommendation) -> (&'static str, String) {
+    let size = if recommended.download_bytes > 0 {
+        format!(" ({})", human_size(recommended.download_bytes))
+    } else {
+        String::new()
+    };
+    (
+        "Voxtype needs a way to transcribe",
+        format!(
+            "No speech model is downloaded and no cloud engine is set up. In Terminal, run \
+             `voxtype setup first-run --download` to download {}{size} for this machine, or \
+             `voxtype configure` to use the cloud.",
+            recommended.model
+        ),
+    )
+}
+
 fn human_size(bytes: u64) -> String {
     if bytes >= 1_000_000_000 {
         format!("{:.1} GB", bytes as f64 / 1e9)
@@ -513,6 +531,13 @@ mod tests {
         let event: ProgressEvent =
             serde_json::from_str(r#"{"event":"error","model":"m","message":"boom"}"#).unwrap();
         assert_eq!(event.message.as_deref(), Some("boom"));
+    }
+
+    #[test]
+    fn the_plain_notice_says_what_to_run() {
+        let (_, body) = plain_notice(&recommend_for(GPU_ULTRA, None));
+        assert!(body.contains("voxtype setup first-run --download"));
+        assert!(body.contains("voxtype configure"));
     }
 
     #[test]

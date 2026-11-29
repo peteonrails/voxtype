@@ -389,6 +389,9 @@ notification with two buttons:
   `voxtype configure`) so you can pick a cloud engine. The cloud sends your
   audio to the provider you choose.
 
+On macOS the notification has no buttons; it names the two commands below
+instead.
+
 The same choice from a terminal:
 
 ```bash
