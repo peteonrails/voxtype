@@ -24,6 +24,8 @@ mod notifications_section;
 mod osd_section;
 mod output_section;
 mod schema_form;
+#[cfg(test)]
+mod screen_tests;
 mod section;
 mod sidebar;
 mod text_section;
