@@ -439,27 +439,17 @@ Item {
     }
   }
 
-  // A model picked in the local setup. `config select-model` also moves
-  // dictation to Local when the file has a [dictation] table, so while Cloud
-  // is in use the source is put back afterwards: editing a setup never
-  // switches to it. Without a table, the first write fills both setups from
-  // the legacy engine key, so that comes first or the cloud engine would be
-  // lost when select-model rewrites it.
+  // A model picked in the local setup. Editing a setup never switches to
+  // it, so with [dictation] the pick goes through `select-model
+  // --keep-source`, which leaves dictation.source where it is (and, with no
+  // [dictation] table yet, fills the cloud setup from the legacy engine key).
   function selectLocalModel(name, language) {
-    var keepCloud = root.setupMode && root.dictationSource === "cloud"
-    if (keepCloud && !root.dictationTableWritten)
-      cli.enqueueWrite({ key: "dictation.source:prepare", args: [cli.bin, "config", "set", "dictation.source", "cloud"] })
-    var wrote = true
-    if (root.catalogEngine === "gguf") cli.selectModel("gguf", name, language)
-    else if (root.catalogEngine === root.localSetupEngine) {
-      cli.setKey(root.modelKey, name)
-      // A plain model write leaves [dictation] alone.
-      keepCloud = false
-    }
+    var keep = root.setupMode
+    if (root.catalogEngine === "gguf") cli.selectModel("gguf", name, language, keep)
+    // A plain model write leaves [dictation] alone.
+    else if (root.catalogEngine === root.localSetupEngine) cli.setKey(root.modelKey, name)
     // A language hint is GGUF-only in select-model.
-    else if (root.catalogModelKey !== "") cli.selectModel(root.catalogEngine, name, "")
-    else wrote = false
-    if (wrote && keepCloud) cli.setKey("dictation.source", "cloud")
+    else if (root.catalogModelKey !== "") cli.selectModel(root.catalogEngine, name, "", keep)
   }
 
   // ------------------------------------------------ profiles

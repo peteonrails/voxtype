@@ -253,9 +253,12 @@ Item {
     enqueueWrite({ key: String(key), args: [root.bin, "config", "set", String(key), formatValue(value)] })
   }
 
-  function selectModel(engine, model, language) {
+  // keepSource: make the model the local setup's without moving
+  // `dictation.source` (a CLI with [dictation] takes --keep-source).
+  function selectModel(engine, model, language, keepSource) {
     var args = [root.bin, "config", "select-model", String(engine), String(model)]
     if (language) args.push("--language", String(language))
+    if (keepSource) args.push("--keep-source")
     enqueueWrite({ key: "engine", args: args })
   }
 

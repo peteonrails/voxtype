@@ -13,7 +13,9 @@ named by FAKE_VOXTYPE_STATE, and appends every argv to FAKE_VOXTYPE_LOG. The
     legacy engine, and every `dictation.*` write rewrites `engine` to the
     engine now active.
   - `config select-model E M` with a `[dictation]` table makes E its
-    source's engine and moves the source to it.
+    source's engine and moves the source to it. With `--keep-source` it
+    makes E the local setup's engine and leaves the source alone, creating
+    the table (cloud setup filled from `engine`) when there is none.
   - `local_engine` refuses cloud engines and `cloud_engine` local ones
     (exit 2, nothing written).
 
@@ -189,7 +191,7 @@ def engines_json(state):
             entry["location"] = "cloud" if is_cloud(state, name) else "local"
             creds = state.get("credentials", {})
             if is_cloud(state, name):
-                entry["credentials"] = creds.get(name, "no usable API key (run voxtype doctor)")
+                entry["credentials"] = creds.get(name, "no usable API key: none is set (run voxtype doctor)")
         out.append(entry)
     return out
 
@@ -269,8 +271,13 @@ def config_unset(state, key):
     return 2
 
 
-def select_model(state, engine, model):
+def select_model(state, engine, model, keep_source=False):
     state.setdefault("models", {})[engine] = model
+    if keep_source:
+        fill_slots(state)
+        state["dictation"]["local_engine"] = engine
+        sync_legacy(state)
+        return 0
     state["engine"] = engine
     if state.get("dictation") is not None:
         field = "cloud_engine" if is_cloud(state, engine) else "local_engine"
@@ -333,7 +340,10 @@ def main():
         if code == 0:
             save(state)
     elif args[:2] == ["config", "select-model"] and len(args) >= 4:
-        code = select_model(state, args[2], args[3])
+        if "--keep-source" in args and state.get("old_cli"):
+            print("error: unexpected argument '--keep-source' found", file=sys.stderr)
+            return 2
+        code = select_model(state, args[2], args[3], "--keep-source" in args)
         save(state)
     elif args[:2] == ["config", "rename-profile"] and len(args) == 4:
         if state.get("no_rename"):

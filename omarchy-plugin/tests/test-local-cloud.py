@@ -11,8 +11,8 @@ Scenarios:
   flipper        both setups configured, Local in use: Cloud then Local write
                  only dictation.source, the IN USE mark follows, no restart.
   localcard      Cloud in use: Use on a parakeet model writes parakeet.model
-                 only; Use on a whisper model runs select-model and then puts
-                 the source back on Cloud.
+                 only; Use on a whisper model runs select-model --keep-source,
+                 so Cloud stays in use.
   cloudcard      providers with key status from `info engines`; Copy sends the
                  key-file command; Use on the Groq preset, the custom server
                  and Soniox writes the cloud setup and never the source.
@@ -56,7 +56,7 @@ RECOMMENDED = {"engine": "parakeet", "model": GGUF, "download_bytes": 739508576,
 FIRST_RUN = {"needs_choice": True, "local_model_ready": False, "cloud_configured": False,
              "recommended": RECOMMENDED}
 NO_MODEL = {"installed": {"parakeet": [], "whisper": []}, "first_run": FIRST_RUN}
-CREDS = {"elevenlabs": "API key from ~/.config/voxtype/keys/elevenlabs"}
+CREDS = {"elevenlabs": "key from ~/.config/voxtype/keys/elevenlabs"}
 
 SCENARIOS = {
     "flipper": {"engine": "parakeet", "dictation": dict(BOTH)},
@@ -82,8 +82,8 @@ UNSET = ["config", "unset"]
 # Every write each scenario may make, in order.
 EXPECTED = {
     "flipper": [SET + ["dictation.source", "cloud"], SET + ["dictation.source", "local"]],
-    "localcard": [SET + ["parakeet.model", ULTRA], ["config", "select-model", "whisper", "small.en"],
-                  SET + ["dictation.source", "cloud"]],
+    "localcard": [SET + ["parakeet.model", ULTRA],
+                  ["config", "select-model", "whisper", "small.en", "--keep-source"]],
     "cloudcard": [SET + ["dictation.cloud_engine", "remote"], SET + ["whisper.remote_provider", "groq"],
                   SET + ["dictation.cloud_engine", "remote"], UNSET + ["whisper.remote_provider"],
                   SET + ["dictation.cloud_engine", "soniox"]],

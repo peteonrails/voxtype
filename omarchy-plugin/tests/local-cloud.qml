@@ -229,7 +229,7 @@ Item {
       check(isShown("provider:soniox") && isShown("provider:elevenlabs"), "cloud engines listed")
       check(isShown("provider:remote:groq") && isShown("provider:remote:openai") && isShown("provider:remote"),
             "presets and custom listed")
-      check(text("providerKey:elevenlabs").indexOf("API key from") === 0, "elevenlabs key: " + text("providerKey:elevenlabs"))
+      check(text("providerKey:elevenlabs").indexOf("key from") === 0, "elevenlabs key: " + text("providerKey:elevenlabs"))
       check(text("providerKey:soniox").indexOf("no usable API key") === 0, "soniox key: " + text("providerKey:soniox"))
       check(!isShown("useProvider:elevenlabs"), "no Use on the configured provider")
       check(text("keyCommand").indexOf("keys/elevenlabs") !== -1, "key command: " + text("keyCommand"))
