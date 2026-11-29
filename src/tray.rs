@@ -1193,10 +1193,12 @@ fn find_terminal() -> Option<std::path::PathBuf> {
 }
 
 /// Open the settings on the cloud setup, for the first-run "Use the cloud"
-/// action: the Omarchy panel's Engine section when the panel answers, else
-/// `voxtype configure` through its launcher. Returns whether either opened.
+/// action: the Omarchy panel's cloud setup (`setup cloud`, which opens the
+/// panel there or jumps to it, and never closes it), then its Engine
+/// section for a panel without that verb, else `voxtype configure` through
+/// its launcher. Returns whether one of them opened.
 pub async fn open_cloud_settings() -> bool {
-    if open_panel_cloud_setup(find_omarchy_shell()).await || open_settings_engine_section().await {
+    if open_settings_plugin(&["setup", "cloud"]).await || open_settings_engine_section().await {
         return true;
     }
     if !graphical_session() {
@@ -1222,32 +1224,6 @@ pub async fn open_cloud_settings() -> bool {
             false
         }
     }
-}
-
-/// Opens the Omarchy Settings panel straight on its cloud setup, past its
-/// first-run page: `omarchy-shell shell toggle io.voxtype.settings
-/// '{"setup":"cloud"}'`. A panel without that page, or no shell, falls
-/// through to the caller.
-async fn open_panel_cloud_setup(shell: Option<std::path::PathBuf>) -> bool {
-    let Some(shell) = shell else {
-        return false;
-    };
-    let mut command = Command::new(shell);
-    command
-        .args([
-            "shell",
-            "toggle",
-            "io.voxtype.settings",
-            r#"{"setup":"cloud"}"#,
-        ])
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .kill_on_drop(true);
-    matches!(
-        tokio::time::timeout(SETTINGS_PLUGIN_TIMEOUT, command.status()).await,
-        Ok(Ok(status)) if status.success()
-    )
 }
 
 /// Asks the Omarchy Settings plugin to open on its Engine section.
