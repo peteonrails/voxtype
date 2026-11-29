@@ -552,10 +552,16 @@ pub(crate) async fn dispatch(
                 engine,
                 model,
                 language,
+                keep_source,
             }) => {
                 let path = super::config_set::resolve_config_path_for_write(cli.config.clone())?;
-                match voxtype::config_set::select_model(path, &engine, &model, language.as_deref())
-                {
+                match voxtype::config_set::select_model(
+                    path,
+                    &engine,
+                    &model,
+                    language.as_deref(),
+                    keep_source,
+                ) {
                     Ok(path) => println!(
                         "Selected {engine} / {model} in {}. Restart separately to apply.",
                         path.display()
@@ -579,11 +585,25 @@ pub(crate) async fn dispatch(
                 }
                 println!("Engine/model selection is compatible and installed");
             }
-            Some(ConfigAction::Set { key, value }) => {
-                run_config_set(cli.config.clone(), &key, &value)?;
+            Some(ConfigAction::Set { key, value, json }) => {
+                run_config_set(cli.config.clone(), &key, &value, json)?;
             }
-            Some(ConfigAction::Unset { key }) => {
-                run_config_unset(cli.config.clone(), &key)?;
+            Some(ConfigAction::Unset { key, json }) => {
+                run_config_unset(cli.config.clone(), &key, json)?;
+            }
+            Some(ConfigAction::RenameProfile { old, new, json }) => {
+                let path = super::config_set::resolve_config_path_for_write(cli.config.clone())?;
+                match voxtype::config_set::rename_profile(path, &old, &new) {
+                    Ok(path) if json => println!(
+                        "{}",
+                        serde_json::json!({ "old": old, "new": new, "path": path.display().to_string() })
+                    ),
+                    Ok(path) => println!("Renamed profile {old} to {new} in {}", path.display()),
+                    Err(error) => {
+                        eprintln!("error: {error}");
+                        std::process::exit(error.exit_code());
+                    }
+                }
             }
             Some(ConfigAction::Get { key, json }) => {
                 run_config_get(cli.config.clone(), &config, key, json)?;

@@ -457,7 +457,7 @@ impl MigrateEnv for SystemEnv {
     }
 
     fn activate(&mut self, config: &Path, engine: &str, model: &str) -> Result<(), String> {
-        crate::config_set::select_model(config.to_path_buf(), engine, model, None)
+        crate::config_set::select_model(config.to_path_buf(), engine, model, None, false)
             .map(|_| ())
             .map_err(|error| error.to_string())
     }
