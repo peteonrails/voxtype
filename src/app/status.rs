@@ -146,7 +146,24 @@ pub(crate) async fn run_status(
                 // File changed, read new state
                 if let Ok(new_state) = std::fs::read_to_string(&state_path) {
                     let new_state = new_state.trim().to_string();
-                    if new_state != last_state {
+                    // A Local/Cloud flip changes no state, but the daemon
+                    // publishes it in the same directory.
+                    let dictation_changed = match ext_info.as_mut() {
+                        Some(info) => {
+                            let alive = is_daemon_running();
+                            let loaded;
+                            let file_config = if alive {
+                                config
+                            } else {
+                                loaded =
+                                    config::load_config(None).unwrap_or_else(|_| config.clone());
+                                &loaded
+                            };
+                            info.refresh_dictation(file_config, alive)
+                        }
+                        None => false,
+                    };
+                    if new_state != last_state || (dictation_changed && format == "json") {
                         // An offer accepted, declined or cleaned up since
                         // the follower started shows up on the next change.
                         if let Some(info) = ext_info.as_mut() {

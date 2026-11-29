@@ -118,6 +118,7 @@ impl Daemon {
         let key = SetupKey::Source(base.dictation_source());
         self.setups.active = Some((key, fingerprint(&base)));
         self.setups.base = Some(base);
+        self.publish_dictation_status();
         tracing::info!(
             source = %self.config.dictation_source().label(),
             engine = %self.config.legacy_setup_engine().name(),
@@ -161,6 +162,27 @@ impl Daemon {
             transcriber_preloaded: preloaded,
             text_processor,
         });
+    }
+
+    /// Publish the setup plain dictation uses for `status --extended`, as
+    /// this daemon resolved it from flags, environment and config file.
+    fn publish_dictation_status(&self) {
+        if cfg!(test) || self.setups.base.is_none() {
+            return;
+        }
+        let status = crate::status_json::DictationStatus::from_config(self.plain_config());
+        if let Err(e) = status.publish(&Config::runtime_dir()) {
+            tracing::debug!("Could not publish the dictation setup: {e}");
+        }
+    }
+
+    /// Between recordings, take a flip made in config.toml at once, so
+    /// `status --extended` reports it before the next dictation. Only a
+    /// stat when nothing changed.
+    pub(super) fn refresh_setups_when_idle(&mut self, idle: bool) {
+        if idle && self.setups.base.is_some() {
+            self.refresh_setups_from_file();
+        }
     }
 
     /// The config of plain dictation (no profile), whatever setup the last
@@ -230,6 +252,7 @@ impl Daemon {
         // Profiles and the setup keys are taken even when the active
         // engine stays the same.
         self.setups.base = Some(next);
+        self.publish_dictation_status();
     }
 
     /// The setup a recording with `profile` runs, its config, and what is
@@ -491,6 +514,7 @@ impl Daemon {
         copy_section(base, &file, local.engine());
         base.apply_setup_engine(local);
         self.setups.seen_mtime = self.config_mtime();
+        self.publish_dictation_status();
         tracing::info!(
             engine = %local.name(),
             model = %self.plain_config().model_name(),
@@ -514,6 +538,7 @@ impl Daemon {
             self.setups.base = Some(base);
         }
         self.setups.seen_mtime = self.config_mtime();
+        self.publish_dictation_status();
     }
 }
 
