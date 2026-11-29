@@ -404,6 +404,20 @@ Item {
     }
   }
 
+  // Scrolls so `item` (anywhere inside the scroller's content, such as a row
+  // of the cloud card) is on screen: a row that takes keyboard focus, or one
+  // a test is about to click.
+  function reveal(item) {
+    var flick = scroller.contentItem
+    if (!item || !flick) return
+    var top = item.mapToItem(column, 0, 0).y
+    var bottom = top + item.height
+    var pad = Style.spacing.panelGap
+    if (top - pad < flick.contentY) flick.contentY = Math.max(0, top - pad)
+    else if (bottom + pad > flick.contentY + flick.height)
+      flick.contentY = Math.max(0, Math.min(flick.contentHeight - flick.height, bottom + pad - flick.height))
+  }
+
   function rowItem(index) {
     if (root.showGpuPreset && index === 0) return gpuPreset
     return rows.itemAt(index - root.leadingRows)

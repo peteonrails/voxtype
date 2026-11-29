@@ -64,7 +64,18 @@ LOCAL = ["whisper", "parakeet", "moonshine", "sensevoice", "paraformer", "dolphi
          "cohere", "gguf", "openvino"]
 COMPILED_LOCAL = ["whisper", "parakeet"]
 DISPLAY = {"whisper": "Whisper", "parakeet": "Parakeet", "soniox": "Soniox", "elevenlabs": "ElevenLabs",
-           "deepgram": "Deepgram", "xai": "xAI", "assemblyai": "AssemblyAI"}
+           "deepgram": "Deepgram", "xai": "xAI", "assemblyai": "AssemblyAI", "newcloud": "NewCloud"}
+# Each cloud engine's own settings, as the real schema lists them: (field,
+# type, default, extra). Model and streaming are what the provider rows read.
+CLOUD_KEYS = {
+    "soniox": [("model", "string", "stt-rt-v6", {}), ("streaming", "bool", True, {}), ("api_key", "string", None, {})],
+    "deepgram": [("model", "string", "nova-3", {}), ("streaming", "bool", True, {}), ("language", "string", "en", {})],
+    "elevenlabs": [("model", "string", "scribe_v2", {}),
+                   ("mode", "enum", "batch", {"choices": ["batch", "realtime", "partials"]})],
+    "xai": [("language", "string", "en", {})],
+    "assemblyai": [("rewrite_mode", "enum", "off", {"choices": ["off", "light"]})],
+    "newcloud": [("model", "string", "nc-1", {})],
+}
 CATALOG = {
     "parakeet": ["parakeet-tdt-0.6b-v3-Q8_0.gguf", "parakeet-ultra-Q8_0.gguf"],
     "whisper": ["base.en", "small.en", "large-v3-turbo"],
@@ -173,15 +184,18 @@ def schema(state):
         spec("parakeet.model", "dynamic_enum", "Engine", "Model", models.get("parakeet", CATALOG["parakeet"][0]),
              models.get("parakeet"), engine="parakeet", source="models"),
         spec("parakeet.streaming", "bool", "Engine", "Streaming", False, None, engine="parakeet"),
-        spec("soniox.model", "string", "Engine", "Model", "stt-rt-v6", None, engine="soniox"),
-        spec("soniox.api_key", "string", "Engine", "API key", None, None, engine="soniox"),
-        spec("elevenlabs.model", "string", "Engine", "Model", "scribe_v2", None, engine="elevenlabs"),
         spec("audio.device", "string", "Audio", "Device", "default"),
     ]
     doc_profile_keys = [] if state.get("old_cli") else [
         {"key": "profiles.<name>." + f, "field": f, "type": kind, "section": "Profiles", "label": f.title(),
          "description": "", "restart_required": False}
         for f, kind in (("engine", "dynamic_enum"), ("model", "string"), ("language", "string"), ("streaming", "bool"))]
+    values = state.get("values", {})
+    for engine in state.get("cloud_engines", ["soniox", "elevenlabs"]):
+        for field, kind, default, extra in CLOUD_KEYS.get(engine, []):
+            key = engine + "." + field
+            keys.append(spec(key, kind, "Engine", field.replace("_", " ").title(), values.get(key, default),
+                             values.get(key), engine=engine, **extra))
     return {"schema_version": 1, "voxtype_version": "1.4.0-dev", "profile_keys": doc_profile_keys,
             "cli_features": features(state),
             "config_path": os.environ.get("FAKE_VOXTYPE_CONFIG", ""), "engine": keys[0]["value"],
@@ -201,14 +215,17 @@ def engines_json(state):
     active = resolved(state)[3]
     out = []
     for name in LOCAL + state.get("cloud_engines", ["soniox", "elevenlabs"]):
-        entry = {"name": name, "compiled": name in COMPILED_LOCAL or is_cloud(state, name),
-                 "active": name == active}
+        entry = {"name": name, "compiled": (name in COMPILED_LOCAL or is_cloud(state, name))
+                 and name not in state.get("uncompiled", []), "active": name == active}
         if state.get("engine_details"):
             entry["display_name"] = DISPLAY.get(name, name)
             entry["location"] = "cloud" if is_cloud(state, name) else "local"
             creds = state.get("credentials", {})
             if is_cloud(state, name):
                 entry["credentials"] = creds.get(name, "no usable API key: none is set (run voxtype doctor)")
+                # A newer CLI reports the model and whether it streams.
+                if state.get("info_model_streaming") and name in state["info_model_streaming"]:
+                    entry.update(state["info_model_streaming"][name])
         out.append(entry)
     return out
 
@@ -272,6 +289,12 @@ def config_set(state, key, value):
                 return 2
             value = value == "true"
         state.setdefault("profiles", {}).setdefault(name, {})[field] = value
+        return 0
+    engine_part = key.split(".")[0]
+    if engine_part in state.get("cloud_engines", ["soniox", "elevenlabs"]) \
+            and any(engine_part + "." + f[0] == key for f in CLOUD_KEYS.get(engine_part, [])):
+        kind = next(f[1] for f in CLOUD_KEYS[engine_part] if engine_part + "." + f[0] == key)
+        state.setdefault("values", {})[key] = (value == "true") if kind == "bool" else value
         return 0
     if key == "whisper.remote_provider":
         if value not in (state.get("presets") or []):

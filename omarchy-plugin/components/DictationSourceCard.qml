@@ -31,8 +31,27 @@ Item {
   // small)"), or "" when that is not known.
   property string dictatingText: ""
 
+  // The cloud providers (the panel's cloudProviders), for the switcher
+  // beside the flipper: picking one makes it the cloud setup without opening
+  // it, as one click on its row in the cloud setup does.
+  property var providers: []
+
   signal sourceRequested(string source)
   signal setupViewRequested(string view)
+  signal providerRequested(string id)
+
+  readonly property string currentProvider: {
+    for (var i = 0; i < root.providers.length; i++)
+      if (root.providers[i] && root.providers[i].configured) return String(root.providers[i].id)
+    return ""
+  }
+
+  readonly property var providerOptions: {
+    var out = root.currentProvider === "" ? [{ value: "", label: "Pick a cloud provider" }] : []
+    for (var i = 0; i < root.providers.length; i++)
+      if (root.providers[i]) out.push({ value: String(root.providers[i].id), label: String(root.providers[i].label) })
+    return out
+  }
 
   readonly property color dim: Qt.darker(ShellTheme.Color.foreground, 1.5)
   readonly property bool cloudFallsBack: root.source === "cloud" && !root.cloudConfigured
@@ -79,7 +98,7 @@ Item {
           id: heading
           anchors.left: parent.left
           anchors.verticalCenter: parent.verticalCenter
-          width: parent.width - flipper.width - Style.spacing.controlGap
+          width: parent.width - controls.width - Style.spacing.controlGap
           spacing: Style.spacing.xxs
 
           PanelSectionHeader { text: "DICTATION SOURCE" }
@@ -93,7 +112,7 @@ Item {
             font.family: Style.font.family
             font.pixelSize: Style.font.body
             font.bold: true
-            elide: Text.ElideRight
+            wrapMode: Text.WrapAtWordBoundaryOrAnywhere
           }
 
           Text {
@@ -108,26 +127,47 @@ Item {
         }
 
         Row {
-          id: flipper
-          objectName: "sourceFlipper"
+          id: controls
           anchors.right: parent.right
           anchors.verticalCenter: parent.verticalCenter
-          spacing: Style.spacing.xxs
+          spacing: Style.spacing.controlGap
 
-          Repeater {
-            model: [{ value: "local", label: "Local", icon: "󰍹" }, { value: "cloud", label: "Cloud", icon: "󰅟" }]
+          Dropdown {
+            id: providerSwitcher
+            objectName: "providerSwitcher"
+            anchors.verticalCenter: parent.verticalCenter
+            visible: root.providers.length > 0
+            width: Style.space(180)
+            showLabel: false
+            options: root.providerOptions
+            value: root.currentProvider
+            onChanged: function(next) {
+              providerSwitcher.value = Qt.binding(function() { return root.currentProvider })
+              if (next !== "" && next !== root.currentProvider) root.providerRequested(next)
+            }
+          }
 
-            Button {
-              required property var modelData
-              objectName: "source:" + modelData.value
-              text: modelData.label
-              iconText: modelData.icon
-              bordered: true
-              selected: root.source === modelData.value
-              tooltipText: modelData.value === "local"
-                ? "Dictate with the model on this computer"
-                : "Dictate with the cloud provider you set up"
-              onClicked: if (root.source !== modelData.value) root.sourceRequested(modelData.value)
+          Row {
+            id: flipper
+            objectName: "sourceFlipper"
+            anchors.verticalCenter: parent.verticalCenter
+            spacing: Style.spacing.xxs
+
+            Repeater {
+              model: [{ value: "local", label: "Local", icon: "󰍹" }, { value: "cloud", label: "Cloud", icon: "󰅟" }]
+
+              Button {
+                required property var modelData
+                objectName: "source:" + modelData.value
+                text: modelData.label
+                iconText: modelData.icon
+                bordered: true
+                selected: root.source === modelData.value
+                tooltipText: modelData.value === "local"
+                  ? "Dictate with the model on this computer"
+                  : "Dictate with the cloud provider you set up"
+                onClicked: if (root.source !== modelData.value) root.sourceRequested(modelData.value)
+              }
             }
           }
         }

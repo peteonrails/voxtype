@@ -364,35 +364,99 @@ Item {
     return { text: text, state: /^no\b/i.test(text) ? "missing" : "ok" }
   }
 
+  // The engines a cloud provider row comes from: every `info engines` entry
+  // whose location is cloud, in the CLI's order, leaving out any this build
+  // lacks. A CLI whose `info engines` predates `location` falls back to the
+  // schema's cloud_engine choices.
+  readonly property var cloudEngineNames: {
+    var out = []
+    var reported = false
+    for (var name in root.engineInfo) {
+      var entry = root.engineInfo[name]
+      if (!entry || entry.location === undefined) continue
+      reported = true
+      if (String(entry.location) === "cloud" && entry.compiled !== false) out.push(String(name))
+    }
+    if (reported) return out
+    var choices = root.choicesOf("dictation.cloud_engine")
+    for (var i = 0; i < choices.length; i++)
+      if (choices[i] !== "remote" && root.engineAvailability[choices[i]] !== false) out.push(choices[i])
+    return out
+  }
+
+  // A provider's model and whether it streams: what `info engines` reports
+  // when it does, else the engine's own `<engine>.model` and
+  // `<engine>.streaming` (or a `mode` of realtime or partials) from the
+  // schema, else nothing rather than a guess.
+  function providerModel(engine) {
+    var info = root.engineInfo[engine]
+    if (info && info.model) return String(info.model)
+    return root.specOf(engine + ".model") ? root.valueOf(engine + ".model") : ""
+  }
+
+  function providerStreaming(engine) {
+    var info = root.engineInfo[engine]
+    if (info && (info.streaming === true || info.streaming === false)) return info.streaming
+    var streaming = root.specOf(engine + ".streaming")
+    if (streaming) return streaming.value === true
+    var mode = root.specOf(engine + ".mode")
+    if (mode && mode.value) {
+      var m = String(mode.value)
+      if (m === "batch") return false
+      if (m === "realtime" || m === "partials" || m === "streaming") return true
+    }
+    return null
+  }
+
+  // The schema keys a provider's inline settings show: its engine's table,
+  // or the Whisper remote keys for a preset or another server.
+  function providerSettingsKeys(engine) {
+    var out = []
+    for (var i = 0; i < root.keys.length; i++) {
+      var spec = root.keys[i]
+      if (!spec) continue
+      var key = String(spec.key)
+      if (engine === "remote") {
+        if (key.indexOf("whisper.remote_") === 0 && key !== "whisper.remote_provider") out.push(spec)
+      } else if (spec.engine !== undefined && spec.engine !== null && String(spec.engine) === engine) {
+        out.push(spec)
+      }
+    }
+    return out
+  }
+
   readonly property var cloudProviders: {
     if (!root.setupMode) return []
     var out = []
-    var choices = root.choicesOf("dictation.cloud_engine")
+    var names = root.cloudEngineNames
+    for (var i = 0; i < names.length; i++) {
+      var name = names[i]
+      var key = root.keyStatus(name)
+      out.push({ id: name, kind: "engine", engine: name, preset: "", label: root.engineLabel(name),
+                 compiled: true, model: root.providerModel(name), streaming: root.providerStreaming(name),
+                 keyText: key.text, keyState: key.state, configured: root.cloudEngine === name,
+                 settingsKeys: root.providerSettingsKeys(name) })
+    }
+    if (root.choicesOf("dictation.cloud_engine").indexOf("remote") === -1) return out
     var presets = root.choicesOf("whisper.remote_provider")
     var preset = root.valueOf("whisper.remote_provider")
-    for (var i = 0; i < choices.length; i++) {
-      var name = choices[i]
-      if (name !== "remote") {
-        var key = root.keyStatus(name)
-        out.push({ id: name, kind: "engine", engine: name, preset: "", label: root.engineLabel(name),
-                   compiled: root.engineAvailability[name] !== false,
-                   keyText: key.text, keyState: key.state, configured: root.cloudEngine === name })
-        continue
-      }
-      for (var j = 0; j < presets.length; j++) {
-        var id = presets[j]
-        var envName = "VOXTYPE_" + id.toUpperCase() + "_API_KEY"
-        out.push({ id: "remote:" + id, kind: "preset", engine: "remote", preset: id,
-                   label: (root.presetLabels[id] || root.engineLabel(id)) + " (Whisper API)",
-                   compiled: true, keyText: "Key from " + envName + " or ~/.config/voxtype/keys/" + id,
-                   keyState: "", configured: root.cloudEngine === "remote" && preset === id })
-      }
-      out.push({ id: "remote", kind: "custom", engine: "remote", preset: "",
-                 label: presets.length > 0 ? "Another OpenAI-compatible server" : "OpenAI-compatible server",
-                 compiled: true, keyText: "Your own server: its address and key are set once you pick it",
-                 keyState: "",
-                 configured: root.cloudEngine === "remote" && (preset === "" || presets.indexOf(preset) === -1) })
+    var remoteModel = root.valueOf("whisper.remote_model")
+    var remoteKeys = root.providerSettingsKeys("remote")
+    for (var j = 0; j < presets.length; j++) {
+      var id = presets[j]
+      out.push({ id: "remote:" + id, kind: "preset", engine: "remote", preset: id,
+                 label: (root.presetLabels[id] || root.engineLabel(id)) + " (Whisper API)",
+                 compiled: true, model: preset === id ? remoteModel : "", streaming: null,
+                 keyText: "Key from VOXTYPE_" + id.toUpperCase() + "_API_KEY or ~/.config/voxtype/keys/" + id,
+                 keyState: "", configured: root.cloudEngine === "remote" && preset === id,
+                 settingsKeys: remoteKeys })
     }
+    var custom = root.cloudEngine === "remote" && (preset === "" || presets.indexOf(preset) === -1)
+    out.push({ id: "remote", kind: "custom", engine: "remote", preset: "",
+               label: presets.length > 0 ? "Another OpenAI-compatible server" : "OpenAI-compatible server",
+               compiled: true, model: custom ? remoteModel : "", streaming: null,
+               keyText: "Your own server: its address and key go in its settings",
+               keyState: "", configured: custom, settingsKeys: remoteKeys })
     return out
   }
 
@@ -1866,6 +1930,12 @@ Item {
               cloudDetail: root.configuredCloudProvider ? root.configuredCloudProvider.keyText : ""
               cloudConfigured: root.cloudEngine !== ""
             dictatingText: root.dictatingText
+            providers: root.cloudProviders
+            onProviderRequested: function(id) {
+              for (var i = 0; i < root.cloudProviders.length; i++)
+                if (root.cloudProviders[i].id === id && !root.cloudProviders[i].configured)
+                  root.useCloudProvider(root.cloudProviders[i])
+            }
               errorText: root.errors["dictation.source"] || ""
               noticeText: root.sourceNotice
               onSourceRequested: function(next) { root.flipSource(next) }
@@ -1917,7 +1987,8 @@ Item {
               setupMode: root.setupMode
               setupView: root.setupView
               localEngine: root.localSetupEngine
-              cloudKeyEngine: root.cloudKeyEngine
+              // Each provider's settings sit under its row in the cloud card.
+              cloudKeyEngine: ""
               hiddenKeys: root.setupMode ? root.dictationKeys : []
               cloudCard: Component {
                 CloudSetupCard {
@@ -1926,9 +1997,16 @@ Item {
                   busy: cli.writing
                   pendingFlip: root.pendingCloudFlip
                   errorText: root.errors["dictation.cloud_engine"] || root.errors["whisper.remote_provider"] || ""
-                  copyNotice: root.copyToken === "key" ? root.copyNotice : ""
+                  copyNotice: root.copyNotice
+                  copyNoticeToken: root.copyToken
+                  errors: root.errors
+                  choicesFor: function(key) { return root.choicesOf(key) }
                   onUseRequested: function(provider) { root.useCloudProvider(provider) }
                   onCopyRequested: function(text, token) { root.copyNotice = ""; cli.copyText(text, token) }
+                  onSetRequested: function(key, value) { root.requestSet(key, value) }
+                  onUnsetRequested: function(key) { cli.unsetKey(key) }
+                  onEditorFocusChanged: function(active) { root.profileEditors = Math.max(0, root.profileEditors + (active ? 1 : -1)) }
+                  onRevealRequested: function(item) { form.reveal(item) }
                 }
               }
               keys: root.keys

@@ -47,6 +47,13 @@ Scenarios:
   daemonstopped  the daemon is stopped: no "Dictating:" line anywhere.
   cloudfallback  Cloud picked with no cloud engine: "Dictating: Local (...)".
   dictatingremote Cloud on the Groq remote preset: "Dictating: Cloud (Groq)".
+  providers      every cloud engine `info engines` reports is a row, in its
+                 order, and one this build lacks is not; presets and another
+                 server follow; model and streaming come from `info engines`
+                 where it reports them, else the engine's own keys.
+  providerswitch a provider's settings open and save without switching; one
+                 click on its row, Enter on a focused row, and the switcher
+                 beside the flipper each switch, and settings survive.
   livefellback   the daemon reports `fell_back` although the file has a cloud
                  engine: the line follows the daemon and says Local.
   notlive        status answers but its object is `live: false` (no daemon
@@ -109,6 +116,14 @@ SCENARIOS["livefellback"] = {"engine": "elevenlabs", "dictation": dict(BOTH, sou
                              "live_dictation": {"engine": "parakeet", "fell_back": True, "model": "parakeet-tdt-0.6b-v3"}}
 SCENARIOS["notlive"] = {"engine": "parakeet", "dictation": dict(BOTH), "live_dictation": {"live": False}}
 
+ALL_CLOUD = ["soniox", "deepgram", "xai", "assemblyai", "elevenlabs", "newcloud"]
+SCENARIOS["providers"] = {"engine": "parakeet", "cloud_engines": ALL_CLOUD, "uncompiled": ["xai"],
+                          "presets": ["groq", "openai", "together", "mistral"],
+                          "dictation": dict(BOTH, cloud_engine="deepgram"),
+                          "info_model_streaming": {"assemblyai": {"model": "universal-2", "streaming": False}}}
+SCENARIOS["providerswitch"] = {"engine": "parakeet", "cloud_engines": ALL_CLOUD,
+                               "dictation": dict(BOTH, cloud_engine="soniox")}
+
 PAYLOADS = {"setupcloud": {"setup": "cloud"}, "setuplocal": {"setup": "local"}}
 
 SET = ["config", "set"]
@@ -143,6 +158,9 @@ EXPECTED = {
     "dictatingremote": [],
     "livefellback": [],
     "notlive": [],
+    "providers": [],
+    "providerswitch": [SET + ["deepgram.model", "nova-2"], SET + ["dictation.cloud_engine", "deepgram"],
+                       SET + ["dictation.cloud_engine", "elevenlabs"], SET + ["dictation.cloud_engine", "deepgram"]],
 }
 
 # The dictation state each scenario must leave in the fake config.
@@ -241,7 +259,7 @@ def run(scenario, shell, evidence):
         problems.append("final [dictation] " + json.dumps(final.get("dictation")) + ", expected " + json.dumps(want))
     if scenario in ("oldcli", "firstrunlater") and final.get("dictation") is not None:
         problems.append("[dictation] written: " + json.dumps(final.get("dictation")))
-    if scenario == "cloudcard" and "keys/elevenlabs" not in copied_text:
+    if scenario == "cloudcard" and "keys/groq" not in copied_text:
         problems.append("Copy sent " + json.dumps(copied_text))
     if scenario == "profileslua":
         want_copy = ('o.bind("SUPER + CTRL + V", "Voxtype meeting (start)", "voxtype record start --profile meeting")\n'

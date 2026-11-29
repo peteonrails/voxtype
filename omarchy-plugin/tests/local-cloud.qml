@@ -71,6 +71,8 @@ Item {
           else if (s === "dictatingremote") tc.driveDictatingRemote()
           else if (s === "livefellback") tc.driveLiveFellBack()
           else if (s === "notlive") tc.driveNotLive()
+          else if (s === "providers") tc.driveProviders()
+          else if (s === "providerswitch") tc.driveProviderSwitch()
           else tc.check(false, "unknown scenario " + s)
         } catch (e) {
           if (tc.failure === "") tc.failure = String(e && e.message ? e.message : e)
@@ -168,6 +170,42 @@ Item {
 
     function sectionList() { return panel.sections.join(",") }
 
+    // A provider row's own switch, the path its click and Enter take.
+    function choose(id) {
+      var row = byName("provider:" + id)
+      check(row !== null && shown(row), "provider row " + id)
+      row.choose()
+    }
+
+    // The keys a provider's inline settings show.
+    function settingKeys(id) {
+      var box = byName("providerSettingsRows:" + id)
+      var out = []
+      function walk(item) {
+        if (!item) return
+        if (item.specKey !== undefined && item.spec !== undefined && shown(item)) out.push(String(item.specKey))
+        var kids = item.children || []
+        for (var i = 0; i < kids.length; i++) walk(kids[i])
+      }
+      if (box && shown(box)) walk(box)
+      return out
+    }
+
+    function setting(key) {
+      var hit = null
+      function walk(item) {
+        if (hit || !item) return
+        if (item.specKey !== undefined && String(item.specKey) === key && shown(item)) { hit = item; return }
+        var kids = item.children || []
+        for (var i = 0; i < kids.length; i++) walk(kids[i])
+      }
+      walk(byName("cloudSetupCard"))
+      check(hit !== null, "setting " + key)
+      return hit
+    }
+
+    function formKeys() { return panel.formTest.visibleKeys.map(function(s) { return String(s.key) }) }
+
     function factsLine() {
       var f = byName("runtimeFacts")
       return f && shown(f) ? String(f.line) : ""
@@ -241,7 +279,7 @@ Item {
     }
 
     // The cloud card lists the cloud engines and the remote presets, each
-    // with its key status; Use writes the cloud setup only.
+    // with its key status; a click on a row writes the cloud setup only.
     function driveCloudCard() {
       goEngine()
       click("setupTile:cloud")
@@ -252,39 +290,122 @@ Item {
             "presets and custom listed")
       check(text("providerKey:elevenlabs").indexOf("key from") === 0, "elevenlabs key: " + text("providerKey:elevenlabs"))
       check(text("providerKey:soniox").indexOf("no usable API key") === 0, "soniox key: " + text("providerKey:soniox"))
-      check(!isShown("useProvider:elevenlabs"), "no Use on the configured provider")
-      check(text("keyCommand").indexOf("keys/elevenlabs") !== -1, "key command: " + text("keyCommand"))
+      check(isShown("providerCurrent:elevenlabs"), "elevenlabs marked current")
+      // A usable key needs no Add key; a missing one offers it.
+      check(!isShown("addKey:elevenlabs") && isShown("addKey:soniox"), "Add key only where the key is missing")
+      check(byName("addKey:soniox").text === "Add key", "Add key label")
+      press("addKey:soniox")
+      waitFor(function() { return isShown("keyHelp:soniox") }, "soniox key help")
+      check(!isShown("keyCommand:soniox"), "Soniox takes its key from its settings, not a key file")
+      // The current provider's settings are under its row, not in the form.
+      check(isShown("providerSettingsRows:elevenlabs") && settingKeys("elevenlabs").indexOf("elevenlabs.model") !== -1,
+            "elevenlabs settings inline: " + settingKeys("elevenlabs"))
+      check(formKeys().indexOf("elevenlabs.model") === -1, "not repeated in the form: " + formKeys())
       shot("cloud-card")
 
-      press("copyKeyCommand")
-      waitFor(function() { return panel.copyNotice === "Copied to the clipboard." }, "copied: " + panel.copyNotice)
-
-      press("useProvider:remote:groq")
+      choose("remote:groq")
       waitFor(function() { return panel.cloudEngine === "remote" && panel.valueOf("whisper.remote_provider") === "groq" },
               "groq preset in use")
       settle()
-      check(panel.dictationSource === "local", "Use does not flip: " + panel.dictationSource)
+      check(panel.dictationSource === "local", "a pick does not flip: " + panel.dictationSource)
       // whisper.remote_provider is not a live key.
       check(panel.restartNeeded, "the preset asks for a restart")
-      check(text("keyCommand").indexOf("keys/groq") !== -1, "groq key command: " + text("keyCommand"))
-      // Whisper's remote rows belong to the cloud setup, its model to the local one.
-      var rows = panel.formTest.visibleKeys.map(function(s) { return String(s.key) })
-      check(rows.indexOf("whisper.remote_endpoint") !== -1, "remote rows shown: " + rows)
-      check(rows.indexOf("whisper.model") === -1 && rows.indexOf("dictation.source") === -1, "no local or flipper rows: " + rows)
+      check(isShown("addKey:remote:groq") && byName("addKey:remote:groq").text === "Key", "unknown key status: Key")
+      press("addKey:remote:groq")
+      waitFor(function() { return text("keyCommand:remote:groq").indexOf("keys/groq") !== -1 }, "groq key command")
+      press("copyKeyCommand:remote:groq")
+      waitFor(function() { return panel.copyNotice === "Copied to the clipboard." }, "copied: " + panel.copyNotice)
+      // Whisper's remote rows belong to the preset, inline; the local Whisper
+      // model is not among them.
+      var remote = settingKeys("remote:groq")
+      check(remote.indexOf("whisper.remote_endpoint") !== -1 && remote.indexOf("whisper.model") === -1,
+            "remote settings inline: " + remote)
+      check(formKeys().indexOf("whisper.remote_endpoint") === -1 && formKeys().indexOf("dictation.source") === -1,
+            "no remote or flipper rows in the form: " + formKeys())
       shot("cloud-card-groq")
 
-      press("useProvider:remote")
+      choose("remote")
       waitFor(function() { return panel.cloudEngine === "remote" && panel.valueOf("whisper.remote_provider") === "" },
               "custom remote")
       settle()
-      press("useProvider:soniox")
+      choose("soniox")
       waitFor(function() { return panel.cloudEngine === "soniox" }, "soniox in use")
       settle()
       check(panel.dictationSource === "local", "still local")
       panel.setupView = "local"
       wait(200)
-      rows = panel.formTest.visibleKeys.map(function(s) { return String(s.key) })
-      check(rows.indexOf("soniox.model") === -1, "cloud rows not in the local view: " + rows)
+      check(formKeys().indexOf("soniox.model") === -1, "cloud rows not in the local view: " + formKeys())
+    }
+
+    // Every cloud engine `info engines` reports is a row, in its order; one
+    // this build lacks is not. Model and streaming come from `info engines`
+    // where it reports them, else the engine's own keys.
+    function driveProviders() {
+      goEngine()
+      click("setupTile:cloud")
+      waitFor(function() { return isShown("cloudSetupCard") }, "cloud card")
+      var ids = panel.cloudProviders.map(function(p) { return p.id })
+      check(JSON.stringify(ids) === JSON.stringify(["soniox", "deepgram", "assemblyai", "elevenlabs", "newcloud",
+                                                    "remote:groq", "remote:openai", "remote:together", "remote:mistral", "remote"]),
+            "rows: " + JSON.stringify(ids))
+      for (var i = 0; i < ids.length; i++) check(isShown("provider:" + ids[i]), "row shown: " + ids[i])
+      check(byName("provider:xai") === null, "an engine this build lacks has no row")
+      check(text("providerFacts:deepgram") === "nova-3  ·  streaming: text appears while you speak",
+            "deepgram facts: " + text("providerFacts:deepgram"))
+      check(text("providerFacts:elevenlabs") === "scribe_v2  ·  batch: text arrives when you stop",
+            "elevenlabs facts: " + text("providerFacts:elevenlabs"))
+      check(text("providerFacts:assemblyai") === "universal-2  ·  batch: text arrives when you stop",
+            "assemblyai facts from info engines: " + text("providerFacts:assemblyai"))
+      check(text("providerFacts:newcloud") === "nc-1", "no guessed streaming: " + text("providerFacts:newcloud"))
+      check(text("setupTitle:cloud") === "Deepgram", "deepgram configured: " + text("setupTitle:cloud"))
+      shot("providers")
+    }
+
+    // One click, Enter, or the switcher beside the flipper switches the
+    // provider; each keeps its own settings.
+    function driveProviderSwitch() {
+      goEngine()
+      click("setupTile:cloud")
+      waitFor(function() { return isShown("cloudSetupCard") }, "cloud card")
+      // A provider's settings open without switching to it.
+      press("providerSettings:deepgram")
+      waitFor(function() { return isShown("providerSettingsRows:deepgram") }, "deepgram settings opened")
+      check(panel.cloudEngine === "soniox", "opening settings writes nothing")
+      setting("deepgram.model").apply("nova-2")
+      waitFor(function() { return panel.valueOf("deepgram.model") === "nova-2" }, "deepgram model set")
+      settle()
+      check(panel.cloudEngine === "soniox", "a setting is not a switch")
+
+      // One real click on the row.
+      panel.formTest.reveal(byName("provider:deepgram"))
+      click("provider:deepgram")
+      waitFor(function() { return panel.cloudEngine === "deepgram" }, "deepgram by click")
+      settle()
+      check(isShown("providerCurrent:deepgram") && !isShown("providerCurrent:soniox"), "current moved")
+      check(text("providerFacts:deepgram").indexOf("nova-2") === 0, "its setting kept: " + text("providerFacts:deepgram"))
+      shot("provider-switched")
+
+      // Enter on a focused row.
+      // Offscreen, the window has to be made active for focus to land.
+      panel.renderTest.Window.window.requestActivate()
+      waitFor(function() { return panel.renderTest.Window.active }, "window active")
+      byName("provider:elevenlabs").forceActiveFocus()
+      waitFor(function() { return byName("provider:elevenlabs").activeFocus }, "row focused")
+      keyClick(Qt.Key_Return)
+      waitFor(function() { return panel.cloudEngine === "elevenlabs" }, "elevenlabs by Enter")
+      settle()
+
+      // The switcher beside the flipper, without opening the setup.
+      panel.setupView = "local"
+      wait(200)
+      check(!isShown("cloudSetupCard"), "setup closed")
+      var switcher = byName("providerSwitcher")
+      check(shown(switcher) && switcher.value === "elevenlabs", "switcher shows the current provider: " + switcher.value)
+      switcher.changed("deepgram")
+      waitFor(function() { return panel.cloudEngine === "deepgram" }, "deepgram by the switcher")
+      settle()
+      check(panel.valueOf("deepgram.model") === "nova-2", "deepgram's setting survived the round trip")
+      check(panel.dictationSource === "local", "switching providers never flips the source")
     }
 
     // A config from before 1.4.0 (no [dictation]): Local in use, Cloud not set
@@ -304,7 +425,7 @@ Item {
       check(panel.dictationSource === "local", "nothing written yet")
       shot("old-config-cloud-prompt")
 
-      press("useProvider:elevenlabs")
+      choose("elevenlabs")
       waitFor(function() { return panel.dictationSource === "cloud" && panel.cloudEngine === "elevenlabs" },
               "elevenlabs set up and in use")
       settle()
@@ -449,7 +570,7 @@ Item {
       waitFor(function() { return !firstRunShown() && isShown("cloudSetupCard") }, "cloud card")
       check(panel.pendingCloudFlip, "provider pick will flip")
       shot("first-run-cloud")
-      press("useProvider:elevenlabs")
+      choose("elevenlabs")
       waitFor(function() { return panel.dictationSource === "cloud" && panel.cloudEngine === "elevenlabs" }, "cloud in use")
       settle()
     }
