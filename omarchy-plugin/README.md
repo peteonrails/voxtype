@@ -637,6 +637,17 @@ setup keeping Cloud in use, the cloud providers and presets, a config with no
 `[dictation]` table, a voxtype without it, profile create, edit, rename and
 delete, and the first-run page's download, cloud, failure and later paths.
 
+### History error test
+
+```bash
+python3 omarchy-plugin/tests/test-history-error-clear.py
+```
+
+Runs the real History window offscreen against a scripted client whose
+first requests fail like a voxtype without `history`. Checks that the red
+error line clears once the CLI answers, that an action's own error survives a
+background read, and that the next open starts clean.
+
 ### CLI failure and section refresh tests
 
 ```bash
