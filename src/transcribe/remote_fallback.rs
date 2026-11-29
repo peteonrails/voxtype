@@ -135,6 +135,7 @@ impl RemoteFallbackTranscriber {
                 return Err(failure);
             }
         };
+        let result = local(transcriber.as_ref())?;
         if !self.in_outage.swap(true, Ordering::SeqCst) {
             (self.notify)(
                 "Voxtype: remote transcription unreachable",
@@ -145,7 +146,7 @@ impl RemoteFallbackTranscriber {
                 ),
             );
         }
-        local(transcriber.as_ref())
+        Ok(result)
     }
 }
 
@@ -184,7 +185,7 @@ impl Transcriber for RemoteFallbackTranscriber {
             vocabulary.clear();
             vocabulary.extend_from_slice(terms);
         }
-        if let Ok(slot) = self.local.lock() {
+        if let Ok(slot) = self.local.try_lock() {
             if let Some(local) = slot.as_ref() {
                 local.set_vocabulary(terms);
             }
