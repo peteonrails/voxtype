@@ -1651,7 +1651,7 @@ remote_endpoint = "https://api.openai.com"
 
 The request path appended to `remote_endpoint`. The defaults match the OpenAI API, which most compatible servers implement. A stock whisper.cpp `server` does not: it only serves `/inference`, so a request to the default path returns 404.
 
-When this option is set, the same path is used for both transcription and translation, since servers with a custom path generally do not split the two. A leading `/` is added if you omit it.
+When this option is set, the same path is used for both transcription and translation, since servers with a custom path generally do not split the two. Note that `remote_path` controls URL routing only: Voxtype sends the same multipart fields either way, so with stock `whisper-server` (`remote_path = "/inference"`), translation requires starting the server with `--translate` and a translation-capable model. A leading `/` is added if you omit it.
 
 **Example:**
 ```toml
@@ -6646,14 +6646,15 @@ Offload transcription to a GPU server on your local network:
 backend = "remote"
 language = "en"
 
-# Your whisper.cpp server
+# Your whisper.cpp server (stock whisper-server listens on /inference)
 remote_endpoint = "http://192.168.1.100:8080"
+remote_path = "/inference"
 remote_timeout_secs = 30
 ```
 
 On your GPU server, run whisper.cpp server:
 ```bash
-./server -m models/ggml-large-v3-turbo.bin --host 0.0.0.0 --port 8080
+./build/bin/whisper-server -m models/ggml-large-v3-turbo.bin --host 0.0.0.0 --port 8080
 ```
 
 ### Remote Transcription (OpenAI Cloud)
