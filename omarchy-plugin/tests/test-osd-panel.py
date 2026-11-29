@@ -100,7 +100,8 @@ def actions(calls):
             out.append(c)
         elif c[:1] == ["systemctl"] and c[1:3] != ["--user", "show"]:
             out.append(c)
-        elif c[:1] == ["setup"] and c[:2] not in (["setup", "osd"], ["setup", "migrate"], ["setup", "omarchy"]):
+        elif c[:1] == ["setup"] and c[:2] not in (["setup", "osd"], ["setup", "migrate"], ["setup", "omarchy"]) \
+                and c != ["setup", "first-run", "--json"]:
             out.append(c)
         elif c[:2] == ["setup", "migrate"] and c != ["setup", "migrate", "--json"]:
             out.append(c)
