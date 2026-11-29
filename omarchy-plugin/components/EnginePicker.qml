@@ -23,10 +23,10 @@ Item {
   // binary was not built with cannot be selected.
   property var engineAvailability: ({})
 
+  property string heading: "TRANSCRIPTION ENGINE"
+  property string configuredLabel: "Configured: "
+  property string description: "Browse models without changing your configuration. Download adds weights only. GGUF Use saves the selected model and engine together; other engines can select models while configured. Restart separately to apply."
   property string errorText: ""
-  // errorText is from switching to an engine with no model, not from a model
-  // pick, so the summary names the engine.
-  property bool errorIsSwitch: false
   property bool showDetails: false
   property bool downloadBusy: false
   onErrorTextChanged: showDetails = false
@@ -87,10 +87,10 @@ Item {
           width: parent.width - engineDropdown.width - Style.spacing.controlGap
           spacing: Style.spacing.xxs
 
-          PanelSectionHeader { text: "TRANSCRIPTION ENGINE" }
+          PanelSectionHeader { text: root.heading }
 
           Text {
-            text: "Configured: " + (root.activeEngine || "unknown")
+            text: root.configuredLabel + (root.activeEngine || "unknown")
             color: ShellTheme.Color.foreground
             font.family: Style.font.family
             font.pixelSize: Style.font.title
@@ -99,7 +99,7 @@ Item {
 
           Text {
             width: parent.width
-            text: "Browse an engine without changing your configuration. Download adds weights only. Use saves the engine together with the model you pick, or on its own for an engine with no model to download. Restart separately to apply."
+            text: root.description
             color: root.dim
             font.family: Style.font.family
             font.pixelSize: Style.font.caption
@@ -129,13 +129,9 @@ Item {
       }
 
       Text {
-        objectName: "engineErrorText"
         visible: root.errorText !== ""
         width: parent.width
-        text: root.showDetails ? root.errorText
-          : root.errorIsSwitch
-            ? "Could not switch to this engine. Configuration unchanged. Check details, then retry or choose another engine."
-            : "Could not use this model. Configuration unchanged. Check details, then retry or choose another installed model."
+        text: root.showDetails ? root.errorText : "Could not use this model. Configuration unchanged. Check details, then retry or choose another installed model."
         color: ShellTheme.Color.urgent
         font.family: Style.font.family
         font.pixelSize: Style.font.caption

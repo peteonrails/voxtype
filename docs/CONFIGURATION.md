@@ -197,6 +197,126 @@ new engine to take effect.
 - See [MOONSHINE.md](MOONSHINE.md) for detailed Moonshine setup instructions
 - See [DEEPGRAM.md](DEEPGRAM.md) for Deepgram credentials, privacy, and request behavior
 - Cohere Transcribe is the largest model voxtype ships (~3 GB int8); use `voxtype setup model` to download it
+- With a `[dictation]` table, `engine` follows the local or cloud setup in use. See [\[dictation\]](#dictation).
+
+---
+
+## [dictation]
+
+One local setup and one cloud setup, and a flipper that picks the one plain
+dictation uses. The settings surfaces label them **Local** and **Cloud**.
+
+```toml
+[dictation]
+source = "local"           # "local" or "cloud"
+local_engine = "parakeet"  # its model and settings stay in [parakeet]
+cloud_engine = "soniox"    # its settings stay in [soniox]
+```
+
+A config without `[dictation]` keeps using the `engine` key exactly as before.
+
+### source
+
+**Type:** String (`local` or `cloud`)
+**Default:** the source of the `engine` key: `cloud` for a cloud engine or
+`[whisper] mode = "remote"`, otherwise `local`
+**Live:** yes. A running daemon reads it again before each recording.
+
+Which setup plain dictation uses. Local transcribes on this machine. Cloud
+sends the audio to the cloud engine's provider.
+
+A source never falls back to the other one:
+
+- `source = "cloud"` with no cloud engine keeps dictating locally. The daemon
+  posts a notice and `voxtype status --extended` reports it.
+- `source = "local"` with only a cloud engine configured runs local Whisper,
+  which then asks for a model. It never sends audio to the cloud engine.
+
+### local_engine
+
+**Type:** String
+**Values:** an engine that runs on this machine: `whisper`, `parakeet`,
+`moonshine`, `sensevoice`, `paraformer`, `dolphin`, `omnilingual`, `cohere`,
+`gguf`, `openvino`
+**Default:** the `engine` key when that engine is local
+
+### cloud_engine
+
+**Type:** String
+**Values:** a cloud engine (`soniox`, and any other cloud engine this build
+has: `voxtype config schema --json` lists them), or `remote` for Whisper's
+OpenAI-compatible remote mode, which uses the `[whisper]` remote settings
+(`remote_endpoint`, `remote_model`, `remote_api_key`)
+**Default:** the `engine` key when that engine is a cloud engine, or remote
+Whisper
+
+`local_engine = "whisper"` and `cloud_engine = "remote"` share the `[whisper]`
+table: Local runs Whisper locally (or through whisper-cli with
+`mode = "cli"`), Cloud runs it against the remote server.
+
+### Resolution
+
+Highest first:
+
+1. A profile's `engine` (`voxtype record start --profile <name>`), see
+   [profiles](#profiles).
+2. `source`, which picks `local_engine` or `cloud_engine`.
+3. The `engine` key.
+
+### Writing these keys
+
+```bash
+voxtype config set dictation.source cloud
+voxtype config set dictation.cloud_engine soniox
+voxtype config set dictation.local_engine parakeet
+```
+
+- `local_engine` refuses a cloud engine and `cloud_engine` refuses a local
+  one. An engine this binary was built without is refused too.
+- The first write fills in the setup the `engine` key described, so flipping
+  to Cloud and back returns to the engine you had.
+- After each write, `engine` is rewritten to the engine now in use, so an
+  older voxtype reading the file still finds the active engine.
+- `voxtype config set engine <name>`, the engine page of `voxtype configure`
+  and the model pickers make that engine its source's engine and move the
+  flipper to that source, when the file has a `[dictation]` table.
+- `source = "cloud"` with no cloud engine is written, with a warning.
+
+### Switching without a restart
+
+The daemon keeps both setups ready. A cloud setup holds no model, and the
+local model follows `on_demand_loading` as before. Before each recording the
+daemon reads `[dictation]` again when config.toml has changed, so a flip, or a
+newly chosen engine, applies to the next dictation. When `--source`,
+`--local-engine`, `--cloud-engine` or `--engine` chose the setups, the file's
+`[dictation]` table applies after a restart. `VOXTYPE_DICTATION_SOURCE`,
+`VOXTYPE_LOCAL_ENGINE`, `VOXTYPE_CLOUD_ENGINE` and `VOXTYPE_ENGINE` keep
+winning over the file for as long as they are set.
+
+### CLI and environment
+
+| Config key | CLI flag | Environment variable |
+|---|---|---|
+| `dictation.source` | `--source local\|cloud` | `VOXTYPE_DICTATION_SOURCE` |
+| `dictation.local_engine` | `--local-engine ENGINE` | `VOXTYPE_LOCAL_ENGINE` |
+| `dictation.cloud_engine` | `--cloud-engine ENGINE` | `VOXTYPE_CLOUD_ENGINE` |
+
+`--engine` and `VOXTYPE_ENGINE` name one engine outright: it becomes its
+source's engine and the source follows it, so they win over `--source`.
+
+### Status
+
+`voxtype status --format json --extended` reports the setups:
+
+```json
+"dictation": {"source": "cloud", "engine": "soniox",
+              "local_engine": "parakeet", "cloud_engine": "soniox",
+              "needs_choice": false}
+```
+
+`engine` is what plain dictation runs now. `needs_choice` is true when there
+is no local model on disk and no cloud engine (see
+`voxtype setup first-run`). The tooltip gains a `Source:` line.
 
 ---
 
@@ -4009,7 +4129,7 @@ Make it executable: `chmod +x ~/.config/voxtype/lm-studio-cleanup.sh`
 
 ## [profiles.*]
 
-Named profiles for context-specific settings. Profiles allow you to define vocabulary, post-processing commands, and output modes for different use cases, selectable at recording time via `--profile`.
+Named profiles for context-specific settings. Profiles allow you to define the engine, model, language and streaming, vocabulary, post-processing commands, and output modes for different use cases, selectable at recording time via `--profile`.
 
 ### Defining Profiles
 
@@ -4033,6 +4153,51 @@ post_process_timeout_ms = 45000
 ```
 
 ### Profile Options
+
+#### engine
+
+**Type:** String
+**Default:** None (plain dictation's setup, from `[dictation] source`)
+**Required:** No
+
+The setup or engine this profile dictates with:
+
+- `local` or `cloud`: that setup, with its own engine and settings, whatever
+  the flipper says. A second hotkey can dictate with the other setup.
+- An engine name (`parakeet`, `whisper`, `soniox`, ...) or `remote`: that
+  engine, with the settings in its own table.
+
+A `cloud` profile with no cloud engine configured is reported once and the
+recording uses plain dictation's setup.
+
+#### model
+
+**Type:** String
+**Default:** None (the engine's configured model)
+**Required:** No
+
+The model for this profile's engine. Without `engine`, a model selects the
+engine that owns it, as `--model` does: `model = "large-v3-turbo"` dictates
+with Whisper. On remote Whisper it sets the remote model.
+
+#### language
+
+**Type:** String
+**Default:** None (the engine's configured language)
+**Required:** No
+
+The language for this profile's engine, as `--language` takes it (`en`, `cs`,
+`auto`, ...). An engine whose model decides its language ignores it, with a
+warning in the log.
+
+#### streaming
+
+**Type:** Boolean
+**Default:** None (the engine's own `streaming`)
+**Required:** No
+
+Turn streaming on or off for this profile's engine. Engines without a
+streaming mode ignore it, with a warning in the log.
 
 #### vocabulary.terms
 
@@ -4113,6 +4278,38 @@ voxtype record toggle --profile code
 - Options not specified in a profile inherit from the main config
 - Unknown profile names log a warning and use default settings
 - Profiles have no effect on `record stop` or `record cancel`
+- The engine, model, language and streaming come from the profile named at
+  `record start` (or held as a profile modifier); a profile named only at
+  `record stop` changes the text handling, not the engine
+- The daemon keeps each profile's setup ready after its first use, so
+  switching between profile hotkeys reloads nothing. Only the most recently
+  used profile keeps a second local model loaded; with `on_demand_loading`
+  the model is loaded for each recording as usual
+- A profile that keeps its model loaded loads it in the background the first
+  time it is used, and that recording waits for it. Its first recording is
+  transcribed in one pass even when the profile streams
+
+### Example: two languages, two hotkeys (#519)
+
+```toml
+[profiles.en]
+engine = "parakeet"
+model = "parakeet-unified-en-0.6b"
+streaming = true
+
+[profiles.cs]
+engine = "whisper"
+model = "medium"
+language = "cs"
+
+[profiles.cloud]
+engine = "cloud"
+```
+
+```bash
+voxtype record toggle --profile en
+voxtype record toggle --profile cs
+```
 
 ### Example
 
@@ -5933,7 +6130,10 @@ Any config file setting can be overridden via environment variable. These are ap
 | Variable | Type | Config equivalent |
 |----------|------|-------------------|
 | `VOXTYPE_MODEL` | string | `whisper.model` |
-| `VOXTYPE_ENGINE` | string | `engine` |
+| `VOXTYPE_ENGINE` | string | `engine` (also moves `[dictation] source` to that engine's source) |
+| `VOXTYPE_DICTATION_SOURCE` | string | `dictation.source` |
+| `VOXTYPE_LOCAL_ENGINE` | string | `dictation.local_engine` |
+| `VOXTYPE_CLOUD_ENGINE` | string | `dictation.cloud_engine` |
 | `VOXTYPE_LANGUAGE` | string | the active engine's language (`whisper.language`, `cohere.language`, `gguf.language`, `sensevoice.language`, `openvino.language` or `soniox.language_hints`) |
 | `VOXTYPE_TRANSLATE` | bool | `whisper.translate` |
 | `VOXTYPE_THREADS` | integer | `whisper.threads` |

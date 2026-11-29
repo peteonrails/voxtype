@@ -366,6 +366,20 @@ impl ModelManager {
         self.get_transcriber(model)
     }
 
+    /// Keep a primary-model transcriber that was loaded elsewhere (in the
+    /// background, when a dictation setup was first chosen), so the next
+    /// recording finds it loaded.
+    pub fn adopt_primary(&mut self, transcriber: Arc<dyn Transcriber>) {
+        self.loaded_models.insert(
+            self.config.model.clone(),
+            LoadedModel {
+                transcriber,
+                last_used: Instant::now(),
+                is_primary: true,
+            },
+        );
+    }
+
     /// Register an already-constructed transcriber as a cached model, so
     /// tests can exercise cache lifecycle paths without a real model file
     /// on disk.

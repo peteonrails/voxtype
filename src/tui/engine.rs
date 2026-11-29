@@ -962,6 +962,7 @@ impl EngineState {
         }
         // Active engine at root.
         ed.set_string("", "engine", &self.engine);
+        crate::config_set::sync_dictation_to_engine(ed, &self.engine);
 
         let f = &self.fields;
 

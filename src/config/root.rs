@@ -161,6 +161,11 @@ pub struct Config {
     /// Use with: `voxtype record start --profile slack`
     #[serde(default)]
     pub profiles: HashMap<String, Profile>,
+
+    /// The local and cloud setups and the flipper between them. Absent in
+    /// configs written before 1.4.0, which keep using `engine`.
+    #[serde(default)]
+    pub dictation: super::DictationConfig,
 }
 
 /// Tray preferences are retained on all platforms; runtime support is Linux-only.
@@ -247,6 +252,7 @@ impl Default for Config {
             history: super::HistoryConfig::default(),
             state_file: default_state_file(),
             profiles: HashMap::new(),
+            dictation: super::DictationConfig::default(),
         }
     }
 }

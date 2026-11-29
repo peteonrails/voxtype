@@ -46,6 +46,31 @@ fn misplaced_sections(contents: &str) -> Vec<(String, String)> {
         .collect()
 }
 
+/// `VOXTYPE_DICTATION_SOURCE`, `VOXTYPE_LOCAL_ENGINE` and
+/// `VOXTYPE_CLOUD_ENGINE`. A value that does not fit is warned about and
+/// ignored, like the other environment variables.
+fn apply_dictation_env(config: &mut Config) {
+    use super::DictationSource;
+    for (var, source) in [
+        ("VOXTYPE_LOCAL_ENGINE", DictationSource::Local),
+        ("VOXTYPE_CLOUD_ENGINE", DictationSource::Cloud),
+    ] {
+        if let Ok(name) = std::env::var(var) {
+            if let Err(why) = config.set_setup_engine(source, &name) {
+                tracing::warn!("{var} is ignored: {why}");
+            }
+        }
+    }
+    if let Ok(value) = std::env::var("VOXTYPE_DICTATION_SOURCE") {
+        match value.parse::<DictationSource>() {
+            Ok(source) => config.set_dictation_source(source),
+            Err(_) => tracing::warn!(
+                "VOXTYPE_DICTATION_SOURCE is ignored: '{value}' is not local or cloud"
+            ),
+        }
+    }
+}
+
 pub fn load_config(path: Option<&Path>) -> Result<Config, VoxtypeError> {
     // Start with defaults
     let mut config = Config::default();
@@ -144,6 +169,11 @@ pub fn load_config(path: Option<&Path>) -> Result<Config, VoxtypeError> {
         tracing::debug!("No config file found at user or system path, using built-in defaults");
     }
 
+    // Which setup the file says plain dictation uses, before the
+    // environment and the flags can move it.
+    config.resolve_dictation();
+    apply_dictation_env(&mut config);
+
     if let Ok(value) = std::env::var("VOXTYPE_TRAY_ENABLED") {
         config.tray.enabled = parse_bool_env(&value);
     }
@@ -213,7 +243,7 @@ pub fn load_config(path: Option<&Path>) -> Result<Config, VoxtypeError> {
     }
     if let Ok(engine) = std::env::var("VOXTYPE_ENGINE") {
         match engine.parse::<TranscriptionEngine>() {
-            Ok(e) => config.engine = e,
+            Ok(e) => config.select_engine(e),
             Err(_) => tracing::warn!("Unknown VOXTYPE_ENGINE value: {}", engine),
         }
     }

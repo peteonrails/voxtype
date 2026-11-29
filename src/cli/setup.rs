@@ -304,6 +304,44 @@ pub enum SetupAction {
         compositor_type: CompositorType,
     },
 
+    /// Choose how to transcribe on a machine with no model: download one or use the cloud
+    #[command(long_about = "\
+        Choose how to transcribe on a machine with no model.\n\n\
+        Installing voxtype downloads no model. Until there is a local model or \
+        a cloud engine, the daemon offers the same choice in a notification: \
+        download the recommended model for this machine, or use the cloud.\n\n\
+        With no option, prints that state: whether a choice is needed, and \
+        the recommended model with its size and the reason for it. Parakeet \
+        Ultra when this build runs Parakeet GGUF models and your dictation \
+        language is one of its 25, otherwise a Whisper model sized to this \
+        CPU or GPU.\n\n\
+        --download downloads the recommended model and makes it the local \
+        setup ([dictation] local_engine and its model), with dictation on \
+        Local. The running daemon picks it up for the next dictation.\n\n\
+        Examples:\n  \
+        voxtype setup first-run\n  \
+        voxtype setup first-run --json\n  \
+        voxtype setup first-run --download\n  \
+        voxtype setup first-run --download --progress-format json")]
+    FirstRun {
+        /// Print the state as JSON: needs_choice, local_model_ready,
+        /// cloud_configured, recommended {engine, model, download_bytes, reason}
+        #[arg(long, conflicts_with = "download")]
+        json: bool,
+
+        /// Download the recommended model and make it the local setup
+        #[arg(long)]
+        download: bool,
+
+        /// Download progress: human, or json for NDJSON events on stdout
+        /// (the same events as `voxtype setup --download --progress-format json`)
+        #[arg(
+            long,
+            value_name = "FORMAT",
+            value_parser = clap::builder::PossibleValuesParser::new(super::PROGRESS_FORMATS),
+        )]
+        progress_format: Option<String>,
+    },
     /// Show, accept or decline model upgrade offers (ONNX to GGUF, Parakeet Ultra)
     #[command(long_about = "\
         Show, accept or decline model upgrade offers\n\n\

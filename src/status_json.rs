@@ -51,6 +51,117 @@ pub struct ExtendedStatusInfo {
     pub model_upgrade: Option<UpgradeStatus>,
     /// The OSD frontend in use: `quickshell`, `gtk4`, `native` or `none`.
     pub osd_frontend_active: String,
+    /// The Local/Cloud setups. `None` leaves the key out (tests that pin
+    /// the older shape).
+    pub dictation: Option<DictationStatus>,
+}
+
+/// Runtime-directory file where a running daemon publishes the setup plain
+/// dictation uses, as it resolved it (flags, environment and config file
+/// together), so `status --extended` reports what the daemon does rather
+/// than what config.toml alone says.
+pub const DICTATION_STATUS_FILE: &str = "dictation_status.json";
+
+/// The `dictation` object of extended status: which source plain
+/// dictation uses and the engine of each setup.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct DictationStatus {
+    /// `local` or `cloud`: what the switch says.
+    pub source: String,
+    /// The engine plain dictation runs now (`remote` for Whisper's remote
+    /// mode). With `fell_back`, the local engine.
+    pub engine: String,
+    /// The model of that engine (the remote model for `remote`).
+    #[serde(default)]
+    pub model: String,
+    /// `null` when that setup has no engine.
+    pub local_engine: Option<String>,
+    pub cloud_engine: Option<String>,
+    /// Cloud is selected but has no engine, so dictation runs locally.
+    #[serde(default)]
+    pub fell_back: bool,
+    /// No local model on disk and no cloud engine: settings surfaces show
+    /// the first-run choice (`voxtype setup first-run`).
+    pub needs_choice: bool,
+    /// Reported by the running daemon (true), or worked out from the
+    /// config file because no daemon is running (false).
+    #[serde(default)]
+    pub live: bool,
+}
+
+impl DictationStatus {
+    /// The setup `config` resolves to, as a daemon started with it would
+    /// run it. `live` is false; the daemon's own report sets it.
+    pub fn from_config(config: &config::Config) -> Self {
+        use config::{DictationSource, SetupEngine};
+        let engine = config.legacy_setup_engine();
+        let model = match engine {
+            SetupEngine::Remote => config.whisper.remote_model.clone().unwrap_or_default(),
+            SetupEngine::Engine(_) => config.model_name().to_string(),
+        };
+        let cloud_configured = config.setup_configured(DictationSource::Cloud);
+        Self {
+            source: config.dictation_source().name().to_string(),
+            engine: engine.name().to_string(),
+            model,
+            local_engine: config
+                .setup_engine(DictationSource::Local)
+                .map(|e| e.name().to_string()),
+            cloud_engine: config
+                .setup_engine(DictationSource::Cloud)
+                .map(|e| e.name().to_string()),
+            fell_back: config.dictation_source() == DictationSource::Cloud && !cloud_configured,
+            needs_choice: !cloud_configured && !crate::first_run::local_model_ready(config),
+            live: false,
+        }
+    }
+
+    /// Write the running daemon's setup for `status --extended`. Atomic, so
+    /// a reader never sees half a file.
+    pub fn publish(&self, runtime_dir: &std::path::Path) -> std::io::Result<()> {
+        let path = runtime_dir.join(DICTATION_STATUS_FILE);
+        let tmp = runtime_dir.join(format!("{DICTATION_STATUS_FILE}.tmp"));
+        std::fs::write(&tmp, serde_json::to_vec(self)?)?;
+        std::fs::rename(tmp, path)
+    }
+
+    /// The running daemon's report, if it published one.
+    pub fn read_live(runtime_dir: &std::path::Path) -> Option<Self> {
+        let text = std::fs::read_to_string(runtime_dir.join(DICTATION_STATUS_FILE)).ok()?;
+        let mut status: Self = serde_json::from_str(&text).ok()?;
+        status.live = true;
+        Some(status)
+    }
+
+    /// What `status --extended` reports: the daemon's own report while one
+    /// runs, else the setup the config file resolves to. A daemon that
+    /// predates the report also gets the config file's answer, with
+    /// `live: false`.
+    pub fn current(
+        file_config: &config::Config,
+        runtime_dir: &std::path::Path,
+        daemon_alive: bool,
+    ) -> Self {
+        daemon_alive
+            .then(|| Self::read_live(runtime_dir))
+            .flatten()
+            .unwrap_or_else(|| Self::from_config(file_config))
+    }
+
+    /// One tooltip line: "Source: Cloud (soniox)", or that the cloud is
+    /// selected without an engine.
+    fn tooltip_line(&self) -> String {
+        let label = if self.source == "cloud" {
+            "Cloud"
+        } else {
+            "Local"
+        };
+        if self.fell_back {
+            format!("Source: {label} (not set up, dictating locally)")
+        } else {
+            format!("Source: {label} ({})", self.engine)
+        }
+    }
 }
 
 /// Meeting-mode status, surfaced in extended JSON output so external
@@ -106,15 +217,34 @@ impl ExtendedStatusInfo {
             backend,
             model_upgrade: model_upgrade_for(config),
             osd_frontend_active: osd_frontend_active(config, inv.daemon_pid.is_some()),
+            dictation: Some(DictationStatus::current(
+                config,
+                &config::Config::runtime_dir(),
+                inv.daemon_pid.is_some(),
+            )),
         }
     }
 
     /// Recompute the upgrade object, for `status --follow` after an offer
     /// was accepted, declined or cleaned up.
     pub fn refresh_model_upgrade(&mut self, config: &config::Config) {
+        let alive = crate::daemon_status::is_daemon_running();
         self.model_upgrade = model_upgrade_for(config);
-        self.osd_frontend_active =
-            osd_frontend_active(config, crate::daemon_status::is_daemon_running());
+        self.osd_frontend_active = osd_frontend_active(config, alive);
+        self.refresh_dictation(config, alive);
+    }
+
+    /// Re-read the dictation setup, for `status --follow` after a flip.
+    /// Returns whether it changed.
+    pub fn refresh_dictation(&mut self, config: &config::Config, daemon_alive: bool) -> bool {
+        let next = Some(DictationStatus::current(
+            config,
+            &config::Config::runtime_dir(),
+            daemon_alive,
+        ));
+        let changed = next != self.dictation;
+        self.dictation = next;
+        changed
     }
 }
 
@@ -328,6 +458,10 @@ pub fn format_state_json(
                 "{}\nModel: {}\nDevice: {}\nBackend: {}",
                 base_tooltip, info.model, info.device, info.backend
             );
+            if let Some(dictation) = &info.dictation {
+                tooltip.push('\n');
+                tooltip.push_str(&dictation.tooltip_line());
+            }
             if info
                 .model_upgrade
                 .as_ref()
@@ -353,6 +487,11 @@ pub fn format_state_json(
                 upgrade,
                 json_str(&info.osd_frontend_active),
             );
+            if let Some(dictation) = &info.dictation {
+                if let Ok(json) = serde_json::to_string(dictation) {
+                    out.push_str(&format!(r#", "dictation": {json}"#));
+                }
+            }
             if let Some(m) = meeting {
                 out.push_str(&format!(
                     r#", "meeting_active": {}, "meeting_status": {}"#,
@@ -525,6 +664,7 @@ mod tests {
             backend: "CPU (AVX2)".to_string(),
             model_upgrade: None,
             osd_frontend_active: "gtk4".to_string(),
+            dictation: None,
         };
         assert_eq!(
             format_state_json("recording", &icons, Some(&ext), None),
@@ -534,6 +674,135 @@ mod tests {
             format_state_json("idle", &icons, Some(&ext), None),
             r#"{"text": "I", "alt": "idle", "class": "idle", "tooltip": "Voxtype ready - hold hotkey to record\nModel: base.en\nDevice: default\nBackend: CPU (AVX2)", "model": "base.en", "device": "default", "backend": "CPU (AVX2)", "model_upgrade": null, "osd_frontend_active": "gtk4"}"#,
         );
+    }
+
+    #[test]
+    fn extended_status_reports_the_dictation_source() {
+        let icons = config::ResolvedIcons {
+            idle: "I".to_string(),
+            recording: "R".to_string(),
+            streaming: "S".to_string(),
+            transcribing: "T".to_string(),
+            stopped: "X".to_string(),
+        };
+        let mut config: config::Config = toml::from_str(
+            "engine = \"parakeet\"\n[dictation]\nsource = \"cloud\"\ncloud_engine = \"soniox\"\n",
+        )
+        .unwrap();
+        config.resolve_dictation();
+        let dictation = DictationStatus::from_config(&config);
+        assert_eq!(
+            dictation,
+            DictationStatus {
+                source: "cloud".into(),
+                engine: "soniox".into(),
+                model: config.model_name().to_string(),
+                local_engine: Some("parakeet".into()),
+                cloud_engine: Some("soniox".into()),
+                fell_back: false,
+                needs_choice: false,
+                live: false,
+            }
+        );
+        let ext = ExtendedStatusInfo {
+            model: "stt-rt-v3".to_string(),
+            device: "default".to_string(),
+            backend: "cloud".to_string(),
+            model_upgrade: None,
+            osd_frontend_active: "none".to_string(),
+            dictation: Some(dictation),
+        };
+        let json: serde_json::Value =
+            serde_json::from_str(&format_state_json("idle", &icons, Some(&ext), None)).unwrap();
+        assert_eq!(json["dictation"]["source"], "cloud");
+        assert_eq!(json["dictation"]["local_engine"], "parakeet");
+        assert!(json["tooltip"]
+            .as_str()
+            .unwrap()
+            .contains("Source: Cloud (soniox)"));
+
+        // Cloud picked with nothing set up says so.
+        let mut config: config::Config =
+            toml::from_str("[dictation]\nsource = \"cloud\"\n").unwrap();
+        config.resolve_dictation();
+        let line = DictationStatus::from_config(&config).tooltip_line();
+        assert!(line.contains("not set up"), "{line}");
+    }
+
+    fn resolved(toml: &str) -> config::Config {
+        let mut config: config::Config = toml::from_str(toml).unwrap();
+        config.resolve_dictation();
+        config
+    }
+
+    /// The file says Local, but VOXTYPE_DICTATION_SOURCE=cloud in the
+    /// daemon's environment put it on the cloud. While the daemon runs,
+    /// status reports the daemon's setup, not the file's.
+    #[test]
+    fn a_running_daemon_reports_its_env_pinned_setup() {
+        let runtime = tempfile::tempdir().unwrap();
+        let toml = "engine = \"parakeet\"\n[soniox]\nmodel = \"stt-rt-v3\"\n\
+                    [dictation]\nsource = \"local\"\ncloud_engine = \"soniox\"\n";
+        let file = resolved(toml);
+        let mut daemon = resolved(toml);
+        daemon.set_dictation_source(config::DictationSource::Cloud); // the env variable
+        DictationStatus::from_config(&daemon)
+            .publish(runtime.path())
+            .unwrap();
+
+        let live = DictationStatus::current(&file, runtime.path(), true);
+        assert!(live.live);
+        assert_eq!(live.source, "cloud");
+        assert_eq!(live.engine, "soniox");
+        assert_eq!(live.model, "stt-rt-v3");
+
+        // No daemon: the config file's answer, marked as such. A stale
+        // report from a daemon that has exited is ignored.
+        let offline = DictationStatus::current(&file, runtime.path(), false);
+        assert!(!offline.live);
+        assert_eq!(offline.source, "local");
+        assert_eq!(offline.engine, "parakeet");
+
+        // A daemon that predates the report: the file's answer, not live.
+        let empty = tempfile::tempdir().unwrap();
+        assert!(!DictationStatus::current(&file, empty.path(), true).live);
+    }
+
+    /// Cloud with nothing set up dictates locally, and says so.
+    #[test]
+    fn cloud_with_nothing_set_up_reports_the_fallback() {
+        let runtime = tempfile::tempdir().unwrap();
+        let config = resolved(
+            "engine = \"whisper\"\n[whisper]\nmodel = \"small\"\n[dictation]\nsource = \"cloud\"\n",
+        );
+        DictationStatus::from_config(&config)
+            .publish(runtime.path())
+            .unwrap();
+        let live = DictationStatus::current(&config, runtime.path(), true);
+        assert!(live.live && live.fell_back);
+        assert_eq!(live.source, "cloud");
+        assert_eq!(
+            (live.engine.as_str(), live.model.as_str()),
+            ("whisper", "small")
+        );
+        assert_eq!(live.cloud_engine, None);
+        assert!(live
+            .tooltip_line()
+            .contains("not set up, dictating locally"));
+
+        let json = serde_json::to_value(&live).unwrap();
+        for key in [
+            "source",
+            "engine",
+            "model",
+            "local_engine",
+            "cloud_engine",
+            "fell_back",
+            "needs_choice",
+            "live",
+        ] {
+            assert!(json.get(key).is_some(), "{key}");
+        }
     }
 
     /// Meeting fields are additive and only appear when both `extended` and
@@ -554,6 +823,7 @@ mod tests {
             backend: "CPU (AVX2)".to_string(),
             model_upgrade: None,
             osd_frontend_active: "gtk4".to_string(),
+            dictation: None,
         };
 
         // A meeting in progress: meeting_id is present.
@@ -604,6 +874,7 @@ mod tests {
             backend: r#"GPU \\ CUDA"#.to_string(),
             model_upgrade: None,
             osd_frontend_active: "gtk4".to_string(),
+            dictation: None,
         };
 
         let json = format_state_json("recording", &icons, Some(&ext), None);
@@ -672,6 +943,7 @@ mod tests {
             backend: "ONNX CPU (AVX2)".to_string(),
             model_upgrade: Some(upgrade(false)),
             osd_frontend_active: "quickshell".to_string(),
+            dictation: None,
         };
         let json = format_state_json("idle", &icons, Some(&ext), None);
         let value: serde_json::Value = serde_json::from_str(&json).unwrap();
