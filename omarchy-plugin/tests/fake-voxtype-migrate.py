@@ -118,7 +118,8 @@ def status(state):
 
 FRONTENDS = ["auto", "gtk4", "native", "quickshell"]
 # EngineInfo::display_name for the cloud engines `info engines` reports.
-CLOUD_DISPLAY_NAMES = {"deepgram": "Deepgram", "xai": "xAI", "assemblyai": "AssemblyAI"}
+CLOUD_DISPLAY_NAMES = {"deepgram": "Deepgram", "xai": "xAI", "assemblyai": "AssemblyAI",
+                       "elevenlabs": "ElevenLabs"}
 
 # model_catalog::CATALOG_ENGINES: the engines the real select-model accepts
 # (select_model_in checks this list).

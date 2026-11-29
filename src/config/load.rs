@@ -1,6 +1,7 @@
 use super::parse::parse_config_salvaging;
 use super::{
-    AssemblyAiConfig, Config, DeepgramConfig, OpenVinoConfig, OutputMode, SonioxConfig,
+    AssemblyAiConfig, Config, DeepgramConfig, ElevenLabsCommitStrategy, ElevenLabsConfig,
+    ElevenLabsMode, ElevenLabsRegion, OpenVinoConfig, OutputMode, SonioxConfig,
     TranscriptionEngine, XaiConfig,
 };
 use crate::error::VoxtypeError;
@@ -529,6 +530,77 @@ pub fn load_config(path: Option<&Path>) -> Result<Config, VoxtypeError> {
             .assemblyai
             .get_or_insert_with(AssemblyAiConfig::default)
             .rewrite_mode = Some(mode);
+    }
+    // ElevenLabs. The key itself is read from the environment by the
+    // engine; only the file that holds it is a setting. Any of these
+    // materializes the section, which otherwise runs on its defaults.
+    const ELEVENLABS_ENV_VARS: [&str; 9] = [
+        "VOXTYPE_ELEVENLABS_API_KEY_FILE",
+        "VOXTYPE_ELEVENLABS_REGION",
+        "VOXTYPE_ELEVENLABS_LANGUAGE",
+        "VOXTYPE_ELEVENLABS_MODE",
+        "VOXTYPE_ELEVENLABS_MODEL",
+        "VOXTYPE_ELEVENLABS_REALTIME_MODEL",
+        "VOXTYPE_ELEVENLABS_COMMIT_STRATEGY",
+        "VOXTYPE_ELEVENLABS_NO_VERBATIM",
+        "VOXTYPE_ELEVENLABS_VAD_SILENCE_THRESHOLD_SECS",
+    ];
+    if ELEVENLABS_ENV_VARS
+        .iter()
+        .any(|name| std::env::var_os(name).is_some())
+    {
+        let elevenlabs = config
+            .elevenlabs
+            .get_or_insert_with(ElevenLabsConfig::default);
+        if let Ok(path) = std::env::var("VOXTYPE_ELEVENLABS_API_KEY_FILE") {
+            elevenlabs.api_key_file = Some(path);
+        }
+        if let Ok(region) = std::env::var("VOXTYPE_ELEVENLABS_REGION") {
+            match region.parse::<ElevenLabsRegion>() {
+                Ok(region) => elevenlabs.region = region,
+                Err(_) => tracing::warn!("Unknown VOXTYPE_ELEVENLABS_REGION value: {}", region),
+            }
+        }
+        if let Ok(language) = std::env::var("VOXTYPE_ELEVENLABS_LANGUAGE") {
+            elevenlabs.set_language_code(&language);
+        }
+        if let Ok(mode) = std::env::var("VOXTYPE_ELEVENLABS_MODE") {
+            match mode.parse::<ElevenLabsMode>() {
+                Ok(mode) => elevenlabs.mode = mode,
+                Err(_) => tracing::warn!("Unknown VOXTYPE_ELEVENLABS_MODE value: {}", mode),
+            }
+        }
+        if let Ok(model) = std::env::var("VOXTYPE_ELEVENLABS_MODEL") {
+            elevenlabs.model = model;
+        }
+        if let Ok(model) = std::env::var("VOXTYPE_ELEVENLABS_REALTIME_MODEL") {
+            elevenlabs.realtime_model = model;
+        }
+        if let Ok(strategy) = std::env::var("VOXTYPE_ELEVENLABS_COMMIT_STRATEGY") {
+            match strategy.parse::<ElevenLabsCommitStrategy>() {
+                Ok(strategy) => elevenlabs.commit_strategy = strategy,
+                Err(_) => tracing::warn!(
+                    "Unknown VOXTYPE_ELEVENLABS_COMMIT_STRATEGY value: {}",
+                    strategy
+                ),
+            }
+        }
+        if let Ok(value) = std::env::var("VOXTYPE_ELEVENLABS_NO_VERBATIM") {
+            elevenlabs.no_verbatim = parse_bool_env(&value);
+        }
+        if let Ok(value) = std::env::var("VOXTYPE_ELEVENLABS_VAD_SILENCE_THRESHOLD_SECS") {
+            match value.parse::<f32>() {
+                Ok(value) => {
+                    if let Err(error) = elevenlabs.set_vad_silence_threshold_secs(value) {
+                        tracing::warn!("{error}");
+                    }
+                }
+                Err(_) => tracing::warn!(
+                    "Invalid VOXTYPE_ELEVENLABS_VAD_SILENCE_THRESHOLD_SECS value: {}",
+                    value
+                ),
+            }
+        }
     }
     if let Ok(val) = std::env::var("VOXTYPE_RESTORE_CLIPBOARD") {
         config.output.restore_clipboard = parse_bool_env(&val);

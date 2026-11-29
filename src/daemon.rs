@@ -555,6 +555,18 @@ fn apply_output_override(
     config
 }
 
+/// Why a session that revises live partials stopped when one of them could
+/// not be typed or revised at the cursor. `setting` turns live partials off
+/// (see `StreamingTranscriber::revises_typed_partials`).
+fn live_partial_output_error(error: &impl std::fmt::Display, setting: &str) -> String {
+    format!(
+        "Streaming output stopped because voxtype could not type or revise the live \
+         partial at the cursor: {error}. Live partials need wtype, dotool or ydotool to \
+         type and send BackSpace in the focused window; {setting} types only committed \
+         segments."
+    )
+}
+
 /// Every override file a single recording can carry, in the runtime dir.
 const RECORDING_OVERRIDE_FILES: [&str; 6] = [
     "output_mode_override",
@@ -2631,7 +2643,7 @@ impl Daemon {
     // branch. Keep it separate from capture startup, which opens real devices.
     async fn end_streaming_with_error(
         &mut self,
-        error: crate::error::TranscribeError,
+        error: impl std::fmt::Display,
         state: &mut State,
         audio_capture: &mut Option<Box<dyn AudioCapture>>,
         streaming_handle: &mut Option<StreamHandle>,
@@ -2680,6 +2692,15 @@ impl Daemon {
                 self.disowned_streaming_chain = Some(chain);
             }
         }
+    }
+
+    /// The setting that turns off the active backend's revisable live
+    /// partials, when it has them.
+    fn streaming_revises_typed_partials(&self) -> Option<&'static str> {
+        self.active_transcriber
+            .as_ref()
+            .and_then(|transcriber| transcriber.as_streaming())
+            .and_then(|streaming| streaming.revises_typed_partials())
     }
 
     fn streaming_recovery_enabled(&self) -> bool {
@@ -2964,9 +2985,9 @@ impl Daemon {
     /// run the capture's retained audio through batch transcription and
     /// the ordinary batch result path.
     ///
-    /// A cloud engine (Soniox) that just lost its connection is the least
-    /// likely thing to transcribe this audio, so it recovers with the
-    /// configured `[whisper]` backend first. A local engine recovers with
+    /// A cloud engine (Soniox, Deepgram, ElevenLabs) that just lost its connection is
+    /// the least likely thing to transcribe this audio, so it recovers with
+    /// the configured `[whisper]` backend first. A local engine recovers with
     /// its own batch path, which is already loaded. Either way the other
     /// one is the fallback, because any transcript beats losing it.
     async fn recover_streaming_audio(
@@ -3011,7 +3032,8 @@ impl Daemon {
             }
         }
 
-        let prefer_whisper = self.config.engine == crate::config::TranscriptionEngine::Soniox;
+        let prefer_whisper =
+            self.config.engine.info().location == crate::config::EngineLocation::Cloud;
         let fallback = if prefer_whisper { "Whisper" } else { "batch" };
         tracing::warn!(
             "Streaming session ended without text; recovering {:.1}s with {} transcription",
@@ -3533,7 +3555,8 @@ impl Daemon {
                 | crate::config::TranscriptionEngine::Soniox
                 | crate::config::TranscriptionEngine::Deepgram
                 | crate::config::TranscriptionEngine::Xai
-                | crate::config::TranscriptionEngine::AssemblyAi => {
+                | crate::config::TranscriptionEngine::AssemblyAi
+                | crate::config::TranscriptionEngine::ElevenLabs => {
                     let config = self.config.clone();
                     let vocabulary = vocabulary.clone();
                     self.model_load_task = Some(tokio::task::spawn_blocking(move || {
@@ -3572,7 +3595,8 @@ impl Daemon {
                 | crate::config::TranscriptionEngine::Soniox
                 | crate::config::TranscriptionEngine::Deepgram
                 | crate::config::TranscriptionEngine::Xai
-                | crate::config::TranscriptionEngine::AssemblyAi => {
+                | crate::config::TranscriptionEngine::AssemblyAi
+                | crate::config::TranscriptionEngine::ElevenLabs => {
                     if let Some(ref t) = self.transcriber_preloaded {
                         let transcriber = t.clone();
                         transcriber.set_vocabulary(&vocabulary);
@@ -3990,7 +4014,8 @@ impl Daemon {
                 | crate::config::TranscriptionEngine::Soniox
                 | crate::config::TranscriptionEngine::Deepgram
                 | crate::config::TranscriptionEngine::Xai
-                | crate::config::TranscriptionEngine::AssemblyAi => {
+                | crate::config::TranscriptionEngine::AssemblyAi
+                | crate::config::TranscriptionEngine::ElevenLabs => {
                     if let Some(t) = self.transcriber_preloaded.clone() {
                         t.set_vocabulary(&vocabulary);
                         Ok(t)
@@ -6526,7 +6551,8 @@ impl Daemon {
             | crate::config::TranscriptionEngine::Soniox
             | crate::config::TranscriptionEngine::Deepgram
             | crate::config::TranscriptionEngine::Xai
-            | crate::config::TranscriptionEngine::AssemblyAi => {
+            | crate::config::TranscriptionEngine::AssemblyAi
+            | crate::config::TranscriptionEngine::ElevenLabs => {
                 // Non-Whisper engines do their own setup; the cloud engines just
                 // validate API key + endpoint at construction (no model to download).
                 self.transcriber_preloaded = Some(Arc::from(
@@ -6732,9 +6758,12 @@ impl Daemon {
         // (Hyprland, Sway, River) those synthetic key events clobber the held-
         // key state tracker, so the physical key release never fires bindrd and
         // the daemon gets stuck in streaming. Force toggle activation when
-        // streaming is enabled. The user's config file is left untouched; this
-        // override only applies to the running daemon.
-        if self.config.streaming_active()
+        // streaming is enabled and a compositor binding, not the built-in
+        // evdev listener, sees the release (see
+        // `streaming_requires_toggle_activation`).
+        // The user's config file is left untouched; this override only applies
+        // to the running daemon.
+        if self.config.streaming_requires_toggle_activation()
             && self.config.hotkey.mode == crate::config::ActivationMode::PushToTalk
         {
             tracing::warn!(
@@ -7855,6 +7884,7 @@ impl Daemon {
                     );
                     match event {
                         Some(StreamingEvent::Partial { text, .. }) => {
+                            let mut partial_error = None;
                             if let Some(s) = streaming_session.as_mut() {
                                 if file_output {
                                     s.observe_partial_delta(&text);
@@ -7866,6 +7896,11 @@ impl Daemon {
                                         self.config.output.post_output_command.as_deref(),
                                     ).await {
                                         tracing::warn!("Streaming partial delta type failed: {}", e);
+                                        partial_error = Some(e.to_string());
+                                    } else if !s.partial_at_cursor() {
+                                        partial_error = Some(
+                                            "the text went to the clipboard instead".to_string(),
+                                        );
                                     }
                                 } else {
                                     s.observe_partial_delta(&text);
@@ -7873,6 +7908,22 @@ impl Daemon {
                                 if let State::Streaming { typed_chars, .. } = &mut state {
                                     *typed_chars = s.typed_chars();
                                 }
+                            }
+                            // A backend that revises its partials against the
+                            // text it believes is at the cursor gets nothing
+                            // right after one that was not typed there, so
+                            // live partial typing ends.
+                            if let Some((e, setting)) = partial_error
+                                .zip(self.streaming_revises_typed_partials())
+                            {
+                                self.end_streaming_with_error(
+                                    live_partial_output_error(&e, setting),
+                                    &mut state,
+                                    &mut audio_capture,
+                                    &mut streaming_handle,
+                                    &mut streaming_session,
+                                    &mut streaming_chain,
+                                ).await;
                             }
                         }
                         Some(StreamingEvent::Final { text, .. }) => {
@@ -7936,6 +7987,48 @@ impl Daemon {
                                     finalized_text.clear();
                                     finalized_text.push_str(s.finalized_text());
                                 }
+                            }
+                        }
+                        Some(StreamingEvent::RevisePartial { backspace, text, .. }) => {
+                            let mut revise_error = None;
+                            if let Some(s) = streaming_session.as_mut() {
+                                if file_output {
+                                    s.revise_partial_silent(backspace, &text);
+                                } else if let Some(chain) = streaming_chain.as_ref() {
+                                    if let Err(e) = s.revise_partial(
+                                        chain,
+                                        backspace,
+                                        &text,
+                                        self.config.output.pre_output_command.as_deref(),
+                                        self.config.output.post_output_command.as_deref(),
+                                    ).await {
+                                        revise_error = Some(e);
+                                    }
+                                } else {
+                                    s.revise_partial_silent(backspace, &text);
+                                }
+                                if let State::Streaming { typed_chars, partial_buffer, .. } = &mut state {
+                                    *typed_chars = s.typed_chars();
+                                    partial_buffer.clear();
+                                    partial_buffer.push_str(s.partial());
+                                }
+                            }
+                            // A failed revision leaves the cursor out of step
+                            // with the backend's transcript, so later revisions
+                            // would edit the wrong characters. Stop here and
+                            // leave the visible text in place.
+                            if let Some(e) = revise_error {
+                                let setting = self
+                                    .streaming_revises_typed_partials()
+                                    .unwrap_or("turning live partials off");
+                                self.end_streaming_with_error(
+                                    live_partial_output_error(&e, setting),
+                                    &mut state,
+                                    &mut audio_capture,
+                                    &mut streaming_handle,
+                                    &mut streaming_session,
+                                    &mut streaming_chain,
+                                ).await;
                             }
                         }
                         Some(StreamingEvent::Error(err)) => {
@@ -10975,6 +11068,32 @@ while True:
 
         assert!(daemon.transcription_task.is_none());
         assert!(state.is_idle());
+    }
+
+    /// A push-to-talk or signal stop takes the typing surface away from an
+    /// ElevenLabs session as from any other streaming backend. Its last
+    /// phrase, which the stop's commit answers, arrives held and is typed
+    /// once when the session ends.
+    #[tokio::test]
+    async fn an_elevenlabs_stop_disowns_the_typing_surface_like_any_other() {
+        for engine in [TranscriptionEngine::ElevenLabs, TranscriptionEngine::Soniox] {
+            let mut config = Config {
+                engine,
+                ..Config::default()
+            };
+            config.audio.feedback.enabled = false;
+            let mut daemon = Daemon::new(config, None);
+            let mut state = non_file_streaming_state();
+            let mut chain: Option<Vec<Box<dyn TextOutput>>> = Some(Vec::new());
+
+            daemon
+                .stop_active_recording(&mut state, &mut None, &mut chain, &mut None)
+                .await;
+
+            assert!(chain.is_none(), "{engine}");
+            assert!(daemon.disowned_streaming_chain.is_some(), "{engine}");
+            assert!(daemon.streaming_stop_deadline.is_some(), "{engine}");
+        }
     }
 
     /// A stop that disowns the typing surface holds what the backend sends

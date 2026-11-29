@@ -167,10 +167,9 @@ pub fn cloud_key_file_check(config: &Config) -> Option<Check> {
 /// Is the configured transcription model on disk and intact?
 ///
 /// `soniox_env_key` says whether `SONIOX_API_KEY` is set, the alternative to
-/// `[soniox] api_key`. Deepgram's key is read here through
-/// `DeepgramConfig::resolve_api_key`, as the engine reads it: from the
-/// environment, `[deepgram] api_key_file`, a systemd credential or the
-/// default key file.
+/// `[soniox] api_key`. The other cloud engines' keys are read here through
+/// the shared resolver, as the engines read them: from the environment, the
+/// section's `api_key_file`, a systemd credential or the default key file.
 pub fn engine_model_check(config: &Config, models_dir: &Path, soniox_env_key: bool) -> Check {
     const ID: &str = "transcription.model";
     let engine = config.engine;
@@ -199,6 +198,34 @@ pub fn engine_model_check(config: &Config, models_dir: &Path, soniox_env_key: bo
                 "Soniox engine selected but no API key is configured",
                 "Set [soniox] api_key in config.toml or export SONIOX_API_KEY",
             )
+        };
+    }
+
+    if engine == TranscriptionEngine::ElevenLabs {
+        // The check the engine runs at startup: settings and key. Its
+        // endpoints are fixed HTTPS and WSS hosts, one per region.
+        let elevenlabs = config.elevenlabs.clone().unwrap_or_default();
+        return match crate::transcribe::elevenlabs::check_config(&elevenlabs) {
+            Ok(()) => {
+                let source = elevenlabs
+                    .resolve_api_key()
+                    .map(|key| key.source.to_string())
+                    .unwrap_or_default();
+                Check::ok(
+                    ID,
+                    format!(
+                        "ElevenLabs cloud engine ({} region): API key from {source}; audio is \
+                         sent to ElevenLabs",
+                        elevenlabs.region
+                    ),
+                )
+            }
+            Err(error) => Check::error(
+                ID,
+                format!("ElevenLabs engine cannot start: {error}"),
+                "The API key goes in ELEVENLABS_API_KEY, in ~/.config/voxtype/keys/elevenlabs, \
+                 or in a file named by [elevenlabs] api_key_file",
+            ),
         };
     }
 
@@ -1848,6 +1875,77 @@ mod tests {
         assert_eq!(ok.severity, Severity::Ok);
         assert!(ok.message.contains("XAI_API_KEY"), "{}", ok.message);
         assert!(cloud_key_file_check(&config(None)).is_none());
+    }
+
+    /// The doctor decides about ElevenLabs as the engine does at startup,
+    /// reports where the key came from without the key, warns about a key
+    /// file others can read, and runs on the defaults without a table.
+    #[test]
+    fn elevenlabs_checks_match_the_transcriber() {
+        use std::os::unix::fs::PermissionsExt;
+        let test = "setup::doctor::tests::elevenlabs_checks_match_the_transcriber";
+        let config_home = tempfile::tempdir().unwrap();
+        if !crate::test_support::own_process(test, |command| {
+            for var in crate::config::ELEVENLABS_API_KEY_ENV_VARS {
+                command.env_remove(var);
+            }
+            command
+                .env_remove("CREDENTIALS_DIRECTORY")
+                .env("XDG_CONFIG_HOME", config_home.path());
+        }) {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let key = dir.path().join("elevenlabs.key");
+        std::fs::write(&key, "xi-key\n").unwrap();
+        std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let config = |elevenlabs: Option<crate::config::ElevenLabsConfig>| Config {
+            engine: TranscriptionEngine::ElevenLabs,
+            elevenlabs,
+            ..Default::default()
+        };
+        let with_file = crate::config::ElevenLabsConfig {
+            api_key_file: Some(key.display().to_string()),
+            region: crate::config::ElevenLabsRegion::Eu,
+            ..Default::default()
+        };
+        let models = Path::new("/nonexistent");
+
+        let missing = engine_model_check(&config(None), models, false);
+        assert_eq!(missing.severity, Severity::Error);
+        assert!(
+            missing.message.contains("ELEVENLABS_API_KEY"),
+            "{}",
+            missing.message
+        );
+        let ok = engine_model_check(&config(Some(with_file.clone())), models, false);
+        assert_eq!(ok.severity, Severity::Ok, "{}", ok.message);
+        assert!(ok.message.contains("elevenlabs.key"), "{}", ok.message);
+        assert!(ok.message.contains("eu region"), "{}", ok.message);
+        assert!(!ok.message.contains("xi-key"), "{}", ok.message);
+        assert!(cloud_key_file_check(&config(Some(with_file.clone()))).is_none());
+
+        std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let loose = cloud_key_file_check(&config(Some(with_file))).unwrap();
+        assert!(loose
+            .fix
+            .as_deref()
+            .unwrap_or_default()
+            .contains("chmod 600"));
+
+        // The default key file answers without a table.
+        let keys = std::path::PathBuf::from(std::env::var("XDG_CONFIG_HOME").unwrap())
+            .join("voxtype/keys");
+        std::fs::create_dir_all(&keys).unwrap();
+        std::fs::write(keys.join("elevenlabs"), "default-key").unwrap();
+        let ok = engine_model_check(&config(None), models, false);
+        assert_eq!(ok.severity, Severity::Ok, "{}", ok.message);
+        assert!(ok.message.contains("default key file"), "{}", ok.message);
+
+        std::env::set_var("ELEVENLABS_API_KEY", "env-key");
+        let ok = engine_model_check(&config(None), models, false);
+        assert!(ok.message.contains("ELEVENLABS_API_KEY"), "{}", ok.message);
+        assert!(!ok.message.contains("env-key"), "{}", ok.message);
     }
 
     /// The doctor decides about AssemblyAI as the engine does at startup,

@@ -602,5 +602,6 @@ mod tests {
         assert_eq!(required_feature(TranscriptionEngine::Soniox), None);
         assert_eq!(required_feature(TranscriptionEngine::Deepgram), None);
         assert_eq!(required_feature(TranscriptionEngine::AssemblyAi), None);
+        assert_eq!(required_feature(TranscriptionEngine::ElevenLabs), None);
     }
 }

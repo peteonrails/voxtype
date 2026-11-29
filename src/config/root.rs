@@ -1,9 +1,9 @@
 use super::{
-    AssemblyAiConfig, AudioConfig, CohereConfig, DeepgramConfig, DolphinConfig, EngineLanguage,
-    EngineSection, GgufConfig, HotkeyConfig, MeetingConfig, MoonshineConfig, OmnilingualConfig,
-    OpenVinoConfig, OutputConfig, ParaformerConfig, ParakeetConfig, Profile, SenseVoiceConfig,
-    SonioxConfig, StatusConfig, StreamingConfig, StreamingRecoveryConfig, TextConfig,
-    TranscriptionEngine, VadConfig, WhisperConfig, XaiConfig,
+    AssemblyAiConfig, AudioConfig, CohereConfig, DeepgramConfig, DolphinConfig, ElevenLabsConfig,
+    EngineLanguage, EngineSection, GgufConfig, HotkeyConfig, MeetingConfig, MoonshineConfig,
+    OmnilingualConfig, OpenVinoConfig, OutputConfig, ParaformerConfig, ParakeetConfig, Profile,
+    SenseVoiceConfig, SonioxConfig, StatusConfig, StreamingConfig, StreamingRecoveryConfig,
+    TextConfig, TranscriptionEngine, VadConfig, WhisperConfig, XaiConfig,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -92,6 +92,10 @@ pub struct Config {
     /// AssemblyAI Dictation API (optional, used when engine = "assemblyai")
     #[serde(default)]
     pub assemblyai: Option<AssemblyAiConfig>,
+    /// ElevenLabs Scribe cloud transcription configuration
+    /// (optional, only used when engine = "elevenlabs")
+    #[serde(default)]
+    pub elevenlabs: Option<ElevenLabsConfig>,
 
     /// Shared sliding-window streaming engine tuning, used by every batch
     /// backend wrapped in `transcribe::sliding_window` (currently `whisper`
@@ -229,6 +233,7 @@ impl Default for Config {
             soniox: None,
             xai: None,
             assemblyai: None,
+            elevenlabs: None,
             streaming: None,
             streaming_recovery: None,
             deepgram: None,
@@ -259,6 +264,16 @@ impl Config {
         // defaults that do not stream), so push-to-talk is left alone.
         self.active_section()
             .is_some_and(|section| section.streaming_active())
+    }
+
+    /// Returns true when startup must replace push-to-talk with toggle mode.
+    ///
+    /// Only a compositor-managed release binding loses the release while text
+    /// is typed at the cursor. The built-in hotkey listener reads raw evdev
+    /// events, which synthetic output cannot hide, so with it enabled a
+    /// streaming engine keeps push-to-talk.
+    pub fn streaming_requires_toggle_activation(&self) -> bool {
+        self.streaming_active() && !self.hotkey.enabled
     }
 
     /// Clone this config for meeting (long-form) transcription: the
@@ -572,6 +587,11 @@ impl Config {
                 Some(assemblyai) => Some(assemblyai),
                 None => Some(AssemblyAiConfig::defaults()),
             },
+            // A missing [elevenlabs] table runs on the defaults.
+            TranscriptionEngine::ElevenLabs => match &self.elevenlabs {
+                Some(elevenlabs) => Some(elevenlabs),
+                None => Some(ElevenLabsConfig::defaults()),
+            },
         }
     }
 
@@ -613,6 +633,7 @@ impl Config {
             TranscriptionEngine::Deepgram => update(&mut self.deepgram, change),
             TranscriptionEngine::Xai => update(&mut self.xai, change),
             TranscriptionEngine::AssemblyAi => update(&mut self.assemblyai, change),
+            TranscriptionEngine::ElevenLabs => update(&mut self.elevenlabs, change),
         }
     }
 
@@ -890,7 +911,7 @@ impl Config {
 mod tests {
     use super::super::hotkey::default_hotkey_key;
     use super::super::ParakeetModelType;
-    use super::super::{ActivationMode, OutputMode};
+    use super::super::{ActivationMode, ElevenLabsMode, OutputMode};
     use super::*;
 
     #[test]
@@ -1030,6 +1051,7 @@ mod tests {
         assert_eq!(config.whisper.model, "base.en");
         assert_eq!(config.output.mode, OutputMode::Type);
         assert!(!config.output.auto_submit);
+        assert!(config.elevenlabs.is_none());
     }
 
     #[test]
@@ -1742,6 +1764,87 @@ mod tests {
         }
     }
 
+    #[test]
+    fn elevenlabs_streaming_active_follows_mode() {
+        // A missing [elevenlabs] table runs on the defaults: realtime.
+        let mut config = Config {
+            engine: TranscriptionEngine::ElevenLabs,
+            ..Config::default()
+        };
+        assert!(config.streaming_active());
+
+        config.elevenlabs = Some(ElevenLabsConfig::default());
+        assert!(config.streaming_active());
+
+        config.elevenlabs.as_mut().unwrap().mode = ElevenLabsMode::Partials;
+        assert!(config.streaming_active());
+
+        config.elevenlabs.as_mut().unwrap().mode = ElevenLabsMode::Batch;
+        assert!(!config.streaming_active());
+    }
+
+    #[test]
+    fn streaming_ptt_requires_toggle_only_for_external_hotkeys() {
+        for engine in [
+            TranscriptionEngine::ElevenLabs,
+            TranscriptionEngine::Deepgram,
+        ] {
+            let mut config = Config {
+                engine,
+                ..Config::default()
+            };
+
+            assert!(config.streaming_active(), "{engine}");
+            assert!(!config.streaming_requires_toggle_activation(), "{engine}");
+
+            config.hotkey.enabled = false;
+            assert!(config.streaming_requires_toggle_activation(), "{engine}");
+        }
+
+        let mut config = Config {
+            engine: TranscriptionEngine::ElevenLabs,
+            elevenlabs: Some(ElevenLabsConfig {
+                mode: ElevenLabsMode::Batch,
+                ..ElevenLabsConfig::default()
+            }),
+            ..Config::default()
+        };
+        config.hotkey.enabled = false;
+        assert!(!config.streaming_requires_toggle_activation());
+    }
+
+    #[test]
+    fn elevenlabs_has_no_on_demand_model_loading() {
+        let config = Config {
+            engine: TranscriptionEngine::ElevenLabs,
+            elevenlabs: Some(ElevenLabsConfig::default()),
+            ..Config::default()
+        };
+        assert!(!config.on_demand_loading());
+    }
+
+    #[test]
+    fn elevenlabs_names_the_model_of_its_mode() {
+        let mut config = Config {
+            engine: TranscriptionEngine::ElevenLabs,
+            ..Config::default()
+        };
+        assert_eq!(config.model_name(), "scribe_v3_live");
+        config.set_model_for(TranscriptionEngine::ElevenLabs, "scribe_v9_live");
+        assert_eq!(config.model_name(), "scribe_v9_live");
+
+        config.elevenlabs.as_mut().unwrap().mode = ElevenLabsMode::Batch;
+        assert_eq!(config.model_name(), "scribe_v3");
+        config.set_model_for(TranscriptionEngine::ElevenLabs, "scribe_v9_future");
+        let elevenlabs = config.elevenlabs.as_ref().unwrap();
+        assert_eq!(
+            (
+                elevenlabs.model.as_str(),
+                elevenlabs.realtime_model.as_str()
+            ),
+            ("scribe_v9_future", "scribe_v9_live")
+        );
+    }
     /// xAI takes one language, detects with none, has one model, and runs
     /// on the defaults without an [xai] table.
     #[test]

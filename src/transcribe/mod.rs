@@ -5,6 +5,7 @@
 //! - Remote OpenAI-compatible Whisper API (whisper.cpp server, OpenAI, etc.)
 //! - CLI subprocess using whisper-cli (fallback for glibc 2.42+ compatibility)
 //! - Subprocess isolation for GPU memory release
+//! - ElevenLabs Scribe cloud transcription, batch or realtime streaming
 //! - Optionally NVIDIA Parakeet via ONNX Runtime (when `parakeet` feature is enabled)
 //!   or transcribe.cpp GGUF in voxtype-gguf-worker (when `parakeet-gguf` is enabled)
 //! - Optionally Moonshine via ONNX Runtime (when `moonshine` feature is enabled)
@@ -18,6 +19,7 @@
 pub mod audio;
 pub mod cli;
 pub mod deepgram;
+pub mod elevenlabs;
 pub mod lines;
 mod metadata;
 pub use metadata::RuntimeMetadata;
@@ -458,6 +460,11 @@ pub fn create_transcriber(config: &Config) -> Result<Box<dyn Transcriber>, Trans
             "OpenVINO engine requested but voxtype was not compiled with --features openvino-whisper"
                 .to_string(),
         )),
+        // Every [elevenlabs] field has a default and the key can come from
+        // the environment, so a missing table means the defaults.
+        TranscriptionEngine::ElevenLabs => Ok(Box::new(elevenlabs::ElevenLabsTranscriber::new(
+            &config.elevenlabs.clone().unwrap_or_default(),
+        )?)),
         // Every [deepgram] field has a default and the key can come from
         // the environment, so a missing table means the defaults.
         TranscriptionEngine::Deepgram => Ok(Box::new(deepgram::DeepgramTranscriber::new(
@@ -815,5 +822,121 @@ mod tests {
         // StreamingConfig::default(), not from [whisper]'s legacy fields.
         assert_eq!(resolved.interval_s, 1.5_f32 as f64);
         assert_eq!(resolved.partial_min_words, 1); // shared default, not legacy
+    }
+
+    fn factory_error(config: &Config) -> TranscribeError {
+        match create_transcriber(config) {
+            Ok(_) => panic!("expected transcriber construction to fail"),
+            Err(error) => error,
+        }
+    }
+
+    mod elevenlabs {
+        use super::*;
+        use crate::config::{ElevenLabsConfig, ElevenLabsMode};
+
+        /// A config whose key comes from a key file. A key in the test
+        /// runner's environment would win, and would do as well.
+        fn config(mode: ElevenLabsMode) -> Config {
+            let file = tempfile::NamedTempFile::new().unwrap();
+            std::fs::write(file.path(), "test-elevenlabs-key\n").unwrap();
+            let (_, path) = file.keep().unwrap();
+            Config {
+                engine: TranscriptionEngine::ElevenLabs,
+                elevenlabs: Some(ElevenLabsConfig {
+                    api_key_file: Some(path.display().to_string()),
+                    mode,
+                    ..ElevenLabsConfig::default()
+                }),
+                ..Config::default()
+            }
+        }
+
+        /// Run the test with no key from the machine running it.
+        fn without_a_key(test: &str, config_home: &std::path::Path) -> bool {
+            crate::test_support::own_process(test, |command| {
+                for var in crate::config::ELEVENLABS_API_KEY_ENV_VARS {
+                    command.env_remove(var);
+                }
+                command
+                    .env_remove("CREDENTIALS_DIRECTORY")
+                    .env("XDG_CONFIG_HOME", config_home);
+            })
+        }
+
+        #[test]
+        fn factory_runs_on_the_defaults_and_names_the_key_sources() {
+            let config_home = tempfile::tempdir().unwrap();
+            if !without_a_key(
+                "transcribe::tests::elevenlabs::factory_runs_on_the_defaults_and_names_the_key_sources",
+                config_home.path(),
+            ) {
+                return;
+            }
+            let config = Config {
+                engine: TranscriptionEngine::ElevenLabs,
+                elevenlabs: None,
+                ..Config::default()
+            };
+
+            let error = factory_error(&config).to_string();
+
+            assert!(error.contains("ELEVENLABS_API_KEY"), "{error}");
+            assert!(error.contains("api_key_file"), "{error}");
+            assert!(!error.contains("config section is missing"), "{error}");
+        }
+
+        #[test]
+        fn factory_refuses_a_key_that_cannot_go_in_a_header() {
+            let config_home = tempfile::tempdir().unwrap();
+            if !without_a_key(
+                "transcribe::tests::elevenlabs::factory_refuses_a_key_that_cannot_go_in_a_header",
+                config_home.path(),
+            ) {
+                return;
+            }
+            let config = config(ElevenLabsMode::Realtime);
+            let path = config
+                .elevenlabs
+                .as_ref()
+                .unwrap()
+                .api_key_file
+                .clone()
+                .unwrap();
+            std::fs::write(&path, "secret key").unwrap();
+
+            let error = factory_error(&config).to_string();
+
+            assert!(!error.contains("secret key"), "{error}");
+        }
+
+        #[test]
+        fn factory_exposes_streaming_for_realtime_and_partials_modes() {
+            let realtime = create_transcriber(&config(ElevenLabsMode::Realtime))
+                .expect("realtime factory construction");
+            let partials = create_transcriber(&config(ElevenLabsMode::Partials))
+                .expect("partials factory construction");
+            let batch = create_transcriber(&config(ElevenLabsMode::Batch))
+                .expect("batch factory construction");
+
+            assert!(realtime.as_streaming().is_some());
+            assert!(partials.as_streaming().is_some());
+            assert!(batch.as_streaming().is_none());
+        }
+
+        #[test]
+        fn factory_rejects_invalid_vad_silence_threshold() {
+            let mut config = config(ElevenLabsMode::Realtime);
+            config
+                .elevenlabs
+                .as_mut()
+                .unwrap()
+                .vad_silence_threshold_secs = f32::NAN;
+
+            let error = factory_error(&config).to_string();
+
+            assert!(error.contains("vad_silence_threshold_secs"));
+            assert!(error.contains("positive finite number"));
+        }
     }
 }

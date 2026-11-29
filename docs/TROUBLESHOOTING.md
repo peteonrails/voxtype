@@ -381,6 +381,7 @@ what is wrong instead of showing an empty pane:
 - [Deepgram Backend Issues](#deepgram-backend-issues)
 - [xAI Backend Issues](#xai-backend-issues)
 - [AssemblyAI Backend Issues](#assemblyai-backend-issues)
+- [ElevenLabs Backend Issues](#elevenlabs-backend-issues)
 - [Soniox Backend Issues](#soniox-backend-issues)
 - [Media Does Not Pause While Recording (Omarchy Quattro)](#media-does-not-pause-while-recording-omarchy-quattro)
 - [Quickshell OSD Issues](#quickshell-osd-issues)
@@ -2240,6 +2241,108 @@ remote_send_auto_language = true
 For one run: `--remote-send-auto-language` or
 `VOXTYPE_REMOTE_SEND_AUTO_LANGUAGE=1`. Leave it off for OpenAI and other
 hosted providers.
+
+---
+
+## ElevenLabs Backend Issues
+
+### "ElevenLabs API key required"
+
+The daemon found no key. The systemd user service does not see variables exported in your shell, which is the usual reason a key that works in a terminal is missing from the service. Put the key in the default key file, which needs no setting:
+
+```bash
+mkdir -p ~/.config/voxtype/keys
+install -m 600 /dev/null ~/.config/voxtype/keys/elevenlabs
+$EDITOR ~/.config/voxtype/keys/elevenlabs        # paste the key, save
+systemctl --user restart voxtype
+```
+
+[Cloud engine API keys](CONFIGURATION.md#cloud-engine-api-keys) lists the other places voxtype looks, including a systemd credential.
+
+An `api_key` written directly in `[elevenlabs]` is not read: keys stay out of `config.toml`.
+
+### "ElevenLabs API key file ... cannot be read"
+
+`[elevenlabs] api_key_file` names a file that is missing, unreadable or empty. Voxtype stops rather than falling back, so a typo in the path is not mistaken for a missing key. Check the path (`~/` is expanded).
+
+### `voxtype doctor` warns the key file is readable by other users
+
+Run the `chmod 600` the warning names.
+
+### "ElevenLabs authentication failed", "access denied" or "terms have not been accepted"
+
+ElevenLabs did not accept the key, the key cannot use speech-to-text, or the account has not accepted the Scribe terms in the ElevenLabs dashboard. A residency region (`eu`, `india`, `singapore`) also needs an account enabled for it; try `region = "global"` to tell the two apart.
+
+### The last phrase is not typed after I stop
+
+When you stop, Voxtype closes the microphone and ElevenLabs commits the last phrase. That phrase is typed once ElevenLabs answers, after the text already there. Two things stop it:
+
+- ElevenLabs did not answer before `[streaming_recovery] stop_timeout_secs`. The log says the backend did not finish before the stop deadline. Check the network.
+- In `mode = "partials"`, the final phrase changed words already typed before the stop. Voxtype sends no BackSpace after a stop, since focus may have moved, so nothing more is typed and history records the dictation as not fully delivered. `mode = "realtime"` types only committed phrases and avoids this.
+
+### "Streaming output stopped" or partial revisions do not rewind
+
+ElevenLabs changed a provisional tail, but Voxtype could not send the required
+BackSpace keys or could not type the replacement. Voxtype stops the stream: it
+ends the session, leaves visible text in place, shows one "Streaming Error"
+notification saying streaming output stopped, and returns to idle. It does not
+rewind text after cursor and provider state may have diverged.
+
+Install and configure at least one BackSpace-capable driver:
+
+- `wtype` on a compositor that supports the virtual keyboard protocol
+- `dotool`, or `dotoold` with `dotoolc` for lower streaming latency
+- `ydotool` with its daemon running
+
+`eitype` and clipboard-only output do not provide the streaming BackSpace
+fallback. If you cannot use a supported driver, set:
+
+```toml
+[elevenlabs]
+mode = "realtime"
+```
+
+Committed-only realtime mode avoids provisional cursor edits.
+
+### Punctuation remains stale after a pause
+
+With `commit_strategy = "vad"`, a pause can commit the preceding segment.
+ElevenLabs does not send authoritative revisions for an already committed
+segment, so later speech cannot join or repunctuate it.
+
+Keep the segment open across ordinary pauses:
+
+```toml
+[elevenlabs]
+mode = "partials"
+commit_strategy = "manual"
+```
+
+A later partial may revise the open tail, but the model does not guarantee a
+specific punctuation choice. Provider automatic commits during long sessions
+still create permanent segment boundaries.
+
+### Manual realtime mode types nothing until recording stops
+
+This is expected with `mode = "realtime"` and
+`commit_strategy = "manual"`. Realtime mode ignores partial snapshots, and
+manual mode waits for Voxtype's explicit commit on stop. ElevenLabs may also
+commit automatically after about 36 seconds.
+
+Use `mode = "partials"` for live text, or use `commit_strategy = "vad"` for
+committed output after silence.
+
+### Provisional text changes while speaking
+
+`mode = "partials"` displays provider snapshots before they are final. Words
+or punctuation may appear, retract, and change as ElevenLabs receives more
+audio. Keep focus in the target application and leave the caret at the end of
+the streamed text. Voxtype cannot recover if you move the caret or switch
+focus during a correction.
+
+Use `mode = "realtime"` when you prefer stable committed segments without
+visible partial churn.
+
 
 ---
 

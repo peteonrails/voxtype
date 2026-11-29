@@ -120,6 +120,7 @@ pub const ENGINE_NAMES: &[&str] = &[
     "deepgram",
     "xai",
     "assemblyai",
+    "elevenlabs",
 ];
 
 /// Is the engine name one we recognize at all?

@@ -256,6 +256,18 @@ impl TranscriptionEngine {
                 always_plain_text: false,
                 key: Some(&super::ASSEMBLYAI_KEY),
             },
+            TranscriptionEngine::ElevenLabs => &EngineInfo {
+                display_name: "ElevenLabs",
+                location: Cloud,
+                cargo_feature: None,
+                compiled: true,
+                icon: "\u{1F399}\u{FE0F}", // 🎙️
+                local_model: false,
+                language_key: Some("elevenlabs.language_code"),
+                unconfigured_model: super::DEFAULT_ELEVENLABS_REALTIME_MODEL,
+                always_plain_text: false,
+                key: Some(&super::ELEVENLABS_KEY),
+            },
         }
     }
 }

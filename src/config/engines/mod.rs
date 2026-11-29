@@ -7,6 +7,7 @@ mod cohere;
 pub mod credentials;
 mod deepgram;
 mod dolphin;
+mod elevenlabs;
 mod gguf;
 mod moonshine;
 mod omnilingual;
@@ -28,6 +29,11 @@ pub use deepgram::{
     DEEPGRAM_KEY,
 };
 pub use dolphin::DolphinConfig;
+pub use elevenlabs::{
+    ElevenLabsCommitStrategy, ElevenLabsConfig, ElevenLabsMode, ElevenLabsRegion,
+    DEFAULT_ELEVENLABS_MODEL, DEFAULT_ELEVENLABS_REALTIME_MODEL, ELEVENLABS_API_KEY_ENV_VARS,
+    ELEVENLABS_COMMIT_STRATEGIES, ELEVENLABS_KEY, ELEVENLABS_MODES, ELEVENLABS_REGIONS,
+};
 pub use gguf::GgufConfig;
 pub use moonshine::MoonshineConfig;
 pub use omnilingual::OmnilingualConfig;
@@ -96,6 +102,8 @@ pub enum TranscriptionEngine {
     Xai,
     /// Use AssemblyAI's Dictation API (cloud batch REST, cleaned-up text).
     AssemblyAi,
+    /// Use ElevenLabs Scribe (cloud batch REST or realtime WebSocket).
+    ElevenLabs,
 }
 
 impl TranscriptionEngine {
@@ -269,5 +277,14 @@ streaming = false
         assert_eq!(gguf.architecture, "qwen3_asr");
         assert_eq!(gguf.language, "auto");
         assert!(!gguf.streaming);
+    }
+
+    #[test]
+    fn parses_elevenlabs_engine_without_provider_section() {
+        let config: Config = toml::from_str("engine = \"elevenlabs\"").unwrap();
+        assert_eq!(
+            (config.engine, config.elevenlabs.is_none()),
+            (TranscriptionEngine::ElevenLabs, true)
+        );
     }
 }
