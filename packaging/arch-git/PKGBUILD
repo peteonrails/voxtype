@@ -212,12 +212,14 @@ package() {
     # /usr/bin/voxtype is created by the install script; see the note there.
     ln -s /usr/lib/voxtype/voxtype-osd "$pkgdir/usr/bin/voxtype-osd"
 
-    # Quickshell QML, OSD style packages and OSD recipes, copied as whole
+    # Quickshell QML, OSD style packages, OSD recipes and the unpacked
+    # meeting speaker browser extension, copied as whole
     # trees. A list of files or directories goes stale as soon as upstream
     # adds one (quickshell/voxtype-meetings arrived with 1.3.0), and a QML
     # module with a file missing does not load.
     local _tree _dest
-    for _tree in quickshell:quickshell examples/osd-packages:osd examples/osd-recipes:osd-recipes; do
+    for _tree in quickshell:quickshell examples/osd-packages:osd examples/osd-recipes:osd-recipes \
+            browser-extension/extension:browser-extension; do
         _dest="$pkgdir/usr/share/voxtype/${_tree#*:}"
         install -d "$_dest"
         cp -a "${_tree%%:*}/." "$_dest/"

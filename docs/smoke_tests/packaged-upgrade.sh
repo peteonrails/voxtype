@@ -93,6 +93,7 @@ ls /usr/lib/voxtype/ | grep -q baseline && ok "baseline binary shipped" || bad "
 [ -d /usr/share/voxtype/osd ] && ok "OSD styles shipped" || bad "/usr/share/voxtype/osd missing"
 [ -d /usr/share/voxtype/osd-recipes ] && ok "OSD recipes shipped" || bad "osd-recipes missing"
 [ -d /usr/share/voxtype/quickshell ] && ok "quickshell tree shipped" || bad "quickshell tree missing"
+[ -f /usr/share/voxtype/browser-extension/manifest.json ] && ok "browser extension shipped" || bad "browser-extension missing"
 voxtype info styles 2>/dev/null | grep -q "aegis-hud" && ok "aegis-hud discoverable" || bad "aegis-hud not discovered"
 
 echo "=== Phase 6: Omarchy Settings plugin shipped in the versioned layout ==="

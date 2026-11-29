@@ -180,6 +180,8 @@ install_tree() {
 install_tree quickshell %{buildroot}%{_datadir}/voxtype/quickshell
 install_tree examples/osd-packages %{buildroot}%{_datadir}/voxtype/osd
 install_tree examples/osd-recipes %{buildroot}%{_datadir}/voxtype/osd-recipes
+# Meeting speaker browser extension, unpacked, for Chrome's "Load unpacked"
+install_tree browser-extension/extension %{buildroot}%{_datadir}/voxtype/browser-extension
 
 # Omarchy Settings plugin, staged by the same script as the deb and AUR
 scripts/stage-omarchy-plugin.sh omarchy-plugin %{buildroot}%{_datadir}/voxtype/omarchy-plugin

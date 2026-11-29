@@ -176,6 +176,25 @@ jobs:
       - name: cargo test (macOS)
         run: cargo test
 
+  # The meeting speaker browser extension: manifest, store zip and stub host
+  # checks, then the detector cases in headless Chrome (preinstalled on the
+  # runner). The fixture scenarios in tests/run_headless.py are timing
+  # based and stay a local check. Not in ci-success yet.
+  browser-extension:
+    name: browser-extension
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: browser-extension
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Manifest, zip and host checks
+        run: python3 -m unittest discover -s tests -p 'test_*.py'
+
+      - name: Detector cases
+        run: python3 tests/run_unit.py --chromium google-chrome
+
   # Aggregator job — branch protection only needs to require `ci-success`.
   # Adding/removing parallel checks above just updates the `needs:` list;
   # the protection rule never needs to be touched.
