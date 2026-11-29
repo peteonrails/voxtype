@@ -86,7 +86,7 @@ Window {
   ticks++
   if(ticks>130){failure="timeout phase "+phase;finish();return}
   if(phase===0){
-   var spec=styleSpec();if(!spec||panel.styles.length!==11)return
+   var spec=styleSpec();if(!spec||panel.styles.length!==expected.length+2)return
    panel.activeSection=String(spec.section)
    panel.formUnderTest.parent=test.contentItem
    panel.formUnderTest.x=0;panel.formUnderTest.y=0
@@ -148,7 +148,10 @@ import "file:__SHARED__" as VT
 Window {id:w;visible:true;width:680;height:240;color:"#202020"
  VT.StyleLoader{id:loader}
  VT.RecipeRenderer{id:renderer;anchors.fill:parent;style:loader.config;daemonState:"recording";peak:0.4;rms:0.2;ring:[0.1,0.3,0.6,0.4,0.2]}
- Timer{interval:450;running:true;onTriggered:{console.log("STYLE_RESOLVED "+JSON.stringify(loader.config));w.contentItem.grabToImage(function(r){r.saveToFile("__OUT__/renderer-"+loader.config.style+".png");Qt.quit()})}}
+ Timer{interval:450;running:true;onTriggered:{console.log("STYLE_RESOLVED "+JSON.stringify(loader.config))
+  // RecipeRenderer does not draw a qml_entry package, so only recipe styles get a screenshot.
+  if(loader.config.custom_qml){Qt.quit();return}
+  w.contentItem.grabToImage(function(r){r.saveToFile("__OUT__/renderer-"+loader.config.style+".png");Qt.quit()})}}
 }
 '''.replace('__SHARED__',str(setup/'voxtype-shared')).replace('__OUT__',str(e)))
 resolved=[]
@@ -158,7 +161,14 @@ for name in expected:
  line=next(x.split('STYLE_RESOLVED ',1)[1] for x in logs.splitlines() if 'STYLE_RESOLVED ' in x);data=json.loads(line)
  assert data['style']==name and data['package_dir']==str(home/'.local/share/voxtype/osd'/name),(name,data)
  manifest=tomllib.loads((home/'.local/share/voxtype/osd'/name/'voxtype-osd.toml').read_text())
- assert data['layout']==manifest['layout'] and data['frame']['border']==manifest['frame']['border'],(name,data)
+ assert data['layout']==manifest['layout'],(name,data)
+ if 'qml_entry' in manifest:
+  # Custom QML packages have no [frame] recipe. Load and phase coverage for
+  # them is in tests/quickshell-<name>-package.sh.
+  assert data['custom_qml']==str(home/'.local/share/voxtype/osd'/name/manifest['qml_entry']),(name,data)
+  assert ('shell' in data)==(manifest['layout']=='shell'),(name,data)
+ else:
+  assert data['custom_qml'] is None and data['frame']['border']==manifest['frame']['border'],(name,data)
  assert not any(x in logs for x in ['ReferenceError:','TypeError:','Failed to load configuration'])
  resolved.append({'name':name,'layout':data['layout'],'package_dir':data['package_dir']})
 (e/'persisted-config.toml').write_bytes(config.read_bytes())
