@@ -1220,10 +1220,16 @@ fn find_terminal() -> Option<std::path::PathBuf> {
 }
 
 /// Open the settings on the cloud setup, for the first-run "Use the cloud"
-/// action: the Omarchy panel's Engine section when the panel answers, else
-/// `voxtype configure` through its launcher. Returns whether either opened.
+/// action: the Omarchy panel's cloud setup (`setup cloud`, which opens the
+/// panel there or jumps to it, and never closes it), then the shell's
+/// `summon` with the `{"setup":"cloud"}` payload for an older panel, then
+/// its Engine section, else `voxtype configure` through its launcher.
+/// Returns whether one of them opened.
 pub async fn open_cloud_settings() -> bool {
-    if open_panel_cloud_setup(find_omarchy_shell()).await || open_settings_engine_section().await {
+    if open_settings_plugin(&["setup", "cloud"]).await
+        || summon_panel_cloud_setup(find_omarchy_shell()).await
+        || open_settings_engine_section().await
+    {
         return true;
     }
     if !graphical_session() {
@@ -1263,11 +1269,13 @@ pub async fn open_cloud_settings() -> bool {
     }
 }
 
-/// Opens the Omarchy Settings panel straight on its cloud setup, past its
-/// first-run page: `omarchy-shell shell toggle io.voxtype.settings
-/// '{"setup":"cloud"}'`. A panel without that page, or no shell, falls
-/// through to the caller.
-async fn open_panel_cloud_setup(shell: Option<std::path::PathBuf>) -> bool {
+/// The cloud setup through the shell's registry, for a panel that predates
+/// the `setup` verb but takes the payload form: `omarchy-shell shell summon
+/// io.voxtype.settings '{"setup":"cloud"}'`. Summon never closes an open
+/// panel. The shell's summon answers `ok` when it opened the panel and
+/// `unknown` when the plugin is missing or disabled, exiting 0 both times,
+/// so only `ok` counts.
+async fn summon_panel_cloud_setup(shell: Option<std::path::PathBuf>) -> bool {
     let Some(shell) = shell else {
         return false;
     };
@@ -1275,18 +1283,17 @@ async fn open_panel_cloud_setup(shell: Option<std::path::PathBuf>) -> bool {
     command
         .args([
             "shell",
-            "toggle",
+            "summon",
             "io.voxtype.settings",
             r#"{"setup":"cloud"}"#,
         ])
         .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .kill_on_drop(true);
-    matches!(
-        tokio::time::timeout(SETTINGS_PLUGIN_TIMEOUT, command.status()).await,
-        Ok(Ok(status)) if status.success()
-    )
+    match tokio::time::timeout(SETTINGS_PLUGIN_TIMEOUT, command.output()).await {
+        Ok(Ok(out)) => out.status.success() && String::from_utf8_lossy(&out.stdout).trim() == "ok",
+        _ => false,
+    }
 }
 
 /// Asks the Omarchy Settings plugin to open on its Engine section.
@@ -1696,6 +1703,37 @@ mod tests {
         assert!(open_settings_plugin_with(Some(shell.clone()), &["open"]).await);
         let log = std::fs::read_to_string(dir.path().join("omarchy-shell.log")).unwrap();
         assert_eq!(log.trim(), "io.voxtype.settings open");
+    }
+
+    /// An older panel takes the cloud setup only through `shell summon`,
+    /// which answers `ok` when it opened the panel and `unknown` (exit 0)
+    /// when the plugin is missing or disabled.
+    #[tokio::test]
+    async fn summon_counts_only_an_ok_answer() {
+        let dir = tempfile::tempdir().unwrap();
+        let shell = fake_shell(dir.path(), "ok");
+        assert!(summon_panel_cloud_setup(Some(shell)).await);
+        let log = std::fs::read_to_string(dir.path().join("omarchy-shell.log")).unwrap();
+        assert_eq!(
+            log.trim(),
+            r#"shell summon io.voxtype.settings {"setup":"cloud"}"#
+        );
+
+        for answer in ["unknown", ""] {
+            let dir = tempfile::tempdir().unwrap();
+            let shell = fake_shell(dir.path(), answer);
+            assert!(!summon_panel_cloud_setup(Some(shell)).await, "{answer:?}");
+        }
+        assert!(!summon_panel_cloud_setup(None).await);
+    }
+
+    #[tokio::test]
+    async fn the_setup_verb_needs_an_ok_answer() {
+        let dir = tempfile::tempdir().unwrap();
+        let shell = fake_shell(dir.path(), "ok");
+        assert!(open_settings_plugin_with(Some(shell), &["setup", "cloud"]).await);
+        let log = std::fs::read_to_string(dir.path().join("omarchy-shell.log")).unwrap();
+        assert_eq!(log.trim(), "io.voxtype.settings setup cloud");
     }
 
     #[tokio::test]
