@@ -164,8 +164,9 @@ fn a_running_voxtype_says_which_setup_it_uses() {
         &shim,
         format!(
             "#!/bin/sh\ncase \"$*\" in *\"status --format json --extended\"*) \
-             echo '{{\"alt\":\"idle\",\"dictation\":{{\"source\":\"cloud\",\
-             \"engine\":\"soniox\",\"local_engine\":\"whisper\",\"cloud_engine\":\"soniox\"}}}}'; \
+             echo '{{\"class\":\"idle\",\"dictation\":{{\"source\":\"cloud\",\
+             \"engine\":\"soniox\",\"model\":\"stt-rt-v3\",\"local_engine\":\"whisper\",\
+             \"cloud_engine\":\"soniox\",\"fell_back\":false,\"live\":true}}}}'; \
              exit 0;; esac\nexec '{}' \"$@\"\n",
             cli().display()
         ),

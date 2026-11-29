@@ -1264,41 +1264,54 @@ pub fn shortcut_help(desktop: Desktop, name: &str, hypr_lua: bool) -> ShortcutHe
 /// `voxtype status --format json --extended`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ActiveSetup {
-    /// "local" or "cloud", as the file asks.
-    pub source: String,
+    /// Whether plain dictation runs the cloud setup. False for Cloud
+    /// picked with no provider set up, which dictates locally.
+    pub cloud: bool,
     /// The engine plain dictation runs (`remote` for Whisper remote).
     pub engine: String,
-    /// The cloud setup's engine, empty when there is none.
-    pub cloud_engine: String,
-    /// The status's `model`.
+    /// That engine's model.
     pub model: String,
 }
 
 impl ActiveSetup {
-    /// `None` when the daemon is not running or the CLI reports no
-    /// `dictation` object (a voxtype from before 1.4.0) or no engine.
+    /// `None` when no daemon is running (status says stopped, or the
+    /// `dictation` object was worked out from the file, `live: false`) or
+    /// the CLI reports no `dictation` object or no engine. Never a guess.
     pub fn parse(doc: &Json) -> Option<Self> {
         let stopped = |k: &str| doc.get(k).and_then(Json::as_str) == Some("stopped");
-        if stopped("alt") || stopped("class") {
+        if stopped("class") || stopped("alt") {
             return None;
         }
         let d = doc.get("dictation")?;
+        if d.get("live").and_then(Json::as_bool) == Some(false) {
+            return None;
+        }
         let engine = d.get("engine")?.as_str().filter(|e| !e.is_empty())?;
+        // The daemon's own report wins over the file. A CLI from before
+        // `fell_back` is judged by whether a cloud engine is set.
+        let cloud = str_of(d, "source") == "cloud"
+            && match d.get("fell_back").and_then(Json::as_bool) {
+                Some(fell_back) => !fell_back,
+                None => !str_of(d, "cloud_engine").is_empty(),
+            };
+        let model = match d.get("model") {
+            Some(m) => m.as_str().unwrap_or_default().to_string(),
+            None => str_of(doc, "model"),
+        };
         Some(ActiveSetup {
-            source: str_of(d, "source"),
+            cloud,
             engine: engine.to_string(),
-            cloud_engine: str_of(d, "cloud_engine"),
-            model: str_of(doc, "model"),
+            model,
         })
     }
 }
 
 /// The line saying which setup dictation uses now, worded as the panel
 /// words it: "Dictating: Cloud (ElevenLabs)" or "Dictating: Local (Whisper
-/// small)". Cloud picked with nothing set up dictates locally, and so does
-/// the line. `remote_preset` names the Whisper remote preset, if any.
+/// small)". It describes plain dictation, never a profile's recording.
+/// `remote_preset` names the Whisper remote preset, if any.
 pub fn in_use_text(active: &ActiveSetup, remote_preset: &str) -> String {
-    if active.source == "cloud" && !active.cloud_engine.is_empty() {
+    if active.cloud {
         let name = if active.engine == "remote" && !remote_preset.is_empty() {
             preset_label(remote_preset)
         } else {
@@ -1962,49 +1975,66 @@ not a grep line";
 
     #[test]
     fn the_setup_in_use_comes_from_a_running_daemon() {
-        let running = json!({"alt": "idle", "model": "/m/ggml-small.bin",
-                             "dictation": {"source": "local", "engine": "whisper",
-                                           "local_engine": "whisper", "cloud_engine": null}});
-        let active = ActiveSetup::parse(&running).unwrap();
+        let line = |doc: Json| ActiveSetup::parse(&doc).map(|a| in_use_text(&a, ""));
+        // The daemon's own report: its model, and Cloud unless it fell back.
         assert_eq!(
-            in_use_text(&active, ""),
-            "Dictating: Local (Whisper ggml-small.bin)"
+            line(json!({"class": "idle", "model": "ignored",
+                        "dictation": {"source": "local", "engine": "whisper",
+                                      "model": "/m/small", "live": true, "fell_back": false}})),
+            Some("Dictating: Local (Whisper small)".into())
         );
-        // The CLI's own name wins over this build's (it may not know the
-        // engine at all).
         set_engine_display_names(BTreeMap::from([(
             "elevenlabs".to_string(),
             "ElevenLabs".to_string(),
         )]));
-        let cloud = json!({"alt": "idle", "model": "scribe_v2",
-                           "dictation": {"source": "cloud", "engine": "elevenlabs",
-                                         "cloud_engine": "elevenlabs"}});
         assert_eq!(
-            in_use_text(&ActiveSetup::parse(&cloud).unwrap(), ""),
-            "Dictating: Cloud (ElevenLabs)"
+            line(json!({"class": "idle",
+                        "dictation": {"source": "cloud", "engine": "elevenlabs",
+                                      "model": "scribe_v2", "cloud_engine": "elevenlabs",
+                                      "live": true, "fell_back": false}})),
+            Some("Dictating: Cloud (ElevenLabs)".into())
         );
-        let remote = json!({"alt": "idle", "dictation": {"source": "cloud", "engine": "remote",
-                                                         "cloud_engine": "remote"}});
-        let remote = ActiveSetup::parse(&remote).unwrap();
+        // Cloud with nothing set up dictates locally: fell_back wins, even
+        // over a cloud engine in the file.
+        assert_eq!(
+            line(json!({"class": "idle",
+                        "dictation": {"source": "cloud", "engine": "whisper", "model": "base.en",
+                                      "cloud_engine": "soniox", "live": true, "fell_back": true}})),
+            Some("Dictating: Local (Whisper base.en)".into())
+        );
+        // Whisper remote is named by its preset.
+        let remote = ActiveSetup::parse(&json!({"class": "idle",
+            "dictation": {"source": "cloud", "engine": "remote", "model": "whisper-large-v3",
+                          "cloud_engine": "remote", "live": true, "fell_back": false}}))
+        .unwrap();
         assert_eq!(in_use_text(&remote, "groq"), "Dictating: Cloud (Groq)");
         assert_eq!(
             in_use_text(&remote, ""),
             "Dictating: Cloud (OpenAI-compatible server)"
         );
-        // Cloud with nothing set up dictates locally, and says so.
-        let fallback = json!({"alt": "idle", "model": "base.en",
-                              "dictation": {"source": "cloud", "engine": "whisper",
-                                            "cloud_engine": null}});
+        // A CLI from before `live`/`fell_back`/`model`: the cloud engine
+        // decides, and the top-level model is used.
         assert_eq!(
-            in_use_text(&ActiveSetup::parse(&fallback).unwrap(), ""),
-            "Dictating: Local (Whisper base.en)"
+            line(json!({"alt": "idle", "model": "base.en",
+                        "dictation": {"source": "cloud", "engine": "whisper",
+                                      "cloud_engine": null}})),
+            Some("Dictating: Local (Whisper base.en)".into())
         );
-        let stopped =
-            json!({"alt": "stopped", "dictation": {"source": "local", "engine": "whisper"}});
-        assert_eq!(ActiveSetup::parse(&stopped), None);
-        assert_eq!(ActiveSetup::parse(&json!({"alt": "idle"})), None);
+        // Hidden: stopped, worked out from the file, no object, no engine.
         assert_eq!(
-            ActiveSetup::parse(&json!({"alt": "idle", "dictation": {"source": "local"}})),
+            line(
+                json!({"class": "stopped", "dictation": {"source": "local", "engine": "whisper"}})
+            ),
+            None
+        );
+        assert_eq!(
+            line(json!({"class": "idle",
+                        "dictation": {"source": "local", "engine": "whisper", "live": false}})),
+            None
+        );
+        assert_eq!(line(json!({"class": "idle"})), None);
+        assert_eq!(
+            line(json!({"class": "idle", "dictation": {"source": "local", "engine": ""}})),
             None
         );
     }
