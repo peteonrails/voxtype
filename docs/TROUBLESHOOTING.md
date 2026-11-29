@@ -2269,9 +2269,9 @@ An `api_key` written directly in `[elevenlabs]` is not read: keys stay out of `c
 
 Run the `chmod 600` the warning names.
 
-### "ElevenLabs authentication failed", "access denied" or "terms have not been accepted"
+### "ElevenLabs authentication failed", "missing the speech_to_text permission", "access denied" or "terms have not been accepted"
 
-ElevenLabs did not accept the key, the key cannot use speech-to-text, or the account has not accepted the Scribe terms in the ElevenLabs dashboard. A residency region (`eu`, `india`, `singapore`) also needs an account enabled for it; try `region = "global"` to tell the two apart.
+ElevenLabs did not accept the key, the key cannot use speech-to-text, or the account has not accepted the Scribe terms in the ElevenLabs dashboard. ElevenLabs keys can be limited to some features, such as text-to-speech only. "Missing the speech_to_text permission" means the key is valid but not allowed to transcribe: enable Speech to Text on the key in the ElevenLabs dashboard's API keys page, or use a key that has it. A residency region (`eu`, `india`, `singapore`) also needs an account enabled for it; try `region = "global"` to tell the two apart.
 
 ### The last phrase is not typed after I stop
 

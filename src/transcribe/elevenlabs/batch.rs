@@ -235,8 +235,30 @@ fn map_batch_status(status: StatusCode, body: &str, api_key: &str) -> Transcribe
                 || message_hint.contains("api-key")
                 || message_hint.contains("authentication")));
 
-    let message = if matches!(status, StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN)
-        && unaccepted_terms
+    // A valid key without the speech_to_text permission (keys can be
+    // scoped to text-to-speech only) comes back as a 401 with
+    // `missing_permissions`. Name the permission instead of sending the user
+    // to check a key that is fine.
+    let missing_permission = (provider_status == Some("missing_permissions")
+        || message_hint.contains("missing the permission"))
+    .then(|| {
+        error_info
+            .message
+            .split_whitespace()
+            .skip_while(|word| *word != "permission")
+            .nth(1)
+            .map(|word| word.trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '_'))
+            .filter(|word| !word.is_empty())
+            .unwrap_or("speech_to_text")
+            .to_string()
+    });
+
+    let message = if let Some(permission) = missing_permission {
+        format!(
+            "ElevenLabs API key is missing the {permission} permission: enable Speech to Text \
+             for this key in the ElevenLabs dashboard (API keys), or use a key that has it"
+        )
+    } else if matches!(status, StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN) && unaccepted_terms
     {
         "ElevenLabs Scribe terms have not been accepted: accept them in the ElevenLabs dashboard"
             .to_string()
@@ -599,6 +621,13 @@ mod tests {
                 StatusCode::UNAUTHORIZED,
                 r#"{"detail":{"status":"invalid_api_key","message":"Invalid xi-api-key"}}"#,
                 "Transcription failed: ElevenLabs authentication failed: check ELEVENLABS_API_KEY or the file named by [elevenlabs] api_key_file",
+            ),
+            (
+                // The body ElevenLabs returned on 2026-11-28 for a key scoped
+                // to text-to-speech.
+                StatusCode::UNAUTHORIZED,
+                r#"{"detail":{"type":"authentication_error","code":"unauthorized","message":"The API key you used is missing the permission speech_to_text to execute this operation.","status":"missing_permissions","request_id":"x"}}"#,
+                "Transcription failed: ElevenLabs API key is missing the speech_to_text permission: enable Speech to Text for this key in the ElevenLabs dashboard (API keys), or use a key that has it",
             ),
             (
                 StatusCode::FORBIDDEN,
