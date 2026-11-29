@@ -2344,9 +2344,9 @@ remote_provider = "groq"
 Then give voxtype the key. The simplest way keeps it out of config.toml and needs no other setting:
 
 ```bash
-install -d -m 700 ~/.config/voxtype/keys
-install -m 600 /dev/null ~/.config/voxtype/keys/groq
-$EDITOR ~/.config/voxtype/keys/groq
+KEY_FILE="${XDG_CONFIG_HOME:-$HOME/.config}/voxtype/keys/groq"
+install -d -m 700 "$(dirname "$KEY_FILE")"
+(umask 077; touch "$KEY_FILE") && $EDITOR "$KEY_FILE"
 systemctl --user restart voxtype
 ```
 

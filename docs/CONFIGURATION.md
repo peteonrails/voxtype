@@ -1573,9 +1573,9 @@ With `translate = true`, a provider without translation is a configuration error
 The last one needs no other setting, so the easiest way to keep the key out of config.toml is:
 
 ```bash
-install -d -m 700 ~/.config/voxtype/keys
-install -m 600 /dev/null ~/.config/voxtype/keys/groq
-$EDITOR ~/.config/voxtype/keys/groq
+KEY_FILE="${XDG_CONFIG_HOME:-$HOME/.config}/voxtype/keys/groq"
+install -d -m 700 "$(dirname "$KEY_FILE")"
+(umask 077; touch "$KEY_FILE") && $EDITOR "$KEY_FILE"
 ```
 
 If no key is found, voxtype reports it at startup and in `voxtype doctor`, before the first dictation.

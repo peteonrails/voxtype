@@ -88,12 +88,24 @@ pub fn enable(path: PathBuf, id: &str) -> anyhow::Result<()> {
         written = Some(out.path);
     }
     let written = written.unwrap_or(path);
+    let existing_endpoint = crate::config::load_config(Some(&written))
+        .ok()
+        .and_then(|c| c.whisper.remote_endpoint)
+        .filter(|e| !e.trim().is_empty());
+    let effective = existing_endpoint.as_deref().unwrap_or(preset.endpoint);
     super::print_success(&format!(
         "Whisper now uses {} ({}) in {}",
         preset.name,
-        preset.endpoint,
+        effective,
         written.display()
     ));
+    if let Some(ep) = existing_endpoint {
+        super::print_info(&format!(
+            "Note: [whisper] remote_endpoint is set to {ep}, which overrides {}'s default URL ({}). \
+             Unset remote_endpoint if you want requests to go directly to {}.",
+            preset.name, preset.endpoint, preset.name
+        ));
+    }
     println!();
     print_key_instructions(preset);
     println!();
@@ -186,9 +198,12 @@ fn print_key_instructions(p: &RemoteProvider) {
     println!("An explicit [whisper] remote_api_key or VOXTYPE_WHISPER_API_KEY still comes first.");
     println!();
     println!("The simplest way keeps the key out of config.toml and needs no other setting:");
-    println!("  install -d -m 700 ~/.config/voxtype/keys");
-    println!("  install -m 600 /dev/null ~/.config/voxtype/keys/{}", p.id);
-    println!("  $EDITOR ~/.config/voxtype/keys/{}", p.id);
+    println!(
+        "  KEY_FILE=\"${{XDG_CONFIG_HOME:-$HOME/.config}}/voxtype/keys/{}\"",
+        p.id
+    );
+    println!("  install -d -m 700 \"$(dirname \"$KEY_FILE\")\"");
+    println!("  (umask 077; touch \"$KEY_FILE\") && $EDITOR \"$KEY_FILE\"");
     println!(
         "Create the key in your account with the provider ({}).",
         p.docs_url
