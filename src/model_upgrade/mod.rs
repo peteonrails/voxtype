@@ -35,7 +35,7 @@ pub const OFFER_FORMAT: &str = "format-gguf";
 /// The release that removes ONNX Runtime.
 pub const ONNX_REMOVAL_VERSION: &str = "2.0";
 
-const ULTRA_MODEL: &str = "parakeet-ultra-Q8_0.gguf";
+pub const ULTRA_MODEL: &str = "parakeet-ultra-Q8_0.gguf";
 const PARAKEET_V3_GGUF: &str = "parakeet-tdt-0.6b-v3-Q8_0.gguf";
 const COHERE_Q4_GGUF: &str = "cohere-transcribe-03-2026-Q4_K_M.gguf";
 const COHERE_Q8_GGUF: &str = "cohere-transcribe-03-2026-Q8_0.gguf";
@@ -225,7 +225,7 @@ impl<'a> Inputs<'a> {
 
 /// Whether this binary can start a GGUF worker. Without any GGUF feature
 /// there is nothing to start, and no GGUF offer is made anyway.
-fn gguf_worker_available() -> bool {
+pub fn gguf_worker_available() -> bool {
     #[cfg(any(feature = "cohere-gguf", feature = "parakeet-gguf", feature = "gguf"))]
     {
         crate::transcribe::gguf_subprocess::worker_available()

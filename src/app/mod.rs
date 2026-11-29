@@ -23,6 +23,7 @@ mod config_set;
 mod config_show;
 mod dispatch;
 pub(crate) mod exit;
+mod first_run;
 mod history;
 mod info;
 #[cfg(target_os = "macos")]

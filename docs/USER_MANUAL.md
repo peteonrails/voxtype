@@ -338,6 +338,7 @@ skill already sits at that path.
 - [Hotkeys](#hotkeys)
 - [Compositor Keybindings](#compositor-keybindings)
 - [Canceling Transcription](#canceling-transcription)
+- [Local and Cloud Dictation](#local-and-cloud-dictation)
 - [Transcription Engines](#transcription-engines)
 - [Multi-Model Support](#multi-model-support)
 - [Improving Transcription Accuracy](#improving-transcription-accuracy)
@@ -363,7 +364,7 @@ After installation, you need to complete the initial setup:
 
 ```bash
 # 1. Run the setup wizard
-voxtype setup --download
+voxtype setup
 
 # 2. Start voxtype
 voxtype
@@ -375,8 +376,28 @@ voxtype doctor
 The setup command will:
 - Check all dependencies
 - Verify permissions
-- Download the default Whisper model (base.en)
 - Create your configuration file
+
+Installing voxtype downloads no model. The first time voxtype starts with no
+model and no cloud engine, it asks how you want to transcribe, in one
+notification with two buttons:
+
+- **Download a model** downloads the recommended model for this machine in
+  the background, shows its progress, and dictates with it as soon as it is
+  ready. That is Parakeet Ultra when your build runs Parakeet GGUF models and
+  you dictate in one of its 25 European languages, otherwise a Whisper model
+  sized to your CPU or GPU.
+- **Use the cloud** opens the settings (the Omarchy panel, or
+  `voxtype configure`) so you can pick a cloud engine. The cloud sends your
+  audio to the provider you choose.
+
+The same choice from a terminal:
+
+```bash
+voxtype setup first-run              # what is set up, and the recommended model
+voxtype setup first-run --download   # download it and dictate with it
+voxtype setup --download --model small.en   # or pick a model yourself
+```
 
 Then bind `voxtype record start` and `voxtype record stop` (or `voxtype record toggle`) to a key in your compositor or desktop and set `[hotkey] enabled = false`. See [Compositor Keybindings](#compositor-keybindings). This needs no extra permissions. The built-in hotkey is the fallback for desktops without keybindings, and it needs `input` group access with a real security cost; see [The `input` group trade-off](#the-input-group-trade-off).
 
@@ -1536,6 +1557,51 @@ Any valid evdev key name works. Common choices:
 - **During recording**: Audio capture stops, recorded audio is discarded
 - **During transcription**: Transcription is aborted, no text is output
 - **While idle**: No effect
+
+---
+
+## Local and Cloud Dictation
+
+Voxtype keeps two setups: a **Local** one that transcribes on this machine,
+and a **Cloud** one that sends audio to a provider. A flipper picks the one
+your dictation hotkey uses, and you can flip at any time without restarting:
+
+```toml
+[dictation]
+source = "local"           # the flipper: "local" or "cloud"
+local_engine = "parakeet"  # settings in [parakeet]
+cloud_engine = "soniox"    # settings in [soniox]
+```
+
+```bash
+voxtype config set dictation.source cloud    # the next dictation uses the cloud
+voxtype config set dictation.source local
+voxtype status --format json --extended      # "dictation": {"source": ...}
+```
+
+The Omarchy panel and `voxtype configure` show the same flipper. Each setup
+keeps its own engine settings, so switching never loses the model, language
+or API key of the other one. The daemon keeps both ready: the cloud setup
+holds no model, and the local model stays loaded as `on_demand_loading`
+says.
+
+`cloud_engine = "remote"` uses Whisper's OpenAI-compatible remote mode (see
+[Remote Whisper Servers](#remote-whisper-servers)) as the cloud setup, next to
+local Whisper as the local one.
+
+A source never falls back to the other: Cloud with no cloud engine keeps
+dictating locally and says so, and Local never sends audio to a cloud engine.
+
+Configs from before 1.4.0 have no `[dictation]` table and keep using `engine`
+as they always did. The first time you flip, the engine you had becomes the
+setup for its source.
+
+To dictate with the other setup from a second hotkey, give a profile
+`engine = "cloud"` (or `"local"`); see [Profiles](#profiles).
+
+From the command line: `--source local|cloud`, `--local-engine` and
+`--cloud-engine`, or `VOXTYPE_DICTATION_SOURCE`, `VOXTYPE_LOCAL_ENGINE` and
+`VOXTYPE_CLOUD_ENGINE`. See [CONFIGURATION.md](CONFIGURATION.md#dictation).
 
 ---
 
@@ -3072,7 +3138,7 @@ You'll see log messages like:
 
 ## Profiles
 
-Profiles let you define named configurations for different contexts, each with its own vocabulary, post-processing command, and output mode. Instead of changing your config file when switching between tasks, use profiles to switch behavior on the fly.
+Profiles let you define named configurations for different contexts, each with its own engine, model, language and streaming, vocabulary, post-processing command, and output mode. Instead of changing your config file when switching between tasks, use profiles to switch behavior on the fly.
 
 ### When to Use Profiles
 
@@ -3141,6 +3207,43 @@ Each profile can override these settings:
 | `post_process_command` | Shell command for text processing (overrides `[output.post_process].command`) |
 | `post_process_timeout_ms` | Timeout in milliseconds (overrides `[output.post_process].timeout_ms`) |
 | `output_mode` | Output mode: `type`, `clipboard`, or `paste` (overrides `[output].mode`) |
+| `engine` | `local` or `cloud` for that setup, or an engine name (`parakeet`, `whisper`, `soniox`, `remote`, ...) |
+| `model` | Model for the profile's engine; alone, it selects the engine that owns it |
+| `language` | Language for the profile's engine (`en`, `cs`, `auto`, ...) |
+| `streaming` | Streaming on or off for the profile's engine |
+
+### Profiles with Their Own Engine
+
+A profile can dictate with another engine, model or language than plain
+dictation, so two hotkeys can dictate two languages, or one hotkey can use the
+cloud while the other stays local:
+
+```toml
+[profiles.en]
+engine = "parakeet"
+model = "parakeet-unified-en-0.6b"
+streaming = true
+
+[profiles.cs]
+engine = "whisper"
+model = "medium"
+language = "cs"
+
+[profiles.cloud]
+engine = "cloud"     # the cloud setup, whatever the flipper says
+```
+
+```hyprlang
+bind = SUPER, Z, exec, voxtype record toggle --profile en
+bind = SUPER, D, exec, voxtype record toggle --profile cs
+```
+
+The daemon keeps each profile's setup ready after its first use, so
+switching hotkeys reloads nothing. The first recording with a profile that
+keeps its model loaded waits for that model to load. Only the most recently
+used profile keeps a second local model in memory, which matters on small
+GPUs; set `on_demand_loading = true` on the engine to load it per recording
+instead.
 
 ### Profile Behavior
 

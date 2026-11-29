@@ -912,6 +912,58 @@ install the matching `voxtype-gguf-worker`, and turn off Parakeet streaming.
 A GGUF-capable main binary alone does not guarantee that worker or GPU support
 is installed.
 
+### "Voxtype needs a way to transcribe" on first start
+
+Installing voxtype downloads no model. With no model on disk and no cloud
+engine, the daemon offers **Download a model** or **Use the cloud** in one
+notification, and offers it again when a recording finds no model.
+
+- No buttons on the notification: your notification server has no action
+  support. Run `voxtype setup first-run --download`, or choose a cloud engine
+  with `voxtype configure`.
+- The download failed: the progress notification says why. Retry with
+  `voxtype setup first-run --download`, which prints the full error. It
+  needs to reach `https://models.voxtype.io`.
+- Pick a different model: `voxtype setup first-run` prints the
+  recommendation and why; `voxtype setup --download --model <NAME> --activate`
+  downloads any other one.
+
+### Cloud is selected but dictation stays local
+
+`[dictation] source = "cloud"` with no `cloud_engine` keeps dictating locally,
+on purpose: audio never goes to the cloud unless a cloud engine is chosen.
+`voxtype status --format json --extended` shows `"cloud_engine": null`.
+
+```bash
+voxtype config set dictation.cloud_engine soniox   # or remote, ...
+```
+
+`config set dictation.cloud_engine` refuses a local engine (and
+`local_engine` a cloud one). `voxtype config schema --json` lists the
+choices this build has.
+
+### Flipping Local/Cloud has no effect until a restart
+
+A running daemon reads `[dictation]` again before each recording. It does not
+when the setups were chosen at startup with `--source`, `--local-engine`,
+`--cloud-engine` or `--engine`: those win over the file until the daemon
+restarts. `VOXTYPE_DICTATION_SOURCE`, `VOXTYPE_LOCAL_ENGINE`,
+`VOXTYPE_CLOUD_ENGINE` and `VOXTYPE_ENGINE` win over the file for as long as
+they are set. Check the unit file and its environment, for example
+`systemctl --user cat voxtype` and `systemctl --user show-environment`.
+
+### A profile's engine, model or language is ignored
+
+- The profile has to be named when the recording starts (`record start
+  --profile`, `record toggle --profile`, or a profile modifier). A profile
+  named only at `record stop` changes text handling, not the engine.
+- `engine = "cloud"` with no cloud engine configured is reported once ("Profile
+  engine unavailable") and the recording uses plain dictation's setup.
+- `language` and `streaming` on an engine without that setting are skipped,
+  with a warning in the log: `journalctl --user -u voxtype | grep Profile`.
+- The first recording with a profile that keeps its model loaded waits for
+  that model, and is transcribed in one pass even when the profile streams.
+
 ### "Model not found"
 
 **Cause:** Whisper model not downloaded or wrong path.

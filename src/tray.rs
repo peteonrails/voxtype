@@ -1218,6 +1218,38 @@ fn find_terminal() -> Option<std::path::PathBuf> {
         .find_map(find_in_path)
 }
 
+/// Open the settings on the cloud setup, for the first-run "Use the cloud"
+/// action: the Omarchy panel's Engine section when the panel answers, else
+/// `voxtype configure` through its launcher. Returns whether either opened.
+pub async fn open_cloud_settings() -> bool {
+    if open_settings_engine_section().await {
+        return true;
+    }
+    if !graphical_session() {
+        tracing::warn!("No graphical session; run `voxtype configure` to choose a cloud engine");
+        return false;
+    }
+    let launcher = std::env::current_exe()
+        .ok()
+        .and_then(|bin| {
+            bin.parent()
+                .map(|dir| dir.join("voxtype-configure-launcher"))
+        })
+        .filter(|companion| companion.is_file())
+        .unwrap_or_else(|| std::path::PathBuf::from("voxtype-configure-launcher"));
+    match Command::new(launcher)
+        .stdin(std::process::Stdio::null())
+        .status()
+        .await
+    {
+        Ok(status) => status.success(),
+        Err(error) => {
+            tracing::warn!(%error, "Could not open voxtype configure");
+            false
+        }
+    }
+}
+
 /// Asks the Omarchy Settings plugin to open on its Engine section.
 async fn open_settings_engine_section() -> bool {
     open_settings_plugin(&["section", "Engine"]).await

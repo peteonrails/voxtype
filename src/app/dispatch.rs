@@ -394,6 +394,26 @@ pub(crate) async fn dispatch(
                         setup::icons::install()?;
                     }
                 }
+                Some(SetupAction::FirstRun {
+                    json,
+                    download,
+                    progress_format: first_run_progress,
+                }) => {
+                    warn_if_root("first-run");
+                    let json_progress =
+                        json_progress || first_run_progress.as_deref() == Some("json");
+                    if json_progress {
+                        setup::progress::set_format(setup::progress::ProgressFormat::Json);
+                    }
+                    super::first_run::run(
+                        &config,
+                        cli.config.clone(),
+                        json,
+                        download,
+                        json_progress,
+                    )
+                    .await?;
+                }
                 Some(SetupAction::Migrate {
                     json,
                     accept,
