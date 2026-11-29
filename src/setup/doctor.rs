@@ -278,14 +278,54 @@ pub fn engine_model_check(config: &Config, models_dir: &Path, soniox_env_key: bo
     if engine == TranscriptionEngine::Whisper
         && config.whisper.effective_mode() == WhisperMode::Remote
     {
-        return match config.whisper.remote_endpoint {
-            Some(ref endpoint) => Check::ok(ID, format!("Whisper remote mode: {endpoint}")),
-            None => Check::error(
-                ID,
-                "Whisper remote mode selected but no endpoint is configured",
-                "Set [whisper] remote_endpoint in config.toml",
-            ),
+        // Building the transcriber checks everything it needs before the
+        // first dictation: the endpoint (or a preset's), a known preset and,
+        // for a preset, an API key. Environment variables are read from
+        // this shell, which may differ from the voxtype service's.
+        let remote = match crate::transcribe::remote::RemoteTranscriber::new(&config.whisper) {
+            Ok(remote) => remote,
+            Err(e) => {
+                return Check::error(
+                    ID,
+                    format!("Whisper remote mode is not ready: {e}"),
+                    "Run `voxtype setup remote --status`, or set [whisper] remote_endpoint",
+                )
+            }
         };
+        if config.whisper.remote_fallback {
+            // The fallback loads [whisper] model when the server is
+            // unreachable, which is exactly when it can't be downloaded.
+            let local = model_presence_check(
+                ID,
+                "whisper",
+                &config.whisper.model,
+                models_dir,
+                Severity::Warn,
+            );
+            if local.severity != Severity::Ok {
+                return Check::warn(
+                    ID,
+                    format!(
+                        "Whisper remote mode: {}, but the local fallback model '{}' is not ready",
+                        remote.describe(),
+                        config.whisper.model
+                    ),
+                    format!(
+                        "Download it while online: {}",
+                        model_catalog::download_command("whisper", &config.whisper.model)
+                    ),
+                );
+            }
+            return Check::ok(
+                ID,
+                format!(
+                    "Whisper remote mode: {}, falling back to local '{}'",
+                    remote.describe(),
+                    config.whisper.model
+                ),
+            );
+        }
+        return Check::ok(ID, format!("Whisper remote mode: {}", remote.describe()));
     }
 
     let model = config.model_name();
@@ -1883,6 +1923,47 @@ mod tests {
         let mut config = Config::default();
         config.whisper.mode = Some(WhisperMode::Remote);
         config.whisper.remote_endpoint = Some("http://localhost:8080".into());
+        assert_eq!(
+            engine_model_check(&config, Path::new("/nonexistent"), false).severity,
+            Severity::Ok
+        );
+    }
+
+    #[test]
+    fn whisper_remote_fallback_warns_when_the_local_model_is_missing() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = Config::default();
+        config.whisper.mode = Some(WhisperMode::Remote);
+        config.whisper.remote_endpoint = Some("http://localhost:8080".into());
+        config.whisper.remote_fallback = true;
+        let check = engine_model_check(&config, dir.path(), false);
+        assert_eq!(check.severity, Severity::Warn);
+        config.whisper.remote_fallback = false;
+        assert_eq!(
+            engine_model_check(&config, dir.path(), false).severity,
+            Severity::Ok
+        );
+    }
+
+    #[test]
+    fn whisper_remote_without_endpoint_or_preset_is_an_error() {
+        let mut config = Config::default();
+        config.whisper.mode = Some(WhisperMode::Remote);
+        assert_eq!(
+            engine_model_check(&config, Path::new("/nonexistent"), false).severity,
+            Severity::Error
+        );
+    }
+
+    #[test]
+    fn whisper_remote_preset_with_a_key_file_is_ok() {
+        let dir = tempfile::tempdir().unwrap();
+        let key = dir.path().join("key");
+        std::fs::write(&key, "k").unwrap();
+        let mut config = Config::default();
+        config.whisper.mode = Some(WhisperMode::Remote);
+        config.whisper.remote_provider = Some("groq".into());
+        config.whisper.remote_api_key_file = Some(key.display().to_string());
         assert_eq!(
             engine_model_check(&config, Path::new("/nonexistent"), false).severity,
             Severity::Ok

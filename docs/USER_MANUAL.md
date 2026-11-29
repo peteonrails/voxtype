@@ -2017,6 +2017,8 @@ make server
 ./server -m models/ggml-large-v3-turbo.bin --host 0.0.0.0 --port 8080
 ```
 
+A stock whisper.cpp server answers on `/inference`, not on the OpenAI path `/v1/audio/transcriptions`. Either set `remote_path = "/inference"` in voxtype's config (shown below), or start the server with `--inference-path /v1/audio/transcriptions` and leave `remote_path` unset.
+
 For GPU acceleration, build with CUDA, Vulkan, or Metal support:
 
 ```bash
@@ -2045,6 +2047,10 @@ language = "en"
 # Your whisper.cpp server address
 remote_endpoint = "http://192.168.1.100:8080"
 
+# Request path. A stock whisper.cpp server only serves /inference.
+# Leave unset for servers that use the OpenAI paths.
+remote_path = "/inference"
+
 # Model name sent to server (whisper.cpp ignores this, but OpenAI requires it)
 remote_model = "whisper-1"
 
@@ -2057,18 +2063,54 @@ remote_timeout_secs = 30
 
 ### Using with Cloud Services (OpenAI, etc.)
 
-While this feature was built for self-hosted servers, it also works with OpenAI's hosted Whisper API and other compatible services:
+While this feature was built for self-hosted servers, it also works with hosted speech-to-text services, using your own account and API key. Voxtype never turns this on by itself.
+
+#### Provider presets
+
+For Groq, OpenAI, Together AI and Mistral (Voxtral), pick the provider by name and voxtype fills in the endpoint, the model and how to find the key:
+
+```bash
+voxtype setup remote --list             # what each preset uses
+voxtype setup remote --provider groq    # switch Whisper to remote mode with Groq
+voxtype setup remote --status           # check the endpoint, model and key
+voxtype setup remote --disable          # back to local transcription
+```
+
+`--provider` writes this to your config, which you can also do by hand or in `voxtype configure` (Engine page, remote provider row):
+
+```toml
+[whisper]
+mode = "remote"
+remote_provider = "groq"
+```
+
+Then give voxtype the key. The simplest way keeps it out of config.toml and needs no other setting:
+
+```bash
+install -d -m 700 ~/.config/voxtype/keys
+install -m 600 /dev/null ~/.config/voxtype/keys/groq
+$EDITOR ~/.config/voxtype/keys/groq
+systemctl --user restart voxtype
+```
+
+Voxtype also takes the key from `VOXTYPE_GROQ_API_KEY` or `GROQ_API_KEY` in the service's environment, from a file named by `remote_api_key_file`, or from a systemd credential. The full order is in [CONFIGURATION.md](CONFIGURATION.md#remote_provider). Set `remote_model` to use another of the provider's models.
+
+Translation (`translate = true`) works with Groq and Together. OpenAI is retiring its translation endpoint on 2027-02-26 and Mistral has none, so voxtype refuses to start with that combination instead of quietly transcribing.
+
+#### Any other OpenAI-compatible service
+
+For a service without a preset, set the endpoint and model yourself:
 
 Use the provider's base URL. Both `https://api.openai.com` and `https://api.openai.com/v1/` work without duplicating `/v1`. For a router with an `/api` prefix, both `https://openrouter.ai/api` and `https://openrouter.ai/api/v1` produce the request path `/api/v1/audio/transcriptions`. Translation uses the matching `/audio/translations` path instead. Trailing slashes are accepted.
 
-This only selects the base URL for the audio API. It does not add support for providers or models that require `chat/completions`, nor does it accept a full custom request route such as `/inference`. If a server returns 404, check that the chosen `remote_model` and provider support the transcription or translation route, not just an OpenAI-compatible chat API.
+This only selects the base URL for the audio API. It does not add support for providers or models that require `chat/completions`. If a server answers on a different route, set `remote_path` to that route (for example `remote_path = "/inference"`); voxtype then appends it to `remote_endpoint` as written and uses it for both transcription and translation. If a server returns 404, check that the chosen `remote_model` and provider support the transcription or translation route, not just an OpenAI-compatible chat API.
 
 ```toml
 [whisper]
 backend = "remote"
 language = "en"
-remote_endpoint = "https://api.openai.com"
-remote_model = "whisper-1"
+remote_endpoint = "https://api.example.com"
+remote_model = "whisper-large-v3"
 remote_timeout_secs = 30
 ```
 
@@ -2078,29 +2120,55 @@ Set your API key via environment variable (more secure than config file):
 export VOXTYPE_WHISPER_API_KEY="sk-..."
 ```
 
+Every remote setting can also be changed for one run without editing the config, with a flag or an environment variable: `--remote-provider` (`VOXTYPE_REMOTE_PROVIDER`), `--remote-endpoint` (`VOXTYPE_REMOTE_ENDPOINT`), `--remote-api-key-file` (`VOXTYPE_REMOTE_API_KEY_FILE`), `--remote-path` (`VOXTYPE_REMOTE_PATH`), `--remote-model` (`VOXTYPE_REMOTE_MODEL`), `--remote-timeout-secs` (`VOXTYPE_REMOTE_TIMEOUT_SECS`) and `--remote-send-auto-language` (`VOXTYPE_REMOTE_SEND_AUTO_LANGUAGE`).
+
 > **Cloud Service Considerations**
 >
-> - **Cost**: OpenAI charges per minute of audio (~$0.006/min)
-> - **Privacy**: Your audio is transmitted to and processed by OpenAI's servers
+> - **Cost**: The provider bills your account for the audio you send
+> - **Privacy**: Your audio is transmitted to and processed by the provider's servers
 > - **Latency**: Network round-trip adds delay compared to local processing
 > - **Reliability**: Depends on internet connectivity and service availability
 >
 > For most users, local transcription with GPU acceleration provides better privacy, lower latency, and no ongoing costs.
 
+### Falling Back to the Local Model When Offline
+
+A remote server you can't reach (no Wi-Fi, a captive portal, a provider outage) normally fails the dictation. Turn on the local fallback to transcribe that recording on your own machine instead:
+
+```toml
+[whisper]
+mode = "remote"
+remote_provider = "groq"     # or remote_endpoint = "..."
+remote_fallback = true
+model = "base.en"            # the local model used as the fallback
+```
+
+Download the local model while you're online with `voxtype setup model`. Voxtype tries the remote server first on every recording and falls back only when it gets no usable answer: no connection, a timeout, a 5xx error, or 408/429 (busy or rate limited). A rejected key or another configuration error still fails, so you see it and can fix it.
+
+The first fallback shows a notification and loads the local model, which takes a moment. Later recordings during the same outage fall back quietly. Once the server answers again, the next outage gets a new notification. Lowering `remote_timeout_secs` (for example to 10) makes a dead connection fall back sooner, at the risk of giving up on a long recording over a slow link.
+
 ### Security Recommendations
 
 1. **Use HTTPS for non-local servers**: Voxtype warns if you configure an HTTP endpoint for non-localhost addresses, as audio would be transmitted unencrypted.
 
-2. **Prefer environment variables for API keys**: Use `VOXTYPE_WHISPER_API_KEY` instead of putting keys in config files.
+2. **Keep API keys out of config.toml**: Use a key file (`~/.config/voxtype/keys/<provider>` or `remote_api_key_file`) or an environment variable such as `VOXTYPE_WHISPER_API_KEY` instead of `remote_api_key`.
 
 3. **Firewall your self-hosted server**: If running whisper.cpp server, ensure it's only accessible from trusted networks.
 
 ### Troubleshooting Remote Transcription
 
+**Server returned 404**:
+- The server doesn't serve the path voxtype requested. The error message ends with the path it tried.
+- A stock whisper.cpp server only serves `/inference`: set `remote_path = "/inference"`.
+- For other servers, set `remote_path` to the route the server documents.
+
 **Connection refused**:
 - Verify the server is running and listening on the expected port
 - Check firewall rules on both client and server
 - Ensure the endpoint URL includes the protocol (`http://` or `https://`)
+
+**Auto-detect always gives English with a whisper.cpp server**:
+- whisper.cpp's server uses its own `-l` default when the request has no language. Set `remote_send_auto_language = true` (or pass `--remote-send-auto-language`) so voxtype sends `language=auto`.
 
 **Timeout errors**:
 - Increase `remote_timeout_secs` in your config

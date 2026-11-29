@@ -323,6 +323,28 @@ pub(crate) async fn dispatch(
                         setup::gpu::show_status(&config);
                     }
                 }
+                Some(SetupAction::Remote {
+                    provider,
+                    list,
+                    status,
+                    disable,
+                }) => {
+                    warn_if_root("remote");
+                    if let Some(provider) = provider {
+                        let path =
+                            super::config_set::resolve_config_path_for_write(cli.config.clone())?;
+                        setup::remote::enable(path, &provider)?;
+                    } else if disable {
+                        let path =
+                            super::config_set::resolve_config_path_for_write(cli.config.clone())?;
+                        setup::remote::disable(path)?;
+                    } else if status {
+                        setup::remote::show_status(&config);
+                    } else {
+                        let _ = list;
+                        setup::remote::list();
+                    }
+                }
                 Some(SetupAction::Npu {
                     enable,
                     disable,

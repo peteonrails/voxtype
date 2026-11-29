@@ -218,6 +218,7 @@ pub fn feature_compiled(feature: &str) -> bool {
 const ENGINE_CHOICES: &[&str] = crate::config_set::ENGINE_NAMES;
 
 const WHISPER_MODE_CHOICES: &[&str] = &["local", "remote", "cli"];
+const REMOTE_PROVIDER_CHOICES: &[&str] = super::REMOTE_PROVIDER_IDS;
 const WHISPER_LANG_CHOICES: &[&str] = &[
     "auto", "en", "fr", "de", "it", "es", "pt", "nl", "pl", "zh", "ja", "ko", "ru", "ar",
 ];
@@ -433,6 +434,46 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         "Engine",
         "Remote endpoint",
         "Base URL of an OpenAI-compatible transcription API. Only used when mode = remote.",
+    )
+    .for_engine("whisper"),
+    spec(
+        "whisper.remote_path",
+        "whisper",
+        "remote_path",
+        KeyType::String,
+        "Engine",
+        "Remote request path",
+        "Request path appended to remote_endpoint. Defaults to the OpenAI paths; set to /inference for a stock whisper.cpp server.",
+    )
+    .for_engine("whisper"),
+    spec(
+        "whisper.remote_provider",
+        "whisper",
+        "remote_provider",
+        closed(REMOTE_PROVIDER_CHOICES),
+        "Engine",
+        "Remote provider",
+        "Hosted provider preset (groq, openai, together, mistral). Fills in the endpoint, model and key variable; any remote_* setting that is also set wins. Unset means no preset. Only used when mode = remote.",
+    )
+    .for_engine("whisper"),
+    spec(
+        "whisper.remote_api_key_file",
+        "whisper",
+        "remote_api_key_file",
+        KeyType::String,
+        "Engine",
+        "Remote API key file",
+        "File holding the remote API key, so the key stays out of config.toml. remote_api_key, VOXTYPE_WHISPER_API_KEY and, with a preset, the provider's environment variables take precedence.",
+    )
+    .for_engine("whisper"),
+    spec(
+        "whisper.remote_fallback",
+        "whisper",
+        "remote_fallback",
+        KeyType::Bool,
+        "Engine",
+        "Local fallback",
+        "When the remote server is unreachable (no connection, timeout, 5xx, 408 or 429), transcribe with the local model instead. Other errors, such as a rejected key, still fail. Off by default.",
     )
     .for_engine("whisper"),
     spec(
@@ -3601,6 +3642,10 @@ pub fn resolve(key: &str, cfg: &Config) -> Option<Json> {
         },
         "whisper.initial_prompt" => opt_str(cfg.whisper.initial_prompt.as_ref()),
         "whisper.remote_endpoint" => opt_str(cfg.whisper.remote_endpoint.as_ref()),
+        "whisper.remote_path" => opt_str(cfg.whisper.remote_path.as_ref()),
+        "whisper.remote_provider" => opt_str(cfg.whisper.remote_provider.as_ref()),
+        "whisper.remote_api_key_file" => opt_str(cfg.whisper.remote_api_key_file.as_ref()),
+        "whisper.remote_fallback" => json!(cfg.whisper.remote_fallback),
         "whisper.remote_api_key" => opt_str(cfg.whisper.remote_api_key.as_ref()),
         "whisper.remote_model" => opt_str(cfg.whisper.remote_model.as_ref()),
         "whisper.gpu_isolation" => json!(cfg.whisper.gpu_isolation),

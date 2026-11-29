@@ -25,6 +25,7 @@ pub mod assemblyai;
 #[cfg(feature = "parakeet")]
 pub mod parakeet_streaming;
 pub mod remote;
+pub mod remote_fallback;
 pub mod sliding_window;
 pub mod soniox;
 pub mod streaming;
@@ -587,6 +588,13 @@ pub fn create_transcriber_with_config_path(
                 tracing::info!("Using local whisper transcription mode");
                 Ok(Box::new(whisper::WhisperTranscriber::new(config)?))
             }
+        }
+        WhisperMode::Remote if config.remote_fallback => {
+            tracing::info!("Using remote whisper transcription mode with local fallback");
+            Ok(Box::new(remote_fallback::RemoteFallbackTranscriber::new(
+                config,
+                config_path,
+            )?))
         }
         WhisperMode::Remote => {
             tracing::info!("Using remote whisper transcription mode");

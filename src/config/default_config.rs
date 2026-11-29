@@ -197,17 +197,33 @@ translate = false
 
 # --- Remote backend settings (used when backend = "remote") ---
 #
-# Remote server endpoint URL (required for remote backend)
+# Hosted provider preset: "groq", "openai", "together" or "mistral".
+# Fills in the endpoint and model. The API key is read from
+# ~/.config/voxtype/keys/<provider> or the provider's variable (GROQ_API_KEY
+# etc.), never from this file unless remote_api_key is set below.
+# Run `voxtype setup remote --list` for details.
+# remote_provider = "groq"
+#
+# Remote server endpoint URL (required for remote backend without a preset)
 # Examples:
 #   - whisper.cpp server: "http://192.168.1.100:8080"
 #   - OpenAI API: "https://api.openai.com"
 # remote_endpoint = "http://192.168.1.100:8080"
+#
+# Request path appended to remote_endpoint
+# Defaults to "/v1/audio/transcriptions" ("/v1/audio/translations" when
+# translate = true). A stock whisper.cpp server only serves "/inference";
+# when this is set the same path is used for transcription and translation.
+# remote_path = "/inference"
 #
 # Model name to send to remote server (default: "whisper-1")
 # remote_model = "whisper-1"
 #
 # API key for remote server (optional, or use VOXTYPE_WHISPER_API_KEY env var)
 # remote_api_key = ""
+#
+# File holding only the API key, to keep it out of this file
+# remote_api_key_file = "~/.config/voxtype/keys/my-server"
 #
 # Timeout for remote requests in seconds (default: 30)
 # remote_timeout_secs = 30
@@ -217,6 +233,11 @@ translate = false
 # endpoints treat as auto-detect. whisper.cpp's server instead falls back to its
 # own -l setting (default "en"); enable this so "auto" is sent explicitly.
 # remote_send_auto_language = true
+#
+# When the remote server can't be reached (no connection, timeout, 5xx, 408
+# or 429), transcribe with the local model set by `model` above instead of
+# failing. A rejected key or other 4xx error still fails. (default: false)
+# remote_fallback = true
 
 # --- Streaming recovery ---
 #

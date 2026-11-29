@@ -215,6 +215,38 @@ pub enum SetupAction {
         status: bool,
     },
 
+    /// Use a hosted speech-to-text provider with your own API key
+    ///
+    /// Switches Whisper to remote mode with a provider preset, which fills in
+    /// the endpoint, model and API key variable. Nothing is sent anywhere
+    /// until you dictate. Examples:
+    ///   voxtype setup remote --list
+    ///   voxtype setup remote --provider groq
+    ///   voxtype setup remote --status
+    ///   voxtype setup remote --disable
+    #[command(verbatim_doc_comment)]
+    Remote {
+        /// Provider preset to switch to
+        #[arg(
+            long,
+            value_name = "PROVIDER",
+            value_parser = ["groq", "openai", "together", "mistral"]
+        )]
+        provider: Option<String>,
+
+        /// List the provider presets
+        #[arg(long)]
+        list: bool,
+
+        /// Show the remote configuration and where the API key comes from
+        #[arg(long)]
+        status: bool,
+
+        /// Switch Whisper back to local transcription (keeps the preset)
+        #[arg(long)]
+        disable: bool,
+    },
+
     /// Manage Intel NPU acceleration through OpenVINO
     Npu {
         /// Enable NPU acceleration and configure OpenVINO
