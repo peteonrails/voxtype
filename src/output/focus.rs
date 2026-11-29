@@ -446,10 +446,16 @@ mod tests {
             ("WAYLAND_DISPLAY", ""),
             ("DISPLAY", ""),
         ]);
-        assert_eq!(select_provider(&get_env), Provider::Unsupported);
+        let expected = if cfg!(target_os = "macos") {
+            Provider::MacOS
+        } else {
+            Provider::Unsupported
+        };
+        assert_eq!(select_provider(&get_env), expected);
     }
 
     #[test]
+    #[cfg(not(target_os = "macos"))]
     fn test_select_provider_tty_is_unsupported() {
         let get_env = env_table(&[("XDG_SESSION_TYPE", "tty")]);
         assert_eq!(select_provider(&get_env), Provider::Unsupported);
