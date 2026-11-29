@@ -9,6 +9,7 @@ mod commands;
 mod config;
 mod history;
 mod info;
+mod keys;
 mod meeting;
 mod record;
 mod root;
@@ -18,6 +19,7 @@ pub use commands::Commands;
 pub use config::ConfigAction;
 pub use history::{HistoryAction, HISTORY_AFTER_HELP};
 pub use info::InfoAction;
+pub use keys::KeysAction;
 pub use meeting::{
     AssistantAction, CalendarAction, MeetingAction, TodoistAction, CALENDAR_LINK_HELP,
 };

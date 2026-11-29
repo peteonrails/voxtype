@@ -251,6 +251,145 @@ impl KeySpec {
     }
 }
 
+/// Why `keys set` saved nothing.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum SaveError {
+    /// The key itself: empty or malformed. The caller can fix the input.
+    #[error("{0}")]
+    Key(String),
+    /// The file could not be written.
+    #[error("{0}")]
+    Io(String),
+}
+
+/// What `voxtype keys status` reports for one engine. Names sources, never
+/// the key.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct KeyStatus {
+    /// The engine (config section), as `keys set` takes it.
+    pub id: &'static str,
+    pub provider: &'static str,
+    /// A usable key was found.
+    pub ready: bool,
+    /// Where the winning key comes from: `env`, `key_file` (the engine's
+    /// `api_key_file`), `credential` (systemd) or `default` (the file
+    /// `keys set` writes). `null` without one.
+    pub source: Option<&'static str>,
+    /// The variable or file it came from.
+    pub from: Option<String>,
+    /// The file `keys set` writes.
+    pub default_file: Option<PathBuf>,
+    /// Something earlier in the order that wins over that file while it is
+    /// set: a variable, the engine's `api_key_file`, or a systemd
+    /// credential.
+    pub overrides_default_file: Option<String>,
+    /// Why there is no usable key; `null` when ready.
+    pub problem: Option<String>,
+}
+
+impl KeySpec {
+    /// Report where this engine's key comes from. `key_file` is the
+    /// engine's `api_key_file`.
+    pub fn status_with(
+        &self,
+        key_file: Option<&str>,
+        env: impl Fn(&str) -> Option<String>,
+    ) -> KeyStatus {
+        let default_file = self.default_path(&env);
+        let resolved = self.resolve_with(key_file, &env);
+        let (ready, source, from, problem) = match &resolved {
+            Ok(key) => {
+                let (kind, from) = match &key.source {
+                    KeySource::Env(var) => ("env", var.to_string()),
+                    KeySource::File(path) => ("key_file", path.display().to_string()),
+                    KeySource::Credential(path) => ("credential", path.display().to_string()),
+                    KeySource::Default(path) => ("default", path.display().to_string()),
+                };
+                (true, Some(kind), Some(from), None)
+            }
+            Err(e) => (false, None, None, Some(e.to_string())),
+        };
+        let overrides_default_file = match &resolved {
+            Ok(ApiKey {
+                source: KeySource::Default(_),
+                ..
+            }) => None,
+            Ok(key) => Some(key.source.to_string()),
+            Err(_) => None,
+        };
+        KeyStatus {
+            id: self.section,
+            provider: self.provider,
+            ready,
+            source,
+            from,
+            default_file,
+            overrides_default_file,
+            problem,
+        }
+    }
+
+    /// Save `key` as this engine's default key file (`keys/<section>`):
+    /// trimmed, checked to be sendable, written atomically with mode 0600
+    /// in a 0700 directory. Returns the file.
+    pub fn save_default_with(
+        &self,
+        key: &str,
+        env: impl Fn(&str) -> Option<String>,
+    ) -> Result<PathBuf, SaveError> {
+        use std::io::Write;
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        let key = key.trim();
+        if key.is_empty() {
+            return Err(SaveError::Key(
+                "No key was given on standard input".to_string(),
+            ));
+        }
+        if !key.bytes().all(|b| b.is_ascii_graphic()) {
+            return Err(SaveError::Key(format!(
+                "That {} key holds spaces, line breaks or other characters a key never has",
+                self.provider
+            )));
+        }
+        let io = |path: &Path, e: std::io::Error| SaveError::Io(format!("{}: {e}", path.display()));
+        let path = self.default_path(&env).ok_or_else(|| {
+            SaveError::Io("Cannot find the config directory: set XDG_CONFIG_HOME or HOME".into())
+        })?;
+        let dir = path.parent().expect("keys/<section> has a parent");
+        std::fs::create_dir_all(dir).map_err(|e| io(dir, e))?;
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))
+            .map_err(|e| io(dir, e))?;
+        let tmp = dir.join(format!(".{}.tmp", self.section));
+        let _ = std::fs::remove_file(&tmp);
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&tmp)
+            .map_err(|e| io(&tmp, e))?;
+        file.write_all(format!("{key}\n").as_bytes())
+            .and_then(|()| file.sync_all())
+            .map_err(|e| io(&tmp, e))?;
+        std::fs::rename(&tmp, &path).map_err(|e| io(&path, e))?;
+        Ok(path)
+    }
+
+    /// Remove the default key file. `Ok(false)` when there was none.
+    pub fn remove_default_with(
+        &self,
+        env: impl Fn(&str) -> Option<String>,
+    ) -> Result<bool, String> {
+        let Some(path) = self.default_path(&env) else {
+            return Ok(false);
+        };
+        match std::fs::remove_file(&path) {
+            Ok(()) => Ok(true),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+            Err(e) => Err(format!("{}: {e}", path.display())),
+        }
+    }
+}
+
 /// The configured key file with `~/` expanded, or `None` when unset or blank.
 pub fn configured_path(key_file: Option<&str>) -> Option<PathBuf> {
     configured_path_with(key_file, &|var| std::env::var(var).ok())
@@ -294,6 +433,53 @@ mod tests {
         env_vars: &["VOXTYPE_EXAMPLE_API_KEY", "EXAMPLE_API_KEY"],
         credential: None,
     };
+
+    #[test]
+    fn a_saved_key_is_private_and_found_last() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let config_home = dir.path().join("config");
+        let env = |vars: &'static [(&'static str, &'static str)]| {
+            let config_home = config_home.clone();
+            move |var: &str| {
+                if var == "XDG_CONFIG_HOME" {
+                    return Some(config_home.display().to_string());
+                }
+                vars.iter()
+                    .find(|(k, _)| *k == var)
+                    .map(|(_, v)| v.to_string())
+            }
+        };
+
+        assert!(SPEC.save_default_with("  \n", env(&[])).is_err());
+        assert!(SPEC.save_default_with("two words", env(&[])).is_err());
+        let path = SPEC.save_default_with(" sk-test-123 \n", env(&[])).unwrap();
+        assert_eq!(path, config_home.join("voxtype/keys/example"));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "sk-test-123\n");
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&path), 0o600);
+        assert_eq!(mode(path.parent().unwrap()), 0o700);
+
+        let status = SPEC.status_with(None, env(&[]));
+        assert!(status.ready);
+        assert_eq!(status.source, Some("default"));
+        assert_eq!(status.overrides_default_file, None);
+        assert!(!format!("{status:?}").contains("sk-test-123"));
+
+        // A variable wins over the file, and status says so.
+        let status = SPEC.status_with(None, env(&[("EXAMPLE_API_KEY", "from-env")]));
+        assert_eq!(status.source, Some("env"));
+        assert_eq!(
+            status.overrides_default_file.as_deref(),
+            Some("environment variable EXAMPLE_API_KEY")
+        );
+
+        assert!(SPEC.remove_default_with(env(&[])).unwrap());
+        assert!(!SPEC.remove_default_with(env(&[])).unwrap());
+        let status = SPEC.status_with(None, env(&[]));
+        assert!(!status.ready && status.source.is_none());
+        assert!(status.problem.unwrap().contains("API key required"));
+    }
 
     /// A scratch home with a config directory, credentials directory and
     /// key file location, plus extra variables.

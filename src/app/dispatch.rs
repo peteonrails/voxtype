@@ -546,6 +546,10 @@ pub(crate) async fn dispatch(
             }
         }
 
+        Commands::Keys { action } => {
+            super::keys::run(&config, action)?;
+        }
+
         Commands::Config { action } => match action {
             None => show_config(&config).await?,
             Some(ConfigAction::SelectModel {

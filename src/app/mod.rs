@@ -26,6 +26,7 @@ pub(crate) mod exit;
 mod first_run;
 mod history;
 mod info;
+mod keys;
 #[cfg(target_os = "macos")]
 mod macos;
 mod meeting;

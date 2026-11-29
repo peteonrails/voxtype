@@ -164,6 +164,12 @@ EXAMPLES:
         action: InfoAction,
     },
 
+    /// Save, remove or check cloud engines' API keys
+    Keys {
+        #[command(subcommand)]
+        action: super::KeysAction,
+    },
+
     /// Open the interactive configuration TUI
     Configure {
         /// Render as if installed from a package (for testing source builds).
