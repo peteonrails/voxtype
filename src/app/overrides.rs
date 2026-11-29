@@ -315,8 +315,8 @@ pub(crate) fn apply_cli_overrides(config: &mut config::Config, cli: &Cli) -> Opt
     if let Some(secs) = cli.remote_timeout_secs {
         config.whisper.remote_timeout_secs = Some(secs);
     }
-    if cli.remote_send_auto_language {
-        config.whisper.remote_send_auto_language = true;
+    if let Some(send_auto) = cli.remote_send_auto_language {
+        config.whisper.remote_send_auto_language = send_auto;
     }
 
     // Soniox overrides
@@ -624,5 +624,14 @@ mod tests {
         assert_eq!(config.whisper.remote_timeout_secs, Some(45));
         assert!(config.whisper.remote_send_auto_language);
         assert_eq!(config.whisper.remote_path, None);
+    }
+
+    #[test]
+    fn remote_send_auto_language_false_overrides_config() {
+        let cli = Cli::parse_from(["voxtype", "--remote-send-auto-language=false"]);
+        let mut config = config::Config::default();
+        config.whisper.remote_send_auto_language = true;
+        apply_cli_overrides(&mut config, &cli);
+        assert!(!config.whisper.remote_send_auto_language);
     }
 }

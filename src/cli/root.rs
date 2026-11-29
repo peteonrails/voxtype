@@ -302,9 +302,18 @@ pub struct Cli {
     pub remote_timeout_secs: Option<u64>,
 
     /// Send language=auto explicitly when language is "auto" (needed by
-    /// whisper.cpp's server, rejected by OpenAI)
-    #[arg(long, help_heading = "Whisper", hide_short_help = true)]
-    pub remote_send_auto_language: bool,
+    /// whisper.cpp's server, rejected by OpenAI). Use
+    /// --remote-send-auto-language=false to override a config or env setting.
+    #[arg(
+        long,
+        value_name = "BOOL",
+        num_args = 0..=1,
+        default_missing_value = "true",
+        require_equals = true,
+        help_heading = "Whisper",
+        hide_short_help = true
+    )]
+    pub remote_send_auto_language: Option<bool>,
 
     // -- Soniox --
     /// API key for Soniox (or use SONIOX_API_KEY env var)
