@@ -73,6 +73,7 @@ Item {
           else if (s === "notlive") tc.driveNotLive()
           else if (s === "providers") tc.driveProviders()
           else if (s === "providerswitch") tc.driveProviderSwitch()
+          else if (s === "addkey") tc.driveAddKey()
           else tc.check(false, "unknown scenario " + s)
         } catch (e) {
           if (tc.failure === "") tc.failure = String(e && e.message ? e.message : e)
@@ -359,6 +360,36 @@ Item {
       check(text("providerFacts:newcloud") === "nc-1", "no guessed streaming: " + text("providerFacts:newcloud"))
       check(text("setupTitle:cloud") === "Deepgram", "deepgram configured: " + text("setupTitle:cloud"))
       shot("providers")
+    }
+
+    function driveAddKey() {
+      goEngine()
+      click("setupTile:cloud")
+      waitFor(function() { return isShown("cloudSetupCard") }, "cloud card")
+      waitFor(function() { return panel.keyTargets.deepgram !== undefined }, "keys status read")
+      // Soniox is current with no key: its help is open, without a field.
+      check(isShown("keyHelp:soniox") && !isShown("keyField:soniox"), "Soniox: help, no field")
+      press("addKey:deepgram")
+      waitFor(function() { return isShown("keyField:deepgram") }, "deepgram paste field")
+      check(!byName("keySave:deepgram").enabled, "Save waits for a key")
+      check(!isShown("keyCommand:deepgram"), "no terminal command when the panel can save it")
+      byName("keyField:deepgram").text = "dg-test-key-123"
+      check(byName("keyField:deepgram").echoMode !== TextInput.Normal, "the key is masked")
+      shot("add-key")
+      press("keySave:deepgram")
+      check(byName("keyField:deepgram").text === "", "the field lets go of the key at once")
+      waitFor(function() { return text("keyNotice:deepgram").indexOf("Saved the Deepgram key") === 0 }, "saved: " + text("keyNotice:deepgram"))
+      waitFor(function() { return text("providerKey:deepgram").indexOf("key from default key file") === 0 }, "row ready: " + text("providerKey:deepgram"))
+      check(!isShown("addKey:deepgram"), "Add key gone once a key is found")
+      check(panel.cloudEngine === "soniox", "saving a key does not switch")
+      shot("key-saved")
+
+      // An environment variable still wins: the CLI warns, the row stays red.
+      press("addKey:elevenlabs")
+      waitFor(function() { return isShown("keyField:elevenlabs") }, "elevenlabs field")
+      byName("keyField:elevenlabs").text = "el-test-key-456"
+      press("keySave:elevenlabs")
+      waitFor(function() { return text("keyNotice:elevenlabs").indexOf("wins over this file") !== -1 }, "warning: " + text("keyNotice:elevenlabs"))
     }
 
     // One click, Enter, or the switcher beside the flipper switches the

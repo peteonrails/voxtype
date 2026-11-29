@@ -4576,6 +4576,10 @@ pub const CLI_FEATURES: &[&str] = &[
     "select-model-keep-source",
     // `setup first-run [--json | --download]`.
     "setup-first-run",
+    // `ready` and `problem` in status --extended's dictation object.
+    "dictation-ready",
+    // `keys set|remove|status [--json]`.
+    "keys-set",
 ];
 
 /// Build the `voxtype config get --json` document: every allowlisted key

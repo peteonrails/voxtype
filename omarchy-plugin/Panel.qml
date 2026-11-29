@@ -566,6 +566,12 @@ Item {
   // key -> the warning its last `config set --json` printed ("" for none).
   property var writeWarnings: ({})
 
+  // `keys status --json` by id: the providers whose key `keys set` can save.
+  property var keyTargets: ({})
+  // id -> what the last save said, or why it failed.
+  property var keyNotices: ({})
+  property var keyErrors: ({})
+
   function liveProfileFields(list) {
     var out = []
     if (list && list.length !== undefined)
@@ -756,6 +762,8 @@ Item {
     root.sourceNotice = ""
     root.copyNotice = ""
     root.writeWarnings = ({})
+    root.keyNotices = ({})
+    root.keyErrors = ({})
     root.pendingCloudFlip = false
     root.setupViewFromSource = true
     if (payload.section !== undefined) root.activeSection = root.canonicalSection(payload.section)
@@ -1154,6 +1162,8 @@ Item {
       root.firstRunPending = false
       if (cli.has("setup-first-run")) cli.fetchFirstRun()
       else root.firstRun = null
+      if (cli.has("keys-set")) cli.fetchKeyStatus()
+      else root.keyTargets = ({})
     }
     // VoxtypeCli validates the parsed JSON array before emitting it. Crossing
     // its signal(var) can wrap it as a QML sequence: length/indexing survive,
@@ -1391,6 +1401,19 @@ Item {
       root.engineInfo = info
     }
     onFirstRunLoaded: function(status) { root.firstRun = status }
+    onKeyStatusLoaded: function(list) {
+      var next = ({})
+      for (var i = 0; i < list.length; i++)
+        if (list[i] && list[i].id) next[String(list[i].id)] = list[i]
+      root.keyTargets = next
+    }
+    onKeySaved: function(id, ok, message, warning) {
+      root.keyErrors = root.withEntry(root.keyErrors, id, ok ? "" : message)
+      root.keyNotices = root.withEntry(root.keyNotices, id, ok ? (message + (warning !== "" ? " " + warning : "")) : "")
+      // The key status lives in info engines and keys status; read both again.
+      cli.fetchEngines()
+      cli.fetchKeyStatus()
+    }
     onStatusDetailsLoaded: function(status) { root.liveDictation = status }
     onWriteWarning: function(key, message) {
       root.writeWarnings = root.withEntry(root.writeWarnings, key, message)
@@ -2001,6 +2024,15 @@ Item {
                   copyNoticeToken: root.copyToken
                   errors: root.errors
                   choicesFor: function(key) { return root.choicesOf(key) }
+                  keyTargets: root.keyTargets
+                  keySaving: cli.keySaving
+                  keyNotices: root.keyNotices
+                  keyErrors: root.keyErrors
+                  onSaveKeyRequested: function(id, value) {
+                    root.keyErrors = root.withEntry(root.keyErrors, id, "")
+                    root.keyNotices = root.withEntry(root.keyNotices, id, "")
+                    cli.saveKey(id, value)
+                  }
                   onUseRequested: function(provider) { root.useCloudProvider(provider) }
                   onCopyRequested: function(text, token) { root.copyNotice = ""; cli.copyText(text, token) }
                   onSetRequested: function(key, value) { root.requestSet(key, value) }

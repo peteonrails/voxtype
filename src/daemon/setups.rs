@@ -167,10 +167,18 @@ impl Daemon {
     /// Publish the setup plain dictation uses for `status --extended`, as
     /// this daemon resolved it from flags, environment and config file.
     fn publish_dictation_status(&self) {
-        if cfg!(test) || self.setups.base.is_none() {
+        if self.setups.base.is_none() {
             return;
         }
         let status = crate::status_json::DictationStatus::from_config(self.plain_config());
+        // The tray names a cloud source next to "Ready".
+        #[cfg(target_os = "linux")]
+        if let Some(tray) = &self.tray {
+            tray.update_dictation(&status, None);
+        }
+        if cfg!(test) {
+            return;
+        }
         if let Err(e) = status.publish(&Config::runtime_dir()) {
             tracing::debug!("Could not publish the dictation setup: {e}");
         }
@@ -301,6 +309,9 @@ impl Daemon {
             return;
         }
         self.refresh_setups_from_file();
+        // Readiness can change without a config change (a key file added
+        // or removed), so check it again as each recording starts.
+        self.publish_dictation_status();
         let (key, config, problem) = self.wanted_setup(profile);
         if let Some(why) = problem {
             tracing::warn!("{why}; using the {key} setup");

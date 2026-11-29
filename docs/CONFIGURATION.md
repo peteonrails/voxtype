@@ -306,13 +306,27 @@ source's engine and the source follows it, so they win over `--source`.
 
 ### Status
 
-`voxtype status --format json --extended` reports the setups:
+`voxtype status --format json --extended` reports the setups. While the
+daemon runs, the object is the daemon's own report (`"live": true`), so
+flags and variables in its unit count; with no daemon it is what the config
+file resolves to (`"live": false`):
 
 ```json
-"dictation": {"source": "cloud", "engine": "soniox",
+"dictation": {"source": "cloud", "engine": "soniox", "model": "stt-rt-v3",
               "local_engine": "parakeet", "cloud_engine": "soniox",
-              "needs_choice": false}
+              "fell_back": false, "needs_choice": false,
+              "ready": true, "problem": null, "live": true}
 ```
+
+`fell_back` is true when Cloud is selected with nothing set up, so dictation
+runs on the local engine.
+
+`ready` is false when plain dictation's engine cannot run, with `problem`
+saying why in a few words: `no API key` for a cloud engine whose key is not
+found, `no server address` for remote Whisper, `model not downloaded` for a
+local engine. A source that cannot run is reported, never swapped for the
+other one; the tray then reads "Not ready (Soniox Cloud: no API key)" and
+Waybar's idle tooltip "Voxtype not ready (Soniox Cloud: no API key)".
 
 `engine` is what plain dictation runs now. `needs_choice` is true when there
 is no local model on disk and no cloud engine (see
@@ -3003,7 +3017,17 @@ Cloud engines that use your own provider account need its API key. The key never
 
 The environment wins, so a key exported for one session overrides the others. A file holds the key and nothing else; whitespace around it is trimmed. An `api_key_file` that is missing or empty stops the engine with an error naming the file. The systemd credential and the default key file are read only when they exist.
 
-The simplest setup is the default key file, which needs no setting at all:
+The simplest setup is the default key file, which needs no setting at all. `voxtype keys set` writes it for you: it reads the key from standard input (never the command line, so it stays out of shell history), trims it, and saves it with mode 0600 in a 0700 directory:
+
+```bash
+voxtype keys set deepgram            # paste the key, press Enter
+printf '%s' "$KEY" | voxtype keys set deepgram
+voxtype keys status                  # where each engine's key comes from
+voxtype keys status --json           # {id, provider, ready, source, from, default_file, overrides_default_file, problem}
+voxtype keys remove deepgram
+```
+
+`keys set` warns when a variable, an `api_key_file` or a systemd credential is set, since those win over the saved file. It takes the engines that read a key file; Soniox still reads `SONIOX_API_KEY` or `[soniox] api_key`. By hand:
 
 ```bash
 mkdir -p ~/.config/voxtype/keys
