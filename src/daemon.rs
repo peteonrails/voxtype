@@ -1306,6 +1306,11 @@ pub struct Daemon {
     /// cleared) by `stop_active_recording` to decide whether to run
     /// `external_trigger_stop_command`.
     is_external_trigger: bool,
+    /// Window that had keyboard focus when the current recording started,
+    /// captured when `output.return_to_start_window` is enabled. Re-focused
+    /// right before text output and consumed in the process, so cancel/
+    /// error paths never re-focus a stale window.
+    pinned_start_window: Option<output::focus::PinnedWindow>,
     /// Synthetic zero-level publisher that keeps the OSD visible while a
     /// streaming session is draining server-side after the mic stopped.
     /// Aborted in `end_streaming`.
@@ -1659,6 +1664,7 @@ impl Daemon {
             silence_tracker: None,
             dead_input_rx: None,
             is_external_trigger: false,
+            pinned_start_window: None,
             streaming_drain_pump: None,
             streaming_recovery_audio: Vec::new(),
             streaming_stop_deadline: None,
@@ -2470,6 +2476,10 @@ impl Daemon {
             }
         }
 
+        // Remember which window the user started in, so text output can
+        // return focus to it (output.return_to_start_window).
+        self.pin_start_window().await;
+
         if self.config.output.notification.on_recording_start {
             send_notification(
                 "Streaming Active",
@@ -2841,6 +2851,14 @@ impl Daemon {
                 return;
             }
         }
+        // Return focus to the window the recording started in. Streaming
+        // types finalized segments live while the hotkey is held, so those
+        // segments followed whatever window had focus at the time (a known
+        // limitation, see docs/CONFIGURATION.md); restoring focus here at
+        // least returns the user home for everything that follows. File-
+        // output sessions never typed anything, so they keep focus alone.
+        // The recovery and buffered-delivery hand-offs above keep the pin:
+        // they finish through the batch output path, which restores it.
         // Text the backend sent after a stop disowned the typing surface,
         // following text that was typed: type it now, once, after that
         // text. The stop watchdog bounds when this runs, as it bounds the
@@ -2848,6 +2866,7 @@ impl Daemon {
         // in answer to the stop, so without this the end of a dictation
         // stopped by `voxtype record stop` would never be typed.
         if file_output_path.is_none() {
+            self.restore_start_window().await;
             if let (Some(chain), Some(session)) =
                 (disowned_chain.as_deref(), streaming_session.as_mut())
             {
@@ -3326,6 +3345,8 @@ impl Daemon {
         self.history_note(|pending| pending.transcribed());
 
         self.discard_recording_overrides();
+        // Cancelled: drop the pinned start window without re-focusing it.
+        self.pinned_start_window = None;
         *state = State::Idle;
         self.publish_osd_outcome(outcome, 0);
         self.update_state("idle");
@@ -5568,12 +5589,63 @@ impl Daemon {
         }
     }
 
+    /// Snapshot the currently focused window when recording starts, so text
+    /// output can hand focus back to it (output.return_to_start_window).
+    ///
+    /// Inactive (and cheap) when the config flag is off. When the session
+    /// has no supported focused-window mechanism (GNOME/KDE Wayland, a TTY),
+    /// this logs at debug level and leaves the pin empty; output then
+    /// follows focus exactly as before.
+    async fn pin_start_window(&mut self) {
+        self.pinned_start_window = None;
+        if !self.config.output.return_to_start_window {
+            return;
+        }
+        match output::focus::PinnedWindow::capture().await {
+            Some(window) => {
+                tracing::info!("Pinned start window: {}", window.describe());
+                self.pinned_start_window = Some(window);
+            }
+            None => {
+                tracing::debug!(
+                    "return_to_start_window: no focused-window mechanism for this \
+                     session; output will follow focus as before"
+                );
+            }
+        }
+    }
+
+    /// Re-focus the window pinned at recording start, if any, and wait for
+    /// the configured settle delay so the window manager and target
+    /// application process the focus change before text is delivered.
+    ///
+    /// Consumes the pin: once called (or once a cancel path clears it), a
+    /// later failure can never re-focus a stale window.
+    async fn restore_start_window(&mut self) {
+        let Some(window) = self.pinned_start_window.take() else {
+            return;
+        };
+        let describe = window.describe();
+        if window.refocus().await {
+            tracing::info!("Restored focus to start window: {describe}");
+        } else {
+            tracing::debug!("Could not restore focus to start window: {describe}");
+        }
+        let delay = self.config.output.focus_restore_delay_ms;
+        if delay > 0 {
+            tokio::time::sleep(std::time::Duration::from_millis(u64::from(delay))).await;
+        }
+    }
+
     /// Reset state to idle and run post_output_command to reset compositor submap
     /// Call this when exiting from recording/transcribing without normal output flow
     async fn reset_to_idle(&mut self, state: &mut State) {
         self.disarm_dead_input_guard();
 
         self.discard_recording_overrides();
+        // The recording is over and no output will be delivered; drop the
+        // pinned start window without re-focusing it.
+        self.pinned_start_window = None;
         self.restore_recording_media();
         self.streaming_recovery_file_output_path = None;
 
@@ -6079,6 +6151,11 @@ impl Daemon {
                 if text.is_empty() {
                     tracing::debug!("Transcription was empty");
                     self.publish_osd_outcome(osd::session::OutcomeKind::Empty, 0);
+                    // An empty transcription is still a completed recording
+                    // session: return focus to the start window so the user
+                    // ends up where they began, not wherever they wandered
+                    // while speaking. Cancel paths skip this deliberately.
+                    self.restore_start_window().await;
                     self.reset_to_idle(state).await;
                 } else {
                     // The length and the engine at info, the words only at
@@ -6435,6 +6512,12 @@ impl Daemon {
                         }
                     }
 
+                    // Return focus to the window the recording started in,
+                    // so the transcription is typed there rather than into
+                    // whatever window happens to have focus by now
+                    // (output.return_to_start_window).
+                    self.restore_start_window().await;
+
                     #[cfg(test)]
                     let output_chain = match self.history_test_output_chain.take() {
                         Some(chain) => chain,
@@ -6537,6 +6620,7 @@ impl Daemon {
                 });
                 self.publish_osd_outcome(osd::session::OutcomeKind::Error, 0);
                 self.keep_failed_recording(state).await;
+                self.restore_start_window().await;
                 self.reset_to_idle(state).await;
             }
             Err(e) => {
@@ -6579,11 +6663,16 @@ impl Daemon {
                     // get_transcriber_for_recording re-creates it on the
                     // next recording.
                     if self.transcriber_preloaded.take().is_some() {
+                        tracing::debug!("Discarded poisoned preloaded transcriber");
                         tracing::warn!(
                             "Dropped the preloaded transcriber after the panic; \
                              the next recording will re-create it"
                         );
                     }
+                    // A panicked transcription task still ends the recording
+                    // session: hand focus back to the start window. The cancel
+                    // branch above deliberately skips this.
+                    self.restore_start_window().await;
                 }
                 self.reset_to_idle(state).await;
             }
@@ -7501,6 +7590,11 @@ impl Daemon {
                                                     tracing::warn!("{}", e);
                                                 }
                                             }
+
+                                            // Remember which window the user started in, so
+                                            // text output can return focus to it
+                                            // (output.return_to_start_window).
+                                            self.pin_start_window().await;
                                         }
                                         Err(()) => {
                                             // Helper already logged and played the error sound.
@@ -7652,6 +7746,11 @@ impl Daemon {
                                                     tracing::warn!("{}", e);
                                                 }
                                             }
+
+                                            // Remember which window the user started in, so
+                                            // text output can return focus to it
+                                            // (output.return_to_start_window).
+                                            self.pin_start_window().await;
                                         }
                                         Err(()) => {
                                             // Helper already logged and played the error sound.
@@ -8078,6 +8177,11 @@ impl Daemon {
                                             tracing::warn!("{}", e);
                                         }
                                     }
+
+                                    // Remember which window the user started in, so
+                                    // text output can return focus to it
+                                    // (output.return_to_start_window).
+                                    self.pin_start_window().await;
                                 }
                                 Err(()) => {
                                     // Helper already logged and played the error sound.
@@ -8349,6 +8453,9 @@ impl Daemon {
                 // Check for cancel during transcription
                 _ = transcribing_poll.tick(), if matches!(state, State::Transcribing { .. }) => {
                     if check_cancel_requested() {
+                        // Cancelled: drop the pinned start window without
+                        // re-focusing it.
+                        self.pinned_start_window = None;
                         self.cancel_requested_session(
                             &mut state,
                             &mut audio_capture,
