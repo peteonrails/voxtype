@@ -13,7 +13,7 @@ pub const SONIOX_REGIONS: &[&str] = &["us", "eu", "jp", "in"];
 ///
 /// Soniox is a paid cloud STT provider. API key required:
 /// either set `api_key` here or via the `SONIOX_API_KEY` env var.
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 pub struct SonioxConfig {
     /// API key. If unset, falls back to the SONIOX_API_KEY env var.
     #[serde(default)]
@@ -87,6 +87,40 @@ pub struct SonioxConfig {
     /// before giving up. Default: 120.
     #[serde(default = "default_soniox_async_max_wait_secs")]
     pub async_max_wait_secs: u64,
+}
+
+/// Written out so the key never reaches a log line or a test failure.
+impl std::fmt::Debug for SonioxConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let Self {
+            api_key: _,
+            region,
+            model,
+            language_hints,
+            language_hints_strict,
+            streaming,
+            type_partials,
+            context,
+            terms,
+            terms_file,
+            async_api,
+            async_max_wait_secs,
+        } = self;
+        f.debug_struct("SonioxConfig")
+            .field("api_key", &self.api_key.as_ref().map(|_| "<redacted>"))
+            .field("region", region)
+            .field("model", model)
+            .field("language_hints", language_hints)
+            .field("language_hints_strict", language_hints_strict)
+            .field("streaming", streaming)
+            .field("type_partials", type_partials)
+            .field("context", context)
+            .field("terms", terms)
+            .field("terms_file", terms_file)
+            .field("async_api", async_api)
+            .field("async_max_wait_secs", async_max_wait_secs)
+            .finish()
+    }
 }
 
 fn default_soniox_region() -> String {
