@@ -7,7 +7,7 @@
 //! `voxtype config schema --json`.
 
 use voxtype::audio::devices;
-use voxtype::config::Config;
+use voxtype::config::{Config, REMOTE_PROVIDERS};
 use voxtype::config_set::{engine_feature_compiled, ENGINE_NAMES};
 use voxtype::model_catalog::{self, ModelHealth, ModelVerification};
 use voxtype::{setup, InfoAction};
@@ -35,6 +35,7 @@ pub(crate) fn run_info_command(action: InfoAction, config: &Config) -> anyhow::R
         InfoAction::Accel { json } => run_accel(json, config)?,
         InfoAction::Engines { json } => run_engines(json, config)?,
         InfoAction::Styles { json } => run_styles(json, config)?,
+        InfoAction::Presets { json } => run_presets(json, config)?,
     }
     Ok(())
 }
@@ -459,6 +460,35 @@ fn credentials_text(engine: voxtype::config::TranscriptionEngine, config: &Confi
         };
     }
     "no usable API key (run voxtype doctor)".to_string()
+}
+
+fn run_presets(json: bool, config: &Config) -> anyhow::Result<()> {
+    if json {
+        let list = setup::remote::presets_json(config);
+        println!("{}", serde_json::to_string_pretty(&list)?);
+        return Ok(());
+    }
+
+    println!("Whisper remote presets");
+    for p in REMOTE_PROVIDERS {
+        let entry = setup::remote::preset_json(p, config);
+        let mark = if entry["active"] == true {
+            " ● active"
+        } else if entry["selected"] == true {
+            " (selected, Whisper remote mode not in use)"
+        } else {
+            ""
+        };
+        println!("  {:<10} {}{}", p.id, p.name, mark);
+        println!("             model:   {}", p.model);
+        println!(
+            "             API key: {}",
+            entry["credentials"].as_str().unwrap_or_default()
+        );
+    }
+    println!();
+    println!("Use one with: voxtype setup remote --provider <name>");
+    Ok(())
 }
 
 fn run_styles(json: bool, config: &Config) -> anyhow::Result<()> {

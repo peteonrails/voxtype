@@ -99,14 +99,31 @@ fn resolve_api_key(
     preset: Option<&RemoteProvider>,
     env: &impl Fn(&str) -> Option<String>,
 ) -> Result<Option<String>, TranscribeError> {
+    Ok(resolve_api_key_with_source(config, preset, env)?.map(|(key, _)| key))
+}
+
+/// [`resolve_api_key`], with where the key came from: "environment
+/// variable GROQ_API_KEY", "default key file /home/me/.config/...", and so
+/// on. The source never contains the key.
+fn resolve_api_key_with_source(
+    config: &WhisperConfig,
+    preset: Option<&RemoteProvider>,
+    env: &impl Fn(&str) -> Option<String>,
+) -> Result<Option<(String, String)>, TranscribeError> {
     if let Some(key) = set(&config.remote_api_key) {
-        return Ok(Some(key.to_string()));
+        return Ok(Some((
+            key.to_string(),
+            "[whisper] remote_api_key".to_string(),
+        )));
     }
     if let Some(key) = env("VOXTYPE_WHISPER_API_KEY")
         .map(|v| v.trim().to_string())
         .filter(|v| !v.is_empty())
     {
-        return Ok(Some(key));
+        return Ok(Some((
+            key,
+            "environment variable VOXTYPE_WHISPER_API_KEY".to_string(),
+        )));
     }
     let key_file = set(&config.remote_api_key_file);
     let Some(p) = preset else {
@@ -115,7 +132,7 @@ fn resolve_api_key(
         };
         let path = crate::llm::expand_home(file);
         return crate::llm::read_key(&path)
-            .map(Some)
+            .map(|key| Some((key, format!("key file {}", path.display()))))
             .map_err(|e| TranscribeError::ConfigError(format!("remote_api_key_file: {}", e)));
     };
     let (key, source) = preset_key(p, key_file, env)?;
@@ -129,7 +146,55 @@ fn resolve_api_key(
         )));
     }
     tracing::debug!("{} API key from {}", p.name, source);
-    Ok(Some(key))
+    Ok(Some((key, source)))
+}
+
+/// Whether `p` would have a usable API key if `[whisper] remote_provider`
+/// named it, with everything else in `config` as it is: `Ok` with where the
+/// key would come from, or `Err` with why there is none. For settings
+/// surfaces; the key itself is never returned.
+pub fn preset_key_status(
+    config: &WhisperConfig,
+    p: &'static RemoteProvider,
+) -> Result<String, String> {
+    preset_key_status_with(config, p, &|name| std::env::var(name).ok())
+}
+
+fn preset_key_status_with(
+    config: &WhisperConfig,
+    p: &'static RemoteProvider,
+    env: &impl Fn(&str) -> Option<String>,
+) -> Result<String, String> {
+    match resolve_api_key_with_source(config, Some(p), env) {
+        Ok(Some((_, source))) => Ok(source),
+        Ok(None) => Err(format!("{} needs an API key", p.name)),
+        Err(e) => Err(match e {
+            TranscribeError::ConfigError(message) => message,
+            other => other.to_string(),
+        }),
+    }
+}
+
+/// `$XDG_CONFIG_HOME/voxtype/keys/<id>` (or under `~/.config`), the key
+/// file a preset reads without any other setting.
+pub fn preset_default_key_file(p: &RemoteProvider) -> Option<PathBuf> {
+    default_key_file(p, &|name| std::env::var(name).ok())
+}
+
+fn default_key_file(p: &RemoteProvider, env: &impl Fn(&str) -> Option<String>) -> Option<PathBuf> {
+    env("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .filter(|d| d.is_absolute())
+        .or_else(|| home_dir(env).map(|h| h.join(".config")))
+        .map(|d| d.join("voxtype").join("keys").join(p.id))
+}
+
+/// `HOME` from `env`, or the account's home directory.
+fn home_dir(env: &impl Fn(&str) -> Option<String>) -> Option<PathBuf> {
+    env("HOME")
+        .filter(|h| !h.is_empty())
+        .map(PathBuf::from)
+        .or_else(dirs::home_dir)
 }
 
 /// A preset's key and where it came from (never logged together), read
@@ -154,18 +219,12 @@ fn preset_key(
             }
         }
     }
-    let home = || {
-        env("HOME")
-            .filter(|h| !h.is_empty())
-            .map(PathBuf::from)
-            .or_else(dirs::home_dir)
-    };
     if let Some(file) = key_file {
         let path = match file.strip_prefix("~/") {
-            Some(rest) => home().map_or_else(|| PathBuf::from(file), |h| h.join(rest)),
+            Some(rest) => home_dir(env).map_or_else(|| PathBuf::from(file), |h| h.join(rest)),
             None => PathBuf::from(file),
         };
-        return read_key_file(p, &path, "remote_api_key_file");
+        return read_key_file(p, &path, "key file");
     }
     if let Some(dir) = env("CREDENTIALS_DIRECTORY").filter(|d| !d.trim().is_empty()) {
         let path = PathBuf::from(dir).join(format!("voxtype-{}-api-key", p.id));
@@ -173,13 +232,9 @@ fn preset_key(
             return read_key_file(p, &path, "systemd credential");
         }
     }
-    let default_file = env("XDG_CONFIG_HOME")
-        .map(PathBuf::from)
-        .filter(|d| d.is_absolute())
-        .or_else(|| home().map(|h| h.join(".config")))
-        .map(|d| d.join("voxtype").join("keys").join(p.id));
+    let default_file = default_key_file(p, env);
     if let Some(path) = default_file.as_ref().filter(|path| path.exists()) {
-        return read_key_file(p, path, "key file");
+        return read_key_file(p, path, "default key file");
     }
     let default_file = default_file
         .map(|f| f.display().to_string())
@@ -1933,6 +1988,52 @@ mod tests {
         let env = move |name: &str| (name == "XDG_CONFIG_HOME").then(|| config_home.clone());
         let err = RemoteTranscriber::with_env(&preset_config("groq"), env).unwrap_err();
         assert!(err.to_string().contains("empty"), "{err}");
+    }
+
+    #[test]
+    fn preset_key_status_names_the_source_and_never_the_key() {
+        let home = tempfile::tempdir().unwrap();
+        let keys = home.path().join("voxtype").join("keys");
+        std::fs::create_dir_all(&keys).unwrap();
+        std::fs::write(keys.join("mistral"), "sk-secret-mistral\n").unwrap();
+        let config_home = home.path().display().to_string();
+        let env = move |name: &str| match name {
+            "XDG_CONFIG_HOME" => Some(config_home.clone()),
+            "GROQ_API_KEY" => Some("sk-secret-groq".to_string()),
+            _ => None,
+        };
+        let whisper = WhisperConfig::default();
+        let groq = remote_provider("groq").unwrap();
+        let mistral = remote_provider("mistral").unwrap();
+        let openai = remote_provider("openai").unwrap();
+
+        let source = preset_key_status_with(&whisper, groq, &env).unwrap();
+        assert_eq!(source, "environment variable GROQ_API_KEY");
+        let source = preset_key_status_with(&whisper, mistral, &env).unwrap();
+        assert_eq!(
+            source,
+            format!("default key file {}", keys.join("mistral").display())
+        );
+        let why = preset_key_status_with(&whisper, openai, &env).unwrap_err();
+        assert!(why.contains("OPENAI_API_KEY"), "{why}");
+        for text in [source, why] {
+            assert!(!text.contains("sk-secret"), "{text}");
+        }
+    }
+
+    /// `remote_api_key` belongs to the remote setup, not to one preset, so
+    /// it counts for every preset: that is the key each would send.
+    #[test]
+    fn preset_key_status_reports_an_explicit_remote_key() {
+        let whisper = WhisperConfig {
+            remote_api_key: Some("sk-secret".to_string()),
+            ..Default::default()
+        };
+        let p = remote_provider("together").unwrap();
+        assert_eq!(
+            preset_key_status_with(&whisper, p, &no_env).unwrap(),
+            "[whisper] remote_api_key"
+        );
     }
 
     #[test]
