@@ -5827,6 +5827,10 @@ voxtype config set osd.frame.border accent
 voxtype config schema          # lists every settable key
 ```
 
+The Style field in the `voxtype configure` OSD section and the Omarchy
+Settings panel pick from the same installed list that `voxtype info styles`
+prints, so a shipped package such as `luddite` shows up there by name.
+
 ```toml
 [osd]
 frontend = "quickshell"
@@ -5974,7 +5978,7 @@ ignored.
 until the daemon returns to idle:
 
 ```json
-{"mode":"recording","started_at_ms":1760000000000,"max_duration_secs":60,"engine":"whisper","model":"base.en"}
+{"mode":"recording","started_at_ms":1760000000000,"max_duration_secs":60,"engine":"whisper","model":"base.en","audio_device":"default"}
 ```
 
 | Field | Meaning |
@@ -5984,6 +5988,7 @@ until the daemon returns to idle:
 | `max_duration_secs` | The effective recording limit (config, then `VOXTYPE_MAX_DURATION_SECS`, then `--max-duration`) |
 | `engine` | Engine serving this recording, lowercase |
 | `model` | Model serving this recording, after any `--model` override |
+| `audio_device` | The configured input device (`[audio] device`), `default` for the system default source. Added in 1.4.0; older daemons leave it out |
 
 `outcome.json` is rewritten each time a session ends:
 
@@ -6056,7 +6061,8 @@ Voxtype ships working examples to copy from. Packaged installs place style
 packages under `/usr/share/voxtype/osd/` and recipe presets under
 `/usr/share/voxtype/osd-recipes/`; in the source tree they live in
 [`examples/osd-packages/`](../examples/osd-packages/) (full packages,
-including the `aegis-hud` custom-QML showcase) and
+including the `aegis-hud` custom-QML showcase and `luddite`, a custom-QML
+popup in Omarchy Shell chrome with a mute-aware mic and quiet-input warning) and
 [`examples/osd-recipes/`](../examples/osd-recipes/) (recipe presets).
 Recipes are plain `[osd]` config snippets, not packages. Apply one with
 `voxtype setup osd --recipe <name>` rather than copying its keys by hand: the

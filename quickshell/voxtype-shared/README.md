@@ -46,7 +46,7 @@ Public properties:
 | `statePath`     | `$XDG_RUNTIME_DIR/voxtype/state`         | Override for tests / custom setups. The other files are read from the same directory. |
 | `state`         | `"idle"`                                 | Current daemon state                 |
 | `osdSuppressed` | `false`                                  | True while a `record start --no-osd` session runs |
-| `session`       | `null`                                   | Parsed `recording.json`: `mode`, `started_at_ms`, `max_duration_secs`, `engine`, `model`. `null` when idle. |
+| `session`       | `null`                                   | Parsed `recording.json`: `mode`, `started_at_ms`, `max_duration_secs`, `engine`, `model`, `audio_device`. `null` when idle. |
 | `outcome`       | `null`                                   | Parsed `outcome.json`: `outcome`, `chars`, `limit_reached`, `at_ms`. `null` before the first session ends. |
 
 `session` and `outcome` stay `null` against a daemon too old to write those

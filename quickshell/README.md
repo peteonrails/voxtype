@@ -91,7 +91,7 @@ bind = SUPER, M, exec, mkdir -p $XDG_RUNTIME_DIR/voxtype && touch $XDG_RUNTIME_D
 - **State**: `StateReader` watches `$XDG_RUNTIME_DIR/voxtype/state` with a
   `FileView { watchChanges: true }`, so the UI follows the daemon's state
   machine without polling. It also reads `recording.json` (the session in
-  flight: start time, `max_duration_secs`, engine, model) and `outcome.json`
+  flight: start time, `max_duration_secs`, engine, model, input device) and `outcome.json`
   (how the last session ended) from the same directory. The daemon writes
   both atomically; see [Configuration: OSD runtime files](../docs/CONFIGURATION.md#osd-runtime-files).
 - **Audio**: Quickshell cannot read Unix domain sockets natively, so the
@@ -209,10 +209,13 @@ and when the style reloads (for example on an Omarchy theme switch).
 ```bash
 cargo test --lib osd::
 bash tests/quickshell-shell-style.sh
+bash tests/quickshell-luddite-package.sh
 ```
 
-The QML checks run in a headless `qs` instance with isolated runtime/cache
-files under `target/`, not the user's running OSD. Quickshell's types need
+The second script loads the shipped `luddite` custom-QML package and drives
+it through recording, quiet input, mute and transcribing. The QML checks run
+in a headless `qs` instance with isolated runtime/cache files under
+`target/`, not the user's running OSD. Quickshell's types need
 `qs`; the plain Qt `qmltestrunner` is not a substitute.
 
 ## Not covered

@@ -38,6 +38,10 @@ pub struct OsdSession {
     pub engine: String,
     /// Model serving this recording, after any `--model` override.
     pub model: String,
+    /// The configured input device (`[audio] device`, `default` for the
+    /// system default source), so a frontend can show the state of the
+    /// microphone actually recording rather than the default one.
+    pub audio_device: String,
 }
 
 /// How a session ended, as published in `outcome.json`.
@@ -149,6 +153,7 @@ mod tests {
             max_duration_secs: 60,
             engine: "whisper".to_string(),
             model: "base.en".to_string(),
+            audio_device: "sysdefault:CARD=Yeti".to_string(),
         }
     }
 
@@ -164,6 +169,7 @@ mod tests {
         assert_eq!(json["max_duration_secs"], 60);
         assert_eq!(json["engine"], "whisper");
         assert_eq!(json["model"], "base.en");
+        assert_eq!(json["audio_device"], "sysdefault:CARD=Yeti");
 
         clear_session(dir.path());
         assert!(!dir.path().join(SESSION_FILE).exists());

@@ -876,9 +876,14 @@ and border without changing QML. The styling system was contributed by
 against `~/.config/voxtype/osd/`, `~/.local/share/voxtype/osd/`, and
 `/usr/share/voxtype/osd/`, so installing a shared package is copying its
 directory into `~/.config/voxtype/osd/` and setting `style` to the directory
-name. `voxtype info styles` lists everything the search currently finds.
-Packaged installs ship example styles under `/usr/share/voxtype/osd/` and
-recipe presets under `/usr/share/voxtype/osd-recipes/`; the source tree keeps
+name. `voxtype info styles` lists everything the search currently finds, and
+the Style field in the `voxtype configure` OSD section and the Omarchy
+Settings panel offer the same list.
+Packaged installs ship example styles under `/usr/share/voxtype/osd/`,
+among them `luddite`, a compact popup in Omarchy Shell's chrome with a
+microphone that shows when the input is muted, a level meter, a warning when
+the input is very quiet, and a timer. Recipe presets ship
+under `/usr/share/voxtype/osd-recipes/`; the source tree keeps
 them in `examples/osd-packages/` alongside `examples/osd-recipes/`. Recipes
 are plain `[osd]` config presets rather than installable packages. Apply one
 with `voxtype setup osd --recipe <name>`, which writes its keys into your
