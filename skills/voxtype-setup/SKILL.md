@@ -318,7 +318,7 @@ What to tell the user about it:
 - If the command fails, times out or prints nothing, the original
   transcription is typed instead, so a broken command never loses dictation.
 - It does not run when streaming is enabled, unless
-  `[output] streaming_buffer_output = true`.
+  `[output] streaming_commit = "on_stop"`.
 - Use instruct or chat models, not reasoning models, which print their
   thinking into the output.
 - A failing command is no longer silent: a notification names the failure

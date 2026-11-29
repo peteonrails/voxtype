@@ -477,7 +477,7 @@ fn guidance_for_field(state: &AdvancedState) -> Vec<Line<'_>> {
                 "  • You use heavy text post-processing (LLM cleanup). \
                  Streaming types partials before post_process can see the \
                  final transcript. To keep streaming and still post-process, \
-                 set [output] streaming_buffer_output = true: nothing is \
+                 set [output] streaming_commit = \"on_stop\": nothing is \
                  typed until you stop, then the whole transcript is \
                  post-processed.",
             ),
@@ -658,7 +658,7 @@ mod tests {
         let cases = [
             (streaming.clone(), true, "toggle"),
             (
-                format!("{streaming}[output]\nstreaming_buffer_output = true\n"),
+                format!("{streaming}[output]\nstreaming_commit = \"on_stop\"\n"),
                 true,
                 "push_to_talk",
             ),

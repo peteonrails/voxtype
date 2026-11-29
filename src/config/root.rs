@@ -249,11 +249,11 @@ impl Config {
     /// holding the hotkey, which clobbers libinput's held-key state tracker on
     /// Hyprland/Sway/River. Which engines stream, and when, is
     /// [`Config::streaming_enabled`]; a new streaming backend adds an arm to
-    /// [`Config::streaming_requested`], without editing the daemon. Buffered
-    /// output (`[output] streaming_buffer_output`) types nothing until the
+    /// [`Config::streaming_requested`], without editing the daemon. With
+    /// `[output] streaming_commit = "on_stop"` nothing is typed until the
     /// recording stops, so push-to-talk is safe.
     pub fn streaming_active(&self) -> bool {
-        !self.output.streaming_buffer_output && self.streaming_enabled()
+        self.output.streaming_commit == super::StreamingCommit::Live && self.streaming_enabled()
     }
 
     /// Clone this config for meeting (long-form) transcription: the
@@ -1126,9 +1126,9 @@ mod tests {
             ..Config::default()
         };
         for mut config in [whisper, parakeet, soniox, openvino] {
-            assert!(config.streaming_active(), "{:?} unbuffered", config.engine);
-            config.output.streaming_buffer_output = true;
-            assert!(!config.streaming_active(), "{:?} buffered", config.engine);
+            assert!(config.streaming_active(), "{:?} live", config.engine);
+            config.output.streaming_commit = crate::config::StreamingCommit::OnStop;
+            assert!(!config.streaming_active(), "{:?} on_stop", config.engine);
         }
     }
 

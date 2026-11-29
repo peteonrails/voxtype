@@ -16,7 +16,7 @@
 //!   daemon's `streaming_active()` gate auto-promotes push-to-talk to
 //!   toggle when this is the active engine and output is typed live,
 //!   matching the constraint documented in the v0.7.2 release notes.
-//!   With `[output] streaming_buffer_output` nothing is typed until the
+//!   With `[output] streaming_commit = "on_stop"` nothing is typed until the
 //!   stop, so push-to-talk stays.
 //!
 //! ## Token reconciliation

@@ -54,7 +54,7 @@ pub use meeting_detect::{
 pub use notification::NotificationConfig;
 pub use output::{
     default_language_to_layout, AppliedLanguageXkbHint, FileMode, OutputConfig, OutputDriver,
-    OutputMode,
+    OutputMode, StreamingCommit, STREAMING_COMMIT_CHOICES,
 };
 pub(crate) use parse::parse_config_salvaging;
 pub use profile::{PostProcessConfig, Profile, VocabularyConfig};

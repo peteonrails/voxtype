@@ -96,7 +96,7 @@ async fn held_stream_text_metadata(name: &str, buffered: bool) {
     let mut daemon = fidelity_daemon(root.path());
     // Not file output: end_streaming writes a file itself, without the batch path.
     daemon.config.output.mode = crate::config::OutputMode::Type;
-    daemon.config.output.streaming_buffer_output = buffered;
+    daemon.config.output.streaming_commit = if buffered { crate::config::StreamingCommit::OnStop } else { crate::config::StreamingCommit::Live };
     let delivered = Arc::new(std::sync::Mutex::new(None));
     daemon.history_test_output_chain = Some(vec![Box::new(RecordingOutput { got: delivered.clone(), succeed: true })]);
     let typed = Arc::new(std::sync::Mutex::new(None));

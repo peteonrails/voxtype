@@ -1521,7 +1521,7 @@ impl Daemon {
                 "Streaming is enabled, so output.post_process will NOT run. \
                  The post-process command needs a completed transcript, which \
                  streaming that types as you speak never produces. Set \
-                 [output] streaming_buffer_output = true, or disable streaming, \
+                 [output] streaming_commit = \"on_stop\", or disable streaming, \
                  to use it."
             );
         }
@@ -2389,26 +2389,27 @@ impl Daemon {
         // instead of typing, gated on `file_output_path`; its chain goes
         // unused.
         //
-        // A buffered session (`[output] streaming_buffer_output`) types
+        // A buffered session (`[output] streaming_commit = "on_stop"`) types
         // nothing, so it gets no chain: the session holds every event, as it
         // does for text that arrives after a stop disowned the chain, and
         // `end_streaming` hands the whole transcript to the batch result
         // path. That path reads the override itself, so it stays unread here.
-        let (file_output_path, chain) = if self.config.output.streaming_buffer_output {
-            (None, None)
-        } else {
-            let output_override = read_output_mode_override();
-            let file_output_path = self.resolve_file_output_path(&output_override, None);
-            let output_config = apply_output_override(&self.config.output, output_override);
-            #[cfg(test)]
-            let chain = self
-                .history_test_streaming_chain
-                .take()
-                .unwrap_or_else(|| output::create_output_chain(&output_config));
-            #[cfg(not(test))]
-            let chain = output::create_output_chain(&output_config);
-            (file_output_path, Some(chain))
-        };
+        let (file_output_path, chain) =
+            if self.config.output.streaming_commit == crate::config::StreamingCommit::OnStop {
+                (None, None)
+            } else {
+                let output_override = read_output_mode_override();
+                let file_output_path = self.resolve_file_output_path(&output_override, None);
+                let output_config = apply_output_override(&self.config.output, output_override);
+                #[cfg(test)]
+                let chain = self
+                    .history_test_streaming_chain
+                    .take()
+                    .unwrap_or_else(|| output::create_output_chain(&output_config));
+                #[cfg(not(test))]
+                let chain = output::create_output_chain(&output_config);
+                (file_output_path, Some(chain))
+            };
 
         *audio_capture = Some(capture);
         *streaming_handle = Some(handle);
@@ -6798,7 +6799,7 @@ impl Daemon {
                  PTT key is held during typing, libinput-based compositors (Hyprland, Sway, \
                  River) lose track of the held-key state and the release event never fires. \
                  Set [hotkey] mode = \"toggle\" to silence this warning, or set \
-                 [output] streaming_buffer_output = true to keep push-to-talk: it types \
+                 [output] streaming_commit = \"on_stop\" to keep push-to-talk: it types \
                  nothing until you stop."
             );
             self.config.hotkey.mode = crate::config::ActivationMode::Toggle;
@@ -10784,19 +10785,19 @@ while True:
         assert!(state.is_idle());
     }
 
-    /// `[output] streaming_buffer_output`: the engine transcribes live, the
+    /// `[output] streaming_commit = "on_stop"`: the engine transcribes live, the
     /// session types nothing while recording, and the whole transcript goes
     /// through the batch result path once, on stop. Each test drives the
     /// real start, event routing, stop and result paths, in a process of its
     /// own: the per-recording override files live in a scratch runtime
     /// directory, and with no display or session bus nothing can reach the
     /// desktop.
-    mod streaming_buffer_output {
+    mod streaming_commit_on_stop {
         use super::*;
         use crate::config::{PostProcessConfig, Profile, VocabularyConfig};
 
         fn in_scratch_runtime(test: &str) -> bool {
-            own_scratch_process(&format!("daemon::tests::streaming_buffer_output::{test}"))
+            own_scratch_process(&format!("daemon::tests::streaming_commit_on_stop::{test}"))
         }
 
         /// Output that records every piece of text it is handed.
@@ -10847,7 +10848,11 @@ while True:
             config.audio.feedback.enabled = false;
             config.vad.enabled = false;
             config.osd.enabled = false;
-            config.output.streaming_buffer_output = buffered;
+            config.output.streaming_commit = if buffered {
+                crate::config::StreamingCommit::OnStop
+            } else {
+                crate::config::StreamingCommit::Live
+            };
             config.output.wait_for_modifier_release = false;
             config.output.fallback_to_clipboard = false;
             config.output.notification.on_recording_start = false;
@@ -11182,7 +11187,7 @@ while True:
                 assert_eq!(
                     log.text().contains("output.post_process will NOT run"),
                     warned,
-                    "streaming_buffer_output = {buffered}: {}",
+                    "streaming_commit on_stop = {buffered}: {}",
                     log.text()
                 );
             }

@@ -821,7 +821,7 @@ mod tests {
             (String::new(), false),
             (soniox.to_string(), true),
             (
-                format!("{soniox}\n[output]\nstreaming_buffer_output = true\n"),
+                format!("{soniox}\n[output]\nstreaming_commit = \"on_stop\"\n"),
                 false,
             ),
             ("[whisper]\nstreaming = true\n".to_string(), true),

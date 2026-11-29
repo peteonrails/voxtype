@@ -163,8 +163,13 @@ pub fn load_config(path: Option<&Path>) -> Result<Config, VoxtypeError> {
                 .stop_timeout_secs = timeout_secs.clamp(1, 120);
         }
     }
-    if let Ok(value) = std::env::var("VOXTYPE_STREAMING_BUFFER_OUTPUT") {
-        config.output.streaming_buffer_output = parse_bool_env(&value);
+    if let Ok(value) = std::env::var("VOXTYPE_STREAMING_COMMIT") {
+        match super::StreamingCommit::parse(&value) {
+            Some(commit) => config.output.streaming_commit = commit,
+            None => tracing::warn!(
+                "Ignoring VOXTYPE_STREAMING_COMMIT={value:?}: expected \"live\" or \"on_stop\""
+            ),
+        }
     }
 
     // Dictation history

@@ -36,7 +36,7 @@
 //!
 //! The LLM post-process command does not run on typed segments: it needs
 //! a completed transcript, and running it per segment would rewrite text
-//! already at the cursor. With `[output] streaming_buffer_output`, the
+//! already at the cursor. With `[output] streaming_commit = "on_stop"`, the
 //! daemon gives the session no output chain: the session holds the whole
 //! raw transcript through the `_silent` methods, and the daemon delivers it
 //! once through the batch result path, post-processing included.
@@ -346,7 +346,7 @@ impl StreamingSession {
         // would run only against the final tail (not the cumulative
         // transcript visible at the cursor) and produce inconsistent
         // output. Users who rely on post_process should set
-        // `[output] streaming_buffer_output` or disable streaming.
+        // `[output] streaming_commit = "on_stop"` or disable streaming.
         let history_context = self.history_context.clone();
         let opts = OutputOptions {
             history_context: history_context.as_ref(),

@@ -914,6 +914,22 @@ gguf_backend = "cpu"
     }
 
     #[test]
+    fn set_key_takes_streaming_commit_choices_only() {
+        let (_dir, path) = full_config();
+        set_key(path.clone(), "output.streaming_commit", "on_stop").unwrap();
+        assert_eq!(
+            reload(&path).output.streaming_commit,
+            crate::config::StreamingCommit::OnStop
+        );
+        assert!(set_key(path.clone(), "output.streaming_commit", "true").is_err());
+        set_key(path.clone(), "output.streaming_commit", "live").unwrap();
+        assert_eq!(
+            reload(&path).output.streaming_commit,
+            crate::config::StreamingCommit::Live
+        );
+    }
+
+    #[test]
     fn set_key_writes_each_scalar_type() {
         let (_dir, path) = full_config();
 
