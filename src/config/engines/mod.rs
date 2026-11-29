@@ -26,7 +26,7 @@ pub use parakeet::{ParakeetConfig, ParakeetModelType};
 pub(crate) use section::EngineLanguage;
 pub use section::{EngineInfo, EngineLocation, EngineSection};
 pub use sensevoice::SenseVoiceConfig;
-pub use soniox::{SonioxConfig, SONIOX_REGIONS};
+pub use soniox::{SonioxConfig, SONIOX_KEY, SONIOX_REGIONS};
 
 /// Transcription engine selection (which ASR technology to use)
 #[derive(

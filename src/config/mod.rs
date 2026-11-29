@@ -42,7 +42,7 @@ pub use engines::{
     openvino_driver_packages, CohereConfig, DolphinConfig, EngineInfo, EngineLocation,
     EngineSection, GgufConfig, MoonshineConfig, OmnilingualConfig, OpenVinoConfig,
     ParaformerConfig, ParakeetConfig, ParakeetModelType, SenseVoiceConfig, SonioxConfig,
-    TranscriptionEngine, SONIOX_REGIONS,
+    TranscriptionEngine, SONIOX_KEY, SONIOX_REGIONS,
 };
 pub use history::{
     parse_app_list as parse_history_app_list, HistoryConfig, HistoryOverrides,

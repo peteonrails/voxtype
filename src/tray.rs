@@ -2594,6 +2594,8 @@ mod tests {
             ready: true,
             problem: None,
             live: true,
+            local: None,
+            cloud: None,
         }
     }
 

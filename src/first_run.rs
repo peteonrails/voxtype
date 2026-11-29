@@ -197,12 +197,13 @@ pub fn local_model_ready_in(config: &Config, models_dir: &std::path::Path) -> bo
 ///
 /// A cloud engine needs a key its resolver finds (the check `info engines`
 /// reports); remote Whisper needs a server address; a local engine needs
-/// its model. Never a fallback: a source that cannot run is reported, not
-/// swapped for the other one.
-pub fn dictation_problem(config: &Config) -> Option<String> {
+/// Why `engine` cannot dictate right now, using the shared Option B state
+/// vocabulary ("Needs a key", "Not downloaded", "Needs another build",
+/// "Not set up"), or `None` when it is ready.
+pub fn setup_engine_problem(config: &Config, engine: crate::config::SetupEngine) -> Option<String> {
     use crate::config::credentials::KeyError;
     use crate::config::{EngineLocation, SetupEngine};
-    match config.legacy_setup_engine() {
+    match engine {
         SetupEngine::Remote => config
             .whisper
             .remote_endpoint
@@ -210,35 +211,65 @@ pub fn dictation_problem(config: &Config) -> Option<String> {
             .map(str::trim)
             .filter(|endpoint| !endpoint.is_empty())
             .is_none()
-            .then(|| "no server address".to_string()),
+            .then(|| "Not set up".to_string()),
         SetupEngine::Engine(engine) => {
             let info = engine.info();
             if !info.compiled {
-                return Some("engine not in this build".to_string());
+                return Some("Needs another build".to_string());
             }
             if info.location == EngineLocation::Local {
-                return (!local_model_ready(config)).then(|| "model not downloaded".to_string());
+                return (!local_model_ready(config)).then(|| "Not downloaded".to_string());
+            }
+            // Soniox may also carry an inline [soniox] api_key in config.toml.
+            if engine == TranscriptionEngine::Soniox
+                && config
+                    .soniox
+                    .as_ref()
+                    .and_then(|s| s.api_key.as_deref())
+                    .is_some_and(|key| !key.trim().is_empty())
+            {
+                return None;
             }
             if let Some(spec) = info.key {
                 let key_file = config.section(engine).and_then(|s| s.api_key_file());
                 return match spec.resolve(key_file) {
                     Ok(_) => None,
-                    Err(KeyError::Missing { .. }) => Some("no API key".to_string()),
-                    Err(KeyError::File { .. }) => Some("API key file unreadable".to_string()),
-                    Err(KeyError::Unsendable { .. }) => Some("API key unusable".to_string()),
+                    Err(KeyError::Missing { .. }) => Some("Needs a key".to_string()),
+                    Err(KeyError::File { .. }) => Some("Needs a key".to_string()),
+                    Err(KeyError::Unsendable { .. }) => Some("Key rejected".to_string()),
                 };
             }
-            // Soniox predates the shared resolver; SONIOX_API_KEY is read
-            // into its section at load.
-            if engine == TranscriptionEngine::Soniox {
-                let has_key = config
-                    .soniox
-                    .as_ref()
-                    .and_then(|s| s.api_key.as_deref())
-                    .is_some_and(|key| !key.trim().is_empty());
-                return (!has_key).then(|| "no API key".to_string());
-            }
             None
+        }
+    }
+}
+
+/// Why plain dictation cannot run right now, or `None` when it can.
+pub fn dictation_problem(config: &Config) -> Option<String> {
+    setup_engine_problem(config, config.legacy_setup_engine())
+}
+
+/// Per-side `{label, ready, problem}` for `DictationStatus.local` and
+/// `DictationStatus.cloud`.
+pub fn side_status(config: &Config, source: DictationSource) -> crate::status_json::SideStatus {
+    use crate::config::SetupEngine;
+    match config.setup_engine(source) {
+        None => crate::status_json::SideStatus {
+            label: String::new(),
+            ready: false,
+            problem: Some("Not set up".to_string()),
+        },
+        Some(engine) => {
+            let label = match engine {
+                SetupEngine::Remote => "Your own server".to_string(),
+                SetupEngine::Engine(e) => e.info().display_name.to_string(),
+            };
+            let problem = setup_engine_problem(config, engine);
+            crate::status_json::SideStatus {
+                label,
+                ready: problem.is_none(),
+                problem,
+            }
         }
     }
 }
@@ -274,17 +305,40 @@ pub const ACTION_CLOUD: &str = "cloud";
 
 /// The notification's wording.
 pub fn wording(recommended: &Recommendation) -> (&'static str, String) {
+    let display = recommended
+        .engine
+        .parse::<TranscriptionEngine>()
+        .map(|e| e.info().display_name)
+        .unwrap_or(recommended.engine.as_str());
     let size = if recommended.download_bytes > 0 {
-        format!(", {}", human_size(recommended.download_bytes))
+        format!(" ({})", human_size(recommended.download_bytes))
     } else {
         String::new()
     };
     (
         "Voxtype needs a way to transcribe",
+        format!("Download {display}{size} to dictate on this computer, or use the cloud."),
+    )
+}
+
+/// Notice shown after the first-run cloud path switches dictation to Cloud,
+/// encouraging the user to also download a local model for offline/private use.
+pub fn post_cloud_notice(recommended: &Recommendation, provider_name: &str) -> (String, String) {
+    let display = recommended
+        .engine
+        .parse::<TranscriptionEngine>()
+        .map(|e| e.info().display_name)
+        .unwrap_or(recommended.engine.as_str());
+    let size = if recommended.download_bytes > 0 {
+        format!(" ({})", human_size(recommended.download_bytes))
+    } else {
+        String::new()
+    };
+    (
+        format!("Dictating with {provider_name}"),
         format!(
-            "Download a model to dictate on this machine ({}{size}), or use the cloud, \
-             which sends your audio to the provider you choose.",
-            recommended.model
+            "Cloud dictation is active. Download {display}{size} anytime to dictate locally \
+             without sending audio off this computer."
         ),
     )
 }
@@ -785,16 +839,13 @@ mod tests {
     #[test]
     fn a_cloud_engine_without_a_key_is_not_ready() {
         let without = resolved("engine = \"soniox\"\n[soniox]\nmodel = \"stt-rt-v3\"\n");
-        assert_eq!(dictation_problem(&without).as_deref(), Some("no API key"));
+        assert_eq!(dictation_problem(&without).as_deref(), Some("Needs a key"));
         let with =
             resolved("engine = \"soniox\"\n[soniox]\nmodel = \"stt-rt-v3\"\napi_key = \"k\"\n");
         assert_eq!(dictation_problem(&with), None);
         // Remote Whisper needs a server; a key is optional for self-hosted.
         let remote = resolved("[whisper]\nmode = \"remote\"\n");
-        assert_eq!(
-            dictation_problem(&remote).as_deref(),
-            Some("no server address")
-        );
+        assert_eq!(dictation_problem(&remote).as_deref(), Some("Not set up"));
         let remote =
             resolved("[whisper]\nmode = \"remote\"\nremote_endpoint = \"http://gpu:8080\"\n");
         assert_eq!(dictation_problem(&remote), None);
@@ -805,7 +856,7 @@ mod tests {
         let missing = whisper_config("/nonexistent/voxtype-test/ggml-missing.bin");
         assert_eq!(
             dictation_problem(&missing).as_deref(),
-            Some("model not downloaded")
+            Some("Not downloaded")
         );
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("my-finetune.bin");
@@ -831,10 +882,10 @@ mod tests {
         );
         assert!(!status.fell_back);
         assert!(!status.ready);
-        assert_eq!(status.problem.as_deref(), Some("no API key"));
+        assert_eq!(status.problem.as_deref(), Some("Needs a key"));
         assert_eq!(
             status.idle_note(None).unwrap().waybar_text(),
-            "Voxtype not ready (Soniox Cloud: no API key)"
+            "Voxtype not ready (Soniox Cloud: Needs a key)"
         );
     }
 
@@ -875,7 +926,7 @@ mod tests {
     #[test]
     fn the_dialog_script_quotes_its_text() {
         let mut pick = recommend_for(GPU_ULTRA, None);
-        pick.model = "odd \"name\" \\ here".into();
+        pick.engine = "odd \"name\" \\ here".into();
         let script = dialog_script(&pick);
         assert!(script.starts_with("display dialog \""));
         assert!(script.contains(r#"odd \"name\" \\ here"#), "{script}");
@@ -920,10 +971,14 @@ mod tests {
     }
 
     #[test]
-    fn the_notice_names_the_model_and_says_where_audio_goes() {
+    fn the_notice_names_the_engine_and_cloud_choice() {
         let (summary, body) = wording(&recommend_for(GPU_ULTRA, None));
         assert!(!summary.is_empty());
-        assert!(body.contains("parakeet-ultra"));
-        assert!(body.contains("sends your audio"));
+        assert!(body.contains("Download Parakeet"));
+        assert!(body.contains("to dictate on this computer, or use the cloud."));
+        let (post_title, post_body) =
+            post_cloud_notice(&recommend_for(GPU_ULTRA, None), "ElevenLabs");
+        assert!(post_title.contains("ElevenLabs"));
+        assert!(post_body.contains("Download Parakeet"));
     }
 }

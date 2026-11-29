@@ -35,7 +35,8 @@ pub const SCHEMA_VERSION: u32 = 1;
 /// Sections, in the order the TUI sidebar shows them. Used to group the
 /// human-readable `voxtype config schema` table.
 pub const SECTIONS: &[&str] = &[
-    "Engine",
+    "Local",
+    "Cloud",
     "Hotkey",
     "Audio",
     "Output",
@@ -48,6 +49,35 @@ pub const SECTIONS: &[&str] = &[
     "Status",
     "Advanced",
 ];
+
+/// Map a legacy section name to its current Option B section.
+pub fn section_alias(name: &str) -> &str {
+    if name.eq_ignore_ascii_case("Engine") {
+        "Local"
+    } else {
+        name
+    }
+}
+
+/// Effective section for a key spec: routes `"Engine"` keys into `"Local"` or
+/// `"Cloud"` based on `EngineInfo.location` (and Whisper's `remote_*` keys +
+/// `dictation.cloud_engine` into `"Cloud"`).
+pub fn effective_section(spec: &KeySpec) -> &'static str {
+    if spec.section != "Engine" {
+        return spec.section;
+    }
+    if spec.key == "dictation.cloud_engine" || spec.key.starts_with("whisper.remote_") {
+        return "Cloud";
+    }
+    if let Some(engine_name) = spec.engine {
+        if let Ok(engine) = engine_name.parse::<super::TranscriptionEngine>() {
+            if engine.info().location == super::EngineLocation::Cloud {
+                return "Cloud";
+            }
+        }
+    }
+    "Local"
+}
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum KeyType {
@@ -3198,7 +3228,7 @@ fn profile_keys_json() -> Json {
                 }
                 _ => {}
             }
-            o.insert("section".into(), json!(spec.section));
+            o.insert("section".into(), json!(effective_section(spec)));
             o.insert("label".into(), json!(spec.label));
             o.insert("description".into(), json!(spec.description));
             o.insert("restart_required".into(), json!(spec.restart_required));
@@ -4063,7 +4093,14 @@ fn key_json(spec: &KeySpec, cfg: &Config, editor: &ConfigEditor) -> Json {
             o.insert("max".into(), json!(max));
         }
         KeyType::Enum { choices, open } => {
-            o.insert("choices".into(), json!(choices));
+            if spec.key == "whisper.mode" {
+                // Remote Whisper is configured from the Cloud page; Local offers
+                // only local and cli while config files and `config set` still
+                // accept `remote`.
+                o.insert("choices".into(), json!(["local", "cli"]));
+            } else {
+                o.insert("choices".into(), json!(choices));
+            }
             if open {
                 o.insert("open".into(), json!(true));
             }
@@ -4089,7 +4126,7 @@ fn key_json(spec: &KeySpec, cfg: &Config, editor: &ConfigEditor) -> Json {
         }
         _ => {}
     }
-    o.insert("section".into(), json!(spec.section));
+    o.insert("section".into(), json!(effective_section(spec)));
     o.insert("label".into(), json!(spec.label));
     o.insert("description".into(), json!(spec.description));
     o.insert("value".into(), resolve(spec.key, cfg).unwrap_or(Json::Null));
@@ -4143,6 +4180,7 @@ pub fn schema_json(cfg: &Config, path: &Path, editor: &ConfigEditor) -> Json {
         "replacements": Json::Object(replacements),
         "profiles": profiles,
         "profile_keys": profile_keys_json(),
+        "section_aliases": { "Engine": "Local" },
         "cli_features": CLI_FEATURES,
     })
 }
@@ -4163,6 +4201,10 @@ pub const CLI_FEATURES: &[&str] = &[
     "select-model-keep-source",
     // `setup first-run [--json | --download]`.
     "setup-first-run",
+    // `keys set|remove <id> --json` (including remote presets).
+    "keys-set",
+    // `keys check <id> --json`.
+    "keys-check",
     // `ready` and `problem` in status --extended's dictation object.
     "dictation-ready",
     // `keys set|remove|status [--json]`.
@@ -4296,13 +4338,35 @@ mod tests {
     #[test]
     fn sections_are_known() {
         for s in CONFIG_KEYS {
+            let section = effective_section(s);
             assert!(
-                SECTIONS.contains(&s.section),
+                SECTIONS.contains(&section),
                 "key '{}' has unknown section '{}'",
                 s.key,
-                s.section
+                section
             );
         }
+    }
+
+    #[test]
+    fn option_b_splits_engine_into_local_and_cloud_with_alias() {
+        let cfg = Config::default();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let editor = ConfigEditor::load_from_path(path.clone()).unwrap();
+        let doc = schema_json(&cfg, &path, &editor);
+        assert_eq!(doc["section_aliases"]["Engine"], json!("Local"));
+        assert_eq!(section_alias("Engine"), "Local");
+        assert_eq!(section_alias("Cloud"), "Cloud");
+        let keys = doc["keys"].as_array().unwrap();
+        let find = |k: &str| keys.iter().find(|entry| entry["key"] == k).unwrap();
+        assert_eq!(find("whisper.model")["section"], json!("Local"));
+        assert_eq!(find("whisper.mode")["choices"], json!(["local", "cli"]));
+        assert_eq!(find("whisper.remote_endpoint")["section"], json!("Cloud"));
+        assert_eq!(find("dictation.cloud_engine")["section"], json!("Cloud"));
+        assert_eq!(find("soniox.region")["section"], json!("Cloud"));
+        assert!(CLI_FEATURES.contains(&"keys-set"));
+        assert!(CLI_FEATURES.contains(&"keys-check"));
     }
 
     #[test]
