@@ -3637,6 +3637,8 @@ retain_audio = false             # Keep mic/loopback/mixed audio as Opus in the 
 max_duration_mins = 180          # Maximum meeting length (0 = unlimited)
 show_view_on_start = true        # Omarchy: open the live meeting view when a meeting starts
 auto_label_from_title = true     # Name both sides of "Pete <> Andrew standup" from the title
+speaker_names = "auto"           # Name remote speakers from the browser extension; "off" ignores it
+speaker_events_path = ""         # Default: $XDG_RUNTIME_DIR/voxtype/meeting-speakers.ndjson
 announce_recording = false       # Play "This meeting is being recorded..." into the call at start
 # announcement_file = "~/announce.wav"  # Your own clip instead of the built-in one
 announcement_voice = "kokoro"    # Built in; "jessica" downloads an ElevenLabs voice once
@@ -3672,6 +3674,19 @@ voxtype meeting label latest 1 "Bob"  # Short form: just the number
 ```
 
 Labels persist in the meeting data and appear in exports. To move a single line to another speaker instead, use `voxtype meeting reassign`; see [Meeting Mode](MEETING_MODE.md#moving-a-line-to-another-speaker).
+
+### Speaker Names from the Browser
+
+When the call runs in Zoom on the web or Google Meet, the voxtype browser extension tells voxtype who the call shows as talking, and remote lines are named as they are transcribed, including when the diarizer split one person in two or put several people in one cluster. Set it up once:
+
+```bash
+voxtype setup browser-extension          # writes the browser's native messaging manifest
+voxtype setup browser-extension --status # which browsers are set up, whether events arrived
+```
+
+The setup command also says where to get the extension. Packages install it unpacked at `/usr/share/voxtype/browser-extension` (in a source checkout it is `browser-extension/extension`): open `chrome://extensions` (or `brave://extensions`, `edge://extensions`), turn on Developer mode, choose **Load unpacked** and pick that folder. An unpacked extension updates with the voxtype package. Developers changing the extension will find its tests and the event format in `browser-extension/README.md`.
+
+`voxtype meeting status` then says whether events are arriving for the running meeting. Names and moves you make by hand always win. It is on by default and does nothing without the extension; turn it off with `voxtype config set meeting.speaker_names off` or `voxtype meeting start --speaker-names off`. See [Naming Speakers from the Browser](MEETING_MODE.md#naming-speakers-from-the-browser).
 
 ### AI Summarization and Questions
 

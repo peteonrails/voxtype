@@ -233,6 +233,10 @@ package() {
 
     install -Dm755 packaging/scripts/voxtype-configure-launcher \
         "$pkgdir/usr/bin/voxtype-configure-launcher"
+    # Native messaging host for the browser extension: a host manifest
+    # cannot pass arguments, so this wrapper adds them.
+    install -Dm755 packaging/scripts/meeting-speaker-host \
+        "$pkgdir/usr/lib/voxtype/meeting-speaker-host"
     install -Dm644 packaging/voxtype-configure.desktop \
         "$pkgdir/usr/share/applications/voxtype-configure.desktop"
     if [[ -f packaging/voxtype-meetings.desktop ]]; then

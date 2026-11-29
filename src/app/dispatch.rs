@@ -481,6 +481,32 @@ pub(crate) async fn dispatch(
                         target,
                     })?;
                 }
+                Some(SetupAction::BrowserExtension {
+                    install: _,
+                    status,
+                    json,
+                    uninstall,
+                    browser,
+                }) => {
+                    if !json {
+                        warn_if_root("browser-extension");
+                    }
+                    let action = if status {
+                        setup::browser_extension::Action::Status
+                    } else if uninstall {
+                        setup::browser_extension::Action::Uninstall
+                    } else {
+                        setup::browser_extension::Action::Install
+                    };
+                    setup::browser_extension::run(
+                        action,
+                        browser.as_deref(),
+                        json,
+                        voxtype::meeting::speaker_names::events_path_from(
+                            &config.meeting.speaker_events_path,
+                        ),
+                    )?;
+                }
                 Some(SetupAction::Vad { status }) => {
                     warn_if_root("vad");
                     if status {

@@ -40,6 +40,14 @@ pub struct MeetingStartOptions {
     /// announcement_volume`
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub announcement_volume: Option<f32>,
+    /// Name speakers from the browser extension in this meeting
+    /// (`--speaker-names`); unset keeps `[meeting] speaker_names`
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speaker_names: Option<String>,
+    /// The browser extension's event file for this meeting
+    /// (`--speaker-events`); unset keeps `[meeting] speaker_events_path`
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speaker_events: Option<String>,
 }
 
 /// Meeting transcription configuration
@@ -116,6 +124,21 @@ pub struct MeetingConfig {
     /// never replaced.
     #[serde(default = "default_true")]
     pub auto_label_from_title: bool,
+
+    /// Name remote speakers from the voxtype browser extension, which
+    /// reports who the Zoom or Google Meet web client shows as talking:
+    /// "auto" (default) names them whenever the extension sends events and
+    /// does nothing without it; "off" never reads them. Names you give by
+    /// hand always win. Also set with VOXTYPE_MEETING_SPEAKER_NAMES.
+    #[serde(default = "default_speaker_names")]
+    pub speaker_names: String,
+
+    /// The file the browser extension's native messaging host writes and
+    /// the daemon reads. Empty uses
+    /// `$XDG_RUNTIME_DIR/voxtype/meeting-speakers.ndjson`. Also set with
+    /// VOXTYPE_MEETING_SPEAKER_EVENTS.
+    #[serde(default)]
+    pub speaker_events_path: String,
 
     /// Announce that the meeting is being recorded, once, when it starts:
     /// the clip is mixed into the call app's microphone stream so the other
@@ -687,6 +710,31 @@ fn default_calendar_window() -> u32 {
     10
 }
 
+fn default_speaker_names() -> String {
+    "auto".to_string()
+}
+
+impl MeetingConfig {
+    /// How a meeting started with `options` names speakers from the
+    /// browser extension: the options first, then this config.
+    pub fn speaker_names_for(
+        &self,
+        options: &MeetingStartOptions,
+    ) -> Option<crate::meeting::speaker_names::Settings> {
+        crate::meeting::speaker_names::Settings::resolve(
+            options
+                .speaker_names
+                .as_deref()
+                .unwrap_or(&self.speaker_names),
+            options
+                .speaker_events
+                .as_deref()
+                .unwrap_or(&self.speaker_events_path),
+            self.my_name.as_deref(),
+        )
+    }
+}
+
 fn default_calendar_timeout() -> u64 {
     3
 }
@@ -718,6 +766,8 @@ impl Default for MeetingConfig {
             view: default_meeting_view(),
             view_opacity: default_view_opacity(),
             auto_label_from_title: true,
+            speaker_names: default_speaker_names(),
+            speaker_events_path: String::new(),
             announce_recording: false,
             announcement_file: None,
             announcement_voice: default_announcement_voice(),

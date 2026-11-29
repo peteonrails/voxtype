@@ -552,6 +552,7 @@ pub fn meeting_config_for(config: &Config, diarization: Option<&str>) -> Meeting
             }),
         echo_rules: (&config.meeting.audio).into(),
         auto_label_from_title: config.meeting.auto_label_from_title,
+        speaker_names: None,
     }
 }
 

@@ -5170,6 +5170,34 @@ Name the speakers of a two-person meeting from its title. In a meeting titled "P
 voxtype config set meeting.auto_label_from_title false
 ```
 
+### speaker_names
+
+**Type:** String (`auto` or `off`)
+**Default:** `"auto"`
+**Required:** No
+**Environment:** `VOXTYPE_MEETING_SPEAKER_NAMES`
+**CLI:** `voxtype meeting start --speaker-names off`
+
+Name remote speakers from the voxtype browser extension, which reports who the Zoom or Google Meet web client shows as talking. `auto` names lines and speakers whenever the extension sends events and does nothing without it. `off` never reads the events. Names you give with `voxtype meeting label` and lines you move with `voxtype meeting reassign` are never changed, and the browser's names outrank names from the title. Set the extension up with `voxtype setup browser-extension`. See [Naming Speakers from the Browser](MEETING_MODE.md#naming-speakers-from-the-browser).
+
+```bash
+voxtype config set meeting.speaker_names off
+```
+
+### speaker_events_path
+
+**Type:** String (path)
+**Default:** `""` (`$XDG_RUNTIME_DIR/voxtype/meeting-speakers.ndjson`)
+**Required:** No
+**Environment:** `VOXTYPE_MEETING_SPEAKER_EVENTS`
+**CLI:** `voxtype meeting start --speaker-events FILE`
+
+The file the browser extension's native messaging host (`voxtype meeting speaker-host`) appends events to, and a meeting reads them from. The host and the daemon both read this setting, so change it for both by setting it here. `~/` is your home directory.
+
+```bash
+voxtype config set meeting.speaker_events_path ~/meeting-speakers.ndjson
+```
+
 ### announce_recording
 
 **Type:** Boolean

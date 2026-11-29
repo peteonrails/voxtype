@@ -468,6 +468,47 @@ pub enum SetupAction {
         target: Option<String>,
     },
 
+    /// Connect the voxtype browser extension, which names meeting speakers
+    ///
+    /// The extension reports who the Zoom or Google Meet web client shows
+    /// as talking, and a running meeting names its remote speakers from
+    /// that. This writes the native messaging host manifest each
+    /// Chromium-family browser needs to reach voxtype (Chrome, Chromium,
+    /// Brave, Edge, Vivaldi), per user, and says where to get the
+    /// extension. Without --browser it sets up every browser with a profile.
+    #[command(after_help = "Examples:\n  \
+        voxtype setup browser-extension\n  \
+        voxtype setup browser-extension --browser chrome\n  \
+        voxtype setup browser-extension --status\n  \
+        voxtype setup browser-extension --status --json\n  \
+        voxtype setup browser-extension --uninstall")]
+    BrowserExtension {
+        /// Write the host manifests (the default)
+        #[arg(long, conflicts_with_all = ["status", "uninstall"])]
+        install: bool,
+
+        /// Show which browsers are set up and whether events have arrived
+        #[arg(long, conflicts_with = "uninstall")]
+        status: bool,
+
+        /// With --status, print the state as JSON
+        #[arg(long, requires = "status")]
+        json: bool,
+
+        /// Remove the host manifests voxtype wrote
+        #[arg(long)]
+        uninstall: bool,
+
+        /// Only this browser; `all` writes one for every supported browser
+        /// whether or not it has a profile yet
+        #[arg(
+            long,
+            value_name = "BROWSER",
+            value_parser = clap::builder::PossibleValuesParser::new(["chrome", "chromium", "brave", "edge", "vivaldi", "all"]),
+        )]
+        browser: Option<String>,
+    },
+
     /// Download the Silero VAD model for speech detection
     Vad {
         /// Show VAD model status
@@ -686,6 +727,40 @@ mod tests {
             }) => assert!(status),
             _ => panic!("Expected setup punctuation --status"),
         }
+    }
+
+    #[test]
+    fn browser_extension_setup_parses() {
+        let parse = |args: &[&str]| {
+            let mut argv = vec!["voxtype", "setup", "browser-extension"];
+            argv.extend_from_slice(args);
+            Cli::try_parse_from(argv).map(|cli| match cli.command {
+                Some(Commands::Setup {
+                    action:
+                        Some(SetupAction::BrowserExtension {
+                            status,
+                            json,
+                            uninstall,
+                            browser,
+                            ..
+                        }),
+                    ..
+                }) => (status, json, uninstall, browser),
+                _ => panic!("Expected setup browser-extension"),
+            })
+        };
+        assert_eq!(parse(&[]).unwrap(), (false, false, false, None));
+        assert_eq!(
+            parse(&["--status", "--json"]).unwrap(),
+            (true, true, false, None)
+        );
+        assert_eq!(
+            parse(&["--uninstall", "--browser", "brave"]).unwrap(),
+            (false, false, true, Some("brave".into()))
+        );
+        assert!(parse(&["--browser", "firefox"]).is_err());
+        assert!(parse(&["--json"]).is_err(), "--json needs --status");
+        assert!(parse(&["--status", "--uninstall"]).is_err());
     }
 
     #[test]

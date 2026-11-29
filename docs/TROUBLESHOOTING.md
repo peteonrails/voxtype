@@ -2905,6 +2905,24 @@ RUST_LOG=voxtype::meeting=debug voxtype 2>&1 | grep -iE "echo"
 
 ---
 
+## Meetings: Speaker Names from the Browser Don't Appear
+
+The browser extension names remote speakers in Zoom on the web and Google Meet. `voxtype meeting status` says where it stands with the running meeting:
+
+- **"waiting for the browser extension".** Nothing has arrived since the meeting started. Run `voxtype setup browser-extension --status`: each browser should say `ready`. If yours says `not set up` or `broken`, run `voxtype setup browser-extension` (add `--browser chrome` for a browser that has never been started) and restart the browser. Check the extension is installed and enabled at `chrome://extensions`, and that the call is open in that browser rather than the Zoom desktop app. Browsers installed as Flatpak or Snap cannot start voxtype's host from inside their sandbox; use the distribution's package. A managed (work) browser can block native messaging or extensions by policy.
+- **"has sent nothing for ..."** The tab closed, the page reloaded, or the extension stopped. Reopen the call, in the same tab or a new one; events resume where they left off and the names carry on.
+- **"connected ..., nobody named yet".** Events are arriving but no remote line was clear enough yet. Lines need 1.5 seconds and one person lit for most of them. In a large call where the person talking is on another gallery page, opening the participants list helps the extension see who is talking.
+- **Nobody named while someone shares their screen (Zoom).** The shared screen takes the big frame, so the extension reads the row of thumbnails beside it. If the thumbnails are hidden, or only one person shows, there is nothing to read. Show the thumbnails again, or open the participants list, whose speaking icon works in every layout. When Zoom marks the speaking thumbnail only by its colour, speakers are still named over the meeting, but single lines inside the share keep their speaker's name.
+- **A wrong name.** Fix it as you would any name: `voxtype meeting label` for a speaker, `voxtype meeting reassign` for a line. Your edits are never changed back. To stop naming from the browser for a meeting, start it with `--speaker-names off`.
+
+The events go to `$XDG_RUNTIME_DIR/voxtype/meeting-speakers.ndjson` (or `[meeting] speaker_events_path`). If that file is missing or never grows while you are in a call, the browser is not reaching voxtype's host. The daemon's log has a line per chunk that named anything ("Speaker names from the call: ..."):
+
+```bash
+journalctl --user -u voxtype | grep "Speaker names"
+```
+
+---
+
 ## No Meeting Window Appears
 
 When a meeting starts, the daemon opens the view `[meeting] view` resolves to (the Quickshell view opens itself), and `voxtype meeting view` opens it by hand. Run `voxtype meeting view` first: when nothing can open it says why.

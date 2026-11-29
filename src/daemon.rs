@@ -4170,6 +4170,7 @@ impl Daemon {
         if state_name == "idle" {
             self.meeting_hud = meeting::MeetingHudState::idle();
             meeting::silent_track::write_status(&Config::runtime_dir(), &[]);
+            meeting::speaker_names::live::write_status(&Config::runtime_dir(), None);
         } else {
             self.meeting_hud.status = state_name.to_string();
             if let Some(id) = meeting_id {
@@ -4458,6 +4459,7 @@ impl Daemon {
             diarization: diarization_config,
             echo_rules: (&self.config.meeting.audio).into(),
             auto_label_from_title: self.config.meeting.auto_label_from_title,
+            speaker_names: self.config.meeting.speaker_names_for(&options),
         };
 
         let storage_for_calendar = meeting_config.storage.clone();
@@ -4507,6 +4509,15 @@ impl Daemon {
                 if let Some(issue) = capture.loopback_issue() {
                     notices.push(issue.message());
                 }
+                // The browser's speaker events are matched to the audio by
+                // wall time; the audio's zero is when capture started.
+                daemon.set_capture_epoch(
+                    std::time::SystemTime::now()
+                        .checked_sub(capture_started.elapsed())
+                        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                        .map(|d| d.as_secs_f64() * 1000.0)
+                        .unwrap_or_default(),
+                );
                 match daemon.start(title, options.url).await {
                     Ok(meeting_id) => {
                         let id_str = meeting_id.to_string();
@@ -4560,6 +4571,13 @@ impl Daemon {
                         self.meeting_error_notified = false;
                         // One a crashed daemon left behind is not this meeting's.
                         meeting::silent_track::write_status(&Config::runtime_dir(), &[]);
+                        meeting::speaker_names::live::write_status(
+                            &Config::runtime_dir(),
+                            self.meeting_daemon
+                                .as_ref()
+                                .and_then(|d| d.speaker_names_status())
+                                .as_ref(),
+                        );
 
                         // Play feedback
                         self.play_feedback(SoundEvent::RecordingStart);
@@ -5488,10 +5506,14 @@ impl Daemon {
         }
 
         let (chunk_error, track_changes) = match self.meeting_daemon {
-            Some(ref mut daemon) => (
-                daemon.process_pair(mic_chunk, loopback_chunk).await,
-                daemon.take_track_changes(),
-            ),
+            Some(ref mut daemon) => {
+                let error = daemon.process_pair(mic_chunk, loopback_chunk).await;
+                meeting::speaker_names::live::write_status(
+                    &Config::runtime_dir(),
+                    daemon.speaker_names_status().as_ref(),
+                );
+                (error, daemon.take_track_changes())
+            }
             None => (None, Vec::new()),
         };
         if let Some(error) = chunk_error {

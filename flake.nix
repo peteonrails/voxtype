@@ -288,6 +288,11 @@
               # /proc/self/exe and looks in that directory first.
               ln -s ${ggufWorker}/bin/voxtype-gguf-worker $out/bin/voxtype-gguf-worker
 
+              # Native messaging host for the meeting speaker browser
+              # extension, which runs $out/bin/voxtype.
+              install -Dm755 packaging/scripts/meeting-speaker-host \
+                $out/lib/voxtype/meeting-speaker-host
+
               # Quickshell QML tree (OSD and the standalone meeting view), laid
               # out as scripts/package.sh does. `voxtype setup quickshell` and
               # the voxtype-osd-quickshell launcher find it at

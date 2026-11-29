@@ -15,6 +15,7 @@ pub mod accel;
 #[cfg(target_os = "macos")]
 pub mod app_bundle;
 pub mod binary;
+pub mod browser_extension;
 pub mod compositor;
 pub mod dms;
 pub mod doctor;
