@@ -95,12 +95,29 @@ fn resolve_provider(
 /// already names a key keeps working. After that [`preset_key`] looks in the
 /// order the other cloud engines use. A preset with no key is an error now
 /// rather than a 401 on the first dictation.
+/// Whether `endpoint` uses the exact same HTTPS origin (scheme, host, port)
+/// as `expected`. Automatic provider credential lookup is restricted to the
+/// provider's own HTTPS origin so a stale or custom `remote_endpoint` can
+/// never receive a provider's bearer key by accident.
+fn same_https_origin(endpoint: &str, expected: &str) -> bool {
+    let (Ok(a), Ok(b)) = (reqwest::Url::parse(endpoint), reqwest::Url::parse(expected)) else {
+        return false;
+    };
+    a.scheme() == "https"
+        && b.scheme() == "https"
+        && a.host_str()
+            .zip(b.host_str())
+            .is_some_and(|(ha, hb)| ha.eq_ignore_ascii_case(hb))
+        && a.port_or_known_default() == b.port_or_known_default()
+}
+
 fn resolve_api_key(
     config: &WhisperConfig,
     preset: Option<&RemoteProvider>,
+    effective_endpoint: Option<&str>,
     env: &impl Fn(&str) -> Option<String>,
 ) -> Result<Option<String>, TranscribeError> {
-    Ok(resolve_api_key_with_source(config, preset, env)?.map(|(key, _)| key))
+    Ok(resolve_api_key_with_source(config, preset, effective_endpoint, env)?.map(|(key, _)| key))
 }
 
 /// [`resolve_api_key`], with where the key came from: "environment
@@ -109,45 +126,74 @@ fn resolve_api_key(
 fn resolve_api_key_with_source(
     config: &WhisperConfig,
     preset: Option<&RemoteProvider>,
+    effective_endpoint: Option<&str>,
     env: &impl Fn(&str) -> Option<String>,
 ) -> Result<Option<(String, String)>, TranscribeError> {
-    if let Some(key) = set(&config.remote_api_key) {
-        return Ok(Some((
-            key.to_string(),
-            "[whisper] remote_api_key".to_string(),
-        )));
-    }
-    if let Some(key) = env("VOXTYPE_WHISPER_API_KEY")
+    let resolved = if let Some(key) = set(&config.remote_api_key) {
+        Some((key.to_string(), "[whisper] remote_api_key".to_string()))
+    } else if let Some(key) = env("VOXTYPE_WHISPER_API_KEY")
         .map(|v| v.trim().to_string())
         .filter(|v| !v.is_empty())
     {
-        return Ok(Some((
+        Some((
             key,
             "environment variable VOXTYPE_WHISPER_API_KEY".to_string(),
-        )));
-    }
-    let key_file = set(&config.remote_api_key_file);
-    let Some(p) = preset else {
-        let Some(file) = key_file else {
-            return Ok(None);
-        };
-        let path = crate::llm::expand_home(file);
-        return crate::llm::read_key(&path)
-            .map(|key| Some((key, format!("key file {}", path.display()))))
-            .map_err(|e| TranscribeError::ConfigError(format!("remote_api_key_file: {}", e)));
+        ))
+    } else {
+        let key_file = set(&config.remote_api_key_file);
+        match preset {
+            None => match key_file {
+                None => None,
+                Some(file) => {
+                    let path = crate::llm::expand_home(file);
+                    let key = crate::llm::read_key(&path).map_err(|e| {
+                        TranscribeError::ConfigError(format!("remote_api_key_file: {}", e))
+                    })?;
+                    Some((key, format!("key file {}", path.display())))
+                }
+            },
+            Some(p) => {
+                let origin_ok =
+                    effective_endpoint.is_none_or(|ep| same_https_origin(ep, p.endpoint));
+                if !origin_ok {
+                    if let Some(file) = key_file {
+                        let path = match file.strip_prefix("~/") {
+                            Some(rest) => {
+                                home_dir(env).map_or_else(|| PathBuf::from(file), |h| h.join(rest))
+                            }
+                            None => PathBuf::from(file),
+                        };
+                        Some(read_key_file(p, &path, "key file")?)
+                    } else {
+                        let ep = effective_endpoint.unwrap_or("(custom)");
+                        return Err(TranscribeError::ConfigError(format!(
+                            "{}'s automatic API key lookup is disabled because remote_endpoint \
+                             ({}) overrides {}. Unset remote_endpoint to send audio to {}, or \
+                             configure remote_api_key_file / VOXTYPE_WHISPER_API_KEY explicitly \
+                             for that endpoint.",
+                            p.name, ep, p.endpoint, p.name
+                        )));
+                    }
+                } else {
+                    Some(preset_key(p, key_file, env)?)
+                }
+            }
+        }
     };
-    let (key, source) = preset_key(p, key_file, env)?;
-    // Every provider takes the key in a header, and a key is visible ASCII.
-    // Refuse anything else now rather than on the first request.
-    if !key.bytes().all(|b| b.is_ascii_graphic()) {
-        return Err(TranscribeError::ConfigError(format!(
-            "{} API key from {} contains characters that cannot be sent in an HTTP \
-             header. Check it for stray quotes, or spaces or line breaks inside the key.",
-            p.name, source
-        )));
+
+    if let (Some(p), Some((ref key, ref source))) = (preset, &resolved) {
+        // Every provider takes the key in a header, and a key is visible ASCII.
+        // Refuse anything else now rather than on the first request.
+        if !key.bytes().all(|b| b.is_ascii_graphic()) {
+            return Err(TranscribeError::ConfigError(format!(
+                "{} API key from {} contains characters that cannot be sent in an HTTP \
+                 header. Check it for stray quotes, or spaces or line breaks inside the key.",
+                p.name, source
+            )));
+        }
+        tracing::debug!("{} API key from {}", p.name, source);
     }
-    tracing::debug!("{} API key from {}", p.name, source);
-    Ok(Some((key, source)))
+    Ok(resolved)
 }
 
 /// Whether `p` would have a usable API key if `[whisper] remote_provider`
@@ -166,7 +212,7 @@ fn preset_key_status_with(
     p: &'static RemoteProvider,
     env: &impl Fn(&str) -> Option<String>,
 ) -> Result<String, String> {
-    match resolve_api_key_with_source(config, Some(p), env) {
+    match resolve_api_key_with_source(config, Some(p), Some(p.endpoint), env) {
         Ok(Some((_, source))) => Ok(source),
         Ok(None) => Err(format!("{} needs an API key", p.name)),
         Err(e) => Err(match e {
@@ -229,13 +275,15 @@ fn preset_key(
     }
     if let Some(dir) = env("CREDENTIALS_DIRECTORY").filter(|d| !d.trim().is_empty()) {
         let path = PathBuf::from(dir).join(format!("voxtype-{}-api-key", p.id));
-        if path.exists() {
-            return read_key_file(p, &path, "systemd credential");
+        if let Some(found) = try_read_optional_key_file(p, &path, "systemd credential")? {
+            return Ok(found);
         }
     }
     let default_file = default_key_file(p, env);
-    if let Some(path) = default_file.as_ref().filter(|path| path.exists()) {
-        return read_key_file(p, path, "default key file");
+    if let Some(path) = default_file.as_deref() {
+        if let Some(found) = try_read_optional_key_file(p, path, "default key file")? {
+            return Ok(found);
+        }
     }
     let default_file = default_file
         .map(|f| f.display().to_string())
@@ -250,20 +298,100 @@ fn preset_key(
     )))
 }
 
-/// The trimmed key in `path`. A file that is there but unreadable or empty
-/// is an error, not a missing key, so a broken file isn't skipped silently.
+fn open_key_file(path: &Path) -> std::io::Result<std::fs::File> {
+    let mut opts = std::fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_NONBLOCK);
+    }
+    opts.open(path)
+}
+
+fn try_read_optional_key_file(
+    p: &RemoteProvider,
+    path: &Path,
+    what: &str,
+) -> Result<Option<(String, String)>, TranscribeError> {
+    match open_key_file(path) {
+        Ok(file) => read_opened_key_file(p, file, path, what).map(Some),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(TranscribeError::ConfigError(format!(
+            "{} API key {} {} cannot be read: {}",
+            p.name,
+            what,
+            path.display(),
+            e.kind()
+        ))),
+    }
+}
+
+/// The trimmed key in `path`. A file that is there but unreadable, non-regular,
+/// oversized, or empty is an error, not a missing key, so a broken file isn't
+/// skipped silently and special files (FIFOs) never block startup.
 fn read_key_file(
     p: &RemoteProvider,
     path: &Path,
     what: &str,
 ) -> Result<(String, String), TranscribeError> {
+    let file = open_key_file(path).map_err(|e| {
+        TranscribeError::ConfigError(format!(
+            "{} API key {} {} cannot be read: {}",
+            p.name,
+            what,
+            path.display(),
+            e.kind()
+        ))
+    })?;
+    read_opened_key_file(p, file, path, what)
+}
+
+fn read_opened_key_file(
+    p: &RemoteProvider,
+    file: std::fs::File,
+    path: &Path,
+    what: &str,
+) -> Result<(String, String), TranscribeError> {
+    use std::io::Read;
+
+    const MAX_KEY_FILE_BYTES: u64 = 16 * 1024;
     let source = format!("{} {}", what, path.display());
-    let text = std::fs::read_to_string(path).map_err(|e| {
+    let meta = file.metadata().map_err(|e| {
         TranscribeError::ConfigError(format!(
             "{} API key {} cannot be read: {}",
             p.name,
             source,
             e.kind()
+        ))
+    })?;
+    if !meta.is_file() {
+        return Err(TranscribeError::ConfigError(format!(
+            "{} API key {} cannot be read: not a regular file",
+            p.name, source
+        )));
+    }
+    let mut bytes = Vec::new();
+    file.take(MAX_KEY_FILE_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| {
+            TranscribeError::ConfigError(format!(
+                "{} API key {} cannot be read: {}",
+                p.name,
+                source,
+                e.kind()
+            ))
+        })?;
+    if bytes.len() as u64 > MAX_KEY_FILE_BYTES {
+        return Err(TranscribeError::ConfigError(format!(
+            "{} API key {} cannot be read: file exceeds {MAX_KEY_FILE_BYTES} bytes",
+            p.name, source
+        )));
+    }
+    let text = String::from_utf8(bytes).map_err(|_| {
+        TranscribeError::ConfigError(format!(
+            "{} API key {} cannot be read: file is not valid UTF-8",
+            p.name, source
         ))
     })?;
     let key = text.trim();
@@ -338,7 +466,7 @@ impl RemoteTranscriber {
             );
         }
 
-        let api_key = resolve_api_key(config, preset, &env)?;
+        let api_key = resolve_api_key(config, preset, Some(&endpoint), &env)?;
 
         let model = match (set(&config.remote_model), preset) {
             (Some(model), _) => model.to_string(),
@@ -488,6 +616,13 @@ impl RemoteTranscriber {
     /// value `auto`) unless the server needs it: whisper.cpp's server falls
     /// back to its own `-l` default without it, and so does Together.
     fn language_fields(&self) -> Vec<(&'static str, String)> {
+        // Hosted provider translation endpoints (/v1/audio/translations)
+        // translate to English and expect either English or an omitted
+        // language field; sending an input language hint (e.g. "fr") or
+        // "auto" violates Groq and Together's translation contracts.
+        if self.translate && self.provider.is_some() {
+            return Vec::new();
+        }
         if uses_language_list(&self.model) {
             if self.language.is_auto() {
                 return Vec::new();
@@ -1774,7 +1909,8 @@ mod tests {
             remote_timeout_secs: Some(FIXTURE_TIMEOUT.as_secs()),
             ..preset_config("groq")
         };
-        let env = |name: &str| (name == "GROQ_API_KEY").then(|| "gsk-fixture".to_string());
+        let env =
+            |name: &str| (name == "VOXTYPE_WHISPER_API_KEY").then(|| "gsk-fixture".to_string());
         let t = RemoteTranscriber::with_env(&config, env).unwrap();
         assert_eq!(t.transcribe(&[0.0; 160]).unwrap(), "hello");
         let request = server.join().unwrap();
@@ -2004,5 +2140,73 @@ mod tests {
         let env = |name: &str| (name == "GROQ_API_KEY").then(|| "gsk\rInjected: 1".to_string());
         let err = RemoteTranscriber::with_env(&preset_config("groq"), env).unwrap_err();
         assert!(err.to_string().contains("HTTP header"), "{err}");
+
+        // Explicit preset keys must also be validated at startup.
+        let mut explicit = preset_config("groq");
+        explicit.remote_api_key = Some("gsk\nbad".to_string());
+        let err = RemoteTranscriber::with_env(&explicit, no_env).unwrap_err();
+        assert!(err.to_string().contains("HTTP header"), "{err}");
+
+        let env_generic =
+            |name: &str| (name == "VOXTYPE_WHISPER_API_KEY").then(|| "gsk\r\nbad".to_string());
+        let err = RemoteTranscriber::with_env(&preset_config("groq"), env_generic).unwrap_err();
+        assert!(err.to_string().contains("HTTP header"), "{err}");
+    }
+
+    #[test]
+    fn custom_endpoint_blocks_automatic_provider_key_but_allows_explicit_proxy_key() {
+        let env = |name: &str| (name == "GROQ_API_KEY").then(|| "gsk-real-key".to_string());
+        let mut config = preset_config("groq");
+        config.remote_endpoint = Some("http://192.168.1.100:8080".to_string());
+        let err = RemoteTranscriber::with_env(&config, env).unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("automatic API key lookup is disabled"),
+            "{err}"
+        );
+
+        // A deliberate proxy with an explicit key still works.
+        config.remote_endpoint = Some("https://proxy.example.com/v1".to_string());
+        config.remote_api_key = Some("proxy-token".to_string());
+        let t = RemoteTranscriber::with_env(&config, env).unwrap();
+        assert_eq!(t.api_key.as_deref(), Some("proxy-token"));
+    }
+
+    #[test]
+    fn provider_translation_omits_source_language_hint() {
+        for (provider, env_var) in [("groq", "GROQ_API_KEY"), ("together", "TOGETHER_API_KEY")] {
+            let env = |name: &str| (name == env_var).then(|| "test-key".to_string());
+            for lang in ["auto", "fr"] {
+                let mut config = preset_config(provider);
+                config.translate = true;
+                config.language = crate::config::LanguageConfig::Single(lang.to_string());
+                let t = RemoteTranscriber::with_env(&config, env).unwrap();
+                assert!(
+                    t.language_fields().is_empty(),
+                    "{provider} translate with language={lang} sent {:?}",
+                    t.language_fields()
+                );
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn preset_key_file_rejects_fifo_and_oversized_without_blocking() {
+        let dir = tempfile::tempdir().unwrap();
+        let fifo = dir.path().join("key.fifo");
+        let c_fifo = std::ffi::CString::new(fifo.to_str().unwrap()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(c_fifo.as_ptr(), 0o600) }, 0);
+
+        let mut config = preset_config("groq");
+        config.remote_api_key_file = Some(fifo.to_str().unwrap().to_string());
+        let err = RemoteTranscriber::with_env(&config, no_env).unwrap_err();
+        assert!(err.to_string().contains("regular"), "{err}");
+
+        let big = dir.path().join("big.key");
+        std::fs::write(&big, "a".repeat(20 * 1024)).unwrap();
+        config.remote_api_key_file = Some(big.to_str().unwrap().to_string());
+        let err = RemoteTranscriber::with_env(&config, no_env).unwrap_err();
+        assert!(err.to_string().contains("exceeds"), "{err}");
     }
 }
