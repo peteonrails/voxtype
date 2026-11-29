@@ -444,12 +444,26 @@ Item {
     var remoteKeys = root.providerSettingsKeys("remote")
     for (var j = 0; j < presets.length; j++) {
       var id = presets[j]
-      out.push({ id: "remote:" + id, kind: "preset", engine: "remote", preset: id,
-                 label: (root.presetLabels[id] || root.engineLabel(id)) + " (Whisper API)",
-                 compiled: true, model: preset === id ? remoteModel : "", streaming: null,
-                 keyText: "Key from VOXTYPE_" + id.toUpperCase() + "_API_KEY or ~/.config/voxtype/keys/" + id,
-                 keyState: "", configured: root.cloudEngine === "remote" && preset === id,
-                 settingsKeys: remoteKeys })
+      var info = root.presetInfo[id]
+      var row = { id: "remote:" + id, kind: "preset", engine: "remote", preset: id,
+                  label: (root.presetLabels[id] || root.engineLabel(id)) + " (Whisper API)",
+                  compiled: true, model: preset === id ? remoteModel : "", streaming: null,
+                  keyText: "Key from VOXTYPE_" + id.toUpperCase() + "_API_KEY or ~/.config/voxtype/keys/" + id,
+                  keyState: "", keyFile: "", envVar: "",
+                  configured: root.cloudEngine === "remote" && preset === id, settingsKeys: remoteKeys }
+      // With #1178's preset data the row says what the CLI says.
+      if (info) {
+        if (info.display_name) row.label = String(info.display_name)
+        row.model = preset === id && remoteModel !== "" ? remoteModel : String(info.model || "")
+        var creds = info.credentials ? String(info.credentials) : ""
+        if (creds !== "") {
+          row.keyText = creds
+          row.keyState = /^no\b/i.test(creds) ? "missing" : "ok"
+        }
+        if (info.key_file) row.keyFile = String(info.key_file)
+        if (info.env_vars && info.env_vars.length > 0) row.envVar = String(info.env_vars[0])
+      }
+      out.push(row)
     }
     var custom = root.cloudEngine === "remote" && (preset === "" || presets.indexOf(preset) === -1)
     out.push({ id: "remote", kind: "custom", engine: "remote", preset: "",
@@ -493,7 +507,22 @@ Item {
 
   function remoteLabel() {
     var preset = root.valueOf("whisper.remote_provider")
-    return preset !== "" ? (root.presetLabels[preset] || root.engineLabel(preset)) : root.engineLabel("remote")
+    if (preset === "") return root.engineLabel("remote")
+    var info = root.presetInfo[preset]
+    return info && info.display_name ? String(info.display_name) : (root.presetLabels[preset] || root.engineLabel(preset))
+  }
+
+  readonly property bool dictatingProblem: root.dictatingText.indexOf("Not ready") === 0
+
+  // The schema's `remote_presets` (#1178) by id: display_name, model,
+  // env_vars, key_file and credentials. Empty on a CLI without it.
+  readonly property var presetInfo: {
+    var out = ({})
+    var list = root.schema && root.schema.remote_presets ? root.schema.remote_presets : null
+    if (list && list.length !== undefined)
+      for (var i = 0; i < list.length; i++)
+        if (list[i] && list[i].id) out[String(list[i].id)] = list[i]
+    return out
   }
 
   readonly property string dictatingText: {
@@ -509,7 +538,12 @@ Item {
     var fellBack = report.fell_back !== undefined ? report.fell_back === true
       : (report.cloud_engine === null || report.cloud_engine === undefined || report.cloud_engine === "")
     var cloud = String(report.source) === "cloud" && !fellBack
-    if (cloud) return "Dictating: Cloud (" + (engine === "remote" ? root.remoteLabel() : root.engineLabel(engine)) + ")"
+    var name = engine === "remote" ? root.remoteLabel() : root.engineLabel(engine)
+    // A daemon that reports `ready: false` cannot dictate; say why, in the
+    // tray's words ("Not ready (Soniox Cloud: no API key)").
+    if (report.ready === false && report.problem)
+      return "Not ready (" + (cloud ? name + " Cloud: " : "") + String(report.problem) + ")"
+    if (cloud) return "Dictating: Cloud (" + name + ")"
     var model = report.model !== undefined && report.model !== null ? String(report.model)
       : (d.model ? String(d.model) : "")
     model = model.slice(model.lastIndexOf("/") + 1)
@@ -1736,6 +1770,7 @@ Item {
           engine: root.engine
           model: root.activeModelValue
           dictating: root.dictatingText
+          dictatingProblem: root.dictatingProblem
           daemonState: root.daemonState
           statusKnown: root.statusKnown
           unitState: root.unitState
@@ -1953,6 +1988,7 @@ Item {
               cloudDetail: root.configuredCloudProvider ? root.configuredCloudProvider.keyText : ""
               cloudConfigured: root.cloudEngine !== ""
             dictatingText: root.dictatingText
+            dictatingProblem: root.dictatingProblem
             providers: root.cloudProviders
             onProviderRequested: function(id) {
               for (var i = 0; i < root.cloudProviders.length; i++)

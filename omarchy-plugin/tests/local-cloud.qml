@@ -1,6 +1,7 @@
 import QtQuick
 import QtTest
 import Quickshell
+import qs.Commons as ShellTheme
 import "plugin" as Plugin
 
 // Driven by test-local-cloud.py. The flipper, the setup tiles and the
@@ -74,6 +75,9 @@ Item {
           else if (s === "providers") tc.driveProviders()
           else if (s === "providerswitch") tc.driveProviderSwitch()
           else if (s === "addkey") tc.driveAddKey()
+          else if (s === "notready") tc.driveNotReady("Not ready (ElevenLabs Cloud: no API key)")
+          else if (s === "notreadylocal") tc.driveNotReady("Not ready (model not downloaded)")
+          else if (s === "presetsjson") tc.drivePresetsJson()
           else tc.check(false, "unknown scenario " + s)
         } catch (e) {
           if (tc.failure === "") tc.failure = String(e && e.message ? e.message : e)
@@ -360,6 +364,37 @@ Item {
       check(text("providerFacts:newcloud") === "nc-1", "no guessed streaming: " + text("providerFacts:newcloud"))
       check(text("setupTitle:cloud") === "Deepgram", "deepgram configured: " + text("setupTitle:cloud"))
       shot("providers")
+    }
+
+    function driveNotReady(want) {
+      goEngine()
+      waitFor(function() { return text("dictatingNow") === want }, "not-ready line: " + text("dictatingNow"))
+      check(panel.dictatingProblem, "marked a problem")
+      check(byName("dictatingNow").color === ShellTheme.Color.urgent, "in the urgent color")
+      check(factsLine().indexOf(want) !== -1, "facts line: " + factsLine())
+      check(factsLine().indexOf("Dictating:") === -1, "no Dictating claim: " + factsLine())
+      shot("not-ready")
+    }
+
+    function drivePresetsJson() {
+      goEngine()
+      click("setupTile:cloud")
+      waitFor(function() { return isShown("cloudSetupCard") }, "cloud card")
+      var groq = null, mistral = null
+      for (var i = 0; i < panel.cloudProviders.length; i++) {
+        if (panel.cloudProviders[i].id === "remote:groq") groq = panel.cloudProviders[i]
+        if (panel.cloudProviders[i].id === "remote:mistral") mistral = panel.cloudProviders[i]
+      }
+      check(groq && groq.label === "Groq" && mistral && mistral.label === "Mistral (Voxtral)", "names from the CLI")
+      check(text("providerFacts:remote:mistral") === "voxtral-mini-latest", "preset model: " + text("providerFacts:remote:mistral"))
+      check(text("providerKey:remote:groq") === "key from environment variable GROQ_API_KEY", "groq key: " + text("providerKey:remote:groq"))
+      check(!isShown("addKey:remote:groq"), "a ready preset needs no Add key")
+      check(isShown("addKey:remote:mistral") && byName("addKey:remote:mistral").text === "Add key", "mistral: Add key")
+      press("addKey:remote:mistral")
+      waitFor(function() { return text("keyCommand:remote:mistral") !== "" }, "mistral key command")
+      check(text("keyCommand:remote:mistral") === "mkdir -p /home/u/.config/voxtype/keys && (umask 077; cat > /home/u/.config/voxtype/keys/mistral)",
+            "uses the preset's key_file: " + text("keyCommand:remote:mistral"))
+      shot("presets-json")
     }
 
     function driveAddKey() {

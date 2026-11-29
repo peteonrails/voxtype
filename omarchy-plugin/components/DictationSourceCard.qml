@@ -30,6 +30,8 @@ Item {
   // What the running daemon dictates with now ("Dictating: Local (Whisper
   // small)"), or "" when that is not known.
   property string dictatingText: ""
+  // dictatingText says the daemon cannot dictate ("Not ready (...)").
+  property bool dictatingProblem: false
 
   // The cloud providers (the panel's cloudProviders), for the switcher
   // beside the flipper: picking one makes it the cloud setup without opening
@@ -108,7 +110,7 @@ Item {
             visible: root.dictatingText !== ""
             width: parent.width
             text: root.dictatingText
-            color: ShellTheme.Color.foreground
+            color: root.dictatingProblem ? ShellTheme.Color.urgent : ShellTheme.Color.foreground
             font.family: Style.font.family
             font.pixelSize: Style.font.body
             font.bold: true

@@ -59,6 +59,13 @@ Scenarios:
                  argv), the row turns ready, and a key an environment
                  variable still beats shows the CLI's warning. Soniox, which
                  `keys set` does not take, gets no field.
+  notready       the daemon reports `ready: false` for ElevenLabs on Cloud:
+                 "Not ready (ElevenLabs Cloud: no API key)", in red, where
+                 the Dictating line was.
+  notreadylocal  Local whose model is missing: "Not ready (model not
+                 downloaded)".
+  presetsjson    the schema's `remote_presets`: each preset row takes its
+                 name, model, key status and key file from it.
   livefellback   the daemon reports `fell_back` although the file has a cloud
                  engine: the line follows the daemon and says Local.
   notlive        status answers but its object is `live: false` (no daemon
@@ -133,6 +140,26 @@ SCENARIOS["addkey"] = {"engine": "parakeet", "cloud_engines": ["soniox", "deepgr
                        "dictation": dict(BOTH, cloud_engine="soniox"), "key_override": ["elevenlabs"],
                        "credentials": {}}
 
+SCENARIOS["notready"] = {"engine": "elevenlabs", "dictation": dict(BOTH, source="cloud"),
+                         "live_dictation": {"ready": False, "problem": "no API key"}}
+SCENARIOS["notreadylocal"] = {"engine": "parakeet", "dictation": dict(BOTH),
+                              "live_dictation": {"ready": False, "problem": "model not downloaded"}}
+SCENARIOS["presetsjson"] = {"engine": "parakeet", "dictation": dict(BOTH, cloud_engine="remote"),
+                            "presets": ["groq", "mistral"], "remote_provider": "groq",
+                            "remote_presets": [
+                                {"id": "groq", "display_name": "Groq", "location": "cloud",
+                                 "endpoint": "https://api.groq.com/openai/v1", "model": "whisper-large-v3-turbo",
+                                 "env_vars": ["VOXTYPE_GROQ_API_KEY", "GROQ_API_KEY"],
+                                 "key_file": "/home/u/.config/voxtype/keys/groq",
+                                 "credentials": "key from environment variable GROQ_API_KEY", "ready": True,
+                                 "selected": True, "active": True},
+                                {"id": "mistral", "display_name": "Mistral (Voxtral)", "location": "cloud",
+                                 "endpoint": "https://api.mistral.ai/v1", "model": "voxtral-mini-latest",
+                                 "env_vars": ["VOXTYPE_MISTRAL_API_KEY", "MISTRAL_API_KEY"],
+                                 "key_file": "/home/u/.config/voxtype/keys/mistral",
+                                 "credentials": "no usable API key: none is set", "ready": False,
+                                 "selected": False, "active": False}]}
+
 PAYLOADS = {"setupcloud": {"setup": "cloud"}, "setuplocal": {"setup": "local"}}
 
 SET = ["config", "set"]
@@ -168,6 +195,9 @@ EXPECTED = {
     "livefellback": [],
     "notlive": [],
     "providers": [],
+    "notready": [],
+    "notreadylocal": [],
+    "presetsjson": [],
     "addkey": [["keys", "set", "deepgram"], ["keys", "set", "elevenlabs"]],
     "providerswitch": [SET + ["deepgram.model", "nova-2"], SET + ["dictation.cloud_engine", "deepgram"],
                        SET + ["dictation.cloud_engine", "elevenlabs"], SET + ["dictation.cloud_engine", "deepgram"]],

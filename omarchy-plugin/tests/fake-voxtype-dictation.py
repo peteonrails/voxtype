@@ -44,6 +44,7 @@ State keys:
   key_override      ids whose saved key an environment variable still beats:
                     `keys set` warns on stderr
   keys_saved        written by `keys set`: id -> the key it read on stdin
+  remote_presets    the schema's `remote_presets` array (#1178), as given
   daemon            "stopped": `status` reports the stopped class, and its
                     dictation object `live: false`
   live_dictation    fields that override the status `dictation` object, as
@@ -203,6 +204,7 @@ def schema(state):
                              values.get(key), engine=engine, **extra))
     return {"schema_version": 1, "voxtype_version": "1.4.0-dev", "profile_keys": doc_profile_keys,
             "cli_features": features(state),
+            **({"remote_presets": state["remote_presets"]} if state.get("remote_presets") is not None else {}),
             "config_path": os.environ.get("FAKE_VOXTYPE_CONFIG", ""), "engine": keys[0]["value"],
             "replacements": {}, "profiles": state.get("profiles", {}), "keys": keys}
 
@@ -416,7 +418,8 @@ def main():
                                        "cloud_engine": cloud, "needs_choice": False,
                                        "model": models.get(active, ""),
                                        "fell_back": source == "cloud" and not cloud,
-                                       "live": state.get("daemon") != "stopped"}
+                                       "live": state.get("daemon") != "stopped",
+                                       "ready": True, "problem": None}
                 status["dictation"].update(state.get("live_dictation", {}))
         print(json.dumps(status))
     elif args[:2] in (["config", "set"], ["config", "unset"]):

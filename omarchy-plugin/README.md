@@ -143,6 +143,9 @@ environment variable that pins the setup shows too. When Cloud is picked but
 dictation runs locally (`fell_back`), the line says Local. With the daemon
 stopped (`live: false`), or a voxtype whose status has no `dictation`, the
 line is hidden rather than guessed. It never describes a profile's recording.
+When the daemon reports that dictation cannot run (`ready: false`), the line
+says why in the tray's words, in red: "Not ready (ElevenLabs Cloud: no API
+key)", or "Not ready (model not downloaded)" for Local.
 
 Under the flipper, one tile per setup says what it holds, and clicking a tile
 picks which setup the section edits. Editing a setup never switches to it:
@@ -157,7 +160,9 @@ picks which setup the section edits. Editing a setup never switches to it:
   the schema has `whisper.remote_provider`, then any other OpenAI-compatible
   server. Each row shows the provider's name, its model, whether it streams
   (text appears while you speak) or works in batch (text arrives when you
-  stop), and where its API key comes from. Model and streaming come from
+  stop), and where its API key comes from. With #1178's `remote_presets`
+  in the schema, each preset row takes its name, model, key status and key
+  file from it. Model and streaming come from
   `info engines` when it reports them, else from the engine's own `model`,
   `streaming` or `mode` setting, and are left out otherwise.
 - One click (or Enter on a focused row) makes a provider the cloud setup:

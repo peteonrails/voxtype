@@ -76,17 +76,21 @@ Item {
 
   function envVar(p) {
     if (!p) return ""
+    if (p.envVar) return String(p.envVar)
     if (p.kind === "custom") return "VOXTYPE_WHISPER_API_KEY"
     if (p.engine === "soniox") return "SONIOX_API_KEY"
     return "VOXTYPE_" + root.keyId(p).toUpperCase().replace(/[^A-Z0-9]/g, "_") + "_API_KEY"
   }
 
   function keyFile(p) {
+    if (p && p.keyFile) return String(p.keyFile)
     return "~/.config/voxtype/keys/" + root.keyId(p)
   }
 
   function keyCommand(p) {
-    return "mkdir -p ~/.config/voxtype/keys && (umask 077; cat > " + root.keyFile(p) + ")"
+    var file = root.keyFile(p)
+    var dir = file.slice(0, file.lastIndexOf("/"))
+    return "mkdir -p " + dir + " && (umask 077; cat > " + file + ")"
   }
 
   // Whether a row offers its own key command: Soniox reads its key from its
