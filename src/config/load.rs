@@ -555,6 +555,19 @@ pub fn load_config(path: Option<&Path>) -> Result<Config, VoxtypeError> {
     if let Ok(endpoint) = std::env::var("VOXTYPE_XAI_ENDPOINT") {
         config.xai.get_or_insert_with(XaiConfig::default).endpoint = Some(endpoint);
     }
+    if let Ok(val) = std::env::var("VOXTYPE_XAI_FORMAT") {
+        config.xai.get_or_insert_with(XaiConfig::default).format = parse_bool_env(&val);
+    }
+    if let Ok(val) = std::env::var("VOXTYPE_XAI_TIMEOUT_SECS") {
+        if let Ok(secs) = val.parse::<u64>() {
+            config
+                .xai
+                .get_or_insert_with(XaiConfig::default)
+                .timeout_secs = Some(secs);
+        } else {
+            tracing::warn!("Invalid VOXTYPE_XAI_TIMEOUT_SECS value: {}", val);
+        }
+    }
     // AssemblyAI. The key itself is read from the environment by the
     // engine; only the file that holds it is a setting.
     if let Ok(path) = std::env::var("VOXTYPE_ASSEMBLYAI_API_KEY_FILE") {

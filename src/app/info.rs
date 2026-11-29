@@ -363,6 +363,33 @@ fn cloud_key_status(name: &str, config: &Config) -> Option<String> {
     })
 }
 
+fn engine_location_label(name: &str, config: &Config) -> &'static str {
+    let Ok(engine) = name.parse::<voxtype::config::TranscriptionEngine>() else {
+        return "local";
+    };
+    if engine == voxtype::config::TranscriptionEngine::Whisper
+        && config.whisper.effective_mode() == voxtype::config::WhisperMode::Remote
+    {
+        let is_loopback = config
+            .whisper
+            .remote_endpoint
+            .as_deref()
+            .and_then(|ep| reqwest::Url::parse(ep).ok())
+            .and_then(|u| u.host_str().map(str::to_string))
+            .is_some_and(|h| {
+                h.eq_ignore_ascii_case("localhost")
+                    || h == "127.0.0.1"
+                    || h == "[::1]"
+                    || h == "::1"
+            });
+        return if is_loopback { "local" } else { "cloud" };
+    }
+    match engine.info().location {
+        voxtype::config::EngineLocation::Cloud => "cloud",
+        voxtype::config::EngineLocation::Local => "local",
+    }
+}
+
 fn run_engines(json: bool, config: &Config) -> anyhow::Result<()> {
     let active = config.engine.name();
 
@@ -419,7 +446,7 @@ fn engine_json(name: &str, active: bool, config: &Config) -> serde_json::Value {
     let info = engine.info();
     let cloud = info.location == voxtype::config::EngineLocation::Cloud;
     entry["display_name"] = serde_json::json!(info.display_name);
-    entry["location"] = serde_json::json!(if cloud { "cloud" } else { "local" });
+    entry["location"] = serde_json::json!(engine_location_label(name, config));
     if cloud {
         entry["credentials"] = serde_json::json!(credentials_text(engine, config));
         // The configured model, or the engine's default without a table,

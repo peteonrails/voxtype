@@ -12,9 +12,6 @@ use std::io::Cursor;
 use std::net::IpAddr;
 use std::time::Duration;
 
-/// Longest error detail from the server that reaches a message or the log.
-const DETAIL_LIMIT: usize = 300;
-
 pub struct XaiTranscriber {
     endpoint: String,
     language: Option<String>,
@@ -182,10 +179,9 @@ fn push_text_field(body: &mut Vec<u8>, boundary: &str, name: &str, value: &str) 
     body.extend_from_slice(b"\r\n");
 }
 
-/// A status code as a message that says what to do about it. The server's
-/// own detail is appended, shortened; it never contains the key, which
-/// travels only in the request header.
-fn status_message(code: u16, detail: &str) -> String {
+/// A status code as a message that says what to do about it. Never copies the
+/// server response body into diagnostics (it could echo credentials or speech).
+fn status_message(code: u16) -> String {
     let what = match code {
         400 => "xAI refused the request (check [xai] language)",
         401 => "xAI rejected the API key",
@@ -195,26 +191,15 @@ fn status_message(code: u16, detail: &str) -> String {
         500..=599 => "xAI had a server error",
         _ => "xAI returned an error",
     };
-    let detail = truncate(detail.trim());
-    if detail.is_empty() {
-        format!("{what} (HTTP {code})")
-    } else {
-        format!("{what} (HTTP {code}): {detail}")
-    }
-}
-
-fn truncate(detail: &str) -> String {
-    match detail.char_indices().nth(DETAIL_LIMIT) {
-        Some((cut, _)) => format!("{}...", &detail[..cut]),
-        None => detail.to_string(),
-    }
+    format!("{what} (HTTP {code})")
 }
 
 fn map_request_error(error: Box<ureq::Error>) -> TranscribeError {
     match *error {
-        ureq::Error::Status(code, response) => {
-            let detail = response.into_string().unwrap_or_default();
-            let message = status_message(code, &detail);
+        ureq::Error::Status(code, _response) => {
+            // Never copy provider/proxy response bodies into error messages:
+            // they may echo credentials or transcript content into logs/history.
+            let message = status_message(code);
             match code {
                 401 | 403 | 400 => TranscribeError::ConfigError(message),
                 _ => TranscribeError::RemoteError(message),
@@ -234,10 +219,9 @@ fn parse_response(body: &str) -> Result<String, TranscribeError> {
         .and_then(|v| v.as_str())
         .map(|text| text.trim().to_string())
         .ok_or_else(|| {
-            TranscribeError::RemoteError(format!(
-                "xAI STT response has no 'text': {}",
-                truncate(body)
-            ))
+            TranscribeError::RemoteError(
+                "xAI STT response did not contain a string 'text' field".into(),
+            )
         })
 }
 
@@ -507,12 +491,12 @@ mod tests {
             ("429 Too Many Requests", "rate limit", false),
             ("503 Service Unavailable", "server error", false),
         ] {
-            let (url, server) = spawn_server(status, r#"{"error":"nope"}"#);
+            let (url, server) = spawn_server(status, r#"{"error":"leaked-secret-xai-test-key"}"#);
             let t = transcriber(&url, None);
             let error = t.transcribe(&[0.1_f32; 160]).unwrap_err();
             let message = error.to_string();
             assert!(message.contains(expect), "{status}: {message}");
-            assert!(message.contains("nope"), "{status}: {message}");
+            assert!(!message.contains("leaked-secret"), "{status}: {message}");
             assert!(!message.contains("xai-test-key"), "{status}: {message}");
             assert_eq!(
                 matches!(error, TranscribeError::ConfigError(_)),
@@ -537,9 +521,13 @@ mod tests {
     }
 
     #[test]
-    fn long_server_details_are_shortened() {
-        let message = status_message(500, &"x".repeat(1000));
-        assert!(message.len() < 400, "{}", message.len());
-        assert!(message.ends_with("..."));
+    fn response_bodies_are_kept_out_of_errors() {
+        let message = status_message(500);
+        assert_eq!(message, "xAI had a server error (HTTP 500)");
+        let err = parse_response(r#"{"unexpected":"private-dictated-text-secret"}"#).unwrap_err();
+        assert!(
+            !err.to_string().contains("private-dictated-text-secret"),
+            "{err}"
+        );
     }
 }
