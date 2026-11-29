@@ -178,12 +178,20 @@ impl KeySpec {
         if let Some(path) = configured_path_with(key_file, env) {
             return self.read_file(path.clone(), KeySource::File(path));
         }
-        if let Some(path) = self.credential_path(env).filter(|path| path.exists()) {
-            return self.read_file(path.clone(), KeySource::Credential(path));
+        if let Some(path) = self.credential_path(env) {
+            if let Some(key) =
+                self.try_read_optional_file(path.clone(), KeySource::Credential(path))?
+            {
+                return Ok(key);
+            }
         }
         let default_file = self.default_path(env);
-        if let Some(path) = default_file.as_ref().filter(|path| path.exists()) {
-            return self.read_file(path.clone(), KeySource::Default(path.clone()));
+        if let Some(path) = default_file.clone() {
+            if let Some(key) =
+                self.try_read_optional_file(path.clone(), KeySource::Default(path))?
+            {
+                return Ok(key);
+            }
         }
         Err(KeyError::Missing {
             provider: self.provider,
@@ -221,11 +229,71 @@ impl KeySpec {
         Some(config_home.join("voxtype").join("keys").join(self.section))
     }
 
+    fn try_read_optional_file(
+        &self,
+        path: PathBuf,
+        source: KeySource,
+    ) -> Result<Option<ApiKey>, KeyError> {
+        match open_key_file(&path) {
+            Ok(file) => self.read_opened_file(file, path, source).map(Some),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(KeyError::File {
+                provider: self.provider,
+                path,
+                reason: e.kind().to_string(),
+            }),
+        }
+    }
+
     fn read_file(&self, path: PathBuf, source: KeySource) -> Result<ApiKey, KeyError> {
-        let text = std::fs::read_to_string(&path).map_err(|e| KeyError::File {
+        let file = open_key_file(&path).map_err(|e| KeyError::File {
             provider: self.provider,
             path: path.clone(),
             reason: e.kind().to_string(),
+        })?;
+        self.read_opened_file(file, path, source)
+    }
+
+    fn read_opened_file(
+        &self,
+        file: std::fs::File,
+        path: PathBuf,
+        source: KeySource,
+    ) -> Result<ApiKey, KeyError> {
+        use std::io::Read;
+
+        const MAX_KEY_FILE_BYTES: u64 = 16 * 1024;
+        let meta = file.metadata().map_err(|e| KeyError::File {
+            provider: self.provider,
+            path: path.clone(),
+            reason: e.kind().to_string(),
+        })?;
+        if !meta.is_file() {
+            return Err(KeyError::File {
+                provider: self.provider,
+                path,
+                reason: "not a regular file".into(),
+            });
+        }
+        let mut bytes = Vec::new();
+        file.take(MAX_KEY_FILE_BYTES + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|e| KeyError::File {
+                provider: self.provider,
+                path: path.clone(),
+                reason: e.kind().to_string(),
+            })?;
+        if bytes.len() as u64 > MAX_KEY_FILE_BYTES {
+            return Err(KeyError::File {
+                provider: self.provider,
+                path,
+                reason: format!("file exceeds {MAX_KEY_FILE_BYTES} bytes"),
+            });
+        }
+        let text = String::from_utf8(bytes).map_err(|_| KeyError::File {
+            provider: self.provider,
+            path: path.clone(),
+            reason: "file is not valid UTF-8".into(),
         })?;
         let key = text.trim();
         if key.is_empty() {
@@ -388,6 +456,18 @@ impl KeySpec {
             Err(e) => Err(format!("{}: {e}", path.display())),
         }
     }
+}
+
+/// Open a key file without blocking on FIFOs or other special files.
+fn open_key_file(path: &Path) -> std::io::Result<std::fs::File> {
+    let mut opts = std::fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_NONBLOCK);
+    }
+    opts.open(path)
 }
 
 /// The configured key file with `~/` expanded, or `None` when unset or blank.
@@ -752,5 +832,64 @@ mod tests {
         assert_eq!(loose_permissions(&path), None);
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
         assert_eq!(loose_permissions(&path), Some(0o644));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unreadable_higher_priority_credential_does_not_fall_back_to_default() {
+        use std::os::unix::fs::PermissionsExt;
+        // Root bypasses mode 000 checks.
+        if unsafe { libc::geteuid() } == 0 {
+            return;
+        }
+        let s = Scratch::new();
+        let cred_dir = s.dir.path().join("creds");
+        std::fs::create_dir_all(&cred_dir).unwrap();
+        std::fs::write(cred_dir.join("voxtype-example-api-key"), "cred-key").unwrap();
+        std::fs::set_permissions(&cred_dir, std::fs::Permissions::from_mode(0o000)).unwrap();
+
+        let default_path = s.dir.path().join("xdg/voxtype/keys/example");
+        std::fs::create_dir_all(default_path.parent().unwrap()).unwrap();
+        std::fs::write(&default_path, "default-key").unwrap();
+
+        let err = SPEC
+            .resolve_with(
+                None,
+                s.env(&[
+                    ("CREDENTIALS_DIRECTORY", cred_dir.to_str().unwrap()),
+                    (
+                        "XDG_CONFIG_HOME",
+                        s.dir.path().join("xdg").to_str().unwrap(),
+                    ),
+                ]),
+            )
+            .unwrap_err();
+        // Restore permissions before tempdir cleanup.
+        let _ = std::fs::set_permissions(&cred_dir, std::fs::Permissions::from_mode(0o700));
+        assert!(matches!(err, KeyError::File { .. }), "got {err:?}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn non_regular_and_oversized_key_files_are_rejected_without_blocking() {
+        let s = Scratch::new();
+        let fifo = s.dir.path().join("key.fifo");
+        let c_fifo = std::ffi::CString::new(fifo.to_str().unwrap()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(c_fifo.as_ptr(), 0o600) }, 0);
+
+        let err = SPEC
+            .resolve_with(Some(fifo.to_str().unwrap()), s.env(&[]))
+            .unwrap_err();
+        assert!(
+            matches!(err, KeyError::File { ref reason, .. } if reason.contains("regular")),
+            "got {err:?}"
+        );
+
+        let big = s.write("big-key", &"a".repeat(20 * 1024));
+        let err = SPEC.resolve_with(Some(&big), s.env(&[])).unwrap_err();
+        assert!(
+            matches!(err, KeyError::File { ref reason, .. } if reason.contains("exceeds")),
+            "got {err:?}"
+        );
     }
 }
