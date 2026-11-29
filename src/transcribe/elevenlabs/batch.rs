@@ -237,27 +237,15 @@ fn map_batch_status(status: StatusCode, body: &str, api_key: &str) -> Transcribe
 
     // A valid key without the speech_to_text permission (keys can be
     // scoped to text-to-speech only) comes back as a 401 with
-    // `missing_permissions`. Name the permission instead of sending the user
-    // to check a key that is fine.
-    let missing_permission = (provider_status == Some("missing_permissions")
-        || message_hint.contains("missing the permission"))
-    .then(|| {
-        error_info
-            .message
-            .split_whitespace()
-            .skip_while(|word| *word != "permission")
-            .nth(1)
-            .map(|word| word.trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '_'))
-            .filter(|word| !word.is_empty())
-            .unwrap_or("speech_to_text")
-            .to_string()
-    });
+    // `missing_permissions`. Use a fixed permission name rather than copying
+    // tokens from the server body into diagnostics.
+    let missing_permission = provider_status == Some("missing_permissions")
+        || message_hint.contains("missing the permission");
 
-    let message = if let Some(permission) = missing_permission {
-        format!(
-            "ElevenLabs API key is missing the {permission} permission: enable Speech to Text \
-             for this key in the ElevenLabs dashboard (API keys), or use a key that has it"
-        )
+    let message = if missing_permission {
+        "ElevenLabs API key is missing the speech_to_text permission: enable Speech to Text \
+         for this key in the ElevenLabs dashboard (API keys), or use a key that has it"
+            .to_string()
     } else if matches!(status, StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN) && unaccepted_terms
     {
         "ElevenLabs Scribe terms have not been accepted: accept them in the ElevenLabs dashboard"
@@ -657,6 +645,17 @@ mod tests {
                 expected
             );
         }
+    }
+
+    #[test]
+    fn missing_permissions_never_echoes_server_tokens() {
+        let secret_token = "sk_echoed_untrusted_token_12345";
+        let body = format!(
+            r#"{{"detail":{{"status":"missing_permissions","message":"The API key is missing the permission {secret_token} to execute this operation."}}}}"#
+        );
+        let surfaced = map_batch_status(StatusCode::UNAUTHORIZED, &body, API_KEY).to_string();
+        assert!(surfaced.contains("speech_to_text"));
+        assert!(!surfaced.contains(secret_token));
     }
 
     #[test]

@@ -726,6 +726,11 @@ fn process_drain_text(
                 word_timings: None,
             });
         }
+    } else if matches!(&message, WireMessage::Partial { text } if !text.trim().is_empty()) {
+        // A delayed partial arriving after the explicit commit flush means
+        // speech was already in flight before the stop commit, so a VAD final
+        // may still arrive ahead of the stop's final.
+        lifecycle.note_partial_awaiting_final();
     }
     process_message(message, reconciler)
 }
@@ -863,6 +868,8 @@ struct RealtimeLifecycle {
     vad_silence_secs: Option<f64>,
     /// Seconds of audio the stop's commit closes.
     stop_audio_secs: f64,
+    /// Seconds of audio sent since the last committed transcript arrived.
+    secs_since_commit: f64,
     /// Whether enough audio went uncommitted at the stop for the provider to
     /// have committed on its own.
     long_segment: bool,
@@ -874,6 +881,7 @@ impl RealtimeLifecycle {
             phase: SessionPhase::Connecting,
             vad_silence_secs: None,
             stop_audio_secs: 0.0,
+            secs_since_commit: 0.0,
             long_segment: false,
         }
     }
@@ -908,15 +916,22 @@ impl RealtimeLifecycle {
     /// provider to have committed on its own.
     fn note_stop_audio(&mut self, audio_secs: f64, secs_since_commit: f64) {
         self.stop_audio_secs = audio_secs;
+        self.secs_since_commit = secs_since_commit;
         self.long_segment = secs_since_commit >= LONG_SEGMENT_SECS;
     }
 
     /// The stop's commit went out. The protocol does not say which commit a
     /// committed transcript answers, so with VAD commits and speech still
-    /// open, or a long uncommitted segment, the first final may answer a
+    /// open (or enough uncommitted audio for a VAD pause + commit to be in
+    /// flight), or a long uncommitted segment, the first final may answer a
     /// commit the provider made on its own.
     fn explicit_commit_sent(&mut self, speech_open: bool) {
-        let ambiguity = if self.vad_silence_secs.is_some() && speech_open {
+        let vad_possible = self.vad_silence_secs.is_some_and(|silence| {
+            speech_open
+                || self.secs_since_commit
+                    >= (silence - VAD_TIMING_MARGIN_SECS + MIN_SPEECH_SECS).max(0.0)
+        });
+        let ambiguity = if vad_possible {
             Ambiguity::VadInFlight
         } else if self.long_segment {
             Ambiguity::LongSegment
@@ -924,6 +939,24 @@ impl RealtimeLifecycle {
             Ambiguity::None
         };
         self.phase = SessionPhase::DrainingAwaitingFinal { ambiguity };
+    }
+
+    /// A delayed partial arrived after the explicit stop commit went out: in
+    /// VAD mode a provider-initiated commit may now arrive before the stop's
+    /// final, so upgrade an unambiguous drain to `VadInFlight`.
+    fn note_partial_awaiting_final(&mut self) {
+        if self.vad_silence_secs.is_some()
+            && matches!(
+                self.phase,
+                SessionPhase::DrainingAwaitingFinal {
+                    ambiguity: Ambiguity::None
+                }
+            )
+        {
+            self.phase = SessionPhase::DrainingAwaitingFinal {
+                ambiguity: Ambiguity::VadInFlight,
+            };
+        }
     }
 
     /// A committed transcript arrived, and the daemon has it. After the
@@ -4112,6 +4145,39 @@ mod tests {
             Some(StreamingEvent::Ended)
         ));
         assert!(events_rx.try_recv().is_err());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn delayed_partial_after_stop_commit_keeps_vad_drain_open_for_stop_final() {
+        let (finals, exit, _) = drain_against_script(
+            true,
+            &[],
+            &[
+                (50, &partial_json("first phrase")),
+                (100, &committed_json("first phrase")),
+                (300, &committed_json("second phrase")),
+            ],
+        )
+        .await;
+        assert!(matches!(exit, SessionExit::Clean), "{exit:?}");
+        assert_eq!(finals, ["first phrase", " second phrase"]);
+    }
+
+    #[test]
+    fn vad_commit_ambiguity_arms_without_prior_partial_when_audio_could_trigger_vad() {
+        let mut lifecycle = RealtimeLifecycle::new().with_vad_commits(true);
+        lifecycle.connected();
+        lifecycle.begin_finalization();
+        // Enough audio since the last commit for server VAD to have fired, even
+        // though no partial_transcript reached the client before stop.
+        lifecycle.note_stop_audio(3.0, 3.0);
+        lifecycle.explicit_commit_sent(false);
+        assert!(matches!(
+            lifecycle.phase,
+            SessionPhase::DrainingAwaitingFinal {
+                ambiguity: Ambiguity::VadInFlight
+            }
+        ));
     }
 
     #[tokio::test]
