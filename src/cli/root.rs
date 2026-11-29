@@ -303,6 +303,17 @@ pub struct Cli {
     )]
     pub soniox_region: Option<String>,
 
+    // -- Deepgram --
+    /// File holding the Deepgram API key (or use VOXTYPE_DEEPGRAM_API_KEY_FILE).
+    /// DEEPGRAM_API_KEY or VOXTYPE_DEEPGRAM_API_KEY, when set, take precedence
+    #[arg(
+        long,
+        value_name = "PATH",
+        help_heading = "Deepgram",
+        hide_short_help = true
+    )]
+    pub deepgram_api_key_file: Option<String>,
+
     // -- Hotkey --
     /// Override hotkey (e.g., SCROLLLOCK, PAUSE, F13, MEDIA, WEV_234, EVTEST_226)
     #[arg(long, value_name = "KEY", help_heading = "Hotkey")]

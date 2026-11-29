@@ -226,6 +226,23 @@ translate = false
 # enabled = true
 # stop_timeout_secs = 30
 
+# --- Deepgram cloud transcription ---
+# Select with the root setting: engine = "deepgram"
+# The API key never goes in this file: set DEEPGRAM_API_KEY, or put the key
+# alone in ~/.config/voxtype/keys/deepgram (chmod 600).
+# Dictation streams 16 kHz mono audio to Deepgram's realtime API while you
+# speak; with streaming = false, the finished recording is sent as a WAV.
+# [deepgram]
+# api_key_file = "~/.config/voxtype/keys/deepgram"   # the default
+# model = "nova-3"
+# language = "en"       # BCP-47 code, "auto" (finished recordings only), or "multi"
+# smart_format = true
+# mip_opt_out = true
+# streaming = true
+# endpointing_ms = 300  # streaming: silence that ends a segment; unset uses Deepgram's default
+# timeout_secs = 30
+# endpoint = "https://api.deepgram.com/v1/listen"
+
 [output]
 # Primary output mode: "type" or "clipboard"
 # - type: Simulates keyboard input at cursor position (requires ydotool)
