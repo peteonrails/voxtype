@@ -455,11 +455,10 @@ Item {
       if (info) {
         if (info.display_name) row.label = String(info.display_name)
         row.model = preset === id && remoteModel !== "" ? remoteModel : String(info.model || "")
-        var creds = info.credentials ? String(info.credentials) : ""
-        if (creds !== "") {
-          row.keyText = creds
-          row.keyState = /^no\b/i.test(creds) ? "missing" : "ok"
-        }
+        // `ready` is the contract; the sentence is for display.
+        if (info.credentials) row.keyText = String(info.credentials)
+        if (info.ready === true || info.ready === false) row.keyState = info.ready ? "ok" : "missing"
+        else if (info.credentials) row.keyState = /^no\b/i.test(row.keyText) ? "missing" : "ok"
         if (info.key_file) row.keyFile = String(info.key_file)
         if (info.env_vars && info.env_vars.length > 0) row.envVar = String(info.env_vars[0])
       }

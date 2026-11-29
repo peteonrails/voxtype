@@ -157,7 +157,7 @@ SCENARIOS["presetsjson"] = {"engine": "parakeet", "dictation": dict(BOTH, cloud_
                                  "endpoint": "https://api.mistral.ai/v1", "model": "voxtral-mini-latest",
                                  "env_vars": ["VOXTYPE_MISTRAL_API_KEY", "MISTRAL_API_KEY"],
                                  "key_file": "/home/u/.config/voxtype/keys/mistral",
-                                 "credentials": "no usable API key: none is set", "ready": False,
+                                 "credentials": "not checked yet", "ready": False,
                                  "selected": False, "active": False}]}
 
 PAYLOADS = {"setupcloud": {"setup": "cloud"}, "setuplocal": {"setup": "local"}}
