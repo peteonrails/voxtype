@@ -4143,8 +4143,27 @@ pub fn schema_json(cfg: &Config, path: &Path, editor: &ConfigEditor) -> Json {
         "replacements": Json::Object(replacements),
         "profiles": profiles,
         "profile_keys": profile_keys_json(),
+        "cli_features": CLI_FEATURES,
     })
 }
+
+/// What this CLI accepts beyond what older versions did, so a settings
+/// surface can check before passing a flag an older voxtype would reject.
+/// Additive: a name is never removed or renamed once listed.
+pub const CLI_FEATURES: &[&str] = &[
+    // `config set ... --json` and `config unset ... --json`.
+    "config-set-json",
+    "config-unset-json",
+    // `config rename-profile OLD NEW`, and its `--json`.
+    "config-rename-profile",
+    "config-rename-profile-json",
+    // `config set|unset profiles.<name>.<field>` and `profile_keys` here.
+    "profile-keys",
+    // `config select-model ... --keep-source`.
+    "select-model-keep-source",
+    // `setup first-run [--json | --download]`.
+    "setup-first-run",
+];
 
 /// Build the `voxtype config get --json` document: every allowlisted key
 /// mapped to its resolved value, plus the replacements map.
@@ -4305,6 +4324,7 @@ mod tests {
         let choices = profile_engine_choices();
         assert_eq!(&choices[..2], &["local", "cloud"]);
         assert!(choices.contains(&"remote") && choices.contains(&"soniox"));
+        assert!(CLI_FEATURES.contains(&"config-set-json"));
         let doc = profile_keys_json();
         assert_eq!(doc.as_array().unwrap().len(), PROFILE_KEYS.len());
         assert_eq!(doc[0]["key"], "profiles.<name>.engine");
@@ -4746,6 +4766,8 @@ mod tests {
         assert_eq!(doc["engine"], json!("whisper"));
         assert!(doc["replacements"].is_object());
         assert!(doc["profiles"].is_object());
+        assert!(doc["profile_keys"].is_array());
+        assert_eq!(doc["cli_features"], json!(CLI_FEATURES));
         let secrets = doc["secrets"].as_array().unwrap();
         assert_eq!(secrets[0]["key"], "meeting.calendar.ics_link");
         assert_eq!(secrets[0]["label"], "Calendar (iCal link)");
