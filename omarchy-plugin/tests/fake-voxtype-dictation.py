@@ -166,7 +166,11 @@ def schema(state):
         spec("elevenlabs.model", "string", "Engine", "Model", "scribe_v2", None, engine="elevenlabs"),
         spec("audio.device", "string", "Audio", "Device", "default"),
     ]
-    return {"schema_version": 1, "voxtype_version": "1.4.0-dev",
+    doc_profile_keys = [] if state.get("old_cli") else [
+        {"key": "profiles.<name>." + f, "field": f, "type": kind, "section": "Profiles", "label": f.title(),
+         "description": "", "restart_required": False}
+        for f, kind in (("engine", "dynamic_enum"), ("model", "string"), ("language", "string"), ("streaming", "bool"))]
+    return {"schema_version": 1, "voxtype_version": "1.4.0-dev", "profile_keys": doc_profile_keys,
             "config_path": os.environ.get("FAKE_VOXTYPE_CONFIG", ""), "engine": keys[0]["value"],
             "replacements": {}, "profiles": state.get("profiles", {}), "keys": keys}
 

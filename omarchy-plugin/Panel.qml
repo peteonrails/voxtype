@@ -455,6 +455,49 @@ Item {
   // ------------------------------------------------ profiles
 
   property var profiles: ({})
+  // Profile fields the daemon reads per recording (`profile_keys` entries
+  // with restart_required false). A CLI without `profile_keys` gives none,
+  // and every profile change asks for a restart, as before.
+  property var profileLiveFields: []
+
+  function liveProfileFields(list) {
+    var out = []
+    if (list && list.length !== undefined)
+      for (var i = 0; i < list.length; i++)
+        if (list[i] && list[i].field && list[i].restart_required === false) out.push(String(list[i].field))
+    return out
+  }
+
+  // The part of `profiles` a running daemon cached at startup: each profile
+  // without its live fields, null fields and an empty vocabulary. A profile
+  // left with nothing is dropped, so creating, renaming or deleting one that
+  // only sets live fields asks for no restart either.
+  function restartProfiles(profiles, live) {
+    var out = ({})
+    var names = []
+    for (var n in profiles) names.push(n)
+    names.sort()
+    for (var i = 0; i < names.length; i++) {
+      var entry = profiles[names[i]]
+      if (!entry || typeof entry !== "object") continue
+      var kept = ({})
+      var any = false
+      var fields = []
+      for (var f in entry) fields.push(f)
+      fields.sort()
+      for (var j = 0; j < fields.length; j++) {
+        var field = fields[j]
+        var value = entry[field]
+        if (live.indexOf(field) !== -1 || value === null || value === undefined) continue
+        if (field === "vocabulary" && value && typeof value === "object"
+            && (!value.terms || value.terms.length === 0) && !value.terms_file) continue
+        kept[field] = value
+        any = true
+      }
+      if (any) out[names[i]] = kept
+    }
+    return out
+  }
   property int profileEditors: 0
   // profile name -> [{ keys, where }]
   property var profileBindings: ({})
@@ -992,7 +1035,9 @@ Item {
     // formatting. Replacements and profiles are separate canonical structures;
     // profile vocabulary is cached at daemon startup. Our own live History
     // writes must not create or clear an unrelated restart requirement.
-    var restartState = JSON.stringify([restartValues, next.replacements || ({}), next.profiles || ({})])
+    root.profileLiveFields = root.liveProfileFields(next.profile_keys)
+    var restartState = JSON.stringify([restartValues, next.replacements || ({}),
+                                       root.restartProfiles(next.profiles || ({}), root.profileLiveFields)])
     var engineChanged = root.restartEngineFile !== engineFile && !liveEngine && !root.restartEngineLive
     if (root.configPath === String(next.config_path || "")
         && root.restartFileState !== "" && (root.restartFileState !== restartState || engineChanged)
@@ -1251,7 +1296,10 @@ Item {
       // History refreshes its settings and privacy generation without a
       // restart. Do not imply a saved pause needs one, or clear a restart
       // already required by an unrelated setting.
-      if (key.indexOf("history.") !== 0 && key.indexOf("dictation.") !== 0) root.noteRestartNeeded()
+      // Profile writes are judged by the schema comparison, which knows which
+      // profile fields the daemon reads live.
+      var profileWrite = key.indexOf("profiles.") === 0 && root.profileLiveFields.length > 0
+      if (key.indexOf("history.") !== 0 && key.indexOf("dictation.") !== 0 && !profileWrite) root.noteRestartNeeded()
       root.restartError = ""
       cli.fetchSchema()
       if (key === "engine") cli.fetchModels()

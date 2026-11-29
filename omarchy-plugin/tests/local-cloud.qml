@@ -361,6 +361,8 @@ Item {
 
       press("profileCopy:meeting")
       waitFor(function() { return panel.copyNotice === "Copied to the clipboard." }, "copied")
+      // profile_keys says the daemon reads these fields per recording.
+      check(!panel.restartNeeded, "creating and editing a profile needs no restart")
 
       // Rename, then delete the other one.
       press("profileRename:meeting")
@@ -368,10 +370,13 @@ Item {
       press("profileRenameSave:meeting")
       waitFor(function() { return panel.profiles.calls !== undefined && panel.profiles.meeting === undefined }, "renamed")
       settle()
+      check(!panel.restartNeeded, "renaming a profile of live fields needs no restart")
       press("profileDelete:code")
       press("profileDeleteConfirm:code")
       waitFor(function() { return panel.profiles.code === undefined }, "code deleted")
       settle()
+      // code had a vocabulary, which the daemon reads at startup.
+      waitFor(function() { return panel.restartNeeded }, "deleting a profile with a vocabulary asks for a restart")
       check(byName("profile:calls") !== null && byName("profile:code") === null, "cards follow")
     }
 
