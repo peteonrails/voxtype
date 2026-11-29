@@ -130,6 +130,7 @@ SCENARIOS["notlive"] = {"engine": "parakeet", "dictation": dict(BOTH), "live_dic
 
 ALL_CLOUD = ["soniox", "deepgram", "xai", "assemblyai", "elevenlabs", "newcloud"]
 SCENARIOS["providers"] = {"engine": "parakeet", "cloud_engines": ALL_CLOUD, "uncompiled": ["xai"],
+                          "remote_whisper": True,
                           "presets": ["groq", "openai", "together", "mistral"],
                           "dictation": dict(BOTH, cloud_engine="deepgram"),
                           "info_model_streaming": {"assemblyai": {"model": "universal-2", "streaming": False}}}

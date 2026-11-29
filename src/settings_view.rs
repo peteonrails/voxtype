@@ -955,7 +955,12 @@ pub fn cloud_providers(schema: &Schema, engines: &[EngineDetails]) -> Vec<Provid
     let names: Vec<String> = if reported {
         engines
             .iter()
-            .filter(|e| e.location.as_deref() == Some("cloud") && e.compiled != Some(false))
+            // Remote Whisper is already represented by the presets and custom server.
+            .filter(|e| {
+                e.name != "whisper"
+                    && e.location.as_deref() == Some("cloud")
+                    && e.compiled != Some(false)
+            })
             .map(|e| e.name.clone())
             .collect()
     } else {
@@ -2113,7 +2118,7 @@ mod tests {
         // info engines: a cloud engine this build lacks gets no row; the
         // reported model and streaming are the row's facts.
         let engines = parse_engines(&json!([
-            {"name": "whisper", "location": "local", "compiled": true},
+            {"name": "whisper", "location": "cloud", "compiled": true},
             {"name": "soniox", "location": "cloud", "compiled": true,
              "credentials": "no usable API key: set SONIOX_API_KEY", "model": "stt-rt-v3",
              "streaming": true},

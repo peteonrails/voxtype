@@ -408,7 +408,8 @@ Item {
       var entry = root.engineInfo[name]
       if (!entry || entry.location === undefined) continue
       reported = true
-      if (String(entry.location) === "cloud" && entry.compiled !== false) out.push(String(name))
+      // Remote Whisper is already represented by the presets and custom server.
+      if (name !== "whisper" && String(entry.location) === "cloud" && entry.compiled !== false) out.push(String(name))
     }
     if (reported) return out
     var choices = root.choicesOf("dictation.cloud_engine")

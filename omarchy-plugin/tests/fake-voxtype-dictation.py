@@ -226,7 +226,9 @@ def engines_json(state):
                  and name not in state.get("uncompiled", []), "active": name == active}
         if state.get("engine_details"):
             entry["display_name"] = DISPLAY.get(name, name)
-            entry["location"] = "cloud" if is_cloud(state, name) else "local"
+            entry["location"] = "cloud" if (
+                is_cloud(state, name) or (name == "whisper" and state.get("remote_whisper"))
+            ) else "local"
             creds = state.get("credentials", {})
             if is_cloud(state, name):
                 entry["credentials"] = creds.get(name, "no usable API key: none is set (run voxtype doctor)")

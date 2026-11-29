@@ -363,10 +363,10 @@ fn cloud_key_status(name: &str, config: &Config) -> Option<String> {
     })
 }
 
-fn engine_location_label(name: &str, config: &Config) -> &'static str {
-    let Ok(engine) = name.parse::<voxtype::config::TranscriptionEngine>() else {
-        return "local";
-    };
+fn engine_location_label(
+    engine: voxtype::config::TranscriptionEngine,
+    config: &Config,
+) -> &'static str {
     if engine == voxtype::config::TranscriptionEngine::Whisper
         && config.whisper.effective_mode() == voxtype::config::WhisperMode::Remote
     {
@@ -446,7 +446,7 @@ fn engine_json(name: &str, active: bool, config: &Config) -> serde_json::Value {
     let info = engine.info();
     let cloud = info.location == voxtype::config::EngineLocation::Cloud;
     entry["display_name"] = serde_json::json!(info.display_name);
-    entry["location"] = serde_json::json!(engine_location_label(name, config));
+    entry["location"] = serde_json::json!(engine_location_label(engine, config));
     if cloud {
         entry["credentials"] = serde_json::json!(credentials_text(engine, config));
         // The configured model, or the engine's default without a table,
@@ -739,5 +739,14 @@ mod tests {
         let entry = engine_json("whisper", true, &bare);
         assert_eq!(entry["location"], "local");
         assert!(entry.get("model").is_none());
+    }
+
+    #[test]
+    fn remote_whisper_reports_where_audio_goes() {
+        let mut config: Config = toml::from_str("[whisper]\nmode = \"remote\"\n").unwrap();
+        config.whisper.remote_endpoint = Some("https://speech.example".into());
+        assert_eq!(engine_json("whisper", true, &config)["location"], "cloud");
+        config.whisper.remote_endpoint = Some("http://[::1]:8080".into());
+        assert_eq!(engine_json("whisper", true, &config)["location"], "local");
     }
 }
