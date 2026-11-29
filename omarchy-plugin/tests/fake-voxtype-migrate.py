@@ -39,6 +39,12 @@ exits 2 like a CLI that predates --status. `--use-auto` and `--dismiss-offer`
 (C4) change it; state["osd_use_auto_fail"] / state["osd_dismiss_fail"] make
 them exit 1 instead.
 
+`osd preview --probe --json` answers from state["osd_preview"]; absent, every
+`osd preview` call exits 2 like a CLI that predates the command. A sample
+(`osd preview STYLE ...`) runs until SIGTERM, as the real one does, or with
+state["osd_preview_fail"] fails at once the way a broken frontend does.
+`--stop` succeeds.
+
 state["osd_keys"] adds the OSD section's Frontend and Style rows (and a
 second style) to the schema; state["threads_key"] adds parakeet.threads, unset
 unless state["values"] holds it. `config set` / `config unset` write
@@ -462,6 +468,23 @@ def main():
             save(state)
         else:
             return 2
+    elif args[:2] == ["osd", "preview"]:
+        if state.get("osd_preview") is None:
+            print("error: unrecognized subcommand 'osd'", file=sys.stderr)
+            return 2
+        rest = args[2:]
+        if rest == ["--probe", "--json"]:
+            print(json.dumps(state["osd_preview"]))
+        elif rest == ["--stop"]:
+            return 0
+        elif state.get("osd_preview_fail"):
+            print("Error: the OSD frontend exited with exit status: 1", file=sys.stderr)
+            return 1
+        else:
+            import signal
+            import time
+            signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+            time.sleep(30)
     elif args[:3] == ["status", "--format", "json"]:
         print(json.dumps({"class": "idle"}))
     elif args[:2] == ["config", "select-model"] and len(args) >= 4:

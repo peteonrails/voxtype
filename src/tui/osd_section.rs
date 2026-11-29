@@ -51,6 +51,9 @@ pub struct OsdState {
     /// daemon has nothing to launch and the OSD won't render. Surfaced as
     /// a yellow banner above the form so users don't save in vain.
     pub binary_missing: bool,
+    /// A live sample (`voxtype osd preview`) was started from this section
+    /// and may still be on screen.
+    pub preview_shown: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -163,7 +166,101 @@ impl OsdState {
             feedback: None,
             dirty_since_load: false,
             binary_missing: !osd_binary_available(),
+            preview_shown: false,
         })
+    }
+
+    /// `voxtype osd preview` arguments for the form as it stands, saved or
+    /// not, so a change can be judged before it is saved.
+    pub fn preview_args(&self) -> Vec<String> {
+        let mut args: Vec<String> = vec!["osd".into(), "preview".into()];
+        // plugin_path outranks style when the OSD resolves its style, and
+        // the preview takes a package path in the style's place.
+        let style = if self.plugin_path.is_empty() {
+            self.style.as_str()
+        } else {
+            self.plugin_path.as_str()
+        };
+        if !style.is_empty() {
+            args.push(style.to_string());
+        }
+        let mut flag = |name: &str, value: String| {
+            args.push(format!("--{name}"));
+            args.push(value);
+        };
+        flag("frontend", self.frontend.clone());
+        flag("layout", self.layout.clone());
+        flag("position", self.position.clone());
+        if self.palette != "auto" {
+            flag("palette", self.palette.clone());
+        }
+        flag("width-px", self.width_px.to_string());
+        flag("height-px", self.height_px.to_string());
+        flag("margin-px", self.margin_px.to_string());
+        flag("opacity", format!("{}", self.opacity));
+        flag("gain", format!("{}", self.waveform_gain));
+        args
+    }
+
+    /// Show the form's appearance as a live sample on screen, replacing one
+    /// already showing. Saves nothing. When this system cannot show the
+    /// sample, says why instead.
+    pub fn start_preview(&mut self) {
+        use crate::osd::config::OsdFrontend;
+        use crate::osd::probe;
+
+        let frontend = OsdFrontend::parse_str(&self.frontend).unwrap_or_default();
+        let report = probe::probe(&probe::Environment::detect(), frontend);
+        if !report.available {
+            self.feedback = Some((
+                FeedbackLevel::Warn,
+                format!("No live sample: {} {}", report.reason, report.remedy)
+                    .trim()
+                    .to_string(),
+            ));
+            return;
+        }
+        // The command refuses in this case too, but its error goes nowhere
+        // from here, so say it rather than claim a sample is showing.
+        let state_file = crate::config::load_config(None)
+            .ok()
+            .and_then(|c| c.resolve_state_file());
+        if let Some(state) = crate::osd::preview_lock::busy_state(state_file.as_deref()) {
+            self.feedback = Some((
+                FeedbackLevel::Warn,
+                format!("No live sample while Voxtype is {state}. Try again when it finishes."),
+            ));
+            return;
+        }
+        match spawn_voxtype(&self.preview_args()) {
+            Ok(()) => {
+                self.preview_shown = true;
+                self.feedback = Some((
+                    FeedbackLevel::Ok,
+                    format!(
+                        "Showing a {} sample for 30 seconds. Nothing is saved; \
+                         leaving this section closes it.",
+                        report.preview_frontend.unwrap_or("OSD")
+                    ),
+                ));
+            }
+            Err(e) => {
+                self.feedback = Some((FeedbackLevel::Err, format!("preview: {e}")));
+            }
+        }
+    }
+
+    /// Close a sample started from this section. Quitting the TUI closes it
+    /// too: a sample ends when the program that started it exits.
+    pub fn stop_preview(&mut self) {
+        if !self.preview_shown {
+            return;
+        }
+        self.preview_shown = false;
+        let args: Vec<String> = ["osd", "preview", "--stop"].map(String::from).to_vec();
+        if let Err(e) = spawn_voxtype(&args) {
+            tracing::debug!("could not stop the OSD sample: {e}");
+        }
     }
 
     pub fn save(&mut self) -> Action {
@@ -307,6 +404,22 @@ impl OsdState {
         self.dirty_since_load = true;
         self.feedback = None;
     }
+}
+
+/// Run this voxtype binary with `args` in the background, quietly, reaping
+/// it from a thread so it never lingers as a zombie.
+fn spawn_voxtype(args: &[String]) -> std::io::Result<()> {
+    let exe = std::env::current_exe()?;
+    let mut child = std::process::Command::new(exe)
+        .args(args)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()?;
+    std::thread::spawn(move || {
+        let _ = child.wait();
+    });
+    Ok(())
 }
 
 /// True when at least one OSD frontend binary is on PATH or in the
@@ -491,7 +604,7 @@ pub fn render(f: &mut Frame, area: Rect, app: &App) {
         None => None,
     };
 
-    common::render_form_with_guidance(
+    common::render_form_with_guidance_hint(
         f,
         area,
         "On-Screen Display",
@@ -499,6 +612,7 @@ pub fn render(f: &mut Frame, area: Rect, app: &App) {
         feedback_pair,
         &rows,
         guidance_for_field(state),
+        " ↑↓ field   ←→ change   p preview   s save   r revert ",
     );
 }
 
@@ -567,6 +681,12 @@ fn guidance_for_field(state: &OsdState) -> Vec<Line<'_>> {
                     "Quickshell OSD style. Left/Right cycles the installed \
                      styles below; press Enter or i to type a package name or \
                      directory path instead.",
+                ),
+                Line::from(""),
+                Line::from(
+                    "Press p to see the form as it stands on screen: a live \
+                     sample with a made-up waveform. It records nothing and \
+                     saves nothing.",
                 ),
                 Line::from(""),
             ];
@@ -768,6 +888,10 @@ pub fn handle_key(app: &mut App, key: KeyEvent) -> Action {
             state.reset();
             Action::None
         }
+        KeyCode::Char('p') => {
+            state.start_preview();
+            Action::None
+        }
         _ => Action::None,
     }
 }
@@ -892,6 +1016,7 @@ mod tests {
             feedback: None,
             dirty_since_load: false,
             binary_missing: false,
+            preview_shown: false,
         };
 
         state.commit_text_edit(Field::PluginPath, "  ~/dev/my-style  ".to_string());
@@ -942,6 +1067,7 @@ mod tests {
             feedback: None,
             dirty_since_load: false,
             binary_missing: false,
+            preview_shown: false,
         };
 
         state.cycle(1);
@@ -954,5 +1080,59 @@ mod tests {
         state.style = "~/dev/my-style".to_string();
         state.cycle(1);
         assert_eq!(state.style, "~/dev/my-style");
+    }
+
+    #[test]
+    fn preview_args_carry_the_unsaved_form_and_parse_as_the_cli() {
+        use clap::Parser;
+        let mut state = OsdState {
+            enabled: false,
+            frontend: "quickshell".to_string(),
+            style: "aegis-hud".to_string(),
+            styles: Vec::new(),
+            plugin_path: String::new(),
+            palette: "auto".to_string(),
+            layout: "orb".to_string(),
+            position: "top-right".to_string(),
+            width_px: 640,
+            height_px: 64,
+            margin_px: 12,
+            top_margin: 0.85,
+            opacity: 0.8,
+            waveform_window_secs: 3.0,
+            peak_decay_db_per_sec: 6.0,
+            waveform_gain: 12.5,
+            field: Field::Style,
+            editing: None,
+            feedback: None,
+            dirty_since_load: true,
+            binary_missing: false,
+            preview_shown: false,
+        };
+        let args = state.preview_args();
+        assert_eq!(&args[..3], ["osd", "preview", "aegis-hud"]);
+        for pair in [
+            ["--frontend", "quickshell"],
+            ["--layout", "orb"],
+            ["--position", "top-right"],
+            ["--width-px", "640"],
+            ["--opacity", "0.8"],
+            ["--gain", "12.5"],
+        ] {
+            assert!(args.windows(2).any(|w| w == pair), "{pair:?} in {args:?}");
+        }
+        // `auto` is the unset palette: left out, not passed as a value.
+        assert!(!args.contains(&"--palette".to_string()));
+
+        // A development package wins over the style, as it does for the OSD.
+        state.plugin_path = "/home/u/dev/my-style".to_string();
+        state.palette = "package".to_string();
+        let args = state.preview_args();
+        assert_eq!(args[2], "/home/u/dev/my-style");
+        assert!(args.windows(2).any(|w| w == ["--palette", "package"]));
+
+        // Every argument the form produces is one the CLI accepts.
+        let argv = std::iter::once("voxtype".to_string()).chain(args);
+        crate::cli::Cli::try_parse_from(argv).expect("preview args parse");
     }
 }
