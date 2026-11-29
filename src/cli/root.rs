@@ -303,6 +303,55 @@ pub struct Cli {
     )]
     pub soniox_region: Option<String>,
 
+    // -- Deepgram --
+    /// File holding the Deepgram API key (or use VOXTYPE_DEEPGRAM_API_KEY_FILE).
+    /// DEEPGRAM_API_KEY or VOXTYPE_DEEPGRAM_API_KEY, when set, take precedence
+    #[arg(
+        long,
+        value_name = "PATH",
+        help_heading = "Deepgram",
+        hide_short_help = true
+    )]
+    pub deepgram_api_key_file: Option<String>,
+    // -- xAI --
+    /// File holding the xAI API key (or use VOXTYPE_XAI_API_KEY_FILE).
+    /// XAI_API_KEY or VOXTYPE_XAI_API_KEY, when set, take precedence
+    #[arg(
+        long,
+        value_name = "PATH",
+        help_heading = "xAI",
+        hide_short_help = true
+    )]
+    pub xai_api_key_file: Option<String>,
+
+    /// xAI speech-to-text endpoint (or use VOXTYPE_XAI_ENDPOINT).
+    /// Default: https://api.x.ai/v1/stt
+    #[arg(long, value_name = "URL", help_heading = "xAI", hide_short_help = true)]
+    pub xai_endpoint: Option<String>,
+
+    /// Enable xAI inverse text normalization / formatting (or use
+    /// VOXTYPE_XAI_FORMAT). Use --xai-format=false to disable.
+    #[arg(
+        long,
+        value_name = "BOOL",
+        num_args = 0..=1,
+        default_missing_value = "true",
+        require_equals = true,
+        help_heading = "xAI",
+        hide_short_help = true
+    )]
+    pub xai_format: Option<bool>,
+
+    /// Timeout in seconds for xAI speech-to-text requests (or use
+    /// VOXTYPE_XAI_TIMEOUT_SECS)
+    #[arg(
+        long,
+        value_name = "SECS",
+        help_heading = "xAI",
+        hide_short_help = true
+    )]
+    pub xai_timeout_secs: Option<u64>,
+
     // -- Hotkey --
     /// Override hotkey (e.g., SCROLLLOCK, PAUSE, F13, MEDIA, WEV_234, EVTEST_226)
     #[arg(long, value_name = "KEY", help_heading = "Hotkey")]

@@ -97,12 +97,15 @@ impl ConfigSetError {
     }
 }
 
-/// Engines `config set engine` and the settings UIs offer, in
-/// [`TranscriptionEngine`] declaration order. Deliberately narrower than the
-/// enum: `soniox` is configured through its own `[soniox]` table and is not
-/// offered by the TUI picker or `config set engine`, so it is excluded here.
-/// The `engine_names_track_the_enum` test pins this list against the enum so
-/// a new variant can't be silently forgotten.
+/// Engines the settings UIs offer, in [`TranscriptionEngine`] declaration
+/// order: the TUI picker, the schema's `engine` choices (which the Omarchy
+/// panel lists) and `info engines`. `config set engine` accepts any compiled
+/// engine, `soniox` included. Being listed does not mean an engine has models
+/// to download; [`crate::model_catalog::CATALOG_ENGINES`] lists those, and
+/// the cloud engine `deepgram` is here without being there. `soniox` is not
+/// listed: it is configured through its own `[soniox]` table. The
+/// `engine_names_track_the_enum` test pins this list against the enum so a
+/// new variant can't be silently forgotten.
 pub const ENGINE_NAMES: &[&str] = &[
     "whisper",
     "parakeet",
@@ -114,6 +117,8 @@ pub const ENGINE_NAMES: &[&str] = &[
     "cohere",
     "gguf",
     "openvino",
+    "deepgram",
+    "xai",
 ];
 
 /// Is the engine name one we recognize at all?
@@ -129,36 +134,24 @@ pub fn parse_engine(name: &str) -> Option<TranscriptionEngine> {
 
 /// Was this binary compiled with the feature needed to run the given engine?
 ///
-/// Whisper and Soniox are unconditional (Soniox was un-feature-gated in
-/// #441); every other engine is gated on the corresponding Cargo feature.
+/// Whisper, Soniox, and Deepgram are unconditional (Soniox was
+/// un-feature-gated in #441); every other engine is gated on the
+/// corresponding Cargo feature.
 /// This is the source-of-truth check that matches what the TUI shows on
 /// source builds (see `EngineState::refresh_binary_match` in
 /// `src/tui/engine.rs`). The TUI's `compiled_features()` list in
 /// `src/setup/binary.rs`, so we evaluate `cfg!` directly here rather than
 /// coupling validation to its user-facing labels.
 ///
-/// Matches `TranscriptionEngine` exhaustively so adding a new variant
-/// produces a compile error here, not a silent `false` at runtime. The
-/// previous wildcard arm hid `soniox` from this check for several months.
+/// The answer comes from [`TranscriptionEngine::info`], an exhaustive match,
+/// so adding a new variant produces a compile error there, not a silent
+/// `false` at runtime. A wildcard arm once hid `soniox` from this check for
+/// several months.
 pub fn engine_feature_compiled(name: &str) -> bool {
     let Some(engine) = parse_engine(name) else {
         return false;
     };
-    match engine {
-        TranscriptionEngine::Whisper => true,
-        TranscriptionEngine::Soniox => true,
-        TranscriptionEngine::Parakeet => {
-            cfg!(any(feature = "parakeet", feature = "parakeet-gguf"))
-        }
-        TranscriptionEngine::Moonshine => cfg!(feature = "moonshine"),
-        TranscriptionEngine::SenseVoice => cfg!(feature = "sensevoice"),
-        TranscriptionEngine::Paraformer => cfg!(feature = "paraformer"),
-        TranscriptionEngine::Dolphin => cfg!(feature = "dolphin"),
-        TranscriptionEngine::Omnilingual => cfg!(feature = "omnilingual"),
-        TranscriptionEngine::Cohere => cfg!(any(feature = "cohere", feature = "cohere-gguf")),
-        TranscriptionEngine::Gguf => cfg!(feature = "gguf"),
-        TranscriptionEngine::OpenVino => cfg!(feature = "openvino-whisper"),
-    }
+    engine.info().compiled
 }
 
 /// Set the active engine in the config file at `path`.
@@ -271,12 +264,11 @@ fn select_model_in(
     language: Option<&str>,
     models_dir: &std::path::Path,
 ) -> Result<PathBuf, ConfigSetError> {
-    // Every engine `config set engine` offers has a downloadable model.
-    // Soniox is a cloud engine with no installed model to select.
+    // Cloud engines (Soniox, Deepgram, xAI) have no installed model to select.
     let Some(parsed) = parse_engine(engine) else {
         return Err(ConfigSetError::UnknownEngine(engine.to_string()));
     };
-    if !ENGINE_NAMES.contains(&engine) {
+    if !crate::model_catalog::CATALOG_ENGINES.contains(&engine) {
         return Err(ConfigSetError::IncompatibleModel(format!(
             "select-model selects a downloaded model, and {engine} has none. Use `voxtype config set engine {engine}`. Config unchanged."
         )));
@@ -802,6 +794,43 @@ gguf_backend = "cpu"
             ConfigSetError::UnknownEngine(n) => assert_eq!(n, "fakeengine"),
             other => panic!("expected UnknownEngine, got {:?}", other),
         }
+    }
+
+    /// Deepgram has no model catalog, so selecting it writes no table, and a
+    /// config with none runs on `DeepgramConfig`'s defaults.
+    #[test]
+    fn selecting_deepgram_needs_no_table() {
+        let (_dir, path) = temp_config("");
+        fs::write(&path, crate::config::default_config_content()).unwrap();
+        set_engine(path.clone(), "deepgram").expect("set deepgram");
+        let config = crate::config::load_config(Some(&path)).unwrap();
+        assert_eq!(config.engine, crate::config::TranscriptionEngine::Deepgram);
+        assert_eq!(config.model_name(), crate::config::DEEPGRAM_DEFAULT_MODEL);
+        assert_eq!(
+            config.active_language(),
+            Some(crate::config::DEEPGRAM_DEFAULT_LANGUAGE)
+        );
+        assert!(config.streaming_enabled());
+    }
+
+    /// A cloud engine has no model catalog, so selecting it needs no model,
+    /// and select-model points at `config set engine` instead.
+    #[test]
+    fn selecting_xai_needs_no_model() {
+        let (_dir, path) = temp_config("");
+        fs::write(&path, crate::config::default_config_content()).unwrap();
+        set_engine(path.clone(), "xai").expect("set xai");
+        let config = crate::config::load_config(Some(&path)).unwrap();
+        assert_eq!(config.engine.name(), "xai");
+        assert_eq!(config.model_name(), "grok-stt");
+
+        let models = tempfile::tempdir().unwrap();
+        let before = fs::read_to_string(&path).unwrap();
+        let error = select_model_in(path.clone(), "xai", "grok-stt", None, models.path())
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("voxtype config set engine xai"), "{error}");
+        assert_eq!(fs::read_to_string(&path).unwrap(), before);
     }
 
     #[test]
@@ -1747,6 +1776,26 @@ type_delay_ms = 5
                 original,
                 "{engine} {model}"
             );
+        }
+    }
+
+    /// Cloud engines have nothing to download, so select-model refuses them
+    /// with the `config set engine` command, not a download that cannot work.
+    #[test]
+    fn select_model_points_cloud_engines_at_set_engine() {
+        let original = "engine = \"parakeet\"\n";
+        let (_dir, path) = temp_config(original);
+        let models = tempfile::tempdir().unwrap();
+        for (engine, model) in [("soniox", "stt-rt-v6"), ("deepgram", "nova-3")] {
+            let error =
+                select_model_in(path.clone(), engine, model, None, models.path()).unwrap_err();
+            let message = error.to_string();
+            assert!(message.contains("has none"), "{engine}: {message}");
+            assert!(
+                message.contains(&format!("voxtype config set engine {engine}")),
+                "{engine}: {message}"
+            );
+            assert_eq!(fs::read_to_string(&path).unwrap(), original, "{engine}");
         }
     }
 

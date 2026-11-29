@@ -19,6 +19,7 @@ use super::common::{
     self, FeedbackLevel as CommonFeedback, FormRowSpec, TextInput, TextInputResult,
 };
 use super::config_editor::{ConfigEditor, EditorError};
+use crate::config::credentials::{KeyError, KeySpec};
 use crate::config::TranscriptionEngine;
 use crate::model_catalog::{
     default_model, installed_models_for, supported_model_catalog as model_catalog,
@@ -145,6 +146,29 @@ pub struct AllFields {
     pub ov_threads: Option<i64>,
     pub ov_on_demand_loading: bool,
     pub ov_section_existed: bool,
+
+    // Deepgram (cloud STT)
+    pub dg_model: String,
+    pub dg_language: String,
+    pub dg_smart_format: bool,
+    pub dg_mip_opt_out: bool,
+    pub dg_streaming: bool,
+    pub dg_timeout_secs: i64,
+    pub dg_endpoint: String,
+    /// Where the Deepgram key would come from, never the key.
+    pub dg_credential: String,
+    pub dg_section_existed: bool,
+
+    // xAI (cloud STT)
+    /// `auto` when unset: xAI detects the language.
+    pub xai_language: String,
+    pub xai_format: bool,
+    pub xai_timeout_secs: i64,
+    /// Empty means the default endpoint.
+    pub xai_endpoint: String,
+    /// Where the xAI key would come from, never the key.
+    pub xai_credential: String,
+    pub xai_section_existed: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -231,6 +255,23 @@ pub enum FieldId {
     OvLanguage,
     OvThreads,
     OvOnDemandLoading,
+
+    // Deepgram
+    DgModel,
+    DgLanguage,
+    DgSmartFormat,
+    DgMipOptOut,
+    DgStreaming,
+    DgTimeout,
+    DgEndpoint,
+    DgCredential,
+
+    // xAI
+    XaiLanguage,
+    XaiFormat,
+    XaiTimeout,
+    XaiEndpoint,
+    XaiCredential,
 }
 
 /// Cohere Transcribe officially supports these 14 languages. Token IDs are
@@ -278,7 +319,13 @@ fn whisper_cli_save_warning(engine: &str, mode: &str, cli_path: Option<&str>) ->
 const LANG_CHOICES: &[&str] = &[
     "auto", "en", "fr", "de", "it", "es", "pt", "nl", "pl", "zh", "ja", "ko", "ru", "ar",
 ];
+const DEEPGRAM_LANG_CHOICES: &[&str] = &[
+    "en", "auto", "multi", "es", "fr", "de", "it", "pt", "nl", "hi", "ja", "ru",
+];
 const SV_LANG_CHOICES: &[&str] = &["auto", "zh", "en", "ja", "ko", "yue"];
+const XAI_LANG_CHOICES: &[&str] = &[
+    "auto", "en", "es", "fr", "de", "it", "pt", "nl", "pl", "ru", "ja", "ko", "zh", "ar", "hi",
+];
 const PARAKEET_MODEL_TYPES: &[Option<&str>] = &[None, Some("tdt"), Some("ctc")];
 /// Inference device OpenVINO GenAI tries first; falls back to CPU if the
 /// requested device fails to initialize (see `OpenVinoTranscriber::new`).
@@ -374,6 +421,23 @@ fn rows_for_engine_with_mode(engine: &str, whisper_mode: &str) -> Vec<FieldId> {
             FieldId::OvThreads,
             FieldId::OvOnDemandLoading,
         ]),
+        "deepgram" => rows.extend_from_slice(&[
+            FieldId::DgModel,
+            FieldId::DgLanguage,
+            FieldId::DgSmartFormat,
+            FieldId::DgMipOptOut,
+            FieldId::DgStreaming,
+            FieldId::DgTimeout,
+            FieldId::DgEndpoint,
+            FieldId::DgCredential,
+        ]),
+        "xai" => rows.extend_from_slice(&[
+            FieldId::XaiLanguage,
+            FieldId::XaiFormat,
+            FieldId::XaiTimeout,
+            FieldId::XaiEndpoint,
+            FieldId::XaiCredential,
+        ]),
         _ => {}
     }
     rows
@@ -391,6 +455,8 @@ impl EngineState {
         let engine = ed
             .get_string("", "engine")
             .unwrap_or_else(|| "whisper".to_string());
+        let dg = crate::config::DeepgramConfig::default();
+        let xai = crate::config::XaiConfig::default();
         let fields = AllFields {
             // Whisper
             w_model: ed
@@ -517,6 +583,42 @@ impl EngineState {
                 .get_bool("openvino", "on_demand_loading")
                 .unwrap_or(false),
             ov_section_existed: ed.get_string("openvino", "model").is_some(),
+
+            // Deepgram
+            dg_model: ed.get_string("deepgram", "model").unwrap_or(dg.model),
+            dg_language: ed.get_string("deepgram", "language").unwrap_or(dg.language),
+            dg_smart_format: ed
+                .get_bool("deepgram", "smart_format")
+                .unwrap_or(dg.smart_format),
+            dg_mip_opt_out: ed
+                .get_bool("deepgram", "mip_opt_out")
+                .unwrap_or(dg.mip_opt_out),
+            dg_streaming: ed.get_bool("deepgram", "streaming").unwrap_or(dg.streaming),
+            dg_timeout_secs: ed
+                .get_int("deepgram", "timeout_secs")
+                .unwrap_or(dg.timeout_secs as i64),
+            dg_endpoint: ed.get_string("deepgram", "endpoint").unwrap_or(dg.endpoint),
+            dg_credential: credential_status(
+                &crate::config::DEEPGRAM_KEY,
+                ed.get_string("deepgram", "api_key_file").as_deref(),
+            ),
+            dg_section_existed: ed.get_string("deepgram", "model").is_some(),
+
+            // xAI
+            xai_language: ed
+                .get_string("xai", "language")
+                .filter(|code| !code.trim().is_empty())
+                .unwrap_or_else(|| "auto".to_string()),
+            xai_format: ed.get_bool("xai", "format").unwrap_or(xai.format),
+            xai_timeout_secs: ed
+                .get_int("xai", "timeout_secs")
+                .unwrap_or(xai.timeout_secs.unwrap_or(120) as i64),
+            xai_endpoint: ed.get_string("xai", "endpoint").unwrap_or_default(),
+            xai_credential: credential_status(
+                &crate::config::XAI_KEY,
+                ed.get_string("xai", "api_key_file").as_deref(),
+            ),
+            xai_section_existed: ed.raw_table("xai").is_some(),
         };
         let mut state = Self {
             engine,
@@ -552,6 +654,12 @@ impl EngineState {
     fn refresh_binary_match_with_inventory(&mut self, inv: &binary::Inventory) {
         self.pending_variant_switch = None;
         self.binary_switch_blocked = None;
+
+        // Cloud engines are compiled into every binary and do not require a
+        // local model family or variant switch.
+        if matches!(self.engine.as_str(), "deepgram" | "xai" | "soniox") {
+            return;
+        }
 
         // A GGUF client can run in the Vulkan/Whisper binary. Engine family
         // alone is not enough: explicit ONNX models still need ONNX binaries.
@@ -841,6 +949,31 @@ impl EngineState {
             ed.set_bool("openvino", "on_demand_loading", f.ov_on_demand_loading);
         }
 
+        // Deepgram. Never rewrite api_key_file: the TUI reports where the
+        // key comes from but does not edit it.
+        if self.engine == "deepgram" || f.dg_section_existed {
+            ed.set_string("deepgram", "model", &f.dg_model);
+            ed.set_string("deepgram", "language", &f.dg_language);
+            ed.set_bool("deepgram", "smart_format", f.dg_smart_format);
+            ed.set_bool("deepgram", "mip_opt_out", f.dg_mip_opt_out);
+            ed.set_bool("deepgram", "streaming", f.dg_streaming);
+            ed.set_int("deepgram", "timeout_secs", f.dg_timeout_secs);
+            ed.set_string("deepgram", "endpoint", &f.dg_endpoint);
+        }
+
+        // xAI. Never rewrite api_key_file: the TUI reports where the key
+        // comes from but does not edit it. An empty endpoint is the default.
+        if self.engine == "xai" || f.xai_section_existed {
+            ed.set_string("xai", "language", &f.xai_language);
+            ed.set_bool("xai", "format", f.xai_format);
+            ed.set_int("xai", "timeout_secs", f.xai_timeout_secs);
+            if f.xai_endpoint.trim().is_empty() {
+                ed.unset("xai", "endpoint");
+            } else {
+                ed.set_string("xai", "endpoint", &f.xai_endpoint);
+            }
+        }
+
         match ed.save() {
             Ok(()) => {
                 self.dirty_since_load = false;
@@ -967,6 +1100,9 @@ impl EngineState {
                 | FieldId::GgModel
                 | FieldId::GgArchitecture
                 | FieldId::GgLanguage
+                | FieldId::DgModel
+                | FieldId::DgEndpoint
+                | FieldId::XaiEndpoint
         )
     }
 
@@ -983,6 +1119,9 @@ impl EngineState {
             FieldId::GgModel => self.fields.gg_model.clone(),
             FieldId::GgArchitecture => self.fields.gg_architecture.clone(),
             FieldId::GgLanguage => self.fields.gg_language.clone(),
+            FieldId::DgModel => self.fields.dg_model.clone(),
+            FieldId::DgEndpoint => self.fields.dg_endpoint.clone(),
+            FieldId::XaiEndpoint => self.fields.xai_endpoint.clone(),
             _ => String::new(),
         };
         self.editing = Some(TextEdit {
@@ -1007,6 +1146,17 @@ impl EngineState {
             FieldId::GgModel => self.fields.gg_model = buffer,
             FieldId::GgArchitecture => self.fields.gg_architecture = buffer,
             FieldId::GgLanguage => self.fields.gg_language = buffer,
+            FieldId::DgModel => {
+                if let Some(value) = opt {
+                    self.fields.dg_model = value;
+                }
+            }
+            FieldId::DgEndpoint => {
+                if let Some(value) = opt {
+                    self.fields.dg_endpoint = value;
+                }
+            }
+            FieldId::XaiEndpoint => self.fields.xai_endpoint = opt.unwrap_or_default(),
             _ => {}
         }
         self.dirty_since_load = true;
@@ -1166,6 +1316,33 @@ impl EngineState {
             FieldId::OvLanguage => f.ov_language = cycle_str(LANG_CHOICES, &f.ov_language, delta),
             FieldId::OvThreads => f.ov_threads = cycle_threads(f.ov_threads, delta),
             FieldId::OvOnDemandLoading => f.ov_on_demand_loading = !f.ov_on_demand_loading,
+
+            FieldId::DgModel | FieldId::DgEndpoint => {
+                self.start_edit_if_text_field();
+                return;
+            }
+            FieldId::DgLanguage => {
+                f.dg_language = cycle_str(DEEPGRAM_LANG_CHOICES, &f.dg_language, delta)
+            }
+            FieldId::DgSmartFormat => f.dg_smart_format = !f.dg_smart_format,
+            FieldId::DgMipOptOut => f.dg_mip_opt_out = !f.dg_mip_opt_out,
+            FieldId::DgStreaming => f.dg_streaming = !f.dg_streaming,
+            FieldId::DgTimeout => {
+                f.dg_timeout_secs = (f.dg_timeout_secs + delta as i64 * 5).clamp(1, 300)
+            }
+            FieldId::DgCredential => return,
+            FieldId::XaiEndpoint => {
+                self.start_edit_if_text_field();
+                return;
+            }
+            FieldId::XaiLanguage => {
+                f.xai_language = cycle_str(XAI_LANG_CHOICES, &f.xai_language, delta)
+            }
+            FieldId::XaiFormat => f.xai_format = !f.xai_format,
+            FieldId::XaiTimeout => {
+                f.xai_timeout_secs = (f.xai_timeout_secs + delta as i64 * 10).clamp(10, 600)
+            }
+            FieldId::XaiCredential => return,
         }
         self.dirty_since_load = true;
         self.feedback = None;
@@ -1180,7 +1357,7 @@ impl EngineState {
 /// skip the on-disk check for Whisper. Returns None for unknown engines.
 fn active_model_for_engine(engine: &str, f: &AllFields) -> Option<String> {
     match engine {
-        "whisper" => None,
+        "whisper" | "deepgram" | "xai" | "soniox" => None,
         "parakeet" => Some(f.pk_model.clone()),
         "moonshine" => Some(f.mn_model.clone()),
         "sensevoice" => Some(f.sv_model.clone()),
@@ -1237,9 +1414,12 @@ fn installed_engine_choices() -> std::collections::HashSet<&'static str> {
     // Also include engines the running binary itself was compiled with —
     // covers pure source builds with no /usr/lib/voxtype/. The
     // no-features cargo default still ships the Whisper engine, so
-    // Whisper is always present.
+    // Whisper is always present, and Deepgram is a cloud client built
+    // into every binary.
     let inv = binary::inventory();
     out.insert("whisper");
+    out.insert("deepgram");
+    out.insert("xai");
     for f in &inv.compiled_features {
         for engine in [
             "parakeet",
@@ -1604,6 +1784,52 @@ fn field_label_value(state: &EngineState, fid: FieldId) -> (&'static str, String
             "OpenVINO · on-demand model load",
             yesno(f.ov_on_demand_loading),
         ),
+
+        FieldId::DgModel => (
+            "Deepgram · model",
+            match state.editing.as_ref() {
+                Some(e) if e.field == FieldId::DgModel => e.input.caret_string(),
+                _ => f.dg_model.clone(),
+            },
+        ),
+        FieldId::DgLanguage => ("Deepgram · language", f.dg_language.clone()),
+        FieldId::DgSmartFormat => ("Deepgram · smart format", yesno(f.dg_smart_format)),
+        FieldId::DgMipOptOut => (
+            "Deepgram · model improvement opt-out",
+            yesno(f.dg_mip_opt_out),
+        ),
+        FieldId::DgStreaming => ("Deepgram · streaming", yesno(f.dg_streaming)),
+        FieldId::DgTimeout => ("Deepgram · timeout", format!("{}s", f.dg_timeout_secs)),
+        FieldId::DgEndpoint => (
+            "Deepgram · endpoint",
+            match state.editing.as_ref() {
+                Some(e) if e.field == FieldId::DgEndpoint => e.input.caret_string(),
+                _ => f.dg_endpoint.clone(),
+            },
+        ),
+        FieldId::DgCredential => ("Deepgram · credentials", f.dg_credential.clone()),
+        FieldId::XaiLanguage => ("xAI · language", f.xai_language.clone()),
+        FieldId::XaiFormat => ("xAI · format numbers and dates", yesno(f.xai_format)),
+        FieldId::XaiTimeout => ("xAI · timeout", format!("{}s", f.xai_timeout_secs)),
+        FieldId::XaiEndpoint => (
+            "xAI · endpoint",
+            match state.editing.as_ref() {
+                Some(e) if e.field == FieldId::XaiEndpoint => e.input.caret_string(),
+                _ if f.xai_endpoint.is_empty() => crate::config::XAI_DEFAULT_ENDPOINT.to_string(),
+                _ => f.xai_endpoint.clone(),
+            },
+        ),
+        FieldId::XaiCredential => ("xAI · credentials", f.xai_credential.clone()),
+    }
+}
+
+/// Where a cloud engine's API key would come from, for its credentials
+/// row: resolved as the engine resolves it, showing only the source.
+fn credential_status(spec: &KeySpec, key_file: Option<&str>) -> String {
+    match spec.resolve(key_file) {
+        Ok(key) => format!("from {}", key.source),
+        Err(KeyError::Missing { .. }) => "missing".to_string(),
+        Err(_) => "unusable (run voxtype doctor)".to_string(),
     }
 }
 
@@ -1704,6 +1930,18 @@ fn engine_guidance(state: &EngineState) -> Vec<Line<'static>> {
             "OpenVINO GenAI Whisper (Intel NPU/GPU/CPU). Included in the \
              x86_64 ONNX release binaries; its runtime and device drivers \
              are loaded only when this engine is selected.",
+        ),
+        (
+            "deepgram",
+            "Deepgram cloud speech-to-text. Streams while you speak, or \
+             sends the finished recording; built into every binary. Needs \
+             DEEPGRAM_API_KEY and sends audio off-device.",
+        ),
+        (
+            "xai",
+            "xAI Grok speech-to-text in the cloud. Sends the finished \
+             recording when you stop; built into every binary. Needs an xAI \
+             API key and sends audio off-device.",
         ),
     ] {
         lines.push(Line::from(Span::styled(
@@ -2207,6 +2445,92 @@ fn field_guidance(state: &EngineState) -> Vec<Line<'_>> {
         ],
         FieldId::OvOnDemandLoading => on_demand_guidance("OpenVINO"),
 
+        FieldId::DgModel => vec![
+            heading("Deepgram · model"),
+            Line::from(""),
+            Line::from("Deepgram model identifier. nova-3 is the recommended general-purpose model."),
+            Line::from(""),
+            Line::from(Span::styled(
+                "Press Enter to edit.",
+                Style::default().fg(Color::Gray),
+            )),
+        ],
+        FieldId::DgLanguage => vec![
+            heading("Deepgram · language"),
+            Line::from(""),
+            Line::from("Use a BCP-47 language code, auto to detect one language per recording, or multi for code-switching. Deepgram detects the language of finished recordings only: a streamed dictation with auto is English."),
+            Line::from(""),
+            Line::from("A fixed language such as en usually improves latency and short-utterance accuracy."),
+        ],
+        FieldId::DgSmartFormat => vec![
+            heading("Deepgram · smart format"),
+            Line::from(""),
+            Line::from("Adds punctuation, capitalization, paragraphs, numerals, dates, and other readable formatting."),
+        ],
+        FieldId::DgMipOptOut => vec![
+            heading("Deepgram · model improvement opt-out"),
+            Line::from(""),
+            Line::from("When enabled, each request sends mip_opt_out=true so dictation is excluded from Deepgram's Model Improvement Program."),
+        ],
+        FieldId::DgStreaming => vec![
+            heading("Deepgram · streaming"),
+            Line::from(""),
+            Line::from("When enabled, audio streams to Deepgram's realtime API while you speak, so the transcript is ready when you stop."),
+            Line::from(""),
+            Line::from("When disabled, the finished recording is sent to the pre-recorded API after you stop."),
+        ],
+        FieldId::DgTimeout => vec![
+            heading("Deepgram · timeout"),
+            Line::from(""),
+            Line::from("How long to wait for Deepgram: the whole request for a finished recording, and the connection and last transcript when streaming. Five-second steps; default 30 seconds."),
+        ],
+        FieldId::DgEndpoint => vec![
+            heading("Deepgram · endpoint"),
+            Line::from(""),
+            Line::from("Deepgram's /v1/listen endpoint; streaming uses the same URL over wss://. HTTPS is required except for localhost testing."),
+            Line::from(""),
+            Line::from("Use api.eu.deepgram.com or api.au.deepgram.com here when regional processing is required."),
+        ],
+        FieldId::DgCredential => vec![
+            heading("Deepgram · credentials"),
+            Line::from(""),
+            Line::from("Set DEEPGRAM_API_KEY (or VOXTYPE_DEEPGRAM_API_KEY) in the daemon environment, or put the key alone in ~/.config/voxtype/keys/deepgram. [deepgram] api_key_file names another file, and a systemd credential voxtype-deepgram-api-key also works. The key is never displayed here."),
+            Line::from(""),
+            Line::from("The key never goes in config.toml itself. Keep the key file private: chmod 600."),
+        ],
+        FieldId::XaiLanguage => vec![
+            heading("xAI · language"),
+            Line::from(""),
+            Line::from("An ISO 639-1 code such as en, or auto to let xAI detect the language. Numbers and dates are only formatted with a fixed language."),
+        ],
+        FieldId::XaiFormat => vec![
+            heading("xAI · format numbers and dates"),
+            Line::from(""),
+            Line::from("Writes numbers, dates and similar the way they are read (inverse text normalization). xAI applies it only when a language is set."),
+        ],
+        FieldId::XaiTimeout => vec![
+            heading("xAI · timeout"),
+            Line::from(""),
+            Line::from("How long to wait for xAI to transcribe the finished recording. Ten-second steps; default 120 seconds."),
+        ],
+        FieldId::XaiEndpoint => vec![
+            heading("xAI · endpoint"),
+            Line::from(""),
+            Line::from("xAI's speech-to-text endpoint. Leave it empty for the default. HTTPS is required except for localhost testing."),
+            Line::from(""),
+            Line::from(Span::styled(
+                "Press Enter to edit.",
+                Style::default().fg(Color::Gray),
+            )),
+        ],
+        FieldId::XaiCredential => vec![
+            heading("xAI · credentials"),
+            Line::from(""),
+            Line::from("Set XAI_API_KEY (or VOXTYPE_XAI_API_KEY) in the daemon environment, or put the key alone in ~/.config/voxtype/keys/xai. [xai] api_key_file names another file, and a systemd credential voxtype-xai-api-key also works. The key is never displayed here."),
+            Line::from(""),
+            Line::from("The key never goes in config.toml itself. Keep the key file private: chmod 600."),
+        ],
+
         FieldId::WRemoteEndpoint => vec![
             heading("Whisper · remote endpoint"),
             Line::from(""),
@@ -2381,6 +2705,8 @@ fn display_engine(engine: &str) -> &'static str {
         "cohere" => "Cohere",
         "gguf" => "GGUF",
         "openvino" => "OpenVINO",
+        "deepgram" => "Deepgram",
+        "xai" => "xAI",
         _ => "Engine",
     }
 }
@@ -2756,6 +3082,73 @@ mod tests {
         state.fields.pk_model = "/models/parakeet-migraphx".to_string();
         state.refresh_binary_match_with_inventory(&inv);
         assert!(state.binary_switch_blocked.is_some());
+    }
+
+    /// Cloud engines need no ONNX binary: selecting one on a binary with no
+    /// ONNX variant asks for no switch.
+    #[test]
+    fn cloud_engines_need_no_binary_switch() {
+        let dir = tempfile::tempdir().unwrap();
+        let ed = ConfigEditor::load_from_path(dir.path().join("config.toml")).unwrap();
+        let mut state = EngineState::from_editor(&ed);
+        let mut inv = binary::inventory();
+        inv.install_kind = InstallKind::Package;
+        inv.active_variant = Some(Variant::WhisperVulkan);
+        inv.variants.clear();
+        for engine in ["deepgram", "xai", "soniox"] {
+            state.engine = engine.to_string();
+            state.refresh_binary_match_with_inventory(&inv);
+            assert!(state.pending_variant_switch.is_none(), "{engine}");
+            assert!(state.binary_switch_blocked.is_none(), "{engine}");
+        }
+    }
+
+    /// The screen never edits the Deepgram key file setting, so it must
+    /// survive opening and saving the Engine section.
+    #[test]
+    fn deepgram_key_file_survives_tui_open_save() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(
+            &path,
+            "engine = \"deepgram\"\n[deepgram]\nmodel = \"nova-3\"\napi_key_file = \"~/k\"\n",
+        )
+        .unwrap();
+        let mut ed = ConfigEditor::load_from_path(path.clone()).unwrap();
+        let mut state = EngineState::from_editor(&ed);
+        state.fields.dg_streaming = false;
+        state.save_to_editor(&mut ed);
+        let after: toml::Value = toml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(after["deepgram"]["api_key_file"].as_str(), Some("~/k"));
+        assert_eq!(after["deepgram"]["streaming"].as_bool(), Some(false));
+    }
+
+    /// The screen never edits the xAI key file setting, so it survives
+    /// opening and saving the Engine section; an emptied endpoint goes
+    /// back to the default rather than being written as "".
+    #[test]
+    fn xai_settings_survive_tui_open_save() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(
+            &path,
+            "engine = \"xai\"\n[xai]\napi_key_file = \"~/k\"\nendpoint = \"http://localhost:9/v1/stt\"\n",
+        )
+        .unwrap();
+        let mut ed = ConfigEditor::load_from_path(path.clone()).unwrap();
+        let mut state = EngineState::from_editor(&ed);
+        assert_eq!(state.fields.xai_language, "auto");
+        assert_eq!(state.fields.xai_timeout_secs, 120);
+        assert!(rows_for_engine_with_mode("xai", "local").contains(&FieldId::XaiCredential));
+        state.fields.xai_format = false;
+        state.fields.xai_language = "de".into();
+        state.fields.xai_endpoint.clear();
+        state.save_to_editor(&mut ed);
+        let after: toml::Value = toml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(after["xai"]["api_key_file"].as_str(), Some("~/k"));
+        assert_eq!(after["xai"]["format"].as_bool(), Some(false));
+        assert_eq!(after["xai"]["language"].as_str(), Some("de"));
+        assert!(after["xai"].get("endpoint").is_none());
     }
 
     #[test]

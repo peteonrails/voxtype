@@ -1,5 +1,8 @@
 use super::parse::parse_config_salvaging;
-use super::{Config, OpenVinoConfig, OutputMode, SonioxConfig, TranscriptionEngine};
+use super::{
+    Config, DeepgramConfig, OpenVinoConfig, OutputMode, SonioxConfig, TranscriptionEngine,
+    XaiConfig,
+};
 use crate::error::VoxtypeError;
 use std::path::{Path, PathBuf};
 
@@ -441,6 +444,39 @@ pub fn load_config(path: Option<&Path>) -> Result<Config, VoxtypeError> {
             .soniox
             .get_or_insert_with(SonioxConfig::default)
             .region = region;
+    }
+
+    // Deepgram. The key itself is read from the environment by the engine;
+    // only the file that holds it is a setting.
+    if let Ok(path) = std::env::var("VOXTYPE_DEEPGRAM_API_KEY_FILE") {
+        config
+            .deepgram
+            .get_or_insert_with(DeepgramConfig::default)
+            .api_key_file = Some(path);
+    }
+    // xAI. The key itself is read from the environment by the engine; only
+    // the file that holds it is a setting.
+    if let Ok(path) = std::env::var("VOXTYPE_XAI_API_KEY_FILE") {
+        config
+            .xai
+            .get_or_insert_with(XaiConfig::default)
+            .api_key_file = Some(path);
+    }
+    if let Ok(endpoint) = std::env::var("VOXTYPE_XAI_ENDPOINT") {
+        config.xai.get_or_insert_with(XaiConfig::default).endpoint = Some(endpoint);
+    }
+    if let Ok(val) = std::env::var("VOXTYPE_XAI_FORMAT") {
+        config.xai.get_or_insert_with(XaiConfig::default).format = parse_bool_env(&val);
+    }
+    if let Ok(val) = std::env::var("VOXTYPE_XAI_TIMEOUT_SECS") {
+        if let Ok(secs) = val.parse::<u64>() {
+            config
+                .xai
+                .get_or_insert_with(XaiConfig::default)
+                .timeout_secs = Some(secs);
+        } else {
+            tracing::warn!("Invalid VOXTYPE_XAI_TIMEOUT_SECS value: {}", val);
+        }
     }
     if let Ok(val) = std::env::var("VOXTYPE_RESTORE_CLIPBOARD") {
         config.output.restore_clipboard = parse_bool_env(&val);
