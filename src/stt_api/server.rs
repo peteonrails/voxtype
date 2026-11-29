@@ -231,8 +231,32 @@ pub fn serve(
                     .timer(TokioTimer::new())
                     .header_read_timeout(HEADER_TIMEOUT)
                     .serve_connection(TokioIo::new(stream), service);
-                if let Err(e) = connection.await {
-                    tracing::debug!("API connection ended: {}", e);
+                match connection.without_shutdown().await {
+                    Ok(parts) => {
+                        // RFC 9112 §9.6: if we replied early (e.g. 413 on an
+                        // oversized upload) without reading the full body,
+                        // dropping the socket while unread bytes sit in the
+                        // kernel buffer sends TCP RST on macOS, aborting the
+                        // client's write before it reads the response. Half-
+                        // close our write side and briefly drain so the client
+                        // can read the response and close cleanly.
+                        let mut stream = parts.io.into_inner();
+                        let _ = tokio::io::AsyncWriteExt::shutdown(&mut stream).await;
+                        let _ = tokio::time::timeout(Duration::from_secs(1), async {
+                            let mut buf = [0u8; 8192];
+                            let mut drained = 0usize;
+                            while drained < 8 * 1024 * 1024 {
+                                match tokio::io::AsyncReadExt::read(&mut stream, &mut buf).await {
+                                    Ok(0) | Err(_) => break,
+                                    Ok(n) => drained += n,
+                                }
+                            }
+                        })
+                        .await;
+                    }
+                    Err(e) => {
+                        tracing::debug!("API connection ended: {}", e);
+                    }
                 }
             });
         }
