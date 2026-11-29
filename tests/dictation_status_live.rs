@@ -3,7 +3,8 @@
 //! A real `voxtype daemon` runs against a scratch HOME and runtime directory.
 //! Nothing loads or plays: the built-in hotkey, tray, OSD, audio cues,
 //! history and the Omarchy panel link are off, and the cloud engine (Soniox)
-//! has no key, so it fails to build and the daemon keeps running without it.
+//! has a placeholder key, so it builds without any network use and no
+//! recording ever sends audio.
 //! No D-Bus session bus is reachable from the scratch runtime directory, so
 //! no notification reaches the desktop.
 //!
@@ -28,6 +29,9 @@ on_demand_loading = true
 
 [soniox]
 model = "stt-rt-v3"
+# Never used: no recording runs. A key lets the engine build, so the
+# daemon reports itself ready rather than "model failed to load".
+api_key = "test-key-not-real"
 
 [dictation]
 source = "local"
@@ -132,6 +136,21 @@ fn status_reports_the_daemons_env_pinned_setup() {
     assert_eq!(dictation["local_engine"], "whisper", "{json}");
     assert_eq!(dictation["fell_back"], false, "{json}");
 
+    // Waybar's default exec has no --extended: its idle text carries the
+    // daemon's cloud source, and alt/class stay "idle".
+    let output = voxtype(home)
+        .args(["status", "--format", "json"])
+        .output()
+        .unwrap();
+    let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    if json["alt"] == "idle" {
+        assert_eq!(
+            json["tooltip"], "Voxtype ready (Soniox Cloud) - hold hotkey to record",
+            "{json}"
+        );
+        assert_eq!(json["class"], "idle");
+    }
+
     // With the daemon gone, the config file answers, and says so.
     drop(daemon);
     let output = voxtype(home)
@@ -141,4 +160,82 @@ fn status_reports_the_daemons_env_pinned_setup() {
     let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(json["dictation"]["live"], false, "{json}");
     assert_eq!(json["dictation"]["source"], "local", "{json}");
+}
+
+/// A flip in config.toml reaches `status --follow --format json` (Waybar's
+/// exec) without a recording: the daemon re-reads the file between
+/// recordings and republishes, and the follower prints a new line.
+#[test]
+fn a_flip_reaches_the_waybar_follower() {
+    let home = tempfile::tempdir().unwrap();
+    let home = home.path();
+    std::fs::create_dir_all(home.join("run")).unwrap();
+    std::fs::create_dir_all(home.join("config/voxtype")).unwrap();
+    let config = home.join("config/voxtype/config.toml");
+    std::fs::write(
+        &config,
+        CONFIG.replace("source = \"local\"", "source = \"cloud\""),
+    )
+    .unwrap();
+
+    let _daemon = Daemon(
+        voxtype(home)
+            .arg("daemon")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    let published = home.join("run/voxtype/dictation_status.json");
+    let state = home.join("run/voxtype/state");
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !(published.exists() && std::fs::read_to_string(&state).is_ok_and(|s| s.trim() == "idle"))
+    {
+        assert!(Instant::now() < deadline, "the daemon did not come up idle");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+
+    let mut follower = Daemon(
+        voxtype(home)
+            .args(["status", "--follow", "--format", "json"])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    let stdout = follower.0.stdout.take().unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        use std::io::BufRead;
+        for line in std::io::BufReader::new(stdout)
+            .lines()
+            .map_while(Result::ok)
+        {
+            if tx.send(line).is_err() {
+                break;
+            }
+        }
+    });
+    let tooltip = |line: &str| -> String {
+        let json: serde_json::Value = serde_json::from_str(line).unwrap();
+        json["tooltip"].as_str().unwrap_or_default().to_string()
+    };
+    let first = rx.recv_timeout(Duration::from_secs(10)).unwrap();
+    assert_eq!(
+        tooltip(&first),
+        "Voxtype ready (Soniox Cloud) - hold hotkey to record"
+    );
+
+    // Flip to local: the next line has today's plain text.
+    std::fs::write(&config, CONFIG).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        let line = rx
+            .recv_timeout(left)
+            .expect("the follower printed nothing after the flip");
+        if tooltip(&line) == "Voxtype ready - hold hotkey to record" {
+            break;
+        }
+    }
 }

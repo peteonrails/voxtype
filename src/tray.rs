@@ -56,45 +56,13 @@ impl TrayState {
     }
 }
 
-/// The tray's name for a cloud source: "Soniox Cloud" from the engine's
-/// display name, the preset name for remote Whisper ("Groq Cloud") or
-/// "Remote Cloud" without one. `None` for the local setup, and for Cloud
-/// with nothing set up, which dictates locally.
+/// The tray's name for a cloud source, "Soniox Cloud": the same label
+/// Waybar shows. See [`crate::status_json::DictationStatus::cloud_label`].
 pub fn cloud_source_label(
     status: &crate::status_json::DictationStatus,
     remote_preset: Option<&str>,
 ) -> Option<String> {
-    if status.source != "cloud" || status.fell_back {
-        return None;
-    }
-    let name = if status.engine == crate::config::SetupEngine::REMOTE {
-        remote_preset
-            .map(str::trim)
-            .filter(|p| !p.is_empty())
-            .map(display_preset)
-            .unwrap_or_else(|| "Remote".to_string())
-    } else {
-        status
-            .engine
-            .parse::<crate::config::TranscriptionEngine>()
-            .map(|engine| engine.info().display_name.to_string())
-            .unwrap_or_else(|_| status.engine.clone())
-    };
-    Some(format!("{name} Cloud"))
-}
-
-/// A remote preset id as a name: "groq" reads "Groq", "openai" "OpenAI".
-fn display_preset(id: &str) -> String {
-    match id {
-        "openai" => "OpenAI".to_string(),
-        other => {
-            let mut chars = other.chars();
-            chars
-                .next()
-                .map(|first| first.to_uppercase().chain(chars).collect())
-                .unwrap_or_default()
-        }
-    }
+    status.cloud_label(remote_preset)
 }
 
 /// Where a meeting is, as the daemon's `meeting_state` reports it.
