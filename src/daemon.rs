@@ -5964,11 +5964,16 @@ impl Daemon {
                     // Text processing left nothing (a take of only "um" or
                     // "uh"): the take ends like an empty one instead of
                     // running the command on nothing. A bare "submit" still
-                    // presses Enter.
-                    if processed_text.trim().is_empty() && !smart_submit {
+                    // presses Enter. Only spaces count as nothing: a take of
+                    // a spoken "new line" or "tab" (or a replacement to one)
+                    // is a line break or tab the user asked for.
+                    if processed_text.trim_matches(' ').is_empty() && !smart_submit {
                         tracing::debug!(
                             "Nothing left after text processing, skipping post-processing"
                         );
+                        // A `record stop --wait` client hears "empty" at once,
+                        // as it did when the empty text was written.
+                        self.publish_empty_outcome();
                         self.publish_osd_outcome(osd::session::OutcomeKind::Empty, 0);
                         self.reset_to_idle(state).await;
                         return;
@@ -8557,6 +8562,59 @@ while True:
                 .trim()
                 .is_empty(),
             "nothing was output"
+        );
+        let sidecar = fs::read_to_string(result_sidecar_path(&target))
+            .expect("a waiting record stop --wait client is told the take was empty");
+        assert!(sidecar.contains(r#""status":"empty""#), "{sidecar}");
+    }
+
+    /// A take of a spoken "new line" is a line break the user asked for, not
+    /// an empty take: it still reaches post-processing and the output.
+    #[tokio::test]
+    async fn a_take_of_a_spoken_line_break_is_still_delivered() {
+        let scratch = TempDir::new().unwrap();
+        if !crate::test_support::own_process(
+            "daemon::tests::a_take_of_a_spoken_line_break_is_still_delivered",
+            |child| {
+                child
+                    .env("HOME", scratch.path())
+                    .env("XDG_RUNTIME_DIR", scratch.path().join("runtime"))
+                    .env("XDG_STATE_HOME", scratch.path().join("state"))
+                    .env("XDG_CONFIG_HOME", scratch.path().join("config"))
+                    .env_remove("DBUS_SESSION_BUS_ADDRESS")
+                    .env_remove("WAYLAND_DISPLAY")
+                    .env_remove("DISPLAY");
+            },
+        ) {
+            return;
+        }
+
+        let dir = TempDir::new().unwrap();
+        let ran = dir.path().join("post-process-ran");
+        let target = dir.path().join("dictation.txt");
+        let mut config = Config::default();
+        config.audio.feedback.enabled = false;
+        config.text.filter_filler_words = true;
+        config.text.spoken_punctuation = true;
+        config.output.mode = OutputMode::File;
+        config.output.file_path = Some(target.clone());
+        config.output.fallback_to_clipboard = false;
+        config.output.post_process = Some(crate::config::PostProcessConfig {
+            command: format!("touch '{}'; cat", ran.display()),
+            timeout_ms: 5000,
+            ..Default::default()
+        });
+
+        let mut daemon = Daemon::new(config, None);
+        let mut state = State::Transcribing { audio: Vec::new() };
+        daemon
+            .handle_transcription_result(&mut state, Ok(Ok("new line".to_string())))
+            .await;
+
+        assert!(state.is_idle());
+        assert!(
+            ran.exists(),
+            "a spoken line break was dropped as an empty take"
         );
     }
 
