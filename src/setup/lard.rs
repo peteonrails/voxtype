@@ -54,7 +54,15 @@ pub enum NotEnglish {
     /// Nothing says what language the text is in: a multilingual or unknown
     /// model on automatic detection, and no `text.language`. Declaring the
     /// language is the fix.
-    Undeclared { engine: &'static str, model: String },
+    ///
+    /// `service` names the provider for an engine that runs no local model
+    /// (a cloud engine, remote Whisper), whose "model" says nothing to the
+    /// user.
+    Undeclared {
+        engine: &'static str,
+        model: String,
+        service: Option<&'static str>,
+    },
     /// The engine's own language key names another language.
     Engine { key: &'static str, language: String },
     /// The engine's detection is limited to a set without English, so a
@@ -72,6 +80,20 @@ pub enum NotEnglish {
     /// No configuration to explain it with: only the language a text
     /// processor was built for.
     Unexplained { language: Option<String> },
+}
+
+/// The provider's name, for an engine that runs no model on this machine.
+/// Exhaustive, so a new engine says which kind it is.
+fn service_name(config: &Config) -> Option<&'static str> {
+    use crate::config::TranscriptionEngine::*;
+    match config.engine {
+        Soniox => Some("Soniox"),
+        Whisper if config.whisper.effective_mode() == crate::config::WhisperMode::Remote => {
+            Some("remote Whisper")
+        }
+        Whisper | Parakeet | Moonshine | SenseVoice | Paraformer | Dolphin | Omnilingual
+        | Cohere | Gguf | OpenVino => None,
+    }
 }
 
 const ONLY_ENGLISH: &str =
@@ -117,13 +139,20 @@ impl NotEnglish {
             None => NotEnglish::Undeclared {
                 engine: config.engine.name(),
                 model: config.model_name().to_string(),
+                service: service_name(config),
             },
         }
     }
 
     fn message(&self) -> String {
         match self {
-            NotEnglish::Undeclared { engine, model } => {
+            NotEnglish::Undeclared {
+                service: Some(service),
+                ..
+            } => {
+                format!("{ONLY_ENGLISH} nothing says your {service} dictation is English")
+            }
+            NotEnglish::Undeclared { engine, model, .. } => {
                 format!("{ONLY_ENGLISH} nothing says {engine} dictation with {model} is English")
             }
             NotEnglish::Engine { key, language } => {
@@ -759,6 +788,12 @@ mod tests {
             NotEnglish::Undeclared {
                 engine: "parakeet",
                 model: "parakeet-tdt-0.6b-v3".into(),
+                service: None,
+            },
+            NotEnglish::Undeclared {
+                engine: "soniox",
+                model: "stt-rt-v4".into(),
+                service: Some("Soniox"),
             },
             NotEnglish::Engine {
                 key: "whisper.language",
@@ -872,6 +907,53 @@ mod tests {
         lard_on(config)
     }
 
+    /// A cloud engine's model id means nothing to the user (some providers
+    /// take a placeholder), so the message names the provider instead.
+    #[test]
+    fn a_cloud_engine_is_named_not_its_model() {
+        const FIX: &str =
+            "If you dictate in English, declare it: voxtype config set text.language en, \
+                           or turn it off: voxtype config set text.lard_disfluency false";
+        let soniox = engine_config(crate::config::TranscriptionEngine::Soniox, "stt-rt-v4");
+        let found = problem(&soniox).expect("a problem");
+        assert_eq!(
+            found.message(),
+            "LARD disfluency cleanup is on but is being skipped: it only runs on English, \
+             and nothing says your Soniox dictation is English"
+        );
+        assert_eq!(found.fix(), FIX);
+
+        let mut remote = engine_config(crate::config::TranscriptionEngine::Whisper, "dictation");
+        remote.whisper.mode = Some(crate::config::WhisperMode::Remote);
+        remote.whisper.language = crate::config::LanguageConfig::Single("auto".into());
+        let found = problem(&remote).expect("a problem");
+        assert!(
+            found
+                .message()
+                .ends_with("nothing says your remote Whisper dictation is English"),
+            "{}",
+            found.message()
+        );
+        assert_eq!(found.fix(), FIX);
+    }
+
+    /// A cloud engine told to write English in its own language setting
+    /// counts as English, as a local engine's language does: remote
+    /// Whisper's `whisper.language = "en"` is sent to the provider. Soniox
+    /// language hints only narrow detection, so they still do not pin it.
+    #[test]
+    fn a_cloud_engine_set_to_english_counts_as_english() {
+        let mut remote = engine_config(crate::config::TranscriptionEngine::Whisper, "dictation");
+        remote.whisper.mode = Some(crate::config::WhisperMode::Remote);
+        remote.whisper.language = crate::config::LanguageConfig::Single("en".into());
+        assert_eq!(remote.text_language(), Some("en"));
+        assert!(!matches!(problem(&remote), Some(Problem::NotEnglish(_))));
+
+        let mut soniox = engine_config(crate::config::TranscriptionEngine::Soniox, "stt-rt-v4");
+        soniox.soniox.as_mut().unwrap().language_hints = vec!["en".into()];
+        assert_eq!(soniox.text_language(), None);
+    }
+
     /// What doctor, the startup notification, `config set`, the panel and
     /// `voxtype configure` all print: the reason in this configuration, and
     /// the change that fixes it, ending with the off switch.
@@ -893,7 +975,6 @@ mod tests {
             (Dolphin, "dolphin-base"),
             (Omnilingual, "omnilingual-300m"),
             (Paraformer, "paraformer-zh"),
-            (Soniox, "stt-rt-v4"),
         ] {
             let (message, fix) = report(&engine_config(engine, model));
             assert_eq!(
