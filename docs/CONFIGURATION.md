@@ -1403,7 +1403,7 @@ The base URL of the remote Whisper server. Must include the protocol (`http://` 
 
 For example, `https://api.openai.com` and `https://api.openai.com/v1/` both target `/v1/audio/transcriptions`. An OpenAI-compatible router base of `https://openrouter.ai/api` or `https://openrouter.ai/api/v1` targets `/api/v1/audio/transcriptions`. Prefix paths are preserved, and any query string remains after the completed request path.
 
-Use a base URL, not a full request URL such as one ending in `/audio/transcriptions` or `/inference`. This setting does not override the request path or switch to `chat/completions`; the provider and selected `remote_model` must support the audio transcription or translation route.
+Use a base URL, not a full request URL such as one ending in `/audio/transcriptions` or `/inference`. To change the request path, set [`remote_path`](#remote_path). Neither setting switches to `chat/completions`; the provider and selected `remote_model` must support the audio transcription or translation route.
 
 **Examples:**
 ```toml
@@ -1418,6 +1418,35 @@ remote_endpoint = "https://api.openai.com"
 ```
 
 **Security note:** Voxtype logs a warning if you use HTTP (unencrypted) for non-localhost endpoints, as your audio would be transmitted in the clear.
+
+### remote_path
+
+**Type:** String
+**Default:** `"/v1/audio/transcriptions"` (`"/v1/audio/translations"` when `translate = true`)
+**Required:** No
+
+The request path appended to `remote_endpoint`. The defaults match the OpenAI API, which most compatible servers implement. A stock whisper.cpp `server` does not: it only serves `/inference`, so a request to the default path returns 404.
+
+When this option is set, the same path is used for both transcription and translation, since servers with a custom path generally do not split the two. A leading `/` is added if you omit it.
+
+**Example:**
+```toml
+[whisper]
+mode = "remote"
+remote_endpoint = "http://192.168.1.100:8080"
+remote_path = "/inference"
+```
+
+If you run whisper.cpp's server with `--inference-path`, set `remote_path` to the same value.
+
+`remote_path` is appended to the path of `remote_endpoint` as written. The automatic reuse of a trailing `/v1` in `remote_endpoint` only applies to the default OpenAI paths.
+
+**CLI override:**
+```bash
+voxtype --remote-path /inference daemon
+```
+
+**Environment variable:** `VOXTYPE_REMOTE_PATH`
 
 ### remote_model
 
@@ -1438,6 +1467,13 @@ backend = "remote"
 remote_endpoint = "https://api.openai.com"
 remote_model = "whisper-1"
 ```
+
+**CLI override:**
+```bash
+voxtype --remote-model whisper-large-v3-turbo daemon
+```
+
+**Environment variable:** `VOXTYPE_REMOTE_MODEL`
 
 ### remote_api_key
 
@@ -1478,6 +1514,13 @@ remote_endpoint = "http://192.168.1.100:8080"
 remote_timeout_secs = 60  # 60 second timeout for long recordings
 ```
 
+**CLI override:**
+```bash
+voxtype --remote-timeout-secs 60 daemon
+```
+
+**Environment variable:** `VOXTYPE_REMOTE_TIMEOUT_SECS`
+
 ### remote_send_auto_language
 
 **Type:** Boolean
@@ -1499,6 +1542,14 @@ remote_endpoint = "http://192.168.1.100:8080"
 language = "auto"
 remote_send_auto_language = true
 ```
+
+**CLI override:**
+```bash
+voxtype --remote-send-auto-language daemon
+voxtype --remote-send-auto-language=false daemon   # turn off for one run
+```
+
+**Environment variable:** `VOXTYPE_REMOTE_SEND_AUTO_LANGUAGE`
 
 ### whisper_cli_path
 
@@ -5406,6 +5457,10 @@ Any config file setting can be overridden via environment variable. These are ap
 | `VOXTYPE_GPU_DEVICE` | integer | `whisper.gpu_device` |
 | `VOXTYPE_ON_DEMAND_LOADING` | bool | `whisper.on_demand_loading` |
 | `VOXTYPE_REMOTE_ENDPOINT` | string | `whisper.remote_endpoint` |
+| `VOXTYPE_REMOTE_PATH` | string | `whisper.remote_path` |
+| `VOXTYPE_REMOTE_MODEL` | string | `whisper.remote_model` |
+| `VOXTYPE_REMOTE_TIMEOUT_SECS` | integer | `whisper.remote_timeout_secs` |
+| `VOXTYPE_REMOTE_SEND_AUTO_LANGUAGE` | bool | `whisper.remote_send_auto_language` |
 | `VOXTYPE_WHISPER_API_KEY` | string | `whisper.remote_api_key` |
 
 **Streaming recovery:**

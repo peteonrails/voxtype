@@ -1942,6 +1942,8 @@ make server
 ./server -m models/ggml-large-v3-turbo.bin --host 0.0.0.0 --port 8080
 ```
 
+A stock whisper.cpp server answers on `/inference`, not on the OpenAI path `/v1/audio/transcriptions`. Either set `remote_path = "/inference"` in voxtype's config (shown below), or start the server with `--inference-path /v1/audio/transcriptions` and leave `remote_path` unset.
+
 For GPU acceleration, build with CUDA, Vulkan, or Metal support:
 
 ```bash
@@ -1970,6 +1972,10 @@ language = "en"
 # Your whisper.cpp server address
 remote_endpoint = "http://192.168.1.100:8080"
 
+# Request path. A stock whisper.cpp server only serves /inference.
+# Leave unset for servers that use the OpenAI paths.
+remote_path = "/inference"
+
 # Model name sent to server (whisper.cpp ignores this, but OpenAI requires it)
 remote_model = "whisper-1"
 
@@ -1986,7 +1992,7 @@ While this feature was built for self-hosted servers, it also works with OpenAI'
 
 Use the provider's base URL. Both `https://api.openai.com` and `https://api.openai.com/v1/` work without duplicating `/v1`. For a router with an `/api` prefix, both `https://openrouter.ai/api` and `https://openrouter.ai/api/v1` produce the request path `/api/v1/audio/transcriptions`. Translation uses the matching `/audio/translations` path instead. Trailing slashes are accepted.
 
-This only selects the base URL for the audio API. It does not add support for providers or models that require `chat/completions`, nor does it accept a full custom request route such as `/inference`. If a server returns 404, check that the chosen `remote_model` and provider support the transcription or translation route, not just an OpenAI-compatible chat API.
+This only selects the base URL for the audio API. It does not add support for providers or models that require `chat/completions`. If a server answers on a different route, set `remote_path` to that route (for example `remote_path = "/inference"`); voxtype then appends it to `remote_endpoint` as written and uses it for both transcription and translation. If a server returns 404, check that the chosen `remote_model` and provider support the transcription or translation route, not just an OpenAI-compatible chat API.
 
 ```toml
 [whisper]
@@ -2002,6 +2008,8 @@ Set your API key via environment variable (more secure than config file):
 ```bash
 export VOXTYPE_WHISPER_API_KEY="sk-..."
 ```
+
+Every remote setting can also be changed for one run without editing the config, with a flag or an environment variable: `--remote-endpoint` (`VOXTYPE_REMOTE_ENDPOINT`), `--remote-path` (`VOXTYPE_REMOTE_PATH`), `--remote-model` (`VOXTYPE_REMOTE_MODEL`), `--remote-timeout-secs` (`VOXTYPE_REMOTE_TIMEOUT_SECS`) and `--remote-send-auto-language` (`VOXTYPE_REMOTE_SEND_AUTO_LANGUAGE`).
 
 > **Cloud Service Considerations**
 >
@@ -2022,10 +2030,18 @@ export VOXTYPE_WHISPER_API_KEY="sk-..."
 
 ### Troubleshooting Remote Transcription
 
+**Server returned 404**:
+- The server doesn't serve the path voxtype requested. The error message ends with the path it tried.
+- A stock whisper.cpp server only serves `/inference`: set `remote_path = "/inference"`.
+- For other servers, set `remote_path` to the route the server documents.
+
 **Connection refused**:
 - Verify the server is running and listening on the expected port
 - Check firewall rules on both client and server
 - Ensure the endpoint URL includes the protocol (`http://` or `https://`)
+
+**Auto-detect always gives English with a whisper.cpp server**:
+- whisper.cpp's server uses its own `-l` default when the request has no language. Set `remote_send_auto_language = true` (or pass `--remote-send-auto-language`) so voxtype sends `language=auto`.
 
 **Timeout errors**:
 - Increase `remote_timeout_secs` in your config
