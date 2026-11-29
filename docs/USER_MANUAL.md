@@ -218,12 +218,15 @@ for good and shows a greyed **Start Meeting (meeting mode is off)**. Set
 
 The **Voxtype Meetings** entry in the application launcher opens `voxtype meeting view`.
 
-The tray and desktop entry share `voxtype-configure-launcher`: it prefers the
-available integrated Quickshell frontend, then a separately installed graphical
-settings desktop entry, then the terminal TUI. The current source ships no GTK
-settings application; `voxtype-osd-gtk4` is an OSD, not settings. On a headless host,
-run `voxtype configure` directly in your terminal. Concurrent app-open requests
-are coalesced, and Quickshell uses idempotent `open` rather than `toggle`.
+The tray's **Settings...** entry and the **Voxtype Configuration** desktop entry
+open the best settings screen this desktop has: the Omarchy Settings panel when
+the shell answers, then voxtype's settings window (see
+[`voxtype settings`](#voxtype-settings)), then `voxtype configure` in a terminal.
+The desktop entry goes through `voxtype-configure-launcher`, which also opens a
+separately installed graphical settings desktop entry before falling back to the
+terminal. `voxtype-osd-gtk4` is an OSD, not settings. On a headless host, run
+`voxtype configure` directly in your terminal. Concurrent app-open requests are
+coalesced, and Quickshell uses idempotent `open` rather than `toggle`.
 
 ## Which OSD frontend runs
 
@@ -517,6 +520,48 @@ Display the current configuration.
 ```bash
 voxtype config
 ```
+
+### `voxtype settings`
+
+Open the graphical settings. On Omarchy this is the Settings panel. On GNOME,
+KDE, Sway and other desktops it is the settings window, which comes with the
+GTK4 window package (`voxtype-meetings-gtk4`, the same one that shows meetings
+and history). Without either, or without a display, it runs
+`voxtype configure` in the terminal instead.
+
+```bash
+voxtype settings                  # open on the Engine section
+voxtype settings --section Audio  # open on a section
+voxtype settings --setup cloud    # open the Engine section on the cloud setup
+```
+
+The window is built from the same config schema as `voxtype configure` and the
+Omarchy panel (`voxtype config schema --json`), and every change goes through
+`voxtype config set`, so all three always offer the same settings. It follows
+your desktop's light or dark theme, and every control works from the keyboard:
+Tab moves between controls, the arrow keys move through the section list, and
+typing in **Search settings** finds a setting in any section.
+
+- **Engine** opens with the Local/Cloud flipper and a tile for each setup. The
+  flipper picks the setup plain dictation uses; the tiles pick which setup the
+  page below edits, and editing one never switches to it. The cloud setup lists
+  the cloud providers this build has, says whether each has an API key, and for
+  the one in use says where voxtype looks for the key, with a command to copy.
+  The window never asks for or stores a key itself.
+- **Profiles** lists `[profiles.<name>]`. Each profile can follow the flipper,
+  use Local or Cloud, or use one engine, with its own model, language and
+  streaming. Each card says how to start the profile from its own shortcut:
+  a binding to copy on Hyprland (and the bindings that already start it), or
+  the command to add in GNOME's or KDE's keyboard shortcut settings, with a
+  button that opens them.
+- When voxtype has neither a speech model nor a cloud provider, the window
+  opens on **Set up dictation**: download the model recommended for this
+  computer, or use the cloud. **Choose later** shows every setting, and the
+  choice comes back until dictation is set up.
+- A setting marked "Applies after a restart" raises a banner when you change
+  it. **Restart voxtype** restarts the service, and never during a dictation
+  or a meeting: it says so and waits for you instead. The arrow beside a
+  setting you changed puts it back to its default (`voxtype config unset`).
 
 ### `voxtype configure`
 
