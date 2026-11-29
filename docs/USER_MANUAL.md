@@ -1933,13 +1933,14 @@ git clone https://github.com/ggerganov/whisper.cpp
 cd whisper.cpp
 
 # Build the server
-make server
+cmake -B build
+cmake --build build --target whisper-server -j
 
 # Download a model
 ./models/download-ggml-model.sh large-v3-turbo
 
 # Run the server (adjust for your GPU)
-./server -m models/ggml-large-v3-turbo.bin --host 0.0.0.0 --port 8080
+./build/bin/whisper-server -m models/ggml-large-v3-turbo.bin --host 0.0.0.0 --port 8080
 ```
 
 A stock whisper.cpp server answers on `/inference`, not on the OpenAI path `/v1/audio/transcriptions`. Either set `remote_path = "/inference"` in voxtype's config (shown below), or start the server with `--inference-path /v1/audio/transcriptions` and leave `remote_path` unset.
@@ -1948,13 +1949,13 @@ For GPU acceleration, build with CUDA, Vulkan, or Metal support:
 
 ```bash
 # CUDA (NVIDIA)
-make server GGML_CUDA=1
+cmake -B build -DGGML_CUDA=1 && cmake --build build --target whisper-server -j
 
 # Vulkan (AMD/NVIDIA/Intel)
-make server GGML_VULKAN=1
+cmake -B build -DGGML_VULKAN=1 && cmake --build build --target whisper-server -j
 
 # Metal (macOS)
-make server GGML_METAL=1
+cmake -B build -DGGML_METAL=1 && cmake --build build --target whisper-server -j
 ```
 
 ### Configuring Voxtype for Remote Transcription
