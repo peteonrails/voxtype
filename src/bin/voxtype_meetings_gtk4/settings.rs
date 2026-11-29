@@ -33,6 +33,8 @@ const APP_ID: &str = "io.voxtype.Settings";
 const CLI_ENV: &str = "VOXTYPE_SETTINGS_CLI";
 /// How long a number must stay put before it is written.
 const SPIN_SETTLE: Duration = Duration::from_millis(600);
+/// How often the window asks which setup the running voxtype uses.
+const IN_USE_POLL: Duration = Duration::from_secs(5);
 
 const CSS: &str = "
 .settings-sidebar row { padding: 6px 12px; }
@@ -223,6 +225,8 @@ struct Data {
     bindings: BTreeMap<String, Vec<Binding>>,
     hypr_lua: bool,
     daemon_running: bool,
+    /// The setup a running voxtype dictates with now, per `status`.
+    active: Option<sv::ActiveSetup>,
 }
 
 struct View {
@@ -232,6 +236,9 @@ struct View {
     pending_cloud_flip: bool,
     source_notice: String,
     copy_notice: String,
+    /// Until the first schema read: open the Engine page on the setup
+    /// dictation uses, unless the launch asked for one.
+    setup_from_source: bool,
 }
 
 struct Job {
@@ -264,6 +271,8 @@ struct App {
     banner_label: gtk4::Label,
     banner_restart: gtk4::Button,
     status: gtk4::Label,
+    /// The window header's line saying which setup dictation uses now.
+    header_in_use: gtk4::Label,
     data: RefCell<Data>,
     view: RefCell<View>,
     errors: RefCell<HashMap<String, String>>,
@@ -277,6 +286,8 @@ struct App {
     /// Bumped on every edit, so a spin button's delayed write knows it is
     /// still the latest.
     edit_serial: Cell<u64>,
+    /// Set once the first full read has drawn the window.
+    loaded: Cell<bool>,
     sections_shown: RefCell<Vec<String>>,
 }
 
@@ -497,6 +508,13 @@ impl App {
                         .and_then(Json::as_array)
                         .cloned()
                         .unwrap_or_default();
+                    let mut v = self.view.borrow_mut();
+                    if std::mem::take(&mut v.setup_from_source)
+                        && Dictation::from_schema(&schema).source == "cloud"
+                    {
+                        v.setup = SetupView::Cloud;
+                    }
+                    drop(v);
                     d.schema = Some(schema);
                     d.schema_error.clear();
                 }
@@ -520,15 +538,63 @@ impl App {
             None
         };
         self.data.borrow_mut().first_run = first_run;
+        self.read_active().await;
         if full {
             self.reload_lists().await;
         }
         self.render();
+        if full {
+            self.loaded.set(true);
+        }
+    }
+
+    /// Ask the running voxtype which setup it dictates with.
+    async fn read_active(self: &Rc<Self>) {
+        let doc = self
+            .cli
+            .json(&["status", "--format", "json", "--extended"])
+            .await;
+        let active = doc.as_ref().and_then(sv::ActiveSetup::parse);
+        self.data.borrow_mut().active = active;
+        self.render_in_use();
+    }
+
+    /// "Dictating: Cloud (ElevenLabs)" while voxtype runs, else `None`.
+    fn in_use_text(&self) -> Option<String> {
+        let d = self.data.borrow();
+        let active = d.active.as_ref()?;
+        let preset = d
+            .schema
+            .as_ref()
+            .map(|s| s.value_text("whisper.remote_provider"))
+            .unwrap_or_default();
+        Some(sv::in_use_text(active, &preset))
+    }
+
+    /// The header line. The flipper card's copy is drawn with the page.
+    fn render_in_use(&self) {
+        match self.in_use_text() {
+            Some(line) => {
+                self.header_in_use.set_text(&line);
+                self.header_in_use.set_visible(true);
+            }
+            None => self.header_in_use.set_visible(false),
+        }
     }
 
     async fn reload_lists(self: &Rc<Self>) {
         if let Some(Json::Array(list)) = self.cli.json(&["info", "engines", "--json"]).await {
             let mut d = self.data.borrow_mut();
+            let names = list
+                .iter()
+                .filter_map(|e| {
+                    Some((
+                        e.get("name")?.as_str()?.to_string(),
+                        e.get("display_name")?.as_str()?.to_string(),
+                    ))
+                })
+                .collect();
+            sv::set_engine_display_names(names);
             for e in list {
                 let Some(name) = e.get("name").and_then(Json::as_str) else {
                     continue;
@@ -1314,7 +1380,17 @@ impl App {
         head.set_hexpand(true);
         let h = heading("Dictation source");
         head.append(&h);
-        let status = text(&d.status_text(&local_title, &cloud_title));
+        let live = self.in_use_text();
+        if let Some(line) = &live {
+            // What the running voxtype uses right now, which can differ from
+            // the flipper (Cloud with nothing set up dictates locally).
+            let l = text(line);
+            l.set_widget_name("inUseNow");
+            l.add_css_class("settings-label");
+            l.set_accessible_role(gtk4::AccessibleRole::Status);
+            head.append(&l);
+        }
+        let status = text(&d.status_text(&local_title, &cloud_title, live.is_some()));
         status.set_widget_name("sourceStatus");
         status.add_css_class(if d.cloud_falls_back() {
             "settings-error"
@@ -2524,6 +2600,18 @@ fn build(app: &gtk4::Application, launch: &Launch) -> Shared {
     search.set_width_chars(26);
     search.update_property(&[Property::Label("Search settings")]);
     header.pack_end(&search);
+    let title_box = vbox(0);
+    title_box.set_valign(gtk4::Align::Center);
+    let title = gtk4::Label::new(Some("Voxtype Settings"));
+    title.add_css_class("title");
+    let header_in_use = gtk4::Label::new(None);
+    header_in_use.add_css_class("subtitle");
+    header_in_use.set_widget_name("headerInUse");
+    header_in_use.set_accessible_role(gtk4::AccessibleRole::Status);
+    header_in_use.set_visible(false);
+    title_box.append(&title);
+    title_box.append(&header_in_use);
+    header.set_title_widget(Some(&title_box));
     window.set_titlebar(Some(&header));
 
     let outer = vbox(0);
@@ -2600,6 +2688,7 @@ fn build(app: &gtk4::Application, launch: &Launch) -> Shared {
         banner_label,
         banner_restart,
         status,
+        header_in_use,
         data: RefCell::new(Data::default()),
         view: RefCell::new(View {
             section: launch.section.clone().unwrap_or_else(|| "Engine".into()),
@@ -2608,6 +2697,7 @@ fn build(app: &gtk4::Application, launch: &Launch) -> Shared {
             pending_cloud_flip: false,
             source_notice: String::new(),
             copy_notice: String::new(),
+            setup_from_source: launch.setup.is_none(),
         }),
         errors: RefCell::new(HashMap::new()),
         notices: RefCell::new(HashMap::new()),
@@ -2617,6 +2707,7 @@ fn build(app: &gtk4::Application, launch: &Launch) -> Shared {
         restart_message: RefCell::new(String::new()),
         download: RefCell::new(None),
         edit_serial: Cell::new(0),
+        loaded: Cell::new(false),
         sections_shown: RefCell::new(Vec::new()),
     });
     if launch.setup.is_some() {
@@ -2698,6 +2789,7 @@ fn smoke_report(app: &App) -> Json {
         "restart_button": app.banner_restart.is_visible(),
         "errors": app.errors.borrow().clone(),
         "notices": app.notices.borrow().clone(),
+        "header_in_use": app.header_in_use.is_visible().then(|| app.header_in_use.text().to_string()),
         "schema_error": d.schema_error,
         "status": app.status.text().to_string(),
     })
@@ -2810,6 +2902,25 @@ pub(super) fn run() -> glib::ExitCode {
             let a = app.clone();
             glib::spawn_future_local(async move { a.reload(true).await });
         }
+        {
+            // Follow the daemon starting, stopping or switching setups.
+            let a = Rc::downgrade(&app);
+            glib::timeout_add_local(IN_USE_POLL, move || {
+                let Some(a) = a.upgrade() else {
+                    return glib::ControlFlow::Break;
+                };
+                if a.window.is_visible() {
+                    glib::spawn_future_local(async move {
+                        let before = a.data.borrow().active.clone();
+                        a.read_active().await;
+                        if a.data.borrow().active != before && !a.writing.get() {
+                            a.render();
+                        }
+                    });
+                }
+                glib::ControlFlow::Continue
+            });
+        }
         if let Some(secs) = smoke {
             let (a, application) = (app.clone(), application.clone());
             let steps = std::env::var("VOXTYPE_SETTINGS_SMOKE_STEPS").unwrap_or_default();
@@ -2821,6 +2932,14 @@ pub(super) fn run() -> glib::ExitCode {
                     .map(str::to_string)
                     .collect();
                 glib::spawn_future_local(async move {
+                    // A loaded machine can take longer than the delay to read
+                    // everything: act only on the window as first drawn.
+                    for _ in 0..600 {
+                        if a2.loaded.get() {
+                            break;
+                        }
+                        glib::timeout_future(Duration::from_millis(50)).await;
+                    }
                     for step in steps {
                         smoke_act(&a2, &step);
                         // Let writes and reloads finish.

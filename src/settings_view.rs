@@ -526,11 +526,15 @@ impl Dictation {
     }
 
     /// The line under DICTATION SOURCE.
-    pub fn status_text(&self, local_title: &str, cloud_title: &str) -> String {
+    pub fn status_text(&self, local_title: &str, cloud_title: &str, live: bool) -> String {
         if self.cloud_falls_back() {
             return "Cloud is selected, but no cloud provider is set up, so dictation stays \
                     local. Pick one under Cloud setup."
                 .into();
+        }
+        // The live line above already says which setup is in use.
+        if live {
+            return "A profile can use the other setup from its own shortcut.".into();
         }
         let (using, what) = if self.source == "cloud" {
             ("Cloud", cloud_title)
@@ -558,8 +562,29 @@ impl Dictation {
     }
 }
 
+/// Engine names for people as the CLI reports them (`info engines --json`
+/// `display_name`). The window runs beside a CLI that may know engines its
+/// own build does not, so the CLI's names win; they are set once per read
+/// and every label below consults them.
+static CLI_ENGINE_NAMES: std::sync::RwLock<BTreeMap<String, String>> =
+    std::sync::RwLock::new(BTreeMap::new());
+
+/// Record the CLI's engine display names.
+pub fn set_engine_display_names(names: BTreeMap<String, String>) {
+    if let Ok(mut map) = CLI_ENGINE_NAMES.write() {
+        *map = names;
+    }
+}
+
 /// An engine's name for people.
 pub fn engine_label(name: &str) -> String {
+    if let Some(label) = CLI_ENGINE_NAMES
+        .read()
+        .ok()
+        .and_then(|m| m.get(name).filter(|l| !l.is_empty()).cloned())
+    {
+        return label;
+    }
     match name {
         "" => String::new(),
         "remote" => "OpenAI-compatible server".into(),
@@ -1233,6 +1258,63 @@ pub fn shortcut_help(desktop: Desktop, name: &str, hypr_lua: bool) -> ShortcutHe
     }
 }
 
+// ------------------------------------------------------------ in use now
+
+/// What a running voxtype dictates with right now, from
+/// `voxtype status --format json --extended`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ActiveSetup {
+    /// "local" or "cloud", as the file asks.
+    pub source: String,
+    /// The engine plain dictation runs (`remote` for Whisper remote).
+    pub engine: String,
+    /// The cloud setup's engine, empty when there is none.
+    pub cloud_engine: String,
+    /// The status's `model`.
+    pub model: String,
+}
+
+impl ActiveSetup {
+    /// `None` when the daemon is not running or the CLI reports no
+    /// `dictation` object (a voxtype from before 1.4.0) or no engine.
+    pub fn parse(doc: &Json) -> Option<Self> {
+        let stopped = |k: &str| doc.get(k).and_then(Json::as_str) == Some("stopped");
+        if stopped("alt") || stopped("class") {
+            return None;
+        }
+        let d = doc.get("dictation")?;
+        let engine = d.get("engine")?.as_str().filter(|e| !e.is_empty())?;
+        Some(ActiveSetup {
+            source: str_of(d, "source"),
+            engine: engine.to_string(),
+            cloud_engine: str_of(d, "cloud_engine"),
+            model: str_of(doc, "model"),
+        })
+    }
+}
+
+/// The line saying which setup dictation uses now, worded as the panel
+/// words it: "Dictating: Cloud (ElevenLabs)" or "Dictating: Local (Whisper
+/// small)". Cloud picked with nothing set up dictates locally, and so does
+/// the line. `remote_preset` names the Whisper remote preset, if any.
+pub fn in_use_text(active: &ActiveSetup, remote_preset: &str) -> String {
+    if active.source == "cloud" && !active.cloud_engine.is_empty() {
+        let name = if active.engine == "remote" && !remote_preset.is_empty() {
+            preset_label(remote_preset)
+        } else {
+            engine_label(&active.engine)
+        };
+        return format!("Dictating: Cloud ({name})");
+    }
+    let model = active.model.rsplit('/').next().unwrap_or_default();
+    let model = if model.is_empty() {
+        String::new()
+    } else {
+        format!(" {model}")
+    };
+    format!("Dictating: Local ({}{model})", engine_label(&active.engine))
+}
+
 // ------------------------------------------------------------ first run
 
 /// The recommended model in `voxtype setup first-run --json`.
@@ -1699,7 +1781,7 @@ mod tests {
         assert!(d.in_use(SetupView::Local));
         assert!(!d.in_use(SetupView::Cloud));
         assert!(d
-            .status_text("", "")
+            .status_text("", "", false)
             .starts_with("Cloud is selected, but no cloud"));
         assert_eq!(d.new_profile_engine(), "cloud");
 
@@ -1708,10 +1790,14 @@ mod tests {
         assert!(d.table_written);
         assert!(d.in_use(SetupView::Cloud));
         assert_eq!(
-            d.status_text("Whisper", "Soniox"),
+            d.status_text("Whisper", "Soniox", false),
             "Dictation uses Cloud (Soniox). A profile can use the other setup from its own shortcut."
         );
         assert_eq!(d.new_profile_engine(), "local");
+        assert_eq!(
+            d.status_text("Whisper", "Soniox", true),
+            "A profile can use the other setup from its own shortcut."
+        );
 
         let s = setup_schema("local", json!(null), json!(null), false);
         let d = Dictation::from_schema(&s);
@@ -1872,6 +1958,55 @@ not a grep line";
         assert_eq!(bare.download_title(), "The recommended model");
         assert_eq!(format_bytes(1_600_000_000), "1.6 GB");
         assert_eq!(format_bytes(999), "999 B");
+    }
+
+    #[test]
+    fn the_setup_in_use_comes_from_a_running_daemon() {
+        let running = json!({"alt": "idle", "model": "/m/ggml-small.bin",
+                             "dictation": {"source": "local", "engine": "whisper",
+                                           "local_engine": "whisper", "cloud_engine": null}});
+        let active = ActiveSetup::parse(&running).unwrap();
+        assert_eq!(
+            in_use_text(&active, ""),
+            "Dictating: Local (Whisper ggml-small.bin)"
+        );
+        // The CLI's own name wins over this build's (it may not know the
+        // engine at all).
+        set_engine_display_names(BTreeMap::from([(
+            "elevenlabs".to_string(),
+            "ElevenLabs".to_string(),
+        )]));
+        let cloud = json!({"alt": "idle", "model": "scribe_v2",
+                           "dictation": {"source": "cloud", "engine": "elevenlabs",
+                                         "cloud_engine": "elevenlabs"}});
+        assert_eq!(
+            in_use_text(&ActiveSetup::parse(&cloud).unwrap(), ""),
+            "Dictating: Cloud (ElevenLabs)"
+        );
+        let remote = json!({"alt": "idle", "dictation": {"source": "cloud", "engine": "remote",
+                                                         "cloud_engine": "remote"}});
+        let remote = ActiveSetup::parse(&remote).unwrap();
+        assert_eq!(in_use_text(&remote, "groq"), "Dictating: Cloud (Groq)");
+        assert_eq!(
+            in_use_text(&remote, ""),
+            "Dictating: Cloud (OpenAI-compatible server)"
+        );
+        // Cloud with nothing set up dictates locally, and says so.
+        let fallback = json!({"alt": "idle", "model": "base.en",
+                              "dictation": {"source": "cloud", "engine": "whisper",
+                                            "cloud_engine": null}});
+        assert_eq!(
+            in_use_text(&ActiveSetup::parse(&fallback).unwrap(), ""),
+            "Dictating: Local (Whisper base.en)"
+        );
+        let stopped =
+            json!({"alt": "stopped", "dictation": {"source": "local", "engine": "whisper"}});
+        assert_eq!(ActiveSetup::parse(&stopped), None);
+        assert_eq!(ActiveSetup::parse(&json!({"alt": "idle"})), None);
+        assert_eq!(
+            ActiveSetup::parse(&json!({"alt": "idle", "dictation": {"source": "local"}})),
+            None
+        );
     }
 
     #[test]

@@ -565,7 +565,11 @@ typing in **Search settings** finds a setting in any section.
 
 - **Engine** opens with the Local/Cloud flipper and a tile for each setup. The
   flipper picks the setup plain dictation uses; the tiles pick which setup the
-  page below edits, and editing one never switches to it. The cloud setup lists
+  page below edits, and editing one never switches to it. While voxtype runs,
+  the window header and the flipper say which setup dictation is using right
+  now, such as "Dictating: Cloud (ElevenLabs)" or "Dictating: Local (Whisper
+  small)". Cloud with no provider set up still dictates locally, and the line
+  says so. The cloud setup lists
   the cloud providers this build has, says whether each has an API key, and for
   the one in use says where voxtype looks for the key, with a command to copy.
   The window never asks for or stores a key itself.

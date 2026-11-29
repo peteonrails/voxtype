@@ -146,6 +146,41 @@ fn the_engine_page_shows_the_local_setup() {
     // The setup keys are drawn by the cards, not repeated as rows.
     assert!(!w.contains(&"dictation.source".to_string()));
     assert_eq!(report["banner"], serde_json::Value::Null);
+    // No voxtype runs in this home, so nothing says which setup is in use.
+    assert_eq!(report["header_in_use"], serde_json::Value::Null);
+    assert!(!w.contains(&"inUseNow".to_string()));
+}
+
+#[test]
+fn a_running_voxtype_says_which_setup_it_uses() {
+    let config = "engine = \"whisper\"\n[dictation]\nsource = \"cloud\"\n\
+                  local_engine = \"whisper\"\ncloud_engine = \"soniox\"\n";
+    let Some(home) = Home::new(59, config) else {
+        return;
+    };
+    // The real CLI, with `status` answering as a running daemon would.
+    let shim = home.dir.path().join("voxtype-running");
+    std::fs::write(
+        &shim,
+        format!(
+            "#!/bin/sh\ncase \"$*\" in *\"status --format json --extended\"*) \
+             echo '{{\"alt\":\"idle\",\"dictation\":{{\"source\":\"cloud\",\
+             \"engine\":\"soniox\",\"local_engine\":\"whisper\",\"cloud_engine\":\"soniox\"}}}}'; \
+             exit 0;; esac\nexec '{}' \"$@\"\n",
+            cli().display()
+        ),
+    )
+    .unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&shim, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let report = home.run(&shim, &[], "", "in-use");
+    assert_eq!(
+        report["header_in_use"], "Dictating: Cloud (Soniox)",
+        "{report}"
+    );
+    assert!(widgets(&report).contains(&"inUseNow".to_string()));
+    // The Engine page opens on the setup dictation uses.
+    assert_eq!(report["setup"], "cloud", "{report}");
 }
 
 #[test]
