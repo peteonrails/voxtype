@@ -1061,7 +1061,14 @@ pub fn hyprland_example(name: &str, lua: bool) -> String {
 pub fn shortcut_help(desktop: Desktop, name: &str, hypr_lua: bool) -> ShortcutHelp {
     match desktop {
         Desktop::Hyprland => ShortcutHelp {
-            text: "Add a push-to-talk binding like this to your Hyprland config:".into(),
+            text: format!(
+                "Add a push-to-talk binding like this to {}:",
+                if hypr_lua {
+                    "~/.config/hypr/bindings.lua"
+                } else {
+                    "your Hyprland config"
+                }
+            ),
             example: hyprland_example(name, hypr_lua),
             open_settings: None,
         },

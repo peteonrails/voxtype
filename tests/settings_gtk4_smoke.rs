@@ -58,8 +58,14 @@ impl Home {
         std::fs::read_to_string(self.dir.path().join("config/voxtype/config.toml")).unwrap()
     }
 
-    /// Run the window with `args`, take `steps`, and return its report.
+    /// Run the window past the first-run choice (a fresh home has no
+    /// model and no cloud setup), take `steps`, and return its report.
     fn run(&self, cli: &Path, args: &[&str], steps: &str, shot: &str) -> serde_json::Value {
+        self.run_raw(cli, args, &format!("click:firstRunLater;{steps}"), shot)
+    }
+
+    /// Run the window with `args`, take `steps`, and return its report.
+    fn run_raw(&self, cli: &Path, args: &[&str], steps: &str, shot: &str) -> serde_json::Value {
         let root = self.dir.path();
         let out = Command::new(env!("CARGO_BIN_EXE_voxtype-meetings-gtk4"))
             .arg("--settings")
@@ -201,37 +207,26 @@ fn first_run_offers_both_ways_and_can_wait() {
     let Some(home) = Home::new(55, "engine = \"whisper\"\n") else {
         return;
     };
-    // A CLI with `setup first-run` (track A), in front of the real one.
-    let shim = home.dir.path().join("voxtype-shim");
-    std::fs::write(
-        &shim,
-        format!(
-            "#!/bin/sh\ncase \"$*\" in *\"setup first-run --json\"*) \
-             echo '{{\"needs_choice\":true,\"recommended\":{{\"engine\":\"parakeet\",\
-             \"model\":\"parakeet-tdt-0.6b-v3\",\"download_bytes\":640000000}}}}'; exit 0;; esac\n\
-             exec '{}' \"$@\"\n",
-            cli().display()
-        ),
-    )
-    .unwrap();
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(&shim, std::fs::Permissions::from_mode(0o755)).unwrap();
-
-    let report = home.run(&shim, &[], "", "first-run");
+    // No model on disk and no cloud setup: the CLI's `setup first-run`
+    // says a choice is needed.
+    let report = home.run_raw(&cli(), &[], "", "first-run");
     assert_eq!(report["screen"], "first-run", "{report}");
     let w = widgets(&report);
     for name in ["firstRunDownload", "firstRunCloud", "firstRunLater"] {
         assert!(w.contains(&name.to_string()), "{name}: {w:?}");
     }
-    let later = home.run(&shim, &[], "click:firstRunLater", "first-run-later");
+    let later = home.run_raw(&cli(), &[], "click:firstRunLater", "first-run-later");
     assert_eq!(later["screen"], "settings", "{later}");
-    let cloud = home.run(&shim, &[], "click:firstRunCloud", "first-run-cloud");
+    let cloud = home.run_raw(&cli(), &[], "click:firstRunCloud", "first-run-cloud");
     assert_eq!(cloud["screen"], "settings", "{cloud}");
     assert_eq!(cloud["setup"], "cloud", "{cloud}");
-    // `--setup cloud` (the daemon's "Use the cloud") skips the choice.
-    let direct = home.run(&shim, &["--setup", "cloud"], "", "setup-cloud");
+    assert!(widgets(&cloud).contains(&"cloudPendingFlip".to_string()));
+    // `--setup cloud` (the notice's Use the cloud) skips the choice.
+    let direct = home.run_raw(&cli(), &["--setup", "cloud"], "", "setup-cloud");
     assert_eq!(direct["screen"], "settings");
     assert_eq!(direct["setup"], "cloud");
+    // Nothing was written by looking.
+    assert_eq!(home.config(), "engine = \"whisper\"\n");
 }
 
 #[test]
@@ -247,7 +242,8 @@ fn an_old_cli_without_first_run_or_setups_still_works() {
             "#!/bin/sh\ncase \"$*\" in *\"config schema --json\"*) \
              '{}' \"$@\" | python3 -c 'import json,sys; d=json.load(sys.stdin); \
              d[\"keys\"]=[k for k in d[\"keys\"] if not k[\"key\"].startswith(\"dictation.\")]; \
-             print(json.dumps(d))'; exit;; esac\nexec '{}' \"$@\"\n",
+             print(json.dumps(d))'; exit;; *\"setup first-run\"*) exit 2;; esac\n\
+             exec '{}' \"$@\"\n",
             cli().display(),
             cli().display()
         ),

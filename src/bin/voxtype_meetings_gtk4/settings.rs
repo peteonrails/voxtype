@@ -333,6 +333,10 @@ fn copy_block(app: &Shared, code: &str, what: &str) -> gtk4::Box {
     label.set_wrap(true);
     label.set_wrap_mode(gtk4::pango::WrapMode::Char);
     label.add_css_class("settings-code");
+    // A command broken mid-word must not gain a hyphen that isn't in it.
+    let attrs = gtk4::pango::AttrList::new();
+    attrs.insert(gtk4::pango::AttrInt::new_insert_hyphens(false));
+    label.set_attributes(Some(&attrs));
     let button = gtk4::Button::with_label("Copy");
     button.set_valign(gtk4::Align::Start);
     button.update_property(&[Property::Label(&format!("Copy {what}"))]);
@@ -422,9 +426,17 @@ impl App {
         glib::spawn_future_local(async move {
             let out = app.cli.run(job.args.clone(), job.stdin.clone()).await;
             if !out.ok {
-                app.errors
-                    .borrow_mut()
-                    .insert(job.tag.clone(), out.error_line());
+                let mut why = out.error_line();
+                // A voxtype from before profile editing (track A of 1.4.0).
+                if job.tag.starts_with("profiles.")
+                    && (why.contains("unknown config key")
+                        || why.contains("unrecognized subcommand"))
+                {
+                    why = "This voxtype can't edit profiles yet. Edit [profiles] in \
+                           config.toml, or update voxtype."
+                        .into();
+                }
+                app.errors.borrow_mut().insert(job.tag.clone(), why);
             }
             app.writing.set(false);
             if app.queue.borrow().is_empty() {
@@ -545,12 +557,20 @@ impl App {
         }
         if self.desktop == Desktop::Hyprland {
             let dir = hypr_dir();
-            let lua = dir.join("hyprland.lua").is_file();
+            // Omarchy configures Hyprland in Lua; backups such as
+            // bindings.lua.bak.* are neither .lua nor .conf, so skipped.
+            let lua = dir.join("bindings.lua").is_file() || dir.join("hyprland.lua").is_file();
             let grep = gio::spawn_blocking({
                 let dir = dir.clone();
                 move || {
                     Command::new("grep")
-                        .args(["-rsHn", "--", "--profile"])
+                        .args([
+                            "-rsHnE",
+                            "--include=*.lua",
+                            "--include=*.conf",
+                            "--",
+                            "--profile[ =]",
+                        ])
                         .arg(&dir)
                         .stdin(Stdio::null())
                         .output()
@@ -1633,6 +1653,18 @@ impl App {
         row.append(&add);
         create.append(&row);
         create.append(&problem);
+        // A failed create has no card of its own to show its error on.
+        for (key, error) in self.errors.borrow().iter() {
+            let name = key
+                .strip_prefix("profiles.")
+                .and_then(|rest| rest.split('.').next());
+            if name.is_some_and(|n| !schema.profiles.contains_key(n)) {
+                let l = text(error);
+                l.add_css_class("settings-error");
+                l.set_accessible_role(gtk4::AccessibleRole::Alert);
+                create.append(&l);
+            }
+        }
         page.append(&create);
 
         if schema.profiles.is_empty() {
@@ -1958,8 +1990,7 @@ impl App {
             .unwrap_or_default();
         if self.desktop == Desktop::Hyprland {
             c.append(&dim(&if bound.is_empty() {
-                "No Hyprland binding starts this profile yet. Bind a key to the command below."
-                    .to_string()
+                "No Hyprland binding starts this profile yet.".to_string()
             } else {
                 format!(
                     "Started by {}",
