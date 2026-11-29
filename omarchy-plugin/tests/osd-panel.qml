@@ -37,7 +37,7 @@ Item {
     readonly property string scenario: __SCENARIO__
     readonly property string startSection: scenario === "meeting" || scenario === "meetingold" ? "Meeting"
       : scenario === "threads" ? "Engine"
-      : (scenario === "stalebanner" ? "Audio" : "OSD")
+      : (scenario === "stalebanner" ? "Audio" : "On-screen display")
 
     Timer {
       interval: 100
@@ -200,7 +200,7 @@ Item {
       check(!offerShown(), "offer not shown on Audio")
       goTo("Engine")
       check(offerShown(), "offer shown on Engine, where model upgrades are offered")
-      goTo("OSD")
+      goTo("On-screen display")
       check(offerShown(), "offer shown again on OSD")
 
       var loads = tc.osdLoads
@@ -294,7 +294,7 @@ Item {
     function restartBannerShown() { return shown(find(panel.renderTest, "restartBanner")) }
 
     function writeStyle(name) {
-      goTo("OSD")
+      goTo("On-screen display")
       pickStyle(name)
       waitFor(function() { return tc.restartBannerShown() }, "restart banner after a write")
       goTo("Audio")

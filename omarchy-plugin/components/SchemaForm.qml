@@ -164,9 +164,9 @@ Item {
   readonly property string osdSection: {
     for (var i = 0; i < root.keys.length; i++) {
       var spec = root.keys[i]
-      if (spec && String(spec.key) === "osd.frontend") return String(spec.section || "OSD")
+      if (spec && String(spec.key) === "osd.frontend") return String(spec.section || "On-screen display")
     }
-    return "OSD"
+    return "On-screen display"
   }
 
   readonly property string engineSection: {
