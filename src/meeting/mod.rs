@@ -2204,16 +2204,26 @@ mod tests {
         let id = h.daemon.current_meeting_id().unwrap();
         let first_chunk = std::fs::read(folder.join("transcript.json")).unwrap();
         h.pair(&[(2.0, 4.0)], &[(10.0, 12.0)]).await;
+        let audio_done = h
+            .daemon
+            .audio
+            .as_mut()
+            .and_then(|r| r.take_done())
+            .expect("retained audio writer active");
         drop(h.daemon);
         // As if it died before the second chunk's transcript was saved.
         std::fs::write(folder.join("transcript.json"), &first_chunk).unwrap();
+        // Wait for the writer thread to finish draining and closing every
+        // track before recovery measures the retained audio.
+        audio_done
+            .recv_timeout(std::time::Duration::from_secs(15))
+            .expect("meeting audio writer never finished closing tracks");
         let ext = retained_audio::Encoder::detect().format().extension();
         let mic = folder.join(format!("mic.{ext}"));
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        while try_audio_secs(&mic).unwrap_or(0.0) < 55.0 {
-            assert!(std::time::Instant::now() < deadline, "audio never landed");
-            std::thread::sleep(std::time::Duration::from_millis(50));
-        }
+        assert!(
+            try_audio_secs(&mic).unwrap_or(0.0) >= 55.0,
+            "audio never landed"
+        );
 
         let storage = MeetingStorage::open(h.config.storage.clone()).unwrap();
         storage.interrupt_stale_meetings().unwrap();
