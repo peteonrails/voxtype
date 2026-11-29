@@ -1448,6 +1448,27 @@ remote_provider = "groq"
 
 `voxtype setup remote --provider groq` writes the same two lines. Provider documentation: [Groq](https://console.groq.com/docs/speech-to-text), [OpenAI](https://developers.openai.com/api/docs/guides/speech-to-text), [Together AI](https://docs.together.ai/docs/inference/transcription/overview), [Mistral](https://docs.mistral.ai/studio/audio/speech-to-text).
 
+**Listing presets for a settings UI.** `voxtype info presets` lists the presets and whether each has a key. `voxtype info presets --json` prints one object per preset, and `voxtype config schema --json` carries the same array as `remote_presets`, so a settings panel can show each as a cloud provider without hardcoding the list:
+
+| Field | Meaning |
+|-------|---------|
+| `id` | The `remote_provider` value, such as `groq` |
+| `display_name` | Name to show, such as `Mistral (Voxtral)` |
+| `location` | Always `cloud` |
+| `endpoint` | The preset's base URL |
+| `model` | Default model (used when `remote_model` is unset) |
+| `translation_model` | Model used with `translate = true`, or `null` when the preset can't translate |
+| `docs_url` | The provider's speech-to-text documentation |
+| `env_vars` | Environment variables read for the key, in order (`VOXTYPE_<PROVIDER>_API_KEY`, then the provider's own) |
+| `key_file` | The default key file, `$XDG_CONFIG_HOME/voxtype/keys/<id>` resolved to a full path |
+| `systemd_credential` | The `LoadCredential=` name, `voxtype-<id>-api-key` |
+| `credentials` | `key from <source>`, or `no usable API key: <reason>`. Never the key itself |
+| `ready` | `true` when a usable key is found |
+| `selected` | `[whisper] remote_provider` names this preset |
+| `active` | Selected, and Whisper remote mode is what transcribes now |
+
+`ready` and `credentials` answer as if the preset were selected with the rest of your config unchanged, so an explicit `remote_api_key` or `remote_api_key_file` counts for every preset. Environment variables are read in the shell that runs the command, which may differ from the voxtype service's environment.
+
 **CLI override:**
 ```bash
 voxtype --whisper-mode remote --remote-provider groq daemon

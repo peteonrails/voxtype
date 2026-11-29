@@ -3913,6 +3913,9 @@ pub fn schema_json(cfg: &Config, path: &Path, editor: &ConfigEditor) -> Json {
         )],
         "replacements": Json::Object(replacements),
         "profiles": profiles,
+        // The `whisper.remote_provider` presets, one object per preset,
+        // shaped like `voxtype info presets --json`.
+        "remote_presets": crate::setup::remote::presets_json(cfg),
     })
 }
 
@@ -4483,6 +4486,9 @@ mod tests {
         let secrets = doc["secrets"].as_array().unwrap();
         assert_eq!(secrets[0]["key"], "meeting.calendar.ics_link");
         assert_eq!(secrets[0]["label"], "Calendar (iCal link)");
+        let presets = doc["remote_presets"].as_array().unwrap();
+        let ids: Vec<&str> = presets.iter().filter_map(|p| p["id"].as_str()).collect();
+        assert_eq!(ids, crate::config::REMOTE_PROVIDER_IDS);
 
         let keys = doc["keys"].as_array().unwrap();
         assert_eq!(keys.len(), scalar_keys().count());

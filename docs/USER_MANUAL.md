@@ -1998,6 +1998,7 @@ For Groq, OpenAI, Together AI and Mistral (Voxtral), pick the provider by name a
 voxtype setup remote --list             # what each preset uses
 voxtype setup remote --provider groq    # switch Whisper to remote mode with Groq
 voxtype setup remote --status           # check the endpoint, model and key
+voxtype info presets                    # every preset, and whether its key is found
 voxtype setup remote --disable          # back to local transcription
 ```
 

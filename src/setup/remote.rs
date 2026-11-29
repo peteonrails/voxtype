@@ -7,8 +7,57 @@
 
 use std::path::PathBuf;
 
-use crate::config::{remote_provider, Config, RemoteProvider, WhisperMode, REMOTE_PROVIDERS};
+use crate::config::{
+    remote_provider, Config, RemoteProvider, TranscriptionEngine, WhisperMode, REMOTE_PROVIDERS,
+};
 use crate::config_set;
+
+/// Every preset as JSON, for `voxtype info presets --json` and the
+/// `remote_presets` array of `voxtype config schema --json`.
+pub fn presets_json(config: &Config) -> serde_json::Value {
+    serde_json::Value::Array(
+        REMOTE_PROVIDERS
+            .iter()
+            .map(|p| preset_json(p, config))
+            .collect(),
+    )
+}
+
+/// One preset as JSON. `ready` and `credentials` answer as if the preset
+/// were selected with the rest of `config` unchanged. The key itself is
+/// never included. Fields are documented under `remote_provider` in
+/// docs/CONFIGURATION.md and are only ever added to, never renamed.
+pub fn preset_json(p: &'static RemoteProvider, config: &Config) -> serde_json::Value {
+    let status = crate::transcribe::remote::preset_key_status(&config.whisper, p);
+    let selected = config
+        .whisper
+        .remote_provider
+        .as_deref()
+        .and_then(remote_provider)
+        .is_some_and(|s| s.id == p.id);
+    let active = selected
+        && config.engine == TranscriptionEngine::Whisper
+        && config.whisper.effective_mode() == WhisperMode::Remote;
+    serde_json::json!({
+        "id": p.id,
+        "display_name": p.name,
+        "location": "cloud",
+        "endpoint": p.endpoint,
+        "model": p.model,
+        "translation_model": p.translation_model,
+        "docs_url": p.docs_url,
+        "env_vars": p.key_env,
+        "key_file": crate::transcribe::remote::preset_default_key_file(p),
+        "systemd_credential": format!("voxtype-{}-api-key", p.id),
+        "credentials": match &status {
+            Ok(source) => format!("key from {source}"),
+            Err(why) => format!("no usable API key: {why}"),
+        },
+        "ready": status.is_ok(),
+        "selected": selected,
+        "active": active,
+    })
+}
 
 /// Print every preset with its endpoint, default model and key variable.
 pub fn list() {
@@ -144,4 +193,62 @@ fn print_key_instructions(p: &RemoteProvider) {
         "Create the key in your account with the provider ({}).",
         p.docs_url
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn presets_json_lists_every_preset_without_the_key() {
+        let mut config = Config {
+            engine: TranscriptionEngine::Whisper,
+            whisper: crate::config::WhisperConfig {
+                mode: Some(WhisperMode::Remote),
+                remote_provider: Some("groq".to_string()),
+                remote_api_key: Some("sk-secret-in-config".to_string()),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+
+        let doc = presets_json(&config);
+        let list = doc.as_array().unwrap();
+        assert_eq!(list.len(), REMOTE_PROVIDERS.len());
+        for entry in list {
+            for field in [
+                "id",
+                "display_name",
+                "endpoint",
+                "model",
+                "docs_url",
+                "credentials",
+                "systemd_credential",
+            ] {
+                assert!(entry[field].is_string(), "{field} in {entry}");
+            }
+            assert_eq!(entry["location"], "cloud");
+            assert!(entry["env_vars"].is_array());
+            assert!(entry["ready"].is_boolean());
+            assert!(!entry.to_string().contains("sk-secret"), "{entry}");
+        }
+        let groq = &list[0];
+        assert_eq!(groq["id"], "groq");
+        assert_eq!(groq["env_vars"][1], "GROQ_API_KEY");
+        assert_eq!(groq["ready"], true);
+        assert_eq!(groq["credentials"], "key from [whisper] remote_api_key");
+        assert_eq!(groq["selected"], true);
+        assert_eq!(groq["active"], true);
+        assert_eq!(list[1]["selected"], false);
+        assert_eq!(list[1]["active"], false);
+        assert!(
+            list[1]["translation_model"].is_null(),
+            "openai can't translate"
+        );
+
+        config.whisper.mode = Some(WhisperMode::Local);
+        let groq = preset_json(&REMOTE_PROVIDERS[0], &config);
+        assert_eq!(groq["selected"], true);
+        assert_eq!(groq["active"], false);
+    }
 }
