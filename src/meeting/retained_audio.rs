@@ -400,7 +400,7 @@ impl Writer {
 pub struct AudioRetainer {
     tx: Option<SyncSender<Msg>>,
     thread: Option<JoinHandle<()>>,
-    done: Receiver<()>,
+    done: Option<Receiver<()>>,
     format: AudioFormat,
     /// Samples per track that could not be queued and are owed as silence
     owed_silence: usize,
@@ -457,7 +457,7 @@ impl AudioRetainer {
         Ok(Self {
             tx: Some(tx),
             thread: Some(thread),
-            done,
+            done: Some(done),
             format,
             owed_silence: 0,
             pids,
@@ -508,21 +508,27 @@ impl AudioRetainer {
                 let _ = tx.send(Msg::Silence(self.owed_silence));
             }
         }
-        match self
-            .done
-            .recv_timeout(FINISH_TIMEOUT + Duration::from_secs(5))
-        {
-            Ok(()) => {
-                if let Some(thread) = self.thread.take() {
-                    let _ = thread.join();
-                }
-                true
+        let finished = self.done.as_ref().is_some_and(|done| {
+            done.recv_timeout(FINISH_TIMEOUT + Duration::from_secs(5))
+                .is_ok()
+        });
+        if finished {
+            if let Some(thread) = self.thread.take() {
+                let _ = thread.join();
             }
-            Err(_) => {
-                tracing::warn!("Meeting audio writer did not finish in time");
-                false
-            }
+            true
+        } else {
+            tracing::warn!("Meeting audio writer did not finish in time");
+            false
         }
+    }
+
+    /// Hand over the writer's completion signal so a crash-recovery test can
+    /// drop the daemon without calling `finish()` and still wait deterministically
+    /// for all encoder tracks to close.
+    #[cfg(test)]
+    pub(super) fn take_done(&mut self) -> Option<Receiver<()>> {
+        self.done.take()
     }
 
     #[cfg(test)]
