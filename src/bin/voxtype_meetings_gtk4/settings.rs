@@ -44,6 +44,7 @@ const CSS: &str = "
 .settings-label { font-weight: bold; }
 .settings-dim { opacity: 0.7; font-size: 92%; }
 .settings-error { color: @error_color; font-size: 92%; }
+.settings-urgent { color: @error_color; }
 .settings-notice { color: @warning_color; font-size: 92%; }
 .settings-card { border: 1px solid alpha(currentColor, 0.15); border-radius: 8px; padding: 14px; background-color: alpha(currentColor, 0.03); }
 .settings-card.accent { border-color: alpha(@theme_selected_bg_color, 0.6); }
@@ -246,6 +247,9 @@ struct View {
     /// Providers whose key help or settings are open.
     open_keys: std::collections::HashSet<String>,
     open_settings: std::collections::HashSet<String>,
+    /// Providers whose key help was closed by hand (the current provider
+    /// with a missing key opens it by default).
+    closed_keys: std::collections::HashSet<String>,
 }
 
 struct Job {
@@ -1454,8 +1458,10 @@ impl App {
             let l = text(line);
             l.set_widget_name("inUseNow");
             // "Not ready (...)" is a warning, not a fact.
+            // "Not ready (...)" in the urgent colour, not bold; the
+            // Dictating line bold.
             l.add_css_class(if self.not_ready() {
-                "settings-error"
+                "settings-urgent"
             } else {
                 "settings-label"
             });
@@ -1811,7 +1817,11 @@ impl App {
 
         let (key_open, settings_open) = {
             let v = self.view.borrow();
-            (v.open_keys.contains(&p.id), v.open_settings.contains(&p.id))
+            (
+                v.open_keys.contains(&p.id)
+                    || (p.configured && p.key_missing && !v.closed_keys.contains(&p.id)),
+                v.open_settings.contains(&p.id),
+            )
         };
         if !p.key_ok {
             let b = gtk4::ToggleButton::with_label(if p.key_missing { "Add key" } else { "Key" });
@@ -1824,8 +1834,10 @@ impl App {
                 let mut v = app.view.borrow_mut();
                 if b.is_active() {
                     v.open_keys.insert(id.clone());
+                    v.closed_keys.remove(&id);
                 } else {
                     v.open_keys.remove(&id);
+                    v.closed_keys.insert(id.clone());
                 }
                 drop(v);
                 let app = app.clone();
@@ -1904,19 +1916,40 @@ impl App {
             let save = gtk4::Button::with_label(if saving { "Saving" } else { "Save key" });
             save.set_widget_name(&format!("saveKey:{}", p.id));
             save.add_css_class("suggested-action");
-            save.set_sensitive(!saving);
+            // Off while the entry is empty or any key is being saved.
+            let busy = self.saving_key.borrow().is_some();
+            save.set_sensitive(false);
+            {
+                let save = save.clone();
+                entry.connect_changed(move |e| {
+                    save.set_sensitive(!busy && !e.text().trim().is_empty());
+                });
+            }
+            {
+                // Escape clears the field.
+                let keys = gtk4::EventControllerKey::new();
+                let e = entry.clone();
+                keys.connect_key_pressed(move |_, key, _, _| {
+                    if key == gdk::Key::Escape {
+                        e.set_text("");
+                        return glib::Propagation::Stop;
+                    }
+                    glib::Propagation::Proceed
+                });
+                entry.add_controller(keys);
+            }
             let submit = {
                 let (app, entry, id, tag) = (self.clone(), entry.clone(), id.clone(), tag.clone());
                 Rc::new(move || {
-                    let key = entry.text().to_string();
-                    if key.trim().is_empty() {
+                    let key = entry.text().trim().to_string();
+                    if key.is_empty() || app.saving_key.borrow().is_some() {
                         return;
                     }
                     // Out of the widget at once; it lives only in the
                     // write's stdin from here, never a command line or log.
                     entry.set_text("");
                     *app.saving_key.borrow_mut() = Some(tag.clone());
-                    app.enqueue(&tag, strings(&["keys", "set", &id]), Some(key));
+                    app.enqueue(&tag, strings(&["keys", "set", &id]), Some(key + "\n"));
                 })
             };
             {
@@ -2958,6 +2991,7 @@ fn build(app: &gtk4::Application, launch: &Launch) -> Shared {
             setup_from_source: launch.setup.is_none(),
             open_keys: Default::default(),
             open_settings: Default::default(),
+            closed_keys: Default::default(),
         }),
         errors: RefCell::new(HashMap::new()),
         notices: RefCell::new(HashMap::new()),

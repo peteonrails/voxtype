@@ -443,6 +443,9 @@ fn every_cloud_provider_is_a_row_and_a_click_switches() {
     }
     // The current provider's settings sit under its row.
     assert!(w.contains(&"soniox.region".to_string()), "{w:?}");
+    // The current provider has no key, so where it goes is already open.
+    assert!(w.contains(&"keyHelp:soniox".to_string()), "{w:?}");
+    assert!(!w.contains(&"keyHelp:elevenlabs".to_string()), "{w:?}");
 
     // A click on another row makes it the cloud setup.
     let report = home.run(
@@ -480,7 +483,8 @@ fn add_key_saves_through_keys_set_and_never_shows_the_key() {
     assert_eq!(report["errors"], serde_json::json!({}), "{report}");
     let saved =
         std::fs::read_to_string(home.dir.path().join("config/voxtype/keys/elevenlabs")).unwrap();
-    assert_eq!(saved, secret);
+    // keys set gets the trimmed key and a newline on stdin.
+    assert_eq!(saved, format!("{secret}\n"));
     // The key reached the CLI on stdin only, and the window shows none of it.
     assert!(!report.to_string().contains(secret), "{report}");
     let w = widgets(&report);
