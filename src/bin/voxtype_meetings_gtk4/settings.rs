@@ -416,6 +416,18 @@ impl App {
         self.enqueue(key, args, None);
     }
 
+    fn set_secret(self: &Rc<Self>, key: &str, value: &str) {
+        if self.cli_has("config-set-stdin") {
+            let mut args = strings(&["config", "set", key, "--stdin"]);
+            if self.cli_has("config-set-json") {
+                args.push("--json".into());
+            }
+            self.enqueue(key, args, Some(format!("{value}\n")));
+        } else {
+            self.set(key, value);
+        }
+    }
+
     fn unset(self: &Rc<Self>, key: &str) {
         let mut args = strings(&["config", "unset", key]);
         if self.cli_has("config-unset-json") {
@@ -1156,7 +1168,7 @@ impl App {
                             return;
                         }
                         e.set_text("");
-                        app.set(&key, raw.trim());
+                        app.set_secret(&key, raw.trim());
                     });
                     e.upcast()
                 } else {

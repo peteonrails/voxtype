@@ -638,7 +638,19 @@ pub(crate) async fn dispatch(
                 }
                 println!("Engine/model selection is compatible and installed");
             }
-            Some(ConfigAction::Set { key, value, json }) => {
+            Some(ConfigAction::Set {
+                key,
+                value,
+                stdin,
+                json,
+            }) => {
+                let value = if stdin {
+                    let mut buf = String::new();
+                    std::io::Read::read_to_string(&mut std::io::stdin(), &mut buf)?;
+                    buf.trim_end_matches(&['\r', '\n'][..]).to_string()
+                } else {
+                    value.unwrap_or_default()
+                };
                 run_config_set(cli.config.clone(), &key, &value, json)?;
             }
             Some(ConfigAction::Unset { key, json }) => {
