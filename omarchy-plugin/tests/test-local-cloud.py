@@ -39,6 +39,11 @@ Scenarios:
                  to the local setup and back from another section.
   setuplocal     opened with {"setup":"local"} while Cloud is in use: the
                  local setup, not the one in use; a bad name is refused.
+  profilewarning a profile put on Cloud with no cloud engine: the write
+                 works and the card shows the warning `config set --json`
+                 printed.
+  nofeatures     a CLI with [dictation] but no `cli_features`: no Profiles
+                 section, no first-run read, and no --json or --keep-source.
 
 Run inside a desktop-isolated sandbox (no WAYLAND_DISPLAY/DISPLAY, private
 XDG_RUNTIME_DIR); it refuses to run with a display in the environment.
@@ -83,6 +88,10 @@ SCENARIOS = {
     "setuplocal": {"engine": "elevenlabs", "dictation": dict(BOTH, source="cloud")},
 }
 
+SCENARIOS["profilewarning"] = {"engine": "parakeet", "dictation": {"source": "local", "local_engine": "parakeet"}}
+SCENARIOS["nofeatures"] = dict(NO_MODEL, engine="elevenlabs", dictation=dict(BOTH, source="cloud"), features=[],
+                               installed={"parakeet": [GGUF], "whisper": ["small.en"]})
+
 PAYLOADS = {"setupcloud": {"setup": "cloud"}, "setuplocal": {"setup": "local"}}
 
 SET = ["config", "set"]
@@ -110,6 +119,8 @@ EXPECTED = {
     "profileslua": [],
     "setupcloud": [],
     "setuplocal": [],
+    "profilewarning": [SET + ["profiles.meeting.engine", "cloud"]],
+    "nofeatures": [SET + ["dictation.source", "local"], ["config", "select-model", "whisper", "small.en"]],
 }
 
 # The dictation state each scenario must leave in the fake config.
@@ -146,8 +157,12 @@ o.bind("SUPER + CTRL + C", "Voxtype code (stop)", "voxtype record stop", { relea
 
 
 def writes(calls):
+    """Every write, with `--json` dropped: that it was asked for (or not) is
+    checked on its own, by json_problems."""
     out = []
     for c in calls:
+        if c[:2] in (SET, UNSET):
+            c = [a for a in c if a != "--json"]
         if c[:2] in (SET, UNSET) or c[:2] in (["config", "select-model"], ["config", "rename-profile"]):
             out.append(c)
         elif c[:2] == ["setup", "first-run"] and c != ["setup", "first-run", "--json"]:
@@ -188,6 +203,14 @@ def run(scenario, shell, evidence):
             (shots / "final-state.json").write_text(json.dumps(final, indent=2))
 
     problems = h.driver_problems(output, code, "LOCAL_CLOUD", scenario)
+    # With cli_features listing them, every set and unset asks for --json;
+    # without, none does.
+    with_json = scenario not in ("oldcli", "nofeatures")
+    for c in calls:
+        if c[:2] in (SET, UNSET) and ("--json" in c) != with_json:
+            problems.append(("missing" if with_json else "unexpected") + " --json: " + json.dumps(c))
+    if scenario == "nofeatures" and any(c[:2] == ["setup", "first-run"] for c in calls):
+        problems.append("first-run read without setup-first-run in cli_features")
     got = writes(calls)
     if got != EXPECTED[scenario]:
         problems.append("writes " + json.dumps(got) + ", expected " + json.dumps(EXPECTED[scenario]))

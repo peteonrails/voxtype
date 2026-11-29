@@ -39,11 +39,18 @@ State keys:
   first_run_script  "ok" | "fail" | "slow" for `setup first-run --download`
   first_run_pause   seconds to wait after the first progress line
   set_fail          key -> stderr: that `config set` exits 1
+  features          the schema's `cli_features` (default: all of them;
+                    none with old_cli). `config set`/`unset --json` and
+                    `--keep-source` are refused (exit 2) when not listed,
+                    like a CLI that predates them.
 """
 import json
 import os
 import sys
 import time
+
+ALL_FEATURES = ["config-set-json", "config-unset-json", "config-rename-profile", "config-rename-profile-json",
+                "profile-keys", "select-model-keep-source", "setup-first-run"]
 
 STATE = os.environ["FAKE_VOXTYPE_STATE"]
 LOG = os.environ["FAKE_VOXTYPE_LOG"]
@@ -171,6 +178,7 @@ def schema(state):
          "description": "", "restart_required": False}
         for f, kind in (("engine", "dynamic_enum"), ("model", "string"), ("language", "string"), ("streaming", "bool"))]
     return {"schema_version": 1, "voxtype_version": "1.4.0-dev", "profile_keys": doc_profile_keys,
+            "cli_features": features(state),
             "config_path": os.environ.get("FAKE_VOXTYPE_CONFIG", ""), "engine": keys[0]["value"],
             "replacements": {}, "profiles": state.get("profiles", {}), "keys": keys}
 
@@ -198,6 +206,27 @@ def engines_json(state):
                 entry["credentials"] = creds.get(name, "no usable API key: none is set (run voxtype doctor)")
         out.append(entry)
     return out
+
+
+def features(state):
+    if state.get("old_cli"):
+        return []
+    return state.get("features", ALL_FEATURES)
+
+
+def refuse(flag):
+    print("error: unexpected argument '" + flag + "' found", file=sys.stderr)
+    return 2
+
+
+def set_warning(state, key, value):
+    """The warning `config set --json` prints for this write, or None."""
+    parts = key.split(".")
+    if len(parts) == 3 and parts[0] == "profiles" and parts[2] == "engine" and value == "cloud" \
+            and not resolved(state)[2]:
+        return ("Profile '" + parts[1] + "' uses the cloud: No cloud engine is configured. Recordings with "
+                "this profile use plain dictation's setup until that is fixed.")
+    return None
 
 
 def config_set(state, key, value):
@@ -335,18 +364,28 @@ def main():
         print(json.dumps([{"name": "hud", "description": "Heads-up display"}]))
     elif args[:3] == ["status", "--format", "json"]:
         print(json.dumps({"class": "idle"}))
-    elif args[:2] == ["config", "set"] and len(args) == 4:
-        code = config_set(state, args[2], args[3])
-        if code == 0:
-            save(state)
-    elif args[:2] == ["config", "unset"] and len(args) == 3:
-        code = config_unset(state, args[2])
-        if code == 0:
-            save(state)
-    elif args[:2] == ["config", "select-model"] and len(args) >= 4:
-        if "--keep-source" in args and state.get("old_cli"):
-            print("error: unexpected argument '--keep-source' found", file=sys.stderr)
+    elif args[:2] in (["config", "set"], ["config", "unset"]):
+        as_json = "--json" in args
+        rest = [a for a in args[2:] if a != "--json"]
+        verb = args[1]
+        if as_json and "config-" + verb + "-json" not in features(state):
+            return refuse("--json")
+        if (verb == "set" and len(rest) != 2) or (verb == "unset" and len(rest) != 1):
             return 2
+        if verb == "set":
+            code = config_set(state, rest[0], rest[1])
+            warning = set_warning(state, rest[0], rest[1]) if code == 0 else None
+        else:
+            code = config_unset(state, rest[0])
+            warning = None
+        if code == 0:
+            save(state)
+            if as_json:
+                print(json.dumps({"key": rest[0], "value": rest[1] if verb == "set" else None, "path": "",
+                                  "restart_required": False, "warning": warning, "changed": True}))
+    elif args[:2] == ["config", "select-model"] and len(args) >= 4:
+        if "--keep-source" in args and "select-model-keep-source" not in features(state):
+            return refuse("--keep-source")
         code = select_model(state, args[2], args[3], "--keep-source" in args)
         save(state)
     elif args[:2] == ["config", "rename-profile"] and len(args) == 4:

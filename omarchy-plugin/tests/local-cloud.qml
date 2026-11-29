@@ -45,7 +45,9 @@ Item {
       repeat: true
       onTriggered: {
         if (!panel.opened || panel.keys.length === 0) return
-        if (tc.firstRunLoads === 0 || tc.engineLoads === 0 || tc.bindingLoads === 0) return
+        // A CLI without setup-first-run is never asked.
+        var firstRunRead = panel.cliTest.has("setup-first-run") ? tc.firstRunLoads > 0 : panel.keys.length > 0
+        if (!firstRunRead || tc.engineLoads === 0 || tc.bindingLoads === 0) return
         tc.started = true
         try {
           var s = tc.scenario
@@ -62,6 +64,8 @@ Item {
           else if (s === "firstrunlater") tc.driveFirstRunLater()
           else if (s === "setupcloud") tc.driveSetupCloud()
           else if (s === "setuplocal") tc.driveSetupLocal()
+          else if (s === "profilewarning") tc.driveProfileWarning()
+          else if (s === "nofeatures") tc.driveNoFeatures()
           else tc.check(false, "unknown scenario " + s)
         } catch (e) {
           if (tc.failure === "") tc.failure = String(e && e.message ? e.message : e)
@@ -471,6 +475,36 @@ Item {
       check(panel.setupView === "local" && !isShown("cloudSetupCard"), "local setup despite Cloud in use")
       check(panel.ipcTest.setup("sideways") === "usage: setup local|cloud", "bad name refused")
       check(panel.setupView === "local", "unchanged after a bad name")
+    }
+
+    function driveProfileWarning() {
+      panel.activeSection = "Profiles"
+      waitFor(function() { return isShown("profilesView") }, "profiles view")
+      check(byName("profileNewEngine").value === "cloud", "new profile on cloud: " + byName("profileNewEngine").value)
+      byName("profileNewName").text = "meeting"
+      press("profileAdd")
+      waitFor(function() { return byName("profile:meeting") !== null }, "meeting created")
+      waitFor(function() { return text("profileWarning:meeting").indexOf("No cloud engine is configured") !== -1 },
+              "warning shown: " + text("profileWarning:meeting"))
+      check(text("profileError:meeting") === "", "a warning, not an error")
+      shot("profile-warning")
+    }
+
+    // [dictation] but no cli_features: the parts that need newer CLI options
+    // stay out of the way.
+    function driveNoFeatures() {
+      goEngine()
+      check(panel.setupMode && !panel.profilesSupported, "setup mode without profiles")
+      check(sectionList().indexOf("Profiles") === -1, "no Profiles section: " + sectionList())
+      check(!panel.showFirstRun && panel.firstRun === null, "no first-run page")
+      click("source:local")
+      waitFor(function() { return panel.dictationSource === "local" }, "local")
+      settle()
+      panel.formTest.engineChangeRequested("whisper")
+      waitFor(function() { return byName("useModel:small.en") !== null && shown(byName("useModel:small.en")) }, "browsing whisper")
+      byName("useModel:small.en").clicked()
+      waitFor(function() { return panel.localSetupEngine === "whisper" }, "local engine whisper")
+      settle()
     }
 
     function driveFirstRunLater() {

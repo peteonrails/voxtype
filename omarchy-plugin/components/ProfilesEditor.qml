@@ -33,6 +33,11 @@ Item {
   property bool luaBindings: false
   // key -> message from the last failed write.
   property var errors: ({})
+  // key -> the warning the last write printed, such as a profile on Cloud
+  // with no cloud engine set up. The write itself worked.
+  property var warnings: ({})
+  // A CLI without `config rename-profile` gets no Rename button.
+  property bool canRename: true
   property bool busy: false
   property string copyNotice: ""
   property string copyNoticeToken: ""
@@ -80,13 +85,16 @@ Item {
       + "bindr = SUPER CTRL, V, exec, voxtype record stop"
   }
 
-  function errorFor(name) {
+  function linesFor(map, name) {
     var prefix = "profiles." + name
     var lines = []
-    for (var k in root.errors)
-      if (k === prefix || k.indexOf(prefix + ".") === 0) lines.push(String(root.errors[k]))
+    for (var k in map)
+      if ((k === prefix || k.indexOf(prefix + ".") === 0) && map[k]) lines.push(String(map[k]))
     return lines.join("\n")
   }
+
+  function errorFor(name) { return root.linesFor(root.errors, name) }
+  function warningFor(name) { return root.linesFor(root.warnings, name) }
 
   implicitHeight: column.implicitHeight
 
@@ -307,7 +315,7 @@ Item {
 
               Button {
                 objectName: "profileRename:" + card.name
-                visible: !card.confirmingDelete
+                visible: !card.confirmingDelete && root.canRename
                 text: "Rename"
                 iconText: "󰏫"
                 bordered: true
@@ -479,6 +487,17 @@ Item {
                 }
               }
             }
+          }
+
+          Text {
+            objectName: "profileWarning:" + card.name
+            visible: text !== ""
+            width: parent.width
+            text: root.warningFor(card.name)
+            color: ShellTheme.Color.foreground
+            font.family: Style.font.family
+            font.pixelSize: Style.font.caption
+            wrapMode: Text.WordWrap
           }
 
           Text {

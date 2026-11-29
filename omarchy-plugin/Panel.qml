@@ -325,6 +325,9 @@ Item {
     || root.fileValueOf("dictation.local_engine") !== "" || root.fileValueOf("dictation.cloud_engine") !== ""
   readonly property var dictationKeys: ["dictation.source", "dictation.local_engine", "dictation.cloud_engine"]
   readonly property string profilesSectionName: "Profiles"
+  // Profiles are edited through `config set profiles.<name>.<field>`, which
+  // a CLI lists as `profile-keys` in `cli_features`.
+  readonly property bool profilesSupported: root.setupMode && cli.has("profile-keys")
 
   // Which setup the Engine section edits. Set to the source by the first
   // schema read of each summon, unless the summon asked for one.
@@ -459,6 +462,8 @@ Item {
   // with restart_required false). A CLI without `profile_keys` gives none,
   // and every profile change asks for a restart, as before.
   property var profileLiveFields: []
+  // key -> the warning its last `config set --json` printed ("" for none).
+  property var writeWarnings: ({})
 
   function liveProfileFields(list) {
     var out = []
@@ -571,6 +576,9 @@ Item {
 
   // The `setup first-run --json` object, or null (a CLI without it).
   property var firstRun: null
+  // A refresh asked for the first-run state; it is read once the schema says
+  // the CLI has `setup first-run`.
+  property bool firstRunPending: false
   // "Choose later" or "Use the cloud", for this summon.
   property bool firstRunDismissed: false
   property string firstRunError: ""
@@ -646,6 +654,7 @@ Item {
     root.firstRunError = ""
     root.sourceNotice = ""
     root.copyNotice = ""
+    root.writeWarnings = ({})
     root.pendingCloudFlip = false
     root.setupViewFromSource = true
     if (payload.section !== undefined) root.activeSection = root.canonicalSection(payload.section)
@@ -688,7 +697,7 @@ Item {
     cli.fetchPluginLink()
     cli.fetchOsdStatus()
     cli.fetchMyName()
-    cli.fetchFirstRun()
+    root.firstRunPending = true
     cli.fetchBindings()
   }
 
@@ -1034,6 +1043,16 @@ Item {
     root.cliMissing = ""
     root.cliMissingSource = ""
     root.schema = next
+    // Before anything below reads it: the sections depend on profile-keys.
+    var features = []
+    if (next.cli_features && next.cli_features.length !== undefined)
+      for (var fi = 0; fi < next.cli_features.length; fi++) features.push(String(next.cli_features[fi]))
+    cli.features = features
+    if (root.firstRunPending) {
+      root.firstRunPending = false
+      if (cli.has("setup-first-run")) cli.fetchFirstRun()
+      else root.firstRun = null
+    }
     // VoxtypeCli validates the parsed JSON array before emitting it. Crossing
     // its signal(var) can wrap it as a QML sequence: length/indexing survive,
     // but Array.isArray does not. Rejecting that wrapper hides every section.
@@ -1129,9 +1148,9 @@ Item {
       out.push(section)
       // Profiles choose between the setups the Engine section defines, so
       // they sit right after it.
-      if (root.setupMode && String(spec.key) === "engine") out.push(root.profilesSectionName)
+      if (root.profilesSupported && String(spec.key) === "engine") out.push(root.profilesSectionName)
     }
-    if (root.setupMode && out.indexOf(root.profilesSectionName) === -1) out.push(root.profilesSectionName)
+    if (root.profilesSupported && out.indexOf(root.profilesSectionName) === -1) out.push(root.profilesSectionName)
     if (hasReplacements) out.push(root.replacementsSectionName)
     return out
   }
@@ -1270,6 +1289,10 @@ Item {
       root.engineInfo = info
     }
     onFirstRunLoaded: function(status) { root.firstRun = status }
+    onWriteWarning: function(key, message) {
+      root.writeWarnings = root.withEntry(root.writeWarnings, key, message)
+      if (key === "dictation.source") root.sourceNotice = message
+    }
     onFirstRunFinished: function(ok, message) {
       root.firstRunError = ok ? "" : message
       if (ok) {
@@ -1331,7 +1354,7 @@ Item {
       root.restartError = ""
       cli.fetchSchema()
       if (key === "engine") cli.fetchModels()
-      if (key.indexOf("dictation.") === 0 || key === "engine") cli.fetchFirstRun()
+      if ((key.indexOf("dictation.") === 0 || key === "engine") && cli.has("setup-first-run")) cli.fetchFirstRun()
       if (key.indexOf("osd.") === 0) cli.fetchOsdStatus()
       if (key === "osd.frontend" && root.osdFrontendSwitchPending) {
         root.osdFrontendSwitchPending = false
@@ -1813,7 +1836,7 @@ Item {
               objectName: "profilesView"
               Layout.fillWidth: true
               Layout.fillHeight: true
-              visible: root.setupMode && root.activeSection === root.profilesSectionName && root.searchText.trim() === ""
+              visible: root.profilesSupported && root.activeSection === root.profilesSectionName && root.searchText.trim() === ""
               clip: true
               ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
 
@@ -1827,6 +1850,8 @@ Item {
                 bindings: root.profileBindings
               luaBindings: cli.hyprUsesLua
                 errors: root.errors
+                warnings: root.writeWarnings
+                canRename: cli.has("config-rename-profile")
                 busy: cli.writing
                 copyNotice: root.copyNotice
                 copyNoticeToken: root.copyToken

@@ -229,6 +229,16 @@ Item {
 
   property var writeQueue: []
 
+  // `cli_features` from `config schema --json`: the newer options this CLI
+  // takes. Missing means none, and names are only ever added. The panel sets
+  // it from each schema it reads.
+  property var features: []
+  function has(feature) { return root.features.indexOf(String(feature)) !== -1 }
+
+  // A write that worked but said something worth showing: a profile on
+  // Cloud with no cloud engine set up, for one. Only with `--json`.
+  signal writeWarning(string key, string message)
+
   function enqueueWrite(op) {
     var next = []
     for (var i = 0; i < writeQueue.length; i++) {
@@ -245,12 +255,17 @@ Item {
     if (writeProc.running || writeQueue.length === 0) return
     var op = writeQueue[0]
     writeProc.activeKey = op.key
+    writeProc.activeJson = op.json === true
     writeProc.err = ""
+    writeProc.out = ""
     writeProc.launch(op.args)
   }
 
   function setKey(key, value) {
-    enqueueWrite({ key: String(key), args: [root.bin, "config", "set", String(key), formatValue(value)] })
+    var json = root.has("config-set-json")
+    var args = [root.bin, "config", "set", String(key), formatValue(value)]
+    if (json) args.push("--json")
+    enqueueWrite({ key: String(key), args: args, json: json })
   }
 
   // keepSource: make the model the local setup's without moving
@@ -258,12 +273,15 @@ Item {
   function selectModel(engine, model, language, keepSource) {
     var args = [root.bin, "config", "select-model", String(engine), String(model)]
     if (language) args.push("--language", String(language))
-    if (keepSource) args.push("--keep-source")
+    if (keepSource && root.has("select-model-keep-source")) args.push("--keep-source")
     enqueueWrite({ key: "engine", args: args })
   }
 
   function unsetKey(key) {
-    enqueueWrite({ key: String(key), args: [root.bin, "config", "unset", String(key)] })
+    var json = root.has("config-unset-json")
+    var args = [root.bin, "config", "unset", String(key)]
+    if (json) args.push("--json")
+    enqueueWrite({ key: String(key), args: args, json: json })
   }
 
   // The key path for one replacement. A spoken form with a dot ("e.g.") is
@@ -287,7 +305,14 @@ Item {
   CliProcess {
     id: writeProc
     property string activeKey: ""
+    property bool activeJson: false
     property string err: ""
+    property string out: ""
+
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: writeProc.out = String(text || "")
+    }
 
     stderr: StdioCollector {
       waitForEnd: true
@@ -297,6 +322,14 @@ Item {
       var key = writeProc.activeKey
       var message = writeProc.err
       root.writeQueue = root.writeQueue.slice(1)
+      if (exitCode === 0 && writeProc.activeJson) {
+        var warning = ""
+        try {
+          var answer = JSON.parse(writeProc.out)
+          if (answer && answer.warning) warning = String(answer.warning)
+        } catch (e) {}
+        root.writeWarning(key, warning)
+      }
       if (exitCode === 0) root.writeSucceeded(key)
       else if (exitCode === 2) root.writeFailed(key, message || "voxtype rejected that value")
       else root.writeFailed(key, message || "voxtype could not write the config file")
