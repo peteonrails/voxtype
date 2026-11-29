@@ -99,9 +99,11 @@ impl Field {
 
 const TABLE: &str = "osd";
 
-const FRONTEND_CHOICES: &[&str] = &["gtk4", "native", "quickshell"];
+const FRONTEND_CHOICES: &[&str] = &["auto", "gtk4", "native", "quickshell"];
 const PALETTE_CHOICES: &[&str] = &["auto", "omarchy", "fallback", "package", "custom"];
-const LAYOUT_CHOICES: &[&str] = &["compact", "wide", "minimal", "tile", "orb", "custom"];
+const LAYOUT_CHOICES: &[&str] = &[
+    "compact", "wide", "minimal", "pill", "shell", "tile", "orb", "custom",
+];
 const POSITION_CHOICES: &[&str] = &[
     "bottom-center",
     "top-center",
@@ -132,7 +134,7 @@ impl OsdState {
             enabled: ed.get_bool(TABLE, "enabled").unwrap_or(true),
             frontend: ed
                 .get_string(TABLE, "frontend")
-                .unwrap_or_else(|| "gtk4".to_string()),
+                .unwrap_or_else(|| "auto".to_string()),
             style: ed
                 .get_string(TABLE, "style")
                 .unwrap_or_else(|| "default".to_string()),
@@ -551,7 +553,8 @@ fn guidance_for_field(state: &OsdState) -> Vec<Line<'_>> {
         ],
         Field::Frontend => vec![
             text(
-                "The program that draws it. GTK 4 is the default. Native avoids GTK. \
+                "The program that draws it. Automatic uses Quickshell when it is \
+                 installed and you're on Wayland, else GTK 4, else Native. \
                  Quickshell supports style packages and the Omarchy palette.",
             ),
             dim("If the chosen one isn't installed, voxtype uses another it finds."),
@@ -589,8 +592,9 @@ fn guidance_for_field(state: &OsdState) -> Vec<Line<'_>> {
             dim("Automatic lets the style choose, else Omarchy."),
         ],
         Field::Layout => vec![text(
-            "Quickshell only. The card's shape: compact, wide, minimal, tile, orb, \
-             or custom for package layouts.",
+            "Quickshell only. The card's shape: compact, wide, minimal, pill (a \
+             strip with rounded ends), shell (a strip in the Omarchy Shell's \
+             style), tile, orb, or custom for package layouts.",
         )],
         Field::Position => vec![text(
             "Where on the focused screen it appears. Corners keep Margin from the edges.",
@@ -709,7 +713,7 @@ mod tests {
         ];
 
         let expected: Vec<&str> = scalar_keys()
-            .filter(|s| s.section == "OSD")
+            .filter(|s| s.section == "On-screen display")
             .map(|s| s.key)
             .filter(|k| !NOT_IN_TUI.contains(k))
             .collect();

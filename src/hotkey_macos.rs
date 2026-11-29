@@ -27,6 +27,10 @@ pub enum HotkeyEvent {
     },
     Released,
     Cancel,
+    /// The paste-last key was pressed. The rdev backend does not read
+    /// `paste_last_key` yet, so this is never sent on macOS; it exists so the
+    /// daemon's match on the Linux variant compiles here too.
+    PasteLast,
 }
 
 /// Hotkey listener trait for macOS
@@ -133,6 +137,14 @@ impl HotkeyListener for RdevHotkeyListener {
                 }
 
                 match event.event_type {
+                    // Only presses are gated: a release must still be able to
+                    // stop a recording that started while this session was active.
+                    EventType::KeyPress(key)
+                        if (key == target_key || Some(key) == cancel_key)
+                            && !hotkey_allowed(session_on_console()) =>
+                    {
+                        tracing::debug!("Ignoring hotkey: this session is not on the console");
+                    }
                     EventType::KeyPress(key) => {
                         if key == target_key {
                             let mut last = last_press_clone.lock().unwrap();
@@ -147,13 +159,11 @@ impl HotkeyListener for RdevHotkeyListener {
                             let _ = tx_clone.blocking_send(HotkeyEvent::Cancel);
                         }
                     }
-                    EventType::KeyRelease(key) => {
-                        if key == target_key {
-                            let mut last = last_release_clone.lock().unwrap();
-                            if last.elapsed() > Duration::from_millis(debounce_ms) {
-                                *last = Instant::now();
-                                let _ = tx_clone.blocking_send(HotkeyEvent::Released);
-                            }
+                    EventType::KeyRelease(key) if key == target_key => {
+                        let mut last = last_release_clone.lock().unwrap();
+                        if last.elapsed() > Duration::from_millis(debounce_ms) {
+                            *last = Instant::now();
+                            let _ = tx_clone.blocking_send(HotkeyEvent::Released);
                         }
                     }
                     _ => {}
@@ -200,6 +210,19 @@ fn parse_key_name(name: &str) -> Option<Key> {
         "F11" => Some(Key::F11),
         "F12" => Some(Key::F12),
 
+        // F13-F20: rdev 0.5.3 has no Key::F13+ variants on macOS, so keys
+        // beyond F12 arrive as Key::Unknown(keycode) using Apple's Carbon
+        // virtual keycodes (Events.h kVK_F13..kVK_F20). F21+ have no macOS
+        // virtual keycodes and stay unsupported (fall through to `None`).
+        "F13" => Some(Key::Unknown(105)),
+        "F14" => Some(Key::Unknown(107)),
+        "F15" => Some(Key::Unknown(113)),
+        "F16" => Some(Key::Unknown(106)),
+        "F17" => Some(Key::Unknown(64)),
+        "F18" => Some(Key::Unknown(79)),
+        "F19" => Some(Key::Unknown(80)),
+        "F20" => Some(Key::Unknown(90)),
+
         // Modifier keys
         "LEFTALT" | "LEFTOPT" | "LEFTOPTION" | "ALT" | "OPTION" => Some(Key::Alt),
         "RIGHTALT" | "RIGHTOPT" | "RIGHTOPTION" => Some(Key::AltGr),
@@ -231,9 +254,13 @@ fn parse_key_name(name: &str) -> Option<Key> {
         // Other
         "DELETE" => Some(Key::Delete),
         "INSERT" => Some(Key::Insert),
-        "PAUSE" => Some(Key::Pause),
-        "SCROLLLOCK" => Some(Key::ScrollLock),
-        "PRINTSCREEN" => Some(Key::PrintScreen),
+        // macOS's HID driver translates a PC keyboard's PrintScreen/ScrollLock/
+        // Pause keys into F13/F14/F15, so these alias the same F13/F14/F15
+        // Key::Unknown keycodes above rather than rdev's Key::PrintScreen/
+        // ScrollLock/Pause, which rdev never emits on macOS.
+        "PRINTSCREEN" => Some(Key::Unknown(105)),
+        "SCROLLLOCK" => Some(Key::Unknown(107)),
+        "PAUSE" => Some(Key::Unknown(113)),
         "FN" | "FUNCTION" | "GLOBE" => Some(Key::Function),
 
         // Letters (for completeness, though unusual for hotkeys)
@@ -293,6 +320,41 @@ fn is_accessibility_granted() -> bool {
     tap.is_ok()
 }
 
+/// Whether this process's login session currently owns the console, or None
+/// when there is no session info (e.g. a daemon started over SSH).
+///
+/// rdev taps keyboard events at the HID level, which sees every key press on
+/// the Mac regardless of which user is active. With fast user switching, a
+/// daemon left running in a background session would otherwise record on the
+/// active user's hotkey and type its transcription into their session.
+fn session_on_console() -> Option<bool> {
+    #[link(name = "CoreGraphics", kind = "framework")]
+    extern "C" {
+        fn CGSessionCopyCurrentDictionary() -> core_foundation::dictionary::CFDictionaryRef;
+    }
+
+    use core_foundation::base::{CFType, TCFType};
+    use core_foundation::boolean::CFBoolean;
+    use core_foundation::dictionary::CFDictionary;
+    use core_foundation::string::CFString;
+
+    let dict = unsafe { CGSessionCopyCurrentDictionary() };
+    if dict.is_null() {
+        return None;
+    }
+    let dict: CFDictionary<CFString, CFType> =
+        unsafe { CFDictionary::wrap_under_create_rule(dict) };
+    let key = CFString::from_static_string("kCGSSessionOnConsoleKey");
+    dict.find(&key)
+        .and_then(|value| value.downcast::<CFBoolean>())
+        .map(bool::from)
+}
+
+/// Act on a hotkey press unless this session is known to be in the background.
+fn hotkey_allowed(on_console: Option<bool>) -> bool {
+    on_console.unwrap_or(true)
+}
+
 /// Check if Accessibility permission is granted, prompting the user if not.
 ///
 /// Calls AXIsProcessTrustedWithOptions with kAXTrustedCheckOptionPrompt=true,
@@ -321,13 +383,57 @@ mod tests {
     use super::*;
 
     #[test]
+    fn hotkey_is_ignored_only_when_session_is_known_to_be_inactive() {
+        // Fast user switching: another user's session owns the console.
+        assert!(!hotkey_allowed(Some(false)));
+        assert!(hotkey_allowed(Some(true)));
+        // No session info (e.g. started over SSH): keep the old behaviour.
+        assert!(hotkey_allowed(None));
+    }
+
+    #[test]
+    fn session_on_console_does_not_panic() {
+        // The value depends on the machine (CI runners may have no GUI
+        // session); this only exercises the CoreGraphics call itself.
+        let _ = session_on_console();
+    }
+
+    #[test]
     fn test_parse_key_name() {
         assert_eq!(parse_key_name("F1"), Some(Key::F1));
         assert_eq!(parse_key_name("f1"), Some(Key::F1));
         assert_eq!(parse_key_name("RIGHTALT"), Some(Key::AltGr));
         assert_eq!(parse_key_name("rightoption"), Some(Key::AltGr));
         assert_eq!(parse_key_name("CMD"), Some(Key::MetaLeft));
-        assert_eq!(parse_key_name("SCROLLLOCK"), Some(Key::ScrollLock));
         assert_eq!(parse_key_name("UNKNOWN"), None);
+    }
+
+    #[test]
+    fn test_parse_key_name_f13_f20_use_apple_virtual_keycodes() {
+        // rdev 0.5.3 has no Key::F13+ variants on macOS; keys beyond F12 arrive
+        // as Key::Unknown(keycode) using Apple's Carbon virtual keycodes.
+        assert_eq!(parse_key_name("F13"), Some(Key::Unknown(105)));
+        assert_eq!(parse_key_name("f20"), Some(Key::Unknown(90)));
+        assert_eq!(parse_key_name("F14"), Some(Key::Unknown(107)));
+        assert_eq!(parse_key_name("F15"), Some(Key::Unknown(113)));
+        assert_eq!(parse_key_name("F16"), Some(Key::Unknown(106)));
+        assert_eq!(parse_key_name("F17"), Some(Key::Unknown(64)));
+        assert_eq!(parse_key_name("F18"), Some(Key::Unknown(79)));
+        assert_eq!(parse_key_name("F19"), Some(Key::Unknown(80)));
+    }
+
+    #[test]
+    fn test_parse_key_name_printscreen_scrolllock_pause_alias_macos_f_keys() {
+        // macOS's HID driver translates a PC keyboard's PrintScreen/ScrollLock/Pause
+        // into F13/F14/F15, so these names must resolve to the same keycodes.
+        assert_eq!(parse_key_name("PRINTSCREEN"), Some(Key::Unknown(105)));
+        assert_eq!(parse_key_name("SCROLLLOCK"), Some(Key::Unknown(107)));
+        assert_eq!(parse_key_name("PAUSE"), Some(Key::Unknown(113)));
+    }
+
+    #[test]
+    fn test_parse_key_name_f21_unsupported() {
+        // macOS has no virtual keycodes for F21+; these must remain unsupported.
+        assert_eq!(parse_key_name("F21"), None);
     }
 }

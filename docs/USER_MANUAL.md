@@ -1,6 +1,330 @@
 # Voxtype User Manual
 
+## Parakeet Ultra
+
+Parakeet Ultra is Moondream's post-trained Parakeet v3 checkpoint, not another
+engine. The model picker offers F16 (1,256,724,448 bytes), Q8_0 (740,363,168 bytes)
+and Q4_K_M (486,280,096 bytes). New compatible GGUF selections recommend
+`parakeet-ultra-Q8_0.gguf`. Existing explicit v3, custom and supported legacy
+ONNX/MIGraphX choices are retained. Switching back to a previously configured
+Parakeet model is not an automatic Ultra migration.
+
+Download deliberately, then choose the model in CLI, terminal or graphical settings:
+
+```sh
+voxtype setup --download --model parakeet-ultra-Q8_0.gguf
+voxtype config set parakeet.model parakeet-ultra-Q8_0.gguf
+voxtype config set engine parakeet
+```
+
+F16 and Q4_K_M use the corresponding exact filenames. GGUF support and its matching
+worker are required; ONNX-only builds retain their supported ONNX default.
+Saving settings never downloads weights. Ultra recognizes the same 25 European
+languages as v3 automatically; it does not expose a language hint, translation or
+streaming control. The tray therefore correctly shows its language as automatic
+and read-only. Upstream inference-pipeline features are not implied by the weights.
+
+Ultra downloads come from Voxtype's model mirror at `models.voxtype.io`, like
+every other model, with pinned size and SHA-256 checks. See
+[model provenance](models/parakeet-ultra.md) for where the weights originate,
+attribution and CC-BY-4.0 terms.
+
+## Handy GGUF model families
+
+The `gguf` engine exposes five cleared, checksum-pinned Q8 checkpoints through
+the same isolated transcribe.cpp worker used by Cohere and Parakeet GGUF:
+Qwen3 ASR 0.6B and 1.7B, Moonshine Streaming Small, GigaAM v3, and Nemotron
+3.5 ASR. Use `voxtype setup model` or an engine/model picker to download and
+select one; selection writes its architecture and compatible language hint
+together with the model name.
+
+These checkpoints currently run after recording stops. Native streaming is not
+implemented, even for models with “streaming” in their published name, and an
+explicit streaming request is rejected instead of silently downgraded. GigaAM
+is Russian-only. Japanese Moonshine Base and SenseVoice conversions are held
+out of public downloads until their separate license gates are cleared.
+
+## Switching Parakeet or Cohere backends
+
+The graphical and terminal model pickers offer checkpoints supported by the
+current binary. GGUF checkpoints require the matching `voxtype-gguf-worker`.
+An old ONNX model can remain in a per-engine table after switching away from
+that engine. Switching back validates the pair before saving: a compatible
+installed model is required, and nothing is downloaded automatically. In the
+terminal Engine section, choose the model before saving if the retained choice
+is incompatible. A missing model produces a download/selection requirement,
+not a successful setup or an engine-only restart.
+
+Working explicit ONNX/MIGraphX setups stay unchanged in legacy-capable builds.
+Save operations preserve unrelated settings and comments. Finish the current
+dictation or meeting before explicitly restarting to apply an engine change.
+
+## Model upgrade offers
+
+When a better replacement exists for the model you use, voxtype offers it in the
+tray menu, the Settings Engine section and the Waybar tooltip ("Model update
+available"). Nothing changes until you accept. There are two kinds of offer:
+
+| Current model | Offer |
+|---|---|
+| `parakeet-tdt-0.6b-v3`, `parakeet-tdt-0.6b-v3-int8` (ONNX) | Parakeet Ultra (recommended), or the same model as `parakeet-tdt-0.6b-v3-Q8_0.gguf` |
+| `parakeet-tdt-0.6b-v3-*.gguf` | Parakeet Ultra |
+| `parakeet-tdt-0.6b-v2`, `parakeet-tdt-0.6b-v2-int8` (ONNX) | Parakeet Ultra |
+| `cohere-transcribe-q4f16`, `-q4`, `-int8` (ONNX) | `cohere-transcribe-03-2026-Q4_K_M.gguf` |
+| `cohere-transcribe-fp16` (ONNX) | `cohere-transcribe-03-2026-Q8_0.gguf` |
+
+A format update redownloads the model you already use in the GGUF format, for
+better performance. Parakeet Ultra is a different model that covers the same 25
+European languages as Parakeet v3. Streaming setups (`[parakeet] streaming = true`
+or `parakeet-unified-en-0.6b`) get no offer, because GGUF models do not stream
+yet. Offers only appear when this build includes the GGUF runtime for the engine.
+
+From a terminal:
+
+```sh
+voxtype setup migrate                          # show offers for the current model
+voxtype setup migrate --accept parakeet-ultra  # download, verify, switch, restart
+voxtype setup migrate --decline                # keep the current model
+voxtype setup migrate --cleanup                # remove the old ONNX models' files
+voxtype setup migrate --json                   # the status object, for scripts
+```
+
+Accepting shows the download size and asks before downloading (`--yes` skips the
+question). The download is checked against its pinned sha256, then engine and
+model are switched in one validated write and a running daemon is restarted. If
+anything fails, including a cancelled download, `config.toml` is left exactly as
+it was and the offer stays available. Your old models' files are kept until
+voxtype has transcribed successfully with the new model; after that
+`voxtype setup migrate --cleanup` deletes every ONNX model of that engine from
+the models directory, not only the one you switched from.
+
+Moving to GGUF is one way. For Parakeet and Cohere, whose model lists hold both
+ONNX and GGUF checkpoints, Settings and the TUI list ONNX models only while one
+is configured, and only that one. Once you are on a GGUF model the ONNX entries
+are gone from the list. They can still be selected from the command line until
+voxtype 2.0 removes ONNX support, for example
+`voxtype config set parakeet.model parakeet-tdt-0.6b-v3`.
+
+Declining records your answer in `~/.local/state/voxtype/model_upgrade.json`,
+never in `config.toml`. The offer stays listed, marked declined, so you can
+still accept it later, and the tooltip line goes away.
+
+Models that run on ONNX Runtime also carry a notice: ONNX support is removed in
+voxtype 2.0. The notice gives the command that pins voxtype to the current
+version for your install method, for example `IgnorePkg = voxtype-bin` in
+`/etc/pacman.conf` on Arch, `sudo apt-mark hold voxtype` on Debian and Ubuntu,
+or `sudo dnf versionlock add voxtype` on Fedora.
+
 Voxtype is a push-to-talk voice-to-text tool for Linux. Optimized for Wayland, works on X11 too. This manual covers everything you need to know to use Voxtype effectively.
+
+## OSD style picker
+
+The graphical OSD section obtains its choices from `voxtype info styles --json`,
+not a hard-coded renderer enum. Installed packages include Capsule, Aura, Halo,
+Shell Line, Shell Dots and the four Showcase styles, alongside Default and Aegis
+HUD. Package values remain canonical hyphenated names; the picker displays readable
+labels. A user-installed package shadows a shipped package with the same name.
+
+Each shipped recipe also has a selectable package with the same palette, layout,
+frame and visual layers. Picking a style changes `osd.style`; screen position and
+other explicit user settings remain independent. Applying a full recipe through
+`setup osd --recipe` remains a separate operation. The local installer adds missing
+style packages/recipes without replacing existing custom packages. This does not
+implement live preview while editing settings.
+
+## Quick language selection
+
+Open the microphone menu and choose **Language**. The submenu identifies the
+configured default engine/checkpoint and checks the saved next-dictation choice.
+Known Cohere Transcribe checkpoints offer their 14 explicit language hints, not
+Auto. Known local multilingual Whisper checkpoints offer their supported language
+vocabulary and Auto; English-only checkpoints are read-only. Unknown/custom
+checkpoints, remote/CLI Whisper backends and engines without a verified hint
+control show an explanation instead of a misleading universal language list.
+
+Selecting a language saves only that engine's canonical `language` key. Comments,
+other engines, model/backend choices, profiles and Text Cleanup settings are
+preserved. The daemon consumes the change at the next idle boundary and rebuilds
+its cached transcribers, including resident workers. An in-flight utterance keeps
+its original configuration and is neither canceled nor restarted. The next model
+load can be colder after a language change. The menu updates only after successful
+save and readback; a failure keeps the prior choice and shows an explanation.
+
+This controls the configured default checkpoint, not a temporary `record --model`
+override. Other engines retain their independent hints, and profile processing is
+unchanged. Startup CLI/environment overrides still apply on a later daemon start;
+a successful explicit tray selection controls the current daemon immediately at
+its next safe boundary. Generic `config set` edits do not imply a full hot reload.
+If the file's engine/model no longer matches the daemon, the tray rejects the
+change rather than changing the wrong checkpoint.
+
+### Language from the command line
+
+`--language` and `VOXTYPE_LANGUAGE` set the language of whichever engine is
+active, with the flag winning over the variable and both winning over the
+config file:
+
+```bash
+voxtype --engine cohere --language de daemon     # sets cohere.language
+VOXTYPE_LANGUAGE=fr voxtype daemon               # sets the active engine's language
+voxtype --language en,fr daemon                  # Whisper: detect between the two
+```
+
+Whisper takes a code, `auto` or a set; Cohere one of its 14 codes; GGUF,
+SenseVoice and OpenVINO one code or `auto`; Soniox reads the value as its
+language hints. Parakeet, Moonshine, Paraformer, Dolphin and Omnilingual have no
+language setting, because their model decides, so for them the value is ignored
+with a warning, as is a value the engine cannot take (such as `auto` for
+Cohere). See [Overriding the language for any
+engine](CONFIGURATION.md#overriding-the-language-for-any-engine).
+
+For this native `ItemIsMenu=true` route, repeated-click menu toggling belongs to
+the tray host. The current Omarchy host always reopens the same menu; the local
+candidate includes a separately tested minimal host patch, not an automatic shell
+customization. An app-owned Omarchy compact panel/bar widget could instead own
+its toggle, as Superwhisper does; that alternative is not implemented here.
+Only the explicit
+**Settings** row opens the full application.
+
+## Native system tray (Linux)
+
+The tray is enabled by default and remains visible while idle. Opt out with
+`voxtype config set tray.enabled false`, then restart Voxtype when ready. It shows recording, transcribing,
+and failed-dictation states without relying on audio feedback.
+
+Clicking the icon opens a compact native menu without launching settings or closing
+the tray drawer. Choose the explicit **Settings...** gear row for the full settings
+frontend (on Omarchy, the Voxtype panel on its settings view). With meeting mode on,
+**Meetings...** under it opens the live meeting view: the Voxtype panel's meeting view on
+Omarchy, otherwise `voxtype meeting view` for voxtype's own Quickshell shell. The menu shows live status. There is one recording
+control, **Start Recording** / **Stop Recording**, and **Cancel** is available while
+recording or transcribing. Starting another recording is disabled during inference.
+The tray uses the existing daemon control protocol, not a second recording daemon.
+
+Below the dictation entries are the meeting controls. With `[meeting] enabled = true`
+the tray offers **Start Meeting**, which runs `voxtype meeting start` with the default
+title. While a meeting records, it offers **Stop Meeting** and **Pause Meeting**
+(**Resume Meeting** while paused), and shows a greyed **Finishing Meeting...** while the
+last chunks are transcribed. The entries follow meetings started anywhere, including
+`voxtype meeting start` and the detection prompt. Start Meeting is greyed out while you
+are dictating.
+
+While meeting mode is off, the tray shows **Turn on meetings...** instead. Choosing it
+runs `voxtype config set meeting.enabled true` and restarts the voxtype service so the
+setting takes effect. At most once a day on daemon start, a notification makes the same
+offer with **Turn on**, **Not now** and **No, don't ask again**; the last hides the offer
+for good and shows a greyed **Start Meeting (meeting mode is off)**. Set
+`[meeting] offer_enable = false` to turn the offer off.
+
+The **Voxtype Meetings** entry in the application launcher opens `voxtype meeting view`.
+
+The tray and desktop entry share `voxtype-configure-launcher`: it prefers the
+available integrated Quickshell frontend, then a separately installed graphical
+settings desktop entry, then the terminal TUI. The current source ships no GTK
+settings application; `voxtype-osd-gtk4` is an OSD, not settings. On a headless host,
+run `voxtype configure` directly in your terminal. Concurrent app-open requests
+are coalesced, and Quickshell uses idempotent `open` rather than `toggle`.
+
+## Which OSD frontend runs
+
+New installs use `[osd] frontend = "auto"`, which runs the Quickshell OSD where Quickshell and a Wayland session are available, GTK4 otherwise, and the native frontend as a last resort. Quickshell styles from the style picker apply only to the Quickshell OSD.
+
+```bash
+voxtype setup osd --status          # configured frontend, active frontend, and why
+voxtype setup osd --status --json   # the same for scripts and the Settings panel
+```
+
+If your config names `gtk4` or `native` and Quickshell can run, the Settings panel offers to switch, at the top of its OSD and Engine sections. **Switch** runs `voxtype setup osd --use-auto` and restarts voxtype. **Not now** runs `voxtype setup osd --dismiss-offer`, and the panel stops asking. From the command line:
+
+```bash
+voxtype setup osd --use-auto && systemctl --user restart voxtype   # switch
+voxtype setup osd --dismiss-offer                                  # keep your frontend
+```
+
+The dismissal is stored in `~/.local/state/voxtype/osd-offer.json`, not in config.toml, and `--use-auto` clears it again. If you pick a style in the panel while another OSD is in use, the panel also sets the frontend to `auto` when Quickshell is available and tells you so. If Quickshell is not available, it changes nothing and says why.
+
+A setting left unset shows "default" in the Settings panel. For example, `parakeet.threads` unset uses 4 threads.
+
+## Omarchy Settings panel
+
+The deb, rpm and AUR packages include a Settings panel for Omarchy's shell,
+installed at `/usr/share/voxtype/omarchy-plugin/io.voxtype.settings`. Nothing
+is written to your home directory at install time. The first time the voxtype
+daemon starts on Omarchy, it links the panel into
+`~/.config/omarchy/plugins/io.voxtype.settings` and enables it. Open it with
+`omarchy-shell shell toggle io.voxtype.settings '{}'`, or choose **Settings**
+in the voxtype tray menu.
+
+The link points at the packaged copy, so the panel updates with voxtype. After
+a package upgrade, restart the daemon (`systemctl --user restart voxtype`) and
+Omarchy loads the new panel without a shell restart.
+
+To link the panel by hand, or check its state:
+
+```bash
+voxtype setup omarchy
+voxtype setup omarchy --status
+```
+
+If you installed the panel earlier with `omarchy plugin add`, voxtype leaves
+that copy alone, and it does not update with voxtype. The panel offers to
+switch, or run `voxtype setup omarchy --replace`. Your copy is moved to a
+hidden backup beside it (`~/.config/omarchy/plugins/.io.voxtype.settings.backup-<time>`),
+not deleted.
+
+If you installed the panel before voxtype 1.2.1, the daemon shows a one-time
+desktop notification the first time it finds your copy, because older copies
+cannot offer the switch themselves. Newer copies show a Switch banner at the top
+of the panel. Choose **Not now** (or run `voxtype setup omarchy --dismiss-copy`)
+to stop the banner offering it for that copy. `voxtype setup omarchy --replace`
+still works later, and a new copy offers the switch again.
+
+To remove the panel, run `voxtype setup omarchy --remove` (or
+`omarchy plugin remove io.voxtype.settings`). The daemon does not add it back;
+run `voxtype setup omarchy` to get it again. To stop the daemon from linking
+the panel at all, set `[omarchy] link_settings_plugin = false` (see the
+configuration guide).
+
+When the configured Parakeet model is a `.gguf` file, the panel and
+`voxtype configure` hide **Decoder type**, which only applies to ONNX models.
+
+The engine list at the top of the Engine section only browses another engine's
+models. **Use** on an installed model of any engine switches the engine and the
+model together, so you can move between engines from the panel, for example
+from Parakeet to an Omnilingual model, or back to Parakeet Ultra after trying a
+GGUF model. From a terminal, the same switch is
+`voxtype config select-model <engine> <model>`. An engine your build of
+voxtype was compiled without lists no models to use, and `select-model`
+refuses it with the command that gets you a build that includes it.
+
+## Coding agent setup skill
+
+If you use a coding agent such as Claude Code, Codex, Gemini CLI, OpenCode,
+Cursor, GitHub Copilot or Goose, Voxtype can install a skill that teaches it to
+configure Voxtype for your machine:
+
+```bash
+voxtype setup skill
+```
+
+Then ask your agent to "set up voxtype for this machine". It inspects your
+hardware, asks which languages you dictate and whether battery life matters,
+and suggests an engine, model, GPU acceleration, thread count, memory settings
+and output mode. On an older install it also points out settings your config
+is missing that new installs get. It shows you the plan and asks before
+changing your config or running anything with `sudo`.
+
+The command installs the skill for every agent it finds: Claude Code in
+`~/.claude/skills`, and the others in `~/.agents/skills`. Use `--target claude`,
+`--target agents` or `--target all` to choose. The skill is built into the
+voxtype binary, so run `voxtype setup skill` again after upgrading.
+`voxtype setup skill --status` and `voxtype setup check` tell you when the
+installed copy is out of date, and `voxtype setup skill --remove` uninstalls it.
+
+If you edit the installed `SKILL.md`, voxtype notices. It asks before replacing
+or removing your copy, and when it can't ask (no terminal) it leaves the file
+alone. `--force` replaces it without asking. The same applies if a different
+skill already sits at that path.
 
 ## Table of Contents
 
@@ -19,6 +343,7 @@ Voxtype is a push-to-talk voice-to-text tool for Linux. Optimized for Wayland, w
 - [CLI Backend (whisper-cli)](#cli-backend-whisper-cli)
 - [Eager Processing](#eager-processing)
 - [Output Modes](#output-modes)
+- [Dictation Cleanup](#dictation-cleanup)
 - [Post-Processing with LLMs](#post-processing-with-llms)
 - [Profiles](#profiles)
 - [Voice Activity Detection](#voice-activity-detection)
@@ -34,14 +359,14 @@ Voxtype is a push-to-talk voice-to-text tool for Linux. Optimized for Wayland, w
 After installation, you need to complete the initial setup:
 
 ```bash
-# 1. Ensure you're in the input group
-groups | grep input
-
-# 2. Run the setup wizard
+# 1. Run the setup wizard
 voxtype setup --download
 
-# 3. Start voxtype
+# 2. Start voxtype
 voxtype
+
+# If something doesn't work, ask voxtype what is wrong
+voxtype doctor
 ```
 
 The setup command will:
@@ -49,6 +374,8 @@ The setup command will:
 - Verify permissions
 - Download the default Whisper model (base.en)
 - Create your configuration file
+
+Then bind `voxtype record start` and `voxtype record stop` (or `voxtype record toggle`) to a key in your compositor or desktop and set `[hotkey] enabled = false`. See [Compositor Keybindings](#compositor-keybindings). This needs no extra permissions. The built-in hotkey is the fallback for desktops without keybindings, and it needs `input` group access with a real security cost; see [The `input` group trade-off](#the-input-group-trade-off).
 
 ---
 
@@ -76,9 +403,11 @@ $ voxtype
 [INFO] Recording started...
 [INFO] Recording stopped (1.2s)
 [INFO] Transcribing...
-[INFO] Transcribed: "Hello world"
+[INFO] Transcribed 11 chars (whisper engine)
 [INFO] Typed 11 characters
 ```
+
+The log says that you dictated and how long the text was, not what you said. See [What the log contains](#what-the-log-contains) to make it show the text when you are reporting a recognition problem.
 
 ---
 
@@ -108,6 +437,8 @@ voxtype --model large-v3 transcribe interview.wav  # Use specific model
 
 Supported formats: WAV (16-bit PCM, 16kHz mono recommended)
 
+If the daemon fails to transcribe a recording, it saves the audio to `~/.local/state/voxtype/failed-audio/` and its notification and log line give the exact `voxtype transcribe` command to retry it. The 20 most recent failed recordings are kept, readable only by your user. Set `[audio] keep_failed_recordings = false` to keep none.
+
 ### `voxtype setup`
 
 Check dependencies and optionally download models.
@@ -119,6 +450,65 @@ voxtype setup model        # Interactive model selection
 voxtype setup vad          # Download the Silero VAD model
 voxtype setup onnx         # Switch between Whisper and ONNX engines
 ```
+
+### `voxtype doctor`
+
+Check everything voxtype depends on and print the fix for anything that is
+wrong. Run this first whenever something doesn't work.
+
+```bash
+voxtype doctor              # Human-readable report
+voxtype doctor --json       # Machine-readable, for scripts
+voxtype -c alt.toml doctor  # Check against another config file
+```
+
+Each line is marked `✓` (fine), `!` (works but degraded) or `✗` (broken),
+and every `!` and `✗` line is followed by a `Fix:` line with the command or
+setting that resolves it:
+
+```
+Transcription:
+  ✗ whisper model 'medium.en' is not downloaded
+      Fix: Run: voxtype setup --download --model medium.en
+```
+
+Checks follow your configuration, so features you haven't enabled are not
+checked. What is covered:
+
+| Area | Checked |
+|------|---------|
+| System | CPU instruction set compatibility |
+| Configuration | Config directory, models directory, config file |
+| Binary and GPU | The installed variant supports your engine; Vulkan, CUDA or MIGraphX runtime libraries for GPU variants |
+| Transcription | The configured engine's model (every engine, including the Whisper secondary model and the Soniox API key); the Silero model when VAD uses the Whisper backend |
+| Text cleanup | When `text.lard_disfluency` is on: the LARD model is installed and loads, and the dictation is known to be English |
+| Audio | The configured input device exists |
+| Output | A typing or clipboard tool works for your output mode; `WAYLAND_DISPLAY`/`DISPLAY` are visible to the systemd service |
+| Input | `/dev/input/event*` is readable when the built-in hotkey is on |
+| Notifications | `notify-send` and a notification server |
+| OSD | The OSD frontend that `[osd] frontend` resolves to (as `voxtype setup osd --status` reports it), and Quickshell's `qs`, when the OSD is on |
+| Meeting mode | `pactl` and `parec` when meeting loopback capture is on |
+| Service | The `voxtype.service` user unit is installed, enabled and running |
+| Coding agents | Detected coding agents (Claude Code, Codex and others) have the current voxtype-setup skill |
+
+`voxtype doctor` exits 0 when nothing failed (warnings are allowed) and 1
+when at least one check failed. The JSON form is
+`{"ok", "errors", "warnings", "checks": [{"id", "severity", "message", "fix"}]}`
+with severity `ok`, `warn` or `error`.
+
+`voxtype setup check` prints the same report under its old name and always
+exits 0.
+
+**At daemon startup** voxtype runs the quick subset of these checks (model
+files, VAD model, output tools, display environment, OSD and meeting tools),
+logs every problem, and sends one desktop notification listing the errors
+with their fixes. Model and VAD model failures are left out of that
+notification because they get their own. If the daemon restarts with the
+same problems (for example in a systemd restart loop), it does not notify
+again until the set of problems changes or a start comes up clean. Warnings
+only go to the log (`journalctl --user -u voxtype`, or
+`journalctl _SYSTEMD_USER_UNIT=voxtype.service` when
+[the user journal has no voxtype entries](TROUBLESHOOTING.md#the-user-journal-has-no-voxtype-entries)).
 
 ### `voxtype config`
 
@@ -161,28 +551,60 @@ from your terminal theme.
 A setting you changed but have not saved is marked `●`, and the status line
 counts them. **`s` saves every change and restarts voxtype**, so the daemon
 and its on-screen display use the new settings right away; there is nothing
-else to apply. If voxtype isn't running it is left stopped and uses the
-settings when it starts. When `-c/--config` points at a file other than the
-one the service reads, `s` only saves. Quitting with unsaved changes asks
-once: save, discard, or keep editing.
+else to apply. The restart is skipped when it would get in the way:
+
+- voxtype is recording, transcribing or typing a dictation, or recording a
+  meeting. The settings are saved, and the status line says so; press `s`
+  again once it's done.
+- The saved engine and model can't run (a model that isn't downloaded, for
+  example). The status line says what's wrong, and voxtype keeps running
+  with its old settings.
+- Everything you changed takes effect without one.
+- voxtype isn't running. It stays stopped and uses the settings when it
+  starts.
+- `-c/--config` points at a file other than the one the service reads. `s`
+  only saves.
+
+Quitting with unsaved changes asks once: save, discard, or keep editing.
 
 #### Pages
 
 | Page | What it covers |
 |---|---|
 | Basics | Engine, model, hotkey, hotkey mode, output, on-screen display, and anything that needs fixing |
-| Engine | The engine's model, language, threads and loading, per engine |
-| Hotkey | Built-in listener, hotkey, mode, cancel key, second model key |
-| Audio | Microphone, longest recording, pausing or lowering media, sounds |
+| Engine | The engine's model, language, threads and loading, per engine, including GGUF models |
+| Hotkey | Built-in listener, hotkey, mode, cancel key, paste-last key, second model key |
+| Audio | Microphone, longest recording, failed recordings, dead-microphone guard, pausing or lowering media, sounds |
 | Voice detection | Skipping recordings with no speech: method and sensitivity |
-| Output | Type, clipboard, paste or file; the file; Enter after; delays; post-processing |
-| Text | Spoken punctuation, "submit" to send, word replacements |
+| Output | Type, clipboard, paste or file; the file; Enter after; delays; cleanup by command or local model |
+| Text cleanup | Deterministic cleanup stages, opt-in LARD cleanup and its model, learned punctuation and casing, spoken punctuation, "submit" to send, replacements |
 | Notifications | Desktop notifications for recording start/stop and the text |
 | On-screen display | The recording overlay: frontend, style, position, size, opacity |
-| Waybar | Icon theme and per-state icons |
-| Meeting | Meeting mode, telling speakers apart, what to listen to |
+| Status | The native tray icon, Waybar's icon theme and per-state icons |
+| Meeting | Every `[meeting]` setting, grouped as in the Settings panel: general, audio, speakers, calendar, summary, action items, sharing, call detection, assistant |
+| History | Dictation history, retention and the apps it never records |
 | Advanced | Transcribing while recording, which GPU, streaming output |
 | Build | Which installed voxtype build runs, and which suits this machine |
+
+#### The Meeting and History pages
+
+The Meeting and History pages list every meeting and history setting in the
+config schema, the same list the Omarchy and Quickshell Settings panel
+shows, with the same labels and help. Meeting groups them under General,
+Audio, Speakers, Calendar, Summary, Action items, Sharing, Call detection
+and Assistant. A setting added to voxtype appears here without a TUI change.
+
+- A setting that is On or Off, or has a few fixed choices, shows them all on
+  the row; ←→ or Space changes it. A number steps within its range (←→), or
+  type it with Enter.
+- Enter types any value. An empty value, or Delete on the row, removes the
+  setting from `config.toml` so its default applies.
+- The explanation under the settings gives the setting's help, its choices
+  or range, its default and its config key.
+- The calendar link is shown only as **Set** or **Not set**, and the remote
+  summary API key the same way: set the link with
+  `voxtype meeting calendar set-ics`, and type a new API key with Enter.
+- While **Meeting mode** is off, the other Meeting rows are dimmed.
 
 #### Keyboard
 
@@ -209,9 +631,11 @@ and says why. Enter switches to the build under the cursor.
 
 When you change the engine, the TUI also picks the matching build if one
 is needed (moving from Whisper to Parakeet swaps `/usr/bin/voxtype` from a
-Whisper build to an ONNX one). The switch runs through `pkexec`, so you get
-the standard polkit password prompt, and a model you haven't downloaded yet
-downloads in the terminal before voxtype restarts.
+Whisper build to an ONNX one). An explicit Parakeet ONNX model needs an
+ONNX build; a Cohere or Parakeet GGUF model stays on the running build when
+it can run GGUF models, the Vulkan build included. The switch runs through
+`pkexec`, so you get the standard polkit password prompt, and a model you
+haven't downloaded yet downloads in the terminal before voxtype restarts.
 
 #### Compositor binding awareness
 
@@ -222,6 +646,105 @@ bindings, lists them under the settings, and suggests config-format-specific
 snippets for any standard role you haven't bound (cancel, toggle, meeting
 start/stop). Suggestions skip key combos already in use by other actions.
 
+### `voxtype history`
+
+History keeps the engine's original text, the processed text, automatic edits,
+delivery outcome and optional user correction. Failed, empty, too-short and
+cancelled dictations can be inspected too. It does not retain dictation audio.
+
+An upgrade does **not** enable history for an existing config. Newly generated
+configs enable it with 30-day retention. To choose it explicitly:
+
+```bash
+voxtype history status --json
+voxtype history enable
+voxtype history                 # recent dictations, newest first
+voxtype history --failed       # failed, cancelled and empty outcomes
+voxtype history show last
+voxtype history search invoice # searches dictations and meetings together
+voxtype history copy           # copies the most recent transcript
+```
+
+Every history command accepts `--json`. JSON is written to stdout; a failed
+operation returns a nonzero exit status. `history view --json` returns recent
+entry data without opening an interactive window. `history view --tui` opens
+the terminal reader. Enter expands the selected entry to show the original
+text, processed text and automatic edits. Press `c` to copy the selected
+dictation through the same clipboard command as `voxtype history copy`.
+Press `a` to send it again. Confirming closes the reader and restores the
+terminal before a 1.5-second delay, giving you time to switch to the target
+application. Replay uses your selected configuration's output settings;
+cancel with `n` or Escape without sending anything.
+Search with `/` to include saved meetings. Select a meeting result and press
+`o` to close the reader and open that meeting through the normal meeting-view
+command, preserving the selected configuration.
+
+Recover or correct an entry using its ID from the list, or `last`:
+
+```bash
+voxtype history paste last --delay-ms 2000
+voxtype history correct last "The corrected sentence."
+voxtype history correct last ""  # an intentional empty correction
+voxtype history delete last
+voxtype history clear --before 2026-11-01 --yes
+```
+
+`paste` sends the saved text through the normal output chain. Switch to the
+intended destination before its delay expires: without a delay, a terminal
+command can type back into that terminal. Re-sending does not add another
+dictation. Copy and paste prefer `corrected_text`, including an intentional
+empty correction, then processed text, then the engine's original text. An
+entry with no text, including one whose correction is empty, is refused with
+a nonzero exit status ("no text to copy"), and the clipboard is left as it
+was.
+Corrections preserve the original fields rather than replacing them.
+
+#### Pause and privacy
+
+```bash
+voxtype history pause   # before starting a private dictation
+voxtype history resume
+voxtype history disable
+```
+
+Enable, disable, pause and resume write the corresponding validated config key.
+The running daemon reloads history settings without a restart. Explicit daemon
+flags and environment overrides still take precedence. An invalid config edit
+does not replace the daemon's last valid settings; check the command's exit
+status rather than assuming a failed write paused history. Disabling history
+keeps existing entries.
+
+History, recordings kept after a failed transcription (`[audio]
+keep_failed_recordings`) and text that could not be delivered (`[output]
+keep_undelivered_text`) are the places dictated words are stored, each with
+its own setting. The log is not one of them: at the normal level it holds the
+length of each dictation, not the words, whether history is on, paused or
+off. See [What the log contains](#what-the-log-contains).
+
+The built-in excluded apps include KeePassXC, Bitwarden, 1Password and Proton
+Pass. An exclusion suppresses the entry when the focused app is identified at
+either end of the dictation. **Unknown focus is not a privacy guarantee:** on
+unsupported desktops, or if compositor IPC fails or times out, the app can be
+unknown and the dictation is still recorded. A password manager in a browser
+tab is identified as the browser. Pause history before sensitive dictation in
+these cases. Window titles are recorded only after opting in.
+
+The authoritative record is one private JSONL file per day in
+`$XDG_DATA_HOME/voxtype/history` (normally `~/.local/share/voxtype/history`).
+Directories are `0700`, files `0600`; days older than a week are gzipped. The
+derived, contentless search index shares the meetings `index.db` and can be
+rebuilt with `voxtype history reindex`. `history.retention_days = 0` keeps all
+days; the default removes whole days older than 30 days.
+
+Deletion rewrites the affected day atomically and removes its index entries.
+It is not secure erasure of filesystem snapshots, backups or old disk blocks.
+Use full-disk encryption for data at rest. If a SQLite reader prevents clearing
+old WAL pages, the command reports incomplete index cleanup: close history and
+meeting views, then run `voxtype history reindex` and check its exit status.
+
+See [History configuration](CONFIGURATION.md#history) for exclusions, title
+recording, retention, environment variables and CLI overrides.
+
 ### `voxtype status`
 
 Query the daemon's current state (for Waybar/Polybar integration).
@@ -230,7 +753,7 @@ Query the daemon's current state (for Waybar/Polybar integration).
 voxtype status                      # Basic status (text format)
 voxtype status --format json        # JSON output for Waybar
 voxtype status --follow             # Continuously output on state changes
-voxtype status --format json --extended  # Include model, device, backend
+voxtype status --format json --extended  # Include model, device, backend, upgrade offers
 voxtype status --format json --icon-theme nerd-font  # Use specific icon theme
 ```
 
@@ -241,7 +764,7 @@ voxtype status --format json --icon-theme nerd-font  # Use specific icon theme
 | `--format text` | Human-readable output (default) |
 | `--format json` | JSON output for status bars |
 | `--follow` | Watch for state changes and output continuously |
-| `--extended` | Include model, device, and backend in JSON output |
+| `--extended` | Include model, device, backend and `model_upgrade` in JSON output |
 | `--icon-theme THEME` | Override icon theme (emoji, nerd-font, material, etc.) |
 
 **Example JSON output with `--extended`:**
@@ -252,9 +775,22 @@ voxtype status --format json --icon-theme nerd-font  # Use specific icon theme
   "tooltip": "Voxtype ready\nModel: base.en\nDevice: default\nBackend: CPU (AVX-512)",
   "model": "base.en",
   "device": "default",
-  "backend": "CPU (AVX-512)"
+  "backend": "CPU (AVX-512)",
+  "model_upgrade": null
 }
 ```
+
+`model_upgrade` is `null` unless there is an upgrade offer, an ONNX removal
+notice or a previous model to clean up. Otherwise it holds the same object as
+`voxtype setup migrate --json`: `schema`, `current` (engine, model, format),
+`offers` (each with `id`, `kind`, `engine`, `model`, `title`, `detail`,
+`download_bytes`, `recommended` and `declined`), `removal_notice` and `cleanup`.
+While an offer is open the tooltip ends with "Model update available".
+
+For a GGUF model, `backend` describes the transcribe.cpp worker that serves it,
+for example `GGUF Vulkan (transcribe.cpp)` or `GGUF CPU (transcribe.cpp)`, rather
+than the main binary's variant. With `gguf_backend = "auto"` the Vulkan or CPU
+detail appears once the worker has loaded the model.
 
 ### `voxtype setup gpu`
 
@@ -265,6 +801,14 @@ voxtype setup gpu            # Show current backend status
 voxtype setup gpu --enable   # Switch to Vulkan GPU backend (requires sudo)
 voxtype setup gpu --disable  # Switch back to CPU backend (requires sudo)
 ```
+
+A GGUF model (Cohere or Parakeet with a `.gguf` file, or `engine = "gguf"`)
+runs in `voxtype-gguf-worker` on `<engine>.gguf_backend` rather than on the
+binary variant. For those, `voxtype setup gpu` says so and suggests
+`voxtype config set <engine>.gguf_backend vulkan` (or `cpu`). The variant
+still decides which worker runs: the Vulkan and ONNX variants ship one that can
+use Vulkan, the CPU variants one that cannot. `voxtype info accel` shows the
+backend and device the worker bound.
 
 ### `voxtype setup dms`
 
@@ -316,10 +860,22 @@ different user-owned directory. Writing outside of `$HOME` is refused
 unless `--force` is also passed.
 
 The command prints Hyprland, Sway, and River keybinding examples that
-toggle the Wave 2 engine-picker and meeting-controls panels via flag
-files under `$XDG_RUNTIME_DIR/voxtype/`. The OSD itself does not need a
+toggle the engine picker and the meeting view via flag files under
+`$XDG_RUNTIME_DIR/voxtype/`. The meeting view is the same one the Omarchy
+plugin shows (see [Live Meeting View](MEETING_MODE.md#live-meeting-view));
+it also opens when a meeting starts and on `voxtype meeting view`. The OSD itself does not need a
 keybinding; it activates automatically when the daemon enters the
 recording state.
+
+While you record, the Quickshell HUD shows a live waveform and the elapsed
+time. Near `audio.max_duration_secs` the clock turns into a countdown
+(amber, then red for the last 5 seconds), so a long dictation is not cut off
+by surprise. The engine and model serving the recording appear briefly when
+it starts. While transcribing, the waveform becomes a slow ripple. When the
+session ends, the HUD confirms the result for a moment (a check with the
+number of characters, or "No speech detected", "Transcription failed", and
+so on) before it fades out. Cancelled recordings and `--no-osd` recordings
+show no result.
 
 Quickshell also supports OSD customization through `[osd]`:
 
@@ -328,7 +884,7 @@ Quickshell also supports OSD customization through `[osd]`:
 frontend = "quickshell"
 style = "default"      # built-in style, package name, or package path
 # palette = "omarchy" # omit for auto, or force active Omarchy theme colors
-layout = "compact"    # compact, wide, minimal, tile, orb, custom
+layout = "compact"    # compact, wide, minimal, pill, shell, tile, orb, custom
 
 [osd.frame]
 background = "none"   # semantic role, literal color, or none
@@ -341,7 +897,7 @@ layers such as `shadow`, `pulse`, `bars`, `waveform`, `ring`, `meter`, `icon`,
 and `label`. Colors are
 semantic Omarchy tokens by default (`accent`, `background`, `foreground`,
 `success`, `warning`, `error`). `layout` changes the outer frame: strip-style
-layouts use `compact`, `wide`, or `minimal`, while `tile` and `orb` create
+layouts use `compact`, `wide`, `minimal`, `pill`, or `shell`, while `tile` and `orb` create
 non-strip OSD frames. `[osd.frame]` can remove or recolor the host background
 and border without changing QML. The styling system was contributed by
 [OldJobobo](https://github.com/OldJobobo)
@@ -360,7 +916,15 @@ are plain `[osd]` config presets rather than installable packages. Apply one
 with `voxtype setup osd --recipe <name>`, which writes its keys into your
 config without duplicating any that are already there and prints each
 changed key with its previous value; `--dry-run` previews the change and
-`voxtype setup osd --list` shows what's installed. Recipes resolve against
+`voxtype setup osd --list` shows what's installed. For a quiet HUD, the
+`capsule`, `shell-line`, `shell-dots`, `aura`, and `halo` recipes show only
+the state, your live voice level, and the clock; the `showcase-*` recipes
+layer more instruments. `shell-line` keeps Capsule's flowing lines, while
+`shell-dots` uses Aura's voice-assistant dots. Both follow Omarchy Shell's
+corner rounding, popup border, monospace text, and spacing instead of the
+fully rounded pill shape. Their theme background stays steady, with no
+glow or dimming between words.
+Recipes resolve against
 `~/.config/voxtype/osd-recipes/`, `~/.local/share/voxtype/osd-recipes/`, and
 `/usr/share/voxtype/osd-recipes/`, and `--recipe` also accepts a path to a
 `.toml` file. While developing a package, set
@@ -432,6 +996,8 @@ Continuous meeting transcription with chunked processing and speaker diarization
 ```bash
 voxtype meeting start                  # Start a meeting
 voxtype meeting start --title "Title"  # Start with a title
+voxtype meeting start --model large-v3-turbo --language de --url https://meet.example.com/x
+voxtype meeting start --announce       # Tell the call it is being recorded
 voxtype meeting stop                   # Stop the meeting
 voxtype meeting pause                  # Pause recording
 voxtype meeting resume                 # Resume recording
@@ -439,6 +1005,7 @@ voxtype meeting status                 # Show current meeting status
 voxtype meeting list                   # List past meetings
 voxtype meeting export latest          # Export transcript (markdown)
 voxtype meeting summarize latest       # Generate AI summary
+voxtype meeting ask latest "What did Steve say?" --last 5m  # Ask the transcript
 ```
 
 ---
@@ -481,6 +1048,15 @@ max_duration_secs = 60
 # pause_media = false
 # duck_media = false
 # duck_media_volume_percent = 70
+
+# Stop a capture that opens but delivers only exact digital silence. If no
+# sample is non-zero within the first 5 seconds, Voxtype stops the recording,
+# plays the error cue, and names the source in a notification.
+[audio.dead_input]
+# enabled = true
+# window_ms = 5000
+# threshold_dbfs = -100.0
+
 
 [whisper]
 # Model to use for transcription
@@ -547,6 +1123,17 @@ language_hints = ["en"]
 ```
 
 See [SONIOX.md](SONIOX.md) for the full reference (realtime vs async modes, performance tips with dotoold, privacy considerations).
+
+### Streaming Recovery
+
+Voxtype retains the capture while streaming. If a backend errors before delivering the dictation or does not finish after stop, it transcribes the retained audio with the configured batch backend and sends a **Dictation Recovered** notification. The default stop deadline is 30 seconds: well above Soniox's five-second drain timeout, and long enough for a slow CPU to finish the last window of local streaming transcription.
+
+```toml
+[streaming_recovery]
+enabled = true
+stop_timeout_secs = 30
+```
+
 
 ### Creating a Custom Configuration
 
@@ -699,7 +1286,7 @@ If you prefer to use your compositor's native keybindings instead of voxtype's b
 
 ### Why Use Compositor Keybindings?
 
-- **No `input` group membership required** - Voxtype's evdev-based hotkey detection requires being in the `input` group
+- **No `input` group membership required** - Voxtype's evdev-based hotkey detection requires the `input` group, which lets any program you run read every keystroke (see [The `input` group trade-off](#the-input-group-trade-off))
 - **Native feel** - Use familiar keybinding configuration patterns
 - **Modifier support** - Use any key combination your compositor supports (e.g., Super+V)
 
@@ -792,6 +1379,16 @@ enabled = false
 
 Restart the voxtype daemon after changing the config.
 
+### niri
+
+niri binds run on key press only, so use toggle mode. In `~/.config/niri/config.kdl`:
+
+```kdl
+binds {
+    Mod+V { spawn "voxtype" "record" "toggle"; }
+}
+```
+
 ### Other Compositors/Desktops
 
 For other compositors without key release support (GNOME, etc.), use toggle mode:
@@ -801,12 +1398,45 @@ For other compositors without key release support (GNOME, etc.), use toggle mode
 voxtype record toggle
 ```
 
+On GNOME, add it under **Settings > Keyboard > Keyboard Shortcuts > Custom Shortcuts**.
+
 ### Trade-offs
 
 | Approach | Pros | Cons |
 |----------|------|------|
-| Built-in hotkey (evdev) | Universal, no config needed | Requires `input` group |
-| Compositor keybindings | Native feel, no `input` group | Compositor-specific config |
+| Compositor keybindings (recommended) | Native feel, no extra permissions | Compositor-specific config; toggle only where the compositor has no key-release binds |
+| Built-in hotkey (evdev) | Works without compositor support, including X11 and the TTY | Requires `input` group membership, which lets any of your programs read every keystroke |
+
+### The `input` group trade-off
+
+Use compositor keybindings whenever your desktop has them. That covers Hyprland, Sway, River, niri, KDE Plasma and GNOME. Only fall back to the built-in evdev hotkey when nothing else can trigger voxtype, such as on X11 window managers without a key-binding tool, the Linux console, or when you need hold-to-talk on a desktop that has only press bindings.
+
+The built-in hotkey reads `/dev/input/event*` directly, which only members of the `input` group may do. Membership is not limited to voxtype: every program you run, including a compromised browser extension helper or a malicious package script, can then read every key you press, passwords included. That is why some distributions remove users from the group on purpose. Omarchy did so in 4.0.2 as hardening, so on Omarchy and other Hyprland setups use a keybinding and leave the group alone.
+
+If you decide the evdev hotkey is worth that cost on your machine, add yourself to the group, then log out and back in:
+
+```bash
+sudo usermod -aG input $USER
+```
+
+To undo it later, run `sudo gpasswd -d $USER input` and log out.
+
+### Giving dotool and ydotool access to uinput
+
+dotool and ydotool type by creating a virtual keyboard through `/dev/uinput`. Many guides grant that by adding you to the `input` group, which also lets your programs read every keystroke (see above). Writing to `/dev/uinput` only needs a narrower grant. Prefer, in order:
+
+1. A driver that needs no device access: wtype on wlroots compositors (Hyprland, Sway, River, niri), eitype on GNOME and KDE.
+2. A dedicated group that can write to `/dev/uinput` and read nothing:
+
+```bash
+sudo groupadd -f uinput
+echo 'KERNEL=="uinput", GROUP="uinput", MODE="0660", OPTIONS+="static_node=uinput"' \
+  | sudo tee /etc/udev/rules.d/99-voxtype-uinput.rules
+sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=uinput
+sudo usermod -aG uinput $USER   # then log out and back in
+```
+
+This still lets your programs type into any window, so it is not free, but they can no longer read what you type. The `99-` prefix makes the rule apply after packaged rules (dotool ships one that hands uinput to `input`).
 
 ### Modifier Key Issues
 
@@ -934,6 +1564,21 @@ Whisper is OpenAI's speech recognition model, running locally via whisper.cpp. I
 This is the recommended engine for most users.
 
 ### Parakeet
+
+On GGUF-capable builds, first selecting Parakeet uses
+`parakeet-tdt-0.6b-v3-Q8_0.gguf`; first selecting Cohere uses
+`cohere-transcribe-03-2026-Q4_K_M.gguf`. The CLI (`voxtype config set engine
+parakeet` or `cohere`), TUI, and schema-backed settings agree on these defaults.
+Download the selected model with `voxtype setup model` or
+`voxtype setup --download --model <name>`. GGUF inference requires the matching
+`voxtype-gguf-worker`, with Vulkan support for GPU use.
+
+Existing explicit ONNX models, including Parakeet MIGraphX and streaming
+configurations, remain unchanged. Selecting an engine again does not replace
+its saved model. Migrating to GGUF requires deliberately selecting a GGUF
+model; Parakeet GGUF does not support `streaming = true`. Builds without the
+corresponding GGUF feature keep the legacy model default. The initial default
+engine remains Whisper.
 
 Parakeet is NVIDIA's FastConformer-based ASR model. It offers:
 
@@ -1091,7 +1736,7 @@ model = "omnilingual-large"  # Default model
 
 ### Cohere Transcribe
 
-Cohere Transcribe is an encoder-decoder ASR model from Cohere Labs running via ONNX Runtime. It currently sits at #1 on the Open ASR Leaderboard. It offers:
+Cohere Transcribe is an encoder-decoder ASR model from Cohere Labs running via transcribe.cpp for GGUF files or ONNX Runtime for legacy model directories. It currently sits at #1 on the Open ASR Leaderboard. It offers:
 
 - Best-in-class accuracy on a wide range of audio (5.42 average WER on the leaderboard)
 - Support for 14 languages with a single model
@@ -1112,14 +1757,14 @@ engine = "cohere"
 
 [cohere]
 model = "cohere-transcribe-int8"  # Default model
-language = "en"                    # One of: ar, de, en, es, fr, hi, it, ja, ko, nl, pt, ru, tr, zh
+language = "en"                    # One of: ar, de, el, en, es, fr, it, ja, ko, nl, pl, pt, vi, zh
 # threads = 4
 # on_demand_loading = false
 ```
 
 **Supported languages:**
 
-Arabic (`ar`), German (`de`), English (`en`, default), Spanish (`es`), French (`fr`), Hindi (`hi`), Italian (`it`), Japanese (`ja`), Korean (`ko`), Dutch (`nl`), Portuguese (`pt`), Russian (`ru`), Turkish (`tr`), Mandarin Chinese (`zh`).
+Arabic (`ar`), German (`de`), Greek (`el`), English (`en`, default), Spanish (`es`), French (`fr`), Italian (`it`), Japanese (`ja`), Korean (`ko`), Dutch (`nl`), Polish (`pl`), Portuguese (`pt`), Vietnamese (`vi`), Mandarin Chinese (`zh`).
 
 **Installing:**
 
@@ -1127,7 +1772,7 @@ Arabic (`ar`), German (`de`), English (`en`, default), Spanish (`es`), French (`
 voxtype setup model      # Pick the Cohere section, confirm the size warning
 ```
 
-The download fetches five files from the `cstr/cohere-transcribe-onnx-int8` HuggingFace repository (Apache 2.0 licensed, not gated): the encoder/decoder ONNX graphs, their weight sidecars, and `tokens.txt`.
+The download fetches the encoder/decoder ONNX graphs, their weight sidecars and `tokens.txt` from Voxtype's model mirror at `models.voxtype.io`, checking each file's SHA-256. The files are mirrored from `onnx-community/cohere-transcribe-03-2026-ONNX` (Apache 2.0).
 
 ---
 
@@ -1370,6 +2015,10 @@ remote_timeout_secs = 30
 ### Using with Cloud Services (OpenAI, etc.)
 
 While this feature was built for self-hosted servers, it also works with OpenAI's hosted Whisper API and other compatible services:
+
+Use the provider's base URL. Both `https://api.openai.com` and `https://api.openai.com/v1/` work without duplicating `/v1`. For a router with an `/api` prefix, both `https://openrouter.ai/api` and `https://openrouter.ai/api/v1` produce the request path `/api/v1/audio/transcriptions`. Translation uses the matching `/audio/translations` path instead. Trailing slashes are accepted.
+
+This only selects the base URL for the audio API. It does not add support for providers or models that require `chat/completions`, nor does it accept a full custom request route such as `/inference`. If a server returns 404, check that the chosen `remote_model` and provider support the transcription or translation route, not just an OpenAI-compatible chat API.
 
 ```toml
 [whisper]
@@ -1640,13 +2289,7 @@ For eitype (recommended for GNOME/KDE):
 cargo install eitype
 ```
 
-For dotool (recommended for non-US keyboards):
-```bash
-# Install dotool (check your distribution's package manager)
-# User must be in 'input' group for uinput access
-sudo usermod -aG input $USER
-# Log out and back in for group change to take effect
-```
+For dotool (recommended for non-US keyboards), install it from your distribution's package manager, then give it write access to `/dev/uinput` through a dedicated group rather than the `input` group. See [Giving dotool and ydotool access to uinput](#giving-dotool-and-ydotool-access-to-uinput).
 
 For ydotool:
 
@@ -1695,7 +2338,7 @@ mode = "paste"
 **How it works**:
 1. Copies transcribed text to clipboard via `wl-copy`
 2. Waits briefly for clipboard to settle
-3. Simulates Ctrl+V keypress via `ydotool`
+3. Simulates the paste keystroke (Ctrl+V, or Ctrl+Shift+V in terminals; see below)
 
 **Pros**:
 - Works with any keyboard layout
@@ -1704,9 +2347,20 @@ mode = "paste"
 
 **Cons**:
 - Requires both wl-copy and ydotool
-- Won't work in applications where Ctrl+V has a different meaning (e.g., Vim command mode)
+- Won't work in applications where the paste keystroke has a different meaning (e.g., Vim command mode)
 - Overwrites clipboard contents (unless clipboard restoration is enabled)
 - No fallback behavior
+
+**Pasting into terminals**: Ctrl+V doesn't paste in a terminal. The terminal hands it to the running program as a raw `^V`, and a program like the Codex CLI reads that as "paste an image", so the dictation never shows up. When `paste_keys` is unset or set to `"auto"`, voxtype checks the focused window before each paste on Hyprland, Sway and niri, and sends Ctrl+Shift+V to terminals and Ctrl+V to everything else. On Hyprland, any window with Omarchy's `terminal` tag counts as a terminal; other windows are matched by class against a list of known terminal emulators. On other desktops `auto` sends Ctrl+V.
+
+```toml
+[output]
+mode = "paste"
+paste_keys = "auto"                  # the default when unset
+paste_keys_terminal = "ctrl+shift+v" # the default; Omarchy users can use "shift+insert"
+```
+
+An explicit `paste_keys = "shift+insert"` (the value in the shipped `/etc/voxtype/config.toml`) keeps sending that keystroke everywhere. Both settings are also available as `--paste-keys` / `--paste-keys-terminal` and `VOXTYPE_PASTE_KEYS` / `VOXTYPE_PASTE_KEYS_TERMINAL`. See [paste_keys](CONFIGURATION.md#paste_keys).
 
 **Clipboard Restoration**: By default, paste mode overwrites your clipboard with the transcribed text. If you want to preserve your clipboard contents, enable clipboard restoration:
 
@@ -1715,6 +2369,16 @@ mode = "paste"
 mode = "paste"
 restore_clipboard = true
 ```
+
+**Paste through Hyprland itself**: On Hyprland, paste mode can send the paste keystroke through Hyprland's own dispatcher instead of wtype. Use it when the paste arrives as the wrong key, for example Shift+Insert reaching an XWayland or Electron app as Shift+Escape:
+
+```toml
+[output]
+mode = "paste"
+driver_order = ["hyprland", "wtype", "eitype", "ydotool"]
+```
+
+It is off unless you add it, is skipped outside Hyprland, and needs no uinput access or `input` group. See [Hyprland-native paste](CONFIGURATION.md#hyprland-native-paste).
 
 When enabled, voxtype saves your clipboard content before pasting, then restores it after a brief delay. This works with both text and binary clipboard content (images, files) on Wayland via `wl-paste`, and with text content on X11 via `xclip`. You can also enable it from the command line with `--restore-clipboard` or the `VOXTYPE_RESTORE_CLIPBOARD=true` environment variable.
 
@@ -1730,6 +2394,8 @@ fallback_to_clipboard = true  # Falls back to clipboard if typing fails
 
 On Wayland, wtype is tried first (best CJK support), then eitype (libei protocol, works on GNOME/KDE), then dotool (supports keyboard layouts), then ydotool, then wl-copy (Wayland clipboard). On X11, xclip is available as an additional clipboard fallback.
 
+When typing falls back to the clipboard, the transcription notification is titled "Copied to clipboard, paste manually" instead of "Transcribed", and the first time it happens after the daemon starts, a notification lists each typing tool that was skipped, why, and how to fix it. If every method fails, a critical notification shows the text and saves it as a timestamped file in `~/.local/state/voxtype/undelivered/` (`$XDG_STATE_HOME`), which survives logout and keeps the newest 200. Set `[output] keep_undelivered_text = false` to save nothing and keep the text out of that notification. See [Troubleshooting](TROUBLESHOOTING.md#copied-to-clipboard-paste-manually-notification).
+
 ### Custom Driver Order
 
 You can customize the fallback order or limit which drivers are used:
@@ -1741,7 +2407,7 @@ mode = "type"
 driver_order = ["ydotool", "wtype", "clipboard"]
 ```
 
-**Available drivers:** `wtype`, `eitype`, `dotool`, `ydotool`, `clipboard` (wl-copy), `xclip` (X11)
+**Available drivers:** `wtype`, `eitype`, `dotool`, `xdotool` (X11, opt-in), `ydotool`, `clipboard` (wl-copy), `xclip` (X11), and `hyprland` (paste mode only, see below)
 
 **Examples:**
 
@@ -1956,6 +2622,220 @@ Output hooks are generic shell commands—you can use them for any compositor or
 
 ---
 
+## Dictation Cleanup
+
+Speech isn't writing. You restart sentences, stutter, say "scratch that", and pause in places a period doesn't belong. Voxtype can clean that up locally with deterministic rules, plus an optional token-classification model for engines that emit lowercase text without punctuation. No LLM is involved.
+
+New configurations created by Voxtype enable filler-word removal, sentence-break repair, and number formatting. They leave restart collapsing off because a false positive can delete words you actually said:
+
+```toml
+[text]
+filter_filler_words = true     # conservative single-syllable fillers
+punctuation_casing = false     # opt in for plain CTC engines after model setup
+collapse_restarts = false      # opt in to restarts, stutters, "scratch that"
+repair_sentence_breaks = true  # premature periods, lost question marks
+format_numbers = true          # "three thirty p m" -> "3:30 p.m."
+```
+
+These values are written only when Voxtype creates a new config. Upgrades do not add them to an existing config or change compatibility defaults for omitted keys.
+
+Each one is also a `voxtype config set` key, so you can try one at a time:
+
+```bash
+voxtype config set text.collapse_restarts true
+```
+
+The punctuation/casing stage is only used with Paraformer, Dolphin,
+Omnilingual, Parakeet CTC, and SenseVoice when its own ITN is disabled. It
+never rewrites output from engines that already provide punctuation and
+casing. Install its Apache-2.0 multilingual model before enabling it:
+
+```bash
+voxtype setup punctuation
+voxtype config set text.punctuation_casing true
+```
+
+The download is about 1.1 GB. It supports 47 languages; see the
+[configuration reference](CONFIGURATION.md#punctuation_casing) for the list.
+If the model cannot load or run, Voxtype warns and keeps the original
+transcript.
+
+### Optional trained English cleanup
+
+In `voxtype configure`, select **Text Cleanup**. The deterministic switches are
+spoken punctuation, filler removal, restart collapse, sentence-break repair and
+number formatting. Restart collapse remains off by default. **LARD disfluency
+cleanup** is a separate opt-in switch; **LARD model path** and **Dictation
+language** are independent inline fields. Enter or Space toggles a switch;
+Enter/i edits a field, Enter commits, Esc cancels, and an empty value restores
+the default (the default model location, or `auto`). `s` saves
+and `r` reverts. Arrow keys or j/k navigate; the form scrolls to keep the selected
+row visible, including replacement edit/add/delete rows. Saving unchanged cleanup
+options does not add missing keys or copy CLI/environment overrides into the file.
+Existing model selections, sibling options and TOML comments are preserved.
+The TUI's normal exit behavior can restart the daemon after saved configuration
+changes; changing a model path does not itself install a model. While the LARD
+switch is on, the form checks it as you edit: with no model at the path, or
+dictation that is not known to be English, the row reads
+`yes (model not installed)`, `yes (language not declared)` or
+`yes (language is not English)` and the help pane shows what is wrong and the
+fix. The switch still turns on. The **Dictation language** row shows what
+cleanup makes of its value, for example `auto (en, the model's only language)`,
+`auto (not known)`, or `en (unused: whisper.language is fr)`.
+Learned punctuation/casing is separate from deterministic cleanup and is disabled
+in the TUI if this client lacks the `punctuation-casing` build feature.
+
+
+In the graphical Voxtype app, the **Text Cleanup** section separates **Clean up text**
+from **LARD disfluency cleanup**. Clean up text contains independent deterministic
+stage switches. There is no master switch that resets your individual choices.
+The LARD switch only changes `text.lard_disfluency`; it does not change those
+rules, enable restart collapse, install a model, or restart the daemon. If you
+turn it on with no model installed (or with dictation that is not known to be
+English), a notice under the switch says it is not running and how to fix it;
+the notice goes away once it is fixed. **Dictation language**, under **Other
+text options**, is where you declare the language for a multilingual model. The
+separate model license is linked there and opens only when clicked. Controls
+not advertised by your executable's schema are not shown, so an older binary
+may not offer LARD yet. Punctuation/casing restoration and smart auto-submit
+remain under **Other text options**, not the deterministic cleanup group.
+
+Install the model, turn the stage on, and restart the daemon:
+
+```bash
+voxtype setup lard
+voxtype config set text.lard_disfluency true
+systemctl --user restart voxtype
+```
+
+`voxtype setup lard` downloads the 64 KB model from the Voxtype model mirror
+and installs it only if it matches the pinned checksum. If the download fails
+or the checksum does not match, the command says which and leaves any model you
+already have in place. To install without a network, pass a copy of the file:
+`voxtype setup lard --source /path/to/lard-disfluency-v1.vxdf` (the source tree
+carries one as `assets/models/lard-disfluency-v1.vxdf`). Check the result with
+`voxtype setup lard --status`, which reports both the installed file and
+whether the stage is running for your configuration. Nothing is downloaded
+unless you run that command: not at daemon start, and not when you turn the
+setting on.
+
+LARD removes words, so it only runs when Voxtype knows the dictation is
+English. Three things can tell it so, and the first one that applies decides:
+
+1. The engine's language is set to English (`whisper.language = "en"`, the
+   default for Whisper, or the `language` key of Cohere, GGUF, SenseVoice or
+   OpenVINO).
+2. The model can only write English: Whisper's `.en` models, Parakeet
+   `parakeet-tdt-0.6b-v2` and `parakeet-unified-en-0.6b`, Moonshine `base` and
+   `tiny`, `paraformer-en`. These need no setting at all.
+3. You declare it. A multilingual model that detects the language
+   automatically (Parakeet v3, Whisper on `auto`, SenseVoice on `auto`,
+   Dolphin, Omnilingual, Soniox) gives Voxtype nothing to go on, so say which
+   language you dictate in:
+
+   ```bash
+   voxtype config set text.language en
+   systemctl --user restart voxtype
+   ```
+
+`text.language` only informs text cleanup. It is not passed to the engine and
+does not change transcription. An engine language that is set to something
+else wins over it, so LARD never runs on text the engine was told to write in
+another language. If you dictate in more than one language with automatic
+detection, leave `text.language` on `auto` and LARD stays off. The full rule
+and the list of single-language models are in the
+[configuration reference](CONFIGURATION.md#language-text-cleanup).
+
+Turning the setting on without the model does not break dictation, but the
+stage does nothing until the model is installed. Voxtype tells you instead of
+skipping it quietly:
+
+- `voxtype config set text.lard_disfluency true` still writes the setting and
+  prints a `warning:` line with the fix.
+- `voxtype configure` and the graphical app mark the switch as not running.
+- `voxtype doctor` reports it as a failed check under **Text cleanup**.
+- The daemon includes it in its "Voxtype: N problems need attention"
+  notification at startup, once per boot until it is fixed.
+
+To clear it, run `voxtype setup lard` or turn the stage off with
+`voxtype config set text.lard_disfluency false`.
+
+This opt-in stage can remove a discarded phrase such as "I need a flight no"
+from "I need a flight no I need a hotel". It does not generate replacement
+words. It works one sentence at a time, so a word you say again in the next
+sentence ("an old gray owl. The owl said") is left alone, and it repairs the
+punctuation and capital around what it removes ("Hello world, hello world!"
+becomes "Hello world!"). Missing or invalid weights leave the remaining cleanup
+available.
+
+The model is licensed under [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/),
+separately from Voxtype's MIT code. It was trained on the LARD dataset
+(Passali et al., LREC 2022), which derives from the Schema-Guided Dialogue
+dataset. The [model card](https://models.voxtype.io/text/lard-disfluency-v1.MODEL_CARD.md)
+gives the attribution, provenance, evaluation and how to reproduce it; the same
+card is in the source tree as `assets/models/lard-disfluency-v1.MODEL_CARD.md`.
+See [LARD configuration](CONFIGURATION.md#lard_disfluency-and-lard_model_path)
+for CLI/environment overrides and finalized-streaming behavior.
+
+### What each stage does
+
+**Restarts and retractions** (`collapse_restarts`). When you interrupt yourself and start over, the engine usually puts a period where you paused:
+
+```text
+so the independent tool. The independent booking tool costs $25 a month
+  -> so the independent booking tool costs $25 a month
+```
+
+Stutters ("the the the") collapse, and an explicit retraction drops the clause before it:
+
+```text
+I think we should ship it on Tuesday. Scratch that. We should ship it on Wednesday.
+  -> We should ship it on Wednesday.
+```
+
+The recognised retractions are "scratch that", "strike that", "I'm sorry", "I mean", "I meant to say" and "or rather".
+
+**Sentence breaks** (`repair_sentence_breaks`). Some engines, mostly Whisper, sometimes end a sentence and then carry on in lower case. A period followed by a lower-case word is the engine contradicting itself, so voxtype rejoins the fragment. A sentence that opens with a question word and inverts its subject gets its question mark back:
+
+```text
+what are the other phases? we have here.
+  -> what are the other phases we have here?
+```
+
+Parakeet and Cohere capitalize after every mark they write, and they only write one where your voice ended a sentence. A pause on its own does not do it: Parakeet keeps a sentence together across a pause of several seconds. If you drop your voice as if you were finishing a sentence, those engines write a full stop, and this setting leaves it alone.
+
+**Numbers, times and money** (`format_numbers`). Dictated quantities become written ones:
+
+```text
+it will cost twenty five dollars a month  ->  it will cost $25 a month
+meet me at three thirty p m               ->  meet me at 3:30 p.m.
+```
+
+It only touches sentences that are about a quantity, so "one of the things we need" stays prose. Engines that already write digits, like Parakeet, leave it less to do.
+
+### Why restart collapsing stays opt-in
+
+A false-positive restart deletes words you said. That's worse than leaving a disfluency in place, so `collapse_restarts` remains a choice even for new installations. Sentence repair and number formatting use narrower guards: ordinary sentence boundaries, prose-heavy number words, abbreviations, decimals, and lower-case proper nouns are left alone.
+
+### Order and your own rules
+
+Cleanup runs in this order: filler words, spoken punctuation, restarts, punctuation/casing when applicable, sentence breaks, numbers, then your `replacements`. Your own rules always get the last word. `[output.post_process]` runs after all of it.
+
+### Seeing what changed
+
+When cleanup or post-processing changed a transcription, the notification shows the edits, with deletions struck through, and an "✎ N edits" title. If you'd rather see the plain text, for example because an LLM `post_process` rewrites whole sentences and the diff gets long:
+
+```toml
+[output.notification]
+show_edits = false
+```
+
+Every release build includes `format_numbers`. If you build voxtype yourself with `--no-default-features`, add `--features itn` back, or voxtype logs a warning at startup and leaves numbers as spoken.
+
+See [CONFIGURATION.md](CONFIGURATION.md#text) for every option.
+
+---
+
 ## Post-Processing with LLMs
 
 Voxtype can pipe transcriptions through an external command before output, enabling integration with local LLMs for text cleanup, grammar correction, and filler word removal.
@@ -1987,6 +2867,50 @@ Add an `[output.post_process]` section to your config:
 command = "ollama run llama3.2:1b 'Clean up this dictation. Fix grammar, remove filler words. Output only the cleaned text:'"
 timeout_ms = 30000  # 30 second timeout (generous for LLM)
 ```
+
+### Cleanup with Omarchy's Local Model or an OpenAI-Compatible Server
+
+Instead of a command, a chat model can do the cleanup directly. On Omarchy, voxtype can use the text model Omarchy runs on your machine (`omarchy models`):
+
+```toml
+[output.post_process]
+backend = "omarchy"   # or "openai" with url, model and api_key_file
+timeout_ms = 15000
+```
+
+**This adds roughly 2 to 6 seconds to every dictation**, because the text is typed only once the model has answered. It is off unless you choose it, and it is separate from the meeting summary model. Voxtype never starts a model: with none running, or on a timeout or any error, the original text is typed and a notification says what happened. The daemon log repeats the latency warning when it starts with a model backend on. Meeting transcripts are never sent through it. `backend = "openai"` works the same with llama-server, LM Studio, vLLM or Ollama's `/v1`:
+
+```toml
+[output.post_process]
+backend = "openai"
+url = "http://127.0.0.1:8080/v1"
+model = "qwen3-4b"
+```
+
+The model gets a built-in prompt that fixes errors and keeps your wording; `prompt` replaces it. See [CONFIGURATION.md](CONFIGURATION.md#outputpost_process) for every option, and `voxtype --help` for the `--post-process-*` flags. If all you want is fewer fillers, LARD does that in milliseconds without a model (see [Dictation Cleanup](#dictation-cleanup)).
+
+To keep an LLM from replacing the whole transcript, enable the edit-list
+contract and ask your script to return only JSON edits:
+
+```toml
+[output.post_process]
+command = "~/.config/voxtype/llm-edit-list.sh"
+edit_list = true
+```
+
+The command must return an array like this:
+
+```json
+[
+  {"find":"It are ready","replace":"It is ready","reason":"grammar"}
+]
+```
+
+Voxtype applies only exact, unambiguous, non-overlapping edits to the original
+transcription. If the model adds a preamble or code fence, returns invalid JSON,
+or names text that is missing or repeated, Voxtype ignores the response and
+uses the original transcription. Existing post-processing commands continue to
+return plain text unless `edit_list` is enabled.
 
 ### Example Commands
 
@@ -2103,7 +3027,7 @@ You'll see log messages like:
 
 ## Profiles
 
-Profiles let you define named configurations for different contexts, each with its own post-processing command and output mode. Instead of changing your config file when switching between tasks, use profiles to switch behavior on the fly.
+Profiles let you define named configurations for different contexts, each with its own vocabulary, post-processing command, and output mode. Instead of changing your config file when switching between tasks, use profiles to switch behavior on the fly.
 
 ### When to Use Profiles
 
@@ -2125,6 +3049,9 @@ post_process_command = "ollama run llama3.2:1b 'Format this for Slack. Keep it c
 [profiles.code]
 post_process_command = "ollama run llama3.2:1b 'Format as a code comment. Be technical and precise:'"
 output_mode = "clipboard"  # Override output mode for this profile
+
+[profiles.code.vocabulary]
+terms = ["Voxtype", "Hyprland", "PipeWire", "Tailscale"]
 
 [profiles.email]
 post_process_command = "ollama run llama3.2:1b 'Format as professional email text:'"
@@ -2164,6 +3091,8 @@ Each profile can override these settings:
 
 | Option | Description |
 |--------|-------------|
+| `vocabulary.terms` | Canonical spellings used by conservative vocabulary correction |
+| `vocabulary.terms_file` | JSON array containing additional vocabulary terms |
 | `post_process_command` | Shell command for text processing (overrides `[output.post_process].command`) |
 | `post_process_timeout_ms` | Timeout in milliseconds (overrides `[output.post_process].timeout_ms`) |
 | `output_mode` | Output mode: `type`, `clipboard`, or `paste` (overrides `[output].mode`) |
@@ -2173,6 +3102,11 @@ Each profile can override these settings:
 - If a profile doesn't specify an option, the default from your config is used
 - Unknown profile names log a warning and fall back to default behavior
 - Profiles work with all recording modes (evdev hotkey, compositor keybindings)
+- Profile terms bias Whisper-compatible and Soniox backends without replacing
+  an explicit backend prompt or Soniox terms list
+- Vocabulary correction runs when batch or streaming text becomes final;
+  provisional streaming text is left untouched
+- `[text.replacements]` runs after vocabulary correction and can override it
 
 ### Example: Context-Aware Dictation
 
@@ -2202,6 +3136,8 @@ post_process_command = "ollama run llama3.2:1b 'Convert to bullet points. Be con
 
 Voice Activity Detection (VAD) filters silence-only recordings before transcription. This prevents Whisper from hallucinating text when processing silent audio (a known issue where Whisper may output phrases like "Thank you for watching" when given silence).
 
+Voxtype enables VAD with the model-free `energy` backend in newly generated configurations. Existing configurations that omit `[vad]` stay disabled.
+
 ### Enabling VAD
 
 **Via config file:**
@@ -2217,18 +3153,18 @@ voxtype --vad daemon
 
 ### Configuration Options
 
-| Option | Default | Description |
-|--------|---------|-------------|
-| `enabled` | `false` | Enable VAD filtering |
-| `backend` | `auto` | Detection algorithm: `auto`, `energy`, `whisper` |
-| `threshold` | `0.5` | Sensitivity (0.0 = very sensitive, 1.0 = aggressive) |
-| `min_speech_duration_ms` | `100` | Minimum speech required (ms) |
+| Option | New config | Omitted-key compatibility default | Description |
+|--------|------------|-----------------------------------|-------------|
+| `enabled` | `true` | `false` | Enable VAD filtering |
+| `backend` | `energy` | `auto` | Detection algorithm: `auto`, `energy`, `whisper` |
+| `threshold` | `0.5` | `0.5` | Sensitivity (0.0 = very sensitive, 1.0 = aggressive) |
+| `min_speech_duration_ms` | `100` | `100` | Minimum speech required (ms) |
 
 ### VAD Backends
 
-- **auto** (default): Selects the best backend for your transcription engine
-  - Whisper engine → Whisper VAD (requires model download)
-  - Parakeet engine → Energy VAD (no model needed)
+- **auto** (compatibility default when omitted): Selects a backend for your transcription engine
+  - Whisper engine → Whisper VAD (requires model download; falls back to Energy VAD if the model is missing)
+  - Other engines → Energy VAD (no model needed)
 - **energy**: Fast RMS-based detection. Works with any engine, no model download required.
 - **whisper**: Silero VAD via whisper-rs. More accurate but requires downloading the model:
   ```bash
@@ -2251,6 +3187,10 @@ Recordings where speech falls below the detection threshold are rejected before 
 ## Meeting Mode
 
 Meeting mode provides continuous transcription for meetings, with chunked processing, speaker diarization, and export capabilities. Unlike push-to-talk (which transcribes short clips), meeting mode runs continuously and processes audio in chunks for the duration of a meeting.
+
+**Recording consent.** Laws on recording and transcribing conversations differ by place, and some require everyone on the call to agree. Voxtype doesn't tell the other people for you, so let them know you're using a meeting assistant. Until you run `voxtype meeting notice --ack` (or press **Got it** in the meeting view), `meeting start` prints this on stderr and the meeting view shows it. See [Recording Consent](MEETING_MODE.md#recording-consent).
+
+With `[meeting] announce_recording = true` (or `meeting start --announce`), the notice says "Voxtype will announce the recording to the call. You're still responsible for getting consent where the law requires it." instead, and voxtype plays "This meeting is being recorded and transcribed with Voxtype" into the call app's microphone when the meeting starts, so the others hear it, and keeps it out of the transcript. That is a courtesy, not consent: you remain responsible for the recording laws that apply. See [Announcing the Recording](MEETING_MODE.md#announcing-the-recording).
 
 ### Commands
 
@@ -2279,17 +3219,62 @@ voxtype meeting export <id> --output transcript.md     # Write to file
 voxtype meeting export <id> --timestamps --speakers    # Include timestamps and speaker labels
 voxtype meeting export <id> --metadata                 # Include metadata header
 
+# Share the summary and notes (and optionally the transcript)
+voxtype meeting share latest                           # Copy to the clipboard
+voxtype meeting share latest --transcript --to file    # Save to ~/Documents/Voxtype
+voxtype meeting share latest --to email                # Open a mail draft
+voxtype meeting share latest --preview                 # See what would be shared
+
+# Action items from the summary
+voxtype meeting actions latest                         # List them
+voxtype meeting todoist connect                        # Connect Todoist once, in the browser
+voxtype meeting actions latest --send todoist          # Add them to Todoist
+voxtype meeting actions latest --send reminder --mine  # Omarchy reminders for yours
+
+# Retitle a meeting, during or after it
+voxtype meeting title latest "Pete <> Chad Bi-Weekly"
+
+# Name untitled meetings from your calendar's private iCal link
+voxtype meeting calendar set-ics -                     # paste the link
+voxtype meeting calendar status
+
 # Speaker labeling (replace auto-generated IDs with names)
 voxtype meeting label latest SPEAKER_00 "Alice"
 voxtype meeting label <id> 0 "Bob"
 
-# AI summarization (requires Ollama or remote API)
+# Move one line the diarizer got wrong to another speaker (id from show --json)
+voxtype meeting reassign latest 28 "Remote 2"
+voxtype meeting reassign latest 28 --reset
+
+# Notes and per-line annotations
+voxtype meeting notes latest --append "Ask Dana about travel"
+voxtype meeting annotate latest 28 "Check this number" --highlight
+
+# Correct or hide a line (id from show --json); --reset / --restore undo
+voxtype meeting edit latest 28 "We ship on Friday."
+voxtype meeting delete-line latest 31
+
+# AI summarization (your coding agent, or Ollama)
 voxtype meeting summarize latest
 voxtype meeting summarize <id> --format json --output summary.json
+voxtype meeting summarize latest --regenerate
+
+# Ask a question, during or after the meeting
+voxtype meeting ask latest "What are the action items so far?"
+voxtype meeting ask latest "Summarize the last few minutes" --last 5m
+
+# Which agent answers, and consent to send it transcripts
+voxtype meeting assistant status
+voxtype meeting assistant allow claude
 
 # Delete a meeting
 voxtype meeting delete <id>
 voxtype meeting delete <id> --force   # Skip confirmation
+
+# Finish or discard a meeting the daemon never finished (it crashed or was killed)
+voxtype meeting recover
+voxtype meeting recover --finish <id>
+voxtype meeting recover --discard <id>
 ```
 
 ### Configuration
@@ -2301,13 +3286,21 @@ Meeting mode is disabled by default. Enable it in `~/.config/voxtype/config.toml
 enabled = true
 chunk_duration_secs = 30         # Audio chunk size for processing
 storage_path = "auto"            # Default: ~/.local/share/voxtype/meetings/
-retain_audio = false             # Keep raw audio files after transcription
+retain_audio = false             # Keep mic/loopback/mixed audio as Opus in the meeting folder
 max_duration_mins = 180          # Maximum meeting length (0 = unlimited)
+show_view_on_start = true        # Omarchy: open the live meeting view when a meeting starts
+auto_label_from_title = true     # Name both sides of "Pete <> Andrew standup" from the title
+announce_recording = false       # Play "This meeting is being recorded..." into the call at start
+# announcement_file = "~/announce.wav"  # Your own clip instead of the built-in one
+announcement_voice = "kokoro"    # Built in; "jessica" downloads an ElevenLabs voice once
+announcement_volume = 0.5        # Call volume, linear gain: 1.0 full, 0.5 about -6 dB
 
 [meeting.audio]
 mic_device = "default"           # Microphone (uses audio.device if not set)
 loopback_device = "auto"         # Capture remote participants: "auto", "disabled", or device name
 echo_cancel = "auto"             # GTCRN neural enhancement + transcript dedup
+echo_guard = true                # Keep the call heard through speakers out of your lines
+echo_fuzzy_max_words = 4         # Longest line the misheard-words check looks at
 vad_threshold = 0.01             # Lower to 0.001 for quiet mics; 0.0 disables meeting VAD
 
 [meeting.diarization]
@@ -2331,23 +3324,37 @@ voxtype meeting label latest SPEAKER_00 "Alice"
 voxtype meeting label latest 1 "Bob"  # Short form: just the number
 ```
 
-Labels persist in the meeting data and appear in exports.
+Labels persist in the meeting data and appear in exports. To move a single line to another speaker instead, use `voxtype meeting reassign`; see [Meeting Mode](MEETING_MODE.md#moving-a-line-to-another-speaker).
 
-### AI Summarization
+### AI Summarization and Questions
 
-Meeting summarization uses Ollama (local) or a remote API to generate a summary with key points, action items, and decisions.
+The meeting assistant summarizes meetings (overview, decisions, action items with owners, chapters) and answers questions about them, during the meeting or after. It runs your own coding agent (Claude Code with its tools off, or Codex inside a bubblewrap jail) headless, or the local Ollama model. Transcripts go to an agent only after you allow it once.
 
 ```bash
-# Requires [meeting.summary] backend set to "local" or "remote"
+voxtype meeting assistant allow claude
 voxtype meeting summarize latest
-voxtype meeting summarize latest --format markdown --output summary.md
+voxtype meeting ask latest "What did Steve just say?" --last 2m
 ```
+
+Once an agent is allowed, each meeting is also summarized when it stops (`summary.md` in the meeting folder). See [MEETING_MODE.md](MEETING_MODE.md#the-meeting-assistant-and-consent) for agent selection, consent and where transcripts go.
+
+On Omarchy, summaries and questions can use the text model Omarchy runs on your machine instead, with no agent and no consent prompt, since nothing leaves the machine. A config written by `voxtype setup` on Omarchy chooses it already; in an older config, set it:
+
+```toml
+[meeting.summary]
+backend = "omarchy"
+auto = true   # optional: also summarize each meeting when it stops
+```
+
+Voxtype only uses a model that is already running (start one with `omarchy models start <recipe>` or the local models panel). When none is, summaries and questions go to your allowed agent or Ollama as before, and `voxtype doctor` shows what it found. Any OpenAI-compatible server works too with `backend = "openai"`; see [MEETING_MODE.md](MEETING_MODE.md#omarchys-local-model).
 
 ### Echo Cancellation
 
 When `loopback_device` is enabled, meeting mode captures both your microphone and system audio (remote participants) on separate channels. Without echo cancellation, the remote participants' audio bleeds into your microphone recording and gets transcribed as your speech.
 
 Voxtype uses GTCRN, a lightweight neural speech enhancement model, to clean the mic signal before transcription. The model removes background noise and speaker bleed-through while preserving your voice. A second pass at the transcript level strips any residual echoed phrases.
+
+The echo guard (`echo_guard`, on by default) catches what gets through. A microphone line whose sound is all explained by the loopback is echo at any length: it is dropped when the loopback has the same words, or moved to the remote speaker when it does not. A short line that is a misheard copy of the remote, such as "Omarky problem." while the loopback said "the Omarchy package ... without any problems", is dropped too. It compares the audio levels of both tracks first, so your own lines, even a short reply ("yes", "only one?") said over the other side, are kept. See [CONFIGURATION.md](CONFIGURATION.md#echo_guard).
 
 The GTCRN model (~523 KB) is downloaded automatically the first time you run `voxtype meeting start`. To disable echo cancellation (e.g., if you have PipeWire's `echo-cancel` module configured):
 
@@ -2410,9 +3417,9 @@ While Voxtype is running:
 ### Verbosity Levels
 
 ```bash
-voxtype           # Normal output
-voxtype -v        # Verbose (shows transcription progress)
-voxtype -vv       # Debug (shows all internal operations)
+voxtype           # Normal output (info level)
+voxtype -v        # Debug level: each step of a dictation, and the transcribed text
+voxtype -vv       # Trace level: everything
 voxtype -q        # Quiet (errors only)
 ```
 
@@ -2420,7 +3427,32 @@ voxtype -q        # Quiet (errors only)
 
 ```bash
 journalctl --user -u voxtype -f
+# If that prints nothing: journalctl _SYSTEMD_USER_UNIT=voxtype.service -f
 ```
+
+### What the log contains
+
+At the normal level voxtype does not log what you say. A dictation is logged as its length and the engine that produced it (`Transcribed 42 chars (whisper engine)`), and the same goes for meeting transcript lines, text that could not be typed or copied, and text sent to a post-processing command. This matters because the systemd service logs to the journal, which keeps what it is given for weeks or months: with the text in it, the journal would hold everything you dictate even with [dictation history](#voxtype-history), `[audio] keep_failed_recordings` and `[output] keep_undelivered_text` turned off.
+
+The text is logged at debug level, which is off unless you turn it on. Turn it on when you are reporting a recognition problem and want the log to show what the engine heard:
+
+```bash
+# In a terminal, with the service stopped
+systemctl --user stop voxtype
+voxtype -v
+
+# Or for the service: add the variable, restart, reproduce the problem
+systemctl --user edit voxtype
+#   [Service]
+#   Environment=RUST_LOG=voxtype=debug,warn
+systemctl --user restart voxtype
+journalctl --user -u voxtype -f
+# If that prints nothing: journalctl _SYSTEMD_USER_UNIT=voxtype.service -f
+```
+
+Remove the `Environment=` line and restart the service when you are done, or the journal keeps collecting what you dictate. A debug log contains your dictations, so read it before you attach it to a bug report.
+
+Two things are logged as they come, at any level: the output of a command you configured (`post_meeting_command`, and the error output of a failing post-processing command or hook), and meeting titles.
 
 ### Environment Variables
 
@@ -2590,3 +3622,15 @@ We want to hear from you! Voxtype is a young project and your feedback helps mak
 - [Waybar Integration](WAYBAR.md) - Status bar indicator setup
 - [Troubleshooting Guide](TROUBLESHOOTING.md) - Common issues and solutions
 - [FAQ](FAQ.md) - Frequently asked questions
+## Generic GGUF selection in the graphical application
+
+The engine picker browses catalogs without saving. Download requires an explicit
+click and only adds weights. GGUF Use validates the installed checkpoint and
+worker, then saves engine, exact model and architecture in one transaction. A
+compatible saved language hint and backend are preserved. If a checkpoint needs
+a different hint, the card discloses the replacement before Use. Failed Use
+leaves configuration unchanged. Restart separately when ready to apply it.
+
+Other engine catalogs remain browsable, but this local hotfix only adds
+cross-engine activation for generic GGUF. Existing configured-engine Use and
+terminal configuration retain their RC2 behavior.

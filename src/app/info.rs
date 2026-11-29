@@ -23,7 +23,7 @@ pub(crate) fn run_info_command(action: InfoAction, config: &Config) -> anyhow::R
             if json {
                 println!("{}", serde_json::to_string_pretty(&inv)?);
             } else {
-                print_variants_text(&inv);
+                print_variants_text(&inv, config);
             }
         }
         InfoAction::Devices { json } => run_devices(json)?,
@@ -32,15 +32,15 @@ pub(crate) fn run_info_command(action: InfoAction, config: &Config) -> anyhow::R
             engine,
             verify,
         } => run_models(json, engine.as_deref(), verify)?,
-        InfoAction::Accel { json } => run_accel(json)?,
+        InfoAction::Accel { json } => run_accel(json, config)?,
         InfoAction::Engines { json } => run_engines(json, config)?,
         InfoAction::Styles { json } => run_styles(json, config)?,
     }
     Ok(())
 }
 
-fn run_accel(json: bool) -> anyhow::Result<()> {
-    let report = setup::accel::report();
+fn run_accel(json: bool, config: &Config) -> anyhow::Result<()> {
+    let report = setup::accel::report(config);
     if json {
         println!("{}", serde_json::to_string_pretty(&report.to_json())?);
         return Ok(());
@@ -49,6 +49,9 @@ fn run_accel(json: bool) -> anyhow::Result<()> {
     println!("Acceleration");
     println!("  State:    {}", report.state.tag());
     println!("  Backend:  {}", report.backend.unwrap_or("(none in play)"));
+    if let Some(device) = &report.device {
+        println!("  Device:   {}", device);
+    }
     println!(
         "  Variant:  {}",
         report
@@ -73,7 +76,7 @@ fn run_accel(json: bool) -> anyhow::Result<()> {
 }
 
 fn run_devices(json: bool) -> anyhow::Result<()> {
-    let found = devices::input_devices();
+    let found = devices::input_devices().map_err(|e| anyhow::anyhow!("{e}"))?;
     if json {
         println!("{}", serde_json::to_string_pretty(&found)?);
         return Ok(());
@@ -96,6 +99,9 @@ struct ModelStatus {
     download_arg: Option<String>,
     /// Only populated with `--verify`.
     verification: Option<ModelVerification>,
+    /// An ONNX checkpoint in an engine that also has GGUF models: model lists
+    /// show it only while it is the configured model.
+    legacy: bool,
 }
 
 impl ModelStatus {
@@ -112,6 +118,7 @@ impl ModelStatus {
             health,
             download_arg: model_catalog::download_arg(engine, name),
             verification,
+            legacy: voxtype::model_upgrade::is_legacy_model(engine, name),
         }
     }
 
@@ -160,7 +167,21 @@ impl ModelStatus {
     fn json(&self) -> serde_json::Value {
         let mut o = serde_json::Map::new();
         o.insert("name".into(), serde_json::json!(self.name));
+        if let Some(metadata) = voxtype::setup::model::handy_pending_gguf_models()
+            .iter()
+            .find(|entry| entry.name == self.name)
+        {
+            o.insert("languages".into(), serde_json::json!(metadata.languages));
+            o.insert("architecture".into(), serde_json::json!(metadata.arch));
+        }
+        if let Some((license, url)) = voxtype::setup::model::gguf_license(self.name) {
+            o.insert("license".into(), serde_json::json!(license));
+            o.insert("license_url".into(), serde_json::json!(url));
+        }
         o.insert("installed".into(), serde_json::json!(self.installed()));
+        if self.legacy {
+            o.insert("legacy".into(), serde_json::json!(true));
+        }
         // `name` is the config value; the argument that downloads it is not
         // always the same string, and for five engines there is no such
         // argument at all. Spelling both out keeps a UI from building
@@ -217,7 +238,7 @@ fn run_models(json: bool, only: Option<&str>, verify: bool) -> anyhow::Result<()
     let checked: Vec<(&str, Vec<ModelStatus>)> = engines
         .iter()
         .map(|engine| {
-            let statuses = model_catalog::model_catalog(engine)
+            let statuses = model_catalog::supported_model_catalog(engine)
                 .into_iter()
                 .map(|name| ModelStatus::check(engine, name, verify))
                 .collect();
@@ -240,6 +261,21 @@ fn run_models(json: bool, only: Option<&str>, verify: bool) -> anyhow::Result<()
         let doc = serde_json::json!({
             "engines": serde_json::Value::Object(map),
             "verified": verify,
+            "pending_gguf": voxtype::setup::model::handy_pending_gguf_models()
+                .iter()
+                .map(|model| serde_json::json!({
+                    "name": model.name,
+                    "architecture": model.arch,
+                    "languages": model.languages,
+                    "origin_repo": model.origin_repo,
+                    "origin_revision": model.origin_revision,
+                    "size": model.size,
+                    "sha256": model.sha256,
+                    "r2_dir": model.r2_dir,
+                    "runnable": model.runnable,
+                    "license_gated": model.license_gated,
+                }))
+                .collect::<Vec<_>>(),
         });
         println!("{}", serde_json::to_string_pretty(&doc)?);
         return Ok(());
@@ -384,7 +420,26 @@ fn run_styles(json: bool, config: &Config) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn print_variants_text(inv: &setup::binary::Inventory) {
+/// GGUF models run in voxtype-gguf-worker on their own `gguf_backend`. The
+/// variant only decides which worker: the Vulkan and ONNX variants ship one
+/// that can use Vulkan, the CPU variants one that cannot.
+fn gguf_variant_note(config: &Config) -> [String; 2] {
+    let first = match config.active_gguf() {
+        Some(active) => format!(
+            "the {section} GGUF model runs in voxtype-gguf-worker with {section}.gguf_backend = \"{backend}\"",
+            section = active.section,
+            backend = active.backend
+        ),
+        None => "GGUF models run in voxtype-gguf-worker with <engine>.gguf_backend".to_string(),
+    };
+    [
+        first,
+        "(the Vulkan and ONNX variants' workers can use Vulkan; the CPU variants' cannot)"
+            .to_string(),
+    ]
+}
+
+fn print_variants_text(inv: &setup::binary::Inventory, config: &Config) {
     use setup::binary::InstallKind;
 
     println!("Voxtype install");
@@ -416,16 +471,36 @@ fn print_variants_text(inv: &setup::binary::Inventory) {
 
     println!();
     println!("Recommended for this hardware");
+    let rec = &inv.recommendation;
     println!(
         "  Whisper:       ★ {}  — {}",
-        inv.recommendation.whisper.display(),
-        inv.recommendation.whisper_reason
+        rec.whisper.display(),
+        rec.whisper_reason
     );
-    println!(
-        "  ONNX:          ★ {}  — {}",
-        inv.recommendation.onnx.display(),
-        inv.recommendation.onnx_reason
-    );
+    // A CPU without AVX2 gets the baseline whether or not it is installed,
+    // since nothing else runs there, so say how to get it when it is missing.
+    let whisper_missing = inv
+        .variants
+        .iter()
+        .any(|s| s.variant == rec.whisper && !s.installed);
+    if rec.whisper == setup::binary::Variant::WhisperBaseline && whisper_missing {
+        use setup::install_hint::{hint, Need};
+        println!(
+            "                 To install it, {}.",
+            hint(Need::Variant(rec.whisper))
+        );
+    }
+    match rec.onnx {
+        Some(onnx) => println!(
+            "  ONNX:          ★ {}  — {}",
+            onnx.display(),
+            rec.onnx_reason
+        ),
+        None => println!("  ONNX:          none for this CPU  — {}", rec.onnx_reason),
+    }
+    let [gguf, workers] = gguf_variant_note(config);
+    println!("  GGUF:          {}", gguf);
+    println!("                 {}", workers);
 
     println!();
     if matches!(inv.install_kind, InstallKind::Source) {

@@ -75,10 +75,12 @@ pub fn on_problem_row(app: &App) -> bool {
     match current(app) {
         Row::Download => true,
         // A source build is fixed by rebuilding, which Enter can't do.
-        Row::FixBuild => app
-            .variant_mismatch
-            .as_ref()
-            .is_some_and(|m| matches!(m.remediation, Remediation::SwitchToVariant { .. })),
+        Row::FixBuild => app.variant_mismatch.as_ref().is_some_and(|m| {
+            matches!(
+                m.remediation,
+                Remediation::SwitchToVariant { target: Some(_) }
+            )
+        }),
         Row::Setting(..) => false,
     }
 }
@@ -216,11 +218,19 @@ fn fix_build_lines(app: &App) -> Vec<Line<'static>> {
     };
     let engine = engine::display_engine(m.configured_engine);
     match &m.remediation {
-        Remediation::SwitchToVariant { target } => vec![Line::from(format!(
+        Remediation::SwitchToVariant {
+            target: Some(target),
+        } => vec![Line::from(format!(
             "The installed voxtype build doesn't include {}. Enter switches to {}; \
              it asks for your password, then restarts voxtype.",
             engine,
             super::build::variant_name(*target)
+        ))],
+        // No prebuilt build with the engine runs on a CPU without AVX2.
+        Remediation::SwitchToVariant { target: None } => vec![Line::from(format!(
+            "The installed voxtype build doesn't include {}, and the builds that \
+             do need a CPU with AVX2, which this one lacks. Choose another engine.",
+            engine
         ))],
         Remediation::Rebuild { feature } => vec![Line::from(format!(
             "This voxtype was built without {}. Rebuild it with: \
@@ -327,7 +337,9 @@ fn for_basics_pages(app: &mut App) {
 /// when that is possible here, otherwise open the Build page.
 fn fix_build(app: &mut App) -> Action {
     let target = match app.variant_mismatch.as_ref().map(|m| &m.remediation) {
-        Some(Remediation::SwitchToVariant { target }) => *target,
+        Some(Remediation::SwitchToVariant {
+            target: Some(target),
+        }) => *target,
         _ => return Action::None,
     };
     let list = super::build::listed(&app.inventory);

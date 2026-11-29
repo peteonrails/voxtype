@@ -72,7 +72,7 @@ pub fn listed(inv: &Inventory) -> Vec<Variant> {
                 .variants
                 .iter()
                 .any(|s| s.variant == *v && (s.installed || s.active));
-            installed || *v == inv.recommendation.whisper || *v == inv.recommendation.onnx
+            installed || *v == inv.recommendation.whisper || inv.recommendation.onnx == Some(*v)
         })
         .collect()
 }
@@ -108,7 +108,7 @@ fn blocker(app: &App, v: Variant) -> Option<&'static str> {
 
 fn is_recommended(app: &App, v: Variant) -> bool {
     let r = &app.inventory.recommendation;
-    v == r.whisper || v == r.onnx
+    v == r.whisper || r.onnx == Some(v)
 }
 
 fn summary(v: Variant) -> &'static str {
@@ -253,7 +253,7 @@ pub fn render(f: &mut Frame, area: Rect, app: &App) {
     };
     let mut about: Vec<Line> = vec![Line::from(summary(v))];
     let rec = &app.inventory.recommendation;
-    if v == rec.whisper || v == rec.onnx {
+    if v == rec.whisper || rec.onnx == Some(v) {
         let reason = if v == rec.whisper {
             rec.whisper_reason
         } else {

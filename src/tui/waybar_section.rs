@@ -1,4 +1,4 @@
-//! Waybar status integration: icon theme + per-state icon overrides.
+//! Status page: the native tray icon and Waybar's icon theme and overrides.
 
 use crossterm::event::{KeyCode, KeyEvent};
 use ratatui::{
@@ -15,6 +15,7 @@ use super::theme;
 #[derive(Debug, Clone)]
 pub struct WaybarState {
     pub icon_theme: String,
+    pub tray_enabled: bool,
     pub icon_idle: Option<String>,
     pub icon_recording: Option<String>,
     pub icon_transcribing: Option<String>,
@@ -33,6 +34,7 @@ pub struct TextEdit {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Field {
+    TrayEnabled,
     Theme,
     IconIdle,
     IconRecording,
@@ -42,6 +44,7 @@ pub enum Field {
 
 impl Field {
     const ALL: &'static [Field] = &[
+        Field::TrayEnabled,
         Field::Theme,
         Field::IconIdle,
         Field::IconRecording,
@@ -74,7 +77,10 @@ impl WaybarState {
             icon_recording: ed.get_string("status.icons", "recording"),
             icon_transcribing: ed.get_string("status.icons", "transcribing"),
             icon_stopped: ed.get_string("status.icons", "stopped"),
-            field: Field::Theme,
+            tray_enabled: ed
+                .get_bool("tray", "enabled")
+                .unwrap_or_else(|| crate::config::TrayConfig::default().enabled),
+            field: Field::TrayEnabled,
             feedback: None,
             dirty_since_load: false,
             editing: None,
@@ -92,6 +98,14 @@ impl WaybarState {
                 return Action::None;
             }
         };
+        // Don't write the default into a file that leaves it out.
+        if self.tray_enabled
+            != ed
+                .get_bool("tray", "enabled")
+                .unwrap_or_else(|| crate::config::TrayConfig::default().enabled)
+        {
+            ed.set_bool("tray", "enabled", self.tray_enabled);
+        }
         ed.set_string("status", "icon_theme", &self.icon_theme);
         for (key, val) in [
             ("idle", &self.icon_idle),
@@ -137,6 +151,7 @@ impl WaybarState {
 
     fn cycle(&mut self, delta: i32) {
         match self.field {
+            Field::TrayEnabled => self.tray_enabled = !self.tray_enabled,
             Field::Theme => {
                 let idx = THEMES
                     .iter()
@@ -213,6 +228,11 @@ pub fn rows(state: &WaybarState) -> Vec<FormRowSpec> {
         }
     };
     vec![
+        FormRowSpec::new(
+            state.field == Field::TrayEnabled,
+            "Tray icon",
+            common::on_off(state.tray_enabled),
+        ),
         FormRowSpec::new(state.field == Field::Theme, "Icon theme", &state.icon_theme),
         FormRowSpec::new(
             state.field == Field::IconIdle,
@@ -263,6 +283,17 @@ fn guidance(state: &WaybarState) -> Vec<Line<'static>> {
         ]
     };
     match state.field {
+        Field::TrayEnabled => vec![
+            Line::from(
+                "An icon in your desktop's system tray that shows when voxtype is \
+                 recording, with a menu to stop or cancel. It needs a tray, such as \
+                 Waybar's tray module.",
+            ),
+            Line::from(Span::styled(
+                "The icons below are for Waybar's custom module, not the tray.",
+                theme::muted(),
+            )),
+        ],
         Field::Theme => vec![
             Line::from(
                 "The icons voxtype gives Waybar. emoji works with any font; \

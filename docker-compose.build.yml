@@ -13,8 +13,25 @@ version: '3.8'
 #   docker compose -f docker-compose.build.yml up avx2
 #   docker compose -f docker-compose.build.yml up vulkan
 #   docker compose -f docker-compose.build.yml up avx512
+#
+# Each service writes its binary and the matching GGUF worker to /output as
+# voxtype-${VERSION}-linux-x86_64-<variant>{,.gguf-worker}. The vulkan and
+# onnx-* workers are Vulkan-capable; baseline/avx2/avx512 ship CPU workers.
+# scripts/package.sh installs them where the application looks (see the
+# "GGUF Worker Companions" section of AGENTS.md).
 
 services:
+  baseline:
+    build:
+      context: .
+      dockerfile: Dockerfile.baseline
+      args:
+        VERSION: ${VERSION:-0.6.2}
+    volumes:
+      - ./releases/${VERSION:-0.6.2}:/output
+    environment:
+      - VERSION=${VERSION:-0.6.2}
+
   avx2:
     build:
       context: .
@@ -98,6 +115,9 @@ services:
       dockerfile: Dockerfile.onnx-cuda-13
       args:
         VERSION: ${VERSION:-0.6.2}
+        # Where the pinned ONNX Runtime archive is fetched from. Override to
+        # build from your own copy; its sha256 is fixed in the Dockerfile.
+        VOXTYPE_BUILD_INPUTS_URL: ${VOXTYPE_BUILD_INPUTS_URL:-https://models.voxtype.io/build-inputs}
     volumes:
       - ./releases/${VERSION:-0.6.2}:/output
     environment:
@@ -110,6 +130,7 @@ services:
       dockerfile: Dockerfile.onnx-migraphx
       args:
         VERSION: ${VERSION:-0.6.2}
+        VOXTYPE_BUILD_INPUTS_URL: ${VOXTYPE_BUILD_INPUTS_URL:-https://models.voxtype.io/build-inputs}
     volumes:
       - ./releases/${VERSION:-0.6.2}:/output
     environment:

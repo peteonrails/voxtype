@@ -10,8 +10,9 @@ use super::advanced_section::{self, AdvancedState};
 use super::audio::{self, AudioState};
 use super::common::{FeedbackLevel, FormRowSpec, CARET};
 use super::engine::{self, EngineState};
+use super::history_section::HistoryState;
 use super::hotkey::{self, HotkeyState};
-use super::meeting_section::{self, MeetingState};
+use super::meeting_section::MeetingState;
 use super::notifications_section::{self, NotificationsState};
 use super::osd_section::{self, OsdState};
 use super::output_section::{self, OutputState};
@@ -35,6 +36,9 @@ pub enum Action {
     /// The quit question's "save": save and apply, then quit if every page
     /// saved.
     SaveAndQuit,
+    /// `s` with nothing unsaved, after a save voxtype hasn't picked up yet
+    /// (it was busy): try the restart again.
+    Apply,
     /// Switch the installed build via pkexec, then restart voxtype.
     SwitchVariant(Variant),
     /// Run `voxtype setup --download --model <model>`, then restart voxtype.
@@ -79,6 +83,9 @@ pub struct App {
     page_message: RefCell<Option<(FeedbackLevel, String)>>,
     /// True while the quit question is showing.
     pub quit_pending: bool,
+    /// Saved settings voxtype hasn't picked up because it was busy, or the
+    /// saved selection couldn't run. `s` with nothing unsaved tries again.
+    pub restart_pending: bool,
     /// Result of the last save, switch, download or restart. Stays until
     /// something changes again.
     pub notice: Option<(FeedbackLevel, String)>,
@@ -94,6 +101,7 @@ pub struct App {
     pub text: Option<TextState>,
     pub vad: Option<VadState>,
     pub meeting: Option<MeetingState>,
+    pub history: Option<HistoryState>,
     pub notifications: Option<NotificationsState>,
     pub osd: Option<OsdState>,
     pub waybar: Option<WaybarState>,
@@ -158,9 +166,6 @@ macro_rules! for_each_loaded {
         if let Some($state) = $app.waybar.as_mut() {
             $body
         }
-        if let Some($state) = $app.meeting.as_mut() {
-            $body
-        }
         if let Some($state) = $app.advanced.as_mut() {
             $body
         }
@@ -186,6 +191,7 @@ impl App {
             baselines: RefCell::new(HashMap::new()),
             page_message: RefCell::new(None),
             quit_pending: false,
+            restart_pending: false,
             notice: None,
             missing_model: detect_missing_model(),
             variant_mismatch,
@@ -196,6 +202,7 @@ impl App {
             text: None,
             vad: None,
             meeting: None,
+            history: None,
             notifications: None,
             osd: None,
             waybar: None,
@@ -223,6 +230,7 @@ impl App {
             Section::Text => &[Section::Text],
             Section::Vad => &[Section::Vad],
             Section::Meeting => &[Section::Meeting],
+            Section::History => &[Section::History],
             Section::Notifications => &[Section::Notifications],
             Section::Osd => &[Section::Osd],
             Section::Waybar => &[Section::Waybar],
@@ -243,6 +251,7 @@ impl App {
             Section::Text if self.text.is_none() => self.text = TextState::load().ok(),
             Section::Vad if self.vad.is_none() => self.vad = VadState::load().ok(),
             Section::Meeting if self.meeting.is_none() => self.meeting = MeetingState::load().ok(),
+            Section::History if self.history.is_none() => self.history = HistoryState::load().ok(),
             Section::Notifications if self.notifications.is_none() => {
                 self.notifications = NotificationsState::load().ok()
             }
@@ -317,7 +326,8 @@ impl App {
             Section::Output => self.output.as_ref().is_some_and(|s| s.dirty_since_load),
             Section::Text => self.text.as_ref().is_some_and(|s| s.dirty_since_load),
             Section::Vad => self.vad.as_ref().is_some_and(|s| s.dirty_since_load),
-            Section::Meeting => self.meeting.as_ref().is_some_and(|s| s.dirty_since_load),
+            Section::Meeting => self.meeting.as_ref().is_some_and(|s| s.form.is_dirty()),
+            Section::History => self.history.as_ref().is_some_and(|s| s.form.is_dirty()),
             Section::Notifications => self
                 .notifications
                 .as_ref()
@@ -383,7 +393,8 @@ impl App {
             Section::Output => self.output.as_ref().map(output_section::rows),
             Section::Text => self.text.as_ref().map(text_section::rows),
             Section::Vad => self.vad.as_ref().map(vad_section::rows),
-            Section::Meeting => self.meeting.as_ref().map(meeting_section::rows),
+            Section::Meeting => self.meeting.as_ref().map(|s| s.form.row_specs()),
+            Section::History => self.history.as_ref().map(|s| s.form.row_specs()),
             Section::Notifications => self.notifications.as_ref().map(notifications_section::rows),
             Section::Osd => self.osd.as_ref().map(osd_section::rows),
             Section::Waybar => self.waybar.as_ref().map(waybar_section::rows),
@@ -465,7 +476,15 @@ impl App {
             Section::Audio => self.audio.as_ref().is_some_and(|s| s.editing.is_some()),
             Section::Waybar => self.waybar.as_ref().is_some_and(|s| s.editing.is_some()),
             Section::Osd => self.osd.as_ref().is_some_and(|s| s.editing.is_some()),
-            Section::Text => self.text.as_ref().is_some_and(|s| s.editing.is_some()),
+            Section::Text => self.text.as_ref().is_some_and(|s| s.is_editing()),
+            Section::Meeting => self
+                .meeting
+                .as_ref()
+                .is_some_and(|s| s.form.editing.is_some()),
+            Section::History => self
+                .history
+                .as_ref()
+                .is_some_and(|s| s.form.editing.is_some()),
             _ => false,
         }
     }
@@ -489,6 +508,7 @@ impl App {
     /// their edits) and the follow-up work the saves asked for, such as a
     /// model download.
     pub fn save_all(&mut self) -> (Vec<Section>, Vec<Action>) {
+        let before = read_edited_config();
         let mut actions = Vec::new();
         for section in self.dirty_sections() {
             let action = match section {
@@ -499,6 +519,7 @@ impl App {
                 Section::Text => self.text.as_mut().map(|s| s.save()),
                 Section::Vad => self.vad.as_mut().map(|s| s.save()),
                 Section::Meeting => self.meeting.as_mut().map(|s| s.save()),
+                Section::History => self.history.as_mut().map(|s| s.save()),
                 Section::Notifications => self.notifications.as_mut().map(|s| s.save()),
                 Section::Osd => self.osd.as_mut().map(|s| s.save()),
                 Section::Waybar => self.waybar.as_mut().map(|s| s.save()),
@@ -519,32 +540,89 @@ impl App {
                 state.feedback = None;
             }
         });
+        for form in [
+            self.meeting.as_mut().map(|s| &mut s.form),
+            self.history.as_mut().map(|s| &mut s.form),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            if !form.is_dirty() {
+                if let Ok(editor) = super::config_editor::ConfigEditor::load() {
+                    form.revert(&editor);
+                }
+                form.feedback = None;
+            }
+        }
+        if restart_needed(before.as_ref(), read_edited_config().as_ref()) {
+            self.restart_pending = true;
+        }
         self.refresh_inventory();
         self.capture_baselines();
         (failed, actions)
     }
 
     /// Make voxtype use what was just saved: restart it when it runs from
-    /// the file this TUI edits. Sets the result line.
+    /// the file this TUI edits, unless it is in the middle of a dictation
+    /// or a meeting, or nothing saved needs a restart. Sets the result line.
     pub fn apply_saved(&mut self) {
-        let path = super::common::display_config_path();
-        if !edits_daemon_config() {
-            self.notice = Some((FeedbackLevel::Ok, format!("Saved to {}", path)));
-            return;
-        }
-        if !crate::daemon_status::is_daemon_running() {
-            self.notice = Some((
+        let edits_daemon = edits_daemon_config();
+        let running = edits_daemon && crate::daemon_status::is_daemon_running();
+        let checks = if running && self.restart_pending {
+            restart_checks()
+        } else {
+            RestartChecks::default()
+        };
+        let decision = decide_apply(edits_daemon, running, self.restart_pending, checks);
+        self.notice = Some(match decision {
+            Apply::OtherFile => {
+                self.restart_pending = false;
+                (
+                    FeedbackLevel::Ok,
+                    format!("Saved to {}", super::common::display_config_path()),
+                )
+            }
+            Apply::NotRunning => {
+                self.restart_pending = false;
+                (
+                    FeedbackLevel::Ok,
+                    "Saved. voxtype isn't running; it uses these settings when it starts"
+                        .to_string(),
+                )
+            }
+            Apply::Live => (
                 FeedbackLevel::Ok,
-                "Saved. voxtype isn't running; it uses these settings when it starts".to_string(),
-            ));
-            return;
-        }
-        if self.restart_daemon() {
-            self.notice = Some((
-                FeedbackLevel::Ok,
-                "Saved and applied: voxtype restarted with your changes".to_string(),
-            ));
-        }
+                "Saved; voxtype uses it right away".to_string(),
+            ),
+            Apply::Busy(Busy::Dictation) => (
+                FeedbackLevel::Warn,
+                "Saved. Not restarting mid-dictation; press s when it's done".to_string(),
+            ),
+            Apply::Busy(Busy::Meeting) => (
+                FeedbackLevel::Warn,
+                "Saved. Not restarting during a meeting; press s after it ends".to_string(),
+            ),
+            Apply::Busy(Busy::Unknown) => (
+                FeedbackLevel::Warn,
+                "Saved. Can't tell if voxtype is idle, so it wasn't restarted: \
+                 systemctl --user restart voxtype"
+                    .to_string(),
+            ),
+            Apply::Invalid(why) => (
+                FeedbackLevel::Err,
+                format!("Saved, but voxtype wasn't restarted: {}", why),
+            ),
+            Apply::Restart => {
+                if !self.restart_daemon() {
+                    return;
+                }
+                self.restart_pending = false;
+                (
+                    FeedbackLevel::Ok,
+                    "Saved and applied: voxtype restarted with your changes".to_string(),
+                )
+            }
+        });
     }
 
     /// Restart the voxtype service, which restarts the on-screen display it
@@ -589,6 +667,9 @@ impl App {
     }
 
     pub fn record_switch_attempt(&mut self, variant: Variant, result: Result<(), String>) {
+        if result.is_ok() {
+            self.restart_pending = true;
+        }
         self.notice = Some(match result {
             Ok(()) => (
                 FeedbackLevel::Ok,
@@ -600,6 +681,9 @@ impl App {
     }
 
     pub fn record_download_attempt(&mut self, model: &str, result: Result<(), String>) {
+        if result.is_ok() {
+            self.restart_pending = true;
+        }
         self.notice = Some(match result {
             Ok(()) => (FeedbackLevel::Ok, format!("Downloaded {}", model)),
             Err(e) => (
@@ -621,6 +705,188 @@ pub fn edits_daemon_config() -> bool {
     ) {
         (Some(editing), Some(default)) => editing == default,
         _ => false,
+    }
+}
+
+/// The file this TUI edits, parsed as voxtype parses it, or `None` when it
+/// doesn't parse. A missing file is the defaults.
+fn read_edited_config() -> Option<crate::config::Config> {
+    let path = super::config_editor::tui_config_path()?;
+    match std::fs::read_to_string(&path) {
+        Ok(text) => toml::from_str(&text).ok(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            Some(crate::config::Config::default())
+        }
+        Err(_) => None,
+    }
+}
+
+/// Whether going from `before` to `after` needs voxtype restarted.
+///
+/// No when nothing changed, or when every change is to a setting the
+/// schema marks as live (voxtype reads it again as it runs). Anything the
+/// schema doesn't describe, or a file that didn't parse, counts as needing
+/// one.
+pub fn restart_needed(
+    before: Option<&crate::config::Config>,
+    after: Option<&crate::config::Config>,
+) -> bool {
+    use crate::config::schema;
+    let (Some(before), Some(after)) = (before, after) else {
+        return true;
+    };
+    let (Ok(mut old), Ok(new)) = (serde_json::to_value(before), serde_json::to_value(after)) else {
+        return true;
+    };
+    if old == new {
+        return false;
+    }
+    for spec in schema::scalar_keys() {
+        if schema::resolve(spec.key, before) == schema::resolve(spec.key, after) {
+            continue;
+        }
+        if spec.restart_required {
+            return true;
+        }
+        // A live setting changed: take it over, so only the changes that
+        // aren't live are left to compare.
+        let Some(value) = json_path(&new, spec.key).cloned() else {
+            return true;
+        };
+        match json_path_mut(&mut old, spec.key) {
+            Some(slot) => *slot = value,
+            None => return true,
+        }
+    }
+    old != new
+}
+
+fn json_path<'a>(value: &'a serde_json::Value, dotted: &str) -> Option<&'a serde_json::Value> {
+    dotted.split('.').try_fold(value, |v, part| v.get(part))
+}
+
+fn json_path_mut<'a>(
+    value: &'a mut serde_json::Value,
+    dotted: &str,
+) -> Option<&'a mut serde_json::Value> {
+    dotted.split('.').try_fold(value, |v, part| v.get_mut(part))
+}
+
+/// What the checks before a restart found.
+#[derive(Debug, Default)]
+pub struct RestartChecks {
+    /// Why the saved engine and model can't run, if they can't.
+    pub selection: Option<String>,
+    /// What voxtype is in the middle of, if anything.
+    pub busy: Option<Busy>,
+}
+
+/// Work a restart would cut off.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Busy {
+    /// Recording, transcribing or typing a dictation.
+    Dictation,
+    /// A meeting is being recorded.
+    Meeting,
+    /// voxtype's state file is off or unreadable, so idle can't be told
+    /// from busy.
+    Unknown,
+}
+
+/// What voxtype is busy with, from its state file (`None` when that is
+/// off or unreadable) and the meeting state file. A missing meeting file
+/// means no meeting has run since voxtype started.
+pub fn busy_reason(state: Option<&str>, meeting: std::io::Result<String>) -> Option<Busy> {
+    let meeting_idle = match meeting {
+        Ok(text) => text
+            .lines()
+            .next()
+            .is_some_and(|v| matches!(v.trim(), "idle" | "stopped")),
+        Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+    };
+    if !meeting_idle {
+        return Some(Busy::Meeting);
+    }
+    match state.map(str::trim) {
+        Some("idle") => None,
+        Some(_) => Some(Busy::Dictation),
+        None => Some(Busy::Unknown),
+    }
+}
+
+/// Run the checks [`decide_apply`] needs on the saved file.
+fn restart_checks() -> RestartChecks {
+    let Some(path) = super::config_editor::tui_config_path() else {
+        return RestartChecks {
+            selection: Some("can't tell which config file this is".to_string()),
+            busy: None,
+        };
+    };
+    let config = match std::fs::read_to_string(&path)
+        .map_err(|e| e.to_string())
+        .and_then(|t| toml::from_str::<crate::config::Config>(&t).map_err(|e| e.to_string()))
+    {
+        Ok(config) => config,
+        Err(e) => {
+            return RestartChecks {
+                selection: Some(e),
+                busy: None,
+            }
+        }
+    };
+    let selection = crate::model_selection::validate_config_backend(&config)
+        .and_then(|()| {
+            crate::model_selection::validate_ready(config.engine.name(), config.model_name())
+        })
+        .err();
+    // The same files `model_selection::validate_idle_for_restart` reads,
+    // told apart so the status line can say which.
+    let state = config
+        .resolve_state_file()
+        .and_then(|p| std::fs::read_to_string(p).ok());
+    let meeting =
+        std::fs::read_to_string(crate::config::Config::runtime_dir().join("meeting_state"));
+    let busy = busy_reason(state.as_deref(), meeting);
+    RestartChecks { selection, busy }
+}
+
+/// What saving does to the running voxtype.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Apply {
+    /// `-c` points at another file: only save.
+    OtherFile,
+    /// voxtype is stopped and stays stopped.
+    NotRunning,
+    /// Nothing saved needs a restart.
+    Live,
+    /// A dictation or meeting is in progress: never cut it off.
+    Busy(Busy),
+    /// The saved engine or model can't run; restarting would break dictation.
+    Invalid(String),
+    Restart,
+}
+
+/// Decide what saving does to the running voxtype. The order matters: a
+/// file voxtype doesn't read and a stopped voxtype are never touched, and a
+/// busy one is never restarted, whatever was saved.
+pub fn decide_apply(
+    edits_daemon: bool,
+    running: bool,
+    needs_restart: bool,
+    checks: RestartChecks,
+) -> Apply {
+    if !edits_daemon {
+        Apply::OtherFile
+    } else if !running {
+        Apply::NotRunning
+    } else if !needs_restart {
+        Apply::Live
+    } else if let Some(busy) = checks.busy {
+        Apply::Busy(busy)
+    } else if let Some(why) = checks.selection {
+        Apply::Invalid(why)
+    } else {
+        Apply::Restart
     }
 }
 
@@ -688,6 +954,9 @@ fn detect_missing_model() -> Option<MissingModel> {
         // Cohere's model layout differs between releases; skip the disk
         // probe rather than warn about a model that is there.
         config::TranscriptionEngine::Cohere => return None,
+        // A GGUF model is a file path or a catalog name with its own
+        // layout; the engine page says when it's missing.
+        config::TranscriptionEngine::Gguf => return None,
         // Soniox is cloud-only, no local model to probe.
         config::TranscriptionEngine::Soniox => return None,
         // OpenVINO models are multi-file IR directories.

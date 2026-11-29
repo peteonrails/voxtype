@@ -48,12 +48,75 @@ fn apply_transcribe_model(config: &mut config::Config, model: &str) {
     }
 }
 
+/// Route `--language` to the active engine's own language setting (#860).
+///
+/// `VOXTYPE_LANGUAGE` was already applied when the config loaded, to the
+/// engine chosen then. When `--engine` or `--model` picked another engine
+/// and no `--language` was given, the variable is applied again so it
+/// reaches the engine that will run, as config layering promises. The
+/// engine-specific `--gguf-language` and `VOXTYPE_GGUF_LANGUAGE` stay more
+/// specific than either for GGUF.
+fn apply_language(
+    config: &mut config::Config,
+    cli: &Cli,
+    engine_from_env: config::TranscriptionEngine,
+) {
+    let gguf_specific = config.engine == config::TranscriptionEngine::Gguf
+        && (cli.gguf_language.is_some() || std::env::var_os("VOXTYPE_GGUF_LANGUAGE").is_some());
+    if let Some(language) = &cli.language {
+        if !(config.engine == config::TranscriptionEngine::Gguf && cli.gguf_language.is_some()) {
+            config.apply_language_override(language, "--language");
+        }
+    } else if config.engine != engine_from_env && !gguf_specific {
+        if let Ok(language) = std::env::var("VOXTYPE_LANGUAGE") {
+            config.apply_language_override(&language, "VOXTYPE_LANGUAGE");
+        }
+    }
+}
+
 /// Apply every `cli.<flag>` onto `config` in place. Returns `top_level_model`
 /// (a clone of `cli.model`) which is consumed downstream by
 /// `send_record_command` so a subcommand-level `--model` can still defer to
 /// the global flag when the subcommand didn't set its own.
 pub(crate) fn apply_cli_overrides(config: &mut config::Config, cli: &Cli) -> Option<String> {
     let top_level_model = cli.model.clone();
+    // The engine the config file and VOXTYPE_ENGINE chose, before --engine
+    // or --model can change it. See `apply_language`.
+    let engine_from_env = config.engine;
+    if let Some(enabled) = cli.tray {
+        config.tray.enabled = enabled;
+    }
+    if let Some(enabled) = cli.omarchy_link_settings_plugin {
+        config.omarchy.link_settings_plugin = enabled;
+    }
+    if let Some(enabled) = cli.streaming_recovery {
+        config
+            .streaming_recovery
+            .get_or_insert_with(Default::default)
+            .enabled = enabled;
+    }
+    if let Some(timeout_secs) = cli.streaming_stop_timeout_secs {
+        config
+            .streaming_recovery
+            .get_or_insert_with(Default::default)
+            .stop_timeout_secs = timeout_secs;
+    }
+
+    let history = config::HistoryOverrides {
+        enabled: cli.history,
+        paused: cli.history_paused,
+        retention_days: cli.history_retention_days,
+        exclude_apps: cli
+            .history_exclude_apps
+            .as_deref()
+            .map(config::parse_history_app_list),
+        record_app: cli.history_record_app,
+        record_window_title: cli.history_record_window_title,
+    };
+    history.apply(&mut config.history);
+    // The daemon re-reads [history] from disk when it changes; these still
+    // win over the file afterwards.
+    history.set_cli();
 
     if cli.clipboard {
         config.output.mode = config::OutputMode::Clipboard;
@@ -66,6 +129,21 @@ pub(crate) fn apply_cli_overrides(config: &mut config::Config, cli: &Cli) -> Opt
     }
     if let Some(delay) = cli.restore_clipboard_delay_ms {
         config.output.restore_clipboard_delay_ms = delay;
+    }
+    // Model admission must see the mode selected for this invocation.
+    if let Some(ref mode) = cli.whisper_mode {
+        match mode.to_lowercase().as_str() {
+            "local" => config.whisper.mode = Some(config::WhisperMode::Local),
+            "remote" => config.whisper.mode = Some(config::WhisperMode::Remote),
+            "cli" => config.whisper.mode = Some(config::WhisperMode::Cli),
+            _ => {
+                eprintln!(
+                    "Error: Invalid whisper mode '{}'. Valid options: local, remote, cli",
+                    mode
+                );
+                std::process::exit(1);
+            }
+        }
     }
     if let (Some(model), Some(voxtype::Commands::Transcribe { .. })) = (&cli.model, &cli.command) {
         // `transcribe` runs this one file with the named model, so the name
@@ -119,6 +197,38 @@ pub(crate) fn apply_cli_overrides(config: &mut config::Config, cli: &Cli) -> Opt
             }
         }
     }
+    if cli.gguf_model.is_some()
+        || cli.gguf_architecture.is_some()
+        || cli.gguf_language.is_some()
+        || cli.gguf_backend.is_some()
+        || cli.gguf_streaming
+    {
+        let gguf = config.gguf.get_or_insert_with(config::GgufConfig::default);
+        if let Some(model) = &cli.gguf_model {
+            gguf.model = model.clone();
+        }
+        if let Some(architecture) = &cli.gguf_architecture {
+            gguf.architecture = architecture.clone();
+        }
+        if let Some(language) = &cli.gguf_language {
+            gguf.language = language.clone();
+        }
+        if let Some(backend) = &cli.gguf_backend {
+            gguf.gguf_backend = backend.clone();
+        }
+        if cli.gguf_streaming {
+            gguf.streaming = true;
+        }
+        if let Err(message) = voxtype::model_selection::validate_gguf_choice(
+            &gguf.model,
+            &gguf.architecture,
+            &gguf.language,
+            gguf.streaming,
+        ) {
+            eprintln!("Error: {message}");
+            std::process::exit(1);
+        }
+    }
 
     // Hotkey overrides
     if let Some(ref hotkey) = cli.hotkey {
@@ -132,6 +242,9 @@ pub(crate) fn apply_cli_overrides(config: &mut config::Config, cli: &Cli) -> Opt
     }
     if let Some(ref cancel_key) = cli.cancel_key {
         config.hotkey.cancel_key = Some(cancel_key.clone());
+    }
+    if let Some(ref paste_last_key) = cli.paste_last_key {
+        config.hotkey.paste_last_key = Some(paste_last_key.clone());
     }
     if let Some(ref model_modifier) = cli.model_modifier {
         config.hotkey.model_modifier = Some(model_modifier.clone());
@@ -151,14 +264,16 @@ pub(crate) fn apply_cli_overrides(config: &mut config::Config, cli: &Cli) -> Opt
     if let Some(ref prompt) = cli.initial_prompt {
         config.whisper.initial_prompt = Some(prompt.clone());
     }
-    if let Some(ref lang) = cli.language {
-        config.whisper.language = config::LanguageConfig::from_comma_separated(lang);
-    }
+    apply_language(config, cli, engine_from_env);
     if cli.translate {
         config.whisper.translate = true;
     }
     if let Some(threads) = cli.threads {
-        config.whisper.threads = Some(threads);
+        if config.engine == config::TranscriptionEngine::Gguf {
+            config.gguf.get_or_insert_with(Default::default).threads = Some(threads);
+        } else {
+            config.whisper.threads = Some(threads);
+        }
     }
     if cli.gpu_isolation {
         config.whisper.gpu_isolation = true;
@@ -170,20 +285,13 @@ pub(crate) fn apply_cli_overrides(config: &mut config::Config, cli: &Cli) -> Opt
         config.whisper.flash_attention = true;
     }
     if cli.on_demand_loading {
-        config.whisper.on_demand_loading = true;
-    }
-    if let Some(ref mode) = cli.whisper_mode {
-        match mode.to_lowercase().as_str() {
-            "local" => config.whisper.mode = Some(config::WhisperMode::Local),
-            "remote" => config.whisper.mode = Some(config::WhisperMode::Remote),
-            "cli" => config.whisper.mode = Some(config::WhisperMode::Cli),
-            _ => {
-                eprintln!(
-                    "Error: Invalid whisper mode '{}'. Valid options: local, remote, cli",
-                    mode
-                );
-                std::process::exit(1);
-            }
+        if config.engine == config::TranscriptionEngine::Gguf {
+            config
+                .gguf
+                .get_or_insert_with(Default::default)
+                .on_demand_loading = true;
+        } else {
+            config.whisper.on_demand_loading = true;
         }
     }
     if let Some(ref model) = cli.secondary_model {
@@ -209,6 +317,12 @@ pub(crate) fn apply_cli_overrides(config: &mut config::Config, cli: &Cli) -> Opt
             .get_or_insert_with(config::SonioxConfig::default)
             .api_key = Some(key.clone());
     }
+    if let Some(ref region) = cli.soniox_region {
+        config
+            .soniox
+            .get_or_insert_with(config::SonioxConfig::default)
+            .region = region.clone();
+    }
 
     // Audio overrides
     if let Some(ref device) = cli.audio_device {
@@ -222,6 +336,11 @@ pub(crate) fn apply_cli_overrides(config: &mut config::Config, cli: &Cli) -> Opt
         cli.audio_feedback,
         cli.no_audio_feedback,
     );
+    apply_bool_override(
+        &mut config.audio.keep_failed_recordings,
+        cli.keep_failed_recordings,
+        cli.no_keep_failed_recordings,
+    );
     if cli.pause_media {
         config.audio.pause_media = true;
     }
@@ -233,6 +352,17 @@ pub(crate) fn apply_cli_overrides(config: &mut config::Config, cli: &Cli) -> Opt
     }
     if let Some(fade_ms) = cli.duck_media_fade_ms {
         config.audio.duck_media_fade_ms = fade_ms;
+    }
+    apply_bool_override(
+        &mut config.audio.dead_input.enabled,
+        cli.dead_input_check,
+        cli.no_dead_input_check,
+    );
+    if let Some(window_ms) = cli.dead_input_window {
+        config.audio.dead_input.window_ms = window_ms;
+    }
+    if let Some(threshold) = cli.dead_input_threshold {
+        config.audio.dead_input.threshold_dbfs = threshold;
     }
 
     // Output overrides
@@ -276,9 +406,50 @@ pub(crate) fn apply_cli_overrides(config: &mut config::Config, cli: &Cli) -> Opt
         cli.fallback_to_clipboard,
         cli.no_fallback_to_clipboard,
     );
-    if cli.spoken_punctuation {
-        config.text.spoken_punctuation = true;
+    apply_bool_override(
+        &mut config.output.keep_undelivered_text,
+        cli.keep_undelivered_text,
+        cli.no_keep_undelivered_text,
+    );
+    apply_bool_override(
+        &mut config.text.lard_disfluency,
+        cli.lard_disfluency,
+        cli.no_lard_disfluency,
+    );
+    if let Some(path) = &cli.lard_model_path {
+        config.text.lard_model_path = Some(path.clone());
     }
+    if let Some(language) = &cli.text_language {
+        if let Err(message) = config.text.set_language(language) {
+            eprintln!("Error: --text-language: {message}");
+            std::process::exit(1);
+        }
+    }
+    apply_bool_override(
+        &mut config.text.punctuation_casing,
+        cli.punctuation_casing,
+        cli.no_punctuation_casing,
+    );
+    apply_bool_override(
+        &mut config.text.spoken_punctuation,
+        cli.spoken_punctuation,
+        cli.no_spoken_punctuation,
+    );
+    apply_bool_override(
+        &mut config.text.collapse_restarts,
+        cli.collapse_restarts,
+        cli.no_collapse_restarts,
+    );
+    apply_bool_override(
+        &mut config.text.repair_sentence_breaks,
+        cli.repair_sentence_breaks,
+        cli.no_repair_sentence_breaks,
+    );
+    apply_bool_override(
+        &mut config.text.format_numbers,
+        cli.format_numbers,
+        cli.no_format_numbers,
+    );
     apply_bool_override(
         &mut config.text.filter_filler_words,
         cli.filter_fillers,
@@ -286,6 +457,9 @@ pub(crate) fn apply_cli_overrides(config: &mut config::Config, cli: &Cli) -> Opt
     );
     if let Some(ref keys) = cli.paste_keys {
         config.output.paste_keys = Some(keys.clone());
+    }
+    if let Some(ref keys) = cli.paste_keys_terminal {
+        config.output.paste_keys_terminal = Some(keys.clone());
     }
     if let Some(ref layout) = cli.dotool_xkb_layout {
         config.output.dotool_xkb_layout = Some(layout.clone());
@@ -333,6 +507,8 @@ pub(crate) fn apply_cli_overrides(config: &mut config::Config, cli: &Cli) -> Opt
         config.output.modifier_release_timeout_ms = ms;
     }
 
+    apply_llm_overrides(config, cli);
+
     // VAD overrides
     if cli.vad {
         config.vad.enabled = true;
@@ -359,4 +535,50 @@ pub(crate) fn apply_cli_overrides(config: &mut config::Config, cli: &Cli) -> Opt
     }
 
     top_level_model
+}
+
+/// `--post-process-*` and `--summary-*` (and their VOXTYPE_ variables).
+fn apply_llm_overrides(config: &mut config::Config, cli: &Cli) {
+    let any_post_process = cli.post_process_backend.is_some()
+        || cli.post_process_model.is_some()
+        || cli.post_process_url.is_some()
+        || cli.post_process_api_key_file.is_some()
+        || cli.post_process_prompt.is_some();
+    if any_post_process {
+        let pp = config
+            .output
+            .post_process
+            .get_or_insert_with(Default::default);
+        if let Some(backend) = &cli.post_process_backend {
+            pp.backend = backend.clone();
+        }
+        if let Some(model) = &cli.post_process_model {
+            pp.model = Some(model.clone());
+        }
+        if let Some(url) = &cli.post_process_url {
+            pp.url = Some(url.clone());
+        }
+        if let Some(file) = &cli.post_process_api_key_file {
+            pp.api_key_file = Some(file.clone());
+        }
+        if let Some(prompt) = &cli.post_process_prompt {
+            pp.prompt = Some(prompt.clone());
+        }
+    }
+    let summary = &mut config.meeting.summary;
+    if let Some(backend) = &cli.summary_backend {
+        summary.backend = backend.clone();
+    }
+    if let Some(model) = &cli.summary_omarchy_model {
+        summary.omarchy_model = Some(model.clone());
+    }
+    if let Some(url) = &cli.summary_openai_url {
+        summary.openai_url = Some(url.clone());
+    }
+    if let Some(model) = &cli.summary_openai_model {
+        summary.openai_model = Some(model.clone());
+    }
+    if let Some(file) = &cli.summary_openai_api_key_file {
+        summary.openai_api_key_file = Some(file.clone());
+    }
 }

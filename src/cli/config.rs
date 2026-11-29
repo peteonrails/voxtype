@@ -4,6 +4,44 @@ use clap::Subcommand;
 
 #[derive(Subcommand)]
 pub enum ConfigAction {
+    /// Switch to an installed model and its engine in one write, without downloading or restarting
+    #[command(long_about = "\
+        Switch to an installed model and its engine in one write, without \
+        downloading or restarting\n\n\
+        Sets `engine` and `<ENGINE>.model` together, so a frontend can move \
+        from one engine's model to another's in a single validated save. \
+        Works for every engine `voxtype config set engine` accepts: whisper, \
+        parakeet, moonshine, sensevoice, paraformer, dolphin, omnilingual, \
+        cohere, gguf and openvino. The model must already be downloaded \
+        (`voxtype info models` shows what is installed), and the engine must \
+        be compiled into this binary.\n\n\
+        Nothing is written when the selection is refused: the config file is \
+        left byte-identical. Restart the daemon separately to apply it.\n\n\
+        Exit codes: 0 on success, 2 for an unknown engine, an engine this \
+        binary lacks, or a model that is missing or incompatible, 1 for \
+        filesystem errors.\n\n\
+        Examples:\n  \
+        voxtype config select-model parakeet parakeet-ultra-Q8_0.gguf\n  \
+        voxtype config select-model omnilingual omnilingual-300m\n  \
+        voxtype config select-model whisper large-v3-turbo\n  \
+        voxtype config select-model gguf Qwen3-ASR-0.6B-Q8_0.gguf --language en")]
+    SelectModel {
+        /// Engine to switch to, e.g. parakeet, whisper, moonshine, gguf
+        engine: String,
+        /// Installed model of that engine, as `voxtype info models` names it, or a model path
+        model: String,
+        /// Explicit GGUF language hint (engine gguf only); omitted preserves a compatible saved hint
+        #[arg(long)]
+        language: Option<String>,
+    },
+
+    /// Check the active engine/model/backend and installed worker without loading audio
+    ValidateSelection {
+        /// Refuse while a running daemon is busy or its idle state cannot be verified
+        #[arg(long)]
+        require_idle: bool,
+    },
+
     /// Set a single configuration value in the on-disk config file
     ///
     /// Comments and unrelated fields are preserved. Most keys need a daemon
@@ -19,7 +57,9 @@ pub enum ConfigAction {
         against that key before anything is written. Comments and unrelated \
         fields are preserved.\n\n\
         Word replacements are addressed by their spoken form: \
-        `text.replacements.<from>`.\n\n\
+        `text.replacements.<from>`. Segments may be quoted as in TOML, so \
+        `text.replacements.\"vox type\"` and `text.replacements.vox type` \
+        name the same entry; quote an entry that contains a dot.\n\n\
         Exit codes: 0 on success, 2 for an unknown key, an invalid value, or \
         a key belonging to an engine this binary wasn't built with, 1 for \
         filesystem and validation failures.\n\n\
@@ -42,7 +82,8 @@ pub enum ConfigAction {
     /// Remove a configuration value, restoring its built-in default
     #[command(long_about = "\
         Remove a configuration value, restoring its built-in default\n\n\
-        Removing a key that isn't present succeeds. Use this rather than \
+        Removing a key that isn't present succeeds (exit 0) and says it was \
+        not set, without touching the file. Use this rather than \
         setting an empty string — an empty value is rejected, because for \
         most keys it isn't the same thing as \"unset\".\n\n\
         Examples:\n  \

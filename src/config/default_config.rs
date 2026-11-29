@@ -16,6 +16,7 @@ state_file = "auto"
 [hotkey]
 # Key to hold for push-to-talk
 # Common choices: SCROLLLOCK, PAUSE, RIGHTALT, F13-F24
+# On macOS: F13-F20 supported (PrintScreen/ScrollLock/Pause arrive as F13/F14/F15)
 # Use `evtest` to find key names for your keyboard
 key = "SCROLLLOCK"
 
@@ -50,6 +51,12 @@ sample_rate = 16000
 
 # Maximum recording duration in seconds (safety limit)
 max_duration_secs = 60
+
+# Keep the audio of a recording whose transcription failed, so it can be
+# retried with `voxtype transcribe <file>`. The 20 most recent are kept in
+# ~/.local/state/voxtype/failed-audio/, readable only by you. Set to false to
+# write nothing; a dictation whose transcription fails is then lost.
+# keep_failed_recordings = true
 
 # Pause MPRIS media players (Spotify, Firefox, etc.) before recording starts,
 # then resume them as soon as recording stops. Talks D-Bus directly; no external
@@ -90,6 +97,21 @@ max_duration_secs = 60
 # lower it if soft speech isn't resetting the silence timer. A frame only
 # counts once a short burst sustains it, so stray noise spikes don't count.
 # external_trigger_speech_threshold_dbfs = -20.0
+
+# [audio.dead_input]
+# Stop a recording when the selected input delivers only exact digital
+# silence (every sample zero). Any sample that is not zero, however quiet,
+# counts as input, so a noise-gated microphone is only stopped if you say
+# nothing for the whole window. The daemon then plays the error cue and names
+# the source in a desktop notification.
+# enabled = true
+#
+# How long the input may stay at exact zero, after a 100 ms settling period.
+# window_ms = 5000
+#
+# A 100 ms frame at this level (after a 150 Hz high-pass filter) ends the
+# check early as live. It cannot stop a recording.
+# threshold_dbfs = -100.0
 
 # [audio.feedback]
 # Enable audio feedback sounds (beeps when recording starts/stops)
@@ -196,6 +218,14 @@ translate = false
 # own -l setting (default "en"); enable this so "auto" is sent explicitly.
 # remote_send_auto_language = true
 
+# --- Streaming recovery ---
+#
+# Applies to every streaming backend. If a backend errors or never finishes
+# after stop, Voxtype transcribes the capture with the configured batch backend.
+# [streaming_recovery]
+# enabled = true
+# stop_timeout_secs = 30
+
 [output]
 # Primary output mode: "type" or "clipboard"
 # - type: Simulates keyboard input at cursor position (requires ydotool)
@@ -205,6 +235,13 @@ mode = "type"
 # Fall back to clipboard if typing fails
 fallback_to_clipboard = true
 
+# Keep the text of a transcription no output method could deliver, so it can
+# be recovered. The 200 most recent are kept in
+# ~/.local/state/voxtype/undelivered/, readable only by you, and the failure
+# notification names the file. Set to false to save no file and keep the text
+# out of the notification; an undelivered dictation is then lost.
+# keep_undelivered_text = true
+
 # Custom driver order for type mode (optional)
 # Default order: wtype -> dotool -> ydotool -> clipboard
 # Customize to prefer a specific driver or change the fallback order.
@@ -213,6 +250,10 @@ fallback_to_clipboard = true
 #   driver_order = ["wtype", "ydotool", "dotool", "clipboard"]
 # Example: use only ydotool, no fallback:
 #   driver_order = ["ydotool"]
+# Paste mode on Hyprland can send its paste keystroke through Hyprland
+# itself ("hyprland", paste mode only, skipped elsewhere), which fixes
+# Shift+Insert arriving as Shift+Escape in XWayland apps:
+#   driver_order = ["hyprland", "wtype", "eitype", "ydotool"]
 # driver_order = ["wtype", "dotool", "ydotool", "clipboard"]
 
 # Per-language XKB layout variants for multilingual dictation.
@@ -239,6 +280,14 @@ type_delay_ms = 0
 # Workaround for apps (e.g., Discord) that drop the first CJK character
 # wtype_shift_prefix = false
 
+# Keystroke for paste mode (default: "auto")
+# "auto" sends ctrl+v to GUI apps and paste_keys_terminal to terminals,
+# detected on Hyprland, Sway and niri. Terminals pass ctrl+v to the program
+# inside them (Codex CLI reads it as "paste an image"), so they need their
+# own keystroke. An explicit value such as "shift+insert" is sent everywhere.
+# paste_keys = "auto"
+# paste_keys_terminal = "ctrl+shift+v"
+
 # Restore clipboard content after paste mode (default: false)
 # Saves clipboard before transcription, restores it after paste keystroke
 # Only applies to mode = "paste". Useful when you want to preserve your
@@ -251,10 +300,10 @@ type_delay_ms = 0
 
 # Wait for modifier keys to be released before typing (default: true)
 # Prevents transcribed letters from combining with held modifiers (Ctrl/Alt/
-# Shift/Super) and triggering compositor or application keybindings. Reads
-# modifier state via evdev; requires user to be in the 'input' group.
-# Silently disabled when /dev/input is unreadable, so output proceeds as
-# before in that case.
+# Shift/Super) and triggering compositor or application keybindings. Needs to
+# read /dev/input (the 'input' group); without it the guard is skipped and
+# output proceeds as before. Compositor submaps (voxtype setup compositor)
+# avoid the problem without that access.
 # wait_for_modifier_release = true
 
 # Maximum milliseconds to wait for modifier release before falling back to
@@ -283,6 +332,18 @@ type_delay_ms = 0
 # timeout_ms = 30000  # 30 second timeout (generous for LLM)
 # trim = true         # Strip leading/trailing whitespace from output (default: true)
 # fallback_on_empty = true  # Use original text if command returns empty (default: true)
+# edit_list = false         # Require a JSON edit list and apply only exact matches
+#
+# Or let a chat model do the cleanup instead of a command. WARNING: this adds
+# roughly 2 to 6 seconds to every dictation, and on a timeout or any failure
+# the original text is typed.
+# backend = "omarchy"   # the text model Omarchy runs locally (`omarchy models`);
+#                       # voxtype never starts one
+# backend = "openai"    # any OpenAI-compatible server:
+# url = "http://127.0.0.1:8080/v1"
+# model = "qwen3"
+# api_key_file = "~/.config/llama/key"
+# prompt = "..."        # replaces the built-in cleanup instructions
 
 [output.notification]
 # Show notification when recording starts (hotkey pressed)
@@ -294,16 +355,47 @@ on_recording_stop = false
 # Show notification with transcribed text after transcription completes
 on_transcription = true
 
+# Show notification when no speech is detected and the recording is discarded.
+# This is especially useful because VAD is enabled for new installations below.
+on_no_speech = true
+
+# When text cleanup or post_process changed the transcription, show the edits
+# as a word diff in the notification instead of a plain preview.
+show_edits = true
+
 # Notification urgency level: "low", "normal", or "critical".
 # On GNOME, "low" notifications are delivered to the drawer without a popup banner.
 # Use "normal" (default) to ensure notifications appear as banners.
 # urgency = "normal"
 
-# [text]
+[text]
+# Optional English-only trained cleanup. Download its model first with:
+#   voxtype setup lard
+# The model is licensed CC BY-SA 4.0, separately from Voxtype's MIT code:
+#   https://models.voxtype.io/text/lard-disfluency-v1.MODEL_CARD.md
+# Turning this on does not download anything. Without the model the stage is
+# skipped and voxtype doctor says so.
+# lard_disfluency = false
+# lard_model_path = "/path/to/lard-disfluency-v1.vxdf"
+#
+# The language you dictate in, for cleanup that depends on it (the stage above
+# is English-only). Leave it on "auto" unless your model handles several
+# languages and detects them automatically: an engine language that is set,
+# or an English-only model, already answers the question and wins over this.
+# It is not sent to the transcription engine.
+# language = "auto"
+#
 # Text processing options (word replacements, spoken punctuation)
 #
+# Restore punctuation, sentence boundaries, and casing for plain CTC engines
+# (Paraformer, Dolphin, Omnilingual, Parakeet CTC, and SenseVoice when its own
+# ITN is disabled). Off by default so an upgrade never changes existing
+# dictation. Download the local model first:
+#   voxtype setup punctuation
+# punctuation_casing = false
+#
 # Enable spoken punctuation conversion (e.g., say "period" to get ".")
-# spoken_punctuation = false
+spoken_punctuation = false
 #
 # Custom word replacements (case-insensitive)
 # replacements = { "vox type" = "voxtype" }
@@ -312,18 +404,40 @@ on_transcription = true
 # The word "submit" is stripped from the output text and Enter is pressed.
 # smart_auto_submit = false
 #
-# Remove filler words like "uh" and "um" from transcribed text.
-# Enabled by default. Set filter_filler_words = false to disable, or override
+# Remove filler words like "uh" and "um" from transcribed text. Held
+# pronunciations ("uhhhh", "ummm", "hmmm") are matched too.
+# Enabled for new installations. Set filter_filler_words = false to disable, or override
 # the word list via filler_words.
-# filter_filler_words = true
+filter_filler_words = true
 # filler_words = ["uh", "um", "er", "ah", "eh", "hmm", "hm", "mm", "mhm"]
+#
+# Collapse restart disfluencies: a phrase you interrupt and restart by
+# repeating a word ("the independent tool. the independent booking tool"),
+# back-to-back stutters ("the the the"), and explicit retractions
+# ("scratch that", "I'm sorry"). Off by default, because a wrong guess
+# deletes words you actually said.
+collapse_restarts = false
+#
+# Convert dictated quantities to written form: "twenty five dollars" becomes
+# "$25", "three thirty p m" becomes "3:30 p.m.". Only sentences that look like
+# they are about a quantity are touched, and a lone number word is never made
+# a digit, so "one of the things" and "no one knows" are left alone.
+# Enabled for new installations. Requires a build with the `itn` feature.
+format_numbers = true
+#
+# Repair sentence boundaries the engine placed at a pause: join a fragment
+# split off mid-sentence ("what are the other phases? we have here.") and
+# give a structurally interrogative sentence its question mark.
+repair_sentence_breaks = true
 
 [osd]
 # On-screen display frontend.
-# - gtk4: Default toolkit frontend
+# - auto: Quickshell when qs and a Wayland session are available, else gtk4,
+#   else native (default)
+# - gtk4: GTK4 + layer-shell frontend
 # - native: SCTK + wgpu + egui frontend
 # - quickshell: QML frontend with recipe/style customization
-frontend = "gtk4"
+frontend = "auto"
 
 # Quickshell style customization. These fields are ignored by gtk4/native.
 # style can be "default", an installed package name, or a package path.
@@ -332,16 +446,17 @@ style = "default"
 # Palette source for Quickshell recipes. Leave unset to let a selected
 # package manifest choose its palette, falling back to Omarchy.
 # - omarchy: inherit colors from ~/.config/omarchy/current/theme/colors.toml
-# - fallback: use VoxType's built-in palette
+# - fallback: use Voxtype's built-in palette
 # - package: use package colors when a style package provides them
 # - custom: use literal recipe colors
 # palette = "omarchy"
 
-# Quickshell host layout: compact, wide, minimal, tile, orb, or custom.
+# Quickshell host layout: compact, wide, minimal, pill, tile, orb, or custom.
 layout = "compact"
 
 # Quickshell host frame. Background/border accept semantic color roles,
-# literal CSS colors, or "none".
+# literal CSS colors, or "none". border = "aura" draws an animated
+# gradient edge that brightens with your voice.
 # [osd.frame]
 # background = "background"
 # border = "state"
@@ -353,7 +468,7 @@ layout = "compact"
 
 # Declarative Quickshell visual recipe. Layers render in order.
 # [[osd.visual.layers]]
-# type = "bars"       # shadow, waveform, bars, pulse, ring, meter, background, icon, label
+# type = "bars"       # shadow, waveform, line, bars, dots, pulse, ring, meter, background, icon, label
 # source = "peak"     # peak, rms, vad, state
 # color = "accent"    # Omarchy token or literal color
 # order = 10
@@ -361,13 +476,44 @@ layout = "compact"
 # opacity = 1.0
 # mirror = true
 
-# [vad]
+[vad]
 # Voice Activity Detection - filters silence-only recordings
 # Prevents Whisper hallucinations on silent audio
-#
-# enabled = false      # Enable VAD (off by default)
-# threshold = 0.5      # 0.0 = sensitive, 1.0 = aggressive
-# min_speech_duration_ms = 100  # Minimum speech required
+# The energy backend needs no extra model download and works with every engine.
+enabled = true
+backend = "energy"
+threshold = 0.5      # 0.0 = sensitive, 1.0 = aggressive
+min_speech_duration_ms = 100  # Minimum speech required
+
+[meeting]
+# Meeting mode: record and transcribe calls and long sessions with
+# `voxtype meeting start`, the tray, or Voxtype Meetings.
+enabled = true
+
+[history]
+# Dictation history: every dictation, including failed and cancelled ones,
+# as one plain JSON line in ~/.local/share/voxtype/history/YYYY-MM-DD.jsonl.
+# Browse it with `voxtype history`, search it with `voxtype history search`,
+# and pause it with `voxtype history pause` before dictating something private.
+enabled = true
+# Days to keep; older days are deleted. 0 keeps history forever.
+# retention_days = 30
+# Apps whose dictations are never recorded, matched against the focused
+# window's class (Hyprland, Sway and niri can report it).
+# exclude_apps = ["KeePassXC", "Bitwarden", "1Password", "Proton Pass"]
+# record_app = true
+# Window titles can hold email subjects, document names and URLs.
+# record_window_title = false
+
+# Native Linux system tray is enabled by default. Set false to opt out.
+# [tray]
+# enabled = true
+
+# On Omarchy, the daemon links the packaged Voxtype panel into
+# ~/.config/omarchy/plugins on first start. Set false to opt out; run
+# `voxtype setup omarchy` to link it by hand.
+# [omarchy]
+# link_settings_plugin = true
 
 # [status]
 # Status display icons for Waybar/tray integrations
@@ -395,7 +541,7 @@ layout = "compact"
 # stopped = ""
 
 # [profiles]
-# Named profiles for context-specific post-processing
+# Named profiles for context-specific vocabulary and post-processing
 # Use with: voxtype record start --profile slack
 #
 # [profiles.slack]
@@ -404,9 +550,49 @@ layout = "compact"
 # [profiles.code]
 # post_process_command = "ollama run llama3.2:1b 'Format as code comment...'"
 # output_mode = "clipboard"
+#
+# [profiles.code.vocabulary]
+# terms = ["Voxtype", "Hyprland", "PipeWire"]
+# terms_file = "/path/to/team-terms.json"
 "#;
 
 /// Return the default config content with platform-appropriate hotkey
+/// What the generated config adds on an Omarchy install, after `[meeting]`:
+/// summaries and Ask use Omarchy's local text model when one is running.
+const OMARCHY_SUMMARY: &str = r#"
+[meeting.summary]
+# Omarchy was found when this file was written, so meeting summaries and
+# `voxtype meeting ask` use the text model Omarchy runs on this machine
+# (`omarchy models`), with no agent consent needed since nothing leaves the
+# machine. Voxtype never starts a model. With none running, they fall back to
+# your coding agent or Ollama as before. Pin a model with omarchy_model.
+backend = "omarchy"
+"#;
+
+/// The config a new installation gets. On an Omarchy install it also
+/// chooses Omarchy's local text model for meeting summaries. Existing
+/// configs are never rewritten, so they keep whatever they chose.
+pub fn generated_config_content(omarchy: bool) -> String {
+    let content = default_config_content();
+    if !omarchy {
+        return content;
+    }
+    const ANCHOR: &str = "voxtype meeting start`, the tray, or Voxtype Meetings.\nenabled = true\n";
+    match content.find(ANCHOR) {
+        Some(at) => {
+            let end = at + ANCHOR.len();
+            format!("{}{}{}", &content[..end], OMARCHY_SUMMARY, &content[end..])
+        }
+        None => content,
+    }
+}
+
+/// The config written by `voxtype setup`, deciding Omarchy by its public
+/// commands (`omarchy-models` or `omarchy`).
+pub fn new_config_content() -> String {
+    generated_config_content(crate::llm::omarchy::is_omarchy_install())
+}
+
 pub fn default_config_content() -> String {
     #[cfg(target_os = "macos")]
     {
@@ -424,5 +610,141 @@ pub fn default_config_content() -> String {
     #[cfg(not(target_os = "macos"))]
     {
         DEFAULT_CONFIG.to_string()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::{Config, VadBackend};
+    use crate::text::TextProcessor;
+
+    #[test]
+    fn an_omarchy_install_gets_omarchy_summaries_in_a_new_config() {
+        let config: Config = toml::from_str(&generated_config_content(true))
+            .expect("the Omarchy template must be valid TOML");
+        assert_eq!(config.meeting.summary.backend, "omarchy");
+        assert!(config.meeting.enabled);
+        assert!(config.meeting.summary.llm().is_some());
+        // Cleanup through the model stays off unless chosen.
+        assert!(config.output.active_post_process().is_none());
+
+        let elsewhere: Config = toml::from_str(&generated_config_content(false)).unwrap();
+        assert_eq!(elsewhere.meeting.summary.backend, "disabled");
+        assert_eq!(generated_config_content(false), default_config_content());
+    }
+
+    /// An existing config is never rewritten: one without the key keeps
+    /// the old default, on Omarchy or not.
+    #[test]
+    fn an_existing_config_keeps_its_summary_backend() {
+        for existing in [
+            "[meeting]\nenabled = true\n",
+            "[meeting.summary]\nbackend = \"local\"\n",
+            "",
+        ] {
+            let config: Config = toml::from_str(existing).unwrap();
+            assert_ne!(config.meeting.summary.backend, "omarchy", "{existing}");
+        }
+        let config: Config = toml::from_str("[meeting.summary]\nbackend = \"local\"\n").unwrap();
+        assert_eq!(config.meeting.summary.backend, "local");
+        assert!(config.meeting.summary.llm().is_none());
+    }
+
+    #[test]
+    fn generated_config_enables_conservative_first_run_features() {
+        let config: Config = toml::from_str(&default_config_content())
+            .expect("the generated config template must be valid TOML");
+
+        assert!(config.text.filter_filler_words);
+        assert!(config.text.repair_sentence_breaks);
+        assert!(config.text.format_numbers);
+        assert!(!config.text.collapse_restarts);
+        assert!(!config.text.spoken_punctuation);
+
+        assert!(config.vad.enabled);
+        assert_eq!(config.vad.backend, VadBackend::Energy);
+        assert_eq!(config.vad.threshold, 0.5);
+        assert_eq!(config.vad.min_speech_duration_ms, 100);
+
+        assert!(config.output.notification.on_no_speech);
+        assert!(config.output.notification.show_edits);
+
+        assert!(config.meeting.enabled, "new installs get meeting mode");
+        assert!(config.history.enabled, "new installs get dictation history");
+        assert!(!config.history.paused);
+        assert!(!config.history.record_window_title);
+        assert_eq!(config.history.retention_days, 30);
+        assert!(config.audio.dead_input.enabled);
+        assert_eq!(config.audio.dead_input.window_ms, 5_000);
+        assert_eq!(config.audio.dead_input.threshold_dbfs, -100.0);
+    }
+
+    #[test]
+    fn shipped_reference_template_uses_the_same_first_run_choices() {
+        let config: Config = toml::from_str(include_str!("../../config/default.toml"))
+            .expect("config/default.toml must be valid TOML");
+
+        assert!(config.text.filter_filler_words);
+        assert!(config.text.repair_sentence_breaks);
+        assert!(config.text.format_numbers);
+        assert!(!config.text.collapse_restarts);
+        assert!(config.vad.enabled);
+        assert_eq!(config.vad.backend, VadBackend::Energy);
+        // This file is installed as /etc/voxtype/config.toml, which users
+        // without their own config already run on. Turning meetings on here
+        // would flip them on upgrade; they get the tray offer instead.
+        assert!(!config.meeting.enabled);
+        // Same reason: history must never start on an upgrade.
+        assert!(!config.history.enabled);
+        assert!(config.audio.dead_input.enabled);
+        assert_eq!(config.audio.dead_input.window_ms, 5_000);
+        assert_eq!(config.audio.dead_input.threshold_dbfs, -100.0);
+    }
+
+    #[test]
+    fn existing_partial_configs_keep_compatibility_defaults() {
+        let config: Config = toml::from_str(
+            r#"
+                [hotkey]
+                key = "F13"
+            "#,
+        )
+        .expect("an old partial config must still parse");
+
+        assert!(!config.text.repair_sentence_breaks);
+        assert!(!config.text.format_numbers);
+        assert!(!config.text.collapse_restarts);
+        assert!(!config.vad.enabled);
+        assert_eq!(config.vad.backend, VadBackend::Auto);
+        assert!(!config.meeting.enabled, "upgrades keep meeting mode off");
+        assert!(
+            !config.history.enabled,
+            "upgrades never start writing dictations to disk"
+        );
+        assert!(
+            config.meeting.offer_enable,
+            "and get the tray offer instead"
+        );
+    }
+
+    #[test]
+    fn generated_cleanup_defaults_preserve_representative_prose() {
+        let config: Config = toml::from_str(&default_config_content()).unwrap();
+        let processor = TextProcessor::new_for_language(&config.text, Some("en"));
+
+        let prose = "What we need is a switch. No one knows. We shipped it. iPhone users benefit. Version one point two point three.";
+        assert_eq!(processor.process(prose), prose);
+
+        let cleaned = processor.process("Um, one of the things we need costs twenty five dollars.");
+        #[cfg(feature = "itn")]
+        assert_eq!(cleaned, "One of the things we need costs $25.");
+        // Without the optional number formatter, filler/casing cleanup still
+        // runs, but spoken quantities must not pretend ITN was compiled in.
+        #[cfg(not(feature = "itn"))]
+        assert_eq!(
+            cleaned,
+            "One of the things we need costs twenty five dollars."
+        );
     }
 }

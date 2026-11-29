@@ -6,7 +6,9 @@
 //! Uses inotify to detect device changes (hotplug, screenlock, suspend/resume)
 //! and automatically re-enumerates devices when needed.
 //!
-//! The user must be in the 'input' group to access /dev/input/* devices.
+//! Reading /dev/input/* needs the `input` group, a grant with a real security
+//! cost (any program can then read every keystroke), so this listener is the
+//! fallback to compositor keybindings, not the default recommendation.
 
 use super::{HotkeyEvent, HotkeyListener};
 use crate::config::HotkeyConfig;
@@ -27,6 +29,7 @@ pub struct EvdevListener {
     modifier_keys: HashSet<Key>,
     /// Optional cancel key
     cancel_key: Option<Key>,
+    paste_last: Option<KeyCombo>,
     /// Optional model modifier key (when held, use secondary model)
     model_modifier: Option<Key>,
     /// Secondary model to use when model_modifier is held
@@ -53,6 +56,13 @@ impl EvdevListener {
             .cancel_key
             .as_ref()
             .map(|k| parse_key_name(k))
+            .transpose()?;
+
+        let paste_last = config
+            .paste_last_key
+            .as_deref()
+            .filter(|k| !k.trim().is_empty())
+            .map(parse_key_combo)
             .transpose()?;
 
         // Parse optional model modifier key
@@ -97,6 +107,7 @@ impl EvdevListener {
             target_key,
             modifier_keys,
             cancel_key,
+            paste_last,
             model_modifier,
             secondary_model: None, // Set later via set_secondary_model
             profile_modifiers,
@@ -119,16 +130,38 @@ impl HotkeyListener for EvdevListener {
         let target_key = self.target_key;
         let modifier_keys = self.modifier_keys.clone();
         let cancel_key = self.cancel_key;
+        let paste_last = self.paste_last.clone();
         let model_modifier = self.model_modifier;
         let secondary_model = self.secondary_model.clone();
         let profile_modifiers = self.profile_modifiers.clone();
 
+        // Open the keyboards here rather than in the task, so a daemon with
+        // no usable keyboard (most often a missing 'input' group) gets the
+        // error back instead of a listener thread that quietly exits.
+        //
+        // Every key the loop reacts to, so a non-keyboard device carrying one
+        // of them (a mouse with the hotkey on a side button) gets opened too.
+        let mut watched_keys: HashSet<Key> = HashSet::new();
+        watched_keys.insert(target_key);
+        watched_keys.extend(modifier_keys.iter().copied());
+        watched_keys.extend(cancel_key);
+        if let Some(combo) = &paste_last {
+            watched_keys.insert(combo.key);
+            watched_keys.extend(combo.modifiers.iter().flatten().copied());
+            tracing::info!("Paste-last key: {:?}", combo);
+        }
+        watched_keys.extend(model_modifier);
+        watched_keys.extend(profile_modifiers.keys().copied());
+        let manager = DeviceManager::new(watched_keys)?;
+
         // Spawn the listener task
         tokio::task::spawn_blocking(move || {
             if let Err(e) = evdev_listener_loop(
+                manager,
                 target_key,
                 modifier_keys,
                 cancel_key,
+                paste_last,
                 model_modifier,
                 secondary_model,
                 profile_modifiers,
@@ -154,17 +187,26 @@ impl HotkeyListener for EvdevListener {
 struct DeviceManager {
     /// Map of device path to opened device
     devices: HashMap<PathBuf, Device>,
+    /// Keys this listener is configured to watch.
+    ///
+    /// A device is worth opening if it reports one of these, even when it is
+    /// not a keyboard. Without this a mouse never gets opened, so a
+    /// `BTN_SIDE` hotkey parses correctly and then silently never fires
+    /// (#546).
+    watched_keys: HashSet<Key>,
     /// inotify instance watching /dev/input
     inotify: Inotify,
     /// Buffer for inotify events
     inotify_buffer: [u8; 1024],
     /// Last time we did a full validation
     last_validation: Instant,
+    /// First event device that could not be opened for lack of permission
+    denied_device: Option<PathBuf>,
 }
 
 impl DeviceManager {
     /// Create a new device manager with inotify watcher
-    fn new() -> Result<Self, HotkeyError> {
+    fn new(watched_keys: HashSet<Key>) -> Result<Self, HotkeyError> {
         let inotify = Inotify::init().map_err(|e| {
             HotkeyError::DeviceAccess(format!("Failed to initialize inotify: {}", e))
         })?;
@@ -179,14 +221,21 @@ impl DeviceManager {
             devices: HashMap::new(),
             inotify,
             inotify_buffer: [0u8; 1024],
+            watched_keys,
             last_validation: Instant::now(),
+            denied_device: None,
         };
 
         // Initial device enumeration
         manager.enumerate_devices()?;
 
         if manager.devices.is_empty() {
-            return Err(HotkeyError::NoKeyboard);
+            let denied = manager
+                .denied_device
+                .as_ref()
+                .map(|p| p.to_string_lossy().into_owned());
+            let status = super::access::input_group_status();
+            return Err(super::access::no_keyboard_error(denied.as_deref(), status));
         }
 
         Ok(manager)
@@ -238,18 +287,24 @@ impl DeviceManager {
                     return;
                 }
 
-                // Check if device has keyboard capabilities
-                let has_keys = device
-                    .supported_keys()
-                    .map(|keys| {
-                        // A keyboard should have at least some letter keys
-                        keys.contains(Key::KEY_A)
-                            && keys.contains(Key::KEY_Z)
-                            && keys.contains(Key::KEY_ENTER)
+                // Open a device if it is a keyboard, or if it reports one of
+                // the keys we were actually asked to watch. The second case is
+                // what makes a mouse side button usable (#546): it carries no
+                // letter keys, so the keyboard test alone rejects it and the
+                // configured hotkey never fires.
+                let keys = device.supported_keys();
+                let is_keyboard = keys
+                    .map(|k| {
+                        k.contains(Key::KEY_A)
+                            && k.contains(Key::KEY_Z)
+                            && k.contains(Key::KEY_ENTER)
                     })
                     .unwrap_or(false);
+                let has_watched_key = keys
+                    .map(|k| self.watched_keys.iter().any(|w| k.contains(*w)))
+                    .unwrap_or(false);
 
-                if has_keys {
+                if is_keyboard || has_watched_key {
                     // Set device to non-blocking mode
                     let fd = device.as_raw_fd();
                     unsafe {
@@ -260,15 +315,24 @@ impl DeviceManager {
                     }
 
                     tracing::info!(
-                        "Opened keyboard: {:?} ({:?})",
+                        "Opened input device: {:?} ({:?}){}",
                         path,
-                        device.name().unwrap_or("unknown")
+                        device.name().unwrap_or("unknown"),
+                        if is_keyboard {
+                            ""
+                        } else {
+                            " [watched key only]"
+                        }
                     );
                     self.devices.insert(path.clone(), device);
                 }
             }
             Err(e) => {
-                if e.kind() != std::io::ErrorKind::PermissionDenied {
+                if e.kind() == std::io::ErrorKind::PermissionDenied {
+                    if self.denied_device.is_none() {
+                        self.denied_device = Some(path.clone());
+                    }
+                } else {
                     tracing::trace!("Skipping {:?}: {}", path, e);
                 }
             }
@@ -405,6 +469,29 @@ impl DeviceManager {
         events
     }
 
+    /// Block until a device or the inotify watch has something to read, or
+    /// until `timeout`. A hung-up fd also wakes it, so `poll_events` can drop it.
+    fn wait_for_input(&self, timeout: Duration) {
+        let mut fds: Vec<libc::pollfd> = std::iter::once(self.inotify.as_raw_fd())
+            .chain(self.devices.values().map(|d| d.as_raw_fd()))
+            .map(|fd| libc::pollfd {
+                fd,
+                events: libc::POLLIN,
+                revents: 0,
+            })
+            .collect();
+        let timeout_ms = timeout.as_millis().min(i32::MAX as u128) as i32;
+        // SAFETY: fds is a valid pollfd slice for the duration of the call,
+        // and every descriptor in it is owned by self.
+        let rc = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, timeout_ms) };
+        // EINTR just ends the wait early; the loop rechecks everything anyway.
+        // Any other error returns at once on every call, so sleep instead of
+        // letting the loop spin at full speed.
+        if rc < 0 && std::io::Error::last_os_error().kind() != std::io::ErrorKind::Interrupted {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
     /// Check if we have any devices
     fn has_devices(&self) -> bool {
         !self.devices.is_empty()
@@ -466,16 +553,19 @@ fn target_key_action(value: i32, is_pressed: bool, modifiers_satisfied: bool) ->
 /// Main listener loop running in a blocking task
 #[allow(clippy::too_many_arguments)]
 fn evdev_listener_loop(
+    mut manager: DeviceManager,
     target_key: Key,
     modifier_keys: HashSet<Key>,
     cancel_key: Option<Key>,
+    paste_last: Option<KeyCombo>,
     model_modifier: Option<Key>,
     secondary_model: Option<String>,
     profile_modifiers: HashMap<Key, String>,
     tx: mpsc::Sender<HotkeyEvent>,
     mut stop_rx: oneshot::Receiver<()>,
 ) -> Result<(), HotkeyError> {
-    let mut manager = DeviceManager::new()?;
+    // Modifiers of the paste-last combination that are down right now.
+    let mut paste_last_held: HashSet<Key> = HashSet::new();
 
     // Track currently held modifier keys
     let mut active_modifiers: HashSet<Key> = HashSet::new();
@@ -614,6 +704,27 @@ fn evdev_listener_loop(
                 }
             }
 
+            if let Some(combo) = &paste_last {
+                if combo.modifiers.iter().flatten().any(|m| *m == key) {
+                    match value {
+                        1 => {
+                            paste_last_held.insert(key);
+                        }
+                        0 => {
+                            paste_last_held.remove(&key);
+                        }
+                        _ => {}
+                    }
+                }
+                if key == combo.key && value == 1 && combo.satisfied_by(&paste_last_held) {
+                    tracing::debug!("Paste-last key pressed");
+                    if tx.blocking_send(HotkeyEvent::PasteLast).is_err() {
+                        return Ok(()); // Channel closed
+                    }
+                    continue;
+                }
+            }
+
             // Check cancel key first (if configured)
             if let Some(cancel) = cancel_key {
                 if key == cancel && value == 1 {
@@ -678,12 +789,116 @@ fn evdev_listener_loop(
             }
         }
 
-        // Small sleep to avoid busy-waiting
-        std::thread::sleep(Duration::from_millis(5));
+        // Sleep until a key event or a device change. The timeout bounds how
+        // late the stop signal and the periodic validation are noticed.
+        manager.wait_for_input(Duration::from_millis(100));
     }
 }
 
 /// Parse a key name string to evdev Key
+/// A key with the modifiers that must be held for it, such as Ctrl+Alt+V.
+/// Each modifier is a set of keys, any one of which counts: "CTRL" is either
+/// control key, "LEFTCTRL" only the left one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct KeyCombo {
+    pub key: Key,
+    pub modifiers: Vec<Vec<Key>>,
+}
+
+impl KeyCombo {
+    fn satisfied_by(&self, held: &HashSet<Key>) -> bool {
+        self.modifiers
+            .iter()
+            .all(|any_of| any_of.iter().any(|k| held.contains(k)))
+    }
+}
+
+/// Parse "CTRL+ALT+V", "LEFTSHIFT+F9" or a bare "F9". The last part is the
+/// key; everything before it is a modifier.
+pub(crate) fn parse_key_combo(text: &str) -> Result<KeyCombo, HotkeyError> {
+    let parts: Vec<&str> = text.split('+').map(str::trim).collect();
+    if parts.iter().any(|p| p.is_empty()) {
+        return Err(HotkeyError::UnknownKey(text.to_string()));
+    }
+    let (key, modifiers) = parts.split_last().expect("split always yields a part");
+    let modifiers = modifiers
+        .iter()
+        .map(|name| match name.to_ascii_uppercase().as_str() {
+            "CTRL" | "CONTROL" => Ok(vec![Key::KEY_LEFTCTRL, Key::KEY_RIGHTCTRL]),
+            "ALT" => Ok(vec![Key::KEY_LEFTALT, Key::KEY_RIGHTALT]),
+            "SHIFT" => Ok(vec![Key::KEY_LEFTSHIFT, Key::KEY_RIGHTSHIFT]),
+            "SUPER" | "META" | "WIN" => Ok(vec![Key::KEY_LEFTMETA, Key::KEY_RIGHTMETA]),
+            _ => parse_key_name(name).map(|k| vec![k]),
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let key = match letter_or_digit(key) {
+        // A letter or digit on its own would fire while typing.
+        Some(_) if modifiers.is_empty() => {
+            return Err(HotkeyError::UnknownKey(format!(
+                "{text}. A letter or digit needs a modifier, such as CTRL+ALT+{}",
+                key.to_ascii_uppercase()
+            )))
+        }
+        Some(key) => key,
+        None => parse_key_name(key)?,
+    };
+    Ok(KeyCombo { key, modifiers })
+}
+
+/// Letters and digits are usable inside a combination. They are not in
+/// `parse_key_name`, which names keys that work as a hotkey on their own.
+fn letter_or_digit(name: &str) -> Option<Key> {
+    const LETTERS: [Key; 26] = [
+        Key::KEY_A,
+        Key::KEY_B,
+        Key::KEY_C,
+        Key::KEY_D,
+        Key::KEY_E,
+        Key::KEY_F,
+        Key::KEY_G,
+        Key::KEY_H,
+        Key::KEY_I,
+        Key::KEY_J,
+        Key::KEY_K,
+        Key::KEY_L,
+        Key::KEY_M,
+        Key::KEY_N,
+        Key::KEY_O,
+        Key::KEY_P,
+        Key::KEY_Q,
+        Key::KEY_R,
+        Key::KEY_S,
+        Key::KEY_T,
+        Key::KEY_U,
+        Key::KEY_V,
+        Key::KEY_W,
+        Key::KEY_X,
+        Key::KEY_Y,
+        Key::KEY_Z,
+    ];
+    const DIGITS: [Key; 10] = [
+        Key::KEY_0,
+        Key::KEY_1,
+        Key::KEY_2,
+        Key::KEY_3,
+        Key::KEY_4,
+        Key::KEY_5,
+        Key::KEY_6,
+        Key::KEY_7,
+        Key::KEY_8,
+        Key::KEY_9,
+    ];
+    let mut chars = name.chars();
+    let (c, None) = (chars.next()?.to_ascii_uppercase(), chars.next()) else {
+        return None;
+    };
+    match c {
+        'A'..='Z' => Some(LETTERS[(c as u8 - b'A') as usize]),
+        '0'..='9' => Some(DIGITS[(c as u8 - b'0') as usize]),
+        _ => None,
+    }
+}
+
 fn parse_key_name(name: &str) -> Result<Key, HotkeyError> {
     let trimmed = name.trim();
 
@@ -709,6 +924,14 @@ fn parse_key_name(name: &str) -> Result<Key, HotkeyError> {
             c => c.to_ascii_uppercase(),
         })
         .collect();
+
+    // Mouse and other non-keyboard buttons live in the same evdev keycode
+    // space under a BTN_ prefix, so they are usable as hotkeys once we stop
+    // assuming every name is a KEY_ (#546). Recognize the prefix with or
+    // without it, the way the KEY_ names already are.
+    if let Some(key) = parse_button_name(&normalized) {
+        return Ok(key);
+    }
 
     // Add KEY_ prefix if not present
     let key_name = if normalized.starts_with("KEY_") {
@@ -779,6 +1002,45 @@ fn parse_key_name(name: &str) -> Result<Key, HotkeyError> {
         "KEY_ESC" | "KEY_ESCAPE" => Key::KEY_ESC,
         "KEY_GRAVE" | "KEY_BACKTICK" => Key::KEY_GRAVE,
 
+        // Alphanumeric keys (from evdev scancodes: letters follow keyboard
+        // layout order, digits are KEY_1..KEY_9 then KEY_0)
+        "KEY_1" => Key::KEY_1,
+        "KEY_2" => Key::KEY_2,
+        "KEY_3" => Key::KEY_3,
+        "KEY_4" => Key::KEY_4,
+        "KEY_5" => Key::KEY_5,
+        "KEY_6" => Key::KEY_6,
+        "KEY_7" => Key::KEY_7,
+        "KEY_8" => Key::KEY_8,
+        "KEY_9" => Key::KEY_9,
+        "KEY_0" => Key::KEY_0,
+        "KEY_Q" => Key::KEY_Q,
+        "KEY_W" => Key::KEY_W,
+        "KEY_E" => Key::KEY_E,
+        "KEY_R" => Key::KEY_R,
+        "KEY_T" => Key::KEY_T,
+        "KEY_Y" => Key::KEY_Y,
+        "KEY_U" => Key::KEY_U,
+        "KEY_I" => Key::KEY_I,
+        "KEY_O" => Key::KEY_O,
+        "KEY_P" => Key::KEY_P,
+        "KEY_A" => Key::KEY_A,
+        "KEY_S" => Key::KEY_S,
+        "KEY_D" => Key::KEY_D,
+        "KEY_F" => Key::KEY_F,
+        "KEY_G" => Key::KEY_G,
+        "KEY_H" => Key::KEY_H,
+        "KEY_J" => Key::KEY_J,
+        "KEY_K" => Key::KEY_K,
+        "KEY_L" => Key::KEY_L,
+        "KEY_Z" => Key::KEY_Z,
+        "KEY_X" => Key::KEY_X,
+        "KEY_C" => Key::KEY_C,
+        "KEY_V" => Key::KEY_V,
+        "KEY_B" => Key::KEY_B,
+        "KEY_N" => Key::KEY_N,
+        "KEY_M" => Key::KEY_M,
+
         // Media keys
         "KEY_MUTE" => Key::KEY_MUTE,
         "KEY_VOLUMEDOWN" => Key::KEY_VOLUMEDOWN,
@@ -794,13 +1056,42 @@ fn parse_key_name(name: &str) -> Result<Key, HotkeyError> {
         // If not found, return error with suggestions
         _ => {
             return Err(HotkeyError::UnknownKey(format!(
-                "{}. Try: SCROLLLOCK, PAUSE, MEDIA, F13-F24, or a prefixed keycode (e.g. EVTEST_226, WEV_234). Run 'evtest' to find key names",
+                "{}. Try: SCROLLLOCK, PAUSE, MEDIA, F13-F24, a mouse button (BTN_SIDE, BTN_EXTRA, BTN_FORWARD, BTN_BACK), or a prefixed keycode (e.g. EVTEST_226, WEV_234). Run 'evtest' to find key names",
                 name
             )));
         }
     };
 
     Ok(key)
+}
+
+/// Resolve a `BTN_*` button name, with or without the prefix.
+///
+/// Mice report their side and thumb buttons as `BTN_SIDE`, `BTN_EXTRA`,
+/// `BTN_FORWARD`, `BTN_BACK` and `BTN_TASK`, which is what someone means by
+/// "the extra button on my mouse" (#546). They are ordinary keycodes to
+/// evdev, so once the name resolves the rest of the listener needs no
+/// special handling.
+///
+/// `BTN_LEFT` and `BTN_RIGHT` are deliberately absent. Binding push-to-talk
+/// to primary click makes the desktop unusable, and the request behind this
+/// was for the buttons that are otherwise going to waste.
+fn parse_button_name(normalized: &str) -> Option<Key> {
+    let name = if normalized.starts_with("BTN_") {
+        normalized.to_string()
+    } else {
+        format!("BTN_{}", normalized)
+    };
+
+    Some(match name.as_str() {
+        "BTN_SIDE" => Key::BTN_SIDE,
+        "BTN_EXTRA" => Key::BTN_EXTRA,
+        "BTN_FORWARD" => Key::BTN_FORWARD,
+        "BTN_BACK" => Key::BTN_BACK,
+        "BTN_TASK" => Key::BTN_TASK,
+        "BTN_MIDDLE" => Key::BTN_MIDDLE,
+        _ => return None,
+    })
 }
 
 /// XKB keycodes are offset by 8 from Linux kernel keycodes
@@ -891,6 +1182,86 @@ fn fd_is_hung_up(fd: RawFd) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn key_combos_parse_with_either_side_modifiers() {
+        let combo = super::parse_key_combo("ctrl+ALT + V").unwrap();
+        assert_eq!(combo.key, Key::KEY_V);
+        assert_eq!(combo.modifiers.len(), 2);
+        let mut held = HashSet::new();
+        assert!(!combo.satisfied_by(&held));
+        held.insert(Key::KEY_RIGHTCTRL);
+        assert!(!combo.satisfied_by(&held));
+        held.insert(Key::KEY_LEFTALT);
+        assert!(combo.satisfied_by(&held));
+
+        let bare = super::parse_key_combo("F9").unwrap();
+        assert_eq!(bare.key, Key::KEY_F9);
+        assert!(bare.satisfied_by(&HashSet::new()));
+
+        let one_side = super::parse_key_combo("LEFTSHIFT+F9").unwrap();
+        assert_eq!(one_side.modifiers, vec![vec![Key::KEY_LEFTSHIFT]]);
+
+        assert!(
+            super::parse_key_combo("V").is_err(),
+            "a bare letter fires while typing"
+        );
+        assert_eq!(
+            super::parse_key_combo("super+shift+7").unwrap().key,
+            Key::KEY_7
+        );
+        assert!(super::parse_key_combo("CTRL+").is_err());
+        assert!(super::parse_key_combo("CTRL+NOTAKEY").is_err());
+    }
+
+    /// #546: a mouse's spare buttons are ordinary evdev keycodes, and the
+    /// parser used to force a KEY_ prefix onto every name, so "BTN_SIDE"
+    /// became "KEY_BTN_SIDE" and failed to resolve.
+    #[test]
+    fn mouse_buttons_parse_as_hotkeys() {
+        assert_eq!(parse_key_name("BTN_SIDE").unwrap(), Key::BTN_SIDE);
+        assert_eq!(parse_key_name("BTN_EXTRA").unwrap(), Key::BTN_EXTRA);
+        assert_eq!(parse_key_name("BTN_FORWARD").unwrap(), Key::BTN_FORWARD);
+        assert_eq!(parse_key_name("BTN_BACK").unwrap(), Key::BTN_BACK);
+        assert_eq!(parse_key_name("BTN_TASK").unwrap(), Key::BTN_TASK);
+        assert_eq!(parse_key_name("BTN_MIDDLE").unwrap(), Key::BTN_MIDDLE);
+    }
+
+    /// The same spelling flexibility the KEY_ names get: prefix optional,
+    /// case and separators normalized.
+    #[test]
+    fn mouse_button_names_normalize_like_key_names() {
+        assert_eq!(parse_key_name("side").unwrap(), Key::BTN_SIDE);
+        assert_eq!(parse_key_name("btn-extra").unwrap(), Key::BTN_EXTRA);
+        assert_eq!(parse_key_name(" btn side ").unwrap(), Key::BTN_SIDE);
+    }
+
+    /// Primary click is not offered. Push-to-talk on left button makes the
+    /// desktop unusable, and someone typing "BTN_LEFT" should get the error
+    /// listing the buttons that are safe rather than a working footgun.
+    #[test]
+    fn primary_mouse_buttons_are_not_bindable() {
+        assert!(parse_key_name("BTN_LEFT").is_err());
+        assert!(parse_key_name("BTN_RIGHT").is_err());
+    }
+
+    /// The suggestion text is the only place a user learns mouse buttons are
+    /// an option, since they will not guess the BTN_ spelling.
+    #[test]
+    fn unknown_key_error_mentions_mouse_buttons() {
+        let err = parse_key_name("NOT_A_REAL_KEY").unwrap_err().to_string();
+        assert!(
+            err.contains("BTN_SIDE"),
+            "the error should point at mouse buttons, got: {err}"
+        );
+    }
+
+    /// Adding the BTN_ branch must not shadow any existing key name.
+    #[test]
+    fn keyboard_names_still_resolve() {
+        assert_eq!(parse_key_name("SCROLLLOCK").unwrap(), Key::KEY_SCROLLLOCK);
+        assert_eq!(parse_key_name("KEY_PAUSE").unwrap(), Key::KEY_PAUSE);
+        assert_eq!(parse_key_name("leftalt").unwrap(), Key::KEY_LEFTALT);
+    }
     use super::*;
 
     /// #556: a device change while the hotkey is held must synthesize a
@@ -1013,6 +1384,11 @@ mod tests {
 
     #[test]
     fn poll_guard_drops_real_torn_down_evdev_device() {
+        if !crate::test_support::real_input_devices_allowed(
+            "poll_guard_drops_real_torn_down_evdev_device",
+        ) {
+            return;
+        }
         use evdev::{uinput::VirtualDevice, AttributeSet};
         use std::thread::sleep;
         use std::time::Duration;
@@ -1114,6 +1490,11 @@ mod tests {
 
     #[test]
     fn synced_fetch_recovers_multiple_held_keys_after_overflow() {
+        if !crate::test_support::real_input_devices_allowed(
+            "synced_fetch_recovers_multiple_held_keys_after_overflow",
+        ) {
+            return;
+        }
         use evdev::{uinput::VirtualDevice, AttributeSet, InputEvent};
         use std::thread::sleep;
         use std::time::Duration;

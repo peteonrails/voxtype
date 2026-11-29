@@ -10,6 +10,7 @@ pub enum Section {
     Text,
     Vad,
     Meeting,
+    History,
     Notifications,
     Osd,
     Waybar,
@@ -32,6 +33,7 @@ impl Section {
         Section::Osd,
         Section::Waybar,
         Section::Meeting,
+        Section::History,
         Section::Advanced,
         Section::Build,
     ];
@@ -44,12 +46,13 @@ impl Section {
             Section::Hotkey => "Hotkey",
             Section::Audio => "Audio",
             Section::Output => "Output",
-            Section::Text => "Text",
+            Section::Text => "Text cleanup",
             Section::Vad => "Voice detection",
             Section::Meeting => "Meeting",
+            Section::History => "History",
             Section::Notifications => "Notifications",
             Section::Osd => "On-screen display",
-            Section::Waybar => "Waybar",
+            Section::Waybar => "Status",
             Section::Advanced => "Advanced",
             Section::Build => "Build",
         }
@@ -67,7 +70,7 @@ impl Section {
             | Section::Output
             | Section::Text => 1,
             Section::Notifications | Section::Osd | Section::Waybar => 2,
-            Section::Meeting | Section::Advanced | Section::Build => 3,
+            Section::Meeting | Section::History | Section::Advanced | Section::Build => 3,
         }
     }
 
@@ -80,11 +83,12 @@ impl Section {
             Section::Audio => "Microphone, recording limit, media, sounds",
             Section::Vad => "Skipping silence before transcription",
             Section::Output => "How text reaches the focused window",
-            Section::Text => "Spoken punctuation and replacements",
+            Section::Text => "Cleanup, spoken punctuation and replacements",
             Section::Notifications => "Desktop notifications",
             Section::Osd => "The overlay shown while recording",
-            Section::Waybar => "Status bar icons",
+            Section::Waybar => "Tray icon and Waybar icons",
             Section::Meeting => "Meeting transcription",
+            Section::History => "Dictation history and its privacy",
             Section::Advanced => "Eager processing, GPU device, streaming",
             Section::Build => "Which voxtype build is installed",
         }
@@ -116,6 +120,28 @@ mod tests {
                 assert_ne!(a, b);
             }
         }
-        assert_eq!(Section::ALL.len(), 13);
+        assert_eq!(Section::ALL.len(), 14);
+    }
+
+    #[test]
+    fn history_configurator_has_a_discoverable_section() {
+        assert!(
+            Section::ALL
+                .iter()
+                .any(|section| section.label() == "History"),
+            "History collection/privacy settings need their own configurator page"
+        );
+    }
+
+    /// `voxtype config schema` groups keys under the page that shows them,
+    /// so every schema section must be a page here, in the same order.
+    #[test]
+    fn schema_sections_are_the_pages_in_list_order() {
+        let pages: Vec<&str> = Section::ALL
+            .iter()
+            .filter(|s| !matches!(s, Section::Basics | Section::Build))
+            .map(|s| s.label())
+            .collect();
+        assert_eq!(pages, crate::config::schema::SECTIONS);
     }
 }

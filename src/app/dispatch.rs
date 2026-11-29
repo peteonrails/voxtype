@@ -9,7 +9,10 @@ use voxtype::{config, daemon, setup, transcribe, Cli, Commands, ConfigAction, Se
 
 use super::config_get::run_config_get;
 use super::config_schema::run_config_schema;
-use super::config_set::{run_config_set, run_config_unset, run_setup_osd};
+use super::config_set::{
+    run_config_set, run_config_unset, run_setup_osd, run_setup_osd_dismiss_offer,
+    run_setup_osd_status, run_setup_osd_use_auto,
+};
 use super::config_show::show_config;
 use super::info::run_info_command;
 use super::meeting::run_meeting_command;
@@ -53,12 +56,15 @@ pub(crate) async fn dispatch(
     // On macOS, detect if launched as app bundle executable (no subcommand, binary inside .app)
     #[cfg(target_os = "macos")]
     let default_command = if cli.command.is_none() {
-        std::env::current_exe()
+        let launched_from_app_bundle = std::env::current_exe()
             .ok()
             .and_then(|p| p.to_str().map(|s| s.contains(".app/Contents/MacOS/")))
-            .unwrap_or(false)
-            .then_some(Commands::AppLaunch)
-            .unwrap_or(Commands::Daemon)
+            .unwrap_or(false);
+        if launched_from_app_bundle {
+            Commands::AppLaunch
+        } else {
+            Commands::Daemon
+        }
     } else {
         Commands::Daemon // unused, cli.command is Some
     };
@@ -68,6 +74,7 @@ pub(crate) async fn dispatch(
     // Run the appropriate command
     match cli.command.unwrap_or(default_command) {
         Commands::Daemon => {
+            super::sigpipe::ignore_sigpipe();
             let mut daemon = daemon::Daemon::new(config, config_path);
             daemon.run().await?;
         }
@@ -99,8 +106,9 @@ pub(crate) async fn dispatch(
             let _ = std::process::Command::new("pkill")
                 .args(["-9", "-f", "voxtype-bin menubar"])
                 .status();
-            let _ = std::fs::remove_file("/tmp/voxtype/voxtype.lock");
-            let _ = std::fs::remove_file("/tmp/voxtype/menubar.lock");
+            let runtime_dir = config::Config::runtime_dir();
+            let _ = std::fs::remove_file(runtime_dir.join("voxtype.lock"));
+            let _ = std::fs::remove_file(runtime_dir.join("menubar.lock"));
 
             // Start daemon as a child process with logging
             let exe = std::env::current_exe()?;
@@ -141,6 +149,7 @@ pub(crate) async fn dispatch(
             language,
             translate,
             threads,
+            initial_prompt,
         } => {
             // Internal command: run transcription worker process
             // This is spawned by the daemon when gpu_isolation is enabled
@@ -158,6 +167,9 @@ pub(crate) async fn dispatch(
             }
             if let Some(t) = threads {
                 whisper_config.threads = Some(t);
+            }
+            if let Some(prompt) = initial_prompt {
+                whisper_config.initial_prompt = Some(prompt);
             }
             transcribe::worker::run_worker(&whisper_config)?;
         }
@@ -183,7 +195,7 @@ pub(crate) async fn dispatch(
             match action {
                 Some(SetupAction::Check) => {
                     warn_if_root("check");
-                    setup::run_checks(&config).await?;
+                    setup::run_checks(&config, config_path.as_deref()).await?;
                 }
                 Some(SetupAction::Systemd { uninstall, status }) => {
                     warn_if_root("systemd");
@@ -263,6 +275,28 @@ pub(crate) async fn dispatch(
                         setup::dms::print_config();
                     }
                 }
+                Some(SetupAction::Omarchy {
+                    status,
+                    json,
+                    replace,
+                    remove,
+                    restart_shell,
+                    yes,
+                    dismiss_copy,
+                }) => {
+                    if !json {
+                        warn_if_root("omarchy");
+                    }
+                    setup::omarchy::run(setup::omarchy::CliArgs {
+                        status,
+                        json,
+                        replace,
+                        remove,
+                        restart_shell,
+                        yes,
+                        dismiss_copy,
+                    })?;
+                }
                 Some(SetupAction::Model { list, set, restart }) => {
                     warn_if_root("model");
                     if list {
@@ -279,14 +313,14 @@ pub(crate) async fn dispatch(
                     status,
                 }) => {
                     if status {
-                        setup::gpu::show_status();
+                        setup::gpu::show_status(&config);
                     } else if enable {
                         setup::gpu::enable()?;
                     } else if disable {
                         setup::gpu::disable()?;
                     } else {
                         // Default: show status
-                        setup::gpu::show_status();
+                        setup::gpu::show_status(&config);
                     }
                 }
                 Some(SetupAction::Npu {
@@ -306,8 +340,13 @@ pub(crate) async fn dispatch(
                     }
                 }
                 Some(SetupAction::Variant { to }) => {
-                    let variant =
-                        setup::binary::Variant::from_binary_name(&to).ok_or_else(|| {
+                    // Accept the short name too ("baseline"): the SIGILL
+                    // handler and the startup CPU check advise `--to baseline`.
+                    let variant = setup::binary::Variant::from_binary_name(&to)
+                        .or_else(|| {
+                            setup::binary::Variant::from_binary_name(&format!("voxtype-{to}"))
+                        })
+                        .ok_or_else(|| {
                             anyhow::anyhow!(
                                 "Unknown variant '{}'. Expected one of: {}",
                                 to,
@@ -347,6 +386,59 @@ pub(crate) async fn dispatch(
                     warn_if_root("compositor");
                     setup::compositor::run(&compositor_type).await?;
                 }
+                #[cfg(target_os = "linux")]
+                Some(SetupAction::Icons { uninstall }) => {
+                    if uninstall {
+                        setup::icons::uninstall()?;
+                    } else {
+                        setup::icons::install()?;
+                    }
+                }
+                Some(SetupAction::Migrate {
+                    json,
+                    accept,
+                    decline,
+                    cleanup,
+                    yes,
+                    progress_format: migrate_progress,
+                }) => {
+                    warn_if_root("migrate");
+                    let json_progress =
+                        json_progress || migrate_progress.as_deref() == Some("json");
+                    if json_progress {
+                        setup::progress::set_format(setup::progress::ProgressFormat::Json);
+                    }
+                    super::migrate::run(
+                        &config,
+                        cli.config.clone(),
+                        super::migrate::MigrateArgs {
+                            json,
+                            accept,
+                            decline,
+                            cleanup,
+                            yes,
+                            json_progress,
+                        },
+                    )?;
+                }
+                Some(SetupAction::Skill {
+                    status,
+                    json,
+                    remove,
+                    force,
+                    target,
+                }) => {
+                    if !json {
+                        warn_if_root("skill");
+                    }
+                    setup::skill::run(setup::skill::CliArgs {
+                        status,
+                        json,
+                        remove,
+                        force,
+                        target,
+                    })?;
+                }
                 Some(SetupAction::Vad { status }) => {
                     warn_if_root("vad");
                     if status {
@@ -355,13 +447,41 @@ pub(crate) async fn dispatch(
                         setup::vad::download_model()?;
                     }
                 }
+                Some(SetupAction::Lard {
+                    source,
+                    url,
+                    status,
+                }) => {
+                    warn_if_root("lard");
+                    setup::lard::setup(source.as_deref(), url.as_deref(), status, &config)?;
+                }
+                Some(SetupAction::Punctuation { status }) => {
+                    warn_if_root("punctuation");
+                    if status {
+                        setup::punctuation::show_status();
+                    } else {
+                        setup::punctuation::download_model()?;
+                    }
+                }
                 Some(SetupAction::Osd {
                     recipe,
                     list,
                     dry_run,
+                    status,
+                    json,
+                    use_auto,
+                    dismiss_offer,
                 }) => {
                     warn_if_root("osd");
-                    run_setup_osd(cli.config.clone(), recipe, list, dry_run)?;
+                    if status {
+                        run_setup_osd_status(&config, json)?;
+                    } else if use_auto {
+                        run_setup_osd_use_auto(cli.config.clone())?;
+                    } else if dismiss_offer {
+                        run_setup_osd_dismiss_offer()?;
+                    } else {
+                        run_setup_osd(cli.config.clone(), recipe, list, dry_run)?;
+                    }
                 }
                 Some(SetupAction::Quickshell {
                     target,
@@ -408,6 +528,37 @@ pub(crate) async fn dispatch(
 
         Commands::Config { action } => match action {
             None => show_config(&config).await?,
+            Some(ConfigAction::SelectModel {
+                engine,
+                model,
+                language,
+            }) => {
+                let path = super::config_set::resolve_config_path_for_write(cli.config.clone())?;
+                match voxtype::config_set::select_model(path, &engine, &model, language.as_deref())
+                {
+                    Ok(path) => println!(
+                        "Selected {engine} / {model} in {}. Restart separately to apply.",
+                        path.display()
+                    ),
+                    Err(error) => {
+                        eprintln!("error: {error}");
+                        std::process::exit(error.exit_code());
+                    }
+                }
+            }
+            Some(ConfigAction::ValidateSelection { require_idle }) => {
+                voxtype::model_selection::validate_config_backend(&config)
+                    .map_err(anyhow::Error::msg)?;
+                voxtype::model_selection::validate_ready(config.engine.name(), config.model_name())
+                    .map_err(anyhow::Error::msg)?;
+                voxtype::model_selection::validate_gguf_backend(&config)
+                    .map_err(anyhow::Error::msg)?;
+                if require_idle {
+                    voxtype::model_selection::validate_idle_for_restart(&config)
+                        .map_err(anyhow::Error::msg)?;
+                }
+                println!("Engine/model selection is compatible and installed");
+            }
             Some(ConfigAction::Set { key, value }) => {
                 run_config_set(cli.config.clone(), &key, &value)?;
             }
@@ -453,8 +604,60 @@ pub(crate) async fn dispatch(
             send_record_command(&config, action, top_level_model.as_deref())?;
         }
 
+        Commands::Meeting {
+            action: voxtype::MeetingAction::Suggest { dry_run, watch },
+        } => {
+            super::meeting::run_meeting_suggest(&config, cli.config.clone(), dry_run, watch)
+                .await?;
+        }
+
         Commands::Meeting { action } => {
             run_meeting_command(&config, action).await?;
+        }
+
+        Commands::PasteLast { delay_ms } => {
+            let result = if config.history.enabled {
+                super::history::run(
+                    &config,
+                    cli.config.clone(),
+                    voxtype::HistoryAction::Paste {
+                        id: "last".to_string(),
+                        delay_ms,
+                    },
+                    false,
+                )
+                .await
+            } else {
+                Err(anyhow::anyhow!(
+                    "Paste last needs history, which is off. Turn it on with: voxtype history enable"
+                ))
+            };
+            if let Err(error) = result {
+                // A keybinding has no terminal, so say it where it will be seen.
+                voxtype::notification::send("Voxtype", &error.to_string()).await;
+                return Err(error);
+            }
+        }
+
+        Commands::History {
+            action,
+            json,
+            limit,
+            failed,
+        } => {
+            super::history::run(
+                &config,
+                cli.config.clone(),
+                action.unwrap_or(voxtype::HistoryAction::List { limit, failed }),
+                json,
+            )
+            .await?;
+        }
+
+        Commands::Doctor { json } => {
+            if setup::doctor::run_cli(&config, config_path.as_deref(), json).await {
+                std::process::exit(1);
+            }
         }
 
         Commands::CheckUpdate => {
@@ -463,4 +666,117 @@ pub(crate) async fn dispatch(
     }
 
     Ok(())
+}
+
+#[cfg(all(test, unix))]
+mod sigpipe_tests {
+    use super::*;
+    use clap::Parser;
+    use std::io::Write;
+    use std::os::unix::process::ExitStatusExt;
+    use std::process::{Child, Command, ExitStatus, Stdio};
+    use std::time::{Duration, Instant};
+
+    const HELPER: &str = "app::dispatch::sigpipe_tests::broken_pipe_helper";
+    const MODE: &str = "VOXTYPE_SIGPIPE_TEST_MODE";
+
+    struct ChildGuard(Child);
+
+    impl Drop for ChildGuard {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    fn wait(child: &mut Child) -> ExitStatus {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            if let Some(status) = child.try_wait().unwrap() {
+                return status;
+            }
+            assert!(Instant::now() < deadline, "SIGPIPE subprocess timed out");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    fn run_helper(mode: &str) -> ExitStatus {
+        let private = tempfile::tempdir().unwrap();
+        let blocked_runtime = private.path().join("not-a-directory");
+        std::fs::write(&blocked_runtime, b"private startup failure fixture").unwrap();
+        let mut child = ChildGuard(
+            Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", HELPER, "--nocapture"])
+                .env(MODE, mode)
+                .env("XDG_RUNTIME_DIR", blocked_runtime)
+                .stdin(Stdio::null())
+                .spawn()
+                .unwrap(),
+        );
+        wait(&mut child.0)
+    }
+
+    #[test]
+    fn daemon_broken_pipe_returns_epipe() {
+        for mode in ["daemon", "implicit-daemon"] {
+            let status = run_helper(mode);
+            assert!(status.success(), "{mode}: {status}");
+        }
+    }
+
+    #[test]
+    fn default_disposition_still_terminates_on_sigpipe() {
+        assert_eq!(run_helper("default").signal(), Some(libc::SIGPIPE));
+    }
+
+    // Reexecuted in a separate process: never change the harness's signals
+    // or environment. Waiting for true makes the missing reader deterministic.
+    #[tokio::test]
+    async fn broken_pipe_helper() {
+        let Ok(mode) = std::env::var(MODE) else {
+            return;
+        };
+        super::super::sigpipe::reset_sigpipe();
+        if mode != "default" {
+            let args = if mode == "daemon" {
+                vec!["voxtype", "daemon"]
+            } else {
+                assert_eq!(mode, "implicit-daemon");
+                vec!["voxtype"]
+            };
+            // Fail at the instance-lock boundary, before any device, model,
+            // output or service is opened, but after real command dispatch.
+            let error = dispatch(Cli::parse_from(args), None, config::Config::default(), None)
+                .await
+                .unwrap_err();
+            assert!(error
+                .to_string()
+                .contains("Failed to create runtime directory"));
+        }
+        if mode != "default" {
+            // Rust must restore SIG_DFL before exec even when the daemon
+            // ignores SIGPIPE. A shell inherits ignored signals across exec.
+            let mut exec_child = ChildGuard(
+                Command::new("sh")
+                    .args(["-c", "kill -PIPE $$; exit 99"])
+                    .spawn()
+                    .unwrap(),
+            );
+            assert_eq!(wait(&mut exec_child.0).signal(), Some(libc::SIGPIPE));
+        }
+        let mut reader = ChildGuard(
+            Command::new("true")
+                .stdin(Stdio::piped())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .unwrap(),
+        );
+        let mut stdin = reader.0.stdin.take().unwrap();
+        assert!(wait(&mut reader.0).success());
+        let error = stdin.write_all(b"dictation").unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::BrokenPipe);
+        assert_eq!(error.raw_os_error(), Some(libc::EPIPE));
+        assert_ne!(mode, "default", "negative control did not raise SIGPIPE");
+    }
 }

@@ -18,6 +18,7 @@
 //! This sets VK_LOADER_DRIVERS_SELECT internally to filter Vulkan ICDs.
 
 use super::binary::{install_active_binary, resolve_active_binary};
+use super::vulkan_check;
 use std::fs;
 use std::os::unix::fs::symlink;
 use std::path::Path;
@@ -106,8 +107,14 @@ fn parse_ldd_missing(output: &str) -> Vec<String> {
 /// Returns `None` when the check cannot be performed (no provider library
 /// alongside the binary, or no `ldd`), and `Some(vec![])` when every
 /// dependency resolves.
-fn unresolved_provider_deps(binary_name: &str) -> Option<Vec<String>> {
-    let resolved = fs::canonicalize(Path::new(VOXTYPE_LIB_DIR).join(binary_name)).ok()?;
+pub(crate) fn unresolved_provider_deps(binary_name: &str) -> Option<Vec<String>> {
+    unresolved_provider_deps_at(&Path::new(VOXTYPE_LIB_DIR).join(binary_name))
+}
+
+/// As [`unresolved_provider_deps`], for the binary at `binary` (for example
+/// the running daemon's own executable).
+pub fn unresolved_provider_deps_at(binary: &Path) -> Option<Vec<String>> {
+    let resolved = fs::canonicalize(binary).ok()?;
     let dir = resolved.parent()?;
 
     // Providers sit next to the binary; ORT locates them via /proc/self/exe.
@@ -121,6 +128,27 @@ fn unresolved_provider_deps(binary_name: &str) -> Option<Vec<String>> {
         return None;
     }
     Some(parse_ldd_missing(&String::from_utf8_lossy(&output.stdout)))
+}
+
+/// What to install so the provider for `binary_name` can load, one line each.
+pub fn provider_fix_lines(binary_name: &str, missing: &[String]) -> Vec<String> {
+    let mut lines = Vec::new();
+    if binary_name.contains("migraphx") || binary_name.contains("rocm") {
+        lines.push("Install the AMD runtime, e.g. on Arch:".to_string());
+        lines.push("  sudo pacman -S migraphx rocm-hip-runtime".to_string());
+    } else if binary_name.contains("cuda") {
+        if missing.iter().any(|lib| lib.starts_with("libcudnn")) {
+            lines.extend(
+                super::parakeet::CUDNN_INSTALL_HINT
+                    .lines()
+                    .map(|l| l.trim_end().to_string()),
+            );
+        }
+        if missing.iter().any(|lib| !lib.starts_with("libcudnn")) {
+            lines.push("Install the matching NVIDIA CUDA runtime for this variant.".to_string());
+        }
+    }
+    lines
 }
 
 /// Warn when the active GPU backend cannot actually load its execution
@@ -139,11 +167,8 @@ fn warn_if_provider_unloadable(binary_name: &str) {
     for lib in &missing {
         println!("             {lib}");
     }
-    if binary_name.contains("migraphx") || binary_name.contains("rocm") {
-        println!("           Install the AMD runtime, e.g. on Arch:");
-        println!("             sudo pacman -S migraphx rocm-hip-runtime");
-    } else if binary_name.contains("cuda") {
-        println!("           Install the matching NVIDIA CUDA runtime for this variant.");
+    for line in provider_fix_lines(binary_name, &missing) {
+        println!("           {line}");
     }
 }
 
@@ -164,17 +189,19 @@ fn describe_onnx_variant(name: &str) -> &'static str {
 /// Available backend variants
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Backend {
-    Cpu,    // Legacy: voxtype-cpu (deprecated, kept for compatibility)
-    Native, // Simple mode: source-built native CPU binary (voxtype-native)
-    Avx2,   // Tiered mode: AVX2 binary
-    Avx512, // Tiered mode: AVX-512 binary
-    Vulkan, // GPU acceleration
+    Cpu,      // Legacy: voxtype-cpu (deprecated, kept for compatibility)
+    Baseline, // Tiered mode: x86-64-v2 binary for CPUs without AVX2
+    Native,   // Simple mode: source-built native CPU binary (voxtype-native)
+    Avx2,     // Tiered mode: AVX2 binary
+    Avx512,   // Tiered mode: AVX-512 binary
+    Vulkan,   // GPU acceleration
 }
 
 impl Backend {
     fn binary_name(&self) -> &'static str {
         match self {
             Backend::Cpu => "voxtype-cpu",
+            Backend::Baseline => "voxtype-baseline",
             Backend::Native => "voxtype-native",
             Backend::Avx2 => "voxtype-avx2",
             Backend::Avx512 => "voxtype-avx512",
@@ -185,6 +212,7 @@ impl Backend {
     fn display_name(&self) -> &'static str {
         match self {
             Backend::Cpu => "CPU (legacy)",
+            Backend::Baseline => "CPU (baseline x86-64-v2)",
             Backend::Native => "CPU (native)",
             Backend::Avx2 => "CPU (AVX2)",
             Backend::Avx512 => "CPU (AVX-512)",
@@ -262,7 +290,19 @@ pub struct GpuInfo {
 
 /// Detect if we're in tiered mode (pre-built packages) or simple mode (source build)
 fn is_tiered_mode() -> bool {
-    Path::new(VOXTYPE_LIB_DIR).join("voxtype-avx2").exists()
+    is_tiered_layout(Path::new(VOXTYPE_LIB_DIR))
+}
+
+/// A packaged install ships one or more CPU builds side by side. The AUR
+/// package installs only the variants a machine can run, so a CPU without
+/// AVX2 gets `baseline` and `vulkan` and no `voxtype-avx2`; looking for
+/// that one file alone took such an install for a source build and
+/// skipped the AVX2 check before switching to Vulkan.
+fn is_tiered_layout(lib_dir: &Path) -> bool {
+    ["voxtype-baseline", "voxtype-avx2", "voxtype-avx512"]
+        .iter()
+        .any(|b| lib_dir.join(b).exists())
+        || lib_dir.join("package-variants").exists()
 }
 
 /// Detect which backend is currently active
@@ -273,6 +313,7 @@ fn is_tiered_mode() -> bool {
 fn backend_from_binary_name(name: &str) -> Option<Backend> {
     match name {
         "voxtype-cpu" => Some(Backend::Cpu),
+        "voxtype-baseline" => Some(Backend::Baseline),
         "voxtype-native" => Some(Backend::Native),
         "voxtype-avx2" => Some(Backend::Avx2),
         "voxtype-avx512" => Some(Backend::Avx512),
@@ -293,14 +334,7 @@ pub fn detect_current_backend() -> Option<Backend> {
     // Check if the voxtype binary is a symlink
     if let Ok(link_target) = fs::read_link(active_bin) {
         let target_name = link_target.file_name()?.to_str()?;
-        return match target_name {
-            "voxtype-cpu" => Some(Backend::Cpu),
-            "voxtype-native" => Some(Backend::Native),
-            "voxtype-avx2" => Some(Backend::Avx2),
-            "voxtype-avx512" => Some(Backend::Avx512),
-            "voxtype-vulkan" => Some(Backend::Vulkan),
-            _ => None,
-        };
+        return backend_from_binary_name(target_name);
     }
 
     // Not a symlink - check if it's a regular file (simple mode with CPU active)
@@ -317,8 +351,13 @@ pub fn detect_available_backends() -> Vec<Backend> {
     let active_bin = get_active_binary_path();
 
     if is_tiered_mode() {
-        // Tiered mode: check for avx2, avx512, vulkan
-        for backend in [Backend::Avx2, Backend::Avx512, Backend::Vulkan] {
+        // Tiered mode: check for baseline, avx2, avx512, vulkan
+        for backend in [
+            Backend::Baseline,
+            Backend::Avx2,
+            Backend::Avx512,
+            Backend::Vulkan,
+        ] {
             let path = Path::new(VOXTYPE_LIB_DIR).join(backend.binary_name());
             if path.exists() {
                 available.push(backend);
@@ -689,15 +728,87 @@ fn switch_backend_tiered(backend: Backend) -> anyhow::Result<()> {
     let active_bin = get_active_binary_path();
 
     if !binary_path.exists() {
+        let fix = match crate::setup::binary::Variant::from_binary_name(backend.binary_name()) {
+            Some(variant) => {
+                super::install_hint::hint(super::install_hint::Need::Variant(variant)).to_string()
+            }
+            None => "reinstall the voxtype package".to_string(),
+        };
         anyhow::bail!(
             "Backend binary not found: {}\n\
-             This package may not include the {} backend.",
+             This install does not include the {} backend. To fix this, {}.",
             binary_path.display(),
-            backend.display_name()
+            backend.display_name(),
+            fix
         );
     }
 
     install_active_binary(active_bin, &binary_path, "setup gpu --enable")
+}
+
+/// Facts for [`vulkan_check::blocker`] on this machine. A packaged
+/// (tiered) voxtype-vulkan is built for the Haswell floor; a source build's
+/// is built for the machine itself, so only the former needs AVX2.
+fn detect_vulkan_facts(tiered: bool) -> vulkan_check::VulkanFacts {
+    vulkan_check::detect(tiered && cfg!(target_arch = "x86_64"))
+}
+
+/// What to tell someone whose machine cannot run the Vulkan build: stay on
+/// the CPU build, or get back to one that runs.
+fn cpu_fallback_hint(
+    tiered: bool,
+    current: Option<Backend>,
+    cpu_has_avx2: bool,
+    baseline_installed: bool,
+) -> String {
+    if current == Some(Backend::Vulkan) {
+        return "The Vulkan build is already active and will keep failing. Switch back to \
+                the CPU build:\n  sudo voxtype setup gpu --disable\n  \
+                systemctl --user restart voxtype"
+            .to_string();
+    }
+    let needs_baseline = tiered && cfg!(target_arch = "x86_64") && !cpu_has_avx2;
+    if needs_baseline && current != Some(Backend::Baseline) {
+        return if baseline_installed {
+            "Use the baseline CPU build, which runs without AVX2:\n  \
+             sudo voxtype setup variant --to voxtype-baseline"
+                .to_string()
+        } else {
+            "Use the baseline CPU build, which runs without AVX2: download \
+             voxtype-<version>-linux-x86_64-baseline from the release."
+                .to_string()
+        };
+    }
+    match current {
+        Some(backend) => format!("Keep using {}.", backend.display_name()),
+        None => "Keep using the CPU build.".to_string(),
+    }
+}
+
+/// Refuse to switch to Vulkan when it would crash here. Called before any
+/// path that points /usr/bin/voxtype at voxtype-vulkan.
+fn refuse_unrunnable_vulkan(tiered: bool) -> anyhow::Result<()> {
+    let facts = detect_vulkan_facts(tiered);
+    if facts.storage16 == vulkan_check::Storage16::Unknown {
+        tracing::debug!(
+            "Could not tell whether the GPU has 16-bit storage (vulkaninfo missing or silent)"
+        );
+    }
+    if let Some(blocker) = vulkan_check::blocker(&facts) {
+        let hint = cpu_fallback_hint(
+            tiered,
+            detect_current_backend(),
+            facts.cpu_has_avx2,
+            Path::new(VOXTYPE_LIB_DIR)
+                .join(Backend::Baseline.binary_name())
+                .exists(),
+        );
+        anyhow::bail!(
+            "{}",
+            blocker.refusal(&format!("Nothing was changed. {hint}"))
+        );
+    }
+    Ok(())
 }
 
 /// Enable GPU in simple mode (switch symlink from native to vulkan)
@@ -830,8 +941,10 @@ fn disable_simple_mode() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Show current GPU/backend status
-pub fn show_status() {
+/// Show current GPU/backend status. `config` says which engine is active: a
+/// GGUF model runs in voxtype-gguf-worker on its own `gguf_backend`, so the
+/// variant hints below do not apply to it.
+pub fn show_status(config: &crate::config::Config) {
     println!("=== Voxtype Backend Status ===\n");
 
     let tiered = is_tiered_mode();
@@ -953,6 +1066,42 @@ pub fn show_status() {
     println!("\nAvailable backends:");
     let available = detect_available_backends();
     let current = detect_current_backend();
+    // Only worth a vulkaninfo run when the Whisper Vulkan build is in play.
+    let vulkan_blocker = (!is_parakeet && available.contains(&Backend::Vulkan))
+        .then(|| vulkan_check::blocker(&detect_vulkan_facts(tiered)))
+        .flatten();
+    let cpu_has_avx2 = crate::cpu::cpu_has_avx2();
+    let cpu_has_avx512 = crate::cpu::cpu_has_avx512f();
+    let not_on_this_cpu = |backend: Backend| -> Option<&'static str> {
+        if !cfg!(target_arch = "x86_64") {
+            return None;
+        }
+        match backend {
+            Backend::Avx2 if !cpu_has_avx2 => Some("needs AVX2, which this CPU lacks"),
+            Backend::Avx512 if !cpu_has_avx512 => Some("needs AVX-512, which this CPU lacks"),
+            _ => None,
+        }
+    };
+    let describe = |backend: Backend| -> String {
+        let installed = available.contains(&backend);
+        let mut status = if current == Some(backend) {
+            "active".to_string()
+        } else if installed {
+            "installed".to_string()
+        } else {
+            "not installed".to_string()
+        };
+        if installed {
+            if backend == Backend::Vulkan {
+                if let Some(b) = &vulkan_blocker {
+                    status = format!("{status}, {}", b.summary());
+                }
+            } else if let Some(why) = not_on_this_cpu(backend) {
+                status = format!("{status}, not usable here: {why}");
+            }
+        }
+        format!("  {} - {}", backend.display_name(), status)
+    };
 
     if is_parakeet {
         // Show ONNX backends (check both new and legacy names)
@@ -1007,34 +1156,24 @@ pub fn show_status() {
             println!("  {} - {}", display, status);
         }
     } else if tiered {
-        for backend in [Backend::Avx2, Backend::Avx512, Backend::Vulkan] {
-            let installed = available.contains(&backend);
-            let active = current == Some(backend);
-
-            let status = if active {
-                "active"
-            } else if installed {
-                "installed"
-            } else {
-                "not installed"
-            };
-
-            println!("  {} - {}", backend.display_name(), status);
+        // Older packages have no baseline build; only list it where it
+        // exists or where it is the one this CPU needs.
+        let show_baseline = available.contains(&Backend::Baseline)
+            || (cfg!(target_arch = "x86_64") && !cpu_has_avx2);
+        for backend in [
+            Backend::Baseline,
+            Backend::Avx2,
+            Backend::Avx512,
+            Backend::Vulkan,
+        ] {
+            if backend == Backend::Baseline && !show_baseline {
+                continue;
+            }
+            println!("{}", describe(backend));
         }
     } else {
         for backend in [Backend::Native, Backend::Vulkan] {
-            let installed = available.contains(&backend);
-            let active = current == Some(backend);
-
-            let status = if active {
-                "active"
-            } else if installed {
-                "installed"
-            } else {
-                "not installed"
-            };
-
-            println!("  {} - {}", backend.display_name(), status);
+            println!("{}", describe(backend));
         }
     }
 
@@ -1070,7 +1209,15 @@ pub fn show_status() {
 
     // Usage hints
     println!();
-    if is_parakeet {
+    if let Some(active) = config.active_gguf() {
+        // A source build's worker has whatever features it was built with;
+        // don't send its owner to a packaged variant switch.
+        let worker_has_vulkan = is_parakeet || current == Some(Backend::Vulkan) || !tiered;
+        let vulkan_variant_available = available.contains(&Backend::Vulkan);
+        for line in gguf_status_hint(&active, worker_has_vulkan, vulkan_variant_available) {
+            println!("{}", line);
+        }
+    } else if is_parakeet {
         // Parakeet-specific hints
         let current_target = fs::read_link(active_bin)
             .ok()
@@ -1087,6 +1234,17 @@ pub fn show_status() {
             println!("To switch back to CPU:");
             println!("  sudo voxtype setup gpu --disable");
         }
+    } else if let Some(blocker) = &vulkan_blocker {
+        let hint = cpu_fallback_hint(
+            tiered,
+            current,
+            cpu_has_avx2,
+            available.contains(&Backend::Baseline),
+        );
+        if current == Some(Backend::Vulkan) {
+            println!("WARNING: the active Vulkan build cannot run on this machine.");
+        }
+        println!("{}", blocker.refusal(&hint));
     } else if current != Some(Backend::Vulkan) && available.contains(&Backend::Vulkan) {
         println!("To enable GPU acceleration:");
         println!("  sudo voxtype setup gpu --enable");
@@ -1094,6 +1252,51 @@ pub fn show_status() {
         println!("To switch back to CPU:");
         println!("  sudo voxtype setup gpu --disable");
     }
+}
+
+/// Hints for a GGUF engine. The model runs in voxtype-gguf-worker on
+/// `<section>.gguf_backend`, so `setup gpu --enable` only helps when the
+/// current variant's worker cannot use Vulkan at all: the Vulkan variant and
+/// every ONNX variant ship a Vulkan-capable worker, the CPU variants do not.
+pub(crate) fn gguf_status_hint(
+    active: &crate::config::ActiveGguf,
+    worker_has_vulkan: bool,
+    vulkan_variant_available: bool,
+) -> Vec<String> {
+    let section = active.section;
+    let key = format!("{section}.gguf_backend");
+    let on_cpu = matches!(
+        active.backend.to_ascii_lowercase().as_str(),
+        "cpu" | "cpu_accel"
+    );
+    let mut lines = vec![format!(
+        "GGUF model: the {section} engine runs in voxtype-gguf-worker with {key} = \"{}\".",
+        active.backend
+    )];
+    if worker_has_vulkan {
+        lines.push(format!(
+            "  This variant's worker can use Vulkan, so {key} decides, not the variant."
+        ));
+        lines.push("  See what it is running on: voxtype info accel".to_string());
+        if on_cpu {
+            lines.push("To enable GPU acceleration:".to_string());
+            lines.push(format!("  voxtype config set {key} vulkan"));
+        } else {
+            lines.push("To switch to CPU:".to_string());
+            lines.push(format!("  voxtype config set {key} cpu"));
+        }
+    } else {
+        lines.push("  This variant's worker runs on the CPU only.".to_string());
+        lines.push("  See what it is running on: voxtype info accel".to_string());
+        if vulkan_variant_available {
+            lines.push("To enable GPU acceleration:".to_string());
+            lines.push("  sudo voxtype setup gpu --enable".to_string());
+            if on_cpu {
+                lines.push(format!("  voxtype config set {key} vulkan"));
+            }
+        }
+    }
+    lines
 }
 
 /// Detect the best ONNX GPU backend based on available hardware and installed binaries
@@ -1111,34 +1314,49 @@ fn detect_best_parakeet_gpu_backend() -> Option<(&'static str, &'static str)> {
         return None;
     }
 
+    let has_amd = gpus.iter().any(|g| g.vendor == GpuVendor::Amd);
+    let has_nvidia = gpus.iter().any(|g| g.vendor == GpuVendor::Nvidia);
+    let host_cuda_major = if has_nvidia {
+        crate::setup::parakeet::detect_cuda_runtime_major()
+    } else {
+        None
+    };
+
+    pick_parakeet_gpu_backend(has_amd, has_nvidia, host_cuda_major, |name| {
+        Path::new(VOXTYPE_LIB_DIR).join(name).exists()
+    })
+}
+
+/// Pick the Parakeet GPU binary given the detected GPU vendors, the host CUDA
+/// runtime major version, and a predicate reporting which binaries are installed.
+///
+/// CUDA is preferred whenever an NVIDIA GPU is present, matching
+/// `pick_best_backend` in `setup/parakeet.rs`. This matters on hybrid boxes
+/// with an NVIDIA dGPU and an AMD iGPU, which previously got MIGraphX.
+fn pick_parakeet_gpu_backend(
+    has_amd: bool,
+    has_nvidia: bool,
+    host_cuda_major: Option<i32>,
+    is_installed: impl Fn(&str) -> bool,
+) -> Option<(&'static str, &'static str)> {
     // Helper to find installed binary, preferring new name over legacy
     let find_binary = |new_name: &'static str, legacy_name: &'static str| -> Option<&'static str> {
-        if Path::new(VOXTYPE_LIB_DIR).join(new_name).exists() {
+        if is_installed(new_name) {
             Some(new_name)
-        } else if Path::new(VOXTYPE_LIB_DIR).join(legacy_name).exists() {
+        } else if is_installed(legacy_name) {
             Some(legacy_name)
         } else {
             None
         }
     };
 
-    // Check for AMD GPU and MIGraphX binary (legacy "rocm" name accepted via symlink)
-    let has_amd = gpus.iter().any(|g| g.vendor == GpuVendor::Amd);
-    if let Some(binary) = find_binary("voxtype-onnx-migraphx", "voxtype-onnx-rocm") {
-        if has_amd {
-            return Some((binary, "MIGraphX"));
-        }
-    }
-
-    // Check for NVIDIA GPU and CUDA binary. v0.7.0 splits cuda into -12 and
-    // -13 variants; pick the one matching the host's CUDA runtime so ort's
+    // Check for NVIDIA GPU and CUDA binary first. v0.7.0 splits cuda into -12
+    // and -13 variants; pick the one matching the host's CUDA runtime so ort's
     // bundled libonnxruntime_providers_cuda.so (built against a fixed CUDA
     // ABI) doesn't fail to register at runtime. Mismatched pairings would
     // silently fall back to CPU.
-    let has_nvidia = gpus.iter().any(|g| g.vendor == GpuVendor::Nvidia);
     if has_nvidia {
-        let host_cuda_major = crate::setup::parakeet::detect_cuda_runtime_major();
-        let cuda_pref: &[&str] = match host_cuda_major {
+        let cuda_pref: &[&'static str] = match host_cuda_major {
             Some(13) => &["voxtype-onnx-cuda-13", "voxtype-onnx-cuda"],
             Some(12) => &["voxtype-onnx-cuda-12", "voxtype-onnx-cuda"],
             // No detection — try cu13 first (rolling-distro default), then cu12
@@ -1149,7 +1367,7 @@ fn detect_best_parakeet_gpu_backend() -> Option<(&'static str, &'static str)> {
             ],
         };
         for name in cuda_pref {
-            if Path::new(VOXTYPE_LIB_DIR).join(name).exists() {
+            if is_installed(name) {
                 let label = match host_cuda_major {
                     Some(13) => "CUDA 13",
                     Some(12) => "CUDA 12",
@@ -1157,6 +1375,13 @@ fn detect_best_parakeet_gpu_backend() -> Option<(&'static str, &'static str)> {
                 };
                 return Some((*name, label));
             }
+        }
+    }
+
+    // Then AMD GPU and MIGraphX binary (legacy "rocm" name accepted via symlink)
+    if has_amd {
+        if let Some(binary) = find_binary("voxtype-onnx-migraphx", "voxtype-onnx-rocm") {
+            return Some((binary, "MIGraphX"));
         }
     }
 
@@ -1169,7 +1394,7 @@ fn detect_best_parakeet_gpu_backend() -> Option<(&'static str, &'static str)> {
         "voxtype-onnx-cuda-12",
         "voxtype-onnx-cuda",
     ] {
-        if Path::new(VOXTYPE_LIB_DIR).join(name).exists() {
+        if is_installed(name) {
             return Some((name, "CUDA"));
         }
     }
@@ -1254,7 +1479,12 @@ pub fn enable() -> anyhow::Result<()> {
             println!();
         }
 
-        if is_tiered_mode() {
+        // A Vulkan build that cannot run here crash-loops under systemd
+        // (Omarchy #11370), so refuse before touching the symlink.
+        let tiered = is_tiered_mode();
+        refuse_unrunnable_vulkan(tiered)?;
+
+        if tiered {
             switch_backend_tiered(Backend::Vulkan)?;
         } else {
             enable_simple_mode()?;
@@ -1332,16 +1562,27 @@ pub fn disable() -> anyhow::Result<()> {
 
 /// Detect the best CPU backend for this system (tiered mode)
 fn detect_best_cpu_backend() -> Backend {
-    // Check for AVX-512 support
-    if let Ok(cpuinfo) = fs::read_to_string("/proc/cpuinfo") {
-        if cpuinfo.contains("avx512f") {
-            let avx512_path = Path::new(VOXTYPE_LIB_DIR).join("voxtype-avx512");
-            if avx512_path.exists() {
-                return Backend::Avx512;
-            }
-        }
-    }
+    pick_cpu_backend(
+        crate::cpu::cpu_has_avx2(),
+        crate::cpu::cpu_has_avx512f(),
+        |b| Path::new(VOXTYPE_LIB_DIR).join(b.binary_name()).exists(),
+    )
+}
 
+/// The CPU build to fall back to. Without AVX2 only the baseline build
+/// runs; sending such a machine to voxtype-avx2 trades a GPU crash for a
+/// SIGILL.
+pub(crate) fn pick_cpu_backend(
+    has_avx2: bool,
+    has_avx512: bool,
+    installed: impl Fn(Backend) -> bool,
+) -> Backend {
+    if cfg!(target_arch = "x86_64") && !has_avx2 && installed(Backend::Baseline) {
+        return Backend::Baseline;
+    }
+    if has_avx512 && installed(Backend::Avx512) {
+        return Backend::Avx512;
+    }
     Backend::Avx2
 }
 
@@ -1379,10 +1620,17 @@ fn switch_backend_tiered_parakeet(binary_name: &str, retry_hint: &str) -> anyhow
     let active_bin = get_active_binary_path();
 
     if !binary_path.exists() {
+        let fix = match crate::setup::binary::Variant::from_binary_name(binary_name) {
+            Some(variant) => {
+                super::install_hint::hint(super::install_hint::Need::Variant(variant)).to_string()
+            }
+            None => "reinstall the voxtype package".to_string(),
+        };
         anyhow::bail!(
             "ONNX backend not found: {}\n\
-             Install the appropriate voxtype-onnx package.",
-            binary_path.display()
+             To fix this, {}.",
+            binary_path.display(),
+            fix
         );
     }
 
@@ -1391,6 +1639,167 @@ fn switch_backend_tiered_parakeet(binary_name: &str, retry_hint: &str) -> anyhow
 
 #[cfg(test)]
 mod tests {
+
+    fn installed(names: &'static [&'static str]) -> impl Fn(&str) -> bool {
+        move |n| names.contains(&n)
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    use super::pick_cpu_backend;
+
+    /// The AUR package installs only what the CPU can run: `baseline` and
+    /// `vulkan` without AVX2. That is still a packaged install.
+    #[test]
+    fn any_cpu_build_or_the_variant_file_marks_a_packaged_install() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(!is_tiered_layout(dir.path()), "empty dir is not a package");
+        std::fs::write(dir.path().join("voxtype-vulkan"), "").unwrap();
+        assert!(!is_tiered_layout(dir.path()), "vulkan alone is not tiered");
+        for cpu in [
+            "voxtype-baseline",
+            "voxtype-avx2",
+            "voxtype-avx512",
+            "package-variants",
+        ] {
+            let d = tempfile::tempdir().unwrap();
+            std::fs::write(d.path().join(cpu), "").unwrap();
+            assert!(is_tiered_layout(d.path()), "{cpu}");
+        }
+    }
+    use super::{cpu_fallback_hint, Backend};
+
+    /// `setup gpu --disable` on a pre-AVX2 machine used to pick voxtype-avx2.
+    #[test]
+    #[cfg(target_arch = "x86_64")]
+    fn cpu_fallback_is_baseline_without_avx2() {
+        let all = |_: Backend| true;
+        assert_eq!(pick_cpu_backend(false, false, all), Backend::Baseline);
+        assert_eq!(pick_cpu_backend(true, false, all), Backend::Avx2);
+        assert_eq!(pick_cpu_backend(true, true, all), Backend::Avx512);
+        // An older package without a baseline build keeps the old answer.
+        let no_baseline = |b: Backend| b != Backend::Baseline;
+        assert_eq!(pick_cpu_backend(false, false, no_baseline), Backend::Avx2);
+    }
+
+    #[test]
+    #[cfg(target_arch = "x86_64")]
+    fn refusal_hint_points_pre_avx2_machines_at_baseline() {
+        let hint = cpu_fallback_hint(true, Some(Backend::Avx2), false, true);
+        assert!(
+            hint.contains("setup variant --to voxtype-baseline"),
+            "{hint}"
+        );
+        let hint = cpu_fallback_hint(true, Some(Backend::Avx2), false, false);
+        assert!(hint.contains("linux-x86_64-baseline"), "{hint}");
+        let hint = cpu_fallback_hint(true, Some(Backend::Baseline), false, true);
+        assert_eq!(hint, "Keep using CPU (baseline x86-64-v2).");
+        // A source build compiles voxtype-vulkan for the machine itself.
+        let hint = cpu_fallback_hint(false, Some(Backend::Native), false, false);
+        assert_eq!(hint, "Keep using CPU (native).");
+    }
+
+    /// The Haswell crash loop: Vulkan already active must say how to get out.
+    #[test]
+    fn refusal_hint_when_vulkan_is_already_active_says_disable() {
+        let hint = cpu_fallback_hint(true, Some(Backend::Vulkan), true, true);
+        assert!(hint.contains("sudo voxtype setup gpu --disable"), "{hint}");
+    }
+
+    /// #917: NVIDIA dGPU + AMD iGPU with both binaries installed got MIGraphX.
+    #[test]
+    fn parakeet_prefers_cuda_on_nvidia_plus_amd_igpu() {
+        let have = installed(&["voxtype-onnx-migraphx", "voxtype-onnx-cuda-13"]);
+        assert_eq!(
+            super::pick_parakeet_gpu_backend(true, true, Some(13), have),
+            Some(("voxtype-onnx-cuda-13", "CUDA 13"))
+        );
+    }
+
+    #[test]
+    fn parakeet_uses_migraphx_on_amd_only_box() {
+        let have = installed(&["voxtype-onnx-migraphx", "voxtype-onnx-cuda-13"]);
+        assert_eq!(
+            super::pick_parakeet_gpu_backend(true, false, None, have),
+            Some(("voxtype-onnx-migraphx", "MIGraphX"))
+        );
+    }
+
+    #[test]
+    fn parakeet_falls_back_to_migraphx_when_no_matching_cuda_binary() {
+        let have = installed(&["voxtype-onnx-rocm"]);
+        assert_eq!(
+            super::pick_parakeet_gpu_backend(true, true, Some(12), have),
+            Some(("voxtype-onnx-rocm", "MIGraphX"))
+        );
+    }
+
+    #[test]
+    fn parakeet_picks_matching_cuda_major() {
+        let have = installed(&["voxtype-onnx-cuda-12", "voxtype-onnx-cuda-13"]);
+        assert_eq!(
+            super::pick_parakeet_gpu_backend(false, true, Some(12), have),
+            Some(("voxtype-onnx-cuda-12", "CUDA 12"))
+        );
+    }
+
+    /// #1085: a Vulkan GGUF model on an ONNX MIGraphX install was told to run
+    /// `sudo voxtype setup gpu --enable`, which changes a binary the model
+    /// never runs on.
+    #[test]
+    fn a_gguf_engine_is_pointed_at_its_gguf_backend_not_the_variant() {
+        let vulkan = crate::config::ActiveGguf {
+            section: "cohere",
+            model: "cohere-transcribe-03-2026-Q4_K_M.gguf",
+            backend: "vulkan",
+        };
+        let text = super::gguf_status_hint(&vulkan, true, true).join("\n");
+        assert!(!text.contains("sudo"), "{text}");
+        assert!(text.contains("cohere.gguf_backend = \"vulkan\""), "{text}");
+        assert!(
+            text.contains("voxtype config set cohere.gguf_backend cpu"),
+            "{text}"
+        );
+
+        let cpu = crate::config::ActiveGguf {
+            backend: "cpu",
+            ..vulkan
+        };
+        let text = super::gguf_status_hint(&cpu, true, true).join("\n");
+        assert!(text.contains("To enable GPU acceleration:"), "{text}");
+        assert!(
+            text.contains("voxtype config set cohere.gguf_backend vulkan"),
+            "{text}"
+        );
+        assert!(!text.contains("sudo"), "{text}");
+    }
+
+    /// A CPU variant's worker has no Vulkan, so there the variant switch is
+    /// what the GPU needs, and only when the Vulkan variant is installed.
+    #[test]
+    fn a_gguf_engine_on_a_cpu_only_worker_still_needs_the_vulkan_variant() {
+        let cpu = crate::config::ActiveGguf {
+            section: "parakeet",
+            model: "parakeet-ultra-Q8_0.gguf",
+            backend: "cpu",
+        };
+        let text = super::gguf_status_hint(&cpu, false, true).join("\n");
+        assert!(text.contains("sudo voxtype setup gpu --enable"), "{text}");
+        assert!(
+            text.contains("voxtype config set parakeet.gguf_backend vulkan"),
+            "{text}"
+        );
+
+        let auto = crate::config::ActiveGguf {
+            backend: "auto",
+            ..cpu
+        };
+        let text = super::gguf_status_hint(&auto, false, true).join("\n");
+        assert!(text.contains("sudo voxtype setup gpu --enable"), "{text}");
+        assert!(!text.contains("config set"), "{text}");
+
+        let text = super::gguf_status_hint(&auto, false, false).join("\n");
+        assert!(!text.contains("setup gpu --enable"), "{text}");
+    }
 
     fn advice(vendors: &[super::GpuVendor], selected: Option<super::GpuVendor>) -> String {
         super::gpu_selection_advice(vendors, selected).join("\n")
@@ -1619,6 +2028,23 @@ GPU1:
                       \t/lib64/ld-linux-x86-64.so.2 (0x00007f83e0a1c000)\n\
                       \tstatically linked\n";
         assert!(parse_ldd_missing(output).is_empty());
+    }
+
+    #[test]
+    fn missing_cudnn_gets_the_cudnn_install_command() {
+        let lines = provider_fix_lines("voxtype-onnx-cuda-13", &["libcudnn.so.9".to_string()]);
+        assert!(lines.iter().any(|l| l.contains("sudo pacman -S cudnn")));
+        assert!(!lines.iter().any(|l| l.contains("CUDA runtime")));
+
+        let lines = provider_fix_lines("voxtype-onnx-cuda-13", &["libcublas.so.13".to_string()]);
+        assert!(!lines.iter().any(|l| l.contains("cudnn")));
+        assert!(lines.iter().any(|l| l.contains("CUDA runtime")));
+
+        let lines =
+            provider_fix_lines("voxtype-onnx-migraphx", &["libmigraphx_c.so.3".to_string()]);
+        assert!(lines
+            .iter()
+            .any(|l| l.contains("migraphx rocm-hip-runtime")));
     }
 
     #[test]

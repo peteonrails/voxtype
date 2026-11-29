@@ -1,5 +1,5 @@
-//! Text-processing settings: spoken punctuation, smart auto-submit, and an
-//! inline editor for the [text.replacements] map.
+//! Text cleanup: independent deterministic stages, optional model-assisted
+//! cleanup, and inline editors for the local model path and replacements.
 
 use crossterm::event::{KeyCode, KeyEvent};
 use ratatui::{
@@ -17,6 +17,28 @@ use super::theme;
 pub struct TextState {
     pub spoken_punctuation: bool,
     pub smart_auto_submit: bool,
+    pub filter_filler_words: bool,
+    pub collapse_restarts: bool,
+    pub repair_sentence_breaks: bool,
+    pub format_numbers: bool,
+    pub lard_disfluency: bool,
+    pub punctuation_casing: bool,
+    original_switches: [bool; 8],
+    pub lard_model_path: Option<String>,
+    original_model_path: Option<String>,
+    pub model_edit: Option<TextInput>,
+    /// `text.language` as this form holds it: `auto`, or the language the
+    /// user declares they dictate in.
+    pub language: String,
+    original_language: String,
+    pub language_edit: Option<TextInput>,
+    /// The configuration in the file, which the language of the text is
+    /// worked out from (engine, model and this form's `language`). `None`
+    /// when the file does not load.
+    candidate: Option<crate::config::Config>,
+    /// Why LARD would be skipped with the switch and path as they are now,
+    /// kept current as either is edited. `None` while it is off or working.
+    pub lard_problem: Option<crate::setup::lard::Problem>,
     /// Sorted by key for stable display. The user can edit keys/values via
     /// the inline editor below.
     pub replacements: Vec<(String, String)>,
@@ -55,11 +77,20 @@ pub enum EditPhase {
 /// Row-position vocabulary. Position 0 is the first toggle, and the last
 /// position is always the "+ Add new replacement" row.
 fn toggle_count() -> usize {
-    2
+    8
+}
+
+/// The declared dictation language, below the local model path.
+fn language_row() -> usize {
+    toggle_count() + 1
+}
+
+fn replacement_start() -> usize {
+    toggle_count() + 2 // local model path and language follow the switches
 }
 
 fn add_row_index(replacements: &[(String, String)]) -> usize {
-    toggle_count() + replacements.len()
+    replacement_start() + replacements.len()
 }
 
 fn total_rows(replacements: &[(String, String)]) -> usize {
@@ -67,20 +98,165 @@ fn total_rows(replacements: &[(String, String)]) -> usize {
 }
 
 impl TextState {
+    /// True while any of the page's fields is being typed into.
+    pub fn is_editing(&self) -> bool {
+        self.editing.is_some() || self.model_edit.is_some() || self.language_edit.is_some()
+    }
+
     pub fn load() -> Result<Self, EditorError> {
         let ed = ConfigEditor::load()?;
-        let replacements = read_replacements(&ed);
+        Self::from_editor(&ed)
+    }
+
+    fn from_editor(ed: &ConfigEditor) -> Result<Self, EditorError> {
+        let replacements = read_replacements(ed);
         let original_keys: Vec<String> = replacements.iter().map(|(k, _)| k.clone()).collect();
-        Ok(Self {
-            spoken_punctuation: ed.get_bool("text", "spoken_punctuation").unwrap_or(false),
-            smart_auto_submit: ed.get_bool("text", "smart_auto_submit").unwrap_or(false),
+        // Deserialize just the file layer. In particular, an absent [text] uses
+        // TextConfig::default(), while a present table uses serde field defaults.
+        // Never persist effective CLI/environment overrides into the file.
+        let config: crate::config::TextConfig = match ed.raw_table("text") {
+            Some(table) => toml::from_str(&table.to_string())
+                .map_err(|e| EditorError::Validate(e.to_string()))?,
+            None => crate::config::TextConfig::default(),
+        };
+        let original_switches = [
+            config.spoken_punctuation,
+            config.filter_filler_words,
+            config.collapse_restarts,
+            config.repair_sentence_breaks,
+            config.format_numbers,
+            config.lard_disfluency,
+            config.punctuation_casing,
+            config.smart_auto_submit,
+        ];
+        let candidate = ed.candidate_config().ok();
+        let language = ed
+            .get_string("text", "language")
+            .map(|raw| crate::config::text::normalize_language(&raw))
+            .unwrap_or_else(|| "auto".to_string());
+        let mut state = Self {
+            spoken_punctuation: config.spoken_punctuation,
+            smart_auto_submit: config.smart_auto_submit,
+            filter_filler_words: config.filter_filler_words,
+            collapse_restarts: config.collapse_restarts,
+            repair_sentence_breaks: config.repair_sentence_breaks,
+            format_numbers: config.format_numbers,
+            lard_disfluency: config.lard_disfluency,
+            punctuation_casing: config.punctuation_casing,
+            original_switches,
+            lard_model_path: ed.get_string("text", "lard_model_path"),
+            original_model_path: ed.get_string("text", "lard_model_path"),
+            model_edit: None,
+            original_language: language.clone(),
+            language,
+            language_edit: None,
+            candidate,
+            lard_problem: None,
             replacements,
             original_keys,
             cursor: 0,
             feedback: None,
             dirty_since_load: false,
             editing: None,
-        })
+        };
+        state.refresh_lard_problem();
+        Ok(state)
+    }
+
+    /// The file's configuration with this form's LARD switch, model path and
+    /// dictation language applied, saved or not.
+    fn form_config(&self) -> Option<crate::config::Config> {
+        let mut config = self.candidate.clone()?;
+        config.text.lard_disfluency = self.lard_disfluency;
+        config.text.lard_model_path = self.lard_model_path.as_ref().map(Into::into);
+        config.text.language = self.language.clone();
+        Some(config)
+    }
+
+    /// Re-check whether LARD can run with the switch, model path and
+    /// language as they stand in this form, saved or not.
+    fn refresh_lard_problem(&mut self) {
+        self.lard_problem = match self.form_config() {
+            Some(config) => crate::setup::lard::problem(&config),
+            // A file that does not load says nothing about the language.
+            None => crate::setup::lard::problem_for(
+                &crate::config::TextConfig {
+                    lard_disfluency: self.lard_disfluency,
+                    lard_model_path: self.lard_model_path.as_ref().map(Into::into),
+                    ..Default::default()
+                },
+                None,
+            ),
+        };
+    }
+
+    /// The language row's value: what is declared, and what text cleanup
+    /// makes of it next to the engine and the model.
+    fn language_value(&self) -> String {
+        use crate::config::TextLanguageSource::{Declared, Engine, Model};
+        let Some(config) = self.form_config() else {
+            return self.language.clone();
+        };
+        if config.text.language_is_malformed() {
+            return format!("{} (not a language code, ignored)", self.language);
+        }
+        let key = config.engine_language_key();
+        let declared = config.text.declared_language();
+        match (declared, config.text_language_source()) {
+            (None, Some((code, Engine))) => format!("Automatic ({code}, from {key})"),
+            (None, Some((code, Model))) => {
+                format!("Automatic ({code}, the model's only language)")
+            }
+            (None, _) => "Automatic (not known)".to_string(),
+            (Some(language), Some((_, Declared))) => language.to_string(),
+            (Some(language), Some((code, Engine))) => {
+                format!("{language} (unused: {key} is {code})")
+            }
+            (Some(language), Some((code, Model))) => {
+                format!("{language} (unused: the model only writes {code})")
+            }
+            (Some(language), None) => format!("{language} (unused: {key} leaves it out)"),
+        }
+    }
+
+    /// Take the committed text of the language editor. Blank means `auto`.
+    fn commit_language(&mut self, typed: &str) {
+        let value = crate::config::text::normalize_language(typed);
+        let value = if value.is_empty() {
+            "auto".to_string()
+        } else {
+            value
+        };
+        if value != "auto" && !crate::config::text::is_language_tag(&value) {
+            self.feedback = Some((
+                FeedbackLevel::Err,
+                format!(
+                    "'{value}' is not a language code. Use one such as en, en-US or pt-BR, or auto."
+                ),
+            ));
+            return;
+        }
+        self.language = value;
+        self.dirty_since_load = true;
+        self.feedback = None;
+        self.warn_about_lard();
+    }
+
+    /// Say so on the feedback line when the form now has LARD on with nothing
+    /// to run. The switch still flips: this is a warning, not a refusal. The
+    /// feedback line is two rows, so it carries what is wrong and the help
+    /// pane, which is showing this row, carries the fix.
+    fn warn_about_lard(&mut self) {
+        self.refresh_lard_problem();
+        if let Some(problem) = &self.lard_problem {
+            self.feedback = Some((
+                FeedbackLevel::Warn,
+                format!(
+                    "{}. The explanation below says how to fix it.",
+                    problem.message()
+                ),
+            ));
+        }
     }
 
     pub fn save(&mut self) -> Action {
@@ -94,8 +270,31 @@ impl TextState {
                 return Action::None;
             }
         };
-        ed.set_bool("text", "spoken_punctuation", self.spoken_punctuation);
-        ed.set_bool("text", "smart_auto_submit", self.smart_auto_submit);
+        self.save_with_editor(&mut ed)
+    }
+
+    fn save_with_editor(&mut self, ed: &mut ConfigEditor) -> Action {
+        for ((key, value), original) in self.switches().into_iter().zip(self.original_switches) {
+            if value != original {
+                ed.set_bool("text", key, value);
+            }
+        }
+
+        if self.lard_model_path != self.original_model_path {
+            if let Some(path) = &self.lard_model_path {
+                ed.set_string("text", "lard_model_path", path);
+            } else {
+                ed.unset("text", "lard_model_path");
+            }
+        }
+
+        if self.language != self.original_language {
+            if self.language == "auto" {
+                ed.unset("text", "language");
+            } else {
+                ed.set_string("text", "language", &self.language);
+            }
+        }
 
         // Replacements: write every current entry, then unset any original
         // keys that are no longer in the list (deletions).
@@ -107,12 +306,17 @@ impl TextState {
             }
         }
         for (k, v) in &self.replacements {
-            ed.set_string("text.replacements", k, v);
+            if ed.get_string("text.replacements", k).as_ref() != Some(v) {
+                ed.set_string("text.replacements", k, v);
+            }
         }
 
         match ed.save() {
             Ok(()) => {
                 self.dirty_since_load = false;
+                self.original_switches = self.switches().map(|(_, value)| value);
+                self.original_model_path = self.lard_model_path.clone();
+                self.original_language = self.language.clone();
                 self.original_keys = self.replacements.iter().map(|(k, _)| k.clone()).collect();
                 self.feedback = Some((
                     FeedbackLevel::Ok,
@@ -141,21 +345,62 @@ impl TextState {
         self.cursor = new as usize;
     }
 
+    fn switches(&self) -> [(&'static str, bool); 8] {
+        [
+            ("spoken_punctuation", self.spoken_punctuation),
+            ("filter_filler_words", self.filter_filler_words),
+            ("collapse_restarts", self.collapse_restarts),
+            ("repair_sentence_breaks", self.repair_sentence_breaks),
+            ("format_numbers", self.format_numbers),
+            ("lard_disfluency", self.lard_disfluency),
+            ("punctuation_casing", self.punctuation_casing),
+            ("smart_auto_submit", self.smart_auto_submit),
+        ]
+    }
+
     fn cycle(&mut self) {
         match self.cursor {
             0 => self.spoken_punctuation = !self.spoken_punctuation,
-            1 => self.smart_auto_submit = !self.smart_auto_submit,
-            _ => {} // replacement / add rows don't cycle
+            1 => self.filter_filler_words = !self.filter_filler_words,
+            2 => self.collapse_restarts = !self.collapse_restarts,
+            3 => self.repair_sentence_breaks = !self.repair_sentence_breaks,
+            4 => self.format_numbers = !self.format_numbers,
+            5 => self.lard_disfluency = !self.lard_disfluency,
+            6 if cfg!(feature = "punctuation-casing") => {
+                self.punctuation_casing = !self.punctuation_casing
+            }
+            6 => {
+                self.feedback = Some((
+                    FeedbackLevel::Err,
+                    "This build has no learned punctuation and casing".into(),
+                ));
+                return;
+            }
+            7 => self.smart_auto_submit = !self.smart_auto_submit,
+            _ => return,
         }
         self.dirty_since_load = true;
         self.feedback = None;
+        if self.cursor == 5 {
+            self.warn_about_lard();
+        }
     }
 
     fn start_edit(&mut self) {
+        if self.cursor == toggle_count() {
+            self.model_edit = Some(TextInput::new(
+                self.lard_model_path.clone().unwrap_or_default(),
+            ));
+            return;
+        }
+        if self.cursor == language_row() {
+            self.language_edit = Some(TextInput::new(self.language.clone()));
+            return;
+        }
         let target = if self.cursor == add_row_index(&self.replacements) {
             EditTarget::New
-        } else if self.cursor >= toggle_count() {
-            EditTarget::Existing(self.cursor - toggle_count())
+        } else if self.cursor >= replacement_start() {
+            EditTarget::Existing(self.cursor - replacement_start())
         } else {
             return; // toggles, not editable as text
         };
@@ -174,8 +419,8 @@ impl TextState {
     }
 
     fn delete_replacement_at_cursor(&mut self) {
-        if self.cursor >= toggle_count() && self.cursor < add_row_index(&self.replacements) {
-            let idx = self.cursor - toggle_count();
+        if self.cursor >= replacement_start() && self.cursor < add_row_index(&self.replacements) {
+            let idx = self.cursor - replacement_start();
             self.replacements.remove(idx);
             self.dirty_since_load = true;
             self.feedback = None;
@@ -241,66 +486,18 @@ impl TextState {
 }
 
 fn read_replacements(ed: &ConfigEditor) -> Vec<(String, String)> {
-    // Both `[text.replacements]` and `replacements = { ... }` under [text]
-    // are valid; reading only the first hid inline entries, and the next
-    // save then wiped them.
-    let mut out = ed.string_entries("text.replacements");
+    // Walk the [text.replacements] table directly via toml_edit, since the
+    // ConfigEditor accessor only returns single keyed values.
+    let mut out: Vec<(String, String)> = Vec::new();
+    if let Some(table) = ed.raw_table("text.replacements") {
+        for (k, v) in table.iter() {
+            if let Some(s) = v.as_value().and_then(|v| v.as_str()) {
+                out.push((k.to_string(), s.to_string()));
+            }
+        }
+    }
     out.sort_by(|a, b| a.0.cmp(&b.0));
     out
-}
-
-/// The page's rows, from its in-memory settings.
-pub fn rows(state: &TextState) -> Vec<FormRowSpec> {
-    let editing_idx = state.editing.as_ref().and_then(|e| match e.target {
-        EditTarget::Existing(i) => Some(i),
-        EditTarget::New => None,
-    });
-    let editing_new = matches!(
-        state.editing.as_ref().map(|e| e.target),
-        Some(EditTarget::New)
-    );
-
-    let mut rows: Vec<FormRowSpec> = Vec::new();
-
-    rows.push(FormRowSpec::new(
-        state.cursor == 0,
-        "Spoken punctuation",
-        yesno(state.spoken_punctuation),
-    ));
-    rows.push(FormRowSpec::new(
-        state.cursor == 1,
-        "Say \"submit\" to send",
-        yesno(state.smart_auto_submit),
-    ));
-
-    for (i, (k, v)) in state.replacements.iter().enumerate() {
-        let row_idx = toggle_count() + i;
-        let label = k.clone();
-        let value = if editing_idx == Some(i) {
-            replacement_edit_value(state)
-        } else {
-            format!("→ {}", v)
-        };
-        rows.push(FormRowSpec::new(state.cursor == row_idx, label, value));
-    }
-
-    let add_idx = add_row_index(&state.replacements);
-    let add_label = if editing_new {
-        "New replacement".to_string()
-    } else {
-        "Add a replacement".to_string()
-    };
-    let add_value = if editing_new {
-        replacement_edit_value(state)
-    } else {
-        String::new()
-    };
-    rows.push(FormRowSpec::new(
-        state.cursor == add_idx,
-        add_label,
-        add_value,
-    ));
-    rows
 }
 
 pub fn render(f: &mut Frame, area: Rect, app: &App) {
@@ -312,8 +509,110 @@ pub fn render(f: &mut Frame, area: Rect, app: &App) {
         .feedback
         .as_ref()
         .map(|(lvl, msg)| (*lvl, msg.as_str()));
-
     common::render_form_with_guidance(f, area, app, feedback_pair, &rows(state), guidance(state));
+}
+
+/// The page drawn on its own, for tests.
+#[cfg(test)]
+fn render_state(f: &mut Frame, area: Rect, state: &TextState) {
+    let page = common::PageFrame {
+        title: super::section::Section::Text.label(),
+        focused: true,
+        modified: Vec::new(),
+        guidance_scroll: &std::cell::Cell::new(0),
+    };
+    common::render_page(f, area, page, &rows(state), guidance(state));
+}
+
+/// The switches' labels, in the order of [`TextState::switches`].
+const SWITCH_LABELS: [&str; 8] = [
+    "Spoken punctuation",
+    "Remove filler words",
+    "Collapse restarts",
+    "Repair sentence breaks",
+    "Format numbers",
+    "LARD disfluency cleanup",
+    "Learned punctuation and casing",
+    "Say \"submit\" to send",
+];
+
+/// The page's rows, from its in-memory settings.
+pub fn rows(state: &TextState) -> Vec<FormRowSpec> {
+    let editing_idx = state.editing.as_ref().and_then(|e| match e.target {
+        EditTarget::Existing(i) => Some(i),
+        EditTarget::New => None,
+    });
+    let editing_new = matches!(
+        state.editing.as_ref().map(|e| e.target),
+        Some(EditTarget::New)
+    );
+    let casing_compiled = cfg!(feature = "punctuation-casing");
+
+    let mut rows: Vec<FormRowSpec> = vec![FormRowSpec::heading("Clean up text")];
+    for (i, ((_, value), label)) in state.switches().into_iter().zip(SWITCH_LABELS).enumerate() {
+        if i == 5 {
+            rows.push(FormRowSpec::heading("Model cleanup"));
+        }
+        if i == 6 {
+            rows.push(FormRowSpec::heading("Other"));
+        }
+        let value = match (i, &state.lard_problem) {
+            (5, Some(problem)) => format!("{} ({})", common::on_off(value), problem.label()),
+            _ => common::on_off(value),
+        };
+        rows.push(
+            FormRowSpec::new(state.cursor == i, label, value).dimmed(i == 6 && !casing_compiled),
+        );
+    }
+    let model_value = match &state.model_edit {
+        Some(input) => input.caret_string(),
+        None => state.lard_model_path.clone().unwrap_or_else(|| {
+            // Only checked while the switch is on: that is when it matters.
+            match (state.lard_disfluency, &state.lard_problem) {
+                (false, _) => "Default".into(),
+                (true, None) => "Default (installed)".into(),
+                (true, Some(problem)) => format!("Default ({})", problem.label()),
+            }
+        }),
+    };
+    rows.push(FormRowSpec::new(
+        state.cursor == toggle_count(),
+        "LARD model",
+        model_value,
+    ));
+    let language_value = match &state.language_edit {
+        Some(input) => input.caret_string(),
+        None => state.language_value(),
+    };
+    rows.push(FormRowSpec::new(
+        state.cursor == language_row(),
+        "Dictation language",
+        language_value,
+    ));
+
+    rows.push(FormRowSpec::heading("Replacements"));
+    for (i, (k, v)) in state.replacements.iter().enumerate() {
+        let row_idx = replacement_start() + i;
+        let value = if editing_idx == Some(i) {
+            replacement_edit_value(state)
+        } else {
+            format!("→ {}", v)
+        };
+        rows.push(FormRowSpec::new(state.cursor == row_idx, k.clone(), value));
+    }
+
+    let add_idx = add_row_index(&state.replacements);
+    let (add_label, add_value) = if editing_new {
+        ("New replacement".to_string(), replacement_edit_value(state))
+    } else {
+        ("Add a replacement".to_string(), String::new())
+    };
+    rows.push(FormRowSpec::new(
+        state.cursor == add_idx,
+        add_label,
+        add_value,
+    ));
+    rows
 }
 
 fn replacement_edit_value(state: &TextState) -> String {
@@ -321,45 +620,127 @@ fn replacement_edit_value(state: &TextState) -> String {
         return String::new();
     };
     match edit.phase {
-        EditPhase::Key => format!("When I say: {}", edit.input.caret_string()),
+        EditPhase::Key => edit.input.caret_string(),
         EditPhase::Value => format!("{} → {}", edit.key_buffer, edit.input.caret_string()),
     }
 }
 
-fn yesno(b: bool) -> String {
-    common::on_off(b)
+/// Whether LARD is off, running, or on and skipped, with the fix.
+fn lard_status(state: &TextState) -> Line<'static> {
+    match (state.lard_disfluency, &state.lard_problem) {
+        (false, _) => Line::from("Status: off."),
+        (true, None) => Line::from("Status: on, model installed, running."),
+        (true, Some(problem)) => Line::from(Span::styled(
+            format!("Status: not running. {}", problem.summary()),
+            theme::warn(),
+        )),
+    }
 }
 
 fn guidance(state: &TextState) -> Vec<Line<'static>> {
     let total = total_rows(&state.replacements);
-    let dim = |s: &'static str| Line::from(Span::styled(s, theme::muted()));
+    let on_replacement_row = state.cursor >= replacement_start() && state.cursor < total - 1;
+    let on_add_row = state.cursor == total - 1;
+    let text = |s: &str| Line::from(s.to_string());
+    let dim = |s: &str| Line::from(Span::styled(s.to_string(), theme::muted()));
+
     if let Some(edit) = state.editing.as_ref() {
         return vec![
-            Line::from(match edit.phase {
+            text(match edit.phase {
                 EditPhase::Key => "Type the words as you say them, then Enter.",
                 EditPhase::Value => "Type what to write instead, then Enter.",
             }),
-            dim("For example: vox type → voxtype, hyperland → Hyprland."),
+            dim("For example: vox type → voxtype, hyperland → Hyprland. Esc cancels."),
         ];
     }
+
     match state.cursor {
-        0 => vec![Line::from(
+        0 => vec![text(
             "Turns spoken words like \"period\", \"comma\" and \"new line\" into \
              the marks themselves. Helps smaller models that don't punctuate.",
         )],
-        1 => vec![Line::from(
-            "Ending a recording with \"submit\" removes the word and presses \
-             Enter, so you choose when to send.",
+        1 => vec![
+            text("Removes fillers such as uh and um."),
+            dim("The list of fillers is filler_words in the config file."),
+        ],
+        2 => vec![
+            text("Collapses repeated phrases, stutters and \"no, I mean\" retractions."),
+            dim("Off by default: it can remove words you meant."),
+        ],
+        3 => vec![text(
+            "Joins sentences split at a pause and turns statement-shaped \
+             questions back into questions.",
         )],
-        c if c == total - 1 => vec![
-            Line::from("Fix words voxtype gets wrong, such as names. Enter adds one."),
-            dim("Matches ignore case."),
+        4 => vec![text(
+            "Writes spoken quantities, money and times as numbers.",
+        )],
+        5 => lard_guidance(state),
+        6 => vec![
+            text(
+                "A separate model that adds punctuation and capitals to engines \
+                 that write neither. Engines that already punctuate are left alone.",
+            ),
+            dim(if cfg!(feature = "punctuation-casing") {
+                "Set its model up separately; this page doesn't check it."
+            } else {
+                "This build doesn't include it, so the switch can't change here."
+            }),
         ],
-        _ => vec![
-            Line::from("Enter edits this replacement; d removes it."),
-            dim("Matches ignore case."),
+        7 => vec![
+            text(
+                "Ending a recording with \"submit\" removes the word and presses \
+                 Enter, so you choose when to send.",
+            ),
+            dim("Pairs with Press Enter after set to Off on the Output page."),
         ],
+        c if c == toggle_count() => lard_guidance(state),
+        c if c == language_row() => {
+            let mut lines = vec![
+                text(
+                    "The language you dictate in, for cleanup that depends on it \
+                     (LARD is English only): en, en-US, pt-BR, or blank for \
+                     automatic. It doesn't change transcription.",
+                ),
+                dim(
+                    "An engine language that is set, or a model that writes only \
+                     one language, wins over this.",
+                ),
+            ];
+            // The LARD warning sends the reader here for the fix, so the
+            // status belongs here whenever the stage is on.
+            if state.lard_disfluency {
+                lines.push(lard_status(state));
+            }
+            lines
+        }
+        _ if on_replacement_row => vec![
+            text("Enter edits this replacement; d removes it."),
+            dim("Replacements run before output and ignore case."),
+        ],
+        _ if on_add_row => vec![
+            text("Fix words voxtype gets wrong, such as names. Enter adds one."),
+            dim("For example: vox type → voxtype, github → GitHub."),
+        ],
+        _ => Vec::new(),
     }
+}
+
+/// The LARD switch and model path share their explanation.
+fn lard_guidance(state: &TextState) -> Vec<Line<'static>> {
+    let dim = |s: &str| Line::from(Span::styled(s.to_string(), theme::muted()));
+    vec![
+        lard_status(state),
+        Line::from(
+            "A small local model that removes disfluencies. English only, and \
+             independent of the switches above.",
+        ),
+        Line::from("It needs its model: voxtype setup lard downloads and checks it."),
+        dim(
+            "Enter on LARD model types a path; blank uses the default. A path \
+             doesn't turn LARD on or install the model.",
+        ),
+        dim("Model license: CC BY-SA 4.0, https://creativecommons.org/licenses/by-sa/4.0/"),
+    ]
 }
 
 pub fn handle_key(app: &mut App, key: KeyEvent) -> Action {
@@ -368,6 +749,37 @@ pub fn handle_key(app: &mut App, key: KeyEvent) -> Action {
         None => return Action::None,
     };
 
+    handle_state_key(state, key)
+}
+
+fn handle_state_key(state: &mut TextState, key: KeyEvent) -> Action {
+    if let Some(input) = state.model_edit.as_mut() {
+        match input.handle_key(key) {
+            TextInputResult::Continue => {}
+            TextInputResult::Cancel => state.model_edit = None,
+            TextInputResult::Commit => {
+                let path = input.buffer().to_string();
+                state.lard_model_path = if path.is_empty() { None } else { Some(path) };
+                state.model_edit = None;
+                state.dirty_since_load = true;
+                state.feedback = None;
+                state.warn_about_lard();
+            }
+        }
+        return Action::None;
+    }
+    if let Some(input) = state.language_edit.as_mut() {
+        match input.handle_key(key) {
+            TextInputResult::Continue => {}
+            TextInputResult::Cancel => state.language_edit = None,
+            TextInputResult::Commit => {
+                let typed = input.buffer().to_string();
+                state.language_edit = None;
+                state.commit_language(&typed);
+            }
+        }
+        return Action::None;
+    }
     if state.editing.is_some() {
         return handle_edit_key(state, key);
     }
@@ -425,5 +837,491 @@ fn handle_edit_key(state: &mut TextState, key: KeyEvent) -> Action {
             state.editing = None;
             Action::None
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn switches_persist_independently_without_rewriting_siblings() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let source = "# keep top\nengine = 'cohere'\n[cohere]\nmodel = 'legacy-onnx'\n[text]\n# keep fillers\nfilter_filler_words = false # user choice\ncollapse_restarts = false\nrepair_sentence_breaks = false\nformat_numbers = false\nlard_disfluency = false\npunctuation_casing = false\nspoken_punctuation = false\nsmart_auto_submit = false\nlard_model_path = '/missing/model.vxdf'\n[text.replacements]\n'vox type' = 'VoxType'\n";
+        let keys = [
+            "spoken_punctuation",
+            "filter_filler_words",
+            "collapse_restarts",
+            "repair_sentence_breaks",
+            "format_numbers",
+            "lard_disfluency",
+            "punctuation_casing",
+            "smart_auto_submit",
+        ];
+        for (row, changed) in keys.iter().enumerate() {
+            std::fs::write(&path, source).unwrap();
+            let mut ed = ConfigEditor::load_from_path(path.clone()).unwrap();
+            let mut state = TextState::from_editor(&ed).unwrap();
+            state.cursor = row;
+            state.cycle();
+            state.save_with_editor(&mut ed);
+            let saved = std::fs::read_to_string(&path).unwrap();
+            let doc: toml::Value = saved.parse().unwrap();
+            for key in keys {
+                let expected =
+                    key == *changed && (row != 6 || cfg!(feature = "punctuation-casing"));
+                assert_eq!(
+                    doc["text"][key].as_bool(),
+                    Some(expected),
+                    "row {row}: {key}"
+                );
+            }
+            assert!(saved.contains("# keep top"));
+            assert!(saved.contains("# keep fillers"));
+            assert_eq!(doc["cohere"]["model"].as_str(), Some("legacy-onnx"));
+            assert_eq!(
+                doc["text"]["lard_model_path"].as_str(),
+                Some("/missing/model.vxdf")
+            );
+        }
+    }
+
+    #[test]
+    fn model_path_keyboard_edit_is_not_a_replacement_or_activation() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let source =
+            "[text]\nlard_disfluency = false\n[text.replacements]\n'vox type' = 'VoxType'\n";
+        std::fs::write(&path, source).unwrap();
+        let mut ed = ConfigEditor::load_from_path(path.clone()).unwrap();
+        let mut state = TextState::from_editor(&ed).unwrap();
+        state.cursor = 8;
+        handle_state_key(&mut state, KeyCode::Enter.into());
+        handle_state_key(
+            &mut state,
+            KeyEvent::new(KeyCode::Char('u'), crossterm::event::KeyModifiers::CONTROL),
+        );
+        for ch in "/missing/new.vxdf".chars() {
+            handle_state_key(&mut state, KeyCode::Char(ch).into());
+        }
+        handle_state_key(&mut state, KeyCode::Enter.into());
+        state.save_with_editor(&mut ed);
+        let saved: toml::Value = std::fs::read_to_string(&path).unwrap().parse().unwrap();
+        assert_eq!(
+            saved["text"]["lard_model_path"].as_str(),
+            Some("/missing/new.vxdf")
+        );
+        assert_eq!(saved["text"]["lard_disfluency"].as_bool(), Some(false));
+        assert_eq!(
+            saved["text"]["replacements"]["vox type"].as_str(),
+            Some("VoxType")
+        );
+    }
+
+    #[test]
+    fn inline_replacements_are_listed_and_kept_on_save() {
+        // The TUI read `[text.replacements]` only as a standard table, so an
+        // inline one showed as empty and the first save replaced it.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let source = "[text]\nreplacements = { \"cone ogres\" = \"CODEOWNERS\", \"vox type\" = \"Voxtype\" }\n";
+        std::fs::write(&path, source).unwrap();
+        let mut ed = ConfigEditor::load_from_path(path.clone()).unwrap();
+        let mut state = TextState::from_editor(&ed).unwrap();
+        assert_eq!(
+            state.replacements,
+            vec![
+                ("cone ogres".to_string(), "CODEOWNERS".to_string()),
+                ("vox type".to_string(), "Voxtype".to_string()),
+            ]
+        );
+
+        state
+            .replacements
+            .push(("inovara".to_string(), "Enovara".to_string()));
+        state.replacements.retain(|(k, _)| k != "cone ogres");
+        state.save_with_editor(&mut ed);
+        let saved = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(
+            saved,
+            "[text]\nreplacements = { \"vox type\" = \"Voxtype\", inovara = \"Enovara\" }\n"
+        );
+    }
+
+    #[test]
+    fn unchanged_save_preserves_omissions_and_file_bytes() {
+        for source in ["# absent text\nengine = 'cohere'\n", "# old config\n[text]\nsmart_auto_submit = false # submit\n[text.replacements]\n'vox type' = 'VoxType' # keep spelling\n"] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("config.toml");
+            std::fs::write(&path, source).unwrap();
+            let mut ed = ConfigEditor::load_from_path(path.clone()).unwrap();
+            let mut state = TextState::from_editor(&ed).unwrap();
+            let expected: crate::config::Config = toml::from_str(source).unwrap();
+            assert_eq!(state.filter_filler_words, expected.text.filter_filler_words);
+            assert!(!state.collapse_restarts);
+            assert!(!state.lard_disfluency);
+            state.save_with_editor(&mut ed);
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), source);
+            state.cursor = 7;
+            state.cycle();
+            state.save_with_editor(&mut ed);
+            let saved = std::fs::read_to_string(&path).unwrap();
+            let doc: toml::Value = saved.parse().unwrap();
+            assert_eq!(doc["text"].as_table().unwrap().len(), if source.contains("replacements") { 2 } else { 1 });
+            assert!(!saved.contains("lard_disfluency"));
+            assert!(!saved.contains("filter_filler_words"));
+        }
+    }
+
+    #[test]
+    fn changed_values_preserve_inline_comments() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(
+            &path,
+            "[text]\nfilter_filler_words = false # keep user explanation\n",
+        )
+        .unwrap();
+        let mut ed = ConfigEditor::load_from_path(path.clone()).unwrap();
+        let mut state = TextState::from_editor(&ed).unwrap();
+        state.cursor = 1;
+        state.cycle();
+        state.save_with_editor(&mut ed);
+        assert!(std::fs::read_to_string(&path)
+            .unwrap()
+            .contains("true # keep user explanation"));
+    }
+
+    #[test]
+    fn cleanup_title_and_opt_in_are_visible() {
+        assert_eq!(super::super::section::Section::Text.label(), "Text cleanup");
+        for spec in crate::config::schema::scalar_keys().filter(|s| s.key.starts_with("text.")) {
+            assert_eq!(spec.section, "Text cleanup");
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let ed = ConfigEditor::load_from_path(dir.path().join("config.toml")).unwrap();
+        let state = TextState::from_editor(&ed).unwrap();
+        let backend = ratatui::backend::TestBackend::new(140, 30);
+        let mut terminal = ratatui::Terminal::new(backend).unwrap();
+        terminal
+            .draw(|f| render_state(f, f.area(), &state))
+            .unwrap();
+        let screen = terminal
+            .backend()
+            .buffer()
+            .content
+            .iter()
+            .map(|c| c.symbol())
+            .collect::<String>();
+        assert!(screen.contains("Text cleanup"));
+        assert!(screen.contains("LARD disfluency cleanup"));
+        assert!(screen.contains("Clean up text"));
+    }
+
+    fn screen_of(state: &TextState) -> String {
+        let backend = ratatui::backend::TestBackend::new(160, 40);
+        let mut terminal = ratatui::Terminal::new(backend).unwrap();
+        terminal.draw(|f| render_state(f, f.area(), state)).unwrap();
+        terminal
+            .backend()
+            .buffer()
+            .content
+            .iter()
+            .map(|c| c.symbol())
+            .collect::<String>()
+    }
+
+    /// Turning LARD on with nothing to load still flips the switch, but the
+    /// form says so at once: in the row, on the feedback line and in the help.
+    #[test]
+    fn enabling_lard_without_a_model_says_so() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(
+            &path,
+            "engine = 'whisper'\n[whisper]\nlanguage = 'en'\n[text]\nlard_model_path = '/nonexistent/voxtype-test/lard.vxdf'\n",
+        )
+        .unwrap();
+        let ed = ConfigEditor::load_from_path(path).unwrap();
+        let mut state = TextState::from_editor(&ed).unwrap();
+        assert_eq!(state.lard_problem, None, "off: nothing to report");
+        assert!(!screen_of(&state).contains("model not installed"));
+
+        state.cursor = 5;
+        state.cycle();
+        assert!(state.lard_disfluency);
+        let (level, message) = state.feedback.clone().expect("a warning");
+        assert_eq!(level, FeedbackLevel::Warn);
+        assert!(message.contains("/nonexistent/voxtype-test/lard.vxdf"));
+        let screen = screen_of(&state);
+        assert!(screen.contains("On (model not installed)"), "{screen}");
+        assert!(screen.contains("Status: not running."));
+
+        // Off again: the report goes with it.
+        state.cycle();
+        assert_eq!(state.lard_problem, None);
+        assert_eq!(state.feedback, None);
+        assert!(!screen_of(&state).contains("model not installed"));
+    }
+
+    #[test]
+    fn lard_status_follows_the_model_path_and_the_language() {
+        let model = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join(crate::setup::lard::SOURCE_TREE_PATH);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(
+            &path,
+            format!(
+                "engine = 'whisper'\n[whisper]\nlanguage = 'en'\n[text]\nlard_disfluency = true\nlard_model_path = {:?}\n",
+                model.to_string_lossy()
+            ),
+        )
+        .unwrap();
+        let ed = ConfigEditor::load_from_path(path.clone()).unwrap();
+        let mut state = TextState::from_editor(&ed).unwrap();
+        assert_eq!(state.lard_problem, None);
+        state.cursor = 5;
+        assert!(screen_of(&state).contains("Status: on, model installed, running."));
+
+        // Point the path somewhere empty through the inline editor.
+        state.cursor = toggle_count();
+        state.start_edit();
+        let input = state.model_edit.as_mut().unwrap();
+        *input = TextInput::new("/nonexistent/voxtype-test/lard.vxdf".to_string());
+        handle_state_key(&mut state, KeyEvent::from(KeyCode::Enter));
+        assert!(matches!(
+            state.lard_problem,
+            Some(crate::setup::lard::Problem::ModelMissing { custom: true, .. })
+        ));
+        assert_eq!(state.feedback.as_ref().unwrap().0, FeedbackLevel::Warn);
+
+        // A multilingual model on automatic detection keeps the stage from
+        // running whatever the LARD model, and the form reports that instead.
+        std::fs::write(
+            &path,
+            format!(
+                "engine = 'whisper'\n[whisper]\nmodel = 'large-v3'\nlanguage = 'auto'\n[text]\nlard_disfluency = true\nlard_model_path = {:?}\n",
+                model.to_string_lossy()
+            ),
+        )
+        .unwrap();
+        let ed = ConfigEditor::load_from_path(path).unwrap();
+        let state = TextState::from_editor(&ed).unwrap();
+        assert!(matches!(
+            state.lard_problem,
+            Some(crate::setup::lard::Problem::NotEnglish(
+                crate::setup::lard::NotEnglish::Undeclared { .. }
+            ))
+        ));
+        assert!(screen_of(&state).contains("On (language not declared)"));
+    }
+
+    fn type_into_language_row(state: &mut TextState, text: &str) {
+        state.cursor = language_row();
+        handle_state_key(state, KeyCode::Enter.into());
+        handle_state_key(
+            state,
+            KeyEvent::new(KeyCode::Char('u'), crossterm::event::KeyModifiers::CONTROL),
+        );
+        for ch in text.chars() {
+            handle_state_key(state, KeyCode::Char(ch).into());
+        }
+        handle_state_key(state, KeyCode::Enter.into());
+    }
+
+    /// The form is where a Parakeet user says "I dictate in English": the
+    /// row takes a code, LARD's status follows it before saving, and saving
+    /// writes `text.language` and nothing else.
+    #[test]
+    fn declaring_the_dictation_language_gets_lard_running() {
+        let model = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join(crate::setup::lard::SOURCE_TREE_PATH);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let source = format!(
+            "engine = 'parakeet' # keep\n[parakeet]\nmodel = 'parakeet-tdt-0.6b-v3'\n[text]\nlard_disfluency = true\nlard_model_path = {:?}\n",
+            model.to_string_lossy()
+        );
+        std::fs::write(&path, &source).unwrap();
+        let mut ed = ConfigEditor::load_from_path(path.clone()).unwrap();
+        let mut state = TextState::from_editor(&ed).unwrap();
+        assert_eq!(state.language, "auto");
+        assert!(state.lard_problem.is_some());
+        state.cursor = language_row();
+        let screen = screen_of(&state);
+        assert!(screen.contains("Automatic (not known)"), "{screen}");
+        assert!(screen.contains("Status: not running."), "{screen}");
+        // The help pane wraps, so read the fix from its lines.
+        let help: String = guidance(&state)
+            .iter()
+            .flat_map(|line| line.spans.iter().map(|span| span.content.as_ref()))
+            .collect();
+        assert!(
+            help.contains("declare it: voxtype config set text.language en"),
+            "{help}"
+        );
+
+        // Not a language code: refused, nothing changes.
+        type_into_language_row(&mut state, "english");
+        assert_eq!(state.language, "auto");
+        assert_eq!(state.feedback.as_ref().unwrap().0, FeedbackLevel::Err);
+        assert!(!state.dirty_since_load);
+
+        type_into_language_row(&mut state, "EN");
+        assert_eq!(state.language, "en");
+        assert_eq!(state.lard_problem, None);
+        assert_eq!(state.feedback, None);
+        let screen = screen_of(&state);
+        assert!(screen.contains("Status: on, model installed, running."));
+
+        state.save_with_editor(&mut ed);
+        let saved = std::fs::read_to_string(&path).unwrap();
+        assert!(saved.contains("engine = 'parakeet' # keep"));
+        let config: crate::config::Config = toml::from_str(&saved).unwrap();
+        assert_eq!(config.text.language, "en");
+        assert_eq!(config.text_language(), Some("en"));
+
+        // Blank goes back to auto and takes the key out of the file again.
+        type_into_language_row(&mut state, "");
+        assert_eq!(state.language, "auto");
+        assert!(state.lard_problem.is_some());
+        state.save_with_editor(&mut ed);
+        let saved = std::fs::read_to_string(&path).unwrap();
+        assert!(saved.contains("engine = 'parakeet' # keep"));
+        let doc: toml::Value = saved.parse().unwrap();
+        assert!(doc["text"].get("language").is_none(), "{saved}");
+        assert_eq!(doc["text"]["lard_disfluency"].as_bool(), Some(true));
+    }
+
+    /// The row never shows a declaration as if it were in effect when the
+    /// engine or the model already answers the question.
+    #[test]
+    fn language_row_says_what_cleanup_makes_of_it() {
+        let value_for = |source: &str| {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("config.toml");
+            std::fs::write(&path, source).unwrap();
+            let ed = ConfigEditor::load_from_path(path).unwrap();
+            TextState::from_editor(&ed).unwrap().language_value()
+        };
+        assert_eq!(
+            value_for("[whisper]\nmodel = 'large-v3'\nlanguage = 'fr'\n"),
+            "Automatic (fr, from whisper.language)"
+        );
+        assert_eq!(
+            value_for("[whisper]\nmodel = 'base.en'\nlanguage = 'auto'\n"),
+            "Automatic (en, the model's only language)"
+        );
+        assert_eq!(
+            value_for("[whisper]\nmodel = 'large-v3'\nlanguage = 'auto'\n"),
+            "Automatic (not known)"
+        );
+        assert_eq!(
+            value_for(
+                "[whisper]\nmodel = 'large-v3'\nlanguage = 'auto'\n[text]\nlanguage = 'en'\n"
+            ),
+            "en"
+        );
+        assert_eq!(
+            value_for("[whisper]\nmodel = 'large-v3'\nlanguage = 'fr'\n[text]\nlanguage = 'en'\n"),
+            "en (unused: whisper.language is fr)"
+        );
+        assert_eq!(
+            value_for(
+                "engine = 'moonshine'\n[moonshine]\nmodel = 'base-ja'\n[text]\nlanguage = 'en'\n"
+            ),
+            "en (unused: the model only writes ja)"
+        );
+        assert_eq!(
+            value_for(
+                "[whisper]\nmodel = 'large-v3'\nlanguage = ['fr', 'de']\n[text]\nlanguage = 'en'\n"
+            ),
+            "en (unused: whisper.language leaves it out)"
+        );
+        assert_eq!(
+            value_for("[text]\nlanguage = 'english'\n"),
+            "english (not a language code, ignored)"
+        );
+    }
+
+    #[test]
+    fn model_edit_swallows_global_shortcuts() {
+        let dir = tempfile::tempdir().unwrap();
+        let ed = ConfigEditor::load_from_path(dir.path().join("config.toml")).unwrap();
+        let mut state = TextState::from_editor(&ed).unwrap();
+        state.cursor = 8;
+        state.start_edit();
+        let mut app = App::new(false);
+        app.current_section = super::super::section::Section::Text;
+        app.text = Some(state);
+        assert!(
+            app.is_editing(),
+            "q, Tab and Esc must reach the path input, not global navigation"
+        );
+    }
+
+    #[test]
+    fn navigation_scrolls_to_replacements_and_add_row() {
+        let dir = tempfile::tempdir().unwrap();
+        let ed = ConfigEditor::load_from_path(dir.path().join("config.toml")).unwrap();
+        let mut state = TextState::from_editor(&ed).unwrap();
+        state.replacements = (0..30)
+            .map(|i| (format!("word{i}"), format!("Value{i}")))
+            .collect();
+        // Up from the first switch wraps to Add. Down wraps back.
+        handle_state_key(&mut state, KeyCode::Up.into());
+        assert_eq!(state.cursor, add_row_index(&state.replacements));
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(110, 18)).unwrap();
+        terminal
+            .draw(|f| render_state(f, f.area(), &state))
+            .unwrap();
+        let screen = terminal
+            .backend()
+            .buffer()
+            .content
+            .iter()
+            .map(|c| c.symbol())
+            .collect::<String>();
+        assert!(
+            screen.contains("Add a replacement"),
+            "selected Add row scrolled out: {screen}"
+        );
+        handle_state_key(&mut state, KeyCode::Enter.into());
+        for c in "new key".chars() {
+            handle_state_key(&mut state, KeyCode::Char(c).into());
+        }
+        handle_state_key(&mut state, KeyCode::Enter.into());
+        for c in "new value".chars() {
+            handle_state_key(&mut state, KeyCode::Char(c).into());
+        }
+        handle_state_key(&mut state, KeyCode::Enter.into());
+        assert!(state
+            .replacements
+            .contains(&("new key".into(), "new value".into())));
+        state.cursor = replacement_start();
+        let before = state.replacements.len();
+        handle_state_key(&mut state, KeyCode::Delete.into());
+        assert_eq!(state.replacements.len(), before - 1);
+        state.cursor = add_row_index(&state.replacements);
+        handle_state_key(&mut state, KeyCode::Down.into());
+        assert_eq!(state.cursor, 0);
+    }
+
+    #[test]
+    fn cleanup_controls_precede_model_path_and_replacements() {
+        assert_eq!(
+            toggle_count(),
+            8,
+            "five deterministic stages, LARD, learned casing, submit"
+        );
+        assert_eq!(
+            add_row_index(&[]),
+            10,
+            "model path and dictation language are editable rows, not toggles"
+        );
+        assert_eq!(total_rows(&[("vox".into(), "Vox".into())]), 12);
     }
 }

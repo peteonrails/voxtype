@@ -23,6 +23,7 @@ pub const CATALOG_ENGINES: &[&str] = &[
     "dolphin",
     "omnilingual",
     "cohere",
+    "gguf",
     "openvino",
 ];
 
@@ -30,21 +31,43 @@ pub const CATALOG_ENGINES: &[&str] = &[
 pub fn model_catalog(engine: &str) -> Vec<&'static str> {
     match engine {
         "whisper" => model::valid_model_names(),
-        "parakeet" => model::valid_parakeet_model_names(),
+        "parakeet" => {
+            let mut models = model::valid_parakeet_model_names();
+            models.extend(model::parakeet_gguf_models().iter().map(|entry| entry.name));
+            models
+        }
         "moonshine" => model::valid_moonshine_model_names(),
         "sensevoice" => model::valid_sensevoice_model_names(),
         "paraformer" => vec!["paraformer-zh", "paraformer-en"],
         "dolphin" => vec!["dolphin-base"],
         "omnilingual" => vec!["omnilingual-300m"],
-        "cohere" => vec![
-            "cohere-transcribe-q4f16",
-            "cohere-transcribe-q4",
-            "cohere-transcribe-int8",
-            "cohere-transcribe-fp16",
-        ],
+        "cohere" => {
+            let mut models = vec![
+                "cohere-transcribe-q4f16",
+                "cohere-transcribe-q4",
+                "cohere-transcribe-int8",
+                "cohere-transcribe-fp16",
+            ];
+            models.extend(model::cohere_gguf_models().iter().map(|entry| entry.name));
+            models
+        }
+        "gguf" => model::handy_gguf_models()
+            .iter()
+            .map(|entry| entry.name)
+            .collect(),
         "openvino" => model::valid_openvino_model_names(),
         _ => Vec::new(),
     }
+}
+
+/// Choices runnable by this application's compiled backend, not the full registry.
+pub fn supported_model_catalog(engine: &str) -> Vec<&'static str> {
+    model_catalog(engine)
+        .into_iter()
+        .filter(|model| {
+            crate::model_selection::BackendCapabilities::compiled().supports(engine, model)
+        })
+        .collect()
 }
 
 /// Default model name baked into voxtype for each engine. Used when a fresh
@@ -53,13 +76,16 @@ pub fn model_catalog(engine: &str) -> Vec<&'static str> {
 pub const fn default_model(engine: &str) -> &'static str {
     match engine.as_bytes() {
         b"whisper" => "base.en",
+        b"parakeet" if cfg!(feature = "parakeet-gguf") => "parakeet-ultra-Q8_0.gguf",
         b"parakeet" => "parakeet-tdt-0.6b-v3",
         b"moonshine" => "base",
         b"sensevoice" => "sensevoice-small",
         b"paraformer" => "paraformer-zh",
         b"dolphin" => "dolphin-base",
         b"omnilingual" => "omnilingual-300m",
+        b"cohere" if cfg!(feature = "cohere-gguf") => "cohere-transcribe-03-2026-Q4_K_M.gguf",
         b"cohere" => "cohere-transcribe-q4f16",
+        b"gguf" => "Qwen3-ASR-0.6B-Q8_0.gguf",
         b"openvino" => "base.en-int8",
         _ => "",
     }
@@ -96,7 +122,7 @@ pub fn model_dir_name(engine: &str, model: &str) -> String {
 /// The remaining engines' catalog names are already directory names.
 pub fn download_arg(engine: &str, model: &str) -> Option<String> {
     match engine {
-        "whisper" | "parakeet" | "openvino" => Some(model.to_string()),
+        "whisper" | "parakeet" | "openvino" | "gguf" => Some(model.to_string()),
         "sensevoice" | "moonshine" => Some(model_dir_name(engine, model)),
         "paraformer" | "dolphin" | "omnilingual" | "cohere" => Some(model.to_string()),
         _ => None,
@@ -112,9 +138,12 @@ pub fn download_command(engine: &str, model: &str) -> String {
     format!("voxtype setup --download --model {arg}")
 }
 
-/// On-disk location of a model: a single `ggml-<name>.bin` file for whisper,
+/// On-disk location of a model: a single file for Whisper and GGUF models,
 /// a directory for every ONNX engine.
 fn model_path(models_dir: &Path, engine: &str, model: &str) -> std::path::PathBuf {
+    if engine == "gguf" {
+        return crate::model_selection::model_path_in(models_dir, model);
+    }
     if engine == "whisper" {
         models_dir.join(format!("ggml-{}.bin", model))
     } else {
@@ -160,10 +189,12 @@ pub enum ModelVerification {
 /// - Older ONNX installs have no cached manifest. Their expected file *names*
 ///   are still known, so a missing file is detectable; sizes are not, because
 ///   the compiled-in numbers have drifted from upstream.
-/// - Whisper models have no manifest anywhere (they come from HuggingFace, not
-///   the R2 mirror). The ggml file magic is the one exact check available, and
-///   it catches the common failure of an error page saved under a `.bin` name.
-///   A truncated whisper model with intact magic reads as healthy here.
+/// - Whisper models are single flat files with no cached manifest beside them
+///   (the download verifies them against the mirror's manifest, but nothing
+///   is kept on disk to re-check later). The ggml file magic is the one exact
+///   check available offline, and it catches the common failure of an error
+///   page saved under a `.bin` name. A truncated whisper model with intact
+///   magic reads as healthy here.
 pub fn model_health(engine: &str, model: &str) -> ModelHealth {
     model_health_in(&Config::models_dir(), engine, model)
 }
@@ -176,6 +207,13 @@ pub(crate) fn model_health_in(models_dir: &Path, engine: &str, model: &str) -> M
 
     if engine == "whisper" {
         return match model::validate_download(&path, None, model::ContentCheck::Ggml) {
+            Ok(()) => ModelHealth::Present,
+            Err(e) => ModelHealth::Corrupt(vec![format!("{}: {}", display_name(&path), e)]),
+        };
+    }
+
+    if let Some(gguf) = model::find_gguf_model(model).filter(|gguf| gguf.engine == engine) {
+        return match model::validate_gguf_model(&path, gguf) {
             Ok(()) => ModelHealth::Present,
             Err(e) => ModelHealth::Corrupt(vec![format!("{}: {}", display_name(&path), e)]),
         };
@@ -245,6 +283,13 @@ pub(crate) fn verify_model_in(models_dir: &Path, engine: &str, model: &str) -> M
             "whisper models are published without checksums, so only their \
              ggml header could be checked",
         );
+    }
+
+    if let Some(gguf) = model::find_gguf_model(model).filter(|gguf| gguf.engine == engine) {
+        return match model::verify_gguf_model(&path, gguf) {
+            Ok(()) => ModelVerification::Ok,
+            Err(e) => ModelVerification::Corrupt(vec![format!("{}: {}", display_name(&path), e)]),
+        };
     }
 
     let Some(manifest) = read_cached_manifest(&path) else {
@@ -374,6 +419,20 @@ pub(crate) fn override_route_in(
     if config.engine == TranscriptionEngine::Whisper
         && resolved.as_ref().is_none_or(|r| r.engine == "whisper")
     {
+        if config.whisper.effective_mode() == crate::config::WhisperMode::Local {
+            if resolved.is_none() && crate::transcribe::whisper::model_filename(name).is_none() {
+                return Err(format!(
+                    "Unknown model '{name}'. Run `voxtype info models` to list available models."
+                ));
+            }
+            crate::transcribe::whisper::resolve_model_path_in(models_dir, name).map_err(|e| {
+                if model::is_valid_model(name) {
+                    format!("{e}\nRun: voxtype setup --download --model {name}")
+                } else {
+                    format!("{e}\nCheck the model file path or run `voxtype info models` to list available models.")
+                }
+            })?;
+        }
         return Ok(OverrideRoute::WhisperManager);
     }
     if let Some(problem) = override_problem_in(models_dir, config, name) {
@@ -444,6 +503,27 @@ pub fn override_config(
         config.whisper.remote_model = Some(model.to_string());
     }
     config
+}
+
+/// Whether the text of a recording served by `route` (the route of the
+/// `--model` override `name`) counts as English for text cleanup.
+///
+/// The daemon builds one text processor, for the configured engine and
+/// model. An override recording is transcribed by another model, possibly
+/// another engine, so the language rule is asked again of the configuration
+/// that recording runs with: an English-only configured model says nothing
+/// about a multilingual override. `Active` is the configured model itself.
+pub fn override_text_is_english(base: &Config, name: &str, route: &OverrideRoute) -> bool {
+    let config = match route {
+        OverrideRoute::Active => return true,
+        OverrideRoute::WhisperManager => {
+            let mut config = base.clone();
+            config.whisper.model = name.to_string();
+            config
+        }
+        OverrideRoute::Separate { engine, model } => override_config(base, *engine, model),
+    };
+    crate::setup::lard::is_english(config.text_language())
 }
 
 #[cfg(test)]
@@ -582,6 +662,45 @@ mod tests {
         assert!(!model_installed_in(tmp.path(), "whisper", "tiny"));
     }
 
+    /// A Parakeet GGUF is one file, checked by its header and pinned size,
+    /// and listed under the parakeet engine only. Without the GGUF branch the
+    /// ONNX checks would look for encoder files inside it and call it corrupt.
+    #[test]
+    fn parakeet_gguf_health_rests_on_header_and_size() {
+        let name = "parakeet-tdt-0.6b-v3-Q8_0.gguf";
+        assert!(model_catalog("parakeet").contains(&name));
+        assert!(!model_catalog("cohere").contains(&name));
+        assert_eq!(
+            resolve_model(name),
+            Some(ResolvedModel {
+                engine: "parakeet",
+                model: name.to_string(),
+            })
+        );
+
+        let tmp = tempfile::tempdir().unwrap();
+        assert_eq!(
+            model_health_in(tmp.path(), "parakeet", name),
+            ModelHealth::Missing
+        );
+
+        // Sparse, so the test does not write the real 740 MB.
+        let size = model::find_gguf_model(name).unwrap().size;
+        let file = std::fs::File::create(tmp.path().join(name)).unwrap();
+        std::io::Write::write_all(&mut &file, b"GGUF").unwrap();
+        file.set_len(size).unwrap();
+        assert_eq!(
+            model_health_in(tmp.path(), "parakeet", name),
+            ModelHealth::Present
+        );
+
+        file.set_len(size - 1).unwrap();
+        assert!(matches!(
+            model_health_in(tmp.path(), "parakeet", name),
+            ModelHealth::Corrupt(_)
+        ));
+    }
+
     /// Why the slow tier exists: content can rot without the size changing,
     /// and only hashing sees that.
     #[test]
@@ -638,6 +757,27 @@ mod tests {
                 assert!(why.contains("without checksums"), "{}", why)
             }
             other => panic!("expected unverifiable, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn fresh_engine_defaults_match_compiled_backends() {
+        for (engine, gguf_enabled, gguf, legacy) in [
+            (
+                "cohere",
+                cfg!(feature = "cohere-gguf"),
+                "cohere-transcribe-03-2026-Q4_K_M.gguf",
+                "cohere-transcribe-q4f16",
+            ),
+            (
+                "parakeet",
+                cfg!(feature = "parakeet-gguf"),
+                "parakeet-ultra-Q8_0.gguf",
+                "parakeet-tdt-0.6b-v3",
+            ),
+        ] {
+            let expected = if gguf_enabled { gguf } else { legacy };
+            assert_eq!(default_model(engine), expected, "{engine}");
         }
     }
 
@@ -784,12 +924,21 @@ mod tests {
     }
 
     #[test]
-    fn whisper_engine_keeps_its_model_manager_route() {
+    fn local_whisper_rejects_unknown_override_before_recording() {
         let tmp = tempfile::tempdir().unwrap();
-        let config = Config::default();
+        let problem = override_route_in(tmp.path(), &Config::default(), "nonexistent")
+            .expect_err("unknown local models must not reach recording");
+        assert!(problem.contains("nonexistent"), "{problem}");
+        assert!(problem.contains("voxtype info models"), "{problem}");
+    }
+
+    #[test]
+    fn remote_whisper_engine_keeps_its_model_manager_route() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut config = Config::default();
+        config.whisper.mode = Some(crate::config::WhisperMode::Remote);
         assert_eq!(config.engine, crate::config::TranscriptionEngine::Whisper);
-        // Not downloaded, and a name only a remote backend knows: both stay on
-        // the model manager path, exactly as before.
+        // Remote model names do not require local files.
         for name in ["large-v3", "gpt-4o-transcribe"] {
             assert_eq!(
                 override_route_in(tmp.path(), &config, name),
@@ -847,5 +996,96 @@ mod tests {
             missing.contains("voxtype setup --download --model moonshine-base"),
             "{missing}"
         );
+    }
+    /// English-only cleanup follows the model that made the recording, not
+    /// the configured one (#696).
+    #[test]
+    fn an_override_recording_is_english_only_if_its_own_model_says_so() {
+        use crate::config::TranscriptionEngine::{Cohere, Moonshine, Parakeet};
+        let separate = |engine, model: &str| OverrideRoute::Separate {
+            engine,
+            model: model.to_string(),
+        };
+        let english = |base: &Config, name: &str, route: OverrideRoute| {
+            override_text_is_english(base, name, &route)
+        };
+
+        // English because of the configured model: `base.en` on automatic.
+        let mut by_model = Config::default();
+        by_model.whisper.model = "base.en".into();
+        by_model.whisper.language = crate::config::LanguageConfig::Single("auto".into());
+        assert_eq!(by_model.text_language(), Some("en"));
+        assert!(english(&by_model, "base.en", OverrideRoute::Active));
+        assert!(english(
+            &by_model,
+            "small.en",
+            OverrideRoute::WhisperManager
+        ));
+        assert!(!english(
+            &by_model,
+            "large-v3-turbo",
+            OverrideRoute::WhisperManager
+        ));
+        assert!(!english(
+            &by_model,
+            "/models/ggml-custom.bin",
+            OverrideRoute::WhisperManager
+        ));
+        assert!(english(
+            &by_model,
+            "parakeet-tdt-0.6b-v2",
+            separate(Parakeet, "parakeet-tdt-0.6b-v2")
+        ));
+        assert!(!english(
+            &by_model,
+            "parakeet-tdt-0.6b-v3",
+            separate(Parakeet, "parakeet-tdt-0.6b-v3")
+        ));
+        assert!(!english(
+            &by_model,
+            "moonshine-base-ja",
+            separate(Moonshine, "base-ja")
+        ));
+
+        // English because the engine was told so: another Whisper model
+        // gets the same language, another engine is asked for its own.
+        let mut by_engine = Config::default();
+        by_engine.whisper.model = "large-v3-turbo".into();
+        assert_eq!(by_engine.text_language(), Some("en"));
+        assert!(english(
+            &by_engine,
+            "large-v3",
+            OverrideRoute::WhisperManager
+        ));
+        assert!(!english(
+            &by_engine,
+            "parakeet-tdt-0.6b-v3",
+            separate(Parakeet, "parakeet-tdt-0.6b-v3")
+        ));
+        let mut french_cohere = by_engine.clone();
+        french_cohere.cohere = Some(crate::config::CohereConfig {
+            language: "fr".into(),
+            ..Default::default()
+        });
+        assert!(!english(
+            &french_cohere,
+            "cohere-transcribe-03-2026-Q4_K_M.gguf",
+            separate(Cohere, "cohere-transcribe-03-2026-Q4_K_M.gguf")
+        ));
+
+        // English because the user declared it: that covers a multilingual
+        // override, and still yields to a model that only writes Japanese.
+        let mut declared = parakeet_config("parakeet-tdt-0.6b-v3");
+        declared.text.language = "en".into();
+        assert!(english(
+            &declared,
+            "parakeet-ultra-Q8_0.gguf",
+            separate(Parakeet, "parakeet-ultra-Q8_0.gguf")
+        ));
+        assert!(!english(
+            &declared,
+            "moonshine-base-ja",
+            separate(Moonshine, "base-ja")
+        ));
     }
 }

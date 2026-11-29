@@ -16,10 +16,11 @@ and never in the way.
 1. **One thing on screen per job.** A page shows its settings and a short
    explanation of the one under the cursor. No banners, legends, counters or
    duplicate status.
-2. **Saving is applying.** voxtype reads its settings only when it starts,
+2. **Saving is applying.** voxtype reads most settings only when it starts,
    so `s` saves every change and restarts voxtype in the same step. There is
-   no separate "apply", no restart prompt, and no message that tells you to
-   restart something.
+   no separate "apply" and no restart prompt. A restart never cuts off a
+   dictation or a meeting, never starts a stopped voxtype, and is skipped
+   when every change takes effect without one.
 3. **Show the choices.** A setting with a handful of values shows all of
    them on its row, with the current one marked. Longer lists show the
    current value between `‹ ›` and step with the arrows.
@@ -37,21 +38,26 @@ and never in the way.
 |---|---|
 | **Basics** | Engine, model, hotkey, hotkey mode, output, on-screen display. Problems that stop voxtype from working (wrong build for the engine, model not downloaded) appear here as rows you can fix with Enter. |
 | Engine | The engine's model and tuning (language, threads, loading). |
-| Hotkey | Built-in listener, hotkey, mode, cancel key, modifier. |
-| Audio | Input device, recording limit, media pausing, sounds. |
+| Hotkey | Built-in listener, hotkey, mode, cancel key, paste-last key, modifier. |
+| Audio | Input device, recording limit, failed recordings, dead microphones, media pausing, sounds. |
 | Voice detection | Whether silence is trimmed or discarded, and how. |
-| Output | How text is delivered, delays, post-processing. |
-| Text | Spoken punctuation and word replacements. |
+| Output | How text is delivered, delays, cleanup by command or local model. |
+| Text cleanup | Cleanup stages, LARD, spoken punctuation and word replacements. |
 | Notifications | Desktop notifications. |
 | On-screen display | The recording overlay: style, position, size. |
-| Waybar | Status bar icons. |
-| Meeting | Meeting transcription. |
+| Status | The tray icon and Waybar's icons. |
+| Meeting | Meeting transcription, built from the config schema. |
+| History | Dictation history and its privacy, built from the config schema. |
 | Advanced | Eager processing, GPU device, streaming. |
 | Build | Which voxtype build is installed (CPU or GPU, Whisper or the others). |
 
 Basics edits the same settings as the other pages, not copies, so a change
-made on either shows on both. Each setting lives in exactly one page besides
-Basics; nothing is duplicated between pages.
+made on either shows on both. It finds them by config key, not by label.
+Each setting lives in exactly one page besides Basics; nothing is
+duplicated between pages.
+
+Page names are the config schema's sections, so `voxtype config schema`
+and the settings panel group keys under the same names.
 
 ## Screen
 
@@ -74,12 +80,16 @@ Basics; nothing is duplicated between pages.
 
 - **Page list**: the product name, then the pages. Blank lines group them
   (Basics; the dictation path; status around it; the rest). No box, no
-  headings. `›` marks the open page; while the list has focus the page under
+  headings in the list. `›` marks the open page; while the list has focus the page under
   the cursor is reversed.
 - **Page**: one rounded pane titled with the page name, its border in the
   accent color when it has focus. Settings first, then a blank line, then
   two or three lines about the setting under the cursor (PgUp/PgDn scroll
   longer text). The settings scroll when they do not fit.
+- **Headings**: a page built from the config schema (Meeting, History)
+  groups its settings under bold headings, one per config table, as the
+  settings panel does. Hand-built pages may use them where a page holds
+  separate groups (Text cleanup). A heading is never focused.
 - **Row**: cursor `›`, label, unsaved `●`, value. The focused row's label is
   bold in the accent color; its value shows how to change it (`‹ ›`, the
   marked choice, or a caret while typing). Settings that do nothing in the
@@ -99,8 +109,15 @@ Basics; nothing is duplicated between pages.
   a value that can't be typed. While typing, every key goes to the field.
 - `s` saves all unsaved changes on every page, downloads a newly chosen
   model or switches build if the change needs it, and then restarts voxtype
-  when it is running from the file being edited. A stopped voxtype is left
-  stopped; the status line says it will use the settings when it starts.
+  when it is running from the file being edited. It doesn't restart:
+  - during a dictation or a meeting: the status line says so, and `s` with
+    nothing unsaved tries again;
+  - when the saved engine and model can't run, which the status line
+    explains;
+  - when every changed setting is live (the schema's `restart_required`
+    is false for each);
+  - a stopped voxtype, which is left stopped; the status line says it will
+    use the settings when it starts.
 - `r` puts the open page back to what is saved. Listed under `?` only.
 - Quitting with unsaved changes asks once: save, discard, or keep editing.
   It is the only dialog.
@@ -110,7 +127,8 @@ Basics; nothing is duplicated between pages.
 ## Copy rules
 
 - Labels are nouns a user would say. The same setting has the same label on
-  Basics and on its own page.
+  Basics, on its own page, in `voxtype config schema` and in the settings
+  panel: the label lives in the config schema.
 - Values are words, capitalized: `On`/`Off`, `Hold to talk`, `Not set`.
   The file keeps its own spelling (`true`, `push_to_talk`).
 - Explanations are one or two sentences: what it does, then when to change

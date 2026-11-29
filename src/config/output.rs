@@ -23,15 +23,24 @@ pub struct OutputConfig {
     #[serde(default = "default_true")]
     pub fallback_to_clipboard: bool,
 
+    /// Keep the text of a transcription no output method could deliver, as
+    /// a file under the state directory's `undelivered/`, readable only by
+    /// the user, and name that file in the failure notification. Off means
+    /// no file is saved, the notification does not quote the text, and an
+    /// undelivered dictation is gone.
+    #[serde(default = "default_true")]
+    pub keep_undelivered_text: bool,
+
     /// Custom driver order for type mode (overrides default: wtype -> dotool -> ydotool -> clipboard)
     /// Specify which drivers to try and in what order.
     /// Example: ["ydotool", "wtype"] to prefer ydotool over wtype
     ///
     /// Paste mode (`mode = "paste"`) also honours this for its keystroke
     /// step, filtered to the drivers that can simulate a keystroke (wtype,
-    /// eitype, ydotool); dotool/clipboard/xclip entries are ignored there.
-    /// If the order contains none of those three, paste mode falls back to
-    /// wtype -> eitype -> ydotool. See #750: wtype's keymap remapping makes
+    /// eitype, ydotool, hyprland); dotool/clipboard/xclip entries are ignored
+    /// there. If the order contains none of wtype, eitype and ydotool, paste
+    /// mode appends wtype -> eitype -> ydotool after any `hyprland` entry.
+    /// `hyprland` is paste-only and skipped in type mode (#938). See #750: wtype's keymap remapping makes
     /// keycode-based XWayland clients (xfreerdp and similar) receive Escape
     /// instead of the paste keystroke, so putting ydotool first here is the
     /// workaround for that class of client.
@@ -97,10 +106,18 @@ pub struct OutputConfig {
     #[serde(default)]
     pub post_process: Option<PostProcessConfig>,
 
-    /// Keystroke to simulate for paste mode (e.g., "ctrl+v", "shift+insert", "ctrl+shift+v")
-    /// Defaults to "ctrl+v" if not specified
+    /// Keystroke to simulate for paste mode (e.g., "ctrl+v", "shift+insert", "ctrl+shift+v"),
+    /// or "auto" to send ctrl+v to GUI apps and `paste_keys_terminal` to terminals.
+    /// Defaults to "auto" if not specified
     #[serde(default)]
     pub paste_keys: Option<String>,
+
+    /// Keystroke paste mode sends when the focused window is a terminal
+    /// (detected on Hyprland, Sway and niri). Defaults to "ctrl+shift+v".
+    /// Setting it alongside an explicit `paste_keys` makes that keystroke
+    /// terminal-aware too.
+    #[serde(default)]
+    pub paste_keys_terminal: Option<String>,
 
     /// Keyboard layout for dotool (e.g., "de" for German, "fr" for French)
     /// Required for non-US keyboard layouts when using dotool
@@ -174,9 +191,9 @@ pub struct OutputConfig {
     /// with held modifiers and triggering compositor or application
     /// keybindings (e.g. Super+X, Ctrl+W).
     ///
-    /// Requires `/dev/input` access (typically `input` group membership).
-    /// Silently disabled when access is unavailable; output proceeds as
-    /// before in that case.
+    /// Needs to read `/dev/input` (the `input` group); without it the guard
+    /// is skipped and output proceeds as before. Compositor submaps
+    /// (`voxtype setup compositor`) avoid the problem without that access.
     #[serde(default = "default_true")]
     pub wait_for_modifier_release: bool,
 
@@ -192,6 +209,7 @@ impl Default for OutputConfig {
         Self {
             mode: OutputMode::default(),
             fallback_to_clipboard: true,
+            keep_undelivered_text: true,
             driver_order: None,
             notification: NotificationConfig::default(),
             type_delay_ms: 0,
@@ -206,6 +224,7 @@ impl Default for OutputConfig {
             post_output_command: None,
             post_process: None,
             paste_keys: None,
+            paste_keys_terminal: None,
             dotool_xkb_layout: None,
             dotool_xkb_variant: None,
             eitype_xkb_layout: None,
@@ -278,12 +297,11 @@ pub fn default_language_to_layout() -> std::collections::HashMap<String, String>
 }
 
 impl OutputConfig {
-    /// The post-process table, when it names a command to run. A table with
-    /// an empty command is only holding options, and post-processing is off.
+    /// The post-process table, when it names a command to run or a model
+    /// backend. A table with an empty command and the default backend is
+    /// only holding options, and post-processing is off.
     pub fn active_post_process(&self) -> Option<&PostProcessConfig> {
-        self.post_process
-            .as_ref()
-            .filter(|p| !p.command.trim().is_empty())
+        self.post_process.as_ref().filter(|p| p.is_active())
     }
 
     /// Apply per-language XKB layout/variant hints to eitype and dotool.
@@ -373,12 +391,25 @@ pub enum OutputDriver {
     Eitype,
     /// dotool - Works on X11/Wayland/TTY, supports keyboard layouts
     Dotool,
+    /// xdotool - X11 via XTEST, no daemon required
+    Xdotool,
     /// ydotool - Works on X11/Wayland/TTY, requires daemon
     Ydotool,
     /// Clipboard via wl-copy (Wayland)
     Clipboard,
     /// Clipboard via xclip (X11)
     Xclip,
+    /// Hyprland's own `send_shortcut` dispatcher via hyprctl. Paste mode
+    /// only: it sends the paste keystroke and the auto-submit Enter, never
+    /// text. Opt-in; never part of a default order.
+    Hyprland,
+}
+
+impl OutputDriver {
+    /// Whether the driver can type text in `mode = "type"`.
+    pub fn types_text(self) -> bool {
+        !matches!(self, OutputDriver::Hyprland)
+    }
 }
 
 impl std::fmt::Display for OutputDriver {
@@ -387,9 +418,11 @@ impl std::fmt::Display for OutputDriver {
             OutputDriver::Wtype => write!(f, "wtype"),
             OutputDriver::Eitype => write!(f, "eitype"),
             OutputDriver::Dotool => write!(f, "dotool"),
+            OutputDriver::Xdotool => write!(f, "xdotool"),
             OutputDriver::Ydotool => write!(f, "ydotool"),
             OutputDriver::Clipboard => write!(f, "clipboard"),
             OutputDriver::Xclip => write!(f, "xclip"),
+            OutputDriver::Hyprland => write!(f, "hyprland"),
         }
     }
 }
@@ -402,11 +435,13 @@ impl std::str::FromStr for OutputDriver {
             "wtype" => Ok(OutputDriver::Wtype),
             "eitype" => Ok(OutputDriver::Eitype),
             "dotool" => Ok(OutputDriver::Dotool),
+            "xdotool" => Ok(OutputDriver::Xdotool),
             "ydotool" => Ok(OutputDriver::Ydotool),
             "clipboard" => Ok(OutputDriver::Clipboard),
             "xclip" => Ok(OutputDriver::Xclip),
+            "hyprland" => Ok(OutputDriver::Hyprland),
             _ => Err(format!(
-                "Unknown driver '{}'. Valid options: wtype, eitype, dotool, ydotool, clipboard, xclip",
+                "Unknown driver '{}'. Valid options: wtype, eitype, dotool, xdotool, ydotool, clipboard, xclip, hyprland",
                 s
             )),
         }
@@ -435,6 +470,7 @@ mod tests {
         let pp = cfg.output.post_process.as_ref().unwrap();
         assert!(!pp.trim);
         assert!(pp.fallback_on_empty);
+        assert!(!pp.edit_list);
         assert!(cfg.output.active_post_process().is_none());
 
         let cfg: Config =
@@ -500,6 +536,10 @@ mod tests {
             OutputDriver::Dotool
         );
         assert_eq!(
+            "xdotool".parse::<OutputDriver>().unwrap(),
+            OutputDriver::Xdotool
+        );
+        assert_eq!(
             "ydotool".parse::<OutputDriver>().unwrap(),
             OutputDriver::Ydotool
         );
@@ -532,6 +572,7 @@ mod tests {
     fn test_output_driver_display() {
         assert_eq!(OutputDriver::Wtype.to_string(), "wtype");
         assert_eq!(OutputDriver::Dotool.to_string(), "dotool");
+        assert_eq!(OutputDriver::Xdotool.to_string(), "xdotool");
         assert_eq!(OutputDriver::Ydotool.to_string(), "ydotool");
         assert_eq!(OutputDriver::Clipboard.to_string(), "clipboard");
         assert_eq!(OutputDriver::Xclip.to_string(), "xclip");

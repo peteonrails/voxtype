@@ -23,6 +23,7 @@ pub struct OutputState {
     pub pre_type_delay_ms: i64,
     pub append_text: Option<String>,
     pub post_process_command: Option<String>,
+    pub post_process_backend: String,
     pub field: Field,
     pub feedback: Option<Feedback>,
     pub dirty_since_load: bool,
@@ -55,6 +56,7 @@ pub enum Field {
     ShiftEnterNewlines,
     PreTypeDelay,
     AppendText,
+    PostProcessBackend,
     PostProcess,
 }
 
@@ -67,6 +69,7 @@ impl Field {
         Field::ShiftEnterNewlines,
         Field::PreTypeDelay,
         Field::AppendText,
+        Field::PostProcessBackend,
         Field::PostProcess,
     ];
 }
@@ -78,6 +81,7 @@ const POST_PROCESS_PRESETS: &[Option<&str>] = &[
     Some("ollama run llama3.2 'Polish: '"),
     Some("sed 's/uh, //g'"),
 ];
+const POST_PROCESS_BACKENDS: &[&str] = &["command", "omarchy", "openai"];
 const DELAY_STEP: i64 = 25;
 
 impl OutputState {
@@ -98,6 +102,9 @@ impl OutputState {
             pre_type_delay_ms: ed.get_int("output", "pre_type_delay_ms").unwrap_or(0),
             append_text: ed.get_string("output", "append_text"),
             post_process_command: ed.get_string("output.post_process", "command"),
+            post_process_backend: ed
+                .get_string("output.post_process", "backend")
+                .unwrap_or_else(|| "command".to_string()),
             field: Field::Mode,
             feedback: None,
             dirty_since_load: false,
@@ -186,6 +193,11 @@ impl OutputState {
         match &self.post_process_command {
             Some(c) if !c.is_empty() => ed.set_string("output.post_process", "command", c),
             _ => ed.unset("output.post_process", "command"),
+        }
+        if self.post_process_backend == "command" {
+            ed.unset("output.post_process", "backend");
+        } else {
+            ed.set_string("output.post_process", "backend", &self.post_process_backend);
         }
         match ed.save() {
             Ok(()) => {
@@ -276,6 +288,15 @@ impl OutputState {
                 let n = (idx + delta).rem_euclid(POST_PROCESS_PRESETS.len() as i32);
                 self.post_process_command = POST_PROCESS_PRESETS[n as usize].map(|s| s.to_string());
             }
+            Field::PostProcessBackend => {
+                let idx = POST_PROCESS_BACKENDS
+                    .iter()
+                    .position(|c| *c == self.post_process_backend)
+                    .map(|i| i as i32)
+                    .unwrap_or(0);
+                let n = (idx + delta).rem_euclid(POST_PROCESS_BACKENDS.len() as i32);
+                self.post_process_backend = POST_PROCESS_BACKENDS[n as usize].to_string();
+            }
         }
         self.dirty_since_load = true;
         self.feedback = None;
@@ -289,6 +310,10 @@ pub fn rows(state: &OutputState) -> Vec<FormRowSpec> {
         _ => None,
     };
     let modes: Vec<String> = MODE_CHOICES.iter().map(|m| mode_name(m)).collect();
+    let backends: Vec<String> = POST_PROCESS_BACKENDS
+        .iter()
+        .map(|b| backend_name(b))
+        .collect();
     vec![
         FormRowSpec::new(state.field == Field::Mode, "Output", mode_name(&state.mode))
             .choices(&modes),
@@ -330,6 +355,12 @@ pub fn rows(state: &OutputState) -> Vec<FormRowSpec> {
                 .unwrap_or_else(|| display_append(state.append_text.as_deref())),
         ),
         FormRowSpec::new(
+            state.field == Field::PostProcessBackend,
+            "Cleanup",
+            backend_name(&state.post_process_backend),
+        )
+        .choices(&backends),
+        FormRowSpec::new(
             state.field == Field::PostProcess,
             "Post-process command",
             typed(Field::PostProcess).unwrap_or_else(|| {
@@ -338,8 +369,20 @@ pub fn rows(state: &OutputState) -> Vec<FormRowSpec> {
                     .clone()
                     .unwrap_or_else(|| common::NOT_SET.to_string())
             }),
-        ),
+        )
+        .dimmed(state.post_process_backend != "command"),
     ]
+}
+
+/// `command` reads as `Command`, `omarchy` as `Omarchy`, `openai` as
+/// `OpenAI`.
+fn backend_name(backend: &str) -> String {
+    match backend {
+        "command" => "Command".to_string(),
+        "omarchy" => "Omarchy".to_string(),
+        "openai" => "OpenAI".to_string(),
+        other => other.to_string(),
+    }
 }
 
 /// Put the cursor on the row labelled `label`, for Basics.
@@ -434,6 +477,21 @@ fn guidance_for_field(state: &OutputState) -> Vec<Line<'_>> {
             "Added after every transcription. A space lets sentences dictated one \
              at a time run on; a new line puts each on its own line.",
         )],
+        Field::PostProcessBackend => vec![
+            text(
+                "What cleans up the text before output. Command runs the \
+                 post-process command below. Omarchy uses the text model \
+                 Omarchy runs on this machine (omarchy models); voxtype never \
+                 starts one. OpenAI uses any OpenAI-compatible server, set \
+                 with url and model under [output.post_process].",
+            ),
+            Line::from(Span::styled(
+                "Omarchy and OpenAI add about 2 to 6 seconds to every \
+                 dictation. If they fail or time out, the original text is \
+                 typed.",
+                theme::warn(),
+            )),
+        ],
         Field::PostProcess => vec![
             text(
                 "A command the text passes through before output: it reads the \

@@ -10,6 +10,8 @@
 //!   - eitype: EI protocol, works on GNOME/KDE/Sway with libei
 //!   - ydotool: Works on X11/Wayland/TTY, requires ydotoold daemon
 
+use super::clipboard_restore::{self, Snapshot};
+use super::hyprland::HyprlandDispatch;
 use super::session::{detect, DisplaySession};
 use super::TextOutput;
 use crate::config::OutputDriver;
@@ -30,35 +32,64 @@ const DEFAULT_KEYSTROKE_DRIVER_ORDER: [OutputDriver; 3] = [
 ];
 
 /// Filter a configured `[output] driver_order` down to keystroke-capable
-/// drivers, preserving relative order. Falls back to
-/// `DEFAULT_KEYSTROKE_DRIVER_ORDER` when the configured order is absent or
-/// names none of wtype/eitype/ydotool (e.g. `["dotool", "clipboard"]`),
-/// since paste mode's keystroke step has nothing to run in that case.
+/// drivers, preserving relative order. `hyprland` is keystroke-capable but
+/// opt-in: it is never in the default order, and it only works inside a
+/// Hyprland session. When the configured order names none of
+/// wtype/eitype/ydotool (e.g. `["dotool", "clipboard"]` or `["hyprland"]`),
+/// `DEFAULT_KEYSTROKE_DRIVER_ORDER` is appended, so a session without
+/// Hyprland still pastes the way it did before (#938).
 fn resolve_keystroke_driver_order(configured: Option<&[OutputDriver]>) -> Vec<OutputDriver> {
-    let filtered: Vec<OutputDriver> = configured
+    let mut filtered: Vec<OutputDriver> = configured
         .map(|order| {
             order
                 .iter()
                 .copied()
-                .filter(|d| DEFAULT_KEYSTROKE_DRIVER_ORDER.contains(d))
+                .filter(|d| {
+                    DEFAULT_KEYSTROKE_DRIVER_ORDER.contains(d) || *d == OutputDriver::Hyprland
+                })
                 .collect()
         })
         .unwrap_or_default();
+    filtered.dedup();
 
-    if filtered.is_empty() {
-        DEFAULT_KEYSTROKE_DRIVER_ORDER.to_vec()
-    } else {
-        filtered
+    if !filtered
+        .iter()
+        .any(|d| DEFAULT_KEYSTROKE_DRIVER_ORDER.contains(d))
+    {
+        filtered.extend(DEFAULT_KEYSTROKE_DRIVER_ORDER);
     }
+    filtered
 }
 
+/// `paste_keys` value that picks the keystroke per focused window.
+pub const PASTE_KEYS_AUTO: &str = "auto";
+
+/// Keystroke `auto` sends outside terminals.
+const AUTO_DEFAULT_KEYS: &str = "ctrl+v";
+
+/// Keystroke `auto` sends to terminals unless `paste_keys_terminal` says
+/// otherwise. Ctrl+Shift+V is the clipboard paste binding of stock
+/// Ghostty, Kitty, Alacritty, foot, WezTerm, Konsole and GNOME Terminal, and
+/// Omarchy keeps it. Shift+Insert would be the other candidate, but most of
+/// those terminals bind it to the primary selection unless remapped, which
+/// pastes whatever was last highlighted instead of the transcription.
+const AUTO_TERMINAL_KEYS: &str = "ctrl+shift+v";
+
 /// Parsed paste keystroke (modifiers + key)
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct ParsedKeystroke {
     /// Modifier keys (e.g., ["ctrl"], ["shift"], ["ctrl", "shift"])
     modifiers: Vec<String>,
     /// The main key (e.g., "v", "insert")
     key: String,
+}
+
+/// wtype names the Super key `logo`; it rejects `super`, `meta` and `win`.
+fn wtype_modifier(m: &str) -> String {
+    match m.to_lowercase().as_str() {
+        "super" | "meta" | "win" | "leftmeta" => "logo".to_string(),
+        other => other.to_string(),
+    }
 }
 
 impl ParsedKeystroke {
@@ -88,6 +119,15 @@ impl ParsedKeystroke {
         Ok(Self { modifiers, key })
     }
 
+    /// Parse `s`, falling back to `fallback` (which must be valid) with a
+    /// warning naming `setting` when `s` is malformed.
+    fn parse_or(s: &str, fallback: &str, setting: &str) -> Self {
+        Self::parse(s).unwrap_or_else(|e| {
+            tracing::warn!("Invalid {} '{}': {}, using {}", setting, s, e, fallback);
+            Self::parse(fallback).expect("fallback keystroke is valid")
+        })
+    }
+
     /// Convert to wtype arguments
     /// e.g., "ctrl+v" -> ["-M", "ctrl", "-k", "v", "-m", "ctrl"]
     fn to_wtype_args(&self) -> Vec<String> {
@@ -96,7 +136,7 @@ impl ParsedKeystroke {
         // Press modifiers
         for modifier in &self.modifiers {
             args.push("-M".to_string());
-            args.push(modifier.clone());
+            args.push(wtype_modifier(modifier));
         }
 
         // Tap the key
@@ -106,7 +146,7 @@ impl ParsedKeystroke {
         // Release modifiers (reverse order)
         for modifier in self.modifiers.iter().rev() {
             args.push("-m".to_string());
-            args.push(modifier.clone());
+            args.push(wtype_modifier(modifier));
         }
 
         args
@@ -163,6 +203,80 @@ impl ParsedKeystroke {
     }
 }
 
+impl std::fmt::Display for ParsedKeystroke {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        for modifier in &self.modifiers {
+            write!(f, "{}+", modifier)?;
+        }
+        f.write_str(&self.key)
+    }
+}
+
+/// Which keystroke paste mode sends.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum PasteKeystroke {
+    /// One keystroke everywhere: an explicit `paste_keys` with no
+    /// `paste_keys_terminal`.
+    Fixed(ParsedKeystroke),
+    /// `terminal` when the focused window is a terminal, `default` otherwise
+    /// or when that can't be determined.
+    TerminalAware {
+        default: ParsedKeystroke,
+        terminal: ParsedKeystroke,
+    },
+}
+
+impl PasteKeystroke {
+    /// Resolve `[output] paste_keys` and `paste_keys_terminal`.
+    ///
+    /// - unset or `"auto"`: ctrl+v, and `paste_keys_terminal` (default
+    ///   ctrl+shift+v) in terminals
+    /// - explicit keys alone: those keys everywhere, as before `auto` existed
+    /// - explicit keys plus `paste_keys_terminal`: the first outside
+    ///   terminals, the second inside them
+    fn resolve(paste_keys: Option<&str>, paste_keys_terminal: Option<&str>) -> Self {
+        let paste_keys = paste_keys.map(str::trim).filter(|k| !k.is_empty());
+        let terminal_keys = paste_keys_terminal
+            .map(str::trim)
+            .filter(|k| !k.is_empty() && !k.eq_ignore_ascii_case(PASTE_KEYS_AUTO));
+        let terminal = || {
+            ParsedKeystroke::parse_or(
+                terminal_keys.unwrap_or(AUTO_TERMINAL_KEYS),
+                AUTO_TERMINAL_KEYS,
+                "paste_keys_terminal",
+            )
+        };
+
+        match paste_keys {
+            Some(keys) if !keys.eq_ignore_ascii_case(PASTE_KEYS_AUTO) => {
+                let default = ParsedKeystroke::parse_or(keys, AUTO_DEFAULT_KEYS, "paste_keys");
+                if terminal_keys.is_some() {
+                    Self::TerminalAware {
+                        default,
+                        terminal: terminal(),
+                    }
+                } else {
+                    Self::Fixed(default)
+                }
+            }
+            _ => Self::TerminalAware {
+                default: ParsedKeystroke::parse(AUTO_DEFAULT_KEYS).unwrap(),
+                terminal: terminal(),
+            },
+        }
+    }
+
+    /// Pick the keystroke for a window whose terminal-ness is `is_terminal`
+    /// (`None` when unknown).
+    fn select(&self, is_terminal: Option<bool>) -> &ParsedKeystroke {
+        match self {
+            Self::Fixed(keystroke) => keystroke,
+            Self::TerminalAware { terminal, .. } if is_terminal == Some(true) => terminal,
+            Self::TerminalAware { default, .. } => default,
+        }
+    }
+}
+
 /// Convert a key name to its evdev code
 fn key_name_to_evdev(name: &str) -> Result<u16, String> {
     match name.to_lowercase().as_str() {
@@ -211,30 +325,14 @@ fn key_name_to_evdev(name: &str) -> Result<u16, String> {
     }
 }
 
-/// Clipboard content with MIME type for restoration
-#[derive(Clone)]
-struct ClipboardContent {
-    data: Vec<u8>,
-    mime_type: String,
-}
-
-impl std::fmt::Debug for ClipboardContent {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("ClipboardContent")
-            .field("mime_type", &self.mime_type)
-            .field("data", &format!("[{} bytes]", self.data.len()))
-            .finish()
-    }
-}
-
 /// Paste-based text output (clipboard + paste keystroke)
 pub struct PasteOutput {
     /// Whether to send Enter key after output
     auto_submit: bool,
     /// Text to append after transcription (before auto_submit)
     append_text: Option<String>,
-    /// Parsed paste keystroke
-    keystroke: ParsedKeystroke,
+    /// Paste keystroke, fixed or chosen per focused window
+    keystroke: PasteKeystroke,
     /// Delay between key events in milliseconds
     type_delay_ms: u32,
     /// Delay before pasting (after clipboard copy) in milliseconds
@@ -247,6 +345,8 @@ pub struct PasteOutput {
     /// tried for the paste keystroke and the auto-submit Enter. Derived from
     /// `[output] driver_order`; see [`resolve_keystroke_driver_order`].
     driver_order: Vec<OutputDriver>,
+    /// The `hyprland` driver: Hyprland's own dispatcher via hyprctl.
+    hyprland: HyprlandDispatch,
 }
 
 impl PasteOutput {
@@ -256,21 +356,15 @@ impl PasteOutput {
         auto_submit: bool,
         append_text: Option<String>,
         paste_keys: Option<String>,
+        paste_keys_terminal: Option<String>,
         driver_order: Option<Vec<OutputDriver>>,
         type_delay_ms: u32,
         pre_type_delay_ms: u32,
         restore_clipboard: bool,
         restore_clipboard_delay_ms: u32,
     ) -> Self {
-        let keystroke_str = paste_keys.as_deref().unwrap_or("ctrl+v");
-        let keystroke = ParsedKeystroke::parse(keystroke_str).unwrap_or_else(|e| {
-            tracing::warn!(
-                "Invalid paste_keys '{}': {}, using ctrl+v",
-                keystroke_str,
-                e
-            );
-            ParsedKeystroke::parse("ctrl+v").unwrap()
-        });
+        let keystroke =
+            PasteKeystroke::resolve(paste_keys.as_deref(), paste_keys_terminal.as_deref());
 
         tracing::debug!("Paste keystroke configured: {:?}", keystroke);
 
@@ -286,6 +380,7 @@ impl PasteOutput {
             restore_clipboard,
             restore_clipboard_delay_ms,
             driver_order,
+            hyprland: HyprlandDispatch::default(),
         }
     }
 
@@ -335,241 +430,6 @@ impl PasteOutput {
         if !status.success() {
             return Err(OutputError::InjectionFailed(
                 "wl-copy exited with error".to_string(),
-            ));
-        }
-
-        Ok(())
-    }
-
-    /// Read current clipboard content using wl-paste (Wayland) or xclip (X11 fallback)
-    async fn read_clipboard(&self) -> Result<Option<ClipboardContent>, OutputError> {
-        // Try wl-paste first (Wayland)
-        if std::env::var("WAYLAND_DISPLAY").is_ok() {
-            match self.read_clipboard_wl_paste().await {
-                Ok(content) => return Ok(content),
-                Err(e) => {
-                    tracing::debug!("wl-paste failed, trying xclip: {}", e);
-                }
-            }
-        }
-
-        // Fallback to xclip (X11)
-        self.read_clipboard_xclip().await
-    }
-
-    /// Read clipboard using wl-paste
-    async fn read_clipboard_wl_paste(&self) -> Result<Option<ClipboardContent>, OutputError> {
-        // First, check if clipboard is empty by listing types
-        let types_output = Command::new("wl-paste")
-            .arg("--list-types")
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .output()
-            .await
-            .map_err(|e| {
-                if e.kind() == std::io::ErrorKind::NotFound {
-                    OutputError::WlPasteNotFound
-                } else {
-                    OutputError::InjectionFailed(e.to_string())
-                }
-            })?;
-
-        if !types_output.status.success() {
-            // Clipboard might be empty or error occurred
-            let stderr = String::from_utf8_lossy(&types_output.stderr);
-            tracing::debug!("wl-paste --list-types failed: {}", stderr);
-            return Ok(None);
-        }
-
-        let types_str = String::from_utf8_lossy(&types_output.stdout);
-        let mime_type = types_str
-            .lines()
-            .next()
-            .unwrap_or("text/plain")
-            .trim()
-            .to_string();
-
-        if mime_type.is_empty() {
-            return Ok(None);
-        }
-
-        // Read the actual content
-        let content_output = Command::new("wl-paste")
-            .arg("--type")
-            .arg(&mime_type)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .output()
-            .await
-            .map_err(|e| OutputError::InjectionFailed(e.to_string()))?;
-
-        if !content_output.status.success() {
-            let stderr = String::from_utf8_lossy(&content_output.stderr);
-            tracing::debug!("wl-paste failed to read content: {}", stderr);
-            return Ok(None);
-        }
-
-        const MAX_CLIPBOARD_SIZE: usize = 100 * 1024 * 1024; // 100 MB
-        if content_output.stdout.len() > MAX_CLIPBOARD_SIZE {
-            tracing::warn!(
-                "Clipboard content too large ({} bytes), skipping restoration",
-                content_output.stdout.len()
-            );
-            return Ok(None);
-        }
-
-        Ok(Some(ClipboardContent {
-            data: content_output.stdout,
-            mime_type,
-        }))
-    }
-
-    /// Read clipboard using xclip (X11 fallback)
-    async fn read_clipboard_xclip(&self) -> Result<Option<ClipboardContent>, OutputError> {
-        // Check if DISPLAY is set (X11 environment)
-        if std::env::var("DISPLAY").is_err() {
-            return Ok(None);
-        }
-
-        let output = Command::new("xclip")
-            .args(["-selection", "clipboard", "-o"])
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .output()
-            .await
-            .map_err(|e| {
-                if e.kind() == std::io::ErrorKind::NotFound {
-                    OutputError::XclipNotFound
-                } else {
-                    OutputError::InjectionFailed(e.to_string())
-                }
-            })?;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            tracing::debug!("xclip failed: {}", stderr);
-            return Ok(None);
-        }
-
-        const MAX_CLIPBOARD_SIZE: usize = 100 * 1024 * 1024; // 100 MB
-        if output.stdout.len() > MAX_CLIPBOARD_SIZE {
-            tracing::warn!(
-                "Clipboard content too large ({} bytes), skipping restoration",
-                output.stdout.len()
-            );
-            return Ok(None);
-        }
-
-        // xclip doesn't provide MIME type, assume text/plain or infer from content
-        let mime_type = if output.stdout.is_empty() {
-            return Ok(None);
-        } else {
-            // Try to detect if it's text or binary
-            match std::str::from_utf8(&output.stdout) {
-                Ok(_) => "text/plain".to_string(),
-                Err(_) => "application/octet-stream".to_string(),
-            }
-        };
-
-        Ok(Some(ClipboardContent {
-            data: output.stdout,
-            mime_type,
-        }))
-    }
-
-    /// Restore clipboard content using wl-copy or xclip
-    async fn restore_clipboard_content(
-        &self,
-        content: &ClipboardContent,
-    ) -> Result<(), OutputError> {
-        // Try wl-copy first (Wayland)
-        if std::env::var("WAYLAND_DISPLAY").is_ok() {
-            match self.restore_clipboard_wl_copy(content).await {
-                Ok(()) => return Ok(()),
-                Err(e) => {
-                    tracing::debug!("wl-copy restore failed, trying xclip: {}", e);
-                }
-            }
-        }
-
-        // Fallback to xclip
-        self.restore_clipboard_xclip(content).await
-    }
-
-    /// Restore clipboard using wl-copy with MIME type preservation
-    async fn restore_clipboard_wl_copy(
-        &self,
-        content: &ClipboardContent,
-    ) -> Result<(), OutputError> {
-        let mut child = Command::new("wl-copy")
-            .arg("--type")
-            .arg(&content.mime_type)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|e| {
-                if e.kind() == std::io::ErrorKind::NotFound {
-                    OutputError::WlCopyNotFound
-                } else {
-                    OutputError::InjectionFailed(e.to_string())
-                }
-            })?;
-
-        if let Some(mut stdin) = child.stdin.take() {
-            stdin
-                .write_all(&content.data)
-                .await
-                .map_err(|e| OutputError::InjectionFailed(e.to_string()))?;
-            drop(stdin);
-        }
-
-        let status = child
-            .wait()
-            .await
-            .map_err(|e| OutputError::InjectionFailed(e.to_string()))?;
-
-        if !status.success() {
-            return Err(OutputError::InjectionFailed(
-                "wl-copy exited with error during restore".to_string(),
-            ));
-        }
-
-        Ok(())
-    }
-
-    /// Restore clipboard using xclip
-    async fn restore_clipboard_xclip(&self, content: &ClipboardContent) -> Result<(), OutputError> {
-        let mut child = Command::new("xclip")
-            .args(["-selection", "clipboard"])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|e| {
-                if e.kind() == std::io::ErrorKind::NotFound {
-                    OutputError::XclipNotFound
-                } else {
-                    OutputError::InjectionFailed(e.to_string())
-                }
-            })?;
-
-        if let Some(mut stdin) = child.stdin.take() {
-            stdin
-                .write_all(&content.data)
-                .await
-                .map_err(|e| OutputError::InjectionFailed(e.to_string()))?;
-            drop(stdin);
-        }
-
-        let status = child
-            .wait()
-            .await
-            .map_err(|e| OutputError::InjectionFailed(e.to_string()))?;
-
-        if !status.success() {
-            return Err(OutputError::InjectionFailed(
-                "xclip exited with error during restore".to_string(),
             ));
         }
 
@@ -639,8 +499,8 @@ impl PasteOutput {
     }
 
     /// Simulate paste keystroke using wtype
-    async fn simulate_paste_wtype(&self) -> Result<(), OutputError> {
-        let args = self.keystroke.to_wtype_args();
+    async fn simulate_paste_wtype(&self, keystroke: &ParsedKeystroke) -> Result<(), OutputError> {
+        let args = keystroke.to_wtype_args();
         tracing::debug!("Running: wtype {}", args.join(" "));
 
         let output = Command::new("wtype")
@@ -669,8 +529,8 @@ impl PasteOutput {
     }
 
     /// Simulate paste keystroke using eitype
-    async fn simulate_paste_eitype(&self) -> Result<(), OutputError> {
-        let args = self.keystroke.to_eitype_args();
+    async fn simulate_paste_eitype(&self, keystroke: &ParsedKeystroke) -> Result<(), OutputError> {
+        let args = keystroke.to_eitype_args();
         tracing::debug!("Running: eitype {}", args.join(" "));
 
         let output = Command::new("eitype")
@@ -699,8 +559,8 @@ impl PasteOutput {
     }
 
     /// Simulate paste keystroke using ydotool
-    async fn simulate_paste_ydotool(&self) -> Result<(), OutputError> {
-        let args = self.keystroke.to_ydotool_args().map_err(|e| {
+    async fn simulate_paste_ydotool(&self, keystroke: &ParsedKeystroke) -> Result<(), OutputError> {
+        let args = keystroke.to_ydotool_args().map_err(|e| {
             OutputError::CtrlVFailed(format!("Cannot convert keystroke for ydotool: {}", e))
         })?;
 
@@ -753,7 +613,10 @@ impl PasteOutput {
     /// Simulate paste keystroke, trying each driver in `self.driver_order`
     /// (derived from `[output] driver_order`, defaulting to
     /// wtype -> eitype -> ydotool) until one succeeds.
-    async fn simulate_paste_keystroke(&self) -> Result<(), OutputError> {
+    async fn simulate_paste_keystroke(
+        &self,
+        keystroke: &ParsedKeystroke,
+    ) -> Result<(), OutputError> {
         let mut tried = Vec::new();
 
         for driver in &self.driver_order {
@@ -761,7 +624,8 @@ impl PasteOutput {
                 OutputDriver::Wtype => (self.is_wtype_available().await, "wtype"),
                 OutputDriver::Eitype => (self.is_eitype_available().await, "eitype"),
                 OutputDriver::Ydotool => (self.is_ydotool_available().await, "ydotool"),
-                // driver_order is pre-filtered to the three keystroke-capable
+                OutputDriver::Hyprland => (self.hyprland.is_available(), "hyprland"),
+                // driver_order is pre-filtered to the keystroke-capable
                 // drivers above; nothing else can reach this loop.
                 _ => continue,
             };
@@ -772,9 +636,14 @@ impl PasteOutput {
             tried.push(name);
 
             let result = match driver {
-                OutputDriver::Wtype => self.simulate_paste_wtype().await,
-                OutputDriver::Eitype => self.simulate_paste_eitype().await,
-                OutputDriver::Ydotool => self.simulate_paste_ydotool().await,
+                OutputDriver::Wtype => self.simulate_paste_wtype(keystroke).await,
+                OutputDriver::Eitype => self.simulate_paste_eitype(keystroke).await,
+                OutputDriver::Ydotool => self.simulate_paste_ydotool(keystroke).await,
+                OutputDriver::Hyprland => {
+                    self.hyprland
+                        .send_shortcut(&keystroke.modifiers, &keystroke.key)
+                        .await
+                }
                 _ => unreachable!(),
             };
 
@@ -807,10 +676,21 @@ impl PasteOutput {
                 OutputDriver::Wtype => self.is_wtype_available().await,
                 OutputDriver::Eitype => self.is_eitype_available().await,
                 OutputDriver::Ydotool => self.is_ydotool_available().await,
+                OutputDriver::Hyprland => self.hyprland.is_available(),
                 _ => continue,
             };
             if !available {
                 continue;
+            }
+
+            if *driver == OutputDriver::Hyprland {
+                match self.hyprland.send_shortcut(&[], "return").await {
+                    Ok(()) => return Ok(()),
+                    Err(e) => {
+                        tracing::debug!("hyprland Enter failed: {}", e);
+                        continue;
+                    }
+                }
             }
 
             let output = match driver {
@@ -864,24 +744,25 @@ impl TextOutput for PasteOutput {
             return Ok(());
         }
 
-        // Save original clipboard content if restoration is enabled
-        let original_clipboard = if self.restore_clipboard {
-            match self.read_clipboard().await {
-                Ok(content) => {
-                    if content.is_some() {
-                        tracing::debug!("Saved clipboard content for restoration");
-                    } else {
-                        tracing::debug!("Clipboard was empty, nothing to restore");
-                    }
-                    content
-                }
-                Err(e) => {
-                    tracing::warn!("Failed to read clipboard for restoration: {}", e);
-                    None
-                }
+        // Save the clipboard first, so the restore can put it back. A
+        // restore still pending from the previous paste is settled before
+        // the read: otherwise this paste would save that paste's
+        // transcript as the "original".
+        let snapshot = if self.restore_clipboard {
+            let pending = clipboard_restore::take_pending().await;
+            let snapshot =
+                clipboard_restore::merge_pending(clipboard_restore::snapshot().await, pending);
+            match &snapshot {
+                Snapshot::Saved(_) => tracing::debug!("Saved clipboard content for restoration"),
+                Snapshot::Empty => tracing::debug!("Clipboard was empty, nothing to restore"),
+                Snapshot::Failed(e) => tracing::warn!(
+                    "Could not save the clipboard ({}); pasting anyway, and the clipboard will keep the dictation",
+                    e
+                ),
             }
+            snapshot
         } else {
-            None
+            Snapshot::Empty
         };
 
         // Prepare text with optional append
@@ -901,43 +782,44 @@ impl TextOutput for PasteOutput {
         } else {
             100
         };
-        tokio::time::sleep(std::time::Duration::from_millis(delay as u64)).await;
+        let pre_paste_delay = tokio::time::sleep(std::time::Duration::from_millis(delay as u64));
 
-        // Step 2: Simulate paste keystroke
-        self.simulate_paste_keystroke().await?;
+        // Step 2: Pick and simulate the paste keystroke. The focused-window
+        // query runs during the pre-paste delay, so it costs no extra time.
+        let keystroke = match &self.keystroke {
+            PasteKeystroke::Fixed(keystroke) => {
+                pre_paste_delay.await;
+                keystroke
+            }
+            terminal_aware => {
+                let (is_terminal, ()) = tokio::join!(
+                    super::active_window::focused_window_is_terminal(),
+                    pre_paste_delay
+                );
+                terminal_aware.select(is_terminal)
+            }
+        };
+        self.simulate_paste_keystroke(keystroke).await?;
 
         // Send Enter key if configured
         if self.auto_submit {
             self.send_enter().await?;
         }
 
-        // Restore original clipboard content if we saved something
-        if let Some(content) = original_clipboard {
-            // Wait for paste to complete before restoring
-            tokio::time::sleep(std::time::Duration::from_millis(
-                self.restore_clipboard_delay_ms as u64,
-            ))
-            .await;
-
-            match self.restore_clipboard_content(&content).await {
-                Ok(()) => {
-                    tracing::debug!("Restored original clipboard content");
-                }
-                Err(e) => {
-                    tracing::warn!("Failed to restore clipboard content: {}", e);
-                }
-            }
+        // Put the original back after the delay, without holding the
+        // caller: the paste has landed, so the daemon reports success and
+        // goes idle now instead of restore_clipboard_delay_ms later (#1079).
+        if let Snapshot::Saved(original) = snapshot {
+            clipboard_restore::schedule_restore(
+                original,
+                text_to_paste.as_bytes().to_vec(),
+                std::time::Duration::from_millis(self.restore_clipboard_delay_ms as u64),
+            );
         }
 
         tracing::info!(
             "Text pasted via clipboard + {} ({} chars)",
-            self.keystroke.modifiers.join("+")
-                + if !self.keystroke.modifiers.is_empty() {
-                    "+"
-                } else {
-                    ""
-                }
-                + &self.keystroke.key,
+            keystroke,
             text.len()
         );
         Ok(())
@@ -989,8 +871,10 @@ impl TextOutput for PasteOutput {
         let wtype_available = self.is_wtype_available().await;
         let eitype_available = self.is_eitype_available().await;
         let ydotool_available = self.is_ydotool_available().await;
+        let hyprland_available =
+            self.driver_order.contains(&OutputDriver::Hyprland) && self.hyprland.is_available();
 
-        if !wtype_available && !eitype_available && !ydotool_available {
+        if !wtype_available && !eitype_available && !ydotool_available && !hyprland_available {
             tracing::debug!(
                 "paste mode unavailable: no keystroke tool available \
                 (wtype needs WAYLAND_DISPLAY, eitype needs libei, ydotool needs daemon running)"
@@ -999,10 +883,11 @@ impl TextOutput for PasteOutput {
         }
 
         tracing::debug!(
-            "paste mode available (wtype: {}, eitype: {}, ydotool: {})",
+            "paste mode available (wtype: {}, eitype: {}, ydotool: {}, hyprland: {})",
             wtype_available,
             eitype_available,
-            ydotool_available
+            ydotool_available,
+            hyprland_available
         );
         true
     }
@@ -1018,21 +903,21 @@ mod tests {
 
     #[test]
     fn test_new_stores_restore_clipboard_fields() {
-        let output = PasteOutput::new(false, None, None, None, 10, 100, true, 300);
+        let output = PasteOutput::new(false, None, None, None, None, 10, 100, true, 300);
         assert!(output.restore_clipboard);
         assert_eq!(output.restore_clipboard_delay_ms, 300);
     }
 
     #[test]
     fn test_new_defaults_restore_clipboard_disabled() {
-        let output = PasteOutput::new(false, None, None, None, 10, 100, false, 200);
+        let output = PasteOutput::new(false, None, None, None, None, 10, 100, false, 200);
         assert!(!output.restore_clipboard);
         assert_eq!(output.restore_clipboard_delay_ms, 200);
     }
 
     #[test]
     fn test_driver_order_defaults_to_wtype_eitype_ydotool() {
-        let output = PasteOutput::new(false, None, None, None, 10, 100, false, 200);
+        let output = PasteOutput::new(false, None, None, None, None, 10, 100, false, 200);
         assert_eq!(
             output.driver_order,
             vec![
@@ -1050,6 +935,7 @@ mod tests {
         // driver_order must have paste mode actually try it first.
         let output = PasteOutput::new(
             false,
+            None,
             None,
             None,
             Some(vec![OutputDriver::Ydotool, OutputDriver::Wtype]),
@@ -1073,6 +959,7 @@ mod tests {
             false,
             None,
             None,
+            None,
             Some(vec![OutputDriver::Dotool, OutputDriver::Clipboard]),
             10,
             100,
@@ -1089,15 +976,301 @@ mod tests {
         );
     }
 
+    fn keys(s: &str) -> ParsedKeystroke {
+        ParsedKeystroke::parse(s).unwrap()
+    }
+
+    /// #938: hyprland is opt-in, never in the default order.
     #[test]
-    fn test_clipboard_content_debug_redacts_data() {
-        let content = ClipboardContent {
-            data: vec![1, 2, 3, 4, 5],
-            mime_type: "text/plain".to_string(),
-        };
-        let debug_str = format!("{:?}", content);
-        assert!(debug_str.contains("[5 bytes]"));
-        assert!(debug_str.contains("text/plain"));
-        assert!(!debug_str.contains("[1, 2, 3"));
+    fn hyprland_is_never_a_default_paste_driver() {
+        assert!(!resolve_keystroke_driver_order(None).contains(&OutputDriver::Hyprland));
+    }
+
+    #[test]
+    fn hyprland_first_keeps_the_named_fallbacks() {
+        assert_eq!(
+            resolve_keystroke_driver_order(Some(&[
+                OutputDriver::Hyprland,
+                OutputDriver::Ydotool,
+                OutputDriver::Clipboard,
+            ])),
+            vec![OutputDriver::Hyprland, OutputDriver::Ydotool]
+        );
+    }
+
+    /// `driver_order = ["hyprland"]` must still paste outside Hyprland, so
+    /// the default keystroke chain follows it.
+    #[test]
+    fn hyprland_alone_falls_back_to_the_default_chain() {
+        assert_eq!(
+            resolve_keystroke_driver_order(Some(&[OutputDriver::Hyprland])),
+            vec![
+                OutputDriver::Hyprland,
+                OutputDriver::Wtype,
+                OutputDriver::Eitype,
+                OutputDriver::Ydotool
+            ]
+        );
+    }
+
+    #[test]
+    fn unset_paste_keys_is_terminal_aware() {
+        let keystroke = PasteKeystroke::resolve(None, None);
+        assert_eq!(
+            keystroke,
+            PasteKeystroke::TerminalAware {
+                default: keys("ctrl+v"),
+                terminal: keys("ctrl+shift+v"),
+            }
+        );
+        assert_eq!(keystroke.select(Some(true)), &keys("ctrl+shift+v"));
+        assert_eq!(keystroke.select(Some(false)), &keys("ctrl+v"));
+        // Unknown compositor or failed query: same as before auto existed.
+        assert_eq!(keystroke.select(None), &keys("ctrl+v"));
+    }
+
+    #[test]
+    fn auto_is_case_insensitive_and_honours_paste_keys_terminal() {
+        let keystroke = PasteKeystroke::resolve(Some(" AUTO "), Some("shift+insert"));
+        assert_eq!(keystroke.select(Some(true)), &keys("shift+insert"));
+        assert_eq!(keystroke.select(Some(false)), &keys("ctrl+v"));
+    }
+
+    #[test]
+    fn explicit_paste_keys_stays_fixed_everywhere() {
+        let keystroke = PasteKeystroke::resolve(Some("shift+insert"), None);
+        assert_eq!(keystroke, PasteKeystroke::Fixed(keys("shift+insert")));
+        assert_eq!(keystroke.select(Some(true)), &keys("shift+insert"));
+        assert_eq!(keystroke.select(Some(false)), &keys("shift+insert"));
+        assert_eq!(keystroke.select(None), &keys("shift+insert"));
+    }
+
+    #[test]
+    fn explicit_paste_keys_with_terminal_keys_is_terminal_aware() {
+        let keystroke = PasteKeystroke::resolve(Some("super+v"), Some("ctrl+shift+v"));
+        assert_eq!(keystroke.select(Some(true)), &keys("ctrl+shift+v"));
+        assert_eq!(keystroke.select(Some(false)), &keys("super+v"));
+        assert_eq!(keystroke.select(None), &keys("super+v"));
+    }
+
+    #[test]
+    fn empty_or_auto_terminal_keys_mean_the_default() {
+        for terminal in ["", "auto"] {
+            assert_eq!(
+                PasteKeystroke::resolve(Some("shift+insert"), Some(terminal)),
+                PasteKeystroke::Fixed(keys("shift+insert"))
+            );
+            assert_eq!(
+                PasteKeystroke::resolve(None, Some(terminal)).select(Some(true)),
+                &keys("ctrl+shift+v")
+            );
+        }
+    }
+
+    #[test]
+    fn invalid_keys_fall_back() {
+        assert_eq!(
+            PasteKeystroke::resolve(Some("ctrl+"), None),
+            PasteKeystroke::Fixed(keys("ctrl+v"))
+        );
+        assert_eq!(
+            PasteKeystroke::resolve(None, Some("+v")).select(Some(true)),
+            &keys("ctrl+shift+v")
+        );
+    }
+
+    #[test]
+    fn keystroke_displays_as_config_syntax() {
+        assert_eq!(keys("Ctrl+Shift+V").to_string(), "ctrl+shift+v");
+        assert_eq!(keys("insert").to_string(), "insert");
+    }
+
+    #[test]
+    fn wtype_args_name_super_logo() {
+        // wtype exits with "Invalid modifier name 'super'" otherwise.
+        let k = ParsedKeystroke::parse("super+v").unwrap();
+        assert_eq!(k.to_wtype_args(), ["-M", "logo", "-k", "v", "-m", "logo"]);
+        let k = ParsedKeystroke::parse("ctrl+shift+v").unwrap();
+        assert_eq!(
+            k.to_wtype_args(),
+            ["-M", "ctrl", "-M", "shift", "-k", "v", "-m", "shift", "-m", "ctrl"]
+        );
+    }
+
+    /// A fake Wayland clipboard and keyboard in a scratch PATH: wl-copy,
+    /// wl-paste and wtype are shell scripts over files in `$HOME/clip`, so
+    /// the test never touches the real clipboard or types anything.
+    mod fake_clipboard {
+        use super::*;
+        use crate::output::clipboard_restore::{wait_pending, RestoreOutcome};
+        use std::path::{Path, PathBuf};
+        use std::time::{Duration, Instant};
+
+        const TEST: &str =
+            "output::paste::tests::fake_clipboard::paste_restore_follows_the_clipboard_rules";
+
+        fn type_file(dir: &Path, mime: &str) -> PathBuf {
+            dir.join(format!("data-{}", mime.replace(['/', ';', '='], "_")))
+        }
+
+        fn set_clipboard(dir: &Path, offers: &[(&str, &str)]) {
+            for entry in std::fs::read_dir(dir).unwrap().flatten() {
+                if entry.file_name().to_string_lossy().starts_with("data-") {
+                    std::fs::remove_file(entry.path()).unwrap();
+                }
+            }
+            let types: Vec<&str> = offers.iter().map(|(t, _)| *t).collect();
+            std::fs::write(dir.join("types"), types.join("\n")).unwrap();
+            for (mime, data) in offers {
+                std::fs::write(type_file(dir, mime), data).unwrap();
+            }
+        }
+
+        fn clipboard(dir: &Path, mime: &str) -> String {
+            std::fs::read_to_string(type_file(dir, mime)).unwrap_or_default()
+        }
+
+        fn output(delay_ms: u32) -> PasteOutput {
+            PasteOutput::new(
+                false,
+                None,
+                Some("ctrl+v".into()),
+                None,
+                None,
+                0,
+                1,
+                true,
+                delay_ms,
+            )
+        }
+
+        fn install_fakes(home: &Path) {
+            let bin = home.join("bin");
+            std::fs::create_dir_all(&bin).unwrap();
+            std::fs::create_dir_all(home.join("clip")).unwrap();
+            for name in ["sh", "cat", "tr", "sleep", "which", "printf", "rm"] {
+                if let Ok(path) = which::which(name) {
+                    let _ = std::os::unix::fs::symlink(path, bin.join(name));
+                }
+            }
+            let sh = which::which("sh").unwrap();
+            let sh = sh.display();
+            let file = r#"f() { printf '%s/clip/data-%s' "$HOME" "$(printf '%s' "$1" | tr '/;=' '___')"; }"#;
+            crate::test_support::write_script(
+                &bin.join("wl-paste"),
+                &format!(
+                    "#!{sh}\n{file}\nC=\"$HOME/clip\"\n\
+                     if [ -f \"$C/stall\" ]; then sleep 30 & echo $! > \"$C/stall-child\"; wait; exit 0; fi\n\
+                     if [ -f \"$C/fail\" ]; then echo 'Failed to connect to a Wayland server' >&2; exit 1; fi\n\
+                     if [ ! -s \"$C/types\" ]; then echo 'Nothing is copied' >&2; exit 1; fi\n\
+                     if [ \"$1\" = --list-types ]; then cat \"$C/types\"; echo; exit 0; fi\n\
+                     cat \"$(f \"$3\")\"\n"
+                ),
+            );
+            crate::test_support::write_script(
+                &bin.join("wl-copy"),
+                &format!(
+                    "#!{sh}\n{file}\nC=\"$HOME/clip\"\nfor x in \"$C\"/data-*; do [ -e \"$x\" ] && rm \"$x\"; done\n\
+                     cat > \"$(f \"$2\")\"\nprintf '%s' \"$2\" > \"$C/types\"\n\
+                     case \"$2\" in 'text/plain;charset=utf-8') ;; text/*) cat \"$(f \"$2\")\" > \"$(f 'text/plain;charset=utf-8')\";; esac\n\
+                     echo \"$2\" >> \"$C/copies\"\n"
+                ),
+            );
+            crate::test_support::write_script(
+                &bin.join("wtype"),
+                &format!("#!{sh}\necho \"$*\" >> \"$HOME/clip/keys\"\n"),
+            );
+        }
+
+        #[tokio::test(flavor = "current_thread")]
+        async fn paste_restore_follows_the_clipboard_rules() {
+            let scratch = tempfile::TempDir::new().unwrap();
+            if !crate::test_support::own_process(TEST, |child| {
+                install_fakes(scratch.path());
+                // Not env_clear(): own_process marks the child through the
+                // environment. PATH holds only the fakes.
+                child
+                    .env_remove("DISPLAY")
+                    .env_remove("XDG_RUNTIME_DIR")
+                    .env_remove("HYPRLAND_INSTANCE_SIGNATURE")
+                    .env_remove("NIRI_SOCKET")
+                    .env_remove("SWAYSOCK")
+                    .env("HOME", scratch.path())
+                    .env("PATH", scratch.path().join("bin"))
+                    .env("WAYLAND_DISPLAY", "voxtype-test-no-display");
+            }) {
+                return;
+            }
+            let home = PathBuf::from(std::env::var_os("HOME").unwrap());
+            let clip = home.join("clip");
+            let plain = "text/plain;charset=utf-8";
+
+            // #1079: output returns as soon as the paste lands; the restore
+            // runs after it. #1003: the plain-text representation is the one
+            // saved, not the HTML listed first.
+            set_clipboard(&clip, &[("text/html", "<b>orig</b>"), (plain, "orig")]);
+            let started = Instant::now();
+            output(400).output("dictated").await.unwrap();
+            assert!(
+                started.elapsed() < Duration::from_millis(400),
+                "{:?}",
+                started.elapsed()
+            );
+            assert_eq!(clipboard(&clip, plain), "dictated");
+            assert!(std::fs::read_to_string(clip.join("keys"))
+                .unwrap()
+                .contains("-k v"));
+            assert_eq!(wait_pending().await, Some(RestoreOutcome::Restored));
+            assert_eq!(clipboard(&clip, plain), "orig");
+
+            // A copy made after the paste wins over the restore.
+            set_clipboard(&clip, &[(plain, "orig")]);
+            output(300).output("dictated").await.unwrap();
+            set_clipboard(&clip, &[(plain, "newer copy")]);
+            assert_eq!(wait_pending().await, Some(RestoreOutcome::KeptNewerCopy));
+            assert_eq!(clipboard(&clip, plain), "newer copy");
+
+            // A failed read is not an empty clipboard: the paste goes ahead,
+            // and nothing is restored over it.
+            set_clipboard(&clip, &[(plain, "orig")]);
+            std::fs::write(clip.join("fail"), "").unwrap();
+            output(50).output("dictated").await.unwrap();
+            std::fs::remove_file(clip.join("fail")).unwrap();
+            assert_eq!(wait_pending().await, None);
+            assert_eq!(clipboard(&clip, plain), "dictated");
+
+            // A clipboard owner that never answers costs the read deadline,
+            // not the dictation, and the reader's own children are reaped.
+            set_clipboard(&clip, &[(plain, "orig")]);
+            std::fs::write(clip.join("stall"), "").unwrap();
+            let started = Instant::now();
+            output(50).output("dictated").await.unwrap();
+            std::fs::remove_file(clip.join("stall")).unwrap();
+            assert!(
+                started.elapsed() < Duration::from_secs(5),
+                "{:?}",
+                started.elapsed()
+            );
+            assert_eq!(clipboard(&clip, plain), "dictated");
+            let child: i32 = std::fs::read_to_string(clip.join("stall-child"))
+                .unwrap()
+                .trim()
+                .parse()
+                .unwrap();
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            let alive = std::fs::read_to_string(format!("/proc/{child}/stat"))
+                .map(|stat| !stat.contains(") Z "))
+                .unwrap_or(false);
+            assert!(!alive, "wl-paste's child {child} outlived the deadline");
+            assert_eq!(wait_pending().await, None);
+
+            // A second paste inside the first one's delay restores the
+            // user's original, not the first transcript.
+            set_clipboard(&clip, &[(plain, "orig")]);
+            output(2_000).output("first").await.unwrap();
+            output(50).output("second").await.unwrap();
+            assert_eq!(wait_pending().await, Some(RestoreOutcome::Restored));
+            assert_eq!(clipboard(&clip, plain), "orig");
+        }
     }
 }

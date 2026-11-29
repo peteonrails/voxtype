@@ -300,6 +300,12 @@ pub struct FormRowSpec {
     pub choices: Option<Vec<String>>,
     /// A problem to fix rather than a setting: drawn in the warning color.
     pub attention: bool,
+    /// A group heading over the rows that follow: the label alone, never
+    /// focused, never marked unsaved.
+    pub heading: bool,
+    /// The config key the row edits, so other pages (Basics) can find it
+    /// without depending on its label.
+    pub key: Option<&'static str>,
 }
 
 impl FormRowSpec {
@@ -311,7 +317,22 @@ impl FormRowSpec {
             value: value.into(),
             choices: None,
             attention: false,
+            heading: false,
+            key: None,
         }
+    }
+
+    /// A heading over the rows that follow it.
+    pub fn heading(label: impl Into<String>) -> Self {
+        let mut row = Self::new(false, label, "");
+        row.heading = true;
+        row
+    }
+
+    /// Record which config key the row edits.
+    pub fn key(mut self, key: &'static str) -> Self {
+        self.key = Some(key);
+        self
     }
 
     pub fn dimmed(mut self, dimmed: bool) -> Self {
@@ -454,7 +475,12 @@ pub fn pane<'a>(title: impl Into<String>, focused: bool) -> Block<'a> {
 /// Width of the label column: as wide as the longest label, but leaving the
 /// value at least a third of the row.
 fn label_column_width(rows: &[FormRowSpec], inner_width: usize) -> usize {
-    let longest = rows.iter().map(|r| str_width(&r.label)).max().unwrap_or(0);
+    let longest = rows
+        .iter()
+        .filter(|r| !r.heading)
+        .map(|r| str_width(&r.label))
+        .max()
+        .unwrap_or(0);
     let value_room = (inner_width / 3).max(16);
     let cap = inner_width.saturating_sub(ROW_CHROME + value_room).max(12);
     longest.min(cap)
@@ -550,6 +576,15 @@ fn form_line(
     label_width: usize,
     width: usize,
 ) -> Line<'static> {
+    if row.heading {
+        return Line::from(vec![
+            Span::raw("  "),
+            Span::styled(
+                truncate(&row.label, width.saturating_sub(2)),
+                theme::heading(),
+            ),
+        ]);
+    }
     let row_focused = row.focused && pane_focused;
     let label = format!("{:<w$}", truncate(&row.label, label_width), w = label_width);
     let label_style = if row_focused {
@@ -617,8 +652,37 @@ pub fn render_form_with_guidance(
 ) {
     app.set_page_message(feedback);
     let section = app.current_section;
-    let focused = app.content_focused();
-    let mut block = pane(section.label(), focused);
+    let page = PageFrame {
+        title: section.label(),
+        focused: app.content_focused(),
+        modified: app.modified_rows(section, rows),
+        guidance_scroll: &app.guidance_scroll,
+    };
+    render_page(f, area, page, rows, guidance);
+}
+
+/// What [`render_page`] needs from the app around it.
+pub struct PageFrame<'a> {
+    pub title: &'a str,
+    /// True when the keys go to this page rather than the page list.
+    pub focused: bool,
+    /// Which rows carry the unsaved marker, one per row.
+    pub modified: Vec<bool>,
+    /// First visible line of the explanation; clamped while drawing.
+    pub guidance_scroll: &'a std::cell::Cell<u16>,
+}
+
+/// The drawing half of [`render_form_with_guidance`], without the app, so
+/// a page can be drawn on its own (tests, captures).
+pub fn render_page(
+    f: &mut Frame,
+    area: Rect,
+    page: PageFrame<'_>,
+    rows: &[FormRowSpec],
+    guidance: Vec<Line<'_>>,
+) {
+    let focused = page.focused;
+    let mut block = pane(page.title, focused);
     let inner = block.inner(area);
 
     let description = description_body(guidance);
@@ -644,7 +708,8 @@ pub fn render_form_with_guidance(
         block = block.title_bottom(Line::from(Span::styled(hint, theme::muted())));
     }
 
-    let modified = app.modified_rows(section, rows);
+    let mut modified = page.modified;
+    modified.resize(rows.len(), false);
     let width = inner.width as usize;
     let label_width = label_column_width(rows, width);
     let lines: Vec<Line> = rows
@@ -652,7 +717,7 @@ pub fn render_form_with_guidance(
         .zip(modified.iter())
         .skip(offset)
         .take(visible)
-        .map(|(row, m)| form_line(row, *m, focused, label_width, width))
+        .map(|(row, m)| form_line(row, *m && !row.heading, focused, label_width, width))
         .collect();
 
     let desc_area = Rect {
@@ -664,8 +729,8 @@ pub fn render_form_with_guidance(
     if desc_area.height > 0 && !description.is_empty() {
         let total = wrapped_height(&description, desc_area.width);
         let max_scroll = total.saturating_sub(desc_area.height);
-        let scroll = app.guidance_scroll.get().min(max_scroll);
-        app.guidance_scroll.set(scroll);
+        let scroll = page.guidance_scroll.get().min(max_scroll);
+        page.guidance_scroll.set(scroll);
         if max_scroll > 0 {
             let hint = if scroll < max_scroll {
                 " PgDn more "
@@ -815,6 +880,20 @@ mod render_tests {
         let text = line_text(&form_line(&r, false, true, 6, 40));
         assert!(!text.contains('‹'));
         assert!(text.contains("HO│ME"));
+    }
+
+    #[test]
+    fn headings_are_bold_labels_without_a_cursor_or_marker() {
+        let h = FormRowSpec::heading("Speakers");
+        let line = form_line(&h, true, true, 6, 40);
+        assert_eq!(line_text(&line), "  Speakers");
+        assert!(line.spans[1].style.add_modifier.contains(Modifier::BOLD));
+        // A long heading doesn't widen the label column.
+        let rows = [
+            FormRowSpec::heading("x".repeat(30)),
+            row(false, "Mode", "v"),
+        ];
+        assert_eq!(label_column_width(&rows, 60), 4);
     }
 
     #[test]
