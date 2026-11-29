@@ -286,7 +286,7 @@ the panel at all, set `[omarchy] link_settings_plugin = false` (see the
 configuration guide).
 
 When the configured Parakeet model is a `.gguf` file, the panel and
-`voxtype configure` hide **Decoder type**, which only applies to ONNX models.
+`voxtype configure` hide **Model type**, which only applies to ONNX models.
 
 The engine list at the top of the Engine section only browses another engine's
 models. **Use** on an installed model of any engine switches the engine and the
@@ -561,81 +561,113 @@ The launcher script picks the first available terminal emulator (`$TERMINAL`,
 then ghostty / alacritty / kitty / foot / wezterm / konsole / xterm / xfce4-terminal) and
 sets the window class to `voxtype` so compositors can float it.
 
-#### Sections
+The first page, **Basics**, holds what most people change: the engine and
+model, the hotkey and how it works, how text is delivered, and the
+on-screen display. Everything else has its own page in the list on the
+left. Problems that stop dictation from working, such as an engine the
+installed build can't run or a model that isn't downloaded, appear on
+Basics as rows marked `!`; Enter on one fixes it.
 
-| Section | What it covers |
+Settings with a few values show them all on the row, with the current one
+marked; `←→` changes it. Under the settings, a sentence or two explains the
+one under the cursor. The TUI fits an 80x24 terminal and takes its colors
+from your terminal theme.
+
+A setting you changed but have not saved is marked `●`, and the status line
+counts them. **`s` saves every change and restarts voxtype**, so the daemon
+and its on-screen display use the new settings right away; there is nothing
+else to apply. The restart is skipped when it would get in the way:
+
+- voxtype is recording, transcribing or typing a dictation, or recording a
+  meeting. The settings are saved, and the status line says so; press `s`
+  again once it's done.
+- The saved engine and model can't run (a model that isn't downloaded, for
+  example). The status line says what's wrong, and voxtype keeps running
+  with its old settings.
+- Everything you changed takes effect without one.
+- voxtype isn't running. It stays stopped and uses the settings when it
+  starts.
+- `-c/--config` points at a file other than the one the service reads. `s`
+  only saves.
+
+Quitting with unsaved changes asks once: save, discard, or keep editing.
+
+#### Pages
+
+| Page | What it covers |
 |---|---|
-| General | Active engine, variant binary, daemon status, hardware-aware variant recommendation |
-| Engine | Per-engine tuning for Whisper / Parakeet / Moonshine / SenseVoice / Paraformer / Dolphin / Omnilingual / Cohere |
-| Hotkey | PTT key, mode (PTT vs toggle), cancel key, modifier key, evdev-listener toggle |
-| Audio | Input device, max recording length, silent-input guard, MPRIS pause/ducking, audio feedback theme/volume |
-| Output | Mode (type/clipboard/paste/file), driver order, auto-submit, post-process command |
-| Text Cleanup | Independent deterministic stages, opt-in LARD cleanup/model path, learned punctuation/casing, smart auto-submit, replacements editor |
-| VAD | Silero VAD enable, backend (auto/energy/whisper), threshold |
+| Basics | Engine, model, hotkey, hotkey mode, output, on-screen display, and anything that needs fixing |
+| Engine | The engine's model, language, threads and loading, per engine, including GGUF models |
+| Hotkey | Built-in listener, hotkey, mode, cancel key, paste-last key, second model key |
+| Audio | Microphone, longest recording, failed recordings, dead-microphone guard, pausing or lowering media, sounds |
+| Voice detection | Skipping recordings with no speech: method and sensitivity |
+| Output | Type, clipboard, paste or file; the file; Enter after; delays; cleanup by command or local model |
+| Text cleanup | Deterministic cleanup stages, opt-in LARD cleanup and its model, learned punctuation and casing, spoken punctuation, "submit" to send, replacements |
+| Notifications | Desktop notifications for recording start/stop and the text |
+| On-screen display | The recording overlay: frontend, style, position, size, opacity |
+| Status | The native tray icon, Waybar's icon theme and per-state icons |
 | Meeting | Every `[meeting]` setting, grouped as in the Settings panel: general, audio, speakers, calendar, summary, action items, sharing, call detection, assistant |
-| Notifications | Desktop notifications for recording start/stop and transcription |
-| Waybar | Status integration: icon theme + per-state icon overrides |
-| Advanced | GPU isolation, on-demand model loading, flash attention, eager processing, GPU device |
+| History | Dictation history, retention and the apps it never records |
+| Advanced | Transcribing while recording, which GPU, streaming output |
+| Build | Which installed voxtype build runs, and which suits this machine |
 
-#### The Meeting page
+#### The Meeting and History pages
 
-The Meeting page lists every meeting setting in the config schema, the same
-list the Omarchy and Quickshell Settings panel shows, with the same labels and
-help, grouped under General, Audio, Speakers, Calendar, Summary, Action items,
-Sharing, Call detection and Assistant. A setting added to voxtype appears here
-without a TUI change.
+The Meeting and History pages list every meeting and history setting in the
+config schema, the same list the Omarchy and Quickshell Settings panel
+shows, with the same labels and help. Meeting groups them under General,
+Audio, Speakers, Calendar, Summary, Action items, Sharing, Call detection
+and Assistant. A setting added to voxtype appears here without a TUI change.
 
-- A yes/no setting toggles with ←→ or Space; a setting with fixed choices
-  cycles through them; a number steps within its range (←→), or type it
-  with Enter.
+- A setting that is On or Off, or has a few fixed choices, shows them all on
+  the row; ←→ or Space changes it. A number steps within its range (←→), or
+  type it with Enter.
 - Enter types any value. An empty value, or Delete on the row, removes the
-  setting from `config.toml` so its default applies. Values marked
-  `(default)` are not in your file.
-- The About pane gives the setting's help, its choices or range, its default,
-  its config key, and whether it takes effect at once or after a daemon
-  restart. After `s`, the page names the saved settings that need a restart;
-  quitting the TUI restarts a running daemon.
-- The calendar link is shown only as **set** or **not set**, and the remote
+  setting from `config.toml` so its default applies.
+- The explanation under the settings gives the setting's help, its choices
+  or range, its default and its config key.
+- The calendar link is shown only as **Set** or **Not set**, and the remote
   summary API key the same way: set the link with
   `voxtype meeting calendar set-ics`, and type a new API key with Enter.
-- While **Meeting mode** is off, the other rows are dimmed.
+- While **Meeting mode** is off, the other Meeting rows are dimmed.
 
 #### Keyboard
 
-```
-Global         Tab / Esc focus toggle    ?  help overlay   q quit
-Sidebar        ↑↓ / jk navigate          Enter / → / l open section
-Section form   ↑↓ navigate fields        ←→ / hl cycle value
-               Space toggle              Enter / i edit text field
-               Delete back to default    (Meeting page)
-               s save                    r revert
-Text editor    type insert               ←→ / Home / End / Ctrl-A/E
-               Backspace / Delete        Ctrl-W delete word
-               Ctrl-U clear              Enter commit / Esc cancel
-```
+The footer lists the keys for whatever has focus; `?` lists them all.
 
-Press `?` from anywhere in the TUI for the same reference as a popup.
+```
+Page list      ↑↓ / jk move              Enter / → / l open    q / Esc quit
+Settings       ↑↓ / jk move              ←→ / hl / Space change
+               Enter / i type a value    Esc back to the list
+               PgUp / PgDn scroll the explanation
+Anywhere       s save and apply          r put this page back  ?  all keys
+               Tab switch list and page
+Typing         type insert               ←→ / Home / End move
+               Backspace / Delete        Ctrl-W delete word
+               Ctrl-U clear              Enter done / Esc cancel
+```
 
 #### Hardware-aware recommendations
 
-The General section detects your CPU (AVX2 / AVX-512) and GPU (NVIDIA /
-AMD), then marks the recommended variant for each engine family with `★`.
-The About pane explains the choice (`"AMD GPU detected. The MIGraphX
-execution provider is new… ONNX (AVX-512) on CPU is the safe default."`).
+The Build page lists the installed builds (Whisper or Parakeet and the
+other ONNX engines, each for the CPU or a graphics card), marks the one in
+use with `●` and the ones that suit this machine's CPU and GPU with `★`,
+and says why. Enter switches to the build under the cursor.
 
-When you switch the engine on the Engine page, the TUI also picks the
-matching binary variant if one is needed. An explicit Parakeet ONNX model
-requires an ONNX variant. A Cohere or Parakeet GGUF model stays on the running
-binary when its GGUF client is compiled in, including the Vulkan variant.
-The actual symlink change runs through `pkexec` so you
-get the standard polkit prompt.
+When you change the engine, the TUI also picks the matching build if one
+is needed (moving from Whisper to Parakeet swaps `/usr/bin/voxtype` from a
+Whisper build to an ONNX one). An explicit Parakeet ONNX model needs an
+ONNX build; a Cohere or Parakeet GGUF model stays on the running build when
+it can run GGUF models, the Vulkan build included. The switch runs through
+`pkexec`, so you get the standard polkit password prompt, and a model you
+haven't downloaded yet downloads in the terminal before voxtype restarts.
 
 #### Compositor binding awareness
 
-If you have the evdev listener disabled and rely on compositor bindings,
-the Hotkey screen scans `~/.config/hypr/*.conf`, `~/.config/sway/config*`,
+If you have the built-in listener off and rely on compositor bindings,
+the Hotkey page scans `~/.config/hypr/*.conf`, `~/.config/sway/config*`,
 and `~/.config/niri/config.kdl` for any `voxtype record` / `voxtype meeting`
-bindings, lists them in the About pane, and suggests config-format-specific
+bindings, lists them under the settings, and suggests config-format-specific
 snippets for any standard role you haven't bound (cancel, toggle, meeting
 start/stop). Suggestions skip key combos already in use by other actions.
 

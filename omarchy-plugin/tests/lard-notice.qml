@@ -31,7 +31,7 @@ Item {
       running: !tc.started
       repeat: true
       onTriggered: {
-        if (!panel.opened || panel.keys.length === 0 || panel.activeSection !== "Text Cleanup") return
+        if (!panel.opened || panel.keys.length === 0 || panel.activeSection !== "Text cleanup") return
         tc.started = true
         try {
           if (__SCENARIO__ === "missing") tc.expectNotice(__NOTICE__, "model missing")
