@@ -389,7 +389,7 @@ impl Default for MeetingDiarizationConfig {
 }
 
 /// Meeting summary configuration (Phase 5)
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 pub struct MeetingSummaryConfig {
     /// Summarization backend: "local" (Ollama), "remote", "omarchy" (the
     /// text model Omarchy runs locally), "openai" (any OpenAI-compatible
@@ -442,6 +442,41 @@ pub struct MeetingSummaryConfig {
     /// otherwise.
     #[serde(default)]
     pub auto: Option<bool>,
+}
+
+/// Written out so the key never reaches a log line or a test failure.
+impl std::fmt::Debug for MeetingSummaryConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let Self {
+            backend,
+            ollama_url,
+            ollama_model,
+            remote_endpoint,
+            remote_api_key: _,
+            timeout_secs,
+            openai_url,
+            openai_model,
+            openai_api_key_file,
+            omarchy_model,
+            auto,
+        } = self;
+        f.debug_struct("MeetingSummaryConfig")
+            .field("backend", backend)
+            .field("ollama_url", ollama_url)
+            .field("ollama_model", ollama_model)
+            .field("remote_endpoint", remote_endpoint)
+            .field(
+                "remote_api_key",
+                &self.remote_api_key.as_ref().map(|_| "<redacted>"),
+            )
+            .field("timeout_secs", timeout_secs)
+            .field("openai_url", openai_url)
+            .field("openai_model", openai_model)
+            .field("openai_api_key_file", openai_api_key_file)
+            .field("omarchy_model", omarchy_model)
+            .field("auto", auto)
+            .finish()
+    }
 }
 
 /// Meeting assistant configuration: which coding agent answers `meeting ask`
@@ -994,5 +1029,17 @@ mod tests {
         assert_eq!(a.timeout_secs, 30);
         assert_eq!(a.max_transcript_chars, 5000);
         assert_eq!(a.open_command.as_deref(), Some("true"));
+    }
+
+    /// Debug never prints the summary service's API key.
+    #[test]
+    fn summary_debug_never_contains_the_key() {
+        let config = MeetingSummaryConfig {
+            remote_api_key: Some("summary-debug-secret".into()),
+            ..MeetingSummaryConfig::default()
+        };
+        let debug = format!("{config:?}");
+        assert!(!debug.contains("summary-debug-secret"), "{debug}");
+        assert!(debug.contains("<redacted>"), "{debug}");
     }
 }

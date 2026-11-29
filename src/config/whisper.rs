@@ -19,7 +19,7 @@ pub enum WhisperMode {
 }
 
 /// Whisper speech-to-text configuration
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 pub struct WhisperConfig {
     /// Execution mode: "local" or "remote" (preferred field name)
     #[serde(default)]
@@ -238,6 +238,87 @@ pub struct WhisperConfig {
     /// Used when mode = "cli"
     #[serde(default)]
     pub whisper_cli_path: Option<String>,
+}
+
+/// Written out so the key never reaches a log line or a test failure.
+impl std::fmt::Debug for WhisperConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let Self {
+            mode,
+            backend,
+            model,
+            language,
+            translate,
+            threads,
+            on_demand_loading,
+            gpu_isolation,
+            gpu_device,
+            gpu_wait_secs,
+            flash_attention,
+            context_window_optimization,
+            eager_processing,
+            eager_chunk_secs,
+            eager_overlap_secs,
+            streaming,
+            streaming_interval_secs,
+            streaming_max_buffer_secs,
+            streaming_min_speech_rms,
+            streaming_min_audio_secs,
+            streaming_partial_min_words,
+            streaming_type_partials,
+            streaming_revision_mode,
+            initial_prompt,
+            secondary_model,
+            available_models,
+            max_loaded_models,
+            cold_model_timeout_secs,
+            remote_endpoint,
+            remote_model,
+            remote_api_key: _,
+            remote_timeout_secs,
+            remote_send_auto_language,
+            whisper_cli_path,
+        } = self;
+        f.debug_struct("WhisperConfig")
+            .field("mode", mode)
+            .field("backend", backend)
+            .field("model", model)
+            .field("language", language)
+            .field("translate", translate)
+            .field("threads", threads)
+            .field("on_demand_loading", on_demand_loading)
+            .field("gpu_isolation", gpu_isolation)
+            .field("gpu_device", gpu_device)
+            .field("gpu_wait_secs", gpu_wait_secs)
+            .field("flash_attention", flash_attention)
+            .field("context_window_optimization", context_window_optimization)
+            .field("eager_processing", eager_processing)
+            .field("eager_chunk_secs", eager_chunk_secs)
+            .field("eager_overlap_secs", eager_overlap_secs)
+            .field("streaming", streaming)
+            .field("streaming_interval_secs", streaming_interval_secs)
+            .field("streaming_max_buffer_secs", streaming_max_buffer_secs)
+            .field("streaming_min_speech_rms", streaming_min_speech_rms)
+            .field("streaming_min_audio_secs", streaming_min_audio_secs)
+            .field("streaming_partial_min_words", streaming_partial_min_words)
+            .field("streaming_type_partials", streaming_type_partials)
+            .field("streaming_revision_mode", streaming_revision_mode)
+            .field("initial_prompt", initial_prompt)
+            .field("secondary_model", secondary_model)
+            .field("available_models", available_models)
+            .field("max_loaded_models", max_loaded_models)
+            .field("cold_model_timeout_secs", cold_model_timeout_secs)
+            .field("remote_endpoint", remote_endpoint)
+            .field("remote_model", remote_model)
+            .field(
+                "remote_api_key",
+                &self.remote_api_key.as_ref().map(|_| "<redacted>"),
+            )
+            .field("remote_timeout_secs", remote_timeout_secs)
+            .field("remote_send_auto_language", remote_send_auto_language)
+            .field("whisper_cli_path", whisper_cli_path)
+            .finish()
+    }
 }
 
 impl WhisperConfig {
