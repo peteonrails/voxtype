@@ -811,12 +811,65 @@ pub struct Provider {
     pub preset: String,
     pub label: String,
     pub compiled: bool,
+    /// The model it dictates with, or "" when nothing says.
+    pub model: String,
+    /// Whether it streams, or `None` when nothing says.
+    pub streaming: Option<bool>,
     pub key_text: String,
     pub key_missing: bool,
+    /// The key status is known to be usable (no Add key button).
+    pub key_ok: bool,
     pub configured: bool,
 }
 
-fn preset_label(id: &str) -> String {
+impl Provider {
+    /// The row's facts line: the model, and whether text streams.
+    pub fn facts(&self) -> String {
+        let mut parts = Vec::new();
+        if !self.model.is_empty() {
+            parts.push(self.model.clone());
+        }
+        match self.streaming {
+            Some(true) => parts.push("streaming: text appears while you speak".into()),
+            Some(false) => parts.push("batch: text arrives when you stop".into()),
+            None => {}
+        }
+        parts.join("  \u{b7}  ")
+    }
+}
+
+/// One entry of `voxtype info engines --json`.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct EngineDetails {
+    pub name: String,
+    pub location: Option<String>,
+    pub compiled: Option<bool>,
+    pub credentials: Option<String>,
+    pub model: Option<String>,
+    pub streaming: Option<bool>,
+}
+
+/// Parse `voxtype info engines --json`, in the CLI's order.
+pub fn parse_engines(doc: &Json) -> Vec<EngineDetails> {
+    doc.as_array()
+        .map(|list| {
+            list.iter()
+                .filter_map(|e| {
+                    Some(EngineDetails {
+                        name: e.get("name")?.as_str()?.to_string(),
+                        location: opt_str(e, "location"),
+                        compiled: e.get("compiled").and_then(Json::as_bool),
+                        credentials: opt_str(e, "credentials"),
+                        model: opt_str(e, "model"),
+                        streaming: e.get("streaming").and_then(Json::as_bool),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+pub(crate) fn preset_label(id: &str) -> String {
     match id {
         "groq" => "Groq".into(),
         "openai" => "OpenAI".into(),
@@ -826,85 +879,169 @@ fn preset_label(id: &str) -> String {
     }
 }
 
-/// The providers, from the schema's cloud engine list (so a new cloud
-/// engine appears without work here) and, for `remote`, the Whisper remote
-/// presets.
-///
-/// `compiled` and `credentials` come from `voxtype info engines --json`;
-/// `None` means the CLI did not say.
-pub fn cloud_providers(
-    schema: &Schema,
-    compiled: &dyn Fn(&str) -> Option<bool>,
-    credentials: &dyn Fn(&str) -> Option<String>,
-) -> Vec<Provider> {
+/// The schema keys a provider's own settings show: its engine's table, or
+/// the Whisper remote keys for a preset or another server.
+pub fn provider_settings<'a>(schema: &'a Schema, p: &Provider) -> Vec<&'a KeyEntry> {
+    schema
+        .keys
+        .iter()
+        .filter(|k| k.compiled)
+        .filter(|k| {
+            if p.engine == "remote" {
+                k.key.starts_with("whisper.remote_") && k.key != "whisper.remote_provider"
+            } else {
+                k.engine.as_deref() == Some(p.engine.as_str())
+            }
+        })
+        .collect()
+}
+
+/// The providers, as the panel lists them: every `info engines` entry
+/// whose location is cloud (leaving out any this build lacks), then the
+/// Whisper remote presets and any other OpenAI-compatible server. A CLI
+/// whose `info engines` reports no locations falls back to the schema's
+/// cloud engine list.
+pub fn cloud_providers(schema: &Schema, engines: &[EngineDetails]) -> Vec<Provider> {
     if !schema.setup_mode() {
         return Vec::new();
     }
     let cloud = schema.value_text("dictation.cloud_engine");
+    let detail = |name: &str| engines.iter().find(|e| e.name == name);
+    let reported = engines.iter().any(|e| e.location.is_some());
+    let names: Vec<String> = if reported {
+        engines
+            .iter()
+            .filter(|e| e.location.as_deref() == Some("cloud") && e.compiled != Some(false))
+            .map(|e| e.name.clone())
+            .collect()
+    } else {
+        schema
+            .key("dictation.cloud_engine")
+            .map(|k| k.choices.clone())
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|n| n != "remote" && detail(n).and_then(|d| d.compiled) != Some(false))
+            .collect()
+    };
+    let mut out = Vec::new();
+    for name in names {
+        let text = detail(&name)
+            .and_then(|d| d.credentials.clone())
+            .unwrap_or_default();
+        let (key_text, key_missing, key_ok) = if text.is_empty() {
+            (
+                "voxtype doctor checks the API key".to_string(),
+                false,
+                false,
+            )
+        } else {
+            let missing =
+                text.split_whitespace().next().map(str::to_ascii_lowercase) == Some("no".into());
+            (text, missing, !missing)
+        };
+        out.push(Provider {
+            id: name.clone(),
+            kind: ProviderKind::Engine,
+            engine: name.clone(),
+            preset: String::new(),
+            label: engine_label(&name),
+            compiled: true,
+            model: provider_model(schema, detail(&name), &name),
+            streaming: provider_streaming(schema, detail(&name), &name),
+            key_text,
+            key_missing,
+            key_ok,
+            configured: cloud == name,
+        });
+    }
+    let remote = schema
+        .key("dictation.cloud_engine")
+        .is_some_and(|k| k.choices.iter().any(|c| c == "remote"));
+    if !remote {
+        return out;
+    }
     let presets = schema
         .key("whisper.remote_provider")
         .map(|k| k.choices.clone())
         .unwrap_or_default();
     let preset = schema.value_text("whisper.remote_provider");
-    let mut out = Vec::new();
-    let choices = schema
-        .key("dictation.cloud_engine")
-        .map(|k| k.choices.clone())
-        .unwrap_or_default();
-    for name in choices {
-        if name != "remote" {
-            let text = credentials(&name).unwrap_or_default();
-            let (key_text, key_missing) = if text.is_empty() {
-                ("voxtype doctor checks the API key".to_string(), false)
-            } else {
-                let missing =
-                    text.to_ascii_lowercase().starts_with("no ") || text.eq_ignore_ascii_case("no");
-                (text, missing)
-            };
-            out.push(Provider {
-                id: name.clone(),
-                kind: ProviderKind::Engine,
-                engine: name.clone(),
-                preset: String::new(),
-                label: engine_label(&name),
-                compiled: compiled(&name) != Some(false),
-                key_text,
-                key_missing,
-                configured: cloud == name,
-            });
-            continue;
-        }
-        for id in &presets {
-            let env = format!("VOXTYPE_{}_API_KEY", id.to_uppercase());
-            out.push(Provider {
-                id: format!("remote:{id}"),
-                kind: ProviderKind::Preset,
-                engine: "remote".into(),
-                preset: id.clone(),
-                label: format!("{} (Whisper API)", preset_label(id)),
-                compiled: true,
-                key_text: format!("Key from {env} or ~/.config/voxtype/keys/{id}"),
-                key_missing: false,
-                configured: cloud == "remote" && preset == *id,
-            });
-        }
+    let remote_model = schema.value_text("whisper.remote_model");
+    for id in &presets {
+        let configured = cloud == "remote" && preset == *id;
         out.push(Provider {
-            id: "remote".into(),
-            kind: ProviderKind::Custom,
+            id: format!("remote:{id}"),
+            kind: ProviderKind::Preset,
             engine: "remote".into(),
-            preset: String::new(),
-            label: if presets.is_empty() {
-                "OpenAI-compatible server".into()
-            } else {
-                "Another OpenAI-compatible server".into()
-            },
+            preset: id.clone(),
+            label: format!("{} (Whisper API)", preset_label(id)),
             compiled: true,
-            key_text: "Your own server: its address and key are set once you pick it".into(),
+            model: if configured {
+                remote_model.clone()
+            } else {
+                String::new()
+            },
+            streaming: None,
+            key_text: format!(
+                "Key from VOXTYPE_{}_API_KEY or ~/.config/voxtype/keys/{id}",
+                id.to_uppercase()
+            ),
             key_missing: false,
-            configured: cloud == "remote" && (preset.is_empty() || !presets.contains(&preset)),
+            key_ok: false,
+            configured,
         });
     }
+    let custom = cloud == "remote" && (preset.is_empty() || !presets.contains(&preset));
+    out.push(Provider {
+        id: "remote".into(),
+        kind: ProviderKind::Custom,
+        engine: "remote".into(),
+        preset: String::new(),
+        label: if presets.is_empty() {
+            "OpenAI-compatible server".into()
+        } else {
+            "Another OpenAI-compatible server".into()
+        },
+        compiled: true,
+        model: if custom {
+            remote_model.clone()
+        } else {
+            String::new()
+        },
+        streaming: None,
+        key_text: "Your own server: its address and key go in its settings".into(),
+        key_missing: false,
+        key_ok: false,
+        configured: custom,
+    });
     out
+}
+
+/// What `info engines` reports, else the engine's own `<engine>.model`.
+fn provider_model(schema: &Schema, detail: Option<&EngineDetails>, engine: &str) -> String {
+    if let Some(model) = detail.and_then(|d| d.model.clone()) {
+        return model;
+    }
+    schema.value_text(&format!("{engine}.model"))
+}
+
+/// What `info engines` reports, else `<engine>.streaming`, else a `mode`
+/// of batch, realtime, partials or streaming; else nothing, not a guess.
+fn provider_streaming(
+    schema: &Schema,
+    detail: Option<&EngineDetails>,
+    engine: &str,
+) -> Option<bool> {
+    if let Some(s) = detail.and_then(|d| d.streaming) {
+        return Some(s);
+    }
+    if let Some(k) = schema.key(&format!("{engine}.streaming")) {
+        return Some(k.value == Json::Bool(true));
+    }
+    match schema.value_text(&format!("{engine}.mode")).as_str() {
+        "batch" => Some(false),
+        "realtime" | "partials" | "streaming" => Some(true),
+        _ => None,
+    }
 }
 
 /// How to add a key for the provider in use. The window never handles a
@@ -945,8 +1082,8 @@ pub fn key_help(p: &Provider) -> KeyHelp {
     if p.engine == "soniox" {
         return KeyHelp {
             heading,
-            text: "Set the API key in the Soniox settings below, or set SONIOX_API_KEY in the \
-                   voxtype service's environment. voxtype doctor checks it."
+            text: "Set the API key in the Soniox settings, or set SONIOX_API_KEY in the voxtype \
+                   service's environment. voxtype doctor checks it."
                 .into(),
             command: None,
         };
@@ -955,7 +1092,7 @@ pub fn key_help(p: &Provider) -> KeyHelp {
         return KeyHelp {
             heading,
             text: format!(
-                "Point remote_api_key_file in the Whisper settings at a file holding the key, \
+                "Point remote_api_key_file in this server's settings at a file holding the key, \
                  or set {} in the voxtype service's environment. voxtype doctor checks it.",
                 key_env(p)
             ),
@@ -965,8 +1102,8 @@ pub fn key_help(p: &Provider) -> KeyHelp {
     KeyHelp {
         heading,
         text: format!(
-            "Save the key in {file}, readable only by you, or set {} in the voxtype service's \
-             environment. To save it, run this in a terminal, paste the key, then press Ctrl+D. \
+            "Save the key in {file}, readable only by you (mode 0600), or set {} in the voxtype \
+             service's environment. To save it, run this in a terminal, paste the key, then press Ctrl+D. \
              voxtype doctor checks it.",
             key_env(p)
         ),
@@ -974,6 +1111,16 @@ pub fn key_help(p: &Provider) -> KeyHelp {
             "mkdir -p ~/.config/voxtype/keys && (umask 077; cat > {file})"
         )),
     }
+}
+
+/// Above the key entry when `voxtype keys set` saves the key.
+pub fn key_set_text(p: &Provider) -> String {
+    format!(
+        "Paste the {} API key and press Save key. voxtype saves it to \
+         ~/.config/voxtype/keys/{}, readable only by you (mode 0600). The key is never shown \
+         or logged. voxtype doctor checks it.",
+        p.label, p.engine
+    )
 }
 
 // ------------------------------------------------------------ profiles
@@ -1836,17 +1983,34 @@ mod tests {
                 .collect(),
         );
         let s = Schema::parse(&doc).unwrap();
-        let providers = cloud_providers(&s, &|n| (n == "soniox").then_some(false), &|n| {
-            (n == "soniox").then(|| "no key found".to_string())
-        });
+        // info engines: a cloud engine this build lacks gets no row; the
+        // reported model and streaming are the row's facts.
+        let engines = parse_engines(&json!([
+            {"name": "whisper", "location": "local", "compiled": true},
+            {"name": "soniox", "location": "cloud", "compiled": true,
+             "credentials": "no usable API key: set SONIOX_API_KEY", "model": "stt-rt-v3",
+             "streaming": true},
+            {"name": "elevenlabs", "location": "cloud", "compiled": false},
+        ]));
+        let providers = cloud_providers(&s, &engines);
         let ids: Vec<_> = providers.iter().map(|p| p.id.as_str()).collect();
         assert_eq!(ids, ["soniox", "remote:groq", "remote:openai", "remote"]);
-        assert!(!providers[0].compiled);
-        assert!(providers[0].key_missing);
+        assert!(providers[0].key_missing && !providers[0].key_ok);
+        assert_eq!(
+            providers[0].facts(),
+            "stt-rt-v3  \u{b7}  streaming: text appears while you speak"
+        );
         assert_eq!(providers[1].label, "Groq (Whisper API)");
         assert!(providers[1].configured);
         assert!(!providers[3].configured);
         assert_eq!(providers[3].label, "Another OpenAI-compatible server");
+        assert_eq!(
+            providers[3].key_text,
+            "Your own server: its address and key go in its settings"
+        );
+        // Without locations, the schema's list stands in.
+        let old = cloud_providers(&s, &[]);
+        assert_eq!(old[0].id, "soniox");
 
         let groq = key_help(&providers[1]);
         assert_eq!(

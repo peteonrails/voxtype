@@ -217,6 +217,10 @@ struct Data {
     baseline: Option<BTreeMap<String, Json>>,
     compiled: HashMap<String, bool>,
     credentials: HashMap<String, String>,
+    /// `info engines --json`, in the CLI's order.
+    engines: Vec<sv::EngineDetails>,
+    /// Engines `voxtype keys set` accepts (`keys status --json` ids).
+    key_file_engines: Vec<String>,
     models: HashMap<String, Vec<CatalogModel>>,
     devices: Vec<String>,
     styles: Vec<String>,
@@ -239,6 +243,9 @@ struct View {
     /// Until the first schema read: open the Engine page on the setup
     /// dictation uses, unless the launch asked for one.
     setup_from_source: bool,
+    /// Providers whose key help or settings are open.
+    open_keys: std::collections::HashSet<String>,
+    open_settings: std::collections::HashSet<String>,
 }
 
 struct Job {
@@ -474,14 +481,24 @@ impl App {
                 // Saved, with something to know: a profile on Cloud before
                 // a cloud engine is set up, say.
                 app.notices.borrow_mut().insert(job.tag.clone(), warning);
+            } else if let Some(warning) = stderr_warning(&out.stderr) {
+                // `keys set`: a variable or key file still wins over the file.
+                app.notices.borrow_mut().insert(job.tag.clone(), warning);
             }
-            app.writing.set(false);
+            // A saved key changes the providers' key status and readiness.
+            let refresh_lists = job.tag.starts_with("key:");
             if app.queue.borrow().is_empty() {
                 let failed = !out.ok;
-                app.reload(false).await;
+                // Still writing until the window shows the result.
+                app.reload(refresh_lists).await;
+                app.writing.set(false);
+                app.render_banner();
                 app.status
                     .set_text(if failed { "Not saved." } else { "Saved." });
+                // A write queued while reading goes out now.
+                app.pump();
             } else {
+                app.writing.set(false);
                 app.pump();
             }
         });
@@ -583,6 +600,21 @@ impl App {
     }
 
     async fn reload_lists(self: &Rc<Self>) {
+        if let Some(doc) = self.cli.json(&["info", "engines", "--json"]).await {
+            self.data.borrow_mut().engines = sv::parse_engines(&doc);
+        }
+        if self.cli_has("keys-set") {
+            let ids: Vec<String> = self
+                .cli
+                .json(&["keys", "status", "--json"])
+                .await
+                .and_then(|v| v.as_array().cloned())
+                .unwrap_or_default()
+                .iter()
+                .filter_map(|e| e.get("id").and_then(Json::as_str).map(str::to_string))
+                .collect();
+            self.data.borrow_mut().key_file_engines = ids;
+        }
         if let Some(Json::Array(list)) = self.cli.json(&["info", "engines", "--json"]).await {
             let mut d = self.data.borrow_mut();
             let names = list
@@ -871,7 +903,12 @@ impl App {
             }
         }
         let view = engine_page.then_some(setup);
-        let keys = sv::visible_keys(schema, &dictation, &section, view, "");
+        // The cloud setup's settings sit under each provider's row.
+        let keys = if view == Some(SetupView::Cloud) {
+            Vec::new()
+        } else {
+            sv::visible_keys(schema, &dictation, &section, view, "")
+        };
         if keys.is_empty() && !engine_page {
             page.append(&dim("This section has no settings for the current engine."));
         }
@@ -1360,10 +1397,7 @@ impl App {
     }
 
     fn providers(&self, schema: &Schema) -> Vec<Provider> {
-        let d = self.data.borrow();
-        sv::cloud_providers(schema, &|n| d.compiled.get(n).copied(), &|n| {
-            d.credentials.get(n).cloned()
-        })
+        sv::cloud_providers(schema, &self.data.borrow().engines)
     }
 
     fn source_card(self: &Rc<Self>, schema: &Schema, d: &Dictation) -> gtk4::Widget {
@@ -1423,6 +1457,37 @@ impl App {
                 }
             });
             flipper.append(b);
+        }
+        // A compact provider switcher beside the flipper: changes the cloud
+        // provider without opening the cloud setup.
+        if !providers.is_empty() {
+            let current = providers.iter().position(|p| p.configured);
+            let mut ids: Vec<Option<String>> = Vec::new();
+            let mut labels: Vec<String> = Vec::new();
+            if current.is_none() {
+                ids.push(None);
+                labels.push("Pick a cloud provider".into());
+            }
+            for p in &providers {
+                ids.push(Some(p.id.clone()));
+                labels.push(p.label.clone());
+            }
+            let refs: Vec<&str> = labels.iter().map(String::as_str).collect();
+            let switcher = gtk4::DropDown::from_strings(&refs);
+            switcher.set_widget_name("providerSwitcher");
+            switcher.set_valign(gtk4::Align::Center);
+            switcher.update_property(&[Property::Label("Cloud provider")]);
+            switcher.set_selected(current.unwrap_or(0) as u32);
+            let (app, all) = (self.clone(), providers.clone());
+            switcher.connect_selected_notify(move |dd| {
+                let Some(Some(id)) = ids.get(dd.selected() as usize) else {
+                    return;
+                };
+                if let Some(p) = all.iter().find(|p| &p.id == id && !p.configured) {
+                    app.use_provider(p);
+                }
+            });
+            top.append(&switcher);
         }
         top.append(&flipper);
         c.append(&top);
@@ -1613,12 +1678,13 @@ impl App {
         row.upcast()
     }
 
-    fn provider_card(self: &Rc<Self>, schema: &Schema, _d: &Dictation) -> gtk4::Widget {
+    fn provider_card(self: &Rc<Self>, schema: &Schema, d: &Dictation) -> gtk4::Widget {
         let c = card();
         c.append(&heading("Cloud provider"));
         c.append(&dim(
-            "Cloud dictation sends your audio to the provider you pick, billed to your account \
-             there. Your local setup stays as it is.",
+            "Click a provider to dictate with it when Cloud is on. Cloud dictation sends your \
+             audio to that provider, billed to your account there. Each provider keeps its own \
+             settings, and your local setup stays as it is.",
         ));
         if self.view.borrow().pending_cloud_flip {
             let l = text("Pick a provider to dictate with Cloud.");
@@ -1628,72 +1694,215 @@ impl App {
         }
         let providers = self.providers(schema);
         if providers.is_empty() {
-            c.append(&dim("This voxtype build lists no cloud providers."));
+            c.append(&dim("This voxtype build reports no cloud providers."));
+        }
+        for k in ["dictation.cloud_engine", "whisper.remote_provider"] {
+            if let Some(e) = self.errors.borrow().get(k) {
+                let l = text(e);
+                l.add_css_class("settings-error");
+                l.set_accessible_role(gtk4::AccessibleRole::Alert);
+                c.append(&l);
+            }
         }
         let list = gtk4::ListBox::new();
         list.set_selection_mode(gtk4::SelectionMode::None);
         list.add_css_class("boxed-list");
         list.update_property(&[Property::Label("Cloud providers")]);
         for p in &providers {
-            let r = hbox(10);
-            r.set_margin_top(6);
-            r.set_margin_bottom(6);
-            r.set_margin_start(8);
-            r.set_margin_end(8);
-            let left = vbox(1);
-            left.set_hexpand(true);
-            let name = text(&p.label);
-            if p.configured {
-                name.add_css_class("settings-label");
-            }
-            left.append(&name);
-            let key = if p.compiled {
-                p.key_text.clone()
-            } else {
-                "Not in this voxtype build".into()
-            };
-            let kl = dim(&key);
-            if p.key_missing {
-                kl.add_css_class("settings-error");
-            }
-            left.append(&kl);
-            r.append(&left);
-            if p.configured {
-                let b = gtk4::Label::new(Some("configured"));
-                b.add_css_class("settings-badge");
-                r.append(&b);
-            } else if p.compiled {
-                let use_ = gtk4::Button::with_label("Use");
-                use_.set_widget_name(&format!("useProvider:{}", p.id));
-                use_.set_valign(gtk4::Align::Center);
-                use_.update_property(&[Property::Label(&format!("Use {} for Cloud", p.label))]);
-                use_.set_sensitive(!self.writing.get());
-                let (app, p) = (self.clone(), p.clone());
-                use_.connect_clicked(move |_| app.use_provider(&p));
-                r.append(&use_);
-            }
             let row = gtk4::ListBoxRow::new();
-            row.set_activatable(false);
-            row.set_child(Some(&r));
+            row.set_widget_name(&format!("provider:{}", p.id));
+            // The whole row is the switch: click, Enter or Space.
+            row.set_activatable(!p.configured);
+            row.update_property(&[Property::Label(&if p.configured {
+                format!("{}, current", p.label)
+            } else {
+                format!("Use {} for Cloud", p.label)
+            })]);
+            row.set_child(Some(&self.provider_row(schema, d, p)));
             list.append(&row);
         }
+        {
+            let (app, providers) = (self.clone(), providers.clone());
+            list.connect_row_activated(move |_, row| {
+                let id = row.widget_name();
+                if let Some(p) = providers
+                    .iter()
+                    .find(|p| format!("provider:{}", p.id) == id.as_str())
+                {
+                    if !p.configured && !app.writing.get() {
+                        app.use_provider(p);
+                    }
+                }
+            });
+        }
         c.append(&list);
-        for k in ["dictation.cloud_engine", "whisper.remote_provider"] {
-            if let Some(e) = self.errors.borrow().get(k) {
-                let l = text(e);
-                l.add_css_class("settings-error");
-                c.append(&l);
-            }
-        }
-        if let Some(p) = providers.iter().find(|p| p.configured) {
-            let help = sv::key_help(p);
-            c.append(&heading(&help.heading));
-            c.append(&dim(&help.text));
-            if let Some(cmd) = help.command {
-                c.append(&copy_block(self, &cmd, "the key command"));
-            }
-        }
         c.upcast()
+    }
+
+    /// One provider: name, facts and key status, its buttons, and under it
+    /// the key help and its settings when open (always for the current one).
+    fn provider_row(self: &Rc<Self>, schema: &Schema, d: &Dictation, p: &Provider) -> gtk4::Box {
+        let outer = vbox(6);
+        outer.set_margin_top(8);
+        outer.set_margin_bottom(8);
+        outer.set_margin_start(10);
+        outer.set_margin_end(10);
+        let line = hbox(10);
+        let left = vbox(1);
+        left.set_hexpand(true);
+        let name = text(&p.label);
+        if p.configured {
+            name.add_css_class("settings-label");
+        }
+        left.append(&name);
+        let facts = p.facts();
+        if !facts.is_empty() {
+            let f = dim(&facts);
+            f.set_widget_name(&format!("providerFacts:{}", p.id));
+            left.append(&f);
+        }
+        if !p.key_text.is_empty() {
+            let k = dim(&p.key_text);
+            k.set_widget_name(&format!("providerKey:{}", p.id));
+            if p.key_missing {
+                k.add_css_class("settings-error");
+            }
+            left.append(&k);
+        }
+        line.append(&left);
+
+        let (key_open, settings_open) = {
+            let v = self.view.borrow();
+            (v.open_keys.contains(&p.id), v.open_settings.contains(&p.id))
+        };
+        if !p.key_ok {
+            let b = gtk4::ToggleButton::with_label(if p.key_missing { "Add key" } else { "Key" });
+            b.set_widget_name(&format!("addKey:{}", p.id));
+            b.set_valign(gtk4::Align::Center);
+            b.set_active(key_open);
+            b.set_tooltip_text(Some(&format!("Where the API key for {} goes", p.label)));
+            let (app, id) = (self.clone(), p.id.clone());
+            b.connect_toggled(move |b| {
+                let mut v = app.view.borrow_mut();
+                if b.is_active() {
+                    v.open_keys.insert(id.clone());
+                } else {
+                    v.open_keys.remove(&id);
+                }
+                drop(v);
+                let app = app.clone();
+                glib::idle_add_local_once(move || app.render());
+            });
+            line.append(&b);
+        }
+        let settings = sv::provider_settings(schema, p);
+        if !p.configured && !settings.is_empty() {
+            let b = gtk4::ToggleButton::with_label("Settings");
+            b.set_widget_name(&format!("providerSettings:{}", p.id));
+            b.set_valign(gtk4::Align::Center);
+            b.set_active(settings_open);
+            b.set_tooltip_text(Some(&format!(
+                "Change {}'s settings without switching to it",
+                p.label
+            )));
+            let (app, id) = (self.clone(), p.id.clone());
+            b.connect_toggled(move |b| {
+                let mut v = app.view.borrow_mut();
+                if b.is_active() {
+                    v.open_settings.insert(id.clone());
+                } else {
+                    v.open_settings.remove(&id);
+                }
+                drop(v);
+                let app = app.clone();
+                glib::idle_add_local_once(move || app.render());
+            });
+            line.append(&b);
+        }
+        if p.configured {
+            let cur = gtk4::Label::new(Some("current"));
+            cur.set_widget_name(&format!("providerCurrent:{}", p.id));
+            cur.add_css_class("settings-badge");
+            line.append(&cur);
+        }
+        outer.append(&line);
+
+        // Once the key is usable there is nothing left to add.
+        if key_open && !p.key_ok {
+            outer.append(&self.key_box(p));
+        }
+        if p.configured || settings_open {
+            for k in settings {
+                outer.append(&self.key_row(schema, d, k, false));
+            }
+        }
+        outer
+    }
+
+    /// Where a provider's key goes. With a CLI that has `voxtype keys set`
+    /// and an engine it accepts, a password entry saves the key through it
+    /// (on stdin, never the command line); otherwise the window says where
+    /// voxtype looks and offers a command to copy.
+    fn key_box(self: &Rc<Self>, p: &Provider) -> gtk4::Box {
+        let b = vbox(6);
+        b.set_widget_name(&format!("keyHelp:{}", p.id));
+        let settable = p.kind == ProviderKind::Engine
+            && self.cli_has("keys-set")
+            && self.data.borrow().key_file_engines.contains(&p.engine);
+        let tag = format!("key:{}", p.engine);
+        if settable {
+            b.append(&dim(&sv::key_set_text(p)));
+            let row = hbox(8);
+            let entry = gtk4::PasswordEntry::new();
+            entry.set_widget_name(&format!("keyEntry:{}", p.id));
+            entry.set_show_peek_icon(true);
+            entry.set_hexpand(true);
+            entry.set_placeholder_text(Some("Paste the API key"));
+            entry.update_property(&[Property::Label(&format!("API key for {}", p.label))]);
+            let save = gtk4::Button::with_label("Save key");
+            save.set_widget_name(&format!("saveKey:{}", p.id));
+            save.add_css_class("suggested-action");
+            let submit = {
+                let (app, entry, engine, tag) =
+                    (self.clone(), entry.clone(), p.engine.clone(), tag.clone());
+                Rc::new(move || {
+                    let key = entry.text().to_string();
+                    if key.trim().is_empty() {
+                        return;
+                    }
+                    // Out of the widget at once; it lives only in the
+                    // write's stdin from here.
+                    entry.set_text("");
+                    app.enqueue(&tag, strings(&["keys", "set", &engine]), Some(key));
+                })
+            };
+            {
+                let f = submit.clone();
+                save.connect_clicked(move |_| f());
+            }
+            entry.connect_activate(move |_| submit());
+            row.append(&entry);
+            row.append(&save);
+            b.append(&row);
+        } else {
+            let help = sv::key_help(p);
+            b.append(&dim(&help.text));
+            if let Some(cmd) = help.command {
+                b.append(&copy_block(self, &cmd, "the key command"));
+            }
+        }
+        if let Some(n) = self.notices.borrow().get(&tag) {
+            let l = text(n);
+            l.add_css_class("settings-notice");
+            b.append(&l);
+        }
+        if let Some(e) = self.errors.borrow().get(&tag) {
+            let l = text(e);
+            l.add_css_class("settings-error");
+            l.set_accessible_role(gtk4::AccessibleRole::Alert);
+            b.append(&l);
+        }
+        b
     }
 
     // -------------------------------------------------------- profiles
@@ -2517,6 +2726,15 @@ fn progress_line(dl: &Download) -> gtk4::Widget {
     b.upcast()
 }
 
+/// A `warning: ...` line a command printed on stderr, without the prefix.
+fn stderr_warning(stderr: &str) -> Option<String> {
+    stderr
+        .lines()
+        .find_map(|l| l.trim().strip_prefix("warning:"))
+        .map(|w| w.trim().to_string())
+        .filter(|w| !w.is_empty())
+}
+
 /// The `warning` in a `config set|unset --json` outcome, if there is one.
 fn write_warning(stdout: &str) -> Option<String> {
     let v: Json = serde_json::from_str(stdout.trim()).ok()?;
@@ -2698,6 +2916,8 @@ fn build(app: &gtk4::Application, launch: &Launch) -> Shared {
             source_notice: String::new(),
             copy_notice: String::new(),
             setup_from_source: launch.setup.is_none(),
+            open_keys: Default::default(),
+            open_settings: Default::default(),
         }),
         errors: RefCell::new(HashMap::new()),
         notices: RefCell::new(HashMap::new()),
@@ -2810,7 +3030,11 @@ fn smoke_act(app: &Shared, step: &str) {
                 } else if let Some(s) = w.downcast_ref::<gtk4::Switch>() {
                     s.set_active(!s.is_active());
                 } else if let Some(r) = w.downcast_ref::<gtk4::ListBoxRow>() {
-                    app.sidebar.select_row(Some(r));
+                    if r.parent().as_ref() == Some(app.sidebar.upcast_ref()) {
+                        app.sidebar.select_row(Some(r));
+                    } else {
+                        r.emit_activate();
+                    }
                 }
             }
             None => eprintln!("smoke: no widget named {name}"),
@@ -2819,10 +3043,17 @@ fn smoke_act(app: &Shared, step: &str) {
         let Some((name, value)) = rest.split_once('=') else {
             return;
         };
-        match find_named(&root, name).and_then(|w| w.downcast::<gtk4::Entry>().ok()) {
-            Some(e) => {
-                e.set_text(value);
-                e.emit_activate();
+        match find_named(&root, name) {
+            Some(w) => {
+                if let Some(e) = w.downcast_ref::<gtk4::Entry>() {
+                    e.set_text(value);
+                    e.emit_activate();
+                } else if let Some(e) = w.downcast_ref::<gtk4::PasswordEntry>() {
+                    e.set_text(value);
+                    e.emit_by_name::<()>("activate", &[]);
+                } else {
+                    eprintln!("smoke: {name} is not an entry");
+                }
             }
             None => eprintln!("smoke: no entry named {name}"),
         }
@@ -2886,6 +3117,13 @@ pub(super) fn run() -> glib::ExitCode {
             return glib::ExitCode::SUCCESS;
         }
         let app = build(application, &launch);
+        // Taller captures for the smoke test's screenshots.
+        if let Some(h) = smoke
+            .and(std::env::var("VOXTYPE_SETTINGS_SHOT_HEIGHT").ok())
+            .and_then(|h| h.parse::<i32>().ok())
+        {
+            app.window.set_default_size(940, h);
+        }
         {
             let (map, key) = (existing.clone(), launch.config.clone());
             app.window.connect_close_request(move |_| {

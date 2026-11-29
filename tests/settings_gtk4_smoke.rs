@@ -192,7 +192,7 @@ fn cloud_with_no_provider_waits_for_one_then_flips() {
     let report = home.run(
         &cli(),
         &[],
-        "click:source:cloud;click:useProvider:soniox",
+        "click:source:cloud;click:provider:soniox",
         "cloud",
     );
     assert_eq!(report["setup"], "cloud", "{report}");
@@ -379,4 +379,111 @@ fn a_cli_without_profile_editing_shows_profiles_read_only() {
     assert!(w.contains(&"profilesReadOnly".to_string()), "{w:?}");
     assert!(!w.contains(&"newProfileName".to_string()), "{w:?}");
     assert!(!w.contains(&"renameButton:code".to_string()), "{w:?}");
+}
+
+/// The real CLI, plus an ElevenLabs cloud engine that takes a key file, as
+/// a build with it would report: `info engines`, `keys status` and
+/// `keys set` (which saves stdin to the key file).
+fn keyed_shim(home: &Home) -> Option<PathBuf> {
+    if Command::new("python3").arg("--version").output().is_err() {
+        return None;
+    }
+    let shim = home.dir.path().join("voxtype-keys");
+    std::fs::write(
+        &shim,
+        format!(
+            r#"#!/bin/sh
+KEY="$XDG_CONFIG_HOME/voxtype/keys/elevenlabs"
+case "$*" in
+  *"info engines --json"*)
+    '{cli}' "$@" | python3 -c 'import json,os,sys
+d=json.load(sys.stdin)
+have=os.path.exists(sys.argv[1])
+d.append({{"name":"elevenlabs","display_name":"ElevenLabs","location":"cloud","compiled":True,
+  "model":"scribe_v2","streaming":False,
+  "credentials":"key from the key file" if have else "no usable API key: run voxtype keys set elevenlabs"}})
+print(json.dumps(d))' "$KEY"; exit;;
+  *"keys status --json"*) echo '[{{"id":"elevenlabs","provider":"ElevenLabs","ready":false}}]'; exit 0;;
+  *"keys set elevenlabs"*) mkdir -p "$(dirname "$KEY")"; cat > "$KEY"; echo "Saved"; exit 0;;
+esac
+exec '{cli}' "$@"
+"#,
+            cli = cli().display()
+        ),
+    )
+    .unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&shim, std::fs::Permissions::from_mode(0o755)).unwrap();
+    Some(shim)
+}
+
+#[test]
+fn every_cloud_provider_is_a_row_and_a_click_switches() {
+    let config = "engine = \"whisper\"\n[dictation]\nsource = \"cloud\"\n\
+                  local_engine = \"whisper\"\ncloud_engine = \"soniox\"\n";
+    let Some(home) = Home::new(60, config) else {
+        return;
+    };
+    let Some(shim) = keyed_shim(&home) else {
+        return;
+    };
+    let report = home.run(&shim, &["--setup", "cloud"], "", "providers");
+    let w = widgets(&report);
+    for name in [
+        "provider:soniox",
+        "provider:elevenlabs",
+        "provider:remote",
+        "providerFacts:elevenlabs",
+        "addKey:elevenlabs",
+        "providerCurrent:soniox",
+        "providerSettings:remote",
+        "providerSwitcher",
+    ] {
+        assert!(w.contains(&name.to_string()), "{name}: {w:?}");
+    }
+    // The current provider's settings sit under its row.
+    assert!(w.contains(&"soniox.region".to_string()), "{w:?}");
+
+    // A click on another row makes it the cloud setup.
+    let report = home.run(
+        &shim,
+        &["--setup", "cloud"],
+        "click:provider:remote",
+        "switched",
+    );
+    assert_eq!(report["errors"], serde_json::json!({}), "{report}");
+    assert!(
+        home.config().contains("cloud_engine = \"remote\""),
+        "{}",
+        home.config()
+    );
+    assert!(widgets(&report).contains(&"providerCurrent:remote".to_string()));
+}
+
+#[test]
+fn add_key_saves_through_keys_set_and_never_shows_the_key() {
+    let config = "engine = \"whisper\"\n[dictation]\nsource = \"cloud\"\n\
+                  local_engine = \"whisper\"\ncloud_engine = \"soniox\"\n";
+    let Some(home) = Home::new(61, config) else {
+        return;
+    };
+    let Some(shim) = keyed_shim(&home) else {
+        return;
+    };
+    let secret = "sk-test-0123456789";
+    let report = home.run(
+        &shim,
+        &["--setup", "cloud"],
+        &format!("click:addKey:elevenlabs;type:keyEntry:elevenlabs={secret}"),
+        "key-saved",
+    );
+    assert_eq!(report["errors"], serde_json::json!({}), "{report}");
+    let saved =
+        std::fs::read_to_string(home.dir.path().join("config/voxtype/keys/elevenlabs")).unwrap();
+    assert_eq!(saved, secret);
+    // The key reached the CLI on stdin only, and the window shows none of it.
+    assert!(!report.to_string().contains(secret), "{report}");
+    let w = widgets(&report);
+    assert!(!w.contains(&"addKey:elevenlabs".to_string()), "{w:?}");
+    assert!(!home.config().contains(secret));
 }
