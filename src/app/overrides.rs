@@ -306,6 +306,9 @@ pub(crate) fn apply_cli_overrides(config: &mut config::Config, cli: &Cli) -> Opt
     if let Some(ref model) = cli.remote_model {
         config.whisper.remote_model = Some(model.clone());
     }
+    if let Some(ref path) = cli.remote_path {
+        config.whisper.remote_path = Some(path.clone());
+    }
     if let Some(ref key) = cli.remote_api_key {
         config.whisper.remote_api_key = Some(key.clone());
     }

@@ -40,6 +40,8 @@ pub struct RemoteTranscriber {
     active_vocabulary: Mutex<Vec<String>>,
     /// Send an explicit `language=auto` field instead of omitting it
     send_auto_language: bool,
+    /// Request path override for servers that don't use the OpenAI paths
+    path: Option<String>,
     /// Request timeout
     timeout: Duration,
     /// Whether the server returns segments for `verbose_json`: unknown
@@ -131,31 +133,53 @@ impl RemoteTranscriber {
             initial_prompt,
             active_vocabulary: Mutex::new(Vec::new()),
             send_auto_language: config.remote_send_auto_language,
+            path: config
+                .remote_path
+                .as_deref()
+                .map(str::trim)
+                .filter(|p| !p.is_empty())
+                .map(|p| {
+                    if p.starts_with('/') {
+                        p.to_string()
+                    } else {
+                        format!("/{}", p)
+                    }
+                }),
             timeout,
             verbose_json: Mutex::new(None),
         })
     }
 
-    fn request_url(&self) -> String {
-        // Determine the API path based on whether we're doing transcription or translation
-        let path = if self.translate {
-            "/v1/audio/translations"
-        } else {
-            "/v1/audio/transcriptions"
-        };
+    /// Path to request on the remote server: the `remote_path` override,
+    /// or the OpenAI path for transcription or translation.
+    fn request_path(&self) -> &str {
+        match self.path {
+            Some(ref path) => path,
+            None if self.translate => "/v1/audio/translations",
+            None => "/v1/audio/transcriptions",
+        }
+    }
 
-        // Reuse a final /v1 path component without treating a hostname,
-        // query value or fragment as part of the API path (#603, #722).
+    fn request_url(&self) -> String {
+        let path = self.request_path();
+
         let mut url = match reqwest::Url::parse(&self.endpoint) {
             Ok(url) => url,
             // Preserve the existing HTTP client's error handling for malformed URLs.
             Err(_) => return format!("{}{}", self.endpoint.trim_end_matches('/'), path),
         };
         let trimmed = url.path().trim_end_matches('/');
-        let base = trimmed
-            .strip_suffix("/v1")
-            .unwrap_or(trimmed)
-            .trim_end_matches('/');
+        // An explicit remote_path is appended as written. The OpenAI paths
+        // reuse a final /v1 path component without treating a hostname,
+        // query value or fragment as part of the API path (#603, #722).
+        let base = if self.path.is_some() {
+            trimmed
+        } else {
+            trimmed
+                .strip_suffix("/v1")
+                .unwrap_or(trimmed)
+                .trim_end_matches('/')
+        };
         let request_path = format!("{base}{path}");
         url.set_path(&request_path);
         url.to_string()
@@ -1176,10 +1200,56 @@ mod tests {
 
         // Verify translate flag is stored correctly
         assert!(transcriber.translate);
-
+        assert_eq!(transcriber.request_path(), "/v1/audio/translations");
         assert_eq!(
             transcriber.request_url(),
             "http://localhost:8080/v1/audio/translations"
+        );
+    }
+
+    #[test]
+    fn test_remote_path_overrides_openai_paths() {
+        for translate in [false, true] {
+            let config = WhisperConfig {
+                mode: Some(crate::config::WhisperMode::Remote),
+                translate,
+                remote_endpoint: Some("http://localhost:8080".to_string()),
+                remote_path: Some("/inference".to_string()),
+                ..Default::default()
+            };
+
+            let transcriber = RemoteTranscriber::new(&config).unwrap();
+            assert_eq!(transcriber.request_path(), "/inference");
+            assert_eq!(transcriber.request_url(), "http://localhost:8080/inference");
+        }
+    }
+
+    #[test]
+    fn test_remote_path_gets_leading_slash() {
+        let config = WhisperConfig {
+            mode: Some(crate::config::WhisperMode::Remote),
+            remote_endpoint: Some("http://localhost:8080".to_string()),
+            remote_path: Some("inference".to_string()),
+            ..Default::default()
+        };
+
+        let transcriber = RemoteTranscriber::new(&config).unwrap();
+        assert_eq!(transcriber.request_path(), "/inference");
+    }
+
+    #[test]
+    fn test_remote_path_is_appended_without_v1_reuse() {
+        let config = WhisperConfig {
+            mode: Some(crate::config::WhisperMode::Remote),
+            remote_endpoint: Some("https://example.com/v1/".to_string()),
+            remote_path: Some("/audio/transcriptions".to_string()),
+            ..Default::default()
+        };
+
+        let transcriber = RemoteTranscriber::new(&config).unwrap();
+        assert_eq!(
+            transcriber.request_url(),
+            "https://example.com/v1/audio/transcriptions"
         );
     }
 

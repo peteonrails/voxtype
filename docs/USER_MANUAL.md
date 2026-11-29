@@ -1933,26 +1933,29 @@ git clone https://github.com/ggerganov/whisper.cpp
 cd whisper.cpp
 
 # Build the server
-make server
+cmake -B build
+cmake --build build --target whisper-server -j
 
 # Download a model
 ./models/download-ggml-model.sh large-v3-turbo
 
 # Run the server (adjust for your GPU)
-./server -m models/ggml-large-v3-turbo.bin --host 0.0.0.0 --port 8080
+./build/bin/whisper-server -m models/ggml-large-v3-turbo.bin --host 0.0.0.0 --port 8080
 ```
+
+A stock whisper.cpp server answers on `/inference`, not on the OpenAI path `/v1/audio/transcriptions`. Either set `remote_path = "/inference"` in voxtype's config (shown below), or start the server with `--inference-path /v1/audio/transcriptions` and leave `remote_path` unset.
 
 For GPU acceleration, build with CUDA, Vulkan, or Metal support:
 
 ```bash
 # CUDA (NVIDIA)
-make server GGML_CUDA=1
+cmake -B build -DGGML_CUDA=1 && cmake --build build --target whisper-server -j
 
 # Vulkan (AMD/NVIDIA/Intel)
-make server GGML_VULKAN=1
+cmake -B build -DGGML_VULKAN=1 && cmake --build build --target whisper-server -j
 
 # Metal (macOS)
-make server GGML_METAL=1
+cmake -B build -DGGML_METAL=1 && cmake --build build --target whisper-server -j
 ```
 
 ### Configuring Voxtype for Remote Transcription
@@ -1970,6 +1973,10 @@ language = "en"
 # Your whisper.cpp server address
 remote_endpoint = "http://192.168.1.100:8080"
 
+# Request path. A stock whisper.cpp server only serves /inference.
+# Leave unset for servers that use the OpenAI paths.
+remote_path = "/inference"
+
 # Model name sent to server (whisper.cpp ignores this, but OpenAI requires it)
 remote_model = "whisper-1"
 
@@ -1986,7 +1993,7 @@ While this feature was built for self-hosted servers, it also works with OpenAI'
 
 Use the provider's base URL. Both `https://api.openai.com` and `https://api.openai.com/v1/` work without duplicating `/v1`. For a router with an `/api` prefix, both `https://openrouter.ai/api` and `https://openrouter.ai/api/v1` produce the request path `/api/v1/audio/transcriptions`. Translation uses the matching `/audio/translations` path instead. Trailing slashes are accepted.
 
-This only selects the base URL for the audio API. It does not add support for providers or models that require `chat/completions`, nor does it accept a full custom request route such as `/inference`. If a server returns 404, check that the chosen `remote_model` and provider support the transcription or translation route, not just an OpenAI-compatible chat API.
+This only selects the base URL for the audio API. It does not add support for providers or models that require `chat/completions`. If a server answers on a different route, set `remote_path` to that route (for example `remote_path = "/inference"`); voxtype then appends it to `remote_endpoint` as written and uses it for both transcription and translation. If a server returns 404, check that the chosen `remote_model` and provider support the transcription or translation route, not just an OpenAI-compatible chat API.
 
 ```toml
 [whisper]
@@ -2021,6 +2028,11 @@ export VOXTYPE_WHISPER_API_KEY="sk-..."
 3. **Firewall your self-hosted server**: If running whisper.cpp server, ensure it's only accessible from trusted networks.
 
 ### Troubleshooting Remote Transcription
+
+**Server returned 404**:
+- The server doesn't serve the path voxtype requested. The error message ends with the path it tried.
+- A stock whisper.cpp server only serves `/inference`: set `remote_path = "/inference"`.
+- For other servers, set `remote_path` to the route the server documents.
 
 **Connection refused**:
 - Verify the server is running and listening on the expected port
