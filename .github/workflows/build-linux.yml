@@ -518,6 +518,19 @@ jobs:
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
           echo "Resolved VERSION=${VERSION}"
 
+      - name: Require release signing secrets
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GPG_PRIVATE_KEY: ${{ secrets.GPG_PRIVATE_KEY }}
+          GPG_PASSPHRASE: ${{ secrets.GPG_PASSPHRASE }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${GPG_PRIVATE_KEY:-}" || -z "${GPG_PASSPHRASE:-}" ]]; then
+            echo "::error::GPG_PRIVATE_KEY and GPG_PASSPHRASE are required for a release."
+            echo "::error::Refusing to publish unsigned release artifacts."
+            exit 1
+          fi
+
       - name: Download all build artifacts
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
@@ -584,8 +597,8 @@ jobs:
         run: |
           set -euo pipefail
           if [[ -z "${GPG_PRIVATE_KEY:-}" || -z "${GPG_PASSPHRASE:-}" ]]; then
-            echo "::warning::GPG secrets not set; skipping binary signing."
-            exit 0
+            echo "::error::GPG secrets not set; refusing to publish unsigned binaries."
+            exit 1
           fi
           VERSION='${{ steps.version.outputs.version }}'
           SIGNING_KEY="9CCF7915B750CAE8B095ED1AA3FC9F33FD209279"
@@ -675,8 +688,8 @@ jobs:
         run: |
           set -euo pipefail
           if [[ -z "${GPG_PRIVATE_KEY:-}" || -z "${GPG_PASSPHRASE:-}" ]]; then
-            echo "::warning::GPG secrets not set; skipping .deb/.rpm signing."
-            exit 0
+            echo "::error::GPG secrets not set; refusing to publish unsigned packages."
+            exit 1
           fi
           VERSION='${{ steps.version.outputs.version }}'
           SIGNING_KEY="9CCF7915B750CAE8B095ED1AA3FC9F33FD209279"
