@@ -652,6 +652,165 @@ pub fn set_engine_display_names(names: BTreeMap<String, String>) {
     }
 }
 
+/// Hosted cloud engine id and copy (gated on CLI feature `"cloud-trial"`).
+pub const HOSTED_ENGINE: &str = "voxtype-cloud";
+pub const HOSTED_LABEL: &str = "Voxtype Cloud";
+pub const HOSTED_SUBTITLE: &str =
+    "Free: 160 minutes of audio a month, meetings included. No account or key.";
+pub const HOSTED_PRIVACY: &str =
+    "Audio is transcribed and discarded. Voxtype Cloud keeps no recordings or transcripts.";
+pub const HOSTED_CONSENT_TITLE: &str = "Start the Voxtype Cloud free tier?";
+pub const HOSTED_MODELS: [(&str, &str); 2] = [
+    (
+        "whisper-large-v3-turbo",
+        "Whisper large-v3-turbo, about 100 languages",
+    ),
+    ("gigaam-v4", "GigaAM-v4, English and Russian"),
+];
+
+/// Whether the CLI supports the hosted Voxtype Cloud free tier.
+pub fn has_hosted_cloud(schema: &Schema) -> bool {
+    schema.cli_has("cloud-trial")
+}
+
+/// Usage fields from `voxtype cloud status --online --json`.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct HostedCloudUsage {
+    pub month: String,
+    pub audio_seconds_used: u64,
+    pub monthly_audio_seconds: u64,
+    pub remaining_audio_seconds: u64,
+    pub resets_at: String,
+}
+
+/// Parsed `voxtype cloud status --json` (and `--online --json`).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct HostedCloudStatus {
+    pub license_key_source: Option<String>,
+    pub token_valid: bool,
+    pub device_error: Option<String>,
+    pub usage: Option<HostedCloudUsage>,
+}
+
+impl HostedCloudStatus {
+    pub fn parse(doc: &Json) -> Option<Self> {
+        if !doc.is_object() {
+            return None;
+        }
+        let license_key_source = opt_str(doc, "license_key_source").filter(|s| !s.is_empty());
+        let token_valid = doc
+            .get("token_valid")
+            .and_then(Json::as_bool)
+            .unwrap_or(false);
+        let device_error = opt_str(doc, "device_error").filter(|s| !s.is_empty());
+        let usage = doc
+            .get("usage")
+            .filter(|v| v.is_object())
+            .map(|u| HostedCloudUsage {
+                month: str_of(u, "month"),
+                audio_seconds_used: u
+                    .get("audio_seconds_used")
+                    .and_then(Json::as_u64)
+                    .unwrap_or(0),
+                monthly_audio_seconds: u
+                    .get("monthly_audio_seconds")
+                    .and_then(Json::as_u64)
+                    .unwrap_or(0),
+                remaining_audio_seconds: u
+                    .get("remaining_audio_seconds")
+                    .and_then(Json::as_u64)
+                    .unwrap_or(0),
+                resets_at: str_of(u, "resets_at"),
+            });
+        Some(HostedCloudStatus {
+            license_key_source,
+            token_valid,
+            device_error,
+            usage,
+        })
+    }
+
+    pub fn started(&self) -> bool {
+        self.license_key_source.is_some()
+    }
+
+    pub fn usage_line(&self) -> String {
+        if let Some(u) = &self.usage {
+            let left = ((u.remaining_audio_seconds as f64) / 60.0).round() as u64;
+            let total = if u.monthly_audio_seconds > 0 {
+                ((u.monthly_audio_seconds as f64) / 60.0).round() as u64
+            } else {
+                160
+            };
+            let date = u.resets_at.get(..10).unwrap_or(&u.resets_at);
+            if !date.is_empty() {
+                return format!(
+                    "Free tier: {left} of {total} minutes left this month (resets {date})"
+                );
+            }
+            return format!("Free tier: {left} of {total} minutes left this month");
+        }
+        "Free tier: started on this computer".into()
+    }
+}
+
+/// Parsed `voxtype cloud device-id --json`.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct HostedDeviceInfo {
+    pub device_id: String,
+    pub short: String,
+    pub disclosure: String,
+}
+
+impl HostedDeviceInfo {
+    pub fn parse(doc: &Json) -> Option<Self> {
+        let disclosure = opt_str(doc, "disclosure")?;
+        Some(HostedDeviceInfo {
+            device_id: str_of(doc, "device_id"),
+            short: str_of(doc, "short"),
+            disclosure,
+        })
+    }
+
+    pub fn consent_body(&self) -> String {
+        if self.short.is_empty() {
+            self.disclosure.clone()
+        } else {
+            format!(
+                "{}\n\nThis computer's device ID begins {}.",
+                self.disclosure, self.short
+            )
+        }
+    }
+}
+
+/// Parsed `voxtype cloud trial --yes --json`.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct HostedTrialResult {
+    pub ok: bool,
+    pub error: Option<String>,
+    pub restart_required: bool,
+}
+
+impl HostedTrialResult {
+    pub fn parse(doc: &Json) -> Option<Self> {
+        if !doc.is_object() {
+            return None;
+        }
+        let ok = doc.get("ok").and_then(Json::as_bool).unwrap_or(false);
+        let error = opt_str(doc, "error").filter(|s| !s.is_empty());
+        let restart_required = doc
+            .get("restart_required")
+            .and_then(Json::as_bool)
+            .unwrap_or(false);
+        Some(HostedTrialResult {
+            ok,
+            error,
+            restart_required,
+        })
+    }
+}
+
 /// An engine's name for people.
 pub fn engine_label(name: &str) -> String {
     if let Some(label) = CLI_ENGINE_NAMES
@@ -665,6 +824,7 @@ pub fn engine_label(name: &str) -> String {
         "" => String::new(),
         "remote" => "OpenAI-compatible server".into(),
         "gguf" => "GGUF".into(),
+        HOSTED_ENGINE => HOSTED_LABEL.into(),
         _ => name
             .parse::<crate::config::TranscriptionEngine>()
             .map(|e| e.info().display_name.to_string())
@@ -749,11 +909,15 @@ pub fn switch_labels(d: &Dictation, providers: &[Provider]) -> (String, String) 
     } else {
         format!("Local · {local_name}")
     };
-    let cloud_name = providers
-        .iter()
-        .find(|p| p.configured)
-        .map(|p| p.label.clone())
-        .unwrap_or_default();
+    let cloud_name = if d.cloud_engine == HOSTED_ENGINE {
+        HOSTED_LABEL.to_string()
+    } else {
+        providers
+            .iter()
+            .find(|p| p.configured)
+            .map(|p| p.label.clone())
+            .unwrap_or_default()
+    };
     let cloud = if cloud_name.is_empty() {
         "Cloud".to_string()
     } else {
@@ -1031,7 +1195,11 @@ pub fn cloud_providers(schema: &Schema, engines: &[EngineDetails]) -> Vec<Provid
     let names: Vec<String> = if reported {
         engines
             .iter()
-            .filter(|e| e.location.as_deref() == Some("cloud") && e.compiled != Some(false))
+            .filter(|e| {
+                e.location.as_deref() == Some("cloud")
+                    && e.compiled != Some(false)
+                    && e.name != HOSTED_ENGINE
+            })
             .map(|e| e.name.clone())
             .collect()
     } else {
@@ -1040,7 +1208,11 @@ pub fn cloud_providers(schema: &Schema, engines: &[EngineDetails]) -> Vec<Provid
             .map(|k| k.choices.clone())
             .unwrap_or_default()
             .into_iter()
-            .filter(|n| n != "remote" && detail(n).and_then(|d| d.compiled) != Some(false))
+            .filter(|n| {
+                n != "remote"
+                    && n != HOSTED_ENGINE
+                    && detail(n).and_then(|d| d.compiled) != Some(false)
+            })
             .collect()
     };
     let mut out = Vec::new();
@@ -2504,5 +2676,104 @@ not a grep line";
             Some(Progress::Error("disk full".into()))
         );
         assert_eq!(parse_progress("Downloading..."), None);
+    }
+
+    #[test]
+    fn hosted_cloud_gated_and_excluded_from_own_account() {
+        let s_without = schema_with(vec![], json!({"cli_features": ["keys-set"]}));
+        assert!(!has_hosted_cloud(&s_without));
+
+        let s_with = schema_with(
+            vec![
+                json!({"key": "dictation.source", "type": "enum", "section": "Engine",
+                       "choices": ["local", "cloud"], "value": "cloud", "file_value": "cloud"}),
+                json!({"key": "dictation.local_engine", "type": "dynamic_enum", "section": "Engine",
+                       "choices": ["parakeet"], "value": "parakeet", "file_value": "parakeet"}),
+                json!({"key": "dictation.cloud_engine", "type": "dynamic_enum", "section": "Engine",
+                       "choices": ["voxtype-cloud", "soniox", "remote"], "value": "voxtype-cloud",
+                       "file_value": "voxtype-cloud"}),
+            ],
+            json!({"cli_features": ["cloud-trial"]}),
+        );
+        assert!(has_hosted_cloud(&s_with));
+
+        let engines = parse_engines(&json!([
+            {"name": "voxtype-cloud", "location": "cloud", "compiled": true},
+            {"name": "soniox", "location": "cloud", "compiled": true}
+        ]));
+        let providers = cloud_providers(&s_with, &engines);
+        assert!(
+            providers.iter().all(|p| p.engine != HOSTED_ENGINE),
+            "voxtype-cloud must not appear in Your own account providers"
+        );
+        assert!(providers.iter().any(|p| p.engine == "soniox"));
+
+        // Fallback branch (no `location` in info engines) also excludes voxtype-cloud.
+        let fallback_providers = cloud_providers(&s_with, &[]);
+        assert!(fallback_providers.iter().all(|p| p.engine != HOSTED_ENGINE));
+
+        let d = Dictation::from_schema(&s_with);
+        let (local, cloud) = switch_labels(&d, &providers);
+        assert_eq!(local, "Local · Parakeet");
+        assert_eq!(cloud, "Cloud · Voxtype Cloud");
+    }
+
+    #[test]
+    fn hosted_cloud_status_and_consent_parse() {
+        let not_started = HostedCloudStatus::parse(&json!({
+            "license_key_source": null,
+            "token_valid": false,
+            "device_error": null
+        }))
+        .unwrap();
+        assert!(!not_started.started());
+        assert_eq!(not_started.device_error, None);
+
+        let offline = HostedCloudStatus::parse(&json!({
+            "license_key_source": "key_file",
+            "token_valid": false
+        }))
+        .unwrap();
+        assert!(offline.started());
+        assert_eq!(offline.usage_line(), "Free tier: started on this computer");
+
+        let online = HostedCloudStatus::parse(&json!({
+            "license_key_source": "key_file",
+            "token_valid": true,
+            "usage": {
+                "month": "2026-11",
+                "audio_seconds_used": 600,
+                "monthly_audio_seconds": 9600,
+                "remaining_audio_seconds": 9000,
+                "resets_at": "2026-12-01T00:00:00Z"
+            }
+        }))
+        .unwrap();
+        assert_eq!(
+            online.usage_line(),
+            "Free tier: 150 of 160 minutes left this month (resets 2026-12-01)"
+        );
+
+        let dev = HostedDeviceInfo::parse(&json!({
+            "device_id": "abcdef0123456789",
+            "short": "abcdef01",
+            "disclosure": "Your device ID is sent to start the free tier."
+        }))
+        .unwrap();
+        assert_eq!(
+            dev.consent_body(),
+            "Your device ID is sent to start the free tier.\n\nThis computer's device ID begins abcdef01."
+        );
+
+        let err = HostedTrialResult::parse(&json!({
+            "ok": false,
+            "error": "Free tier already used on this computer."
+        }))
+        .unwrap();
+        assert!(!err.ok);
+        assert_eq!(
+            err.error.as_deref(),
+            Some("Free tier already used on this computer.")
+        );
     }
 }
