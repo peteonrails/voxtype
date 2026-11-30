@@ -49,7 +49,9 @@ After installation, users can:
 - Release to transcribe and type the text
 - See status in Waybar (microphone icon)
 
-Run `voxtype setup --download` to download a whisper model if needed.
+Installing downloads no model. With no model and no cloud engine, voxtype offers
+to download the recommended model for the machine or to use the cloud. To
+download it from a terminal: `voxtype setup first-run --download`.
 
 ## Dependencies
 

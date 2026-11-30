@@ -1994,6 +1994,14 @@ pub fn valid_model_names() -> Vec<&'static str> {
 }
 
 /// The checkpoint's canonical language scope, or None for an unknown/custom model.
+/// Download size of a Whisper registry model, in MB.
+pub fn whisper_model_size_mb(name: &str) -> Option<u32> {
+    MODELS
+        .iter()
+        .find(|model| model.name == name)
+        .map(|model| model.size_mb)
+}
+
 pub fn whisper_model_english_only(name: &str) -> Option<bool> {
     MODELS
         .iter()
@@ -2069,7 +2077,9 @@ pub fn model_only_language(engine: TranscriptionEngine, model: &str) -> Option<&
                 .unwrap_or(model);
             whisper_model_english_only(checkpoint)?.then_some("en")
         }
-        TranscriptionEngine::Cohere | TranscriptionEngine::Soniox => None,
+        TranscriptionEngine::Cohere
+        | TranscriptionEngine::Soniox
+        | TranscriptionEngine::VoxtypeCloud => None,
     }
 }
 
@@ -3473,6 +3483,7 @@ fn update_model_in_config(config: &str, model_name: &str) -> anyhow::Result<Stri
         if doc.contains_key("engine") {
             set_str(&mut doc["engine"], "whisper");
         }
+        sync_dictation_in_doc(doc, "whisper");
         set_str(&mut section(doc, "whisper")["model"], model_name);
     })
 }
@@ -4421,6 +4432,7 @@ pub(crate) fn set_engine_model_config(engine: &str, model_name: &str) -> anyhow:
     )
     .map_err(anyhow::Error::msg)?;
     editor.set_string("", "engine", engine);
+    crate::config_set::sync_dictation_to_engine(&mut editor, engine);
     editor.set_string(engine, "model", model_name);
     editor.save()?;
     Ok(())
@@ -4604,8 +4616,24 @@ fn update_engine_in_config(
 ) -> anyhow::Result<String> {
     edit_config(config, |doc| {
         set_str(&mut doc["engine"], engine_name);
+        sync_dictation_in_doc(doc, engine_name);
         set_str(&mut section(doc, engine_name)["model"], model_name);
     })
+}
+
+/// [`crate::config_set::sync_dictation_to_engine`] for a document edited
+/// in place: selecting a model's engine also makes it the local setup's
+/// engine and the active source, when the file has a `[dictation]` table.
+/// Every model these paths select runs locally.
+fn sync_dictation_in_doc(doc: &mut toml_edit::DocumentMut, engine_name: &str) {
+    let Some(table) = doc
+        .get_mut("dictation")
+        .and_then(|item| item.as_table_like_mut())
+    else {
+        return;
+    };
+    table.insert("local_engine", toml_edit::value(engine_name));
+    table.insert("source", toml_edit::value("local"));
 }
 
 // --- OpenVINO Whisper Models ---

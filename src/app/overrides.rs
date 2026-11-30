@@ -30,6 +30,29 @@ fn apply_bool_override(target: &mut bool, enable: bool, disable: bool) {
     }
 }
 
+/// `--local-engine`, `--cloud-engine` and `--source`, before `--engine`,
+/// which picks one engine outright and so wins over all three.
+fn apply_dictation_flags(config: &mut config::Config, cli: &Cli) {
+    use config::DictationSource;
+    for (flag, value, source) in [
+        ("--local-engine", &cli.local_engine, DictationSource::Local),
+        ("--cloud-engine", &cli.cloud_engine, DictationSource::Cloud),
+    ] {
+        if let Some(name) = value {
+            if let Err(why) = config.set_setup_engine(source, name) {
+                eprintln!("Error: {flag}: {why}");
+                std::process::exit(1);
+            }
+        }
+    }
+    if let Some(source) = cli.source.as_deref() {
+        // clap's value_parser already limited it to local or cloud.
+        if let Ok(source) = source.parse::<DictationSource>() {
+            config.set_dictation_source(source);
+        }
+    }
+}
+
 /// Point `config` at the engine and model a `transcribe --model` names.
 /// Unknown or undownloaded names are an error with the fix, not a silent
 /// fallback to whatever the config already uses.
@@ -83,6 +106,7 @@ pub(crate) fn apply_cli_overrides(config: &mut config::Config, cli: &Cli) -> Opt
     // The engine the config file and VOXTYPE_ENGINE chose, before --engine
     // or --model can change it. See `apply_language`.
     let engine_from_env = config.engine;
+    apply_dictation_flags(config, cli);
     if let Some(enabled) = cli.tray {
         config.tray.enabled = enabled;
     }
@@ -186,7 +210,7 @@ pub(crate) fn apply_cli_overrides(config: &mut config::Config, cli: &Cli) -> Opt
     }
     if let Some(ref engine) = cli.engine {
         match engine.parse::<config::TranscriptionEngine>() {
-            Ok(e) => config.engine = e,
+            Ok(e) => config.select_engine(e),
             Err(_) => {
                 eprintln!(
                     "Error: Invalid engine '{}'. Valid options: {}",
@@ -322,6 +346,19 @@ pub(crate) fn apply_cli_overrides(config: &mut config::Config, cli: &Cli) -> Opt
             .soniox
             .get_or_insert_with(config::SonioxConfig::default)
             .region = region.clone();
+    }
+
+    if cli.voxtype_cloud_allow_custom_endpoint {
+        config
+            .voxtype_cloud
+            .get_or_insert_with(config::VoxtypeCloudConfig::default)
+            .allow_custom_endpoint = true;
+    }
+    if let Some(secs) = cli.voxtype_cloud_timeout_secs {
+        config
+            .voxtype_cloud
+            .get_or_insert_with(config::VoxtypeCloudConfig::default)
+            .timeout_secs = Some(secs);
     }
 
     // Audio overrides
@@ -580,5 +617,44 @@ fn apply_llm_overrides(config: &mut config::Config, cli: &Cli) {
     }
     if let Some(file) = &cli.summary_openai_api_key_file {
         summary.openai_api_key_file = Some(file.clone());
+    }
+}
+
+#[cfg(test)]
+mod dictation_flag_tests {
+    use super::*;
+    use clap::Parser;
+
+    fn resolved(toml: &str) -> config::Config {
+        let mut config: config::Config = toml::from_str(toml).unwrap();
+        config.resolve_dictation();
+        config
+    }
+
+    #[test]
+    fn source_flag_flips_and_engine_flag_wins() {
+        let base = "engine = \"parakeet\"\n[dictation]\ncloud_engine = \"soniox\"\n";
+        let mut config = resolved(base);
+        apply_cli_overrides(
+            &mut config,
+            &Cli::parse_from(["voxtype", "--source", "cloud"]),
+        );
+        assert_eq!(config.engine, config::TranscriptionEngine::Soniox);
+
+        // --engine names one engine outright, over --source.
+        let mut config = resolved(base);
+        apply_cli_overrides(
+            &mut config,
+            &Cli::parse_from(["voxtype", "--source", "cloud", "--engine", "whisper"]),
+        );
+        assert_eq!(config.engine, config::TranscriptionEngine::Whisper);
+        assert_eq!(config.dictation_source(), config::DictationSource::Local);
+
+        let mut config = resolved(base);
+        apply_cli_overrides(
+            &mut config,
+            &Cli::parse_from(["voxtype", "--local-engine", "whisper"]),
+        );
+        assert_eq!(config.engine, config::TranscriptionEngine::Whisper);
     }
 }

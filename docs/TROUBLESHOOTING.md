@@ -378,6 +378,7 @@ what is wrong instead of showing an empty pane:
   - [Copied to clipboard, paste manually](#copied-to-clipboard-paste-manually-notification)
   - [Transcription not delivered](#transcription-not-delivered-notification)
 - [Performance Issues](#performance-issues)
+- [Voxtype Cloud Issues](#voxtype-cloud-issues)
 - [Soniox Backend Issues](#soniox-backend-issues)
 - [Media Does Not Pause While Recording (Omarchy Quattro)](#media-does-not-pause-while-recording-omarchy-quattro)
 - [Quickshell OSD Issues](#quickshell-osd-issues)
@@ -888,6 +889,74 @@ for ONNX models. To migrate deliberately, download and select a GGUF model,
 install the matching `voxtype-gguf-worker`, and turn off Parakeet streaming.
 A GGUF-capable main binary alone does not guarantee that worker or GPU support
 is installed.
+
+### "Voxtype needs a way to transcribe" on first start
+
+Installing voxtype downloads no model. With no model on disk and no cloud
+engine, the daemon offers **Download a model** or **Use the cloud** in one
+notification, and offers it again when a recording finds no model.
+
+- No buttons on the notification: your notification server has no action
+  support. Run `voxtype setup first-run --download`, or choose a cloud engine
+  with `voxtype configure`.
+- The download failed: the progress notification says why. Retry with
+  `voxtype setup first-run --download`, which prints the full error. It
+  needs to reach `https://models.voxtype.io`.
+- Pick a different model: `voxtype setup first-run` prints the
+  recommendation and why; `voxtype setup --download --model <NAME> --activate`
+  downloads any other one.
+
+### Cloud is selected but dictation stays local
+
+`[dictation] source = "cloud"` with no `cloud_engine` keeps dictating locally,
+on purpose: audio never goes to the cloud unless a cloud engine is chosen.
+`voxtype status --format json --extended` shows `"cloud_engine": null`.
+
+```bash
+voxtype config set dictation.cloud_engine soniox   # or remote, ...
+```
+
+`config set dictation.cloud_engine` refuses a local engine (and
+`local_engine` a cloud one). `voxtype config schema --json` lists the
+choices this build has.
+
+### The tray or Waybar says "Not ready"
+
+"Not ready (Deepgram Cloud: no API key)" means plain dictation's engine
+cannot run, and says why. Voxtype does not switch to the other source on its
+own, so a cloud setup without a key never dictates locally behind your back.
+
+- `no API key`: save one with `voxtype keys set <engine>` (it reads the key
+  from standard input), or set the provider's variable. `voxtype keys status`
+  shows where each engine's key comes from, and what wins over the saved file.
+- `no server address`: remote Whisper needs `[whisper] remote_endpoint`.
+- `model not downloaded`: `voxtype setup first-run --download`, or pick a
+  model with `voxtype setup model`.
+
+`voxtype status --format json --extended` carries the same reason as
+`dictation.problem`.
+
+### Flipping Local/Cloud has no effect until a restart
+
+A running daemon reads `[dictation]` again before each recording. It does not
+when the setups were chosen at startup with `--source`, `--local-engine`,
+`--cloud-engine` or `--engine`: those win over the file until the daemon
+restarts. `VOXTYPE_DICTATION_SOURCE`, `VOXTYPE_LOCAL_ENGINE`,
+`VOXTYPE_CLOUD_ENGINE` and `VOXTYPE_ENGINE` win over the file for as long as
+they are set. Check the unit file and its environment, for example
+`systemctl --user cat voxtype` and `systemctl --user show-environment`.
+
+### A profile's engine, model or language is ignored
+
+- The profile has to be named when the recording starts (`record start
+  --profile`, `record toggle --profile`, or a profile modifier). A profile
+  named only at `record stop` changes text handling, not the engine.
+- `engine = "cloud"` with no cloud engine configured is reported once ("Profile
+  engine unavailable") and the recording uses plain dictation's setup.
+- `language` and `streaming` on an engine without that setting are skipped,
+  with a warning in the log: `journalctl --user -u voxtype | grep Profile`.
+- The first recording with a profile that keeps its model loaded waits for
+  that model, and is transcribed in one pass even when the profile streams.
 
 ### "Model not found"
 
@@ -1977,6 +2046,100 @@ model = "tiny.en"
 3. Try a different hotkey
 
 ---
+
+## Voxtype Cloud Issues
+
+Start with `voxtype cloud status` (no network) or `voxtype cloud status
+--online` (also this month's minutes), and `voxtype doctor`, whose `cloud.*`
+checks name the file or setting at fault.
+
+### "No Voxtype Cloud license key on this computer"
+
+The free tier has not been started on this computer, or its key file was
+removed. Run `voxtype cloud trial`, then restart the daemon. A key from
+`VOXTYPE_CLOUD_LICENSE_KEY` or `[voxtype-cloud] license_key_file` wins over
+the saved file.
+
+### "This month's Voxtype Cloud minutes are used up"
+
+The free tier's 160 minutes for this month are used. Meetings transcribed
+through the cloud count against them too. The message says when they reset.
+Until then, dictate with a local model (`voxtype setup model`), or flip to it
+with `voxtype config set dictation.source local`.
+
+### "Today's Voxtype Cloud minutes are used up"
+
+The free tier allows at most 60 minutes of audio per computer in one day,
+meetings included, within the month's 160. The message gives the reset time
+(midnight UTC, shown in your local time). Until then, dictate with a local
+model, or flip to it with `voxtype config set dictation.source local`.
+
+### "Voxtype Cloud is busy", "at capacity" or "the model is busy"
+
+The service could not take the recording right now and said when to try
+again; nothing is counted against your minutes.
+
+- **The model is busy (try again in 5 s):** voxtype waits and retries once
+  on its own. Seeing the message means the retry was busy too; dictate
+  again in a few seconds.
+- **At capacity (try again in 30 s):** the service as a whole is full.
+  Dictate again in about half a minute, or use a local model.
+- **Busy right now (try again in N s):** too many requests in the last
+  minute. Wait the time shown.
+- **Reached its capacity for today:** use a local model until the time shown.
+
+Voxtype does not move cloud dictation to your local model on its own. To
+keep dictating, flip with `voxtype config set dictation.source local`.
+
+### Voxtype Cloud times out on long recordings
+
+Voxtype waits up to 180 seconds for one request, longer than the service
+takes to answer. If you lowered `[voxtype-cloud] timeout_secs`, raise it
+again, or remove it to use the default.
+
+### A meeting used more minutes than I expected
+
+Voxtype sends Voxtype Cloud only the speech of each meeting chunk, on each
+audio source. Speech on both sources (your microphone and the other side)
+counts on each, and steady background noise loud enough to pass the meeting's
+voice detection is sent as speech. Raise `[meeting.audio] vad_threshold` a little
+if a noisy room is counted, or record meetings with a local engine.
+
+### "Voxtype Cloud is not taking new free-tier signups right now"
+
+New signups are paused for a while. A computer that already has a key keeps
+working. Use a local model in the meantime.
+
+### "Voxtype Cloud has reached today's limit for new free-tier signups"
+
+New free-tier signups are limited each day, and today's are taken. Run
+`voxtype cloud trial` again tomorrow. A computer that already started the
+free tier is not affected.
+
+### "Cannot read a machine ID"
+
+The device ID is derived from `/etc/machine-id`. Create it with
+`sudo systemd-machine-id-setup`.
+
+### "Voxtype Cloud token: cached, expired at ..."
+
+`voxtype cloud status` shows the cached access token's expiry. An expired
+token is normal after a suspend or a long idle: the next dictation renews
+it. Nothing needs fixing unless that dictation fails, in which case its
+message says why.
+
+### "[voxtype-cloud] endpoint is ..., not Voxtype Cloud's https://api.voxtype.io"
+
+Your config points Voxtype Cloud at another server, which would receive your
+license key. Voxtype refuses it unless you said you trust that server. If you
+did not set `endpoint` yourself (a config copied from somewhere else, for
+example), remove it. If you did, add `allow_custom_endpoint = true` to
+`[voxtype-cloud]` or set `VOXTYPE_CLOUD_ALLOW_CUSTOM_ENDPOINT=1`.
+
+### Recordings are uploaded as WAV
+
+Opus uploads need `ffmpeg`. Install it, or set
+`voxtype config set voxtype-cloud.upload_format wav` to stop the warning.
 
 ## Soniox Backend Issues
 

@@ -80,13 +80,9 @@ cask "voxtype" do
 
     File.write(plist_path, plist_content)
 
-    # Run initial setup to create config and download model
-    # This is non-interactive and downloads the smallest fast model.
-    # --activate points the fresh config at that model; downloads no longer
-    # change the configured engine on their own.
-    system_command "/Applications/Voxtype.app/Contents/MacOS/voxtype",
-      args: ["setup", "--download", "--model", "parakeet-tdt-0.6b-v3-int8", "--activate"],
-      print_stdout: true
+    # No model is downloaded at install. The first launch creates the
+    # config, and the daemon then asks in a dialog: download a model, or
+    # use the cloud.
 
     # Load the LaunchAgent to start the daemon
     # It will work once user grants permissions
@@ -121,7 +117,14 @@ cask "voxtype" do
     1. Click "Grant Access" for Input Monitoring (hotkey detection)
     2. Click "Grant Access" for Microphone (recording)
 
-    Once permissions are granted, hold Right Option to record.
+    Voxtype downloads no speech model at install. On first start it asks in
+    a dialog whether to download one or use the cloud, or from Terminal:
+      voxtype setup first-run              # see the recommended model for this Mac
+      voxtype setup first-run --download   # download it and dictate on this Mac
+      voxtype configure                    # or pick a cloud engine instead
+
+    Once permissions are granted and a model or cloud engine is set up,
+    hold Right Option to record.
 
     If prompted "Voxtype was blocked", go to:
       System Settings > Privacy & Security > click "Open Anyway"

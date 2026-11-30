@@ -153,19 +153,7 @@ pub fn engine_model_check(config: &Config, models_dir: &Path, soniox_env_key: bo
     let engine = config.engine;
     let name = engine.name();
 
-    let section_missing = match engine {
-        TranscriptionEngine::Whisper => false,
-        TranscriptionEngine::Parakeet => config.parakeet.is_none(),
-        TranscriptionEngine::Moonshine => config.moonshine.is_none(),
-        TranscriptionEngine::SenseVoice => config.sensevoice.is_none(),
-        TranscriptionEngine::Paraformer => config.paraformer.is_none(),
-        TranscriptionEngine::Dolphin => config.dolphin.is_none(),
-        TranscriptionEngine::Omnilingual => config.omnilingual.is_none(),
-        TranscriptionEngine::Cohere => config.cohere.is_none(),
-        TranscriptionEngine::Gguf => config.gguf.is_none(),
-        TranscriptionEngine::OpenVino => config.openvino.is_none(),
-        TranscriptionEngine::Soniox => config.soniox.is_none(),
-    };
+    let section_missing = config.section(engine).is_none();
     if section_missing {
         return Check::error(
             ID,
@@ -190,6 +178,10 @@ pub fn engine_model_check(config: &Config, models_dir: &Path, soniox_env_key: bo
         };
     }
 
+    if engine == TranscriptionEngine::VoxtypeCloud {
+        return Check::ok(ID, "Voxtype Cloud engine: no local model needed");
+    }
+
     if engine == TranscriptionEngine::Whisper
         && config.whisper.effective_mode() == WhisperMode::Remote
     {
@@ -204,7 +196,108 @@ pub fn engine_model_check(config: &Config, models_dir: &Path, soniox_env_key: bo
     }
 
     let model = config.model_name();
-    model_presence_check(ID, name, model, models_dir, Severity::Error)
+    let check = model_presence_check(ID, name, model, models_dir, Severity::Error);
+    // Bridged: a model still downloading is expected, and dictation works.
+    if check.severity == Severity::Error && crate::transcribe::bridge::should_bridge(config) {
+        return Check::warn(
+            ID,
+            format!("{name} model '{model}' is not on disk yet; dictation goes to Voxtype Cloud until it is"),
+            check.fix.unwrap_or_default(),
+        );
+    }
+    check
+}
+
+/// What `voxtype doctor` knows about Voxtype Cloud, when the engine or the
+/// download bridge uses it: the device ID (and what it is), the license key
+/// and its permissions, the endpoint, and Opus uploads. Reads files and
+/// PATH only; never contacts the service.
+pub fn voxtype_cloud_checks(config: &Config) -> Vec<Check> {
+    let cloud = config.voxtype_cloud.clone().unwrap_or_default();
+    if config.engine != TranscriptionEngine::VoxtypeCloud && !cloud.bridge {
+        return Vec::new();
+    }
+    let mut checks = Vec::new();
+    match crate::cloud::device::device_id() {
+        Ok(id) => checks.push(Check::ok(
+            "cloud.device_id",
+            format!(
+                "Voxtype Cloud device ID {}...: a one-way hash of /etc/machine-id made only for \
+                 voxtype, with no hostname, user name or hardware serial (`voxtype cloud device-id`)",
+                crate::cloud::device::short(&id)
+            ),
+        )),
+        Err(e) => checks.push(Check::error(
+            "cloud.device_id",
+            e.to_string(),
+            "Run (as root): systemd-machine-id-setup",
+        )),
+    }
+    match crate::cloud::client::CloudClient::new(cloud.endpoint(), cloud.timeout())
+        .and_then(|_| crate::cloud::check_endpoint_allowed(&cloud))
+    {
+        Ok(()) if !crate::cloud::client::is_official_endpoint(cloud.endpoint()) => {
+            checks.push(Check::warn(
+                "cloud.endpoint",
+                format!(
+                    "Your Voxtype Cloud license key is sent to {}, not {} \
+                     (allow_custom_endpoint is on)",
+                    cloud.endpoint(),
+                    crate::config::VOXTYPE_CLOUD_DEFAULT_ENDPOINT
+                ),
+                "Remove [voxtype-cloud] endpoint and allow_custom_endpoint unless you trust that server",
+            ))
+        }
+        Ok(()) => {}
+        Err(e) => checks.push(Check::error(
+            "cloud.endpoint",
+            e.to_string(),
+            "Fix [voxtype-cloud] endpoint, or remove it to use the default service",
+        )),
+    }
+    match cloud.resolve_license_key() {
+        Ok(key) => match key
+            .source
+            .user_file()
+            .map(crate::cloud::store::check_private)
+        {
+            Some(Err(why)) => checks.push(Check::error(
+                "cloud.license_key",
+                why,
+                "Make the key file private to you: chmod 600 <file>",
+            )),
+            _ => checks.push(Check::ok(
+                "cloud.license_key",
+                format!("Voxtype Cloud license key from {}", key.source),
+            )),
+        },
+        Err(crate::config::credentials::KeyError::Missing { .. }) => checks.push(Check::error(
+            "cloud.license_key",
+            "No Voxtype Cloud license key on this computer",
+            "Start the free tier: voxtype cloud trial",
+        )),
+        Err(crate::config::credentials::KeyError::File { path, .. }) if !path.exists() => checks
+            .push(Check::error(
+                "cloud.license_key",
+                format!("No Voxtype Cloud license key at {}", path.display()),
+                "Start the free tier: voxtype cloud trial",
+            )),
+        Err(e) => checks.push(Check::error(
+            "cloud.license_key",
+            e.to_string(),
+            "Fix the key, or start the free tier: voxtype cloud trial",
+        )),
+    }
+    if cloud.upload_format == crate::config::CloudUploadFormat::Opus
+        && crate::cloud::opus::find_ffmpeg().is_none()
+    {
+        checks.push(Check::warn(
+            "cloud.upload",
+            "ffmpeg is not installed, so recordings are uploaded as WAV, about ten times larger than Opus",
+            "Install ffmpeg, or set [voxtype-cloud] upload_format = \"wav\" to silence this",
+        ));
+    }
+    checks
 }
 
 /// One model's presence, shared by the primary and secondary model checks.
@@ -1108,6 +1201,7 @@ pub async fn run(config: &Config, config_path: Option<&Path>, scope: Scope) -> R
         env_set("SONIOX_API_KEY"),
     ));
     checks.extend(secondary_model_check(config, &models_dir));
+    checks.extend(voxtype_cloud_checks(config));
     checks.extend(vad_check(config, &models_dir));
     checks.extend(lard_check(config, super::lard::problem(config).as_ref()));
     checks.extend(whisper_cli_check(
@@ -2249,5 +2343,124 @@ mod tests {
         let ok = gguf_backend_check(None, "cohere", || unreachable!());
         assert_eq!(ok.severity, Severity::Ok);
         assert!(ok.message.contains("cohere.gguf_backend"));
+    }
+
+    #[test]
+    fn the_cloud_engine_needs_no_local_model() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = Config {
+            engine: TranscriptionEngine::VoxtypeCloud,
+            voxtype_cloud: Some(crate::config::VoxtypeCloudConfig::default()),
+            ..Config::default()
+        };
+        assert_eq!(
+            engine_model_check(&config, dir.path(), false).severity,
+            Severity::Ok
+        );
+    }
+
+    #[test]
+    fn a_bridged_missing_model_is_a_warning_not_an_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = Config::default();
+        config.set_model_for(
+            TranscriptionEngine::Whisper,
+            &dir.path().join("absent.bin").display().to_string(),
+        );
+        assert_eq!(
+            engine_model_check(&config, dir.path(), false).severity,
+            Severity::Error
+        );
+        config.voxtype_cloud = Some(crate::config::VoxtypeCloudConfig {
+            bridge: true,
+            ..Default::default()
+        });
+        let check = engine_model_check(&config, dir.path(), false);
+        assert_eq!(check.severity, Severity::Warn);
+        assert!(check.message.contains("Voxtype Cloud"), "{}", check.message);
+    }
+
+    #[test]
+    fn cloud_checks_refuse_an_endpoint_that_was_not_allowed() {
+        let config = |endpoint: Option<&str>, allow: bool| Config {
+            engine: TranscriptionEngine::VoxtypeCloud,
+            voxtype_cloud: Some(crate::config::VoxtypeCloudConfig {
+                endpoint: endpoint.map(str::to_string),
+                allow_custom_endpoint: allow,
+                ..Default::default()
+            }),
+            ..Config::default()
+        };
+        let endpoint = |c: &Config| {
+            voxtype_cloud_checks(c)
+                .into_iter()
+                .find(|check| check.id == "cloud.endpoint")
+        };
+        assert!(
+            endpoint(&config(None, false)).is_none(),
+            "the default is fine"
+        );
+        let refused = endpoint(&config(Some("https://cloud.example"), false)).unwrap();
+        assert_eq!(refused.severity, Severity::Error);
+        assert!(
+            refused.message.contains("allow_custom_endpoint"),
+            "{}",
+            refused.message
+        );
+        let allowed = endpoint(&config(Some("https://cloud.example"), true)).unwrap();
+        assert_eq!(allowed.severity, Severity::Warn);
+        assert!(
+            allowed.message.contains("cloud.example"),
+            "{}",
+            allowed.message
+        );
+    }
+
+    #[test]
+    fn cloud_checks_explain_the_device_id_and_the_key() {
+        use std::os::unix::fs::PermissionsExt;
+        assert!(
+            voxtype_cloud_checks(&Config::default()).is_empty(),
+            "silent unless the cloud is used"
+        );
+
+        let dir = tempfile::tempdir().unwrap();
+        let key = dir.path().join("key");
+        let config = Config {
+            engine: TranscriptionEngine::VoxtypeCloud,
+            voxtype_cloud: Some(crate::config::VoxtypeCloudConfig {
+                license_key_file: Some(key.display().to_string()),
+                ..Default::default()
+            }),
+            ..Config::default()
+        };
+        let find =
+            |checks: &[Check], id: &str| checks.iter().find(|c| c.id == id).cloned().unwrap();
+        let checks = voxtype_cloud_checks(&config);
+        assert!(checks.iter().any(|c| c.id == "cloud.device_id"));
+        if let Some(device) = checks
+            .iter()
+            .find(|c| c.id == "cloud.device_id" && c.severity == Severity::Ok)
+        {
+            assert!(device.message.contains("no hostname"), "{}", device.message);
+        }
+        let missing = find(&checks, "cloud.license_key");
+        assert_eq!(missing.severity, Severity::Error);
+        assert!(missing.fix.unwrap().contains("voxtype cloud trial"));
+
+        std::fs::write(
+            &key,
+            "vxtrial1_0123456789abcdef0123456789abcdef_k3y5ecretk3y5ecretk3y5ecretk3y5ecretk3y5ecr\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o600)).unwrap();
+        assert_eq!(
+            find(&voxtype_cloud_checks(&config), "cloud.license_key").severity,
+            Severity::Ok
+        );
+        std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let loose = find(&voxtype_cloud_checks(&config), "cloud.license_key");
+        assert_eq!(loose.severity, Severity::Error);
+        assert!(loose.message.contains("chmod 600"), "{}", loose.message);
     }
 }

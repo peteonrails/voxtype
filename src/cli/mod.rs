@@ -5,19 +5,23 @@
 // under `src/cli/`; this module re-exports them so external code can
 // continue to import `crate::cli::Cli` etc. unchanged.
 
+mod cloud;
 mod commands;
 mod config;
 mod history;
 mod info;
+mod keys;
 mod meeting;
 mod record;
 mod root;
 mod setup;
 
+pub use cloud::{CloudAction, CLOUD_AFTER_HELP};
 pub use commands::Commands;
 pub use config::ConfigAction;
 pub use history::{HistoryAction, HISTORY_AFTER_HELP};
 pub use info::InfoAction;
+pub use keys::KeysAction;
 pub use meeting::{
     AssistantAction, CalendarAction, MeetingAction, TodoistAction, CALENDAR_LINK_HELP,
 };
@@ -54,7 +58,7 @@ pub const VERSION: &str = match option_env!("VOXTYPE_BUILD_VERSION") {
 /// `src/config/engines/mod.rs` so a new engine variant forces this string
 /// to update or the build breaks.
 pub const ENGINE_NAMES_CSV: &str =
-    "whisper, parakeet, moonshine, sensevoice, paraformer, dolphin, omnilingual, cohere, gguf, openvino, soniox";
+    "whisper, parakeet, moonshine, sensevoice, paraformer, dolphin, omnilingual, cohere, gguf, openvino, soniox, voxtype-cloud";
 
 /// Diarization backends the daemon dispatches on. Used by the CLI's
 /// `value_parser` for `--diarization` so unknown values are rejected at

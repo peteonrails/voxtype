@@ -3,6 +3,7 @@
 use serde::{Deserialize, Serialize};
 
 mod cohere;
+pub mod credentials;
 mod dolphin;
 mod gguf;
 mod moonshine;
@@ -10,8 +11,10 @@ mod omnilingual;
 mod openvino;
 mod paraformer;
 mod parakeet;
+mod section;
 mod sensevoice;
 mod soniox;
+mod voxtype_cloud;
 
 pub use cohere::CohereConfig;
 pub use dolphin::DolphinConfig;
@@ -21,8 +24,14 @@ pub use omnilingual::OmnilingualConfig;
 pub use openvino::{driver_packages as openvino_driver_packages, OpenVinoConfig};
 pub use paraformer::ParaformerConfig;
 pub use parakeet::{ParakeetConfig, ParakeetModelType};
+pub(crate) use section::EngineLanguage;
+pub use section::{EngineInfo, EngineLocation, EngineSection};
 pub use sensevoice::SenseVoiceConfig;
-pub use soniox::{SonioxConfig, SONIOX_REGIONS};
+pub use soniox::{SonioxConfig, SONIOX_KEY, SONIOX_REGIONS};
+pub use voxtype_cloud::{
+    CloudUploadFormat, VoxtypeCloudConfig, VOXTYPE_CLOUD_ALLOW_CUSTOM_ENDPOINT_ENV,
+    VOXTYPE_CLOUD_DEFAULT_ENDPOINT, VOXTYPE_CLOUD_DEFAULT_MODEL, VOXTYPE_CLOUD_KEY,
+};
 
 /// Transcription engine selection (which ASR technology to use)
 #[derive(
@@ -74,6 +83,10 @@ pub enum TranscriptionEngine {
     OpenVino,
     /// Use Soniox (cloud streaming WebSocket STT).
     Soniox,
+    /// Use Voxtype Cloud (hosted batch STT; free tier or license key).
+    #[serde(rename = "voxtype-cloud")]
+    #[strum(serialize = "voxtype-cloud")]
+    VoxtypeCloud,
 }
 
 impl TranscriptionEngine {

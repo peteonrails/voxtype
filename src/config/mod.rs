@@ -8,6 +8,7 @@
 
 mod audio;
 mod default_config;
+mod dictation;
 mod engines;
 mod history;
 mod hotkey;
@@ -31,10 +32,21 @@ pub use audio::{AudioConfig, AudioFeedbackConfig, DeadInputConfig};
 pub use default_config::{
     default_config_content, generated_config_content, new_config_content, DEFAULT_CONFIG,
 };
+pub use dictation::{
+    cloud_engine_names, cloud_not_configured, local_engine_names, validate_setup_engine,
+    DictationConfig, DictationSource, ProfileEngine, SetupEngine,
+};
+pub use engines::credentials;
+pub(crate) use engines::EngineLanguage;
 pub use engines::{
-    openvino_driver_packages, CohereConfig, DolphinConfig, GgufConfig, MoonshineConfig,
-    OmnilingualConfig, OpenVinoConfig, ParaformerConfig, ParakeetConfig, ParakeetModelType,
-    SenseVoiceConfig, SonioxConfig, TranscriptionEngine, SONIOX_REGIONS,
+    openvino_driver_packages, CohereConfig, DolphinConfig, EngineInfo, EngineLocation,
+    EngineSection, GgufConfig, MoonshineConfig, OmnilingualConfig, OpenVinoConfig,
+    ParaformerConfig, ParakeetConfig, ParakeetModelType, SenseVoiceConfig, SonioxConfig,
+    TranscriptionEngine, SONIOX_KEY, SONIOX_REGIONS,
+};
+pub use engines::{
+    CloudUploadFormat, VoxtypeCloudConfig, VOXTYPE_CLOUD_ALLOW_CUSTOM_ENDPOINT_ENV,
+    VOXTYPE_CLOUD_DEFAULT_ENDPOINT, VOXTYPE_CLOUD_DEFAULT_MODEL, VOXTYPE_CLOUD_KEY,
 };
 pub use history::{
     parse_app_list as parse_history_app_list, HistoryConfig, HistoryOverrides,
@@ -57,7 +69,6 @@ pub use output::{
     OutputMode,
 };
 pub use profile::{PostProcessConfig, Profile, VocabularyConfig};
-pub(crate) use root::EngineLanguage;
 pub use root::{ActiveGguf, Config, OmarchyConfig, TextLanguageSource, TrayConfig};
 pub use status::{ResolvedIcons, StatusConfig, StatusIconOverrides};
 pub use streaming::{StreamingConfig, StreamingRecoveryConfig};

@@ -33,6 +33,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::signal::unix::{signal, SignalKind};
 
+mod first_run;
+mod setups;
+
 /// Runtime-directory marker holding the last model-load failure notified at
 /// startup, so restarting into the same failure doesn't repeat the notice.
 const STARTUP_FAILURE_MARKER: &str = "startup_failure_notice";
@@ -625,6 +628,16 @@ fn read_profile_override() -> Option<String> {
 
     tracing::info!("Using profile override: {}", profile_name);
     Some(profile_name)
+}
+
+/// The profile `voxtype record start --profile` named for the next
+/// recording, without consuming the file: the setup is chosen from it before
+/// `prepare_for_recording` reads it for the rest of the recording.
+fn peek_profile_override() -> Option<String> {
+    std::fs::read_to_string(Config::runtime_dir().join("profile_override"))
+        .ok()
+        .map(|name| name.trim().to_string())
+        .filter(|name| !name.is_empty())
 }
 
 /// Remove the profile override file if it exists (for cleanup on cancel/error)
@@ -1229,7 +1242,11 @@ type HistoryTestEagerLoop = (
 );
 
 pub struct Daemon {
+    /// The config of the dictation setup the next recording runs. See
+    /// `setups` for the local, cloud and profile setups behind it.
     config: Config,
+    setups: setups::Setups,
+    first_run: first_run::FirstRun,
     pending_language: Option<Config>,
     /// When the `record start` being handled was issued, while that start
     /// runs. Lets a cancel racing the start signal survive the #606
@@ -1352,6 +1369,10 @@ pub struct Daemon {
     // instance (#643) — get_transcriber_for_recording re-creates it on the
     // next recording when it finds this empty.
     transcriber_preloaded: Option<Arc<dyn Transcriber>>,
+    // Whether in-process Whisper is bridged to the cloud while its model
+    // downloads (0 not decided yet, 1 yes, 2 no). Decided once, at the first
+    // dispatch, so the bridge that switches to local stays in charge.
+    whisper_bridge: std::sync::atomic::AtomicU8,
     // Background tasks for eager chunk transcriptions (chunk_index, task)
     eager_chunk_tasks: Vec<(
         usize,
@@ -1605,6 +1626,8 @@ impl Daemon {
         Self {
             start_request: None,
             config,
+            setups: setups::Setups::default(),
+            first_run: first_run::FirstRun::default(),
             config_path,
             state_file_path,
             pid_file_path: None,
@@ -1653,6 +1676,7 @@ impl Daemon {
             history_test_completion_observer: None,
             recording_engine,
             transcriber_preloaded: None,
+            whisper_bridge: std::sync::atomic::AtomicU8::new(0),
             eager_chunk_tasks: Vec::new(),
             eager_decoded: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             vad,
@@ -1924,6 +1948,7 @@ impl Daemon {
             self.config.text_language(),
             &self.config,
         );
+        self.reset_setups();
         tracing::info!(language = ?self.config.active_language(), "Tray language applied for next dictation");
         true
     }
@@ -3461,10 +3486,14 @@ impl Daemon {
                 return;
             }
         }
+        // A setup chosen for this recording is already loading its model.
+        if self.setup_loading() {
+            return;
+        }
 
         if self.config.on_demand_loading() {
             // Start model loading in background
-            match self.config.engine {
+            match self.dispatch_engine() {
                 crate::config::TranscriptionEngine::Whisper => {
                     let config = self.config.whisper.clone();
                     let config_path = self.config_path.clone();
@@ -3486,7 +3515,8 @@ impl Daemon {
                 | crate::config::TranscriptionEngine::Cohere
                 | crate::config::TranscriptionEngine::Gguf
                 | crate::config::TranscriptionEngine::OpenVino
-                | crate::config::TranscriptionEngine::Soniox => {
+                | crate::config::TranscriptionEngine::Soniox
+                | crate::config::TranscriptionEngine::VoxtypeCloud => {
                     let config = self.config.clone();
                     let vocabulary = vocabulary.clone();
                     self.model_load_task = Some(tokio::task::spawn_blocking(move || {
@@ -3500,7 +3530,7 @@ impl Daemon {
             tracing::debug!("Started background model loading");
         } else {
             // Prepare model (spawns subprocess for gpu_isolation mode)
-            match self.config.engine {
+            match self.dispatch_engine() {
                 crate::config::TranscriptionEngine::Whisper => {
                     if let Some(ref mut mm) = self.model_manager {
                         match mm.prepare_model(model_override, &vocabulary) {
@@ -3522,7 +3552,8 @@ impl Daemon {
                 | crate::config::TranscriptionEngine::Cohere
                 | crate::config::TranscriptionEngine::Gguf
                 | crate::config::TranscriptionEngine::OpenVino
-                | crate::config::TranscriptionEngine::Soniox => {
+                | crate::config::TranscriptionEngine::Soniox
+                | crate::config::TranscriptionEngine::VoxtypeCloud => {
                     if let Some(ref t) = self.transcriber_preloaded {
                         let transcriber = t.clone();
                         transcriber.set_vocabulary(&vocabulary);
@@ -3714,6 +3745,12 @@ impl Daemon {
         err: &crate::error::TranscribeError,
     ) {
         self.play_feedback(SoundEvent::Error);
+        if model_override.is_none()
+            && matches!(err, crate::error::TranscribeError::ModelNotFound(_))
+            && self.offer_first_run_for_missing_model()
+        {
+            return;
+        }
         let model = model_override
             .unwrap_or(self.config.model_name())
             .to_string();
@@ -3751,8 +3788,10 @@ impl Daemon {
         self.override_load_task = Some((
             name.to_string(),
             tokio::task::spawn_blocking(move || {
+                // Never the cloud bridge: a missing override model is
+                // reported, not sent to the cloud.
                 let transcriber: Arc<dyn Transcriber> =
-                    Arc::from(crate::transcribe::create_transcriber(&config)?);
+                    Arc::from(crate::transcribe::create_engine_transcriber(&config)?);
                 transcriber.set_vocabulary(&vocabulary);
                 transcriber.prepare();
                 Ok(transcriber)
@@ -3814,7 +3853,7 @@ impl Daemon {
             _ => {
                 let config = override_config(&self.config, engine, model);
                 tokio::task::spawn_blocking(move || {
-                    crate::transcribe::create_transcriber(&config).map(Arc::from)
+                    crate::transcribe::create_engine_transcriber(&config).map(Arc::from)
                 })
             }
         };
@@ -3897,6 +3936,19 @@ impl Daemon {
                 }
             }
         }
+        if let Some(loaded) = self.finish_setup_load().await {
+            return match loaded {
+                Ok(transcriber) => {
+                    transcriber.set_vocabulary(&vocabulary);
+                    Ok(transcriber)
+                }
+                Err(e) => {
+                    tracing::error!("Model loading failed: {}", e);
+                    self.report_model_failure(model_override, &e).await;
+                    Err(())
+                }
+            };
+        }
         if self.config.on_demand_loading() {
             // Wait for background model load task
             if let Some(task) = self.model_load_task.take() {
@@ -3927,7 +3979,7 @@ impl Daemon {
             }
         } else {
             // Use preloaded transcriber based on engine type
-            match self.config.engine {
+            match self.dispatch_engine() {
                 crate::config::TranscriptionEngine::Parakeet
                 | crate::config::TranscriptionEngine::Moonshine
                 | crate::config::TranscriptionEngine::SenseVoice
@@ -3937,7 +3989,8 @@ impl Daemon {
                 | crate::config::TranscriptionEngine::Cohere
                 | crate::config::TranscriptionEngine::Gguf
                 | crate::config::TranscriptionEngine::OpenVino
-                | crate::config::TranscriptionEngine::Soniox => {
+                | crate::config::TranscriptionEngine::Soniox
+                | crate::config::TranscriptionEngine::VoxtypeCloud => {
                     if let Some(t) = self.transcriber_preloaded.clone() {
                         t.set_vocabulary(&vocabulary);
                         Ok(t)
@@ -4236,11 +4289,15 @@ impl Daemon {
 
         // The CLI checked these before writing the trigger; check again, as
         // anything can write the trigger file.
+        // Meetings start from plain dictation's setup, never from the
+        // profile the last dictation happened to use.
         let meeting_app_config =
-            meeting::start::meeting_transcription_config(&self.config, &options).map_err(|e| {
-                tracing::error!("Refusing to start the meeting: {}", e);
-                crate::error::VoxtypeError::Config(e)
-            })?;
+            meeting::start::meeting_transcription_config(self.plain_config(), &options).map_err(
+                |e| {
+                    tracing::error!("Refusing to start the meeting: {}", e);
+                    crate::error::VoxtypeError::Config(e)
+                },
+            )?;
         let announce_clip = meeting::announce::Clip::for_meeting(&self.config.meeting, &options)
             .map(|clip| {
                 let volume = meeting::announce::volume_for_meeting(&self.config.meeting, &options);
@@ -6436,12 +6493,45 @@ impl Daemon {
         matches!(issued_at, Some(issued) if idle_since > 0 && issued < u128::from(idle_since))
     }
 
+    /// The engine whose loading path the daemon takes. Normally the
+    /// configured engine; while in-process Whisper is bridged to Voxtype
+    /// Cloud (its model still downloading, `[voxtype-cloud] bridge = true`),
+    /// the factory path instead, so the bridge transcriber is the one used
+    /// and stays in charge after it switches to the local model.
+    /// Forget the Whisper bridge decision, for a new setup.
+    pub(crate) fn reset_whisper_bridge(&self) {
+        self.whisper_bridge
+            .store(0, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    fn dispatch_engine(&self) -> crate::config::TranscriptionEngine {
+        use std::sync::atomic::Ordering;
+        let engine = self.config.engine;
+        if engine != crate::config::TranscriptionEngine::Whisper {
+            return engine;
+        }
+        let mut decided = self.whisper_bridge.load(Ordering::Relaxed);
+        if decided == 0 {
+            decided = if crate::transcribe::bridge::should_bridge(&self.config) {
+                1
+            } else {
+                2
+            };
+            self.whisper_bridge.store(decided, Ordering::Relaxed);
+        }
+        if decided == 1 {
+            crate::config::TranscriptionEngine::VoxtypeCloud
+        } else {
+            engine
+        }
+    }
+
     /// Load the transcription model at startup (on_demand_loading off).
     fn preload_transcriber(
         &mut self,
         model_manager: &mut ModelManager,
     ) -> std::result::Result<(), crate::error::TranscribeError> {
-        match self.config.engine {
+        match self.dispatch_engine() {
             crate::config::TranscriptionEngine::Whisper => {
                 if self.config.whisper.streaming {
                     // Streaming needs the transcriber in `transcriber_preloaded`
@@ -6470,7 +6560,8 @@ impl Daemon {
             | crate::config::TranscriptionEngine::Cohere
             | crate::config::TranscriptionEngine::Gguf
             | crate::config::TranscriptionEngine::OpenVino
-            | crate::config::TranscriptionEngine::Soniox => {
+            | crate::config::TranscriptionEngine::Soniox
+            | crate::config::TranscriptionEngine::VoxtypeCloud => {
                 // Non-Whisper engines do their own setup; Soniox just validates
                 // API key + endpoint at construction (no model to download).
                 self.transcriber_preloaded = Some(Arc::from(
@@ -6509,8 +6600,9 @@ impl Daemon {
             "Voxtype keeps running without a loaded model; the next recording tries to load it again"
         );
         // A variant mismatch was already explained; this failure is its
-        // consequence, and a second notice would replace the fix.
-        if !variant_mismatch_notified {
+        // consequence, and a second notice would replace the fix. With
+        // nothing set up at all, the first-run choice is the one notice.
+        if !variant_mismatch_notified && !self.first_run.needed_at_startup {
             self.notify_startup_model_failure(&e).await;
         }
     }
@@ -6909,6 +7001,10 @@ impl Daemon {
             Config::runtime_dir().join(crate::status_json::MODEL_UNAVAILABLE_FILE),
         );
 
+        // Nothing to dictate with yet: the first-run choice replaces the
+        // model-failure notice.
+        self.first_run.needed_at_startup = first_run::needs_choice(&self.config);
+
         // Pre-load transcription model if on_demand_loading is disabled
         if !self.config.on_demand_loading() {
             tracing::info!("Loading transcription model: {}", self.config.model_name());
@@ -6930,6 +7026,9 @@ impl Daemon {
         }
 
         self.model_manager = Some(model_manager);
+        self.init_setups();
+        self.warm_other_setup();
+        self.offer_first_run_at_startup();
 
         // Start hotkey listener (if enabled)
         #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -7035,6 +7134,7 @@ impl Daemon {
 
         loop {
             self.apply_pending_language(state.is_idle());
+            self.refresh_setups_when_idle(state.is_idle());
             tokio::select! {
                 Some(language) = async {
                     #[cfg(target_os = "linux")]
@@ -7065,6 +7165,9 @@ impl Daemon {
                         }
                     }
                 }
+                Some(event) = self.first_run.rx.recv() => {
+                    self.handle_first_run_event(event, state.is_idle()).await;
+                }
                 // Handle hotkey events (only if hotkey listener is enabled)
                 Some(hotkey_event) = async {
                     match &mut hotkey_rx {
@@ -7078,6 +7181,8 @@ impl Daemon {
                             tracing::debug!("Received HotkeyEvent::Pressed (push-to-talk), state.is_idle() = {}, model_override = {:?}, profile_override = {:?}",
                                 state.is_idle(), model_override, profile_override);
                             if state.is_idle() {
+                                let profile = profile_override.clone().or_else(peek_profile_override);
+                                self.select_setup_for_recording(profile.as_deref()).await;
                                 if !self.accept_model_override(model_override.as_deref()).await {
                                     continue;
                                 }
@@ -7234,6 +7339,8 @@ impl Daemon {
                                 state.is_idle(), state.is_recording(), model_override, profile_override);
 
                             if state.is_idle() {
+                                let profile = profile_override.clone().or_else(peek_profile_override);
+                                self.select_setup_for_recording(profile.as_deref()).await;
                                 if !self.accept_model_override(model_override.as_deref()).await {
                                     continue;
                                 }
@@ -7662,6 +7769,7 @@ impl Daemon {
                     } else {
                         // Read model override from file (set by `voxtype record start --model X`)
                         let model_override = read_model_override();
+                        self.select_setup_for_recording(peek_profile_override().as_deref()).await;
                         if !self.accept_model_override(model_override.as_deref()).await {
                             continue;
                         }

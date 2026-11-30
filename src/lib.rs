@@ -70,6 +70,7 @@
 
 pub mod audio;
 pub mod cli;
+pub mod cloud;
 pub mod config;
 pub mod config_set;
 pub mod cpu;
@@ -79,6 +80,7 @@ pub mod eager;
 pub mod error;
 pub mod failed_recording;
 pub mod failure_notice;
+pub mod first_run;
 pub mod history;
 #[cfg(target_os = "linux")]
 pub mod hotkey;
@@ -111,8 +113,9 @@ pub mod tui;
 pub mod vad;
 
 pub use cli::{
-    AssistantAction, CalendarAction, Cli, Commands, CompositorType, ConfigAction, HistoryAction,
-    InfoAction, MeetingAction, OutputModeOverride, RecordAction, SetupAction, TodoistAction,
+    AssistantAction, CalendarAction, Cli, CloudAction, Commands, CompositorType, ConfigAction,
+    HistoryAction, InfoAction, MeetingAction, OutputModeOverride, RecordAction, SetupAction,
+    TodoistAction,
 };
 pub use config::Config;
 pub use daemon::Daemon;
