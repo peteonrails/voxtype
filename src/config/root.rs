@@ -285,14 +285,38 @@ impl Config {
         self.output.streaming_commit == super::StreamingCommit::Live && self.streaming_enabled()
     }
 
+    /// Returns true when the configured hotkey involves a modifier key (either
+    /// as a chord modifier or as the trigger key itself), where holding the
+    /// key while streaming types characters would trigger shortcuts.
+    fn hotkey_uses_modifier(&self) -> bool {
+        if !self.hotkey.modifiers.is_empty() {
+            return true;
+        }
+        matches!(
+            self.hotkey.key.trim().to_ascii_uppercase().as_str(),
+            "LEFTCTRL"
+                | "RIGHTCTRL"
+                | "LEFTALT"
+                | "RIGHTALT"
+                | "LEFTMETA"
+                | "RIGHTMETA"
+                | "LEFTSHIFT"
+                | "RIGHTSHIFT"
+                | "CTRL"
+                | "ALT"
+                | "META"
+                | "SUPER"
+                | "SHIFT"
+        )
+    }
+
     /// Returns true when startup must replace push-to-talk with toggle mode.
     ///
     /// Only a compositor-managed release binding loses the release while text
-    /// is typed at the cursor. The built-in hotkey listener reads raw evdev
-    /// events, which synthetic output cannot hide, so with it enabled a
-    /// streaming engine keeps push-to-talk.
+    /// is typed at the cursor, or a modifier-based evdev hotkey whose held
+    /// modifier would turn streamed characters into shortcuts.
     pub fn streaming_requires_toggle_activation(&self) -> bool {
-        self.streaming_active() && !self.hotkey.enabled
+        self.streaming_active() && (!self.hotkey.enabled || self.hotkey_uses_modifier())
     }
 
     /// Clone this config for meeting (long-form) transcription: the
@@ -2105,6 +2129,27 @@ mod tests {
         let before = gguf.gguf.clone().unwrap_or_default().language;
         assert!(gguf.set_engine_language("en,fr").is_err());
         assert_eq!(gguf.gguf.unwrap_or_default().language, before);
+    }
+
+    #[test]
+    fn streaming_ptt_requires_toggle_for_modifier_hotkeys() {
+        let mut config = Config {
+            engine: TranscriptionEngine::ElevenLabs,
+            ..Config::default()
+        };
+        config.hotkey.enabled = true;
+        config.hotkey.key = "SCROLLLOCK".to_string();
+        config.hotkey.modifiers.clear();
+        assert!(!config.streaming_requires_toggle_activation());
+
+        // Modifier as main key (e.g. Right Ctrl / Left Ctrl)
+        config.hotkey.key = "RIGHTCTRL".to_string();
+        assert!(config.streaming_requires_toggle_activation());
+
+        // Modifier chord (e.g. Ctrl+Space)
+        config.hotkey.key = "SPACE".to_string();
+        config.hotkey.modifiers = vec!["LEFTCTRL".to_string()];
+        assert!(config.streaming_requires_toggle_activation());
     }
 
     #[test]
