@@ -192,6 +192,11 @@ fallback_to_clipboard = true
 # output mode).
 # streaming_commit = "live"
 
+# Streaming engines: a file that shows the words heard so far, for an OSD or
+# status bar ("auto" = $XDG_RUNTIME_DIR/voxtype/live_text). Emptied when the
+# dictation is over.
+# streaming_preview_file = "auto"
+
 # Per-language XKB layout variants for multilingual dictation.
 # Use this with language arrays such as `language = ["en", "ru"]` when a
 # language needs a variant that should not apply to other languages.

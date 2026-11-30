@@ -229,6 +229,15 @@ impl StreamingSession {
         &self.partial
     }
 
+    /// Everything heard so far: the finalized text and the open partial,
+    /// without the word-boundary space the first delta carries. What the
+    /// streaming preview file shows.
+    pub fn live_text(&self) -> String {
+        format!("{}{}", self.finalized_text, self.partial)
+            .trim_start()
+            .to_string()
+    }
+
     /// All finalized text committed so far.
     pub fn finalized_text(&self) -> &str {
         &self.finalized_text
@@ -611,6 +620,19 @@ async fn try_ydotool_backspaces(count: usize) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn live_text_is_the_finalized_text_and_the_open_partial() {
+        let mut session = StreamingSession::new();
+        assert_eq!(session.live_text(), "");
+        session.observe_partial_delta(" Open blue");
+        assert_eq!(session.live_text(), "Open blue");
+        session.observe_partial_delta(" button.");
+        assert_eq!(session.live_text(), "Open blue button.");
+        session.commit_segment_silent("");
+        session.observe_partial_delta(" Then");
+        assert_eq!(session.live_text(), "Open blue button. Then");
+    }
     use async_trait::async_trait;
     use std::sync::Mutex;
 

@@ -171,6 +171,9 @@ pub fn load_config(path: Option<&Path>) -> Result<Config, VoxtypeError> {
             ),
         }
     }
+    if let Ok(path) = std::env::var("VOXTYPE_STREAMING_PREVIEW_FILE") {
+        config.output.streaming_preview_file = Some(path);
+    }
 
     // Dictation history
     if let Ok(value) = std::env::var("VOXTYPE_HISTORY_ENABLED") {

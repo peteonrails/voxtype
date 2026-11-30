@@ -2583,6 +2583,27 @@ Also available as `--streaming-commit on_stop` (and `--streaming-commit live` to
 
 The hotkey advice in `voxtype configure`, and the Advanced section's switch from push-to-talk to toggle on a save with Streaming on, read the config file only, so `on_stop` set with `--streaming-commit` or `VOXTYPE_STREAMING_COMMIT` is not seen there.
 
+### streaming_preview_file
+
+**Type:** String (a path, or `"auto"`)
+**Default:** unset (off)
+**Required:** No
+**Applies to:** Streaming engines
+
+A file that shows what a streaming session has heard so far: the finalized text and the words still open, rewritten as they arrive. It is for an OSD or status bar that shows the live words, most useful with [`streaming_commit = "on_stop"`](#streaming_commit), where nothing is typed until you stop.
+
+Each write replaces the file atomically (a sibling `.tmp` file, then a rename), so a reader never sees half a transcript, and writes are limited to 20 per second, with the newest text always written. A new session empties the file. At stop it keeps the whole transcript while the dictation is processed and delivered, and it is emptied when the dictation is over, whether it was delivered, cancelled or failed. `"auto"` is `$XDG_RUNTIME_DIR/voxtype/live_text`; `""`, `"off"`, `"none"`, `"disabled"` and `"false"` turn it off.
+
+The file holds your dictated words, so keep it somewhere only you can read: `"auto"` is in your runtime directory.
+
+```toml
+[output]
+streaming_commit = "on_stop"
+streaming_preview_file = "auto"
+```
+
+Also available as `--streaming-preview-file auto`, `VOXTYPE_STREAMING_PREVIEW_FILE=auto`, or `voxtype config set output.streaming_preview_file auto`.
+
 ### driver_order
 
 **Type:** Array of strings
@@ -5463,6 +5484,7 @@ Any config file setting can be overridden via environment variable. These are ap
 | `VOXTYPE_FALLBACK_TO_CLIPBOARD` | bool | `output.fallback_to_clipboard` |
 | `VOXTYPE_KEEP_UNDELIVERED_TEXT` | bool | `output.keep_undelivered_text` |
 | `VOXTYPE_STREAMING_COMMIT` | `live` or `on_stop` | `output.streaming_commit` |
+| `VOXTYPE_STREAMING_PREVIEW_FILE` | path or `auto` | `output.streaming_preview_file` |
 | `VOXTYPE_PASTE_KEYS` | string | `output.paste_keys` |
 | `VOXTYPE_PASTE_KEYS_TERMINAL` | string | `output.paste_keys_terminal` |
 | `VOXTYPE_DOTOOL_XKB_LAYOUT` | string | `output.dotool_xkb_layout` |

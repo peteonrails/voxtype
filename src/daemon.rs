@@ -1254,6 +1254,11 @@ pub struct Daemon {
     /// streaming session is draining server-side after the mic stopped.
     /// Aborted in `end_streaming`.
     streaming_drain_pump: Option<tokio::task::JoinHandle<()>>,
+    /// The running streaming session's `[output] streaming_preview_file`.
+    /// Dropped (after a last flush) when the session ends; the file itself
+    /// is emptied when the daemon goes idle, so it stays up while an
+    /// `on_stop` transcript is post-processed and delivered.
+    streaming_preview: Option<crate::output::preview::PreviewFile>,
     /// Complete capture retained for a streaming session. AudioCapture keeps
     /// this independently of the backend tap so a failed stream can fall back
     /// to ordinary batch transcription.
@@ -1610,6 +1615,7 @@ impl Daemon {
             dead_input_rx: None,
             is_external_trigger: false,
             streaming_drain_pump: None,
+            streaming_preview: None,
             streaming_recovery_audio: Vec::new(),
             streaming_stop_deadline: None,
             streaming_recovery_file_output_path: None,
@@ -1947,6 +1953,9 @@ impl Daemon {
                 set_osd_suppressed(suppressed);
             }
             "idle" | "stopped" => {
+                if let Some(path) = self.config.output.resolve_streaming_preview_file() {
+                    crate::output::preview::clear_file(&path);
+                }
                 self.history_commit();
                 set_osd_suppressed(false);
                 if self.state_file_path.is_some() {
@@ -2423,6 +2432,11 @@ impl Daemon {
             file_output_path,
         };
         self.update_state("streaming");
+        self.streaming_preview = self
+            .config
+            .output
+            .resolve_streaming_preview_file()
+            .map(crate::output::preview::PreviewFile::new);
         self.begin_osd_session(state);
         self.active_transcriber = Some(transcriber);
         self.history_note(|pending| pending.transcribing(0));
@@ -2688,6 +2702,14 @@ impl Daemon {
                 ..
             }
         );
+        let text_event = matches!(
+            event,
+            Some(
+                StreamingEvent::Partial { .. }
+                    | StreamingEvent::Final { .. }
+                    | StreamingEvent::Replace { .. }
+            )
+        );
         // Without a chain (a buffered session, or one a stop disowned), the
         // `else` branches hold raw text; `end_streaming` hands it to the batch
         // result path.
@@ -2831,6 +2853,13 @@ impl Daemon {
                 .await;
             }
         }
+        if text_event {
+            if let (Some(preview), Some(session)) =
+                (self.streaming_preview.as_mut(), streaming_session.as_ref())
+            {
+                preview.update(&session.live_text());
+            }
+        }
     }
 
     /// Stop the microphone for a streaming session and arm the stop
@@ -2891,6 +2920,11 @@ impl Daemon {
         streaming_chain: &mut Option<Vec<Box<dyn TextOutput>>>,
         reason: StreamingEndReason,
     ) {
+        // The last words land before the session goes; the file is emptied
+        // when the dictation is over (see update_state).
+        if let Some(mut preview) = self.streaming_preview.take() {
+            preview.flush();
+        }
         self.stop_streaming_capture(audio_capture).await;
         if let Some(handle) = streaming_handle.take() {
             let _ = handle.cancel.send(());
@@ -3367,6 +3401,7 @@ impl Daemon {
         streaming_chain: &mut Option<Vec<Box<dyn TextOutput>>>,
         outcome: osd::session::OutcomeKind,
     ) {
+        self.streaming_preview = None;
         if let Some(handle) = streaming_handle.take() {
             let _ = handle.cancel.send(());
             handle.task.abort();
@@ -7149,7 +7184,24 @@ impl Daemon {
 
         loop {
             self.apply_pending_language(state.is_idle());
+            let preview_deadline = self
+                .streaming_preview
+                .as_ref()
+                .and_then(crate::output::preview::PreviewFile::flush_deadline);
             tokio::select! {
+                // A throttled streaming preview update, once its interval
+                // has passed, so the newest words always land.
+                _ = async {
+                    match preview_deadline {
+                        Some(at) => tokio::time::sleep_until(at.into()).await,
+                        None => std::future::pending().await,
+                    }
+                }, if preview_deadline.is_some() => {
+                    if let Some(preview) = self.streaming_preview.as_mut() {
+                        preview.flush();
+                    }
+                }
+
                 Some(language) = async {
                     #[cfg(target_os = "linux")]
                     if let Some(tray) = &mut self.tray { return tray.next_language().await; }
@@ -11168,6 +11220,76 @@ while True:
             );
             assert_eq!(outputs.live.all(), Vec::<String>::new());
             assert_eq!(outputs.delivered.all(), Vec::<String>::new());
+        }
+
+        /// `[output] streaming_preview_file`: the file shows what the session
+        /// has heard while nothing is typed, keeps the whole transcript while
+        /// it is processed and delivered, and is emptied once the dictation
+        /// is over.
+        #[tokio::test]
+        async fn the_preview_file_follows_the_session_until_delivery() {
+            if !in_scratch_runtime("the_preview_file_follows_the_session_until_delivery") {
+                return;
+            }
+            let dir = TempDir::new().unwrap();
+            let path = dir.path().join("live_text");
+            fs::write(&path, "left over").unwrap();
+            let mut config = config(true);
+            config.output.streaming_preview_file = Some(path.display().to_string());
+            let outputs = Outputs::default();
+            let mut daemon = daemon(config, &outputs);
+            let read = || fs::read_to_string(&path).unwrap();
+
+            let mut s = Session::start(&mut daemon).await;
+            assert_eq!(read(), "", "a new session empties the file");
+            s.event(&mut daemon, partial("Hello")).await;
+            assert_eq!(read(), "Hello");
+            s.event(&mut daemon, final_(" world.")).await;
+            s.stop(&mut daemon).await;
+            s.event(&mut daemon, StreamingEvent::Ended).await;
+            assert_eq!(read(), "Hello world.", "kept while it is delivered");
+            assert_eq!(outputs.delivered.all(), Vec::<String>::new());
+
+            let task = daemon.transcription_task.take().expect("delivery");
+            daemon
+                .handle_transcription_result(&mut s.state, task.await)
+                .await;
+            assert!(s.state.is_idle());
+            assert_eq!(
+                outputs.delivered.all(),
+                vec!["POST:Hello world.".to_string()]
+            );
+            assert_eq!(read(), "");
+        }
+
+        /// A cancelled session leaves an empty preview file.
+        #[tokio::test]
+        async fn cancel_empties_the_preview_file() {
+            if !in_scratch_runtime("cancel_empties_the_preview_file") {
+                return;
+            }
+            let dir = TempDir::new().unwrap();
+            let path = dir.path().join("live_text");
+            let mut config = config(true);
+            config.output.streaming_preview_file = Some(path.display().to_string());
+            let outputs = Outputs::default();
+            let mut daemon = daemon(config, &outputs);
+            let mut s = Session::start(&mut daemon).await;
+            s.event(&mut daemon, partial(" Hello")).await;
+            assert_eq!(fs::read_to_string(&path).unwrap(), "Hello");
+            daemon
+                .cancel_requested_session(
+                    &mut s.state,
+                    &mut s.capture,
+                    &mut s.handle,
+                    &mut s.session,
+                    &mut s.chain,
+                    &mut None,
+                )
+                .await;
+            assert!(s.state.is_idle());
+            assert_eq!(fs::read_to_string(&path).unwrap(), "");
+            assert!(daemon.streaming_preview.is_none());
         }
 
         /// The startup warning that post-processing does not run while

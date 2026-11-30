@@ -79,6 +79,9 @@ pub(crate) fn apply_cli_overrides(config: &mut config::Config, cli: &Cli) -> Opt
     {
         config.output.streaming_commit = commit;
     }
+    if let Some(path) = &cli.streaming_preview_file {
+        config.output.streaming_preview_file = Some(path.clone());
+    }
 
     let history = config::HistoryOverrides {
         enabled: cli.history,

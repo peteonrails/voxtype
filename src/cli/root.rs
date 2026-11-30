@@ -137,6 +137,12 @@ pub struct Cli {
     )]
     pub streaming_commit: Option<String>,
 
+    /// Mirror what a streaming session has heard so far to this file, for an
+    /// OSD or status bar; "auto" is $XDG_RUNTIME_DIR/voxtype/live_text (or
+    /// use VOXTYPE_STREAMING_PREVIEW_FILE env var)
+    #[arg(long, value_name = "PATH", help_heading = "Streaming")]
+    pub streaming_preview_file: Option<String>,
+
     /// GGUF checkpoint path for the shared native engine
     #[arg(
         long,
