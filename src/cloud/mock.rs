@@ -86,6 +86,22 @@ impl State {
         self.next += 1;
         format!("{prefix}{:0>40}", self.next)
     }
+
+    /// A trial key the way the service issues them: `vxtrial1_`, the
+    /// account's 32 hex characters, `_`, a 43-character secret. 85 in all.
+    fn mint_trial_key(&mut self) -> String {
+        self.next += 1;
+        format!("vxtrial1_{:032x}_{:A>43}", self.next, self.next)
+    }
+
+    /// Provision an account key (`vxk2_<account id>_<secret>`) bound to
+    /// `device`, the way an operator does for a paying account.
+    pub fn provision_account_key(&mut self, device: &str) -> String {
+        self.next += 1;
+        let key = format!("vxk2_acct{:0>12}_{:B>43}", self.next, self.next);
+        self.keys.insert(key.clone(), (device.to_string(), false));
+        key
+    }
 }
 
 pub struct MockCloud {
@@ -212,7 +228,7 @@ fn route(
             if device.len() != 64 || !device.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
                 return error(400, "invalid_device_id");
             }
-            let key = state.mint("vxtrial1_");
+            let key = state.mint_trial_key();
             state.keys.insert(key.clone(), (device, false));
             let token = state.mint("vxt1.");
             let expires_at = now() + state.token_ttl;

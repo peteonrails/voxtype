@@ -85,6 +85,11 @@ pub fn check_endpoint_allowed(config: &VoxtypeCloudConfig) -> Result<(), CloudEr
     )))
 }
 
+/// How a free-tier key starts: `vxtrial1_<account>_<secret>`. Account keys
+/// (`vxk2_<account>_<secret>`) and any other shape are the user's, never
+/// replaced by a new trial. Nothing else about a key's shape is assumed.
+pub const TRIAL_KEY_PREFIX: &str = "vxtrial1_";
+
 /// The longest Retry-After a recording waits out before trying once more.
 pub const SHORT_RETRY_SECS: u64 = 5;
 
@@ -188,7 +193,7 @@ impl Session {
                 // Only a trial key in the file voxtype wrote may be replaced;
                 // a key the user put in place is theirs to fix.
                 Err(CloudError::Unauthorized)
-                    if key.expose().starts_with("vxtrial1_")
+                    if key.expose().starts_with(TRIAL_KEY_PREFIX)
                         && key.source.user_file() == Some(destination) =>
                 {
                     tracing::info!(

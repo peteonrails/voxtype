@@ -66,7 +66,9 @@ fn a_trial_starts_with_the_device_id_alone_and_dictation_follows() {
 
     // The key is private and where the resolver looks; the token is cached privately.
     let key = std::fs::read_to_string(f.key_path()).unwrap();
-    assert!(key.starts_with("vxtrial1_"));
+    let key = key.trim_end();
+    assert!(key.starts_with("vxtrial1_"), "{key}");
+    assert_eq!(key.len(), 85, "the service's trial key shape: {key}");
     assert_eq!(
         std::fs::metadata(f.key_path())
             .unwrap()
@@ -434,4 +436,34 @@ fn full_signups_for_today_write_nothing() {
     let err = f.trial().unwrap_err();
     assert_eq!(err, CloudError::TrialCapacity);
     assert!(!f.key_path().exists());
+}
+
+/// Provisioned account keys (`vxk2_<account>_<secret>`) work like trial
+/// keys, never leak through Debug, and are never swapped for a trial key.
+#[test]
+fn an_account_key_is_used_but_never_replaced_by_a_trial() {
+    let f = Fixture::new();
+    let key = f.cloud.state().provision_account_key(DEVICE);
+    store::write_private(&f.key_path(), format!("{key}\n").as_bytes()).unwrap();
+
+    let session = f.session();
+    let resolved = session.license().unwrap();
+    assert_eq!(resolved.expose(), key);
+    let shown = format!("{resolved:?}");
+    assert!(!shown.contains(&key) && !shown.contains("vxk2_"), "{shown}");
+    assert_eq!(
+        session.transcribe(&speech()).unwrap(),
+        "hello from the cloud"
+    );
+
+    // Revoked: the trial flow reports it rather than registering a trial
+    // over the account's key, even in the file voxtype writes.
+    f.cloud.state().revoke_everything();
+    assert_eq!(f.trial().unwrap_err(), CloudError::Unauthorized);
+    assert_eq!(f.cloud.state().count("POST /v1/trial/devices"), 0);
+    assert_eq!(
+        std::fs::read_to_string(f.key_path()).unwrap().trim_end(),
+        key,
+        "the account key is left in place"
+    );
 }

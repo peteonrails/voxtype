@@ -773,14 +773,24 @@ mod tests {
 
     #[test]
     fn debug_hides_credentials() {
-        let grant = TrialGrant {
-            license_key: "vxtrial1_SECRET".into(),
-            token: "vxt1.SECRET".into(),
-            expires_at: 1,
-            model: None,
-            monthly_audio_seconds: None,
-        };
-        assert!(!format!("{grant:?}").contains("SECRET"));
+        // Both key shapes: trial keys and provisioned account keys, which
+        // name their account before the secret.
+        for license_key in [
+            "vxtrial1_0123456789abcdef0123456789abcdef_SECRET",
+            "vxk2_acct-42_SECRET",
+        ] {
+            let grant = TrialGrant {
+                license_key: license_key.into(),
+                token: "vxt1.SECRET".into(),
+                expires_at: 1,
+                model: None,
+                monthly_audio_seconds: None,
+            };
+            let shown = format!("{grant:?}");
+            assert!(!shown.contains("SECRET"), "{shown}");
+            assert!(!shown.contains("acct-42"), "{shown}");
+            assert!(!shown.contains("0123456789abcdef"), "{shown}");
+        }
         let token = IssuedToken {
             token: "vxt1.SECRET".into(),
             expires_at: 1,
