@@ -146,6 +146,9 @@ struct StatusReport {
     device: Result<String, String>,
     license_key: Result<String, String>,
     token_expires_at: Option<u64>,
+    /// Whether the cached token had not yet expired when status ran; `null`
+    /// without one. An expired token is renewed on the next dictation.
+    token_valid: Option<bool>,
     upload_format: String,
     ffmpeg: bool,
     bridge: bool,
@@ -178,6 +181,7 @@ fn status(cloud_config: &config::VoxtypeCloudConfig, online: bool) -> StatusRepo
         device: device::device_id().map_err(|e| e.to_string()),
         license_key: license.map(|key| key.source.to_string()),
         token_expires_at,
+        token_valid: token_expires_at.map(|at| at > unix_now()),
         upload_format: format!("{:?}", cloud_config.upload_format).to_lowercase(),
         ffmpeg: cloud::opus::find_ffmpeg().is_some(),
         bridge: cloud_config.bridge,
@@ -198,15 +202,10 @@ fn print_status(report: &StatusReport) {
         Ok(source) => println!("License key:  from {source}"),
         Err(e) => println!("License key:  {e}"),
     }
-    match report.token_expires_at {
-        Some(at) => println!(
-            "Token:        cached, valid until {}",
-            chrono::DateTime::from_timestamp(at as i64, 0)
-                .map(|t| t.with_timezone(&chrono::Local).format("%H:%M").to_string())
-                .unwrap_or_else(|| at.to_string())
-        ),
-        None => println!("Token:        none cached (one is fetched on the next dictation)"),
-    }
+    println!(
+        "Token:        {}",
+        token_summary(report.token_expires_at, unix_now())
+    );
     let format = if report.upload_format == "opus" && !report.ffmpeg {
         "opus requested, ffmpeg missing: sending WAV".to_string()
     } else {
@@ -239,6 +238,40 @@ fn print_status(report: &StatusReport) {
     }
 }
 
+fn unix_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+/// What `cloud status` says about the cached token at `now`. A token from
+/// before a suspend or a long idle stays in the cache past its expiry; it
+/// is shown as expired, not valid, because the next dictation renews it.
+fn token_summary(expires_at: Option<u64>, now: u64) -> String {
+    let Some(at) = expires_at else {
+        return "none cached (one is fetched on the next dictation)".to_string();
+    };
+    let when = local_time(at, now);
+    if at > now {
+        format!("cached, valid until {when}")
+    } else {
+        format!("cached, expired at {when} (renewed on the next dictation)")
+    }
+}
+
+/// `at` as a local time, with the date when it is not on the day of `now`.
+fn local_time(at: u64, now: u64) -> String {
+    let local = |secs: u64| {
+        chrono::DateTime::from_timestamp(secs as i64, 0).map(|t| t.with_timezone(&chrono::Local))
+    };
+    match (local(at), local(now)) {
+        (Some(t), Some(n)) if t.date_naive() == n.date_naive() => t.format("%H:%M").to_string(),
+        (Some(t), _) => t.format("%Y-%m-%d %H:%M").to_string(),
+        _ => at.to_string(),
+    }
+}
+
 /// Wrap prose at 76 columns for the terminal.
 fn textwrap(text: &str) -> String {
     let mut out = String::new();
@@ -255,4 +288,40 @@ fn textwrap(text: &str) -> String {
         line += word.len();
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const NOW: u64 = 1_800_000_000;
+
+    #[test]
+    fn a_live_token_is_valid_until_its_expiry() {
+        let line = token_summary(Some(NOW + 600), NOW);
+        assert!(line.starts_with("cached, valid until "), "{line}");
+    }
+
+    #[test]
+    fn an_expired_token_is_shown_as_expired() {
+        for at in [NOW, NOW - 1, NOW - 3 * 86_400] {
+            let line = token_summary(Some(at), NOW);
+            assert!(line.starts_with("cached, expired at "), "{line}");
+            assert!(!line.contains("valid"), "{line}");
+        }
+    }
+
+    #[test]
+    fn an_expiry_on_another_day_carries_its_date() {
+        let line = token_summary(Some(NOW - 3 * 86_400), NOW);
+        assert!(line.contains('-'), "expected a date in {line}");
+    }
+
+    #[test]
+    fn no_token_says_one_is_fetched() {
+        assert_eq!(
+            token_summary(None, NOW),
+            "none cached (one is fetched on the next dictation)"
+        );
+    }
 }
