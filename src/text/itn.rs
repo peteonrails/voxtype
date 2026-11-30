@@ -360,6 +360,22 @@ mod tests {
         }
     }
 
+    /// SenseVoice through the GGUF worker applies its own ITN (transcribe.cpp
+    /// 0.5 turned it on by default), so its text arrives cased, punctuated
+    /// and with numbers already written as digits. Running ours on top must
+    /// leave it as the engine wrote it.
+    #[test]
+    fn sensevoice_itn_output_is_untouched() {
+        for s in [
+            "And so my fellow Americans ask not what your country can do for you, ask what you can do for your country.",
+            "However, due to the slow communication channels, styles in the West could lag behind by 25 to 30 years.",
+            "开饭时间早上9点至下午5点。",
+            "うちの中学は弁当制で持っていきない場合は50円の学校販売のパンを買う。",
+        ] {
+            assert_eq!(apply(s), s, "must not rewrite: {s}");
+        }
+    }
+
     #[test]
     fn hyphenated_currency_converts() {
         assert_eq!(apply("Twenty-five dollars a month."), "$25 a month.");

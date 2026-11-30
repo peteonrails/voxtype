@@ -66,6 +66,11 @@ jobs:
       - name: cargo clippy -- -D warnings
         run: cargo clippy --all-targets --no-deps -- -D warnings
 
+      # The worker is its own workspace crate, so the step above never
+      # lints it.
+      - name: cargo clippy (GGUF worker)
+        run: cargo clippy -p voxtype-gguf-worker --all-targets --no-deps -- -D warnings
+
   # Release binaries ship the ONNX engines and the native OSD, which the
   # default feature set never compiles, so lints there went unseen. Separate
   # job so it runs alongside the default clippy instead of after it. ort
@@ -135,6 +140,12 @@ jobs:
       - name: cargo test
         # The GGUF client every release binary ships, not transcribe.cpp itself.
         run: cargo test --features gguf,cohere-gguf,parakeet-gguf
+
+      # The worker is its own workspace crate, so `cargo test` above never
+      # runs its tests. They build transcribe.cpp (CPU only) and must not link
+      # voxtype: crates/gguf-worker/protocol/README.md says why.
+      - name: cargo test (GGUF worker)
+        run: cargo test -p voxtype-gguf-worker
 
       - name: GGUF worker executable-routing regressions
         run: |
