@@ -62,13 +62,18 @@ one allowance. The device ID is:
 
 - an HMAC-SHA256 of this machine's ID (`/etc/machine-id`) under a fixed
   voxtype key, the same idea as systemd's app-specific machine IDs;
-- stable on this computer, and different from the ID any other application
-  derives;
+- stable on this computer;
 - impossible to turn back into the machine ID;
 - free of any hostname, user name or hardware serial number.
 
 It is sent only to Voxtype Cloud: when the free tier starts and when voxtype
 renews its access token. The raw machine ID never leaves this computer.
+
+The device ID is not a secret. `/etc/machine-id` is readable by every user
+and app on the computer, and the voxtype key is public, so anything running
+here can compute the same ID. Computers cloned from one image (a VM template
+or a golden cloud image) share a machine ID, and so share one device ID and
+one free-tier allowance, until each one's `/etc/machine-id` is reset.
 
 ```bash
 voxtype cloud device-id        # print it, with this explanation

@@ -2,10 +2,12 @@
 //!
 //! It is HMAC-SHA256 of this machine's ID (`/etc/machine-id`) under a fixed
 //! voxtype key, the same idea as systemd's
-//! `sd_id128_get_machine_app_specific`. It is stable on one machine, cannot
-//! be turned back into the machine ID, and cannot be linked to the ID any
-//! other application derives. It holds no hostname, user name or hardware
-//! serial. The raw machine ID never leaves this machine.
+//! `sd_id128_get_machine_app_specific`. It is stable on one machine and
+//! cannot be turned back into the machine ID. It is not a secret: the key is
+//! public and `/etc/machine-id` is readable by every local user, so anything
+//! on this machine can compute it, and machines cloned from one image share
+//! it until their machine ID is reset. It holds no hostname, user name or
+//! hardware serial. The raw machine ID never leaves this machine.
 
 use sha2::{Digest, Sha256};
 use std::path::Path;
@@ -22,10 +24,10 @@ pub const MACHINE_ID_PATHS: [&str; 2] = ["/etc/machine-id", "/var/lib/dbus/machi
 /// what `voxtype doctor` and `voxtype cloud status` repeat.
 pub const DEVICE_ID_DISCLOSURE: &str =
     "Voxtype Cloud's free tier is tied to this computer by a device ID. \
-It is a one-way hash of this machine's ID (/etc/machine-id) made for voxtype alone: \
-it contains no hostname, user name or hardware serial number, cannot be turned back \
-into the machine ID, and cannot be matched with IDs other apps use. It is sent only \
-to Voxtype Cloud, when the free tier starts and when voxtype renews its access.";
+It is a one-way hash of this machine's ID (/etc/machine-id) made only for voxtype: \
+it contains no hostname, user name or hardware serial number and cannot be turned back \
+into the machine ID. It is sent only to Voxtype Cloud, when the free tier starts and \
+when voxtype renews its access.";
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum DeviceIdError {
@@ -207,5 +209,8 @@ mod tests {
         ] {
             assert!(DEVICE_ID_DISCLOSURE.contains(needle), "{needle}");
         }
+        // Anything that can read /etc/machine-id can compute it, so the
+        // disclosure must not promise it cannot be matched.
+        assert!(!DEVICE_ID_DISCLOSURE.contains("cannot be matched"));
     }
 }

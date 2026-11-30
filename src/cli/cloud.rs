@@ -4,10 +4,10 @@ use clap::Subcommand;
 
 pub const CLOUD_AFTER_HELP: &str = "\
 The free tier needs no account or key: 160 minutes of audio a month and
-at most 60 a day, meetings included. Voxtype Cloud keeps no recordings and no transcripts.
-The free tier is tied to this computer by a device ID: a one-way hash of
-/etc/machine-id made for voxtype alone, with no hostname, user name or
-hardware serial in it. `voxtype cloud device-id` prints it.
+at most 60 a day, meetings included. Voxtype Cloud keeps no recordings
+and no transcripts. The free tier is tied to this computer by a device ID:
+a one-way hash of /etc/machine-id made only for voxtype, with no hostname,
+user name or hardware serial in it. `voxtype cloud device-id` prints it.
 
 EXAMPLES:
   voxtype cloud trial                  Start the free tier and dictate through it

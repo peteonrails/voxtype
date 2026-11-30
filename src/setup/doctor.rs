@@ -222,8 +222,8 @@ pub fn voxtype_cloud_checks(config: &Config) -> Vec<Check> {
         Ok(id) => checks.push(Check::ok(
             "cloud.device_id",
             format!(
-                "Voxtype Cloud device ID {}...: a one-way hash of /etc/machine-id made for voxtype \
-                 alone, with no hostname, user name or hardware serial (`voxtype cloud device-id`)",
+                "Voxtype Cloud device ID {}...: a one-way hash of /etc/machine-id made only for \
+                 voxtype, with no hostname, user name or hardware serial (`voxtype cloud device-id`)",
                 crate::cloud::device::short(&id)
             ),
         )),
@@ -2448,7 +2448,11 @@ mod tests {
         assert_eq!(missing.severity, Severity::Error);
         assert!(missing.fix.unwrap().contains("voxtype cloud trial"));
 
-        std::fs::write(&key, "vxtrial1_0123456789abcdef0123456789abcdef\n").unwrap();
+        std::fs::write(
+            &key,
+            "vxtrial1_0123456789abcdef0123456789abcdef_k3y5ecretk3y5ecretk3y5ecretk3y5ecretk3y5ecr\n",
+        )
+        .unwrap();
         std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o600)).unwrap();
         assert_eq!(
             find(&voxtype_cloud_checks(&config), "cloud.license_key").severity,

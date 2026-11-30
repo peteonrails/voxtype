@@ -1548,7 +1548,7 @@ voxtype cloud status --online                             # minutes used and lef
 
 Audio is sent to Voxtype Cloud, transcribed and discarded: the service keeps
 no recordings and no transcripts. The free tier is tied to this computer by a
-device ID, a one-way hash of `/etc/machine-id` made for voxtype alone, with no
+device ID, a one-way hash of `/etc/machine-id` made only for voxtype, with no
 hostname, user name or hardware serial in it. `voxtype cloud device-id`
 prints it and explains what it is made from.
 
