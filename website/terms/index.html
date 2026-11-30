@@ -127,13 +127,14 @@
                     <p>The free tier needs no account and no payment. Today it includes:</p>
                     <ul>
                         <li><strong>160 minutes of audio a month per device</strong>, about 20,000 words of dictation. Meetings transcribed through the cloud count against the same minutes.</li>
+                        <li><strong>At most 60 minutes of audio per device per day</strong>, within the monthly minutes. The day runs in UTC, and voxtype tells you when it resets.</li>
                         <li>Recordings of up to 5 minutes each. Voxtype splits meetings into smaller pieces and removes the silence from each audio source before uploading, so a meeting counts close to its spoken time.</li>
-                        <li>Short-term limits on how much audio and how many requests a device can send in an hour, and one request at a time.</li>
+                        <li>Short-term limits on how much audio and how many requests a device can send in an hour, and on how many requests it can have running at once.</li>
                         <li>Two models: Whisper large-v3-turbo, the default, for about 100 languages detected automatically, and GigaAM-v4 for English and Russian.</li>
                     </ul>
                     <p>The month runs from the first day of each calendar month, in UTC. When a device uses its allowance, Voxtype Cloud stops accepting its audio until the next month and voxtype tells you when it resets. You are never charged for the free tier.</p>
-                    <p>Usage is measured from the length of the audio we receive. A recording counts when we accept it, including when transcription then fails, because we may already have paid for the attempt. Run <code>voxtype cloud status --online</code> to see what you have used and what is left.</p>
-                    <p>The free tier is offered as is and at our discretion. We may change its allowance, limits or models, or end it, at any time. We will try to announce changes on the <a href="../news/">news page</a> in advance, but we may have to act immediately to deal with abuse or costs. The whole service also has daily capacity limits, so a request can be refused when the service is busy, even if your device has allowance left.</p>
+                    <p>Usage is measured from the length of the audio we receive, with a minimum of 3 seconds per recording. A recording counts when we accept it, including when transcription then fails, because we may already have paid for the attempt. Run <code>voxtype cloud status --online</code> to see what you have used and what is left.</p>
+                    <p>The free tier is offered as is and at our discretion. We may change its allowance, limits or models, or end it, at any time. We will try to announce changes on the <a href="../news/">news page</a> in advance, but we may have to act immediately to deal with abuse or costs. The whole service also has daily capacity limits, so a request can be refused when the service is busy, even if your device has allowance left. New free-tier sign-ups are limited per day across the whole service: when that limit is reached, new computers cannot start the free tier until the next UTC day, while computers that already have it keep working.</p>
                 </div>
             </article>
 
