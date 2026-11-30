@@ -105,6 +105,8 @@ A license key can also come from:
 ```
 
 Every key can be set with `voxtype config set voxtype-cloud.<key> <value>`.
+`VOXTYPE_CLOUD_ENDPOINT`, `VOXTYPE_CLOUD_MODEL` and `VOXTYPE_CLOUD_LANGUAGE`
+override `endpoint`, `model` and `language` without editing the file.
 
 Recordings are uploaded as Ogg-Opus, about a tenth the size of WAV, when
 `ffmpeg` is installed, and as WAV otherwise.

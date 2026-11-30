@@ -2424,7 +2424,10 @@ for the free tier, the device ID it is tied to, and troubleshooting.
 | `timeout_secs` | Integer | `60` | Seconds to wait for one request (5 to 600). |
 
 Every option can be set with `voxtype config set voxtype-cloud.<option>
-<value>`. The license key can also come from `VOXTYPE_CLOUD_LICENSE_KEY` or
+<value>`. `VOXTYPE_CLOUD_ENDPOINT`, `VOXTYPE_CLOUD_MODEL` and
+`VOXTYPE_CLOUD_LANGUAGE` override `endpoint`, `model` and `language` for
+one run, for example `VOXTYPE_CLOUD_MODEL=gigaam-v4 voxtype transcribe
+note.wav`. The license key can also come from `VOXTYPE_CLOUD_LICENSE_KEY` or
 the systemd credential `voxtype-cloud-license-key`, which win over the file
 in the same order as other [cloud engine API keys](#cloud-engine-api-keys).
 
