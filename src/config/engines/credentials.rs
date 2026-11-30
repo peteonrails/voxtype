@@ -20,6 +20,7 @@
 //! the key here, so they agree about whether one is set and where it came
 //! from. Nothing here ever logs or formats the key itself.
 
+use std::env::VarError;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
@@ -135,7 +136,7 @@ impl KeySpec {
     /// Find the key in the order the module documents. `key_file` is the
     /// engine's `api_key_file` setting.
     pub fn resolve(&self, key_file: Option<&str>) -> Result<ApiKey, KeyError> {
-        self.resolve_with(key_file, process_env)
+        self.resolve_with_env(key_file, |var| std::env::var(var))
     }
 
     /// [`Self::resolve`] with the environment supplied by the caller, so
@@ -145,6 +146,18 @@ impl KeySpec {
         &self,
         key_file: Option<&str>,
         env: impl Fn(&str) -> Option<String>,
+    ) -> Result<ApiKey, KeyError> {
+        self.resolve_with_env(key_file, |var| env(var).ok_or(VarError::NotPresent))
+    }
+
+    /// Like [`Self::resolve_with`], preserving [`VarError::NotUnicode`] so a
+    /// malformed higher-priority environment variable fails with an error
+    /// naming only the variable rather than falling through to a lower-priority
+    /// source.
+    pub fn resolve_with_env(
+        &self,
+        key_file: Option<&str>,
+        env: impl Fn(&str) -> Result<String, VarError>,
     ) -> Result<ApiKey, KeyError> {
         let key = self.find(key_file, &env)?;
         // Every provider sends the key in a header, and a key is visible
@@ -162,30 +175,40 @@ impl KeySpec {
     fn find(
         &self,
         key_file: Option<&str>,
-        env: &impl Fn(&str) -> Option<String>,
+        env: &impl Fn(&str) -> Result<String, VarError>,
     ) -> Result<ApiKey, KeyError> {
         for var in self.env_vars {
-            if let Some(value) = env(var) {
-                let key = value.trim();
-                if !key.is_empty() {
-                    return Ok(ApiKey {
-                        key: key.to_string(),
-                        source: KeySource::Env(var),
+            match env(var) {
+                Ok(value) => {
+                    let key = value.trim();
+                    if !key.is_empty() {
+                        return Ok(ApiKey {
+                            key: key.to_string(),
+                            source: KeySource::Env(var),
+                        });
+                    }
+                }
+                Err(VarError::NotPresent) => {}
+                Err(VarError::NotUnicode(_)) => {
+                    return Err(KeyError::Unsendable {
+                        provider: self.provider,
+                        from: KeySource::Env(var),
                     });
                 }
             }
         }
-        if let Some(path) = configured_path_with(key_file, env) {
+        let env_opt = |var: &str| env(var).ok();
+        if let Some(path) = configured_path_with(key_file, &env_opt) {
             return self.read_file(path.clone(), KeySource::File(path));
         }
-        if let Some(path) = self.credential_path(env) {
+        if let Some(path) = self.credential_path(&env_opt) {
             if let Some(key) =
                 self.try_read_optional_file(path.clone(), KeySource::Credential(path))?
             {
                 return Ok(key);
             }
         }
-        let default_file = self.default_path(env);
+        let default_file = self.default_path(&env_opt);
         if let Some(path) = default_file.clone() {
             if let Some(key) =
                 self.try_read_optional_file(path.clone(), KeySource::Default(path))?
@@ -890,6 +913,47 @@ mod tests {
         assert!(
             matches!(err, KeyError::File { ref reason, .. } if reason.contains("exceeds")),
             "got {err:?}"
+        );
+    }
+
+    #[test]
+    fn non_unicode_env_var_fails_instead_of_falling_back() {
+        let s = Scratch::new();
+        let default_path = s.dir.path().join("xdg/voxtype/keys/example");
+        std::fs::create_dir_all(default_path.parent().unwrap()).unwrap();
+        std::fs::write(&default_path, "default-key").unwrap();
+        let xdg = s.dir.path().join("xdg").to_str().unwrap().to_string();
+
+        // With a lower-priority key present, NotUnicode still fails naming only the var.
+        let err = SPEC
+            .resolve_with_env(None, |var| match var {
+                "VOXTYPE_EXAMPLE_API_KEY" => Err(VarError::NotUnicode("bad".into())),
+                "EXAMPLE_API_KEY" => Ok("lower-priority-key".into()),
+                "XDG_CONFIG_HOME" => Ok(xdg.clone()),
+                _ => Err(VarError::NotPresent),
+            })
+            .unwrap_err();
+        assert_eq!(
+            err,
+            KeyError::Unsendable {
+                provider: SPEC.provider,
+                from: KeySource::Env("VOXTYPE_EXAMPLE_API_KEY"),
+            }
+        );
+
+        // Without any lower-priority key, NotUnicode still reports the variable.
+        let err = SPEC
+            .resolve_with_env(None, |var| match var {
+                "EXAMPLE_API_KEY" => Err(VarError::NotUnicode("bad".into())),
+                _ => Err(VarError::NotPresent),
+            })
+            .unwrap_err();
+        assert_eq!(
+            err,
+            KeyError::Unsendable {
+                provider: SPEC.provider,
+                from: KeySource::Env("EXAMPLE_API_KEY"),
+            }
         );
     }
 }
