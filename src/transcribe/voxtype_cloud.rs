@@ -71,6 +71,12 @@ impl Transcriber for VoxtypeCloudTranscriber {
         Ok(text)
     }
 
+    /// Meetings count against the monthly allowance by the audio uploaded,
+    /// so they send only the speech.
+    fn send_speech_only(&self) -> bool {
+        true
+    }
+
     /// Recording started: renew a lapsing token now, so the exchange is
     /// hidden behind the user speaking rather than added after.
     fn prepare(&self) {
@@ -92,6 +98,21 @@ impl Transcriber for VoxtypeCloudTranscriber {
 mod tests {
     use super::*;
     use crate::cloud::mock::MockCloud;
+
+    /// Meetings send the cloud only their speech, in one request a chunk.
+    #[test]
+    fn meetings_send_the_cloud_only_speech() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = VoxtypeCloudConfig {
+            endpoint: Some("http://127.0.0.1:9".into()),
+            ..Default::default()
+        };
+        let session =
+            Session::with(&config, "c".repeat(64), dir.path().join("token.json"), None).unwrap();
+        let cloud = VoxtypeCloudTranscriber::from_session(session);
+        assert!(cloud.send_speech_only());
+        assert!(!cloud.short_clips_are_cheap(), "one request per chunk");
+    }
 
     #[test]
     fn transcribes_through_the_session_and_maps_errors() {
