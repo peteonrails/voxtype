@@ -1753,6 +1753,23 @@ streaming = true
 mode = "toggle"
 ```
 
+### streaming_max_pause_secs
+
+**Type:** Float
+**Default:** `0` (off)
+**Required:** No
+**Applies to:** `streaming = true`
+
+Longest pause, in seconds, the live stream decodes. The rest of a longer pause is left out of the audio the stream is fed. The stream decides each word from `streaming_left_context_secs` of audio before it, so after a pause that long it has only silence to go on, and it drops the first word or two after the pause. Keeping the pause short leaves the words before it in context.
+
+Quiet is judged against the levels heard so far in the recording (the noise floor against the speech level), so microphone gain does not matter. The last 250 ms of a cut pause is fed back when speech resumes, so a soft word start is not lost. The limit is held at least 0.5 s under the left context (and at 1 s or more). `0`, the default, feeds every pause; `2.5` works well with a 5.6 s left context. Batch transcription of the recording, such as [streaming recovery](#streaming_recovery), still gets the whole recording.
+
+```toml
+[parakeet]
+streaming = true
+streaming_max_pause_secs = 2.5
+```
+
 ### Complete Example
 
 ```toml
