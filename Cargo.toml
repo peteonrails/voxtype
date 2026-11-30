@@ -140,7 +140,7 @@ toml_edit = "0.22"
 # Meeting mode (Pro feature)
 uuid = { version = "1", features = ["v4", "serde"] }
 chrono = { version = "0.4", features = ["serde"] }
-rusqlite = { version = "0.32", features = ["bundled"] }
+rusqlite = { version = "0.41", features = ["bundled"] }
 # Dictation history: day files older than a week are gzipped
 flate2 = "1"
 
