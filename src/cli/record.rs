@@ -42,7 +42,8 @@ pub enum RecordAction {
         #[arg(long, value_name = "MODEL")]
         model: Option<String>,
 
-        /// Use a named profile for vocabulary and post-processing (e.g., --profile code)
+        /// Use a named profile: its engine (local, cloud or a name), model,
+        /// language and streaming, vocabulary and post-processing (e.g., --profile code)
         ///
         /// Profile terms bias Whisper-compatible and Soniox transcription,
         /// then conservatively correct finalized text before user replacements.
@@ -148,7 +149,8 @@ pub enum RecordAction {
         #[arg(long, value_name = "MODEL")]
         model: Option<String>,
 
-        /// Use a named profile for vocabulary and post-processing (e.g., --profile code)
+        /// Use a named profile: its engine (local, cloud or a name), model,
+        /// language and streaming, vocabulary and post-processing (e.g., --profile code)
         ///
         /// Profile terms bias Whisper-compatible and Soniox transcription,
         /// then conservatively correct finalized text before user replacements.

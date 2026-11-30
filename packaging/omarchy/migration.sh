@@ -64,4 +64,4 @@ omarchy-restart-waybar
 
 echo ""
 echo "Voxtype installed! Hold SCROLLLOCK to record, release to transcribe."
-echo "Run 'voxtype setup --download' if you need to download a whisper model."
+echo "With no model yet, voxtype offers to download one or to use the cloud."

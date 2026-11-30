@@ -1,4 +1,5 @@
 import QtQuick
+import QtQuick.Controls
 import QtQuick.Layouts
 import Quickshell
 import Quickshell.Io
@@ -54,7 +55,7 @@ Item {
   property string searchText: ""
   property string engine: ""
   property string browsingEngine: ""
-  readonly property string catalogEngine: browsingEngine || engine
+  readonly property string catalogEngine: browsingEngine || localSetupEngine
   readonly property string catalogLanguage: {
     for (var i = 0; i < root.keys.length; i++)
       if (String(root.keys[i].key) === root.catalogEngine + ".language") return String(root.keys[i].file_value || "")
@@ -91,6 +92,10 @@ Item {
 
   property bool restartNeeded: false
   property string restartFileState: ""
+  // The legacy `engine` key is compared on its own: once [dictation] exists
+  // (before or after the change) it only mirrors the live setups.
+  property string restartEngineFile: ""
+  property bool restartEngineLive: false
   property string restartError: ""
   // The daemon that was running when the banner went up, by main pid. It read
   // the config before the change, so a different pid means a restart happened
@@ -195,7 +200,7 @@ Item {
   readonly property bool degraded: schemaError !== "" || cliMissing !== ""
 
   readonly property var modelOptions: {
-    var info = root.engines[root.engine]
+    var info = root.engines[root.localSetupEngine]
     // Length walk, not Array.isArray: markModelInstalled rebuilds this list, and
     // an array crossing a `var` boundary does not reliably answer that question.
     if (!info || !info.models || info.models.length === undefined) return []
@@ -238,7 +243,7 @@ Item {
   // Resolved here rather than in the form because the runtime facts line needs
   // the same answer, and two copies of this loop would be two chances to
   // disagree about what is loaded.
-  readonly property string modelKey: modelKeyFor(root.engine)
+  readonly property string modelKey: modelKeyFor(root.localSetupEngine)
 
   function modelKeyFor(engine) {
     for (var i = 0; i < root.keys.length; i++) {
@@ -259,7 +264,7 @@ Item {
   // (config_set::select_model), and refuses an engine this binary lacks.
   readonly property string catalogModelKey: {
     if (root.catalogEngine === "gguf") return "gguf.model"
-    if (root.catalogEngine === root.engine) return root.modelKey
+    if (root.catalogEngine === root.localSetupEngine) return root.modelKey
     return root.catalogEngine === "" ? "" : modelKeyFor(root.catalogEngine)
   }
 
@@ -270,6 +275,481 @@ Item {
         return spec.value === undefined || spec.value === null ? "" : String(spec.value)
     }
     return ""
+  }
+
+  // ------------------------------------------------ local and cloud setups
+  //
+  // A CLI that knows `[dictation]` lists `dictation.source` in its schema.
+  // Then the Engine section gets the Local/Cloud flipper and edits one setup
+  // at a time, and a Profiles section appears. Without it (`setupMode`
+  // false) every binding below collapses to what the panel did before:
+  // `localSetupEngine` is the engine in effect.
+
+  function specOf(key) {
+    for (var i = 0; i < root.keys.length; i++)
+      if (root.keys[i] && String(root.keys[i].key) === key) return root.keys[i]
+    return null
+  }
+
+  function valueOf(key) {
+    var spec = root.specOf(key)
+    return spec && spec.value !== undefined && spec.value !== null ? String(spec.value) : ""
+  }
+
+  function fileValueOf(key) {
+    var spec = root.specOf(key)
+    return spec && spec.file_value !== undefined && spec.file_value !== null ? String(spec.file_value) : ""
+  }
+
+  function choicesOf(key) {
+    var spec = root.specOf(key)
+    var raw = spec ? spec.choices : null
+    var out = []
+    if (raw && raw.length !== undefined)
+      for (var i = 0; i < raw.length; i++) out.push(String(raw[i]))
+    return out
+  }
+
+  readonly property bool setupMode: root.specOf("dictation.source") !== null
+  readonly property string dictationSource: root.setupMode && root.valueOf("dictation.source") === "cloud" ? "cloud" : "local"
+  readonly property string localEngine: root.setupMode ? root.valueOf("dictation.local_engine") : ""
+  readonly property string cloudEngine: root.setupMode ? root.valueOf("dictation.cloud_engine") : ""
+  // With no local engine set, Local runs Whisper (it never borrows the cloud
+  // engine), so that is what the local setup edits.
+  readonly property string localSetupEngine: !root.setupMode ? root.engine
+    : (root.localEngine !== "" ? root.localEngine : "whisper")
+  readonly property string cloudKeyEngine: root.cloudEngine === "remote" ? "whisper" : root.cloudEngine
+  // Whether config.toml has a [dictation] table yet. The first write to it
+  // fills both setups from the legacy engine key.
+  readonly property bool dictationTableWritten: root.fileValueOf("dictation.source") !== ""
+    || root.fileValueOf("dictation.local_engine") !== "" || root.fileValueOf("dictation.cloud_engine") !== ""
+  readonly property var dictationKeys: ["dictation.source", "dictation.local_engine", "dictation.cloud_engine"]
+  readonly property string basicsSectionName: "Basics"
+  readonly property string localSectionName: "Local"
+  readonly property string cloudSectionName: "Cloud"
+  readonly property string profilesSectionName: "Profiles"
+  // Profiles are edited through `config set profiles.<name>.<field>`, which
+  // a CLI lists as `profile-keys` in `cli_features`.
+  readonly property bool profilesSupported: root.setupMode && cli.has("profile-keys")
+
+  // Option B: Engine is split into Local and Cloud pages; `setupView` stays
+  // synchronized with the active page for SchemaForm compatibility.
+  property string setupView: root.activeSection === root.cloudSectionName ? "cloud" : "local"
+  property bool setupViewFromSource: false
+  // Set when the user enters the Cloud page from FirstRunPage: clicking
+  // "Dictate with <provider>" flips dictation.source to cloud and shows the
+  // post-cloud notice encouraging a local model download.
+  property bool fromFirstRunCloud: false
+  property bool showPostCloudNotice: false
+  readonly property bool fellBack: (root.liveDictation !== null && root.liveDictation.fell_back === true)
+    || (root.dictationSource === "cloud" && root.cloudEngine === "")
+  property string sourceNotice: ""
+  property var keyCheckResults: ({})
+  property var cloudTrialStatus: null
+  property var cloudDeviceInfo: null
+  property string cloudTrialError: ""
+
+  readonly property string engineSection: root.localSectionName
+
+  // `info engines --json` entries by name: display_name, location and
+  // credentials where the CLI reports them.
+  property var engineInfo: ({})
+
+  function engineLabel(name) {
+    var info = root.engineInfo[name]
+    if (info && info.display_name) return String(info.display_name)
+    if (name === "remote") return "OpenAI-compatible server"
+    if (name === "gguf") return "GGUF"
+    return name === "" ? "" : name.charAt(0).toUpperCase() + name.slice(1)
+  }
+
+  readonly property var presetLabels: ({ groq: "Groq", openai: "OpenAI", together: "Together AI", mistral: "Mistral" })
+
+  function keyStatus(name) {
+    var info = root.engineInfo[name]
+    var text = info && info.credentials ? String(info.credentials) : ""
+    if (text === "") return { text: "voxtype doctor checks the API key", state: "" }
+    return { text: text, state: /^no\b/i.test(text) ? "missing" : "ok" }
+  }
+
+  // The engines a cloud provider row comes from: every `info engines` entry
+  // whose location is cloud, in the CLI's order, leaving out any this build
+  // lacks. A CLI whose `info engines` predates `location` falls back to the
+  // schema's cloud_engine choices.
+  readonly property var cloudEngineNames: {
+    var out = []
+    var reported = false
+    for (var name in root.engineInfo) {
+      var entry = root.engineInfo[name]
+      if (!entry || entry.location === undefined) continue
+      reported = true
+      if (String(entry.location) === "cloud" && entry.compiled !== false) out.push(String(name))
+    }
+    if (reported) return out
+    var choices = root.choicesOf("dictation.cloud_engine")
+    for (var i = 0; i < choices.length; i++)
+      if (choices[i] !== "remote" && root.engineAvailability[choices[i]] !== false) out.push(choices[i])
+    return out
+  }
+
+  // A provider's model and whether it streams: what `info engines` reports
+  // when it does, else the engine's own `<engine>.model` and
+  // `<engine>.streaming` (or a `mode` of realtime or partials) from the
+  // schema, else nothing rather than a guess.
+  function providerModel(engine) {
+    var info = root.engineInfo[engine]
+    if (info && info.model) return String(info.model)
+    return root.specOf(engine + ".model") ? root.valueOf(engine + ".model") : ""
+  }
+
+  function providerStreaming(engine) {
+    var info = root.engineInfo[engine]
+    if (info && (info.streaming === true || info.streaming === false)) return info.streaming
+    var streaming = root.specOf(engine + ".streaming")
+    if (streaming) return streaming.value === true
+    var mode = root.specOf(engine + ".mode")
+    if (mode && mode.value) {
+      var m = String(mode.value)
+      if (m === "batch") return false
+      if (m === "realtime" || m === "partials" || m === "streaming") return true
+    }
+    return null
+  }
+
+  // The schema keys a provider's inline settings show: its engine's table,
+  // or the Whisper remote keys for a preset or another server.
+  function providerSettingsKeys(engine) {
+    var out = []
+    for (var i = 0; i < root.keys.length; i++) {
+      var spec = root.keys[i]
+      if (!spec) continue
+      var key = String(spec.key)
+      if (engine === "remote") {
+        if (key.indexOf("whisper.remote_") === 0 && key !== "whisper.remote_provider") out.push(spec)
+      } else if (spec.engine !== undefined && spec.engine !== null && String(spec.engine) === engine) {
+        out.push(spec)
+      }
+    }
+    return out
+  }
+
+  readonly property var cloudProviders: {
+    if (!root.setupMode) return []
+    var out = []
+    var names = root.cloudEngineNames
+    for (var i = 0; i < names.length; i++) {
+      var name = names[i]
+      var key = root.keyStatus(name)
+      out.push({ id: name, kind: "engine", engine: name, preset: "", label: root.engineLabel(name),
+                 compiled: true, model: root.providerModel(name), streaming: root.providerStreaming(name),
+                 keyText: key.text, keyState: key.state, configured: root.cloudEngine === name,
+                 settingsKeys: root.providerSettingsKeys(name) })
+    }
+    if (root.choicesOf("dictation.cloud_engine").indexOf("remote") === -1) return out
+    var presets = root.choicesOf("whisper.remote_provider")
+    var preset = root.valueOf("whisper.remote_provider")
+    var remoteModel = root.valueOf("whisper.remote_model")
+    var remoteKeys = root.providerSettingsKeys("remote")
+    for (var j = 0; j < presets.length; j++) {
+      var id = presets[j]
+      var info = root.presetInfo[id]
+      var row = { id: "remote:" + id, kind: "preset", engine: "remote", preset: id,
+                  label: (root.presetLabels[id] || root.engineLabel(id)) + " (Whisper API)",
+                  compiled: true, model: preset === id ? remoteModel : "", streaming: null,
+                  keyText: "Key from VOXTYPE_" + id.toUpperCase() + "_API_KEY or ~/.config/voxtype/keys/" + id,
+                  keyState: "", keyFile: "", envVar: "",
+                  configured: root.cloudEngine === "remote" && preset === id, settingsKeys: remoteKeys }
+      // With #1178's preset data the row says what the CLI says.
+      if (info) {
+        if (info.display_name) row.label = String(info.display_name)
+        row.model = preset === id && remoteModel !== "" ? remoteModel : String(info.model || "")
+        // `ready` is the contract; the sentence is for display.
+        if (info.credentials) row.keyText = String(info.credentials)
+        if (info.ready === true || info.ready === false) row.keyState = info.ready ? "ok" : "missing"
+        else if (info.credentials) row.keyState = /^no\b/i.test(row.keyText) ? "missing" : "ok"
+        if (info.key_file) row.keyFile = String(info.key_file)
+        if (info.env_vars && info.env_vars.length > 0) row.envVar = String(info.env_vars[0])
+      }
+      out.push(row)
+    }
+    var custom = root.cloudEngine === "remote" && (preset === "" || presets.indexOf(preset) === -1)
+    out.push({ id: "remote", kind: "custom", engine: "remote", preset: "",
+               label: presets.length > 0 ? "Another OpenAI-compatible server" : "OpenAI-compatible server",
+               compiled: true, model: custom ? remoteModel : "", streaming: null,
+               keyText: "Your own server: its address and key go in its settings",
+               keyState: "", configured: custom, settingsKeys: remoteKeys })
+    return out
+  }
+
+  readonly property var configuredCloudProvider: {
+    for (var i = 0; i < root.cloudProviders.length; i++)
+      if (root.cloudProviders[i].configured) return root.cloudProviders[i]
+    return null
+  }
+
+  readonly property bool localModelInstalled: {
+    var info = root.engines[root.localSetupEngine]
+    if (!info || !info.models || info.models.length === undefined) return false
+    for (var i = 0; i < info.models.length; i++)
+      if (info.models[i] && String(info.models[i].name) === root.modelValue) return info.models[i].installed === true
+    return false
+  }
+
+  // The engine in effect's model, for the facts line: the local model when
+  // local runs, the cloud engine's own model key when it has one.
+  readonly property string activeModelValue: root.engine === root.localSetupEngine ? root.modelValue
+    // Remote shares Whisper's table; its model is remote_model.
+    : root.dictationSource === "cloud" && root.cloudEngine === "remote" ? root.valueOf("whisper.remote_model")
+    : root.valueOf(root.modelKeyFor(root.engine))
+
+  // ------------------------------------------------ what dictation uses now
+  //
+  // From `voxtype status --extended`: its `dictation` object, which while
+  // the daemon runs is the daemon's own report of plain dictation's setup
+  // (`live: true`), with `fell_back` when Cloud is picked but dictation runs
+  // locally. A stopped daemon (`live: false`, or the stopped class) or a CLI
+  // without the object shows nothing rather than a guess. It describes plain
+  // dictation, never a profile's recording.
+  property var liveDictation: null
+
+  function remoteLabel() {
+    var preset = root.valueOf("whisper.remote_provider")
+    if (preset === "") return root.engineLabel("remote")
+    var info = root.presetInfo[preset]
+    return info && info.display_name ? String(info.display_name) : (root.presetLabels[preset] || root.engineLabel(preset))
+  }
+
+  readonly property bool dictatingProblem: root.dictatingText.indexOf("Not ready") === 0
+
+  // The schema's `remote_presets` (#1178) by id: display_name, model,
+  // env_vars, key_file and credentials. Empty on a CLI without it.
+  readonly property var presetInfo: {
+    var out = ({})
+    var list = root.schema && root.schema.remote_presets ? root.schema.remote_presets : null
+    if (list && list.length !== undefined)
+      for (var i = 0; i < list.length; i++)
+        if (list[i] && list[i].id) out[String(list[i].id)] = list[i]
+    return out
+  }
+
+  readonly property string dictatingText: {
+    var d = root.liveDictation
+    if (!d || !root.daemonRunning || !d.dictation || !d.dictation.engine) return ""
+    var report = d.dictation
+    // `live` false means no daemon wrote this: the CLI read the file.
+    if (report.live === false) return ""
+    var engine = String(report.engine)
+    // Cloud picked with nothing to dictate with runs locally; so does the
+    // line. A CLI that reports `fell_back` says so; an older one is read
+    // from cloud_engine.
+    var fellBack = report.fell_back !== undefined ? report.fell_back === true
+      : (report.cloud_engine === null || report.cloud_engine === undefined || report.cloud_engine === "")
+    var cloud = String(report.source) === "cloud" && !fellBack
+    var name = engine === "remote" ? root.remoteLabel() : root.engineLabel(engine)
+    // A daemon that reports `ready: false` cannot dictate; say why, in the
+    // tray's words ("Not ready (Soniox Cloud: no API key)").
+    if (report.ready === false && report.problem)
+      return "Not ready (" + (cloud ? name + " Cloud: " : "") + String(report.problem) + ")"
+    if (cloud) return "Dictating: Cloud (" + name + ")"
+    var model = report.model !== undefined && report.model !== null ? String(report.model)
+      : (d.model ? String(d.model) : "")
+    model = model.slice(model.lastIndexOf("/") + 1)
+    return "Dictating: Local (" + root.engineLabel(engine) + (model !== "" ? " " + model : "") + ")"
+  }
+
+  function flipSource(next) {
+    root.sourceNotice = ""
+    root.clearError("dictation.source")
+    cli.setKey("dictation.source", next)
+  }
+
+  function dictateWithCloud() {
+    root.sourceNotice = ""
+    root.clearError("dictation.source")
+    cli.setKey("dictation.source", "cloud")
+    if (root.fromFirstRunCloud) {
+      root.fromFirstRunCloud = false
+      root.showPostCloudNotice = true
+    }
+  }
+
+  function useCloudProvider(p) {
+    root.clearError("dictation.cloud_engine")
+    root.clearError("whisper.remote_provider")
+    var group = "cloud-provider:" + Date.now()
+    cli.setKey("dictation.cloud_engine", p.engine, group)
+    if (p.kind === "preset") cli.setKey("whisper.remote_provider", p.preset, group)
+    else if (p.kind === "custom" && root.fileValueOf("whisper.remote_provider") !== "")
+      cli.unsetKey("whisper.remote_provider", group)
+  }
+
+  // A model picked in the local setup. Editing a setup never switches to
+  // it, so with [dictation] the pick goes through `select-model
+  // --keep-source`, which leaves dictation.source where it is (and, with no
+  // [dictation] table yet, fills the cloud setup from the legacy engine key).
+  function selectLocalModel(name, language) {
+    var keep = root.setupMode
+    if (root.catalogEngine === "gguf") cli.selectModel("gguf", name, language, keep)
+    // A plain model write leaves [dictation] alone.
+    else if (root.catalogEngine === root.localSetupEngine) cli.setKey(root.modelKey, name)
+    // A language hint is GGUF-only in select-model.
+    else if (root.catalogModelKey !== "") cli.selectModel(root.catalogEngine, name, "", keep)
+  }
+
+  // ------------------------------------------------ profiles
+
+  property var profiles: ({})
+  // Profile fields the daemon reads per recording (`profile_keys` entries
+  // with restart_required false). A CLI without `profile_keys` gives none,
+  // and every profile change asks for a restart, as before.
+  property var profileLiveFields: []
+  // key -> the warning its last `config set --json` printed ("" for none).
+  property var writeWarnings: ({})
+
+  // `keys status --json` by id: the providers whose key `keys set` can save.
+  property var keyTargets: ({})
+  // id -> what the last save said, or why it failed.
+  property var keyNotices: ({})
+  property var keyErrors: ({})
+
+  function liveProfileFields(list) {
+    var out = []
+    if (list && list.length !== undefined)
+      for (var i = 0; i < list.length; i++)
+        if (list[i] && list[i].field && list[i].restart_required === false) out.push(String(list[i].field))
+    return out
+  }
+
+  // The part of `profiles` a running daemon cached at startup: each profile
+  // without its live fields, null fields and an empty vocabulary. A profile
+  // left with nothing is dropped, so creating, renaming or deleting one that
+  // only sets live fields asks for no restart either.
+  function restartProfiles(profiles, live) {
+    var out = ({})
+    var names = []
+    for (var n in profiles) names.push(n)
+    names.sort()
+    for (var i = 0; i < names.length; i++) {
+      var entry = profiles[names[i]]
+      if (!entry || typeof entry !== "object") continue
+      var kept = ({})
+      var any = false
+      var fields = []
+      for (var f in entry) fields.push(f)
+      fields.sort()
+      for (var j = 0; j < fields.length; j++) {
+        var field = fields[j]
+        var value = entry[field]
+        if (live.indexOf(field) !== -1 || value === null || value === undefined) continue
+        if (field === "vocabulary" && value && typeof value === "object"
+            && (!value.terms || value.terms.length === 0) && !value.terms_file) continue
+        kept[field] = value
+        any = true
+      }
+      if (any) out[names[i]] = kept
+    }
+    return out
+  }
+  property int profileEditors: 0
+  // profile name -> [{ keys, where }]
+  property var profileBindings: ({})
+  property string copyNotice: ""
+  property string copyToken: ""
+
+  // [{ value, label }]: follow the flipper, the two setups, then every
+  // engine this build has.
+  readonly property var profileEngineOptions: {
+    var cloudName = root.configuredCloudProvider ? root.configuredCloudProvider.label : "not set up"
+    var out = [
+      { value: "", label: "Follow the flipper (" + (root.dictationSource === "cloud" ? "Cloud" : "Local") + ")" },
+      { value: "local", label: "Local (" + root.engineLabel(root.localSetupEngine) + ")" },
+      { value: "cloud", label: "Cloud (" + cloudName + ")" }
+    ]
+    var names = root.choicesOf("dictation.local_engine").concat(root.choicesOf("dictation.cloud_engine"))
+    for (var i = 0; i < names.length; i++) {
+      var available = names[i] === "remote" || root.engineAvailability[names[i]] !== false
+      if (available) out.push({ value: names[i], label: root.engineLabel(names[i]) })
+    }
+    return out
+  }
+
+  function profileEngineFor(value) {
+    if (value === "local") return root.localSetupEngine
+    if (value === "cloud") return root.cloudKeyEngine
+    if (value === "") return root.dictationSource === "cloud" && root.cloudEngine !== "" ? root.cloudKeyEngine : root.localSetupEngine
+    return value === "remote" ? "" : value
+  }
+
+  function profileModelOptions(value) {
+    var engine = root.profileEngineFor(value)
+    var info = engine !== "" ? root.engines[engine] : null
+    if (!info || !info.models || info.models.length === undefined) return []
+    var out = []
+    for (var i = 0; i < info.models.length; i++) {
+      var entry = info.models[i]
+      if (!entry || entry.installed !== true) continue
+      out.push({ value: String(entry.name), label: String(entry.name) })
+    }
+    return out
+  }
+
+  // `grep -rsHn` lines from the Hyprland config: path:line:text, in Lua
+  // (`o.bind("SUPER + CTRL + V", "...", "voxtype record start --profile x")`)
+  // or hyprland.conf (`bind = SUPER CTRL, V, exec, ...`).
+  function applyBindings(lines) {
+    var found = ({})
+    var dir = cli.hyprConfigDir + "/"
+    for (var i = 0; i < lines.length; i++) {
+      var m = /^(.*?):(\d+):(.*)$/.exec(String(lines[i] || ""))
+      if (!m) continue
+      var text = m[3].trim()
+      // Comments: # in hyprland.conf, -- at the start of a Lua line.
+      if (text.charAt(0) === "#" || text.indexOf("--") === 0) continue
+      var named = /--profile[= ]+["']?([A-Za-z0-9_-]+)/.exec(text)
+      if (!named) continue
+      var lua = /\bbind\s*\(\s*["']([^"']*)["']/.exec(text)
+      var bind = /^bind[a-z]*\s*=\s*([^,]*),\s*([^,]*),/.exec(text)
+      var keys = lua ? lua[1].trim()
+        : bind ? ((bind[1].trim() !== "" ? bind[1].trim() + " + " : "") + bind[2].trim()) : "a binding"
+      var file = m[1].indexOf(dir) === 0 ? m[1].slice(dir.length) : m[1]
+      var list = found[named[1]] ? found[named[1]].slice() : []
+      list.push({ keys: keys, where: file + ":" + m[2] })
+      found[named[1]] = list
+    }
+    root.profileBindings = found
+  }
+
+  // ------------------------------------------------ first run
+
+  // The `setup first-run --json` object, or null (a CLI without it).
+  property var firstRun: null
+  // A refresh asked for the first-run state; it is read once the schema says
+  // the CLI has `setup first-run`.
+  property bool firstRunPending: false
+  // "Choose later" or "Use the cloud", for this summon.
+  property bool firstRunDismissed: false
+  property string firstRunError: ""
+  readonly property bool showFirstRun: root.view === "settings" && !root.degraded
+    && (cli.firstRunDownload || (root.firstRun !== null && root.firstRun.needs_choice === true && !root.firstRunDismissed))
+
+  // Lands on one setup of the Engine section, past the first-run page: the
+  // payload's `setup` and the `setup` IPC verb.
+  function showSetup(which) {
+    if (which === "cloud") {
+      root.chooseCloudFirst()
+      return
+    }
+    root.firstRunDismissed = true
+    root.fromFirstRunCloud = false
+    root.searchText = ""
+    root.activeSection = root.localSectionName
+  }
+
+  function chooseCloudFirst() {
+    root.firstRunDismissed = true
+    root.fromFirstRunCloud = true
+    root.searchText = ""
+    root.activeSection = root.cloudSectionName
   }
 
   // ---------------------------------------------------------------- lifecycle
@@ -313,7 +793,20 @@ Item {
     root.osdStyleNotice = ""
     root.secretErrors = ({})
     root.secretNotices = ({})
+    root.firstRunDismissed = false
+    root.firstRunError = ""
+    root.sourceNotice = ""
+    root.copyNotice = ""
+    root.writeWarnings = ({})
+    root.keyNotices = ({})
+    root.keyErrors = ({})
+    root.fromFirstRunCloud = false
+    root.setupViewFromSource = true
     if (payload.section !== undefined) root.activeSection = root.canonicalSection(payload.section)
+    // {"setup":"cloud"} is what the daemon's "Use the cloud" opens: the
+    // Engine section's cloud setup, past the first-run page. "local" is the
+    // same for the local setup.
+    if (payload.setup === "cloud" || payload.setup === "local") root.showSetup(payload.setup)
 
     root.refreshAll()
 
@@ -349,6 +842,8 @@ Item {
     cli.fetchPluginLink()
     cli.fetchOsdStatus()
     cli.fetchMyName()
+    root.firstRunPending = true
+    cli.fetchBindings()
   }
 
   // A binary that cannot be run cannot vouch for anything shown from its last
@@ -382,6 +877,10 @@ Item {
     root.secrets = []
     root.secretStatus = ({})
     root.infoErrors = ({})
+    root.engineInfo = ({})
+    root.liveDictation = null
+    root.profiles = ({})
+    root.firstRun = null
   }
 
   function noteInfoError(what, message) {
@@ -592,6 +1091,23 @@ Item {
 
     // Opens on a named section, or jumps to it if the panel is already up. An
     // unknown name lands on the first section, same as a stale payload does.
+    // Opens on the Engine section's local or cloud setup, or jumps there on
+    // an open panel (re-reading everything, as `section` does). Unlike
+    // `shell toggle` with a {"setup": ...} payload, it never closes a panel
+    // that is already up, which is what a notification's action wants.
+    function setup(name: string): string {
+      var which = String(name || "")
+      if (which !== "local" && which !== "cloud") return "usage: setup local|cloud"
+      if (root.opened && root.view === "settings") {
+        root.refreshAll()
+        sidebar.searchField.text = ""
+        form.clearHighlight()
+        root.showSetup(which)
+        return "ok"
+      }
+      return root.requestOpen(JSON.stringify({ setup: which }))
+    }
+
     function section(name: string): string {
       var wanted = root.canonicalSection(name || "")
       if (wanted === "") return "usage: section <name>"
@@ -665,7 +1181,10 @@ Item {
   // Keep existing IPC callers and older executable schemas usable without
   // inventing any settings that the executable did not advertise.
   function canonicalSection(name) {
-    return String(name) === "Text" ? "Text Cleanup" : String(name)
+    var s = String(name)
+    if (s === "Text") return "Text Cleanup"
+    if (s === "Engine") return root.localSectionName
+    return s
   }
 
   function applySchema(next) {
@@ -673,32 +1192,60 @@ Item {
     root.cliMissing = ""
     root.cliMissingSource = ""
     root.schema = next
+    // Before anything below reads it: the sections depend on profile-keys.
+    var features = []
+    if (next.cli_features && next.cli_features.length !== undefined)
+      for (var fi = 0; fi < next.cli_features.length; fi++) features.push(String(next.cli_features[fi]))
+    cli.features = features
+    if (cli.has("cloud-trial")) cli.fetchCloudStatus(false)
+    if (root.firstRunPending) {
+      root.firstRunPending = false
+      if (cli.has("setup-first-run")) cli.fetchFirstRun()
+      else root.firstRun = null
+      if (cli.has("keys-set")) cli.fetchKeyStatus()
+      else root.keyTargets = ({})
+    }
     // VoxtypeCli validates the parsed JSON array before emitting it. Crossing
     // its signal(var) can wrap it as a QML sequence: length/indexing survive,
     // but Array.isArray does not. Rejecting that wrapper hides every section.
     var normalized = []
     var restartValues = []
     var incoming = next.keys && next.keys.length !== undefined ? next.keys : []
+    // A running daemon re-reads [dictation] before each recording, and once
+    // the table exists the legacy `engine` key only mirrors it, so neither
+    // asks for a restart. That includes the write that creates the table.
+    var liveEngine = false
+    var engineFile = ""
+    for (var d = 0; d < incoming.length; ++d)
+      if (incoming[d] && String(incoming[d].key).indexOf("dictation.") === 0
+          && incoming[d].file_value !== undefined && incoming[d].file_value !== null) liveEngine = true
     for (var i = 0; i < incoming.length; ++i) {
       if (!incoming[i]) continue
       var spec = ({})
       for (var key in incoming[i]) spec[key] = incoming[i][key]
       spec.section = canonicalSection(spec.section || "")
       normalized.push(spec)
-      if (String(spec.key).indexOf("history.") !== 0)
-        restartValues.push([String(spec.key), spec.file_value])
+      var name = String(spec.key)
+      if (name === "engine") engineFile = JSON.stringify(spec.file_value === undefined ? null : spec.file_value)
+      else if (name.indexOf("history.") !== 0 && name.indexOf("dictation.") !== 0)
+        restartValues.push([name, spec.file_value])
     }
     // Scalars use file-layer values rather than environment overrides or TOML
     // formatting. Replacements and profiles are separate canonical structures;
     // profile vocabulary is cached at daemon startup. Our own live History
     // writes must not create or clear an unrelated restart requirement.
-    var restartState = JSON.stringify([restartValues, next.replacements || ({}), next.profiles || ({})])
+    root.profileLiveFields = root.liveProfileFields(next.profile_keys)
+    var restartState = JSON.stringify([restartValues, next.replacements || ({}),
+                                       root.restartProfiles(next.profiles || ({}), root.profileLiveFields)])
+    var engineChanged = root.restartEngineFile !== engineFile && !liveEngine && !root.restartEngineLive
     if (root.configPath === String(next.config_path || "")
-        && root.restartFileState !== "" && root.restartFileState !== restartState
+        && root.restartFileState !== "" && (root.restartFileState !== restartState || engineChanged)
         && !cli.upgrading && Date.now() - root.upgradeSettledAt > 2000
         && cli.restartRequestedAt < root.configChangedAt)
       root.noteRestartNeeded()
     root.restartFileState = restartState
+    root.restartEngineFile = engineFile
+    root.restartEngineLive = liveEngine
     root.keys = normalized
     var secrets = []
     var incomingSecrets = next.secrets && next.secrets.length !== undefined ? next.secrets : []
@@ -718,8 +1265,9 @@ Item {
     root.daemonVersionDiffers = next.daemon_version_differs === true
     root.configPath = next.config_path ? String(next.config_path) : ""
     root.replacements = (next.replacements && typeof next.replacements === "object") ? next.replacements : ({})
+    root.profiles = (next.profiles && typeof next.profiles === "object") ? next.profiles : ({})
     root.sections = computeSections(root.keys, next.replacements !== undefined)
-    root.engineChoices = computeEngineChoices(root.keys)
+    root.engineChoices = root.setupMode ? root.choicesOf("dictation.local_engine") : computeEngineChoices(root.keys)
 
     if (root.sections.indexOf(root.activeSection) === -1)
       root.activeSection = root.sections.length > 0 ? root.sections[0] : ""
@@ -734,18 +1282,36 @@ Item {
   function computeSections(list, hasReplacements) {
     var out = []
     var seen = ({})
+    if (root.setupMode) {
+      out.push(root.basicsSectionName)
+      seen[root.basicsSectionName] = true
+      out.push(root.localSectionName)
+      seen[root.localSectionName] = true
+      out.push(root.cloudSectionName)
+      seen[root.cloudSectionName] = true
+      if (root.profilesSupported) {
+        out.push(root.profilesSectionName)
+        seen[root.profilesSectionName] = true
+      }
+    }
     for (var i = 0; i < list.length; i++) {
       var spec = list[i]
       if (!spec) continue
       // A key belonging to another engine must not conjure a section that has
       // nothing in it.
       if (spec.engine !== undefined && spec.engine !== null && spec.engine !== ""
-          && String(spec.engine) !== root.engine) continue
-      var section = String(spec.section || "")
+          && String(spec.engine) !== root.engine && String(spec.engine) !== root.localSetupEngine
+          && String(spec.engine) !== root.cloudKeyEngine) continue
+      var section = canonicalSection(spec.section || "")
       if (section === "" || seen[section]) continue
       seen[section] = true
       out.push(section)
+      if (!root.setupMode && root.profilesSupported && String(spec.key) === "engine") {
+        out.push(root.profilesSectionName)
+        seen[root.profilesSectionName] = true
+      }
     }
+    if (root.profilesSupported && !seen[root.profilesSectionName]) out.push(root.profilesSectionName)
     if (hasReplacements) out.push(root.replacementsSectionName)
     return out
   }
@@ -872,11 +1438,72 @@ Item {
     onEnginesLoaded: function(list) {
       root.noteInfoError("engines", "")
       var next = ({})
+      var info = ({})
       for (var i = 0; i < list.length; i++) {
         var entry = list[i]
-        if (entry && entry.name !== undefined) next[String(entry.name)] = entry.compiled === true
+        if (entry && entry.name !== undefined) {
+          next[String(entry.name)] = entry.compiled === true
+          info[String(entry.name)] = entry
+        }
       }
       root.engineAvailability = next
+      root.engineInfo = info
+    }
+    onFirstRunLoaded: function(status) { root.firstRun = status }
+    onKeyStatusLoaded: function(list) {
+      var next = ({})
+      for (var i = 0; i < list.length; i++)
+        if (list[i] && list[i].id) next[String(list[i].id)] = list[i]
+      root.keyTargets = next
+    }
+    onKeySaved: function(id, ok, message, warning) {
+      root.keyErrors = root.withEntry(root.keyErrors, id, ok ? "" : message)
+      root.keyNotices = root.withEntry(root.keyNotices, id, ok ? (message + (warning !== "" ? " " + warning : "")) : "")
+      root.keyCheckResults = root.withEntry(root.keyCheckResults, id, null)
+      // The key status lives in info engines and keys status; read both again.
+      cli.fetchEngines()
+      cli.fetchKeyStatus()
+      cli.fetchPresets()
+      cli.fetchStatus()
+    }
+    onKeyRemoved: function(id, ok, message) {
+      root.keyErrors = root.withEntry(root.keyErrors, id, ok ? "" : message)
+      root.keyNotices = root.withEntry(root.keyNotices, id, ok ? message : "")
+      root.keyCheckResults = root.withEntry(root.keyCheckResults, id, null)
+    }
+    onKeyChecked: function(id, ok, state, message) {
+      root.keyCheckResults = root.withEntry(root.keyCheckResults, id, { ok: ok, state: state, message: message })
+    }
+    onCloudStatusLoaded: function(status) { root.cloudTrialStatus = status }
+    onCloudDeviceIdLoaded: function(info) { root.cloudDeviceInfo = info }
+    onCloudTrialFinished: function(ok, data, error) {
+      root.cloudTrialError = ok ? "" : error
+      if (ok && data && data.restart_required === true) root.noteRestartNeeded()
+      if (ok && root.fromFirstRunCloud) {
+        root.fromFirstRunCloud = false
+        root.showPostCloudNotice = true
+      }
+    }
+    onStatusDetailsLoaded: function(status) { root.liveDictation = status }
+    onWriteWarning: function(key, message) {
+      root.writeWarnings = root.withEntry(root.writeWarnings, key, message)
+      if (key === "dictation.source") root.sourceNotice = message
+    }
+    onFirstRunFinished: function(ok, message) {
+      root.firstRunError = ok ? "" : message
+      if (ok) {
+        // The model is the local setup now; land on Basics or Local.
+        root.activeSection = root.localSectionName
+        root.browsingEngine = ""
+      }
+      cli.fetchFirstRun()
+      cli.fetchSchema()
+      cli.fetchModels()
+    }
+    onBindingsLoaded: function(lines) { root.applyBindings(lines) }
+    onCopyFinished: function(token, ok, message) {
+      root.copyToken = token
+      root.copyNotice = ok ? "Copied to the clipboard." : message
     }
     onStatusLoaded: function(state, running) {
       root.daemonState = state
@@ -915,10 +1542,16 @@ Item {
       // History refreshes its settings and privacy generation without a
       // restart. Do not imply a saved pause needs one, or clear a restart
       // already required by an unrelated setting.
-      if (key.indexOf("history.") !== 0) root.noteRestartNeeded()
+      // Profile writes are judged by the schema comparison, which knows which
+      // profile fields the daemon reads live.
+      var profileWrite = key.indexOf("profiles.") === 0 && root.profileLiveFields.length > 0
+      if (key.indexOf("history.") !== 0 && key.indexOf("dictation.") !== 0 && !profileWrite) root.noteRestartNeeded()
       root.restartError = ""
       cli.fetchSchema()
       if (key === "engine") cli.fetchModels()
+      if ((key.indexOf("dictation.") === 0 || key === "engine") && cli.has("setup-first-run")) cli.fetchFirstRun()
+      // The indicator follows a flip at once, not on the next poll.
+      if (key.indexOf("dictation.") === 0) cli.fetchStatus()
       if (key.indexOf("osd.") === 0) cli.fetchOsdStatus()
       if (key === "osd.frontend" && root.osdFrontendSwitchPending) {
         root.osdFrontendSwitchPending = false
@@ -1125,7 +1758,7 @@ Item {
       anchors.fill: parent
       cardWidth: Style.space(900)
       cardHeight: Style.space(640)
-      keyBlocked: sidebar.searchActive || form.editorActive
+      keyBlocked: sidebar.searchActive || form.editorActive || root.profileEditors > 0
       onDismissed: root.dismiss()
 
       // j/k and the arrows drive one cursor down the form; Enter and Space act
@@ -1154,28 +1787,19 @@ Item {
           daemonVersionDiffers: root.daemonVersionDiffers
           configPath: root.configPath
           restarting: cli.restarting
+          restartNeeded: root.restartNeeded
+          daemonRunning: root.daemonRunning
+          starting: cli.starting
           accelState: root.accelState
           accelBackend: root.accelBackend
           accelEvidence: root.accelEvidence
           onRestartRequested: cli.restartDaemon()
+          onStartRequested: cli.startDaemon()
           onTuiRequested: root.dismissThen(function() { cli.openTui() })
           onEditConfigRequested: root.dismissThen(function() {
             cli.openConfigEditor(root.configPath)
           })
           onCloseRequested: root.dismiss()
-        }
-
-        RuntimeFacts {
-          Layout.fillWidth: true
-          visible: !root.degraded
-          engine: root.engine
-          model: root.modelValue
-          daemonState: root.daemonState
-          statusKnown: root.statusKnown
-          unitState: root.unitState
-          mainPid: root.mainPid
-          vramLabel: root.vramLabel
-          vramText: root.vramText
         }
 
         // A PanelSeparator binds its own width to its parent, which fights a
@@ -1301,10 +1925,40 @@ Item {
 
         // ------------------------------------------------ the settings body
 
+        // ------------------------------------------------ first run
+        //
+        // No local model and no cloud setup: the panel opens on the choice
+        // instead of the settings, until one is made or put off.
+        FirstRunPage {
+          id: firstRunPage
+          Layout.fillWidth: true
+          Layout.fillHeight: true
+          visible: root.showFirstRun
+          status: root.firstRun
+          downloading: cli.firstRunDownload
+          downloadPct: cli.downloadPct
+          downloadFile: cli.downloadFile
+          downloadCancelling: cli.downloadCancelling
+          otherDownloadBusy: cli.downloading && !cli.firstRunDownload
+          errorText: root.firstRunError
+          formatBytes: function(n) { return cli.formatBytes(n) }
+          engineLabel: function(name) { return root.engineLabel(name) }
+          leadingChoice: cli.features.indexOf("cloud-trial") !== -1 ? hostedFirstRunComponent : null
+          onDownloadRequested: {
+            root.firstRunError = ""
+            var rec = root.firstRun && root.firstRun.recommended ? root.firstRun.recommended : null
+            cli.startFirstRunDownload(rec && rec.model ? String(rec.model) : "")
+          }
+          onCancelRequested: cli.cancelDownload()
+          onLocalRequested: root.showSetup("local")
+          onCloudRequested: root.chooseCloudFirst()
+          onLaterRequested: root.firstRunDismissed = true
+        }
+
         RowLayout {
           Layout.fillWidth: true
           Layout.fillHeight: true
-          visible: !root.degraded
+          visible: !root.degraded && !root.showFirstRun
           spacing: Style.spacing.panelGap
 
           SectionSidebar {
@@ -1337,96 +1991,444 @@ Item {
             color: Util.alpha(ShellTheme.Color.foreground, 0.12)
           }
 
-          SchemaForm {
-            id: form
+          ColumnLayout {
             Layout.fillWidth: true
             Layout.fillHeight: true
-            keys: root.keys
-            engine: root.engine
-            catalogEngine: root.catalogEngine
-            catalogLanguage: root.catalogLanguage
-            activeSection: root.activeSection
-            searchText: root.searchText
-            engines: root.engines
-            engineChoices: root.engineChoices
-            engineAvailability: root.engineAvailability
-            modelOptions: root.modelOptions
-            deviceOptions: root.deviceOptions
-            styleOptions: root.styleOptions
-            modelKey: root.modelKey
-            catalogModelKey: root.catalogModelKey
-            modelValue: root.modelValue
-            downloadingModel: cli.downloadEngine === root.catalogEngine ? cli.downloadModel : ""
-            downloadPct: cli.downloadPct
-            downloadFile: cli.downloadFile
-            downloadCancelling: cli.downloadCancelling
-            downloadBusy: cli.downloading
-            downloadErrors: root.downloadErrors
-            replacements: root.replacements
-            errors: root.errors
-            engineError: root.engineError
-            replacementsError: root.replacementsError
-            replacementsSectionName: root.replacementsSectionName
-            overlayHost: settingsCard.card
+            spacing: Style.spacing.panelGap
 
-            onFocusReturned: root.refocusCard()
+            // ------------------------------------------------ Basics page (Option B)
+            ScrollView {
+              id: basicsScroller
+              objectName: "basicsView"
+              Layout.fillWidth: true
+              Layout.fillHeight: true
+              visible: root.setupMode && root.activeSection === root.basicsSectionName && root.searchText.trim() === ""
+              clip: true
+              ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
 
-            onSetRequested: function(key, value) { root.requestSet(key, value) }
-            onUnsetRequested: function(key) { cli.unsetKey(key) }
-            onEngineChangeRequested: function(name) { if (cli.downloading) return; root.browsingEngine = name; root.engineError = "" }
-            onModelSelectionRequested: function(name, language) {
-              if (root.catalogEngine === "gguf") cli.selectModel("gguf", name, language)
-              else if (root.catalogEngine === root.engine) cli.setKey(root.modelKey, name)
-              // A language hint is GGUF-only in select-model.
-              else if (root.catalogModelKey !== "") cli.selectModel(root.catalogEngine, name, "")
+              ColumnLayout {
+                width: basicsScroller.availableWidth
+                spacing: Style.spacing.panelGap
+
+                DictationSwitch {
+                  id: dictationSwitch
+                  objectName: "dictationSwitch"
+                  Layout.fillWidth: true
+                  source: root.dictationSource
+                  localLabel: root.engineLabel(root.localSetupEngine)
+                  cloudLabel: root.configuredCloudProvider ? root.configuredCloudProvider.label : ""
+                  localReady: root.localModelInstalled
+                  cloudReady: root.configuredCloudProvider !== null && !!root.configuredCloudProvider.ready
+                  busy: cli.writing
+                  errorText: root.errors["dictation.source"] || ""
+                  onSourceRequested: function(next) { root.flipSource(next) }
+                }
+
+                // Row 2: follows the selected side (Model when Local, Provider when Cloud).
+                BorderSurface {
+                  objectName: "basicsFollowRow"
+                  Layout.fillWidth: true
+                  implicitHeight: followRow.implicitHeight + contentTopInset + contentBottomInset
+
+                  RowLayout {
+                    id: followRow
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.top: parent.top
+                    anchors.leftMargin: parent.contentLeftInset
+                    anchors.rightMargin: parent.contentRightInset
+                    anchors.topMargin: parent.contentTopInset
+                    spacing: Style.spacing.controlGap
+
+                    ColumnLayout {
+                      Layout.fillWidth: true
+                      spacing: 2
+
+                      Text {
+                        text: root.dictationSource === "cloud" ? "Provider" : "Model"
+                        color: ShellTheme.Color.foreground
+                        font.family: Style.font.family
+                        font.pixelSize: Style.font.body
+                        font.bold: true
+                      }
+
+                      Text {
+                        objectName: "basicsFollowValue"
+                        text: root.dictationSource === "cloud"
+                          ? (root.configuredCloudProvider ? root.configuredCloudProvider.label : "Not set up")
+                          : (root.modelValue !== "" ? root.modelValue : root.engineLabel(root.localSetupEngine))
+                        color: Qt.darker(ShellTheme.Color.foreground, 1.5)
+                        font.family: Style.font.family
+                        font.pixelSize: Style.font.caption
+                      }
+                    }
+
+                    Button {
+                      objectName: "basicsFollowAction"
+                      text: root.dictationSource === "cloud"
+                        ? (root.configuredCloudProvider ? "Change ›" : "Choose ›")
+                        : "Change ›"
+                      bordered: true
+                      onClicked: root.activeSection = root.dictationSource === "cloud"
+                        ? root.cloudSectionName : root.localSectionName
+                    }
+                  }
+                }
+
+                // Inline problem row on Basics when the selected side cannot dictate.
+                BorderSurface {
+                  objectName: "basicsProblemCard"
+                  visible: (root.dictationSource === "cloud" && root.configuredCloudProvider !== null && !root.configuredCloudProvider.ready)
+                    || (root.dictationSource === "local" && !root.localModelInstalled)
+                  Layout.fillWidth: true
+                  implicitHeight: problemCol.implicitHeight + contentTopInset + contentBottomInset
+
+                  ColumnLayout {
+                    id: problemCol
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.top: parent.top
+                    anchors.leftMargin: parent.contentLeftInset
+                    anchors.rightMargin: parent.contentRightInset
+                    anchors.topMargin: parent.contentTopInset
+                    spacing: Style.spacing.sm
+
+                    Text {
+                      Layout.fillWidth: true
+                      text: root.dictationSource === "cloud" && root.configuredCloudProvider
+                        ? (root.configuredCloudProvider.label + " needs an API key")
+                        : (root.engineLabel(root.localSetupEngine) + " isn't downloaded")
+                      color: ShellTheme.Color.urgent
+                      font.family: Style.font.family
+                      font.pixelSize: Style.font.bodySmall
+                      font.bold: true
+                    }
+
+                    KeyField {
+                      visible: root.dictationSource === "cloud" && root.configuredCloudProvider !== null
+                      Layout.fillWidth: true
+                      targetId: root.configuredCloudProvider ? (root.configuredCloudProvider.keyId || root.configuredCloudProvider.id) : ""
+                      providerName: root.configuredCloudProvider ? root.configuredCloudProvider.label : ""
+                      keyReady: false
+                      saving: root.configuredCloudProvider !== null && cli.keySaving === (root.configuredCloudProvider.keyId || root.configuredCloudProvider.id)
+                      noticeText: root.configuredCloudProvider ? (root.keyNotices[root.configuredCloudProvider.keyId || root.configuredCloudProvider.id] || "") : ""
+                      errorText: root.configuredCloudProvider ? (root.keyErrors[root.configuredCloudProvider.keyId || root.configuredCloudProvider.id] || "") : ""
+                      onSaveRequested: function(id, val) {
+                        root.keyErrors = root.withEntry(root.keyErrors, id, "")
+                        root.keyNotices = root.withEntry(root.keyNotices, id, "")
+                        cli.saveKey(id, val)
+                      }
+                      onEditorFocusChanged: function(active) { root.profileEditors = Math.max(0, root.profileEditors + (active ? 1 : -1)) }
+                    }
+
+                    Button {
+                      objectName: "basicsDownloadButton"
+                      visible: root.dictationSource === "local" && !root.localModelInstalled
+                      text: "Download"
+                      bordered: true
+                      onClicked: root.activeSection = root.localSectionName
+                    }
+                  }
+                }
+              }
             }
-            onDownloadRequested: function(name) {
-              root.startModelDownload(name)
+
+            // ------------------------------------------------ Local page status line
+            BorderSurface {
+              id: localPageStatus
+              objectName: "localPageStatus"
+              Layout.fillWidth: true
+              visible: root.setupMode && root.activeSection === root.localSectionName
+                && root.dictationSource === "cloud" && !root.fellBack
+                && root.searchText.trim() === ""
+              implicitHeight: localStatusRow.implicitHeight + contentTopInset + contentBottomInset
+
+              RowLayout {
+                id: localStatusRow
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.top: parent.top
+                anchors.leftMargin: parent.contentLeftInset
+                anchors.rightMargin: parent.contentRightInset
+                anchors.topMargin: parent.contentTopInset
+                spacing: Style.spacing.controlGap
+
+                Text {
+                  Layout.fillWidth: true
+                  text: "Not in use. Dictation uses Cloud"
+                    + (root.configuredCloudProvider ? (" (" + root.configuredCloudProvider.label + ")") : "") + "."
+                  color: ShellTheme.Color.foreground
+                  font.family: Style.font.family
+                  font.pixelSize: Style.font.bodySmall
+                  wrapMode: Text.WordWrap
+                }
+
+                Button {
+                  objectName: "dictateWithLocalButton"
+                  text: "Dictate with Local"
+                  bordered: true
+                  enabled: !cli.writing
+                  onClicked: root.flipSource("local")
+                }
+              }
             }
-            onCancelDownloadRequested: cli.cancelDownload()
-            upgradeStatus: root.upgradeStatus
-            upgradeBusyOfferId: cli.upgradeOfferId
-            upgradeErrors: root.upgradeErrors
-            upgradeDeclining: cli.declining
-            upgradeCleaningUp: cli.cleaningUp
-            upgradeDeclinedHere: root.upgradeDeclinedHere
-            upgradeActionError: root.upgradeActionError
-            onUpgradeAcceptRequested: function(offerId) { root.acceptUpgrade(offerId) }
-            onUpgradeDeclineRequested: { root.upgradeActionError = ""; cli.declineUpgrade() }
-            onUpgradeCleanupRequested: { root.upgradeActionError = ""; cli.cleanupUpgrade() }
-            osdOfferActive: root.offerQuickshellOsd
-            osdConfigured: root.osdStatus ? String(root.osdStatus.configured || "") : ""
-            osdSwitching: cli.osdSwitching
-            osdRestarting: cli.restarting
-            osdDismissing: cli.osdDismissing
-            osdOfferError: root.osdOfferError
-            onOsdSwitchRequested: root.switchToQuickshellOsd()
-            onOsdNotNowRequested: { root.osdOfferError = ""; cli.dismissOsdOffer() }
-            secrets: root.secrets
-            secretStatus: root.secretStatus
-            secretBusyKey: cli.secretBusyKey
-            secretBusyAction: cli.secretBusyAction
-            secretErrors: root.secretErrors
-            secretNotices: root.secretNotices
-            secretSaves: root.secretSaves
-            onSecretSetRequested: function(spec, value) {
-              root.secretErrors = root.withEntry(root.secretErrors, String(spec.key), "")
-              root.secretNotices = root.withEntry(root.secretNotices, String(spec.key), "")
-              cli.setSecret(spec, value)
+
+            // ------------------------------------------------ Cloud page (Option B)
+            ScrollView {
+              id: cloudScroller
+              objectName: "cloudView"
+              Layout.fillWidth: true
+              Layout.fillHeight: true
+              visible: root.setupMode && root.activeSection === root.cloudSectionName && root.searchText.trim() === ""
+              clip: true
+              ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
+
+              ProviderList {
+                id: providerList
+                objectName: "providerList"
+                width: cloudScroller.availableWidth
+                providers: root.cloudProviders
+                dictationSource: root.dictationSource
+                localLabel: root.engineLabel(root.localSetupEngine)
+                fellBack: root.fellBack
+                fromFirstRun: root.fromFirstRunCloud
+                showPostCloudNotice: root.showPostCloudNotice
+                recommendedLocalLabel: root.firstRun && root.firstRun.recommended
+                  ? root.engineLabel(String(root.firstRun.recommended.engine || "")) : "Parakeet"
+                busy: cli.writing
+                errorText: root.errors["dictation.cloud_engine"] || root.errors["whisper.remote_provider"] || ""
+                errors: root.errors
+                choicesFor: function(key) { return root.choicesOf(key) }
+                keySaving: cli.keySaving
+                keyChecking: cli.keyChecking
+                keyNotices: root.keyNotices
+                keyErrors: root.keyErrors
+                keyCheckResults: root.keyCheckResults
+                hostedSlot: cli.features.indexOf("cloud-trial") !== -1 ? hostedCloudComponent : null
+                onDictateWithCloudRequested: root.dictateWithCloud()
+                onUseRequested: function(provider) { root.useCloudProvider(provider) }
+                onSaveKeyRequested: function(id, value) {
+                  root.keyErrors = root.withEntry(root.keyErrors, id, "")
+                  root.keyNotices = root.withEntry(root.keyNotices, id, "")
+                  cli.saveKey(id, value)
+                }
+                onCheckKeyRequested: function(id) { cli.checkKey(id) }
+                onRemoveKeyRequested: function(id) { cli.removeKey(id) }
+                onSetRequested: function(key, value) { root.requestSet(key, value) }
+                onUnsetRequested: function(key) { cli.unsetKey(key) }
+                onDownloadLocalRequested: {
+                  root.showPostCloudNotice = false
+                  var rec = root.firstRun && root.firstRun.recommended ? root.firstRun.recommended : null
+                  cli.startFirstRunDownload(rec && rec.model ? String(rec.model) : "")
+                }
+                onDismissPostCloudNotice: root.showPostCloudNotice = false
+                onEditorFocusChanged: function(active) { root.profileEditors = Math.max(0, root.profileEditors + (active ? 1 : -1)) }
+              }
             }
-            onSecretClearRequested: function(spec) {
-              root.secretErrors = root.withEntry(root.secretErrors, String(spec.key), "")
-              root.secretNotices = root.withEntry(root.secretNotices, String(spec.key), "")
-              cli.clearSecret(spec)
+
+            ScrollView {
+              id: profilesScroller
+              objectName: "profilesView"
+              Layout.fillWidth: true
+              Layout.fillHeight: true
+              visible: root.profilesSupported && root.activeSection === root.profilesSectionName && root.searchText.trim() === ""
+              clip: true
+              ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
+
+              ProfilesEditor {
+                id: profilesEditor
+                width: profilesScroller.availableWidth
+                profiles: root.profiles
+                engineOptions: root.profileEngineOptions
+                newProfileEngine: root.dictationSource === "cloud" ? "local" : "cloud"
+                modelOptionsFor: function(value) { return root.profileModelOptions(value) }
+                bindings: root.profileBindings
+              luaBindings: cli.hyprUsesLua
+                errors: root.errors
+                warnings: root.writeWarnings
+                canRename: cli.has("config-rename-profile")
+                busy: cli.writing
+                copyNotice: root.copyNotice
+                copyNoticeToken: root.copyToken
+                onSetRequested: function(key, value) { root.clearError(key); cli.setKey(key, value) }
+                onUnsetRequested: function(key) { root.clearError(key); cli.unsetKey(key) }
+                onCreateRequested: function(name, engine) { cli.setKey("profiles." + name + ".engine", engine) }
+                onRenameRequested: function(from, to) { root.clearError("profiles." + from); cli.renameProfile(from, to) }
+                onDeleteRequested: function(name) { root.clearError("profiles." + name); cli.unsetKey("profiles." + name) }
+                onCopyRequested: function(text, token) { root.copyNotice = ""; cli.copyText(text, token) }
+                onEditorFocusChanged: function(active) { root.profileEditors = Math.max(0, root.profileEditors + (active ? 1 : -1)) }
+              }
             }
-            rowNotes: ({ "osd.style": root.osdStyleHelp })
-            // An empty "Your name" shows the account's full name to type in.
-            rowPlaceholders: ({ "meeting.my_name": root.myNameSuggestion })
-            rowNotices: ({ "osd.style": root.osdStyleNotice })
-            onReplacementSetRequested: function(from, to) { cli.setReplacement(from, to) }
-            onReplacementUnsetRequested: function(from) { cli.unsetReplacement(from) }
+
+            SchemaForm {
+              id: form
+              Layout.fillWidth: true
+              Layout.fillHeight: true
+              visible: !profilesScroller.visible && !basicsScroller.visible && !cloudScroller.visible
+              setupMode: root.setupMode
+              setupView: "local"
+              localEngine: root.localSetupEngine
+              cloudKeyEngine: ""
+              hiddenKeys: root.setupMode ? root.dictationKeys : []
+              cloudCard: null
+              keys: root.keys
+              engine: root.engine
+              catalogEngine: root.catalogEngine
+              catalogLanguage: root.catalogLanguage
+              activeSection: root.activeSection
+              searchText: root.searchText
+              engines: root.engines
+              engineChoices: root.engineChoices
+              engineAvailability: root.engineAvailability
+              modelOptions: root.modelOptions
+              deviceOptions: root.deviceOptions
+              styleOptions: root.styleOptions
+              modelKey: root.modelKey
+              catalogModelKey: root.catalogModelKey
+              modelValue: root.modelValue
+              downloadingModel: cli.downloadEngine === root.catalogEngine ? cli.downloadModel : ""
+              downloadPct: cli.downloadPct
+              downloadFile: cli.downloadFile
+              downloadCancelling: cli.downloadCancelling
+              downloadBusy: cli.downloading
+              downloadErrors: root.downloadErrors
+              replacements: root.replacements
+              errors: root.errors
+              engineError: root.engineError
+              replacementsError: root.replacementsError
+              replacementsSectionName: root.replacementsSectionName
+              overlayHost: settingsCard.card
+
+              onFocusReturned: root.refocusCard()
+
+              onSetRequested: function(key, value) { root.requestSet(key, value) }
+              onUnsetRequested: function(key) { cli.unsetKey(key) }
+              onEngineChangeRequested: function(name) { if (cli.downloading) return; root.browsingEngine = name; root.engineError = "" }
+              onModelSelectionRequested: function(name, language) { root.selectLocalModel(name, language) }
+              onDownloadRequested: function(name) {
+                root.startModelDownload(name)
+              }
+              onCancelDownloadRequested: cli.cancelDownload()
+              upgradeStatus: root.upgradeStatus
+              upgradeBusyOfferId: cli.upgradeOfferId
+              upgradeErrors: root.upgradeErrors
+              upgradeDeclining: cli.declining
+              upgradeCleaningUp: cli.cleaningUp
+              upgradeDeclinedHere: root.upgradeDeclinedHere
+              upgradeActionError: root.upgradeActionError
+              onUpgradeAcceptRequested: function(offerId) { root.acceptUpgrade(offerId) }
+              onUpgradeDeclineRequested: { root.upgradeActionError = ""; cli.declineUpgrade() }
+              onUpgradeCleanupRequested: { root.upgradeActionError = ""; cli.cleanupUpgrade() }
+              osdOfferActive: root.offerQuickshellOsd
+              osdConfigured: root.osdStatus ? String(root.osdStatus.configured || "") : ""
+              osdSwitching: cli.osdSwitching
+              osdRestarting: cli.restarting
+              osdDismissing: cli.osdDismissing
+              osdOfferError: root.osdOfferError
+              onOsdSwitchRequested: root.switchToQuickshellOsd()
+              onOsdNotNowRequested: { root.osdOfferError = ""; cli.dismissOsdOffer() }
+              secrets: root.secrets
+              secretStatus: root.secretStatus
+              secretBusyKey: cli.secretBusyKey
+              secretBusyAction: cli.secretBusyAction
+              secretErrors: root.secretErrors
+              secretNotices: root.secretNotices
+              secretSaves: root.secretSaves
+              onSecretSetRequested: function(spec, value) {
+                root.secretErrors = root.withEntry(root.secretErrors, String(spec.key), "")
+                root.secretNotices = root.withEntry(root.secretNotices, String(spec.key), "")
+                cli.setSecret(spec, value)
+              }
+              onSecretClearRequested: function(spec) {
+                root.secretErrors = root.withEntry(root.secretErrors, String(spec.key), "")
+                root.secretNotices = root.withEntry(root.secretNotices, String(spec.key), "")
+                cli.clearSecret(spec)
+              }
+              rowNotes: ({ "osd.style": root.osdStyleHelp })
+              // An empty "Your name" shows the account's full name to type in.
+              rowPlaceholders: ({ "meeting.my_name": root.myNameSuggestion })
+              rowNotices: ({ "osd.style": root.osdStyleNotice })
+              onReplacementSetRequested: function(from, to) { cli.setReplacement(from, to) }
+              onReplacementUnsetRequested: function(from) { cli.unsetReplacement(from) }
+            }
           }
         }
+
+        Rectangle {
+          Layout.fillWidth: true
+          implicitHeight: 1
+          visible: !root.degraded
+          color: Util.alpha(ShellTheme.Color.foreground, 0.12)
+        }
+
+        RuntimeFacts {
+          objectName: "runtimeFacts"
+          Layout.fillWidth: true
+          visible: !root.degraded
+          engine: root.engine
+          model: root.activeModelValue
+          dictating: root.dictatingText
+          dictatingProblem: root.dictatingProblem
+          daemonState: root.daemonState
+          statusKnown: root.statusKnown
+          unitState: root.unitState
+          mainPid: root.mainPid
+          vramLabel: root.vramLabel
+          vramText: root.vramText
+        }
+      }
+    }
+  }
+
+  Component {
+    id: hostedCloudComponent
+    HostedCloudCard {
+      cloudStatus: root.cloudTrialStatus
+      deviceInfo: root.cloudDeviceInfo
+      selected: root.cloudEngine === "voxtype-cloud"
+      fromFirstRun: false
+      loadingDeviceId: cli.cloudDeviceLoading
+      startingTrial: cli.cloudTrialStarting
+      busy: cli.writing
+      trialError: root.cloudTrialError
+      modelValue: root.valueOf("voxtype-cloud.model") || "whisper-large-v3-turbo"
+      bridgeValue: root.valueOf("voxtype-cloud.bridge") === "true"
+      onRequestDeviceId: {
+        root.cloudTrialError = ""
+        cli.fetchCloudDeviceId()
+      }
+      onConfirmStartTrial: function(activate) {
+        root.cloudTrialError = ""
+        cli.startCloudTrial(activate ? "" : "--no-activate")
+      }
+      onSelectHostedRequested: {
+        root.clearError("dictation.cloud_engine")
+        cli.setKey("dictation.cloud_engine", "voxtype-cloud")
+      }
+      onSetSettingRequested: function(key, val) { root.requestSet(key, val) }
+      onRefreshUsageRequested: cli.fetchCloudStatus(true)
+    }
+  }
+
+  Component {
+    id: hostedFirstRunComponent
+    HostedCloudCard {
+      cloudStatus: root.cloudTrialStatus
+      deviceInfo: root.cloudDeviceInfo
+      selected: false
+      fromFirstRun: true
+      loadingDeviceId: cli.cloudDeviceLoading
+      startingTrial: cli.cloudTrialStarting
+      busy: cli.writing
+      trialError: root.cloudTrialError
+      onRequestDeviceId: {
+        root.cloudTrialError = ""
+        cli.fetchCloudDeviceId()
+      }
+      onConfirmStartTrial: function(_activate) {
+        root.cloudTrialError = ""
+        root.fromFirstRunCloud = true
+        cli.startCloudTrial("")
       }
     }
   }

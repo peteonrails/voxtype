@@ -229,6 +229,16 @@ Item {
 
   property var writeQueue: []
 
+  // `cli_features` from `config schema --json`: the newer options this CLI
+  // takes. Missing means none, and names are only ever added. The panel sets
+  // it from each schema it reads.
+  property var features: []
+  function has(feature) { return root.features.indexOf(String(feature)) !== -1 }
+
+  // A write that worked but said something worth showing: a profile on
+  // Cloud with no cloud engine set up, for one. Only with `--json`.
+  signal writeWarning(string key, string message)
+
   function enqueueWrite(op) {
     var next = []
     for (var i = 0; i < writeQueue.length; i++) {
@@ -245,22 +255,34 @@ Item {
     if (writeProc.running || writeQueue.length === 0) return
     var op = writeQueue[0]
     writeProc.activeKey = op.key
+    writeProc.activeJson = op.json === true
+    writeProc.activeGroup = String(op.group || "")
     writeProc.err = ""
+    writeProc.out = ""
     writeProc.launch(op.args)
   }
 
-  function setKey(key, value) {
-    enqueueWrite({ key: String(key), args: [root.bin, "config", "set", String(key), formatValue(value)] })
+  function setKey(key, value, group) {
+    var json = root.has("config-set-json")
+    var args = [root.bin, "config", "set", String(key), formatValue(value)]
+    if (json) args.push("--json")
+    enqueueWrite({ key: String(key), args: args, json: json, group: String(group || "") })
   }
 
-  function selectModel(engine, model, language) {
+  // keepSource: make the model the local setup's without moving
+  // `dictation.source` (a CLI with [dictation] takes --keep-source).
+  function selectModel(engine, model, language, keepSource) {
     var args = [root.bin, "config", "select-model", String(engine), String(model)]
     if (language) args.push("--language", String(language))
-    enqueueWrite({ key: "engine", args: args })
+    if (keepSource && root.has("select-model-keep-source")) args.push("--keep-source")
+    enqueueWrite({ key: "engine", args: args, group: "" })
   }
 
-  function unsetKey(key) {
-    enqueueWrite({ key: String(key), args: [root.bin, "config", "unset", String(key)] })
+  function unsetKey(key, group) {
+    var json = root.has("config-unset-json")
+    var args = [root.bin, "config", "unset", String(key)]
+    if (json) args.push("--json")
+    enqueueWrite({ key: String(key), args: args, json: json, group: String(group || "") })
   }
 
   // The key path for one replacement. A spoken form with a dot ("e.g.") is
@@ -284,7 +306,15 @@ Item {
   CliProcess {
     id: writeProc
     property string activeKey: ""
+    property bool activeJson: false
+    property string activeGroup: ""
     property string err: ""
+    property string out: ""
+
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: writeProc.out = String(text || "")
+    }
 
     stderr: StdioCollector {
       waitForEnd: true
@@ -292,8 +322,21 @@ Item {
     }
     onExited: function(exitCode) {
       var key = writeProc.activeKey
+      var group = writeProc.activeGroup
       var message = writeProc.err
-      root.writeQueue = root.writeQueue.slice(1)
+      var remaining = root.writeQueue.slice(1)
+      if (exitCode !== 0 && group !== "") {
+        remaining = remaining.filter(function(op) { return op.group !== group })
+      }
+      root.writeQueue = remaining
+      if (exitCode === 0 && writeProc.activeJson) {
+        var warning = ""
+        try {
+          var answer = JSON.parse(writeProc.out)
+          if (answer && answer.warning) warning = String(answer.warning)
+        } catch (e) {}
+        root.writeWarning(key, warning)
+      }
       if (exitCode === 0) root.writeSucceeded(key)
       else if (exitCode === 2) root.writeFailed(key, message || "voxtype rejected that value")
       else root.writeFailed(key, message || "voxtype could not write the config file")
@@ -493,33 +536,58 @@ Item {
 
   // ------------------------------------------------------------- status
 
+  // `--extended` adds the `dictation` object (which setup dictation uses)
+  // and the model. A CLI that rejects the flag gets one retry without it and
+  // is not asked again.
+  property bool statusExtended: true
+  // The parsed `status` object, or null when there was none.
+  signal statusDetailsLoaded(var status)
+
   function fetchStatus() {
     if (statusProc.running) return
     statusProc.out = ""
-    statusProc.launch([root.bin, "status", "--format", "json"])
+    statusProc.err = ""
+    var args = [root.bin, "status", "--format", "json"]
+    if (root.statusExtended) args.push("--extended")
+    statusProc.launch(args)
   }
 
   CliProcess {
     id: statusProc
     property string out: ""
+    property string err: ""
     onFailedToStart: root.cliUnavailable(root.bin)
     stdout: StdioCollector {
       waitForEnd: true
       onStreamFinished: statusProc.out = String(text || "")
     }
+    stderr: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: statusProc.err = String(text || "")
+    }
     onExited: function(exitCode) {
+      if (exitCode !== 0 && root.statusExtended && statusProc.err.indexOf("--extended") !== -1) {
+        root.statusExtended = false
+        Qt.callLater(root.fetchStatus)
+        return
+      }
       if (exitCode !== 0) {
+        root.statusDetailsLoaded(null)
         root.statusLoaded("stopped", false)
         return
       }
       var state = ""
+      var parsed = null
       try {
-        var parsed = JSON.parse(statusProc.out)
+        parsed = JSON.parse(statusProc.out)
         if (parsed && typeof parsed === "object") state = String(parsed["class"] || "")
+        else parsed = null
       } catch (e) {
         state = ""
+        parsed = null
       }
       if (state === "") state = "stopped"
+      root.statusDetailsLoaded(parsed)
       root.statusLoaded(state, state !== "stopped")
     }
   }
@@ -797,6 +865,38 @@ Item {
     }
   }
 
+  property bool starting: false
+  signal daemonStarted(bool ok, string message)
+
+  function startDaemon() {
+    if (root.starting || startProc.running) return
+    root.starting = true
+    startProc.err = ""
+    startProc.launch(["systemctl", "--user", "start", "voxtype"])
+  }
+
+  CliProcess {
+    id: startProc
+    property string err: ""
+    onFailedToStart: {
+      root.starting = false
+      root.daemonStarted(false, "Could not run systemctl to start voxtype.")
+    }
+    stderr: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: startProc.err = String(text || "").trim()
+    }
+    onExited: function(exitCode) {
+      root.starting = false
+      if (exitCode === 0) {
+        root.daemonStarted(true, "")
+        root.fetchStatus()
+      } else {
+        root.daemonStarted(false, startProc.err || ("systemctl start exited " + exitCode))
+      }
+    }
+  }
+
   function performRestart() {
     restartProc.err = ""
     restartProc.launch(["systemctl", "--user", "restart", "voxtype"])
@@ -844,6 +944,14 @@ Item {
   property string upgradeOfferId: ""
   readonly property bool upgrading: upgradeOfferId !== ""
 
+  // The first-run page's "Download a model" runs `setup first-run
+  // --download`, which picks the recommended model itself and makes it the
+  // local setup. It shares this slot and its NDJSON progress, and reports
+  // through firstRunFinished: like an upgrade's accept, it does more than a
+  // plain download.
+  property bool firstRunDownload: false
+  signal firstRunFinished(bool ok, string message)
+
   // Negative until the child reports a percentage. A build whose `setup
   // --download` predates --progress-format json prints human-readable lines
   // that parse to nothing, which is what indeterminate means here: the UI shows
@@ -873,6 +981,7 @@ Item {
   function startDownload(name, argument, engine) {
     if (root.downloading || downloadProc.running) return
     root.upgradeOfferId = ""
+    root.firstRunDownload = false
     root.downloadModel = String(name)
     root.downloadArgument = argument ? String(argument) : String(name)
     root.downloadEngine = engine ? String(engine) : ""
@@ -890,8 +999,26 @@ Item {
   // shows it, and every Download button still goes flat while it runs.
   function startUpgrade(offerId, model) {
     if (root.downloading || downloadProc.running || migrateProc.running) return
+    root.firstRunDownload = false
     root.upgradeOfferId = String(offerId)
     root.downloadModel = String(model || offerId)
+    root.downloadArgument = ""
+    root.downloadEngine = ""
+    root.downloadPct = -1
+    root.downloadFile = ""
+    root.downloadError = ""
+    root.downloadStderr = ""
+    root.downloadCancelling = false
+    root.downloadJsonMode = true
+    root.launchDownload(root.downloadModel)
+  }
+
+  // `model` only labels the busy slot: the CLI picks the recommended model.
+  function startFirstRunDownload(model) {
+    if (root.downloading || downloadProc.running) return
+    root.upgradeOfferId = ""
+    root.firstRunDownload = true
+    root.downloadModel = String(model || "recommended")
     root.downloadArgument = ""
     root.downloadEngine = ""
     root.downloadPct = -1
@@ -906,7 +1033,9 @@ Item {
   function launchDownload(name) {
     var args = root.upgrading
       ? [root.bin, "setup", "migrate", "--accept", root.upgradeOfferId, "--yes"]
-      : [root.bin, "setup", "--download", "--no-post-install", "--model", root.downloadArgument]
+      : root.firstRunDownload
+        ? [root.bin, "setup", "first-run", "--download"]
+        : [root.bin, "setup", "--download", "--no-post-install", "--model", root.downloadArgument]
     if (root.downloadJsonMode) {
       args.push("--progress-format")
       args.push("json")
@@ -965,15 +1094,18 @@ Item {
     onFailedToStart: {
       var model = root.downloadModel
       var offerId = root.upgradeOfferId
+      var firstRun = root.firstRunDownload
       var message = "Could not run " + root.bin
       root.downloadModel = ""
       root.upgradeOfferId = ""
+      root.firstRunDownload = false
       root.downloadPct = -1
       root.downloadFile = ""
       root.downloadError = ""
       root.downloadStderr = ""
       root.downloadCancelling = false
       if (offerId !== "") root.upgradeFinished(offerId, false, message)
+      else if (firstRun) root.firstRunFinished(false, message)
       else root.downloadFinished(model, false, message)
       root.cliUnavailable(root.bin)
     }
@@ -1004,9 +1136,11 @@ Item {
 
       var message = root.downloadError !== "" ? root.downloadError : root.downloadStderr
       var offerId = root.upgradeOfferId
+      var firstRun = root.firstRunDownload
 
       root.downloadModel = ""
       root.upgradeOfferId = ""
+      root.firstRunDownload = false
       root.downloadPct = -1
       root.downloadFile = ""
       root.downloadError = ""
@@ -1021,6 +1155,13 @@ Item {
         else if (cancelled) root.upgradeFinished(offerId, false, "")
         else root.upgradeFinished(offerId, false,
                                   message || ("voxtype setup migrate --accept exited " + exitCode))
+        return
+      }
+
+      if (firstRun) {
+        if (exitCode === 0) root.firstRunFinished(true, "")
+        else if (cancelled) root.firstRunFinished(false, "")
+        else root.firstRunFinished(false, message || ("voxtype setup first-run --download exited " + exitCode))
         return
       }
 
@@ -1470,6 +1611,410 @@ Item {
           : ("voxtype " + secretActionProc.action + " exited " + exitCode)
       }
       root.secretActionFinished(secretActionProc.key, secretActionProc.action, exitCode === 0, message, result)
+    }
+  }
+
+  // ------------------------------------------------------------ first run
+  //
+  // `setup first-run --json` says whether this install can dictate yet: no
+  // usable local model and no cloud setup is when the panel opens on the
+  // choice page. A CLI without the subcommand exits non-zero, which reads as
+  // "nothing to choose": the page never shows.
+
+  signal firstRunLoaded(var status)
+
+  function fetchFirstRun() {
+    if (firstRunProc.running) return
+    firstRunProc.out = ""
+    firstRunProc.launch([root.bin, "setup", "first-run", "--json"])
+  }
+
+  CliProcess {
+    id: firstRunProc
+    property string out: ""
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: firstRunProc.out = String(text || "")
+    }
+    onExited: function(exitCode) {
+      var parsed = null
+      if (exitCode === 0) {
+        try { parsed = JSON.parse(firstRunProc.out) } catch (e) { parsed = null }
+      }
+      root.firstRunLoaded(parsed && typeof parsed === "object" ? parsed : null)
+    }
+    onFailedToStart: root.cliUnavailable(root.bin)
+  }
+
+  // ------------------------------------------------------------ profiles
+  //
+  // Profiles are written through `config set profiles.<name>.<field>` like
+  // any other key, so they share the write queue, its errors and its
+  // re-read. Delete is an unset of the whole table. Rename has its own
+  // subcommand, because a profile holds more than the panel edits
+  // (vocabulary, post-processing) and a copy would lose it.
+
+  function renameProfile(from, to) {
+    enqueueWrite({ key: "profiles." + String(from),
+                   args: [root.bin, "config", "rename-profile", String(from), String(to)] })
+  }
+
+  // Which compositor bindings start a recording with a profile. Read-only:
+  // the panel never edits the compositor's config, it only says where a
+  // profile is bound. Hyprland only, as the panel's host is. Omarchy
+  // configures Hyprland in Lua (bindings.lua, `o.bind(...)`); older and
+  // hand-made setups use hyprland.conf's `bind = ...`, so both are searched,
+  // and backup copies (bindings.lua.bak.*) are not.
+  signal bindingsLoaded(var lines)
+  // Whether ~/.config/hypr has bindings.lua or hyprland.lua, which decides
+  // the syntax of the example binding the panel offers.
+  property bool hyprUsesLua: false
+  property string hyprConfigDir: {
+    var xdg = Quickshell.env("XDG_CONFIG_HOME")
+    var base = xdg ? String(xdg) : String(Quickshell.env("HOME") || "") + "/.config"
+    return base + "/hypr"
+  }
+
+  function fetchBindings() {
+    if (!hyprListProc.running) {
+      hyprListProc.out = ""
+      hyprListProc.launch(["ls", "-1A", root.hyprConfigDir])
+    }
+    if (bindingsProc.running) return
+    bindingsProc.out = ""
+    bindingsProc.launch(["grep", "-rsHnE", "--include=*.lua", "--include=*.conf", "--", "--profile[ =]",
+                         root.hyprConfigDir])
+  }
+
+  CliProcess {
+    id: hyprListProc
+    property string out: ""
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: hyprListProc.out = String(text || "")
+    }
+    onExited: function(exitCode) {
+      var names = exitCode === 0 ? hyprListProc.out.split("\n") : []
+      root.hyprUsesLua = names.indexOf("bindings.lua") !== -1 || names.indexOf("hyprland.lua") !== -1
+    }
+    onFailedToStart: root.hyprUsesLua = false
+  }
+
+  CliProcess {
+    id: bindingsProc
+    property string out: ""
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: bindingsProc.out = String(text || "")
+    }
+    // grep exits 1 for no match and 2 for a missing directory: both are "no
+    // bindings found".
+    onExited: function(exitCode) {
+      root.bindingsLoaded(exitCode === 0 ? bindingsProc.out.split("\n") : [])
+    }
+    onFailedToStart: root.bindingsLoaded([])
+  }
+
+  // ------------------------------------------------------------ API keys
+  //
+  // `voxtype keys` (cli_features `keys-set`) saves a pasted key to
+  // ~/.config/voxtype/keys/<id> (0600). The key goes on stdin, never in argv,
+  // and is dropped from this object as soon as it is written.
+
+  signal keyStatusLoaded(var list)
+  // ok, the CLI's sentence ("Saved the Deepgram key to ..."), and its warning
+  // when something set earlier in the order still wins over the file.
+  signal keySaved(string id, bool ok, string message, string warning)
+  signal keyRemoved(string id, bool ok, string message)
+  signal keyChecked(string id, bool ok, string state, string message)
+  signal cloudStatusLoaded(var status)
+  signal cloudDeviceIdLoaded(var info)
+  signal cloudTrialFinished(bool ok, var data, string error)
+  readonly property string keySaving: keyProc.running ? keyProc.target : ""
+  readonly property string keyChecking: keyCheckProc.running ? keyCheckProc.target : ""
+  readonly property bool cloudDeviceLoading: cloudDeviceProc.running
+  readonly property bool cloudTrialStarting: cloudTrialProc.running
+
+  function fetchCloudStatus(online) {
+    if (!root.has("cloud-trial") || cloudStatusProc.running) return
+    cloudStatusProc.out = ""
+    var args = [root.bin, "cloud", "status", "--json"]
+    if (online) args.splice(3, 0, "--online")
+    cloudStatusProc.launch(args)
+  }
+
+  CliProcess {
+    id: cloudStatusProc
+    property string out: ""
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: cloudStatusProc.out = String(text || "").trim()
+    }
+    onExited: function(exitCode) {
+      var parsed = null
+      try { parsed = JSON.parse(cloudStatusProc.out) } catch (e) {}
+      if (parsed && typeof parsed === "object") root.cloudStatusLoaded(parsed)
+    }
+  }
+
+  function fetchCloudDeviceId() {
+    if (!root.has("cloud-trial") || cloudDeviceProc.running) return
+    cloudDeviceProc.out = ""
+    cloudDeviceProc.launch([root.bin, "cloud", "device-id", "--json"])
+  }
+
+  CliProcess {
+    id: cloudDeviceProc
+    property string out: ""
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: cloudDeviceProc.out = String(text || "").trim()
+    }
+    onExited: function(exitCode) {
+      var parsed = null
+      try { parsed = JSON.parse(cloudDeviceProc.out) } catch (e) {}
+      root.cloudDeviceIdLoaded(parsed)
+    }
+  }
+
+  function startCloudTrial(flag) {
+    if (!root.has("cloud-trial") || cloudTrialProc.running) return
+    cloudTrialProc.out = ""
+    cloudTrialProc.err = ""
+    var args = [root.bin, "cloud", "trial", "--yes", "--json"]
+    if (flag && String(flag) !== "") args.push(String(flag))
+    cloudTrialProc.launch(args)
+  }
+
+  CliProcess {
+    id: cloudTrialProc
+    property string out: ""
+    property string err: ""
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: cloudTrialProc.out = String(text || "").trim()
+    }
+    stderr: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: cloudTrialProc.err = String(text || "").trim()
+    }
+    onFailedToStart: {
+      root.cloudTrialFinished(false, null, "Could not run " + root.bin)
+    }
+    onExited: function(exitCode) {
+      var parsed = null
+      try { parsed = JSON.parse(cloudTrialProc.out) } catch (e) {}
+      if (parsed && typeof parsed === "object") {
+        if (parsed.ok === true) {
+          root.cloudTrialFinished(true, parsed, "")
+          root.fetchCloudStatus(false)
+          root.fetchSchema()
+          root.fetchEngines()
+          root.fetchStatus()
+          return
+        }
+        root.cloudTrialFinished(false, parsed, String(parsed.error || "Could not start free tier."))
+        return
+      }
+      root.cloudTrialFinished(false, null, cloudTrialProc.err || ("voxtype cloud trial exited " + exitCode))
+    }
+  }
+
+  function checkKey(id) {
+    if (keyCheckProc.running || keyCheckProc.startPending) return
+    keyCheckProc.target = String(id)
+    keyCheckProc.out = ""
+    keyCheckProc.err = ""
+    keyCheckProc.launch([root.bin, "keys", "check", String(id), "--json"])
+  }
+
+  CliProcess {
+    id: keyCheckProc
+    property string target: ""
+    property string out: ""
+    property string err: ""
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: keyCheckProc.out = String(text || "").trim()
+    }
+    stderr: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: keyCheckProc.err = String(text || "").trim()
+    }
+    onFailedToStart: {
+      root.keyChecked(keyCheckProc.target, false, "Check failed", "Could not run " + root.bin)
+    }
+    onExited: function(exitCode) {
+      var parsed = null
+      try { parsed = JSON.parse(keyCheckProc.out) } catch (e) {}
+      if (parsed && typeof parsed === "object") {
+        var ok = !!parsed.ok
+        var st = String(parsed.state || (ok ? "Ready" : "Check failed"))
+        var msg = String(parsed.message || parsed.error || "")
+        root.keyChecked(keyCheckProc.target, ok, st, msg)
+        return
+      }
+      if (exitCode === 0) {
+        root.keyChecked(keyCheckProc.target, true, "Ready", keyCheckProc.out || "Key accepted.")
+      } else {
+        root.keyChecked(keyCheckProc.target, false, "Check failed", keyCheckProc.err || ("voxtype keys check exited " + exitCode))
+      }
+    }
+  }
+
+  function removeKey(id) {
+    if (keyRemoveProc.running || keyRemoveProc.startPending) return
+    keyRemoveProc.target = String(id)
+    keyRemoveProc.out = ""
+    keyRemoveProc.err = ""
+    keyRemoveProc.launch([root.bin, "keys", "remove", String(id), "--json"])
+  }
+
+  CliProcess {
+    id: keyRemoveProc
+    property string target: ""
+    property string out: ""
+    property string err: ""
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: keyRemoveProc.out = String(text || "").trim()
+    }
+    stderr: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: keyRemoveProc.err = String(text || "").trim()
+    }
+    onFailedToStart: {
+      root.keyRemoved(keyRemoveProc.target, false, "Could not run " + root.bin)
+    }
+    onExited: function(exitCode) {
+      if (exitCode === 0) {
+        root.keyRemoved(keyRemoveProc.target, true, "Key removed.")
+        root.fetchKeyStatus()
+        root.fetchEngines()
+        root.fetchPresets()
+        root.fetchStatus()
+      } else {
+        root.keyRemoved(keyRemoveProc.target, false, keyRemoveProc.err || ("voxtype keys remove exited " + exitCode))
+      }
+    }
+  }
+
+  function fetchKeyStatus() {
+    if (!root.has("keys-set") || keyStatusProc.running) return
+    keyStatusProc.out = ""
+    keyStatusProc.launch([root.bin, "keys", "status", "--json"])
+  }
+
+  CliProcess {
+    id: keyStatusProc
+    property string out: ""
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: keyStatusProc.out = String(text || "")
+    }
+    onExited: function(exitCode) {
+      var list = []
+      if (exitCode === 0) {
+        try {
+          var parsed = JSON.parse(keyStatusProc.out)
+          if (parsed && parsed.length !== undefined) list = parsed
+        } catch (e) {}
+      }
+      root.keyStatusLoaded(list)
+    }
+  }
+
+  function saveKey(id, value) {
+    if (keyProc.running || keyProc.startPending) return
+    keyProc.target = String(id)
+    keyProc.value = String(value || "")
+    keyProc.out = ""
+    keyProc.err = ""
+    keyProc.stdinEnabled = true
+    keyProc.launch([root.bin, "keys", "set", String(id)])
+  }
+
+  CliProcess {
+    id: keyProc
+    property string target: ""
+    // The key, held only until it is written to stdin.
+    property string value: ""
+    property string out: ""
+    property string err: ""
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: keyProc.out = String(text || "").trim()
+    }
+    stderr: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: keyProc.err = String(text || "").trim()
+    }
+    onFailedToStart: {
+      keyProc.value = ""
+      root.keySaved(keyProc.target, false, "Could not run " + root.bin, "")
+    }
+    onExited: function(exitCode) {
+      keyProc.value = ""
+      var lines = keyProc.err.split("\n").filter(function(l) { return l.trim() !== "" })
+      if (exitCode === 0) {
+        var warning = ""
+        for (var i = 0; i < lines.length; i++)
+          if (/^warning:/i.test(lines[i])) warning = lines[i].replace(/^warning:\s*/i, "")
+        root.keySaved(keyProc.target, true, keyProc.out, warning)
+        return
+      }
+      var message = lines.length > 0 ? lines[lines.length - 1].replace(/^error:\s*/i, "")
+        : ("voxtype keys set exited " + exitCode)
+      root.keySaved(keyProc.target, false, message, "")
+    }
+  }
+
+  Connections {
+    target: keyProc
+    function onStarted() {
+      keyProc.write(keyProc.value + "\n")
+      keyProc.value = ""
+      keyProc.stdinEnabled = false
+    }
+  }
+
+  // ------------------------------------------------------------ copy
+  //
+  // Only on a click: the panel never writes the clipboard by itself.
+  property string copyCommand: "wl-copy"
+  signal copyFinished(string token, bool ok, string message)
+
+  function copyText(text, token) {
+    if (copyProc.running || copyProc.startPending) return
+    copyProc.text = String(text || "")
+    copyProc.token = String(token || "")
+    copyProc.err = ""
+    copyProc.stdinEnabled = true
+    copyProc.launch([root.copyCommand])
+  }
+
+  CliProcess {
+    id: copyProc
+    property string text: ""
+    property string token: ""
+    property string err: ""
+    stderr: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: copyProc.err = String(text || "").trim()
+    }
+    onExited: function(code) {
+      root.copyFinished(copyProc.token, code === 0,
+                        code === 0 ? "" : "Could not copy: " + (copyProc.err || root.copyCommand + " exited " + code))
+    }
+    onFailedToStart: root.copyFinished(copyProc.token, false,
+      "Copying needs " + root.copyCommand + " (the wl-clipboard package), which is not installed.")
+  }
+  // CliProcess handles `started` itself, so the write hangs off a Connections.
+  Connections {
+    target: copyProc
+    function onStarted() {
+      copyProc.write(copyProc.text)
+      copyProc.stdinEnabled = false
     }
   }
 
