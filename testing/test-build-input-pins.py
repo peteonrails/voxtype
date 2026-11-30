@@ -39,6 +39,7 @@ KNOWN_UNPINNED = {
 URL = re.compile(r"""(?:(?:https?|git|ssh|ftp)://|\bgit@)[^\s"'\;|)]+""")
 PINNED_FETCH = re.compile(
     r'fetch-build-input\.sh\s+"\$\{%s\}[^"\s]*"\s+"\$\{(\w+)\}"\s' % MIRROR_ARG)
+ACTION_USE = re.compile(r"^\s*(?:-\s*)?uses:\s*([^\s#]+)", re.M)
 
 
 def instructions(text):
@@ -68,6 +69,18 @@ def problems(name, text):
             if variable not in pins:
                 found.append(f"{name}: ${{{variable}}} is not an ENV holding a sha256 "
                              "(an ARG could be overridden at build time)")
+    return found
+
+
+def action_pin_problems(name, text):
+    """External workflow actions must be immutable commits, never tags/branches."""
+    found = []
+    for action in ACTION_USE.findall(text):
+        if action.startswith("./"):
+            continue
+        ref = action.rsplit("@", 1)[-1] if "@" in action else ""
+        if not re.fullmatch(r"[0-9a-f]{40}", ref):
+            found.append(f"{name}: {action} is not pinned to a full commit SHA")
     return found
 
 
@@ -148,6 +161,28 @@ class DockerfileDownloadTests(unittest.TestCase):
         self.assertEqual(value("ORT_SOURCE_COMMIT", migraphx), value("SOURCE_COMMIT", script))
         for text in (cuda, migraphx):
             self.assertIn(f"ARG {MIRROR_ARG}={MIRROR_DEFAULT}\n", text)
+
+
+class WorkflowActionPinTests(unittest.TestCase):
+    def test_every_external_action_is_pinned_to_a_commit(self):
+        workflows = sorted((ROOT / ".github/workflows").glob("*.yml"))
+        self.assertTrue(workflows, "GitHub workflows not found")
+        found = [
+            problem
+            for workflow in workflows
+            for problem in action_pin_problems(workflow.name, workflow.read_text())
+        ]
+        self.assertEqual(found, [], "\n" + "\n".join(found))
+
+    def test_mutable_action_refs_are_rejected(self):
+        text = """
+steps:
+  - uses: actions/checkout@v4
+  - uses: vendor/action@main
+  - uses: ./local-action
+  - uses: vendor/pinned@0123456789abcdef0123456789abcdef01234567
+"""
+        self.assertEqual(len(action_pin_problems("example.yml", text)), 2)
 
 
 class FetchBuildInputTests(unittest.TestCase):

@@ -78,6 +78,10 @@ async fn main() -> anyhow::Result<()> {
         config::Config::set_path_override(path.clone());
     }
 
+    // Sockets, lock files and command triggers must never live in a
+    // symlinked, shared or attacker-owned directory.
+    config::Config::ensure_runtime_dir()?;
+
     // Load configuration. config_path tracks the file we actually loaded (or
     // would load), so subprocess transcribers can reuse the same source.
     let config_path = cli

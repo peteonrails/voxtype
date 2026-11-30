@@ -58,7 +58,7 @@ use crate::config::{OutputConfig, OutputDriver};
 use crate::error::OutputError;
 use std::borrow::Cow;
 use std::fs;
-use std::os::unix::fs::FileTypeExt;
+use std::os::unix::fs::{FileTypeExt, MetadataExt};
 use std::path::PathBuf;
 use std::process::Stdio;
 use tokio::process::Command;
@@ -98,12 +98,20 @@ pub fn find_ydotool_socket() -> Option<PathBuf> {
         paths
     };
 
+    let expected_uid = unsafe { libc::geteuid() };
     for path in &candidates {
-        if let Ok(meta) = fs::metadata(path) {
-            if meta.file_type().is_socket() {
-                tracing::debug!("Found ydotool socket at {}", path.display());
+        if let Ok(meta) = fs::symlink_metadata(path) {
+            let trusted_owner = meta.uid() == expected_uid || meta.uid() == 0;
+            if meta.file_type().is_socket() && trusted_owner {
+                tracing::debug!("Found trusted ydotool socket at {}", path.display());
                 return Some(path.clone());
             }
+            tracing::warn!(
+                "Ignoring untrusted ydotool socket candidate {} (uid {}, mode {:o})",
+                path.display(),
+                meta.uid(),
+                meta.mode()
+            );
         }
     }
 
@@ -958,6 +966,23 @@ mod tests {
         std::env::remove_var("YDOTOOL_SOCKET");
 
         assert_eq!(result, Some(sock_path));
+    }
+
+    #[test]
+    fn test_find_ydotool_socket_rejects_symlink_override() {
+        use std::os::unix::net::UnixListener;
+
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("real.sock");
+        let link = dir.path().join("linked.sock");
+        let _listener = UnixListener::bind(&target).unwrap();
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+
+        std::env::set_var("YDOTOOL_SOCKET", &link);
+        let result = find_ydotool_socket();
+        std::env::remove_var("YDOTOOL_SOCKET");
+
+        assert_ne!(result, Some(link));
     }
 
     #[test]

@@ -10,6 +10,9 @@ Type=simple
 ExecStart=/usr/bin/voxtype -q daemon
 Restart=on-failure
 RestartSec=5
+RuntimeDirectory=voxtype
+RuntimeDirectoryMode=0700
+UMask=0077
 
 # Note: User must be in 'input' group for evdev access
 # With no model yet, the daemon offers to download one or to use the cloud.

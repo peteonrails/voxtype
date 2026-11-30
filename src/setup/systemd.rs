@@ -34,6 +34,9 @@ Type=simple
 ExecStart={voxtype_path} daemon
 Restart=on-failure
 RestartSec=5
+RuntimeDirectory=voxtype
+RuntimeDirectoryMode=0700
+UMask=0077
 
 # Ensure we have access to the display
 Environment=XDG_RUNTIME_DIR=%t

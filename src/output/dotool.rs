@@ -138,19 +138,36 @@ impl DotoolOutput {
     /// kernel returns ENXIO from a non-blocking write-open in that case,
     /// so we cleanly fall back to direct `dotool`.
     fn daemon_pipe_path() -> Option<PathBuf> {
-        use std::os::unix::fs::{FileTypeExt, OpenOptionsExt};
+        use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt};
         let path = std::env::var("DOTOOL_PIPE")
             .map(PathBuf::from)
             .unwrap_or_else(|_| PathBuf::from("/tmp/dotool-pipe"));
-        let meta = std::fs::metadata(&path).ok()?;
-        if !meta.file_type().is_fifo() {
+        let meta = std::fs::symlink_metadata(&path).ok()?;
+        let expected_uid = unsafe { libc::geteuid() };
+        if !meta.file_type().is_fifo() || (meta.uid() != expected_uid && meta.uid() != 0) {
+            tracing::warn!(
+                "Ignoring untrusted dotool FIFO {} (uid {}, mode {:o})",
+                path.display(),
+                meta.uid(),
+                meta.mode()
+            );
             return None;
         }
-        std::fs::OpenOptions::new()
+
+        let pipe = std::fs::OpenOptions::new()
             .write(true)
-            .custom_flags(libc::O_NONBLOCK)
+            .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW | libc::O_CLOEXEC)
             .open(&path)
             .ok()?;
+        let opened = pipe.metadata().ok()?;
+        if !opened.file_type().is_fifo()
+            || (opened.uid() != expected_uid && opened.uid() != 0)
+            || opened.dev() != meta.dev()
+            || opened.ino() != meta.ino()
+        {
+            tracing::warn!("Dotool FIFO changed while it was being validated");
+            return None;
+        }
         Some(path)
     }
 
@@ -184,32 +201,16 @@ impl DotoolOutput {
             commands.push_str(&format!("typehold {}\n", self.type_delay_ms));
         }
 
-        // dotool's protocol is line-based, so a newline inside the text ends
-        // the `type` command and everything after it is read as further
-        // commands. "Test 1\nTest 2" typed only "Test 1" and then silently
-        // discarded "Test 2" as an unknown command (#530).
-        //
-        // Emit one `type` per line with an explicit key press between them.
         let newline_key = if self.shift_enter_newlines {
             "key shift+enter\n"
         } else {
             "key enter\n"
         };
-        let mut lines = text.split('\n').peekable();
-        while let Some(line) = lines.next() {
-            // A blank line still needs its keypress, but `type ` with nothing
-            // after it is not a useful command.
-            if !line.is_empty() {
-                commands.push_str(&format!("type {}\n", line));
-            }
-            if lines.peek().is_some() {
-                commands.push_str(newline_key);
-            }
-        }
+        Self::push_type_commands(&mut commands, text, newline_key);
 
         // Append text if configured (e.g., a space to separate sentences)
         if let Some(ref append) = self.append_text {
-            commands.push_str(&format!("type {}\n", append));
+            Self::push_type_commands(&mut commands, append, newline_key);
         }
 
         // Send Enter key if auto_submit is enabled
@@ -218,6 +219,29 @@ impl DotoolOutput {
         }
 
         commands
+    }
+
+    /// Frame text for dotool's line-oriented command protocol.
+    ///
+    /// Every user-controlled line receives its own `type` prefix. Without
+    /// that framing, a newline followed by `key ...` or another dotool verb
+    /// becomes a command rather than text. Treat CRLF and lone CR as newlines
+    /// too: remote engines and replacement rules can produce either form.
+    fn push_type_commands(commands: &mut String, text: &str, newline_key: &str) {
+        let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
+        let mut lines = normalized.split('\n').peekable();
+        while let Some(line) = lines.next() {
+            // A blank line still needs its keypress, but `type ` with nothing
+            // after it is not a useful command.
+            if !line.is_empty() {
+                commands.push_str("type ");
+                commands.push_str(line);
+                commands.push('\n');
+            }
+            if lines.peek().is_some() {
+                commands.push_str(newline_key);
+            }
+        }
     }
 
     fn has_xkb_override(&self) -> bool {
@@ -458,6 +482,43 @@ mod tests {
     }
 
     #[test]
+    fn transcription_lines_cannot_inject_dotool_commands() {
+        let output = DotoolOutput::new(0, 0, false, None, None, None, false);
+        let cmds = output.build_commands("hello\nkey ctrl+alt+t\r\ntype payload\rkey enter");
+
+        assert_eq!(
+            cmds,
+            concat!(
+                "type hello\n",
+                "key enter\n",
+                "type key ctrl+alt+t\n",
+                "key enter\n",
+                "type type payload\n",
+                "key enter\n",
+                "type key enter\n",
+            )
+        );
+    }
+
+    #[test]
+    fn appended_text_cannot_inject_dotool_commands() {
+        let output = DotoolOutput::new(
+            0,
+            0,
+            false,
+            Some(".\nkey ctrl+alt+t".to_string()),
+            None,
+            None,
+            true,
+        );
+
+        assert_eq!(
+            output.build_commands("hi"),
+            "type hi\ntype .\nkey shift+enter\ntype key ctrl+alt+t\n"
+        );
+    }
+
+    #[test]
     fn choose_invocation_uses_dotoolc_when_daemon_available_without_xkb_override() {
         let output = DotoolOutput::new(0, 0, false, None, None, None, false);
         let invocation = output.choose_invocation(Some(PathBuf::from("/tmp/dotool-pipe")));
@@ -525,6 +586,38 @@ mod tests {
     #[test]
     fn daemon_pipe_detection_respects_env_var() {
         let _guard = DotoolPipeEnvGuard::set("/nonexistent/dotool-pipe-test");
+        assert!(DotoolOutput::daemon_pipe_path().is_none());
+    }
+
+    #[test]
+    fn daemon_pipe_detection_accepts_an_owned_fifo_with_a_reader() {
+        use std::ffi::CString;
+        use std::os::unix::ffi::OsStrExt;
+        use std::os::unix::fs::OpenOptionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("dotool-pipe");
+        let c_path = CString::new(path.as_os_str().as_bytes()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(c_path.as_ptr(), 0o600) }, 0);
+        let _reader = std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(&path)
+            .unwrap();
+        let _guard = DotoolPipeEnvGuard::set(path.to_str().unwrap());
+
+        assert_eq!(DotoolOutput::daemon_pipe_path(), Some(path));
+    }
+
+    #[test]
+    fn daemon_pipe_detection_rejects_symlinks() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("target");
+        let path = dir.path().join("dotool-pipe");
+        std::fs::write(&target, "not a pipe").unwrap();
+        std::os::unix::fs::symlink(target, &path).unwrap();
+        let _guard = DotoolPipeEnvGuard::set(path.to_str().unwrap());
+
         assert!(DotoolOutput::daemon_pipe_path().is_none());
     }
 
