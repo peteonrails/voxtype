@@ -75,10 +75,13 @@ Resetting `/etc/machine-id` gives a computer a new device ID.
 
 `voxtype cloud trial` saves a license key to `~/.config/voxtype/keys/voxtype-cloud`
 with mode 0600. Voxtype trades it for an access token that lasts about 15
-minutes, cached in `$XDG_RUNTIME_DIR/voxtype/voxtype-cloud-token.json`
-(also 0600), and renews the token shortly before it expires or when the
-service rejects it. Recordings carry only the token; the license key is
-sent only to renew it.
+minutes, cached in `$XDG_RUNTIME_DIR/voxtype/cloud/voxtype-cloud-token.json`
+(also 0600, in a directory voxtype creates 0700), and renews the token
+shortly before it expires or when the service rejects it. Without
+`XDG_RUNTIME_DIR` (under `sudo`, cron or some ssh sessions) the token goes
+to `~/.cache/voxtype/cloud/` instead, never the shared `/tmp`; with no home
+directory either, it is kept in memory only. Recordings carry only the
+token; the license key is sent only to renew it.
 
 Voxtype refuses to read either file if another user owns it or could read
 it. `voxtype doctor` says which file and gives the `chmod 600` that fixes it.

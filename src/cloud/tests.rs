@@ -306,3 +306,18 @@ fn an_unreachable_service_is_a_network_error() {
         .unwrap_err();
     assert!(matches!(err, CloudError::Network { .. }), "{err}");
 }
+
+#[test]
+fn without_a_cache_path_the_token_stays_in_memory() {
+    let f = Fixture::new();
+    f.trial().unwrap();
+    let session = Session::with(&f.config, DEVICE.into(), None, None).unwrap();
+    assert_eq!(
+        session.transcribe(&speech()).unwrap(),
+        "hello from the cloud"
+    );
+    assert_eq!(
+        session.transcribe(&speech()).unwrap(),
+        "hello from the cloud"
+    );
+}

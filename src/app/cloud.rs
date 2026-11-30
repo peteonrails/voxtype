@@ -178,13 +178,16 @@ fn status(cloud_config: &config::VoxtypeCloudConfig, online: bool) -> StatusRepo
         .map_err(|e| e.to_string())
         .and_then(|s| s.license().map_err(|e| e.to_string()));
     let token_expires_at = match (&session, &license) {
-        (Ok(s), Ok(key)) => store::load_token(
-            &store::token_cache_path(),
-            s.endpoint(),
-            s.device_id(),
-            &store::key_tag(key.expose()),
-        )
-        .map(|t| t.expires_at),
+        (Ok(s), Ok(key)) => store::token_cache_path()
+            .and_then(|path| {
+                store::load_token(
+                    &path,
+                    s.endpoint(),
+                    s.device_id(),
+                    &store::key_tag(key.expose()),
+                )
+            })
+            .map(|t| t.expires_at),
         _ => None,
     };
     let usage = match (&session, online) {

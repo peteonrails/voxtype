@@ -6,7 +6,8 @@
 //!    [`start_trial`]. It derives the app-specific [`device`] ID, registers
 //!    it at `POST /v1/trial/devices` (no browser challenge), writes the
 //!    returned license key 0600 where the shared key resolver finds it, and
-//!    caches the first inference token in the runtime directory.
+//!    caches the first inference token in a private directory (see
+//!    [`store::token_cache_path`]).
 //! 2. With `engine = "voxtype-cloud"` (or the download [bridge]), each
 //!    recording goes through [`Session::transcribe`]: the cached token, or a
 //!    fresh one from `POST /v1/auth/token` when it is about to lapse or the
@@ -70,7 +71,8 @@ pub struct Session {
     client: CloudClient,
     config: VoxtypeCloudConfig,
     device_id: String,
-    token_path: PathBuf,
+    /// `None` keeps the token in memory only.
+    token_path: Option<PathBuf>,
     token: Mutex<Option<CachedToken>>,
     ffmpeg: Option<PathBuf>,
 }
@@ -90,9 +92,15 @@ impl Session {
     pub fn with(
         config: &VoxtypeCloudConfig,
         device_id: String,
-        token_path: PathBuf,
+        token_path: impl Into<Option<PathBuf>>,
         ffmpeg: Option<PathBuf>,
     ) -> Result<Self, CloudError> {
+        let token_path = token_path.into();
+        if token_path.is_none() {
+            tracing::debug!(
+                "No private directory for the Voxtype Cloud token; keeping it in memory"
+            );
+        }
         Ok(Self {
             client: CloudClient::new(config.endpoint(), config.timeout())?,
             config: config.clone(),
@@ -174,7 +182,7 @@ impl Session {
             device_id: self.device_id.clone(),
             key_tag: store::key_tag(&grant.license_key),
         };
-        store::save_token(&self.token_path, &cached);
+        self.save_token(&cached);
         *self.token.lock().unwrap_or_else(|p| p.into_inner()) = Some(cached);
         tracing::info!(
             "Voxtype Cloud trial registered for device {}; license key saved to {}",
@@ -204,9 +212,11 @@ impl Session {
             if let Some(token) = held.as_ref().filter(|t| fits(t)) {
                 return Ok(token.clone());
             }
-            if let Some(token) =
-                store::load_token(&self.token_path, self.endpoint(), &self.device_id, &tag)
-                    .filter(|t| fits(t))
+            if let Some(token) = self
+                .token_path
+                .as_deref()
+                .and_then(|path| store::load_token(path, self.endpoint(), &self.device_id, &tag))
+                .filter(|t| fits(t))
             {
                 *held = Some(token.clone());
                 return Ok(token);
@@ -220,7 +230,7 @@ impl Session {
             device_id: self.device_id.clone(),
             key_tag: tag,
         };
-        store::save_token(&self.token_path, &token);
+        self.save_token(&token);
         *held = Some(token.clone());
         tracing::debug!(
             "Voxtype Cloud token renewed, valid until {}",
@@ -231,7 +241,15 @@ impl Session {
 
     fn forget_token(&self) {
         *self.token.lock().unwrap_or_else(|p| p.into_inner()) = None;
-        store::clear_token(&self.token_path);
+        if let Some(path) = &self.token_path {
+            store::clear_token(path);
+        }
+    }
+
+    fn save_token(&self, token: &CachedToken) {
+        if let Some(path) = &self.token_path {
+            store::save_token(path, token);
+        }
     }
 
     /// Encode a recording for upload: Ogg-Opus when configured and ffmpeg is

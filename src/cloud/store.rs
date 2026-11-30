@@ -5,7 +5,8 @@
 //! lives where the shared key resolver looks for it
 //! (`~/.config/voxtype/keys/voxtype-cloud` unless `license_key_file` says
 //! otherwise). The token is short-lived and lives in the runtime directory,
-//! so it never reaches a disk that outlives the session.
+//! so it never reaches a disk that outlives the session. Without one it goes
+//! to a 0700 directory in the user's cache directory, never the shared /tmp.
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -13,14 +14,74 @@ use std::io::Write;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
-use crate::config::{credentials, Config, VoxtypeCloudConfig, VOXTYPE_CLOUD_KEY};
+use crate::config::{credentials, VoxtypeCloudConfig, VOXTYPE_CLOUD_KEY};
 
-/// The token cache's file name in the runtime directory.
+/// The token cache's file name.
 pub const TOKEN_FILE: &str = "voxtype-cloud-token.json";
 
-/// Where the token is cached.
-pub fn token_cache_path() -> PathBuf {
-    Config::runtime_dir().join(TOKEN_FILE)
+/// Where the token is cached, or `None` to keep it in memory only.
+///
+/// `$XDG_RUNTIME_DIR/voxtype/cloud/` when the session has a runtime
+/// directory: private to the user and gone at logout. Without one (sudo,
+/// cron, some ssh sessions) voxtype's other files fall back to
+/// /tmp/voxtype, which any user can create first, so the token goes to
+/// `~/.cache/voxtype/cloud/` (or under `$XDG_CACHE_HOME`) instead. Either
+/// way the `cloud` directory is voxtype's own, created 0700, so the umask
+/// of whatever made `voxtype/` does not matter.
+pub fn token_cache_path() -> Option<PathBuf> {
+    token_cache_path_from(&|var| std::env::var(var).ok())
+}
+
+fn token_cache_path_from(env: &dyn Fn(&str) -> Option<String>) -> Option<PathBuf> {
+    let absolute = |var: &str| {
+        env(var)
+            .filter(|value| !value.is_empty())
+            .map(PathBuf::from)
+            .filter(|path| path.is_absolute())
+    };
+    if let Some(runtime) = absolute("XDG_RUNTIME_DIR") {
+        return Some(runtime.join("voxtype").join("cloud").join(TOKEN_FILE));
+    }
+    let cache =
+        absolute("XDG_CACHE_HOME").or_else(|| absolute("HOME").map(|h| h.join(".cache")))?;
+    Some(cache.join("voxtype").join("cloud").join(TOKEN_FILE))
+}
+
+/// Why `dir` cannot hold the token: it must be a directory, not a symlink,
+/// owned by this user, that no other user can write to. Another user's
+/// directory could swap or delete the cache under us.
+pub fn check_private_dir(dir: &Path) -> Result<(), String> {
+    let meta = std::fs::symlink_metadata(dir)
+        .map_err(|e| format!("{} cannot be read: {e}", dir.display()))?;
+    if !meta.is_dir() {
+        return Err(format!("{} is not a directory", dir.display()));
+    }
+    // SAFETY: geteuid has no preconditions and cannot fail.
+    let me = unsafe { libc::geteuid() };
+    if meta.uid() != me {
+        return Err(format!("{} belongs to another user", dir.display()));
+    }
+    let mode = meta.permissions().mode();
+    if mode & 0o022 != 0 {
+        return Err(format!(
+            "{} can be written by other users (mode {:o})",
+            dir.display(),
+            mode & 0o777
+        ));
+    }
+    Ok(())
+}
+
+/// The token file's directory, when it exists and is private (see
+/// [`check_private_dir`]); `Ok(false)` when it does not exist yet.
+fn cache_dir_usable(path: &Path) -> Result<bool, String> {
+    let Some(dir) = path.parent().filter(|p| !p.as_os_str().is_empty()) else {
+        return Ok(true);
+    };
+    match std::fs::symlink_metadata(dir) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        _ => check_private_dir(dir).map(|()| true),
+    }
 }
 
 /// Where a newly issued license key is written: the configured
@@ -150,6 +211,14 @@ pub fn load_token(
     device_id: &str,
     key_tag: &str,
 ) -> Option<CachedToken> {
+    match cache_dir_usable(path) {
+        Ok(true) => {}
+        Ok(false) => return None,
+        Err(why) => {
+            tracing::warn!("Ignoring the cached Voxtype Cloud token: {why}");
+            return None;
+        }
+    }
     if !path.exists() {
         return None;
     }
@@ -164,6 +233,10 @@ pub fn load_token(
 /// Cache `token`. A failure only costs an exchange next time, so it is
 /// logged, not returned.
 pub fn save_token(path: &Path, token: &CachedToken) {
+    if let Err(why) = cache_dir_usable(path) {
+        tracing::warn!("Not caching the Voxtype Cloud token: {why}");
+        return;
+    }
     match serde_json::to_vec(token) {
         Ok(bytes) => {
             if let Err(e) = write_private(path, &bytes) {
@@ -179,6 +252,9 @@ pub fn save_token(path: &Path, token: &CachedToken) {
 
 /// Forget the cached token.
 pub fn clear_token(path: &Path) {
+    if cache_dir_usable(path) != Ok(true) {
+        return;
+    }
     let _ = std::fs::remove_file(path);
 }
 
@@ -194,6 +270,86 @@ mod tests {
             device_id: "d".repeat(64),
             key_tag: "tag".into(),
         }
+    }
+
+    fn env<'a>(vars: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<String> + 'a {
+        move |name| {
+            vars.iter()
+                .find(|(k, _)| *k == name)
+                .map(|(_, v)| v.to_string())
+        }
+    }
+
+    #[test]
+    fn the_token_cache_never_falls_back_to_tmp() {
+        assert_eq!(
+            token_cache_path_from(&env(&[
+                ("XDG_RUNTIME_DIR", "/run/user/1000"),
+                ("HOME", "/home/me"),
+            ])),
+            Some(PathBuf::from("/run/user/1000/voxtype/cloud").join(TOKEN_FILE))
+        );
+        // No runtime directory (sudo, cron, ssh): the user's cache dir.
+        for vars in [
+            &[("HOME", "/home/me")][..],
+            &[("XDG_RUNTIME_DIR", ""), ("HOME", "/home/me")][..],
+            &[("XDG_RUNTIME_DIR", "relative"), ("HOME", "/home/me")][..],
+        ] {
+            assert_eq!(
+                token_cache_path_from(&env(vars)),
+                Some(PathBuf::from("/home/me/.cache/voxtype/cloud").join(TOKEN_FILE)),
+                "{vars:?}"
+            );
+        }
+        assert_eq!(
+            token_cache_path_from(&env(&[
+                ("XDG_CACHE_HOME", "/home/me/.c"),
+                ("HOME", "/home/me")
+            ])),
+            Some(PathBuf::from("/home/me/.c/voxtype/cloud").join(TOKEN_FILE))
+        );
+        // Nowhere private: memory only.
+        assert_eq!(token_cache_path_from(&env(&[])), None);
+    }
+
+    #[test]
+    fn a_token_is_cached_only_in_a_private_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = dir.path().join("cache").join("voxtype").join("cloud");
+        let path = cache.join(TOKEN_FILE);
+        let t = token(u64::MAX);
+        save_token(&path, &t);
+        assert_eq!(
+            std::fs::metadata(&cache).unwrap().permissions().mode() & 0o777,
+            0o700,
+            "created 0700"
+        );
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        assert_eq!(
+            load_token(&path, &t.endpoint, &t.device_id, &t.key_tag),
+            Some(t.clone())
+        );
+
+        // A directory others can write to is neither read nor written.
+        std::fs::set_permissions(&cache, std::fs::Permissions::from_mode(0o777)).unwrap();
+        assert_eq!(
+            load_token(&path, &t.endpoint, &t.device_id, &t.key_tag),
+            None
+        );
+        std::fs::remove_file(&path).unwrap();
+        save_token(&path, &t);
+        assert!(!path.exists(), "not written into a shared directory");
+        clear_token(&path);
+
+        // A symlinked directory is refused too.
+        std::fs::set_permissions(&cache, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let link = dir.path().join("link");
+        std::os::unix::fs::symlink(&cache, &link).unwrap();
+        assert!(check_private_dir(&link).is_err());
+        assert!(check_private_dir(&cache).is_ok());
     }
 
     #[test]
