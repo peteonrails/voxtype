@@ -97,6 +97,7 @@ pub struct App {
     pub hotkey: Option<HotkeyState>,
     pub audio: Option<AudioState>,
     pub engine: Option<EngineState>,
+    pub cloud: Option<super::cloud::CloudState>,
     pub output: Option<OutputState>,
     pub text: Option<TextState>,
     pub vad: Option<VadState>,
@@ -198,6 +199,7 @@ impl App {
             hotkey: None,
             audio: None,
             engine: None,
+            cloud: None,
             output: None,
             text: None,
             vad: None,
@@ -219,11 +221,13 @@ impl App {
         let wanted: &[Section] = match self.current_section {
             Section::Basics => &[
                 Section::Engine,
+                Section::Cloud,
                 Section::Hotkey,
                 Section::Output,
                 Section::Osd,
             ],
             Section::Engine => &[Section::Engine],
+            Section::Cloud => &[Section::Cloud],
             Section::Hotkey => &[Section::Hotkey],
             Section::Audio => &[Section::Audio],
             Section::Output => &[Section::Output],
@@ -247,6 +251,9 @@ impl App {
             Section::Hotkey if self.hotkey.is_none() => self.hotkey = HotkeyState::load().ok(),
             Section::Audio if self.audio.is_none() => self.audio = AudioState::load().ok(),
             Section::Engine if self.engine.is_none() => self.engine = EngineState::load().ok(),
+            Section::Cloud if self.cloud.is_none() => {
+                self.cloud = super::cloud::CloudState::load().ok()
+            }
             Section::Output if self.output.is_none() => self.output = OutputState::load().ok(),
             Section::Text if self.text.is_none() => self.text = TextState::load().ok(),
             Section::Vad if self.vad.is_none() => self.vad = VadState::load().ok(),
@@ -324,6 +331,7 @@ impl App {
         match section {
             Section::Basics => [
                 Section::Engine,
+                Section::Cloud,
                 Section::Hotkey,
                 Section::Output,
                 Section::Osd,
@@ -332,6 +340,7 @@ impl App {
             .any(|s| self.section_dirty(*s)),
             Section::Build => false,
             Section::Engine => self.engine.as_ref().is_some_and(|s| s.dirty_since_load),
+            Section::Cloud => self.cloud.as_ref().is_some_and(|s| s.dirty_since_load),
             Section::Hotkey => self.hotkey.as_ref().is_some_and(|s| s.dirty_since_load),
             Section::Audio => self.audio.as_ref().is_some_and(|s| s.dirty_since_load),
             Section::Output => self.output.as_ref().is_some_and(|s| s.dirty_since_load),
@@ -399,6 +408,7 @@ impl App {
             Section::Basics => Some(super::basics::rows(self)),
             Section::Build => None,
             Section::Engine => self.engine.as_ref().map(engine::rows),
+            Section::Cloud => self.cloud.as_ref().map(super::cloud::rows),
             Section::Hotkey => self.hotkey.as_ref().map(hotkey::rows),
             Section::Audio => self.audio.as_ref().map(audio::rows),
             Section::Output => self.output.as_ref().map(output_section::rows),
@@ -482,6 +492,7 @@ impl App {
         };
         match section {
             Section::Engine => self.engine.as_ref().is_some_and(|s| s.editing.is_some()),
+            Section::Cloud => self.cloud.as_ref().is_some_and(|s| s.editing_key.is_some()),
             Section::Output => self.output.as_ref().is_some_and(|s| s.editing.is_some()),
             Section::Hotkey => self.hotkey.as_ref().is_some_and(|s| s.editing.is_some()),
             Section::Audio => self.audio.as_ref().is_some_and(|s| s.editing.is_some()),
@@ -527,6 +538,12 @@ impl App {
         for section in self.dirty_sections() {
             let action = match section {
                 Section::Engine => self.engine.as_mut().map(|s| s.save()),
+                Section::Cloud => self.cloud.as_mut().map(|s| {
+                    if let Err(err) = s.save() {
+                        s.note = Some(err);
+                    }
+                    Action::None
+                }),
                 Section::Hotkey => self.hotkey.as_mut().map(|s| s.save()),
                 Section::Audio => self.audio.as_mut().map(|s| s.save()),
                 Section::Output => self.output.as_mut().map(|s| s.save()),

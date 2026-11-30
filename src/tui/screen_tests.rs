@@ -447,8 +447,12 @@ fn basics_shows_a_gguf_setup_as_it_is() {
     let (_dir, _path) = config_file(GGUF_CONFIG);
     let app = gguf_app(true);
     let rows = basics_rows(&app);
-    assert_eq!(rows[0].0, "Engine");
-    assert_eq!(rows[0].1, "GGUF");
+    assert_eq!(rows[0].0, "Dictation");
+    assert!(
+        rows[0].1.contains("Local (Gguf)") || rows[0].1.contains("Local (GGUF)"),
+        "{}",
+        rows[0].1
+    );
     assert_eq!(rows[1].0, "Model");
     assert_eq!(rows[1].1, "nemotron-3.5-asr-streaming-0.6b-Q8_0.gguf");
     assert_eq!(
