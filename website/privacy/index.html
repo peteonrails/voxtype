@@ -1,0 +1,429 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="description" content="How Voxtype Cloud handles your data: audio and transcripts are processed in memory and never stored. What is kept, for how long, and who processes it.">
+    <!-- DRAFT: remove this robots tag and the draft banner when the policy is approved. -->
+    <meta name="robots" content="noindex">
+
+    <meta property="og:type" content="website">
+    <meta property="og:url" content="https://voxtype.io/privacy/">
+    <meta property="og:title" content="Privacy Policy | Voxtype">
+    <meta property="og:description" content="How Voxtype Cloud handles your data: audio and transcripts are processed in memory and never stored.">
+
+    <title>Privacy Policy | Voxtype</title>
+    <link rel="stylesheet" href="../css/style.css">
+    <link rel="stylesheet" href="../css/news.css">
+    <link rel="stylesheet" href="../css/legal.css">
+    <link rel="icon" type="image/svg+xml" href="../images/favicon.svg">
+</head>
+<body>
+    <!-- Navigation -->
+    <nav class="navbar">
+        <div class="nav-container">
+            <a href="../" class="nav-logo">
+                <svg class="logo-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                    <path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/>
+                    <path d="M19 10v2a7 7 0 0 1-14 0v-2"/>
+                    <line x1="12" y1="19" x2="12" y2="23"/>
+                    <line x1="8" y1="23" x2="16" y2="23"/>
+                </svg>
+                <span>Voxtype</span>
+            </a>
+            <div class="nav-links">
+                <a href="../#features">Features</a>
+                <a href="../#demo">Demo</a>
+                <a href="../download/">Download</a>
+                <a href="../compare/">Compare</a>
+                <a href="../news/">News</a>
+                <a href="https://voxtype.io/docs">Docs</a>
+                <a href="https://github.com/peteonrails/voxtype" class="nav-github">
+                    <svg viewBox="0 0 24 24" fill="currentColor">
+                        <path d="M12 0c-6.626 0-12 5.373-12 12 0 5.302 3.438 9.8 8.207 11.387.599.111.793-.261.793-.577v-2.234c-3.338.726-4.033-1.416-4.033-1.416-.546-1.387-1.333-1.756-1.333-1.756-1.089-.745.083-.729.083-.729 1.205.084 1.839 1.237 1.839 1.237 1.07 1.834 2.807 1.304 3.492.997.107-.775.418-1.305.762-1.604-2.665-.305-5.467-1.334-5.467-5.931 0-1.311.469-2.381 1.236-3.221-.124-.303-.535-1.524.117-3.176 0 0 1.008-.322 3.301 1.23.957-.266 1.983-.399 3.003-.404 1.02.005 2.047.138 3.006.404 2.291-1.552 3.297-1.23 3.297-1.23.653 1.653.242 2.874.118 3.176.77.84 1.235 1.911 1.235 3.221 0 4.609-2.807 5.624-5.479 5.921.43.372.823 1.102.823 2.222v3.293c0 .319.192.694.801.576 4.765-1.589 8.199-6.086 8.199-11.386 0-6.627-5.373-12-12-12z"/>
+                    </svg>
+                    GitHub
+                </a>
+            </div>
+            <button class="nav-toggle" aria-label="Toggle menu">
+                <span></span>
+                <span></span>
+                <span></span>
+            </button>
+        </div>
+    </nav>
+
+    <header class="news-hero">
+        <div class="container">
+            <h1>Privacy Policy</h1>
+            <p class="hero-subtitle">
+                What Voxtype Cloud receives, what it keeps, and what it never keeps.
+            </p>
+            <p class="legal-updated">Last updated: <span class="placeholder">[EFFECTIVE DATE]</span></p>
+            <p class="legal-switch">See also the <a href="../terms/">Terms of Service</a>.</p>
+        </div>
+    </header>
+
+    <main class="news-content">
+        <div class="container">
+
+            <div class="legal-draft">
+                <strong>Draft for review.</strong> This page has not been published and is not legal advice.
+                Highlighted text marks a placeholder or a point to confirm before it goes live.
+            </div>
+
+            <article class="news-article legal-section" id="summary">
+                <h2>The short version</h2>
+                <div class="article-body">
+                    <ul class="legal-summary">
+                        <li><strong>Voxtype itself runs on your computer.</strong> When you transcribe with a local model, your audio never leaves your machine and none of this policy applies to it.</li>
+                        <li><strong>Voxtype Cloud is optional.</strong> It is off unless you turn it on, and voxtype tells you each time dictation moves between the cloud and your local model.</li>
+                        <li><strong>We do not store your audio or your transcripts.</strong> Each recording is processed in memory, the text is sent back to you, and both are gone when the request ends. They are never written to disk and never logged.</li>
+                        <li><strong>No account, name or email is needed for the free tier.</strong> Your computer is identified by a device ID that cannot be turned back into your machine ID and contains no hostname, user name or hardware serial number.</li>
+                        <li><strong>What we keep is about usage, not content:</strong> how many requests and minutes each device used, so we can enforce limits and keep costs under control.</li>
+                        <li><strong>We do not sell your data, show ads, build profiles, or train models on your audio.</strong></li>
+                    </ul>
+                </div>
+            </article>
+
+            <article class="news-article legal-toc">
+                <h2>Contents</h2>
+                <ol>
+                    <li><a href="#who">Who runs Voxtype Cloud</a></li>
+                    <li><a href="#scope">What this policy covers</a></li>
+                    <li><a href="#collect">What we receive and why</a></li>
+                    <li><a href="#device-id">The device ID</a></li>
+                    <li><a href="#zero-retention">Zero data retention</a></li>
+                    <li><a href="#retention">What we keep, and for how long</a></li>
+                    <li><a href="#computer">What stays on your computer</a></li>
+                    <li><a href="#processors">Service providers</a></li>
+                    <li><a href="#transfers">Where data is processed</a></li>
+                    <li><a href="#legal-bases">Legal bases (EEA and UK)</a></li>
+                    <li><a href="#rights">Your rights and how to use them</a></li>
+                    <li><a href="#security">Security</a></li>
+                    <li><a href="#children">Children</a></li>
+                    <li><a href="#changes">Changes to this policy</a></li>
+                    <li><a href="#contact">Contact</a></li>
+                </ol>
+            </article>
+
+            <article class="news-article legal-section" id="who">
+                <h2>1. Who runs Voxtype Cloud</h2>
+                <div class="article-body">
+                    <p>Voxtype Cloud is run by <span class="placeholder">[LEGAL ENTITY NAME]</span>, <span class="placeholder">[POSTAL ADDRESS]</span> ("we", "us"). For data protection law, we are the controller of the personal data described here.</p>
+                    <p>You can reach us about privacy at <span class="placeholder">[PRIVACY CONTACT EMAIL]</span>.</p>
+                    <p><span class="placeholder">[If required: name and contact details of an EU and/or UK representative under GDPR Article 27.]</span></p>
+                </div>
+            </article>
+
+            <article class="news-article legal-section" id="scope">
+                <h2>2. What this policy covers</h2>
+                <div class="article-body">
+                    <p>This policy covers Voxtype Cloud, the hosted speech-to-text service at <code>api.voxtype.io</code> that the voxtype app can use for dictation and meetings. It also covers this website and model downloads from <code>models.voxtype.io</code>, which are described briefly at the end of section 3.</p>
+                    <p>It does not cover:</p>
+                    <ul>
+                        <li><strong>Local transcription.</strong> Voxtype is open source software under the <a href="https://github.com/peteonrails/voxtype/blob/main/LICENSE">MIT License</a> and runs on your computer. Audio you transcribe with a local model stays on your computer.</li>
+                        <li><strong>Other cloud providers you set up yourself.</strong> If you configure voxtype to use a provider such as Deepgram, ElevenLabs, AssemblyAI, xAI, Soniox or an OpenAI-compatible service with your own API key, your audio goes directly from your computer to that provider. It does not pass through Voxtype Cloud, and that provider's own privacy policy and terms apply.</li>
+                        <li><strong>Language models you configure for summaries or text cleanup.</strong> These run locally or with a provider you choose, under that provider's terms.</li>
+                    </ul>
+                </div>
+            </article>
+
+            <article class="news-article legal-section" id="collect">
+                <h2>3. What we receive and why</h2>
+                <div class="article-body">
+                    <h3>When you start the free tier</h3>
+                    <p>Running <code>voxtype cloud trial</code>, or choosing "Use the cloud" in voxtype, sends your <a href="#device-id">device ID</a> to Voxtype Cloud. We create a free-tier account keyed on that device and send back a license key and a short-lived access token. We use the device ID to give each computer one free tier and to keep its usage when it signs up again.</p>
+
+                    <h3>When voxtype renews its access token</h3>
+                    <p>About every 15 minutes while you use the service, voxtype sends your license key and device ID to get a new access token. We use them to confirm the key is valid and has not been revoked.</p>
+
+                    <h3>When you dictate or transcribe a meeting</h3>
+                    <p>Each recording is uploaded as Ogg-Opus or WAV audio, with the access token, the model you chose and the language setting. We transcribe the audio and send the text back. We use the audio only to produce that transcript. We read the audio's length from the file itself to count it against your allowance.</p>
+
+                    <h3>When you check your usage</h3>
+                    <p><code>voxtype cloud status --online</code> asks for this month's usage. We return the minutes used, the minutes left and when the allowance resets.</p>
+
+                    <h3>With every request</h3>
+                    <ul>
+                        <li><strong>Your IP address.</strong> Cloudflare's network receives it as part of any internet connection. Our service uses it only to rate-limit sign-ups and token renewals, so that one address cannot flood them. We do not store the address itself (see <a href="#retention">section 6</a>).</li>
+                        <li><strong>The voxtype version</strong>, in the request's User-Agent header (for example <code>voxtype/1.4.0</code>).</li>
+                    </ul>
+
+                    <h3>What we do not ask for</h3>
+                    <p>The free tier needs no name, email address, phone number, payment details or account password. Voxtype does not send your hostname, user name, hardware serial numbers, file names, the text around your cursor, or anything from your clipboard.</p>
+
+                    <h3>Paid plans</h3>
+                    <p>Paid plans are not available yet. When they are, a payment provider will handle payment details and we will need contact information for billing. <span class="placeholder">[Update this section and the provider list in section 8 when the billing provider is chosen.]</span></p>
+
+                    <h3>This website and model downloads</h3>
+                    <p>voxtype.io is a static site hosted on GitHub Pages. It sets no cookies and runs no analytics or tracking scripts. GitHub, as the host, receives your IP address and browser details when you load a page, under <a href="https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement">GitHub's privacy statement</a>.</p>
+                    <p>Models that voxtype downloads come from <code>models.voxtype.io</code>, which Cloudflare serves. A download sends your IP address and the voxtype version to Cloudflare, and nothing about your audio. <span class="placeholder">[Confirm what download logs or analytics, if any, are kept for models.voxtype.io.]</span></p>
+                </div>
+            </article>
+
+            <article class="news-article legal-section" id="device-id">
+                <h2>4. The device ID</h2>
+                <div class="article-body">
+                    <p>The free tier is tied to your computer by a device ID, so that one computer gets one free tier. Voxtype computes it on your computer as an HMAC-SHA256 of the machine ID in <code>/etc/machine-id</code>, under a fixed key that belongs to voxtype. This is the same approach systemd uses for application-specific machine IDs.</p>
+                    <ul>
+                        <li>It stays the same on your computer and is different from the ID any other application derives from the same machine ID.</li>
+                        <li>It cannot be turned back into your machine ID. The raw machine ID never leaves your computer.</li>
+                        <li>It contains no hostname, user name or hardware serial number.</li>
+                        <li>It is sent only to Voxtype Cloud, only when the free tier starts and when voxtype renews its access token.</li>
+                        <li>We do not store the device ID itself. The free-tier account is named after a one-way SHA-256 hash of it.</li>
+                    </ul>
+                    <p>To see your device ID and this explanation, run <code>voxtype cloud device-id</code>. Resetting <code>/etc/machine-id</code> gives the computer a new device ID.</p>
+                </div>
+            </article>
+
+            <article class="news-article legal-section" id="zero-retention">
+                <h2>5. Zero data retention</h2>
+                <div class="article-body">
+                    <p>Your audio and your transcripts are processed in memory and never stored. Specifically:</p>
+                    <ul>
+                        <li>We do not write audio or transcripts to disk, to a database, or to any storage, and we do not include them in logs.</li>
+                        <li>Once the transcript has been sent back to you, nothing from the request's content remains with us.</li>
+                        <li>We run the GigaAM-v4 model ourselves, on Cloudflare Containers. That server keeps audio in memory only for the request and logs only the model name, sizes and timings.</li>
+                        <li>The Whisper large-v3-turbo model runs on Cloudflare Workers AI. Cloudflare processes the audio on our behalf to produce the transcript. <span class="placeholder">[Confirm and cite Cloudflare's commitments for Workers AI: that inputs and outputs are not stored or used for training, and the applicable DPA terms.]</span></li>
+                        <li>We do not use your audio or transcripts to train or improve models, and we do not let anyone else do so.</li>
+                        <li>We cannot replay or recover a transcript after the request ends, so keep your own copy if you need one. Voxtype's dictation history and meeting transcripts, if you use them, are stored on your computer, not by us.</li>
+                    </ul>
+                </div>
+            </article>
+
+            <article class="news-article legal-section" id="retention">
+                <h2>6. What we keep, and for how long</h2>
+                <div class="article-body">
+                    <p>We keep only what we need to run the service, enforce limits and control costs. None of it contains audio, transcripts, raw license keys, raw device IDs or IP addresses.</p>
+                    <div class="legal-table-wrap">
+                        <table class="legal-table">
+                            <thead>
+                                <tr><th>What</th><th>Why</th><th>How long</th></tr>
+                            </thead>
+                            <tbody>
+                                <tr>
+                                    <td data-label="What">Free-tier account: an identifier made from a one-way hash of the device ID, its status (active, suspended or revoked) and its limits</td>
+                                    <td data-label="Why">To give each computer one free tier and apply its limits</td>
+                                    <td data-label="How long">For as long as the account exists. <span class="placeholder">[Set a deletion period for inactive accounts.]</span></td>
+                                </tr>
+                                <tr>
+                                    <td data-label="What">License key digests (a SHA-256 hash of each key, never the key itself), with a label and creation time</td>
+                                    <td data-label="Why">To check the key when voxtype renews its token</td>
+                                    <td data-label="How long">Until the key is revoked. A device holds at most five live keys, and signing up again retires the oldest. The record of a retired key is removed once the device has more than ten keys on record.</td>
+                                </tr>
+                                <tr>
+                                    <td data-label="What">Usage counters per account: requests and audio minutes per hour and per day, and how many requests completed or failed</td>
+                                    <td data-label="Why">To enforce the monthly allowance and short-term limits, and to show you your usage</td>
+                                    <td data-label="How long">The hourly counter is replaced each hour. Daily counters: 62 days after the day is closed.</td>
+                                </tr>
+                                <tr>
+                                    <td data-label="What">Signed daily usage summaries per account (the same totals for one day, signed so they cannot be altered)</td>
+                                    <td data-label="Why">Accurate monthly totals and, when paid plans launch, billing</td>
+                                    <td data-label="How long">400 days</td>
+                                </tr>
+                                <tr>
+                                    <td data-label="What">Request records: a random request ID, its status and timestamps</td>
+                                    <td data-label="Why">To limit how many requests run at once and to account for each one</td>
+                                    <td data-label="How long">Deleted when the request finishes. If a client sends a retry key, its hash and a SHA-256 fingerprint of the request are kept for up to 24 hours to stop it being billed twice.</td>
+                                </tr>
+                                <tr>
+                                    <td data-label="What">Rate-limit counters for sign-ups and token renewals, stored under a keyed hash of the IP address (never the address)</td>
+                                    <td data-label="Why">To stop one address flooding the service</td>
+                                    <td data-label="How long">Deleted when the limit window ends: 10 minutes for token renewals, 24 hours for sign-ups</td>
+                                </tr>
+                                <tr>
+                                    <td data-label="What">Operational logs: event type, model name, audio size and length, processing time, and error categories</td>
+                                    <td data-label="Why">To keep the service running and find faults</td>
+                                    <td data-label="How long"><span class="placeholder">[Cloudflare Workers Logs retention for our plan, to confirm.]</span> These logs do not include request URLs, audio, transcripts, keys, device IDs or IP addresses.</td>
+                                </tr>
+                                <tr>
+                                    <td data-label="What">Service-wide daily cost totals</td>
+                                    <td data-label="Why">To cap what the service can spend in a day</td>
+                                    <td data-label="How long">62 days. These are not linked to any account.</td>
+                                </tr>
+                                <tr>
+                                    <td data-label="What">A record of changes we make to accounts (for example, suspending one), with the time, the action and the account identifier</td>
+                                    <td data-label="Why">Accountability for operator actions</td>
+                                    <td data-label="How long">The most recent 10,000 changes</td>
+                                </tr>
+                            </tbody>
+                        </table>
+                    </div>
+                    <p>Cloudflare's network, as part of carrying traffic, also processes connection data such as IP addresses for security and abuse prevention, under its own policies.</p>
+                </div>
+            </article>
+
+            <article class="news-article legal-section" id="computer">
+                <h2>7. What stays on your computer</h2>
+                <div class="article-body">
+                    <ul>
+                        <li>Your license key, in <code>~/.config/voxtype/keys/voxtype-cloud</code>, readable only by you (mode 0600).</li>
+                        <li>The current access token, in <code>$XDG_RUNTIME_DIR/voxtype/voxtype-cloud-token.json</code>, also mode 0600. It is cleared when you log out or restart.</li>
+                        <li>Your machine ID, which voxtype reads to compute the device ID and never sends.</li>
+                        <li>Your dictation history and meeting recordings and transcripts, if you have turned those features on.</li>
+                    </ul>
+                    <p>Voxtype refuses to read the key or token file if another user owns it or could read it. To stop using Voxtype Cloud, switch to a local model (<code>voxtype setup model</code>) and delete the key file.</p>
+                </div>
+            </article>
+
+            <article class="news-article legal-section" id="processors">
+                <h2>8. Service providers</h2>
+                <div class="article-body">
+                    <p>Voxtype Cloud runs entirely on Cloudflare. We use no other provider to handle your audio.</p>
+                    <div class="legal-table-wrap">
+                        <table class="legal-table">
+                            <thead>
+                                <tr><th>Provider</th><th>Service</th><th>What it does for us</th></tr>
+                            </thead>
+                            <tbody>
+                                <tr><td rowspan="6" data-label="Provider">Cloudflare, Inc. <span class="placeholder">[confirm contracting entity]</span></td><td data-label="Service">Network</td><td data-label="What it does for us">Carries all traffic to <code>api.voxtype.io</code> and protects it against attacks</td></tr>
+                                <tr><td data-label="Service">Workers</td><td data-label="What it does for us">Runs our API: checks credentials and limits, and passes audio to the model</td></tr>
+                                <tr><td data-label="Service">Durable Objects</td><td data-label="What it does for us">Stores the account, key digest, counter and rate-limit data in section 6</td></tr>
+                                <tr><td data-label="Service">Workers AI</td><td data-label="What it does for us">Runs the Whisper large-v3-turbo model</td></tr>
+                                <tr><td data-label="Service">Containers</td><td data-label="What it does for us">Hosts the GigaAM-v4 model server that we build and run</td></tr>
+                                <tr><td data-label="Service">Workers Logs</td><td data-label="What it does for us">Holds the operational logs in section 6</td></tr>
+                                <tr><td data-label="Provider">Cloudflare, Inc.</td><td data-label="Service">R2</td><td data-label="What it does for us">Serves model downloads from <code>models.voxtype.io</code> (not part of Voxtype Cloud)</td></tr>
+                                <tr><td data-label="Provider">GitHub, Inc.</td><td data-label="Service">GitHub Pages and Releases</td><td data-label="What it does for us">Hosts this website and voxtype's downloads (not part of Voxtype Cloud)</td></tr>
+                                <tr><td data-label="Provider"><span class="placeholder">[Billing provider]</span></td><td data-label="Service"><span class="placeholder">[TBD]</span></td><td data-label="What it does for us">Payments, when paid plans launch</td></tr>
+                            </tbody>
+                        </table>
+                    </div>
+                    <p>Cloudflare processes this data on our behalf under <span class="placeholder">[Cloudflare's Data Processing Addendum, to confirm it is in place for our account]</span>. We will update this list before adding a provider that handles your data.</p>
+                </div>
+            </article>
+
+            <article class="news-article legal-section" id="transfers">
+                <h2>9. Where data is processed</h2>
+                <div class="article-body">
+                    <p>Cloudflare runs a global network. Your requests are usually handled in a data center near you, and the stored data in section 6 may be held in another country, including the United States. <span class="placeholder">[Describe the transfer mechanism for EEA, UK and Swiss users, for example the Standard Contractual Clauses in Cloudflare's DPA and/or the EU-US Data Privacy Framework, and our own location if it is outside the EEA.]</span></p>
+                </div>
+            </article>
+
+            <article class="news-article legal-section" id="legal-bases">
+                <h2>10. Legal bases (EEA and UK)</h2>
+                <div class="article-body">
+                    <ul>
+                        <li><strong>To provide the service you asked for</strong> (transcribing audio, issuing keys and tokens, counting usage against your allowance): performance of a contract with you.</li>
+                        <li><strong>To prevent abuse and keep the service secure</strong> (one free tier per device, rate limits, operational logs, spending caps): our legitimate interest in running a free service that cannot be exhausted by a few users or attackers.</li>
+                        <li><strong>To meet legal obligations</strong>, such as tax records once paid plans exist.</li>
+                    </ul>
+                    <p><span class="placeholder">[Counsel to confirm the bases, and whether reading /etc/machine-id to derive the device ID needs further analysis under ePrivacy rules on accessing information stored on a user's device.]</span></p>
+                </div>
+            </article>
+
+            <article class="news-article legal-section" id="rights">
+                <h2>11. Your rights and how to use them</h2>
+                <div class="article-body">
+                    <p>Depending on where you live, you may have the right to:</p>
+                    <ul>
+                        <li>know what personal data we hold about you and get a copy;</li>
+                        <li>have it corrected or deleted;</li>
+                        <li>object to or restrict how we use it;</li>
+                        <li>receive it in a portable format;</li>
+                        <li>complain to your local data protection authority.</li>
+                    </ul>
+
+                    <h3>How to make a request</h3>
+                    <p>We do not know who you are, because the free tier holds no name or email. To find your data we need your device ID. Run <code>voxtype cloud device-id</code> and email the result to <span class="placeholder">[PRIVACY CONTACT EMAIL]</span> with what you would like us to do. We will reply within <span class="placeholder">[30 days / one month]</span>.</p>
+                    <ul>
+                        <li><strong>Access:</strong> we will send you the account status and the usage counters and daily summaries held for your device.</li>
+                        <li><strong>Deletion:</strong> we will revoke your license keys and delete your account's data. <span class="placeholder">[Confirm the deletion process and its effect: today a deleted or revoked device cannot start a new free tier.]</span> Signed daily summaries that we must keep for billing or legal reasons may be retained for their stated period.</li>
+                    </ul>
+                    <p>There is nothing for us to delete or return about your audio or transcripts, because we never stored them.</p>
+
+                    <h3>California residents</h3>
+                    <p>We do not sell or share your personal information, as those terms are defined in the California Consumer Privacy Act, and we do not use it for targeted advertising. You have the right to know, delete and correct the personal information we hold, and we will not treat you differently for using those rights. An authorized agent can make a request for you with your written permission. The categories we collect are identifiers (the hashed device identifier, license key digests and, transiently, IP address) and internet activity (usage counts). Our sources, purposes and retention periods are listed above.</p>
+                </div>
+            </article>
+
+            <article class="news-article legal-section" id="security">
+                <h2>12. Security</h2>
+                <div class="article-body">
+                    <ul>
+                        <li>All traffic uses HTTPS. Voxtype refuses a plain HTTP endpoint unless it is on your own computer.</li>
+                        <li>We store only hashes of license keys and device IDs, never the raw values.</li>
+                        <li>Recordings carry a token that expires after about 15 minutes. The license key is sent only to renew that token.</li>
+                        <li>On your computer, the key and token files are readable only by you, and voxtype checks this before using them.</li>
+                    </ul>
+                    <p>No system is perfectly secure. If we learn of a breach that affects your data, we will notify you and the authorities as the law requires.</p>
+                </div>
+            </article>
+
+            <article class="news-article legal-section" id="children">
+                <h2>13. Children</h2>
+                <div class="article-body">
+                    <p>Voxtype Cloud is not directed at children under 13, or under 16 where local law sets a higher age, and we do not knowingly collect data from them. If you believe a child has used the service, contact us and we will delete the related data. <span class="placeholder">[Counsel to confirm the age threshold.]</span></p>
+                </div>
+            </article>
+
+            <article class="news-article legal-section" id="changes">
+                <h2>14. Changes to this policy</h2>
+                <div class="article-body">
+                    <p>We will update this page when the service changes, for example when paid plans or new models launch. The date at the top shows the latest version. We will announce significant changes on the <a href="../news/">news page</a> and in the release notes before they take effect.</p>
+                </div>
+            </article>
+
+            <article class="news-article legal-section" id="contact">
+                <h2>15. Contact</h2>
+                <div class="article-body">
+                    <p><span class="placeholder">[LEGAL ENTITY NAME]</span><br>
+                    <span class="placeholder">[POSTAL ADDRESS]</span><br>
+                    <span class="placeholder">[PRIVACY CONTACT EMAIL]</span></p>
+                    <p>For bugs and questions that are not about your personal data, use <a href="https://github.com/peteonrails/voxtype/issues">GitHub Issues</a>. Please do not post your device ID or license key there.</p>
+                </div>
+            </article>
+
+        </div>
+    </main>
+
+    <footer class="footer">
+        <div class="container">
+            <div class="footer-content">
+                <div class="footer-brand">
+                    <a href="../" class="footer-logo">
+                        <svg class="logo-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                            <path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/>
+                            <path d="M19 10v2a7 7 0 0 1-14 0v-2"/>
+                            <line x1="12" y1="19" x2="12" y2="23"/>
+                            <line x1="8" y1="23" x2="16" y2="23"/>
+                        </svg>
+                        <span>Voxtype</span>
+                    </a>
+                    <p>Push-to-talk voice-to-text for Linux and macOS</p>
+                </div>
+
+                <div class="footer-links">
+                    <div class="footer-column">
+                        <h4>Documentation</h4>
+                        <a href="https://github.com/peteonrails/voxtype/blob/main/docs/INSTALL.md">Installation</a>
+                        <a href="https://github.com/peteonrails/voxtype/blob/main/docs/USER_MANUAL.md">User Manual</a>
+                        <a href="https://github.com/peteonrails/voxtype/blob/main/docs/CONFIGURATION.md">Configuration</a>
+                        <a href="https://github.com/peteonrails/voxtype/blob/main/docs/FAQ.md">FAQ</a>
+                    </div>
+
+                    <div class="footer-column">
+                        <h4>Community</h4>
+                        <a href="https://github.com/peteonrails/voxtype">GitHub</a>
+                        <a href="https://github.com/peteonrails/voxtype/issues">Issues</a>
+                        <a href="https://github.com/peteonrails/voxtype/discussions">Discussions</a>
+                    </div>
+
+                    <div class="footer-column">
+                        <h4>Legal</h4>
+                        <a href="https://github.com/peteonrails/voxtype/blob/main/LICENSE">MIT License</a>
+                        <a href="./">Privacy Policy</a>
+                        <a href="../terms/">Terms of Service</a>
+                    </div>
+                </div>
+            </div>
+
+            <div class="footer-bottom">
+                <p>&copy; 2024, 2025, 2026 Voxtype. Open source under the MIT License.</p>
+            </div>
+        </div>
+    </footer>
+
+    <script src="../js/main.js"></script>
+</body>
+</html>
