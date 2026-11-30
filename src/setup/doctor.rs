@@ -260,18 +260,18 @@ pub fn voxtype_cloud_checks(config: &Config) -> Vec<Check> {
         Err(crate::config::credentials::KeyError::Missing { .. }) => checks.push(Check::error(
             "cloud.license_key",
             "No Voxtype Cloud license key on this computer",
-            "Start the free trial: voxtype cloud trial",
+            "Start the free tier: voxtype cloud trial",
         )),
         Err(crate::config::credentials::KeyError::File { path, .. }) if !path.exists() => checks
             .push(Check::error(
                 "cloud.license_key",
                 format!("No Voxtype Cloud license key at {}", path.display()),
-                "Start the free trial: voxtype cloud trial",
+                "Start the free tier: voxtype cloud trial",
             )),
         Err(e) => checks.push(Check::error(
             "cloud.license_key",
             e.to_string(),
-            "Fix the key, or start the free trial: voxtype cloud trial",
+            "Fix the key, or start the free tier: voxtype cloud trial",
         )),
     }
     if cloud.upload_format == crate::config::CloudUploadFormat::Opus

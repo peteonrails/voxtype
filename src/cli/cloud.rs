@@ -3,13 +3,14 @@
 use clap::Subcommand;
 
 pub const CLOUD_AFTER_HELP: &str = "\
-The free trial needs no account or key. It is tied to this computer by a
-device ID: a one-way hash of /etc/machine-id made for voxtype alone, with no
-hostname, user name or hardware serial in it. `voxtype cloud device-id`
-prints it.
+The free tier needs no account or key: 160 minutes of audio a month,
+meetings included. Voxtype Cloud keeps no recordings and no transcripts.
+The free tier is tied to this computer by a device ID: a one-way hash of
+/etc/machine-id made for voxtype alone, with no hostname, user name or
+hardware serial in it. `voxtype cloud device-id` prints it.
 
 EXAMPLES:
-  voxtype cloud trial                  Start the free trial and dictate through it
+  voxtype cloud trial                  Start the free tier and dictate through it
   voxtype cloud trial --bridge         Use the cloud only while a local model downloads
   voxtype cloud trial --yes --json     For settings panels: no prompt, JSON result
   voxtype cloud status                 Key, token and device, without the network
@@ -17,7 +18,7 @@ EXAMPLES:
 
 #[derive(Subcommand, Debug, Clone, PartialEq)]
 pub enum CloudAction {
-    /// Start Voxtype Cloud's free trial on this computer
+    /// Start Voxtype Cloud's free tier on this computer
     ///
     /// Shows what the device ID is and asks before sending it. On success
     /// the license key is saved to ~/.config/voxtype/keys/voxtype-cloud

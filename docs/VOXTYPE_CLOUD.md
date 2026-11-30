@@ -1,9 +1,10 @@
 # Voxtype Cloud
 
 Voxtype Cloud transcribes your dictation on a hosted service instead of on
-this computer. Audio leaves your machine when you use it. It is never on by
-default, and voxtype tells you each time dictation moves between the cloud
-and your local model.
+this computer, so you can dictate before (or without) downloading a model.
+Audio leaves your machine when you use it, and the service keeps none of it.
+It is never on by default, and voxtype tells you each time dictation moves
+between the cloud and your local model.
 
 Use it in one of two ways:
 
@@ -14,7 +15,7 @@ Use it in one of two ways:
   disk, voxtype switches to it and says so. From then on dictation stays on
   this computer.
 
-## The free trial
+## The free tier
 
 ```bash
 voxtype cloud trial            # asks first, then uses the cloud for dictation
@@ -22,15 +23,37 @@ voxtype cloud trial --bridge   # use the cloud only while a model downloads
 systemctl --user restart voxtype
 ```
 
-The trial needs no account and no key. It gives about 75 minutes of
-dictation a month with the `whisper-large-v3-turbo` model. When the month's
-allowance is used up, dictation stops with a message saying when it resets;
-nothing is charged.
+`voxtype cloud trial` starts the free tier. It needs no account and no key,
+and nothing is charged. The free tier gives 160 minutes of audio a month,
+about 20,000 words of dictation. Meetings transcribed through the cloud
+count against the same minutes (see [Meetings](#meetings)). When the month's
+minutes are used up, cloud dictation stops with a message saying when they
+reset; your local model keeps working.
+
+Two models are available on the free tier:
+
+| Model | `model =` | Languages |
+|-------|-----------|-----------|
+| Whisper large-v3-turbo (the default) | `whisper-large-v3-turbo` | about 100, detected automatically |
+| GigaAM-v4 | `gigaam-v4` | English and Russian |
+
+```bash
+voxtype config set voxtype-cloud.model gigaam-v4
+```
+
+`voxtype cloud status --online` shows the minutes used and left this month.
+
+### Your audio
+
+Audio you dictate through the cloud is sent to Voxtype Cloud over HTTPS,
+transcribed, and discarded. Voxtype Cloud keeps no recordings and no
+transcripts. It keeps how many seconds of audio each device sent this month,
+which is what the monthly minutes are counted from.
 
 ### The device ID
 
-The trial is tied to this computer by a device ID, so one computer gets one
-trial. The device ID is:
+The free tier is tied to this computer by a device ID, so one computer gets
+one allowance. The device ID is:
 
 - an HMAC-SHA256 of this machine's ID (`/etc/machine-id`) under a fixed
   voxtype key, the same idea as systemd's app-specific machine IDs;
@@ -39,7 +62,7 @@ trial. The device ID is:
 - impossible to turn back into the machine ID;
 - free of any hostname, user name or hardware serial number.
 
-It is sent only to Voxtype Cloud: when the trial starts and when voxtype
+It is sent only to Voxtype Cloud: when the free tier starts and when voxtype
 renews its access token. The raw machine ID never leaves this computer.
 
 ```bash
@@ -50,7 +73,7 @@ Resetting `/etc/machine-id` gives a computer a new device ID.
 
 ## Credentials
 
-The trial saves a license key to `~/.config/voxtype/keys/voxtype-cloud`
+`voxtype cloud trial` saves a license key to `~/.config/voxtype/keys/voxtype-cloud`
 with mode 0600. Voxtype trades it for an access token that lasts about 15
 minutes, cached in `$XDG_RUNTIME_DIR/voxtype/voxtype-cloud-token.json`
 (also 0600), and renews the token shortly before it expires or when the
@@ -75,7 +98,7 @@ A license key can also come from:
 # bridge = false              # cloud only while the local model downloads
 # license_key_file = "..."    # default: ~/.config/voxtype/keys/voxtype-cloud
 # endpoint = "https://api.voxtype.io"
-# model = "whisper-large-v3-turbo"
+# model = "whisper-large-v3-turbo"  # or "gigaam-v4" (English and Russian)
 # language = "auto"           # or an ISO 639-1 code such as "de"
 # upload_format = "opus"      # "opus" (needs ffmpeg) or "wav"
 # timeout_secs = 60
@@ -85,6 +108,24 @@ Every key can be set with `voxtype config set voxtype-cloud.<key> <value>`.
 
 Recordings are uploaded as Ogg-Opus, about a tenth the size of WAV, when
 `ffmpeg` is installed, and as WAV otherwise.
+
+With `[dictation] source = "cloud"`, pick it as the cloud setup:
+
+```bash
+voxtype config set dictation.cloud_engine voxtype-cloud
+```
+
+## Meetings
+
+Meetings use Voxtype Cloud only when the meeting's engine is
+`voxtype-cloud`. The download bridge never sends meeting audio to the cloud.
+
+A meeting transcribed through the cloud counts against the free tier's
+monthly minutes. Voxtype sends only the speech: before each chunk of a
+meeting is uploaded, the silence between what was said is taken out, on
+each audio source separately, so a 30-minute meeting counts close to its
+spoken time rather than 30 minutes per source. Transcript timestamps still
+show when each line was said.
 
 ## Checking it
 
@@ -100,8 +141,9 @@ voxtype doctor                 # includes the cloud.* checks
 |---------|------------|
 | No Voxtype Cloud license key on this computer | `voxtype cloud trial` |
 | ... can be read by other users | `chmod 600` the file named |
-| Voxtype Cloud did not accept the license key | The key was revoked or replaced. Run `voxtype cloud trial` again; a trial computer keeps its usage. |
-| This month's Voxtype Cloud allowance is used up | Use a local model until the date shown: `voxtype setup model` |
-| Voxtype Cloud's free trial is not open right now | Trials are paused. Use a local model. |
+| Voxtype Cloud did not accept the license key | The key was revoked or replaced. Run `voxtype cloud trial` again; the computer keeps this month's usage. |
+| This month's Voxtype Cloud minutes are used up | The free tier's 160 minutes are used. Use a local model until the date shown: `voxtype setup model` |
+| Voxtype Cloud is not taking new free-tier signups right now | Signups are paused. Use a local model. |
+| Voxtype Cloud refused the request (400 model_not_allowed) | The free tier offers `whisper-large-v3-turbo` and `gigaam-v4`: `voxtype config set voxtype-cloud.model whisper-large-v3-turbo` |
 | Cannot read a machine ID | `sudo systemd-machine-id-setup` |
 | Recordings are uploaded as WAV | Install `ffmpeg`, or set `upload_format = "wav"` |

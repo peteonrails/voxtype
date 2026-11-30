@@ -21,15 +21,15 @@ pub enum CloudError {
     Config(String),
     #[error(transparent)]
     DeviceId(#[from] super::device::DeviceIdError),
-    #[error("No Voxtype Cloud license key on this computer. Start the free trial with `voxtype cloud trial`, or set VOXTYPE_CLOUD_LICENSE_KEY or [voxtype-cloud] license_key_file.")]
+    #[error("No Voxtype Cloud license key on this computer. Start the free tier with `voxtype cloud trial`, or set VOXTYPE_CLOUD_LICENSE_KEY or [voxtype-cloud] license_key_file.")]
     NoLicense,
     #[error("{0}")]
     Key(String),
     #[error("Cannot reach Voxtype Cloud at {endpoint}: {reason}")]
     Network { endpoint: String, reason: String },
-    #[error("Voxtype Cloud did not accept the license key; it may have been revoked or replaced. Start a new trial with `voxtype cloud trial`, or check the key.")]
+    #[error("Voxtype Cloud did not accept the license key; it may have been revoked or replaced. Run `voxtype cloud trial` again, or check the key.")]
     Unauthorized,
-    #[error("This month's Voxtype Cloud allowance is used up{}. Dictate with a local model until then: voxtype setup model", resets_at.as_deref().map(|r| format!(" (it resets {r})")).unwrap_or_default())]
+    #[error("This month's Voxtype Cloud minutes are used up{}. Dictate with a local model until then: voxtype setup model", resets_at.as_deref().map(|r| format!(" (they reset {r})")).unwrap_or_default())]
     MonthlyCapReached { resets_at: Option<String> },
     #[error("Voxtype Cloud is unavailable right now: {message}{}", retry_after.map(|s| format!(" Retry in {s} s.")).unwrap_or_default())]
     Busy {
@@ -37,10 +37,10 @@ pub enum CloudError {
         retry_after: Option<u64>,
     },
     #[error(
-        "Voxtype Cloud's free trial is not open right now. Use a local model: voxtype setup model"
+        "Voxtype Cloud is not taking new free-tier signups right now. Use a local model: voxtype setup model"
     )]
     TrialsClosed,
-    #[error("A Voxtype Cloud trial is not available for this computer.")]
+    #[error("Voxtype Cloud's free tier is not available for this computer.")]
     TrialRefused,
     #[error("Voxtype Cloud refused the request ({status} {code}): {message}")]
     Rejected {

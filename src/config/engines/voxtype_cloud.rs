@@ -1,7 +1,7 @@
 //! Voxtype Cloud engine configuration.
 //!
 //! The hosted speech-to-text service behind `engine = "voxtype-cloud"`. A
-//! license key (a free trial's or an account's) is exchanged for
+//! license key (the free tier's or an account's) is exchanged for
 //! short-lived inference tokens; audio is uploaded as Ogg-Opus when ffmpeg
 //! is available, as WAV otherwise.
 
@@ -14,7 +14,8 @@ use super::{EngineLanguage, EngineSection};
 /// The service a config without `endpoint` uses.
 pub const VOXTYPE_CLOUD_DEFAULT_ENDPOINT: &str = "https://api.voxtype.io";
 
-/// The model a free trial may use, and the default.
+/// The default model. The free tier also offers `gigaam-v4` (English and
+/// Russian).
 pub const VOXTYPE_CLOUD_DEFAULT_MODEL: &str = "whisper-large-v3-turbo";
 
 /// Environment variable holding the license key itself. It takes precedence
@@ -22,7 +23,7 @@ pub const VOXTYPE_CLOUD_DEFAULT_MODEL: &str = "whisper-large-v3-turbo";
 pub const VOXTYPE_CLOUD_KEY_ENV_VARS: [&str; 1] = ["VOXTYPE_CLOUD_LICENSE_KEY"];
 
 /// How the engine finds its license key. The default file,
-/// `~/.config/voxtype/keys/voxtype-cloud`, is where a free trial's key is
+/// `~/.config/voxtype/keys/voxtype-cloud`, is where the free tier's key is
 /// written.
 pub const VOXTYPE_CLOUD_KEY: KeySpec = KeySpec {
     provider: "Voxtype Cloud",
@@ -58,8 +59,8 @@ pub struct VoxtypeCloudConfig {
     #[serde(default)]
     pub endpoint: Option<String>,
 
-    /// Model to request. Free trials can use only
-    /// `whisper-large-v3-turbo`, the default.
+    /// Model to request: `whisper-large-v3-turbo` (the default) or
+    /// `gigaam-v4` for English and Russian, both on the free tier.
     #[serde(default = "default_model")]
     pub model: String,
 

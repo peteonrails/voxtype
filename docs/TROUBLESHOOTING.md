@@ -378,6 +378,7 @@ what is wrong instead of showing an empty pane:
   - [Copied to clipboard, paste manually](#copied-to-clipboard-paste-manually-notification)
   - [Transcription not delivered](#transcription-not-delivered-notification)
 - [Performance Issues](#performance-issues)
+- [Voxtype Cloud Issues](#voxtype-cloud-issues)
 - [Soniox Backend Issues](#soniox-backend-issues)
 - [Media Does Not Pause While Recording (Omarchy Quattro)](#media-does-not-pause-while-recording-omarchy-quattro)
 - [Quickshell OSD Issues](#quickshell-osd-issues)
@@ -2045,6 +2046,56 @@ model = "tiny.en"
 3. Try a different hotkey
 
 ---
+
+## Voxtype Cloud Issues
+
+Start with `voxtype cloud status` (no network) or `voxtype cloud status
+--online` (also this month's minutes), and `voxtype doctor`, whose `cloud.*`
+checks name the file or setting at fault.
+
+### "No Voxtype Cloud license key on this computer"
+
+The free tier has not been started on this computer, or its key file was
+removed. Run `voxtype cloud trial`, then restart the daemon. A key from
+`VOXTYPE_CLOUD_LICENSE_KEY` or `[voxtype-cloud] license_key_file` wins over
+the saved file.
+
+### "This month's Voxtype Cloud minutes are used up"
+
+The free tier's 160 minutes for this month are used. Meetings transcribed
+through the cloud count against them too. The message says when they reset.
+Until then, dictate with a local model (`voxtype setup model`), or flip to it
+with `voxtype config set dictation.source local`.
+
+### A meeting used more minutes than I expected
+
+Voxtype sends Voxtype Cloud only the speech of each meeting chunk, on each
+audio source. Speech on both sources (your microphone and the other side)
+counts on each, and steady background noise loud enough to pass the meeting's
+voice detection is sent as speech. Raise `[meeting.audio] vad_threshold` a little
+if a noisy room is counted, or record meetings with a local engine.
+
+### "Voxtype Cloud is not taking new free-tier signups right now"
+
+New signups are paused for a while. A computer that already has a key keeps
+working. Use a local model in the meantime.
+
+### "Cannot read a machine ID"
+
+The device ID is derived from `/etc/machine-id`. Create it with
+`sudo systemd-machine-id-setup`.
+
+### "Voxtype Cloud token: cached, expired at ..."
+
+`voxtype cloud status` shows the cached access token's expiry. An expired
+token is normal after a suspend or a long idle: the next dictation renews
+it. Nothing needs fixing unless that dictation fails, in which case its
+message says why.
+
+### Recordings are uploaded as WAV
+
+Opus uploads need `ffmpeg`. Install it, or set
+`voxtype config set voxtype-cloud.upload_format wav` to stop the warning.
 
 ## Soniox Backend Issues
 

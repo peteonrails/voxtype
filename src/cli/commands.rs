@@ -236,7 +236,7 @@ EXAMPLES:
         delay_ms: u64,
     },
 
-    /// Voxtype Cloud: start the free trial, check credentials and usage
+    /// Voxtype Cloud: start the free tier, check credentials and usage
     #[command(after_help = super::CLOUD_AFTER_HELP)]
     Cloud {
         #[command(subcommand)]

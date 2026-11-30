@@ -54,7 +54,7 @@ fn a_trial_starts_with_the_device_id_alone_and_dictation_follows() {
     let started = f.trial().unwrap();
     assert!(started.registered);
     assert_eq!(started.model, "whisper-large-v3-turbo");
-    assert_eq!(started.monthly_audio_seconds, Some(4500.0));
+    assert_eq!(started.monthly_audio_seconds, Some(9600.0));
     assert_eq!(started.device, &DEVICE[..8]);
 
     // Only the device id was sent: no challenge, no hostname, nothing else.
@@ -288,8 +288,8 @@ fn usage_reads_the_allowance() {
     let f = Fixture::new();
     f.trial().unwrap();
     let usage = f.session().usage().unwrap();
-    assert_eq!(usage.monthly_audio_seconds, Some(4500.0));
-    assert_eq!(usage.remaining_audio_seconds, Some(4438.5));
+    assert_eq!(usage.monthly_audio_seconds, Some(9600.0));
+    assert_eq!(usage.remaining_audio_seconds, Some(9538.5));
 }
 
 #[test]

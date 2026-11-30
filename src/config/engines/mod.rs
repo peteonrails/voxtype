@@ -83,7 +83,7 @@ pub enum TranscriptionEngine {
     OpenVino,
     /// Use Soniox (cloud streaming WebSocket STT).
     Soniox,
-    /// Use Voxtype Cloud (hosted batch STT; free trial or license key).
+    /// Use Voxtype Cloud (hosted batch STT; free tier or license key).
     #[serde(rename = "voxtype-cloud")]
     #[strum(serialize = "voxtype-cloud")]
     VoxtypeCloud,

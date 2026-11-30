@@ -1114,7 +1114,7 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         KeyType::String,
         "Engine",
         "License key file",
-        "File holding the license key (mode 0600). Unset reads ~/.config/voxtype/keys/voxtype-cloud, where the free trial saves its key.",
+        "File holding the license key (mode 0600). Unset reads ~/.config/voxtype/keys/voxtype-cloud, where the free tier saves its key.",
     )
     .for_engine("voxtype-cloud"),
     spec(
@@ -1134,7 +1134,7 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         KeyType::String,
         "Engine",
         "Model",
-        "Hosted model to request. The free trial uses whisper-large-v3-turbo.",
+        "Hosted model to request. The free tier offers whisper-large-v3-turbo (the default) and gigaam-v4 (English and Russian).",
     )
     .for_engine("voxtype-cloud"),
     spec(

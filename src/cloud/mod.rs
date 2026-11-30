@@ -1,4 +1,4 @@
-//! Voxtype Cloud client: the free trial, credentials and tokens.
+//! Voxtype Cloud client: the free tier, credentials and tokens.
 //!
 //! The flow from "Use the cloud" to the first dictation:
 //!
@@ -50,7 +50,7 @@ pub struct TrialStarted {
     pub device: String,
 }
 
-/// Start Voxtype Cloud's free trial on this computer, for the first-run
+/// Start Voxtype Cloud's free tier on this computer, for the first-run
 /// "Use the cloud" action and `voxtype cloud trial`. Show
 /// [`DEVICE_ID_DISCLOSURE`] first: this sends the device ID.
 ///

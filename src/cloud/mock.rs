@@ -200,7 +200,7 @@ fn route(
                 201,
                 serde_json::json!({ "license_key": key, "token": token, "token_type": "Bearer",
                     "expires_at": expires_at, "expires_in": state.token_ttl,
-                    "model": "whisper-large-v3-turbo", "monthly_audio_seconds": 4500 })
+                    "model": "whisper-large-v3-turbo", "monthly_audio_seconds": 9600 })
                 .to_string(),
             )
         }
@@ -269,7 +269,7 @@ fn route(
             Some(&expires) if expires > now() => (
                 200,
                 serde_json::json!({ "object": "usage", "month": "2026-11", "audio_seconds_used": 61.5,
-                    "monthly_audio_seconds": 4500, "remaining_audio_seconds": 4438.5,
+                    "monthly_audio_seconds": 9600, "remaining_audio_seconds": 9538.5,
                     "resets_at": "2026-12-01T00:00:00.000Z" })
                 .to_string(),
             ),

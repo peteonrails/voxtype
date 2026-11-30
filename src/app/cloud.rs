@@ -1,4 +1,4 @@
-//! `voxtype cloud`: the free trial, credentials and usage.
+//! `voxtype cloud`: the free tier, credentials and usage.
 
 use std::io::{BufRead, IsTerminal, Write};
 use std::path::PathBuf;
@@ -90,13 +90,14 @@ fn consent() -> anyhow::Result<bool> {
         "This computer's device ID begins {}.",
         device::short(&device)
     );
-    println!("Audio you dictate through the cloud is sent to Voxtype Cloud for transcription.\n");
+    println!("Audio you dictate through the cloud is sent to Voxtype Cloud for transcription.");
+    println!("Voxtype Cloud keeps no recordings and no transcripts.\n");
     if !std::io::stdin().is_terminal() {
         anyhow::bail!(
             "Not a terminal: pass --yes once the notice above has been shown to the user"
         );
     }
-    print!("Start the free trial? [y/N] ");
+    print!("Start the free tier? [y/N] ");
     std::io::stdout().flush()?;
     let mut answer = String::new();
     std::io::stdin().lock().read_line(&mut answer)?;
@@ -126,7 +127,10 @@ fn print_started(started: &cloud::TrialStarted, activated: Option<&str>) {
     println!("License key: {}", started.key_location);
     println!("Model: {}", started.model);
     if let Some(seconds) = started.monthly_audio_seconds {
-        println!("Allowance: {} minutes a month", (seconds / 60.0).round());
+        println!(
+            "Free tier: {} minutes of audio a month, meetings included",
+            (seconds / 60.0).round()
+        );
     }
     match activated {
         Some("bridge") => println!(

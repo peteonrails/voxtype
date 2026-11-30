@@ -1,4 +1,4 @@
-//! The app-specific device ID Voxtype Cloud keys a free trial on.
+//! The app-specific device ID Voxtype Cloud keys the free tier on.
 //!
 //! It is HMAC-SHA256 of this machine's ID (`/etc/machine-id`) under a fixed
 //! voxtype key, the same idea as systemd's
@@ -21,15 +21,15 @@ pub const MACHINE_ID_PATHS: [&str; 2] = ["/etc/machine-id", "/var/lib/dbus/machi
 /// What the user is told about the device ID before a trial starts, and
 /// what `voxtype doctor` and `voxtype cloud status` repeat.
 pub const DEVICE_ID_DISCLOSURE: &str =
-    "Voxtype Cloud's free trial is tied to this computer by a device ID. \
+    "Voxtype Cloud's free tier is tied to this computer by a device ID. \
 It is a one-way hash of this machine's ID (/etc/machine-id) made for voxtype alone: \
 it contains no hostname, user name or hardware serial number, cannot be turned back \
 into the machine ID, and cannot be matched with IDs other apps use. It is sent only \
-to Voxtype Cloud, when the trial starts and when voxtype renews its access.";
+to Voxtype Cloud, when the free tier starts and when voxtype renews its access.";
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum DeviceIdError {
-    #[error("Cannot read a machine ID from {paths}. Voxtype Cloud's trial needs one; run `systemd-machine-id-setup` (as root) to create it.")]
+    #[error("Cannot read a machine ID from {paths}. Voxtype Cloud's free tier needs one; run `systemd-machine-id-setup` (as root) to create it.")]
     Unreadable { paths: String },
     #[error("The machine ID in {path} is not 32 hexadecimal characters. Run `systemd-machine-id-setup` (as root) to repair it.")]
     Malformed { path: String },
