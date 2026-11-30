@@ -2407,6 +2407,7 @@ for the free tier, the device ID it is tied to, and troubleshooting.
 # bridge = false
 # license_key_file = "~/keys/voxtype-cloud"
 # endpoint = "https://api.voxtype.io"
+# allow_custom_endpoint = false
 # model = "whisper-large-v3-turbo"
 # language = "auto"
 # upload_format = "opus"
@@ -2417,7 +2418,8 @@ for the free tier, the device ID it is tied to, and troubleshooting.
 |--------|------|---------|-------------|
 | `bridge` | Bool | `false` | While the local engine's model is still downloading, dictate through Voxtype Cloud, then switch to the local model when it is on disk. Each switch is announced. Meetings never use the bridge. |
 | `license_key_file` | String | unset | File holding the license key (mode 0600, yours). Unset reads `~/.config/voxtype/keys/voxtype-cloud`, where `voxtype cloud trial` saves it. |
-| `endpoint` | String | `https://api.voxtype.io` | Service base URL. HTTPS is required except on localhost. |
+| `endpoint` | String | `https://api.voxtype.io` | Service base URL. HTTPS is required except on localhost. Any other endpoint receives your license key, so it also needs `allow_custom_endpoint`. |
+| `allow_custom_endpoint` | Bool | `false` | Send the license key to an `endpoint` other than `https://api.voxtype.io`. Without it voxtype refuses such an endpoint. Also `VOXTYPE_CLOUD_ALLOW_CUSTOM_ENDPOINT=1` and `--voxtype-cloud-allow-custom-endpoint`. Only for a server you trust. |
 | `model` | String | `whisper-large-v3-turbo` | Model to request. The free tier offers `whisper-large-v3-turbo` and `gigaam-v4` (English and Russian). |
 | `language` | String | `auto` | ISO 639-1 code such as `de`, or `auto` to detect it. |
 | `upload_format` | String | `opus` | `opus` (Ogg-Opus through ffmpeg, about a tenth the size; WAV is sent when ffmpeg is missing) or `wav`. |

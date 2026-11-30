@@ -339,6 +339,14 @@ pub struct Cli {
     )]
     pub soniox_region: Option<String>,
 
+    // -- Voxtype Cloud --
+    /// Let Voxtype Cloud use a [voxtype-cloud] endpoint other than
+    /// https://api.voxtype.io. That server receives your license key, so
+    /// only use this for one you trust (or use
+    /// VOXTYPE_CLOUD_ALLOW_CUSTOM_ENDPOINT=1)
+    #[arg(long, help_heading = "Voxtype Cloud", hide_short_help = true)]
+    pub voxtype_cloud_allow_custom_endpoint: bool,
+
     // -- Hotkey --
     /// Override hotkey (e.g., SCROLLLOCK, PAUSE, F13, MEDIA, WEV_234, EVTEST_226)
     #[arg(long, value_name = "KEY", help_heading = "Hotkey")]

@@ -296,6 +296,28 @@ fn classify(call: Call, status: u16, retry_after: Option<u64>, body: &str) -> Cl
     }
 }
 
+/// Whether `endpoint` is Voxtype Cloud's own service
+/// ([`VOXTYPE_CLOUD_DEFAULT_ENDPOINT`]), the only place a license key goes
+/// unless the user allowed another. Exact: HTTPS, that host, the default
+/// port, and no path beyond the `/v1` every request adds.
+///
+/// [`VOXTYPE_CLOUD_DEFAULT_ENDPOINT`]: crate::config::VOXTYPE_CLOUD_DEFAULT_ENDPOINT
+pub fn is_official_endpoint(endpoint: &str) -> bool {
+    let official = reqwest::Url::parse(crate::config::VOXTYPE_CLOUD_DEFAULT_ENDPOINT)
+        .expect("the default endpoint is a URL");
+    let Ok(url) = reqwest::Url::parse(endpoint.trim()) else {
+        return false;
+    };
+    url.scheme() == "https"
+        && url.host_str() == official.host_str()
+        && url.port().is_none()
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.query().is_none()
+        && url.fragment().is_none()
+        && matches!(url.path(), "/" | "/v1" | "/v1/")
+}
+
 /// The base URL, refused unless it is HTTPS or plain HTTP on a loopback
 /// address (testing). A trailing `/` or `/v1` is dropped, since every path
 /// carries its own `/v1`.
@@ -373,6 +395,33 @@ fn multipart(upload: &Upload, model: &str, language: Option<&str>) -> (String, V
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_service_itself_is_the_official_endpoint() {
+        for official in [
+            "https://api.voxtype.io",
+            "https://api.voxtype.io/",
+            "https://api.voxtype.io/v1",
+            "https://API.voxtype.io:443/v1/",
+            " https://api.voxtype.io ",
+        ] {
+            assert!(is_official_endpoint(official), "{official}");
+        }
+        for other in [
+            "http://api.voxtype.io",
+            "https://api.voxtype.io.example.com",
+            "https://api-staging.voxtype.io",
+            "https://evil.example/api.voxtype.io",
+            "https://api.voxtype.io:8443",
+            "https://user@api.voxtype.io",
+            "https://api.voxtype.io/proxy",
+            "https://api.voxtype.io/?x=1",
+            "http://127.0.0.1:8787",
+            "not a url",
+        ] {
+            assert!(!is_official_endpoint(other), "{other}");
+        }
+    }
 
     #[test]
     fn endpoints_must_be_https_unless_local() {

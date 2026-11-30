@@ -19,6 +19,7 @@ impl Fixture {
         let dir = tempfile::tempdir().unwrap();
         let config = VoxtypeCloudConfig {
             endpoint: Some(cloud.endpoint.clone()),
+            allow_custom_endpoint: true,
             license_key_file: Some(dir.path().join("keys/voxtype-cloud").display().to_string()),
             upload_format: CloudUploadFormat::Wav,
             timeout_secs: Some(10),
@@ -305,6 +306,42 @@ fn an_unreachable_service_is_a_network_error() {
         .transcribe(&speech())
         .unwrap_err();
     assert!(matches!(err, CloudError::Network { .. }), "{err}");
+}
+
+#[test]
+fn the_license_key_goes_only_to_an_endpoint_the_user_allowed() {
+    let f = Fixture::new();
+    f.trial().unwrap();
+    let pasted = VoxtypeCloudConfig {
+        allow_custom_endpoint: false,
+        ..f.config.clone()
+    };
+    let err = Session::with(&pasted, DEVICE.into(), f.token_path(), None)
+        .err()
+        .expect("a custom endpoint without the opt-in is refused");
+    assert!(matches!(err, CloudError::Config(_)), "{err}");
+    let message = err.to_string();
+    assert!(message.contains("allow_custom_endpoint"), "{message}");
+    assert!(message.contains(&f.cloud.endpoint), "{message}");
+    assert!(
+        crate::cloud::start_trial(&pasted).is_err(),
+        "nor does a trial start against it"
+    );
+
+    // The official endpoint needs no opt-in.
+    let official = VoxtypeCloudConfig::default();
+    assert!(check_endpoint_allowed(&official).is_ok());
+
+    // The opt-in never relaxes HTTPS: plain HTTP only on loopback.
+    let plain = VoxtypeCloudConfig {
+        endpoint: Some("http://cloud.example".into()),
+        allow_custom_endpoint: true,
+        ..Default::default()
+    };
+    let err = Session::with(&plain, DEVICE.into(), f.token_path(), None)
+        .err()
+        .expect("plain HTTP off loopback is refused");
+    assert!(err.to_string().contains("HTTPS"), "{err}");
 }
 
 #[test]

@@ -101,6 +101,7 @@ A license key can also come from:
 # bridge = false              # cloud only while the local model downloads
 # license_key_file = "..."    # default: ~/.config/voxtype/keys/voxtype-cloud
 # endpoint = "https://api.voxtype.io"
+# allow_custom_endpoint = false  # needed for any other endpoint
 # model = "whisper-large-v3-turbo"  # or "gigaam-v4" (English and Russian)
 # language = "auto"           # or an ISO 639-1 code such as "de"
 # upload_format = "opus"      # "opus" (needs ffmpeg) or "wav"
@@ -117,6 +118,23 @@ With `[dictation] source = "cloud"`, pick it as the cloud setup:
 ```bash
 voxtype config set dictation.cloud_engine voxtype-cloud
 ```
+
+### Another endpoint
+
+Your license key goes only to `https://api.voxtype.io`. An `endpoint` that
+points anywhere else would receive the key, so voxtype refuses it, with a
+message saying why, unless you also allow it:
+
+```toml
+[voxtype-cloud]
+endpoint = "https://cloud.example.com"
+allow_custom_endpoint = true
+```
+
+or `VOXTYPE_CLOUD_ALLOW_CUSTOM_ENDPOINT=1`, or the daemon flag
+`--voxtype-cloud-allow-custom-endpoint`. Only do this for a server you
+trust. `voxtype doctor` and the daemon log warn while it is on. Any endpoint
+must use HTTPS; plain HTTP is accepted only on localhost.
 
 ## Meetings
 
@@ -157,4 +175,5 @@ that could not be read is `null`, with the reason in the matching
 | Voxtype Cloud is not taking new free-tier signups right now | Signups are paused. Use a local model. |
 | Voxtype Cloud refused the request (400 model_not_allowed) | The free tier offers `whisper-large-v3-turbo` and `gigaam-v4`: `voxtype config set voxtype-cloud.model whisper-large-v3-turbo` |
 | Cannot read a machine ID | `sudo systemd-machine-id-setup` |
+| [voxtype-cloud] endpoint is ..., not Voxtype Cloud's https://api.voxtype.io | Remove `endpoint`, or set `allow_custom_endpoint = true` if you trust that server |
 | Recordings are uploaded as WAV | Install `ffmpeg`, or set `upload_format = "wav"` |

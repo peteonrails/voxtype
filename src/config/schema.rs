@@ -1128,6 +1128,16 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
     )
     .for_engine("voxtype-cloud"),
     spec(
+        "voxtype-cloud.allow_custom_endpoint",
+        "voxtype-cloud",
+        "allow_custom_endpoint",
+        KeyType::Bool,
+        "Engine",
+        "Allow another endpoint",
+        "Send the license key to an endpoint other than https://api.voxtype.io. Only for a server you trust.",
+    )
+    .for_engine("voxtype-cloud"),
+    spec(
         "voxtype-cloud.model",
         "voxtype-cloud",
         "model",
@@ -3834,6 +3844,7 @@ pub fn resolve(key: &str, cfg: &Config) -> Option<Json> {
         "voxtype-cloud.bridge" => json!(vc().bridge),
         "voxtype-cloud.license_key_file" => opt_str(vc().license_key_file.as_ref()),
         "voxtype-cloud.endpoint" => json!(vc().endpoint()),
+        "voxtype-cloud.allow_custom_endpoint" => json!(vc().allow_custom_endpoint),
         "voxtype-cloud.model" => json!(vc().model),
         "voxtype-cloud.language" => opt_str(vc().language.as_ref()),
         "voxtype-cloud.upload_format" => json!(serde_json::to_value(vc().upload_format).ok()?),

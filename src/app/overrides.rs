@@ -348,6 +348,13 @@ pub(crate) fn apply_cli_overrides(config: &mut config::Config, cli: &Cli) -> Opt
             .region = region.clone();
     }
 
+    if cli.voxtype_cloud_allow_custom_endpoint {
+        config
+            .voxtype_cloud
+            .get_or_insert_with(config::VoxtypeCloudConfig::default)
+            .allow_custom_endpoint = true;
+    }
+
     // Audio overrides
     if let Some(ref device) = cli.audio_device {
         config.audio.device = device.clone();

@@ -22,6 +22,14 @@ impl VoxtypeCloudTranscriber {
     /// first recording reports it if it is still missing.
     pub fn new(config: &VoxtypeCloudConfig) -> Result<Self, TranscribeError> {
         let session = Session::new(config).map_err(to_transcribe_error)?;
+        if !crate::cloud::client::is_official_endpoint(session.endpoint()) {
+            tracing::warn!(
+                "Voxtype Cloud endpoint is {}, not {}: that server receives your license key \
+                 ([voxtype-cloud] allow_custom_endpoint is on)",
+                session.endpoint(),
+                crate::config::VOXTYPE_CLOUD_DEFAULT_ENDPOINT
+            );
+        }
         match session.license() {
             Ok(key) => tracing::info!(
                 "Configured Voxtype Cloud: endpoint={}, model={}, key from {}",
@@ -105,6 +113,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let config = VoxtypeCloudConfig {
             endpoint: Some("http://127.0.0.1:9".into()),
+            allow_custom_endpoint: true,
             ..Default::default()
         };
         let session =
@@ -120,6 +129,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let config = VoxtypeCloudConfig {
             endpoint: Some(cloud.endpoint.clone()),
+            allow_custom_endpoint: true,
             license_key_file: Some(dir.path().join("key").display().to_string()),
             upload_format: crate::config::CloudUploadFormat::Wav,
             ..Default::default()

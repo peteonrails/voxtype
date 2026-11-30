@@ -495,6 +495,12 @@ pub fn load_config(path: Option<&Path>) -> Result<Config, VoxtypeError> {
     if let Ok(val) = std::env::var("VOXTYPE_FORMAT_NUMBERS") {
         config.text.format_numbers = parse_bool_env(&val);
     }
+    if let Ok(val) = std::env::var(super::VOXTYPE_CLOUD_ALLOW_CUSTOM_ENDPOINT_ENV) {
+        config
+            .voxtype_cloud
+            .get_or_insert_with(Default::default)
+            .allow_custom_endpoint = parse_bool_env(&val);
+    }
 
     Ok(config)
 }

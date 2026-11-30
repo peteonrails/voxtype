@@ -233,8 +233,22 @@ pub fn voxtype_cloud_checks(config: &Config) -> Vec<Check> {
             "Run (as root): systemd-machine-id-setup",
         )),
     }
-    match crate::cloud::client::CloudClient::new(cloud.endpoint(), cloud.timeout()) {
-        Ok(_) => {}
+    match crate::cloud::client::CloudClient::new(cloud.endpoint(), cloud.timeout())
+        .and_then(|_| crate::cloud::check_endpoint_allowed(&cloud))
+    {
+        Ok(()) if !crate::cloud::client::is_official_endpoint(cloud.endpoint()) => {
+            checks.push(Check::warn(
+                "cloud.endpoint",
+                format!(
+                    "Your Voxtype Cloud license key is sent to {}, not {} \
+                     (allow_custom_endpoint is on)",
+                    cloud.endpoint(),
+                    crate::config::VOXTYPE_CLOUD_DEFAULT_ENDPOINT
+                ),
+                "Remove [voxtype-cloud] endpoint and allow_custom_endpoint unless you trust that server",
+            ))
+        }
+        Ok(()) => {}
         Err(e) => checks.push(Check::error(
             "cloud.endpoint",
             e.to_string(),
@@ -2364,6 +2378,42 @@ mod tests {
         let check = engine_model_check(&config, dir.path(), false);
         assert_eq!(check.severity, Severity::Warn);
         assert!(check.message.contains("Voxtype Cloud"), "{}", check.message);
+    }
+
+    #[test]
+    fn cloud_checks_refuse_an_endpoint_that_was_not_allowed() {
+        let config = |endpoint: Option<&str>, allow: bool| Config {
+            engine: TranscriptionEngine::VoxtypeCloud,
+            voxtype_cloud: Some(crate::config::VoxtypeCloudConfig {
+                endpoint: endpoint.map(str::to_string),
+                allow_custom_endpoint: allow,
+                ..Default::default()
+            }),
+            ..Config::default()
+        };
+        let endpoint = |c: &Config| {
+            voxtype_cloud_checks(c)
+                .into_iter()
+                .find(|check| check.id == "cloud.endpoint")
+        };
+        assert!(
+            endpoint(&config(None, false)).is_none(),
+            "the default is fine"
+        );
+        let refused = endpoint(&config(Some("https://cloud.example"), false)).unwrap();
+        assert_eq!(refused.severity, Severity::Error);
+        assert!(
+            refused.message.contains("allow_custom_endpoint"),
+            "{}",
+            refused.message
+        );
+        let allowed = endpoint(&config(Some("https://cloud.example"), true)).unwrap();
+        assert_eq!(allowed.severity, Severity::Warn);
+        assert!(
+            allowed.message.contains("cloud.example"),
+            "{}",
+            allowed.message
+        );
     }
 
     #[test]

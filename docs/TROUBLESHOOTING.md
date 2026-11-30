@@ -2092,6 +2092,14 @@ token is normal after a suspend or a long idle: the next dictation renews
 it. Nothing needs fixing unless that dictation fails, in which case its
 message says why.
 
+### "[voxtype-cloud] endpoint is ..., not Voxtype Cloud's https://api.voxtype.io"
+
+Your config points Voxtype Cloud at another server, which would receive your
+license key. Voxtype refuses it unless you said you trust that server. If you
+did not set `endpoint` yourself (a config copied from somewhere else, for
+example), remove it. If you did, add `allow_custom_endpoint = true` to
+`[voxtype-cloud]` or set `VOXTYPE_CLOUD_ALLOW_CUSTOM_ENDPOINT=1`.
+
 ### Recordings are uploaded as WAV
 
 Opus uploads need `ffmpeg`. Install it, or set

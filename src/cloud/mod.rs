@@ -66,6 +66,25 @@ pub fn start_trial(config: &VoxtypeCloudConfig) -> Result<TrialStarted, CloudErr
     session.start_trial(&destination)
 }
 
+/// Refuse an endpoint the license key may not go to: anything but
+/// Voxtype Cloud's own service, unless `allow_custom_endpoint` says the
+/// user trusts it. HTTPS (plain HTTP only on loopback) is required either
+/// way, by [`CloudClient::new`].
+pub fn check_endpoint_allowed(config: &VoxtypeCloudConfig) -> Result<(), CloudError> {
+    let endpoint = config.endpoint();
+    if client::is_official_endpoint(endpoint) || config.allow_custom_endpoint {
+        return Ok(());
+    }
+    Err(CloudError::Config(format!(
+        "[voxtype-cloud] endpoint is {endpoint}, not Voxtype Cloud's {official}. That server \
+         would receive your license key, so voxtype will not use it unless you allow it: set \
+         [voxtype-cloud] allow_custom_endpoint = true (or {env}=1) if you trust it, or remove \
+         endpoint to use {official}.",
+        official = crate::config::VOXTYPE_CLOUD_DEFAULT_ENDPOINT,
+        env = crate::config::VOXTYPE_CLOUD_ALLOW_CUSTOM_ENDPOINT_ENV,
+    )))
+}
+
 /// One endpoint, device and set of credential paths.
 pub struct Session {
     client: CloudClient,
@@ -95,6 +114,7 @@ impl Session {
         token_path: impl Into<Option<PathBuf>>,
         ffmpeg: Option<PathBuf>,
     ) -> Result<Self, CloudError> {
+        check_endpoint_allowed(config)?;
         let token_path = token_path.into();
         if token_path.is_none() {
             tracing::debug!(

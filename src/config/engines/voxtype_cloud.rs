@@ -14,6 +14,10 @@ use super::{EngineLanguage, EngineSection};
 /// The service a config without `endpoint` uses.
 pub const VOXTYPE_CLOUD_DEFAULT_ENDPOINT: &str = "https://api.voxtype.io";
 
+/// Turns on `allow_custom_endpoint`; set it to `1` or `true`, anything else
+/// turns it off.
+pub const VOXTYPE_CLOUD_ALLOW_CUSTOM_ENDPOINT_ENV: &str = "VOXTYPE_CLOUD_ALLOW_CUSTOM_ENDPOINT";
+
 /// The default model. The free tier also offers `gigaam-v4` (English and
 /// Russian).
 pub const VOXTYPE_CLOUD_DEFAULT_MODEL: &str = "whisper-large-v3-turbo";
@@ -55,9 +59,19 @@ pub struct VoxtypeCloudConfig {
     pub license_key_file: Option<String>,
 
     /// Service base URL. HTTPS is required except on localhost.
-    /// Default: `https://api.voxtype.io`.
+    /// Default: `https://api.voxtype.io`. Any other endpoint receives the
+    /// license key, so voxtype refuses it unless `allow_custom_endpoint` is
+    /// also set.
     #[serde(default)]
     pub endpoint: Option<String>,
+
+    /// Send the license key to an `endpoint` other than
+    /// `https://api.voxtype.io`. Off by default, so a pasted config cannot
+    /// hand the key to someone else's server. Also
+    /// `VOXTYPE_CLOUD_ALLOW_CUSTOM_ENDPOINT` and
+    /// `--voxtype-cloud-allow-custom-endpoint`.
+    #[serde(default)]
+    pub allow_custom_endpoint: bool,
 
     /// Model to request: `whisper-large-v3-turbo` (the default) or
     /// `gigaam-v4` for English and Russian, both on the free tier.
@@ -93,6 +107,7 @@ impl Default for VoxtypeCloudConfig {
         Self {
             license_key_file: None,
             endpoint: None,
+            allow_custom_endpoint: false,
             model: default_model(),
             language: None,
             upload_format: CloudUploadFormat::default(),
