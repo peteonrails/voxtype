@@ -138,19 +138,36 @@ impl DotoolOutput {
     /// kernel returns ENXIO from a non-blocking write-open in that case,
     /// so we cleanly fall back to direct `dotool`.
     fn daemon_pipe_path() -> Option<PathBuf> {
-        use std::os::unix::fs::{FileTypeExt, OpenOptionsExt};
+        use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt};
         let path = std::env::var("DOTOOL_PIPE")
             .map(PathBuf::from)
             .unwrap_or_else(|_| PathBuf::from("/tmp/dotool-pipe"));
-        let meta = std::fs::metadata(&path).ok()?;
-        if !meta.file_type().is_fifo() {
+        let meta = std::fs::symlink_metadata(&path).ok()?;
+        let expected_uid = unsafe { libc::geteuid() };
+        if !meta.file_type().is_fifo() || (meta.uid() != expected_uid && meta.uid() != 0) {
+            tracing::warn!(
+                "Ignoring untrusted dotool FIFO {} (uid {}, mode {:o})",
+                path.display(),
+                meta.uid(),
+                meta.mode()
+            );
             return None;
         }
-        std::fs::OpenOptions::new()
+
+        let pipe = std::fs::OpenOptions::new()
             .write(true)
-            .custom_flags(libc::O_NONBLOCK)
+            .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW | libc::O_CLOEXEC)
             .open(&path)
             .ok()?;
+        let opened = pipe.metadata().ok()?;
+        if !opened.file_type().is_fifo()
+            || (opened.uid() != expected_uid && opened.uid() != 0)
+            || opened.dev() != meta.dev()
+            || opened.ino() != meta.ino()
+        {
+            tracing::warn!("Dotool FIFO changed while it was being validated");
+            return None;
+        }
         Some(path)
     }
 
@@ -569,6 +586,38 @@ mod tests {
     #[test]
     fn daemon_pipe_detection_respects_env_var() {
         let _guard = DotoolPipeEnvGuard::set("/nonexistent/dotool-pipe-test");
+        assert!(DotoolOutput::daemon_pipe_path().is_none());
+    }
+
+    #[test]
+    fn daemon_pipe_detection_accepts_an_owned_fifo_with_a_reader() {
+        use std::ffi::CString;
+        use std::os::unix::ffi::OsStrExt;
+        use std::os::unix::fs::OpenOptionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("dotool-pipe");
+        let c_path = CString::new(path.as_os_str().as_bytes()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(c_path.as_ptr(), 0o600) }, 0);
+        let _reader = std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(&path)
+            .unwrap();
+        let _guard = DotoolPipeEnvGuard::set(path.to_str().unwrap());
+
+        assert_eq!(DotoolOutput::daemon_pipe_path(), Some(path));
+    }
+
+    #[test]
+    fn daemon_pipe_detection_rejects_symlinks() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("target");
+        let path = dir.path().join("dotool-pipe");
+        std::fs::write(&target, "not a pipe").unwrap();
+        std::os::unix::fs::symlink(target, &path).unwrap();
+        let _guard = DotoolPipeEnvGuard::set(path.to_str().unwrap());
+
         assert!(DotoolOutput::daemon_pipe_path().is_none());
     }
 
