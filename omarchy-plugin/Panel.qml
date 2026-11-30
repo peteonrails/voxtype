@@ -357,24 +357,29 @@ Item {
   readonly property bool dictationTableWritten: root.fileValueOf("dictation.source") !== ""
     || root.fileValueOf("dictation.local_engine") !== "" || root.fileValueOf("dictation.cloud_engine") !== ""
   readonly property var dictationKeys: ["dictation.source", "dictation.local_engine", "dictation.cloud_engine"]
+  readonly property string basicsSectionName: "Basics"
+  readonly property string localSectionName: "Local"
+  readonly property string cloudSectionName: "Cloud"
   readonly property string profilesSectionName: "Profiles"
   // Profiles are edited through `config set profiles.<name>.<field>`, which
   // a CLI lists as `profile-keys` in `cli_features`.
   readonly property bool profilesSupported: root.setupMode && cli.has("profile-keys")
 
-  // Which setup the Engine section edits. Set to the source by the first
-  // schema read of each summon, unless the summon asked for one.
-  property string setupView: "local"
-  property bool setupViewFromSource: true
-  // "Use the cloud" (or the flipper) asked for Cloud before any provider was
-  // set up: the provider picked next also moves dictation to Cloud.
-  property bool pendingCloudFlip: false
+  // Option B: Engine is split into Local and Cloud pages; `setupView` stays
+  // synchronized with the active page for SchemaForm compatibility.
+  property string setupView: root.activeSection === root.cloudSectionName ? "cloud" : "local"
+  property bool setupViewFromSource: false
+  // Set when the user enters the Cloud page from FirstRunPage: clicking
+  // "Dictate with <provider>" flips dictation.source to cloud and shows the
+  // post-cloud notice encouraging a local model download.
+  property bool fromFirstRunCloud: false
+  property bool showPostCloudNotice: false
+  readonly property bool fellBack: (root.liveDictation !== null && root.liveDictation.fell_back === true)
+    || (root.dictationSource === "cloud" && root.cloudEngine === "")
   property string sourceNotice: ""
+  property var keyCheckResults: ({})
 
-  readonly property string engineSection: {
-    var spec = root.specOf("engine")
-    return spec ? String(spec.section || "Engine") : "Engine"
-  }
+  readonly property string engineSection: root.localSectionName
 
   // `info engines --json` entries by name: display_name, location and
   // credentials where the CLI reports them.
@@ -586,16 +591,17 @@ Item {
   function flipSource(next) {
     root.sourceNotice = ""
     root.clearError("dictation.source")
-    if (next === "cloud" && root.cloudEngine === "") {
-      // Nothing to dictate with yet: show the providers, and flip once one
-      // is picked, rather than writing a source that would stay local.
-      root.setupView = "cloud"
-      root.pendingCloudFlip = true
-      return
-    }
-    root.pendingCloudFlip = false
-    root.setupView = next
     cli.setKey("dictation.source", next)
+  }
+
+  function dictateWithCloud() {
+    root.sourceNotice = ""
+    root.clearError("dictation.source")
+    cli.setKey("dictation.source", "cloud")
+    if (root.fromFirstRunCloud) {
+      root.fromFirstRunCloud = false
+      root.showPostCloudNotice = true
+    }
   }
 
   function useCloudProvider(p) {
@@ -606,10 +612,6 @@ Item {
     if (p.kind === "preset") cli.setKey("whisper.remote_provider", p.preset, group)
     else if (p.kind === "custom" && root.fileValueOf("whisper.remote_provider") !== "")
       cli.unsetKey("whisper.remote_provider", group)
-    if (root.pendingCloudFlip) {
-      root.pendingCloudFlip = false
-      cli.setKey("dictation.source", "cloud", group)
-    }
   }
 
   // A model picked in the local setup. Editing a setup never switches to
@@ -768,21 +770,17 @@ Item {
       root.chooseCloudFirst()
       return
     }
-    root.setupViewFromSource = false
     root.firstRunDismissed = true
-    root.pendingCloudFlip = false
+    root.fromFirstRunCloud = false
     root.searchText = ""
-    root.activeSection = root.engineSection
-    root.setupView = "local"
+    root.activeSection = root.localSectionName
   }
 
   function chooseCloudFirst() {
-    root.setupViewFromSource = false
     root.firstRunDismissed = true
+    root.fromFirstRunCloud = true
     root.searchText = ""
-    root.activeSection = root.engineSection
-    root.setupView = "cloud"
-    root.pendingCloudFlip = root.cloudEngine === ""
+    root.activeSection = root.cloudSectionName
   }
 
   // ---------------------------------------------------------------- lifecycle
@@ -834,7 +832,7 @@ Item {
     root.writeWarnings = ({})
     root.keyNotices = ({})
     root.keyErrors = ({})
-    root.pendingCloudFlip = false
+    root.fromFirstRunCloud = false
     root.setupViewFromSource = true
     if (payload.section !== undefined) root.activeSection = root.canonicalSection(payload.section)
     // {"setup":"cloud"} is what the daemon's "Use the cloud" opens: the
@@ -1217,9 +1215,9 @@ Item {
 
   // Keep existing IPC callers and older executable schemas usable without
   // inventing any settings that the executable did not advertise.
-  // Older executables and IPC callers use the earlier page names.
   function canonicalSection(name) {
     var legacy = {
+      "Engine": root.localSectionName,
       "Text": "Text cleanup",
       "Text Cleanup": "Text cleanup",
       "VAD": "Voice detection",
@@ -1310,10 +1308,6 @@ Item {
     root.profiles = (next.profiles && typeof next.profiles === "object") ? next.profiles : ({})
     root.sections = computeSections(root.keys, next.replacements !== undefined)
     root.engineChoices = root.setupMode ? root.choicesOf("dictation.local_engine") : computeEngineChoices(root.keys)
-    if (root.setupViewFromSource) {
-      root.setupViewFromSource = false
-      root.setupView = root.dictationSource
-    }
 
     if (root.sections.indexOf(root.activeSection) === -1)
       root.activeSection = root.sections.length > 0 ? root.sections[0] : ""
@@ -1328,6 +1322,18 @@ Item {
   function computeSections(list, hasReplacements) {
     var out = []
     var seen = ({})
+    if (root.setupMode) {
+      out.push(root.basicsSectionName)
+      seen[root.basicsSectionName] = true
+      out.push(root.localSectionName)
+      seen[root.localSectionName] = true
+      out.push(root.cloudSectionName)
+      seen[root.cloudSectionName] = true
+      if (root.profilesSupported) {
+        out.push(root.profilesSectionName)
+        seen[root.profilesSectionName] = true
+      }
+    }
     for (var i = 0; i < list.length; i++) {
       var spec = list[i]
       if (!spec) continue
@@ -1336,15 +1342,16 @@ Item {
       if (spec.engine !== undefined && spec.engine !== null && spec.engine !== ""
           && String(spec.engine) !== root.engine && String(spec.engine) !== root.localSetupEngine
           && String(spec.engine) !== root.cloudKeyEngine) continue
-      var section = String(spec.section || "")
+      var section = canonicalSection(spec.section || "")
       if (section === "" || seen[section]) continue
       seen[section] = true
       out.push(section)
-      // Profiles choose between the setups the Engine section defines, so
-      // they sit right after it.
-      if (root.profilesSupported && String(spec.key) === "engine") out.push(root.profilesSectionName)
+      if (!root.setupMode && root.profilesSupported && String(spec.key) === "engine") {
+        out.push(root.profilesSectionName)
+        seen[root.profilesSectionName] = true
+      }
     }
-    if (root.profilesSupported && out.indexOf(root.profilesSectionName) === -1) out.push(root.profilesSectionName)
+    if (root.profilesSupported && !seen[root.profilesSectionName]) out.push(root.profilesSectionName)
     if (hasReplacements) out.push(root.replacementsSectionName)
     return out
   }
@@ -1494,9 +1501,20 @@ Item {
     onKeySaved: function(id, ok, message, warning) {
       root.keyErrors = root.withEntry(root.keyErrors, id, ok ? "" : message)
       root.keyNotices = root.withEntry(root.keyNotices, id, ok ? (message + (warning !== "" ? " " + warning : "")) : "")
+      root.keyCheckResults = root.withEntry(root.keyCheckResults, id, null)
       // The key status lives in info engines and keys status; read both again.
       cli.fetchEngines()
       cli.fetchKeyStatus()
+      cli.fetchPresets()
+      cli.fetchStatus()
+    }
+    onKeyRemoved: function(id, ok, message) {
+      root.keyErrors = root.withEntry(root.keyErrors, id, ok ? "" : message)
+      root.keyNotices = root.withEntry(root.keyNotices, id, ok ? message : "")
+      root.keyCheckResults = root.withEntry(root.keyCheckResults, id, null)
+    }
+    onKeyChecked: function(id, ok, state, message) {
+      root.keyCheckResults = root.withEntry(root.keyCheckResults, id, { ok: ok, state: state, message: message })
     }
     onStatusDetailsLoaded: function(status) { root.liveDictation = status }
     onWriteWarning: function(key, message) {
@@ -1506,9 +1524,8 @@ Item {
     onFirstRunFinished: function(ok, message) {
       root.firstRunError = ok ? "" : message
       if (ok) {
-        // The model is the local setup now; land on it.
-        root.activeSection = root.engineSection
-        root.setupView = "local"
+        // The model is the local setup now; land on Basics or Local.
+        root.activeSection = root.localSectionName
         root.browsingEngine = ""
       }
       cli.fetchFirstRun()
@@ -1802,31 +1819,19 @@ Item {
           daemonVersionDiffers: root.daemonVersionDiffers
           configPath: root.configPath
           restarting: cli.restarting
+          restartNeeded: root.restartNeeded
+          daemonRunning: root.daemonRunning
+          starting: cli.starting
           accelState: root.accelState
           accelBackend: root.accelBackend
           accelEvidence: root.accelEvidence
           onRestartRequested: cli.restartDaemon()
+          onStartRequested: cli.startDaemon()
           onTuiRequested: root.dismissThen(function() { cli.openTui() })
           onEditConfigRequested: root.dismissThen(function() {
             cli.openConfigEditor(root.configPath)
           })
           onCloseRequested: root.dismiss()
-        }
-
-        RuntimeFacts {
-          objectName: "runtimeFacts"
-          Layout.fillWidth: true
-          visible: !root.degraded
-          engine: root.engine
-          model: root.activeModelValue
-          dictating: root.dictatingText
-          dictatingProblem: root.dictatingProblem
-          daemonState: root.daemonState
-          statusKnown: root.statusKnown
-          unitState: root.unitState
-          mainPid: root.mainPid
-          vramLabel: root.vramLabel
-          vramText: root.vramText
         }
 
         // A PanelSeparator binds its own width to its parent, which fights a
@@ -1976,6 +1981,7 @@ Item {
             cli.startFirstRunDownload(rec && rec.model ? String(rec.model) : "")
           }
           onCancelRequested: cli.cancelDownload()
+          onLocalRequested: root.showSetup("local")
           onCloudRequested: root.chooseCloudFirst()
           onLaterRequested: root.firstRunDismissed = true
         }
@@ -2021,36 +2027,232 @@ Item {
             Layout.fillHeight: true
             spacing: Style.spacing.panelGap
 
-            // Pinned above the form, like the engine picker under it: it is
-            // the one control on the page that changes what dictation does.
-            DictationSourceCard {
-              id: sourceCard
-              objectName: "dictationSourceCard"
+            // ------------------------------------------------ Basics page (Option B)
+            ScrollView {
+              id: basicsScroller
+              objectName: "basicsView"
               Layout.fillWidth: true
-              visible: root.setupMode && root.activeSection === root.engineSection && root.searchText.trim() === ""
-              source: root.dictationSource
-              setupView: root.setupView
-              localTitle: root.engineLabel(root.localSetupEngine)
-              localDetail: root.modelValue !== ""
-                ? root.modelValue + (root.localModelInstalled ? "" : "  (not downloaded)")
-                : ""
-              cloudTitle: root.configuredCloudProvider ? root.configuredCloudProvider.label : ""
-              cloudDetail: root.configuredCloudProvider ? root.configuredCloudProvider.keyText : ""
-              cloudConfigured: root.cloudEngine !== ""
-            dictatingText: root.dictatingText
-            dictatingProblem: root.dictatingProblem
-            providers: root.cloudProviders
-            onProviderRequested: function(id) {
-              for (var i = 0; i < root.cloudProviders.length; i++)
-                if (root.cloudProviders[i].id === id && !root.cloudProviders[i].configured)
-                  root.useCloudProvider(root.cloudProviders[i])
+              Layout.fillHeight: true
+              visible: root.setupMode && root.activeSection === root.basicsSectionName && root.searchText.trim() === ""
+              clip: true
+              ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
+
+              ColumnLayout {
+                width: basicsScroller.availableWidth
+                spacing: Style.spacing.panelGap
+
+                DictationSwitch {
+                  id: dictationSwitch
+                  objectName: "dictationSwitch"
+                  Layout.fillWidth: true
+                  source: root.dictationSource
+                  localLabel: root.engineLabel(root.localSetupEngine)
+                  cloudLabel: root.configuredCloudProvider ? root.configuredCloudProvider.label : ""
+                  localReady: root.localModelInstalled
+                  cloudReady: root.configuredCloudProvider !== null && !!root.configuredCloudProvider.ready
+                  busy: cli.writing
+                  errorText: root.errors["dictation.source"] || ""
+                  onSourceRequested: function(next) { root.flipSource(next) }
+                }
+
+                // Row 2: follows the selected side (Model when Local, Provider when Cloud).
+                BorderSurface {
+                  objectName: "basicsFollowRow"
+                  Layout.fillWidth: true
+                  implicitHeight: followRow.implicitHeight + contentTopInset + contentBottomInset
+
+                  RowLayout {
+                    id: followRow
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.top: parent.top
+                    anchors.leftMargin: parent.contentLeftInset
+                    anchors.rightMargin: parent.contentRightInset
+                    anchors.topMargin: parent.contentTopInset
+                    spacing: Style.spacing.controlGap
+
+                    ColumnLayout {
+                      Layout.fillWidth: true
+                      spacing: 2
+
+                      Text {
+                        text: root.dictationSource === "cloud" ? "Provider" : "Model"
+                        color: ShellTheme.Color.foreground
+                        font.family: Style.font.family
+                        font.pixelSize: Style.font.body
+                        font.bold: true
+                      }
+
+                      Text {
+                        objectName: "basicsFollowValue"
+                        text: root.dictationSource === "cloud"
+                          ? (root.configuredCloudProvider ? root.configuredCloudProvider.label : "Not set up")
+                          : (root.modelValue !== "" ? root.modelValue : root.engineLabel(root.localSetupEngine))
+                        color: Qt.darker(ShellTheme.Color.foreground, 1.5)
+                        font.family: Style.font.family
+                        font.pixelSize: Style.font.caption
+                      }
+                    }
+
+                    Button {
+                      objectName: "basicsFollowAction"
+                      text: root.dictationSource === "cloud"
+                        ? (root.configuredCloudProvider ? "Change ›" : "Choose ›")
+                        : "Change ›"
+                      bordered: true
+                      onClicked: root.activeSection = root.dictationSource === "cloud"
+                        ? root.cloudSectionName : root.localSectionName
+                    }
+                  }
+                }
+
+                // Inline problem row on Basics when the selected side cannot dictate.
+                BorderSurface {
+                  objectName: "basicsProblemCard"
+                  visible: (root.dictationSource === "cloud" && root.configuredCloudProvider !== null && !root.configuredCloudProvider.ready)
+                    || (root.dictationSource === "local" && !root.localModelInstalled)
+                  Layout.fillWidth: true
+                  implicitHeight: problemCol.implicitHeight + contentTopInset + contentBottomInset
+
+                  ColumnLayout {
+                    id: problemCol
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.top: parent.top
+                    anchors.leftMargin: parent.contentLeftInset
+                    anchors.rightMargin: parent.contentRightInset
+                    anchors.topMargin: parent.contentTopInset
+                    spacing: Style.spacing.sm
+
+                    Text {
+                      Layout.fillWidth: true
+                      text: root.dictationSource === "cloud" && root.configuredCloudProvider
+                        ? (root.configuredCloudProvider.label + " needs an API key")
+                        : (root.engineLabel(root.localSetupEngine) + " isn't downloaded")
+                      color: ShellTheme.Color.urgent
+                      font.family: Style.font.family
+                      font.pixelSize: Style.font.bodySmall
+                      font.bold: true
+                    }
+
+                    KeyField {
+                      visible: root.dictationSource === "cloud" && root.configuredCloudProvider !== null
+                      Layout.fillWidth: true
+                      targetId: root.configuredCloudProvider ? (root.configuredCloudProvider.keyId || root.configuredCloudProvider.id) : ""
+                      providerName: root.configuredCloudProvider ? root.configuredCloudProvider.label : ""
+                      keyReady: false
+                      saving: root.configuredCloudProvider !== null && cli.keySaving === (root.configuredCloudProvider.keyId || root.configuredCloudProvider.id)
+                      noticeText: root.configuredCloudProvider ? (root.keyNotices[root.configuredCloudProvider.keyId || root.configuredCloudProvider.id] || "") : ""
+                      errorText: root.configuredCloudProvider ? (root.keyErrors[root.configuredCloudProvider.keyId || root.configuredCloudProvider.id] || "") : ""
+                      onSaveRequested: function(id, val) {
+                        root.keyErrors = root.withEntry(root.keyErrors, id, "")
+                        root.keyNotices = root.withEntry(root.keyNotices, id, "")
+                        cli.saveKey(id, val)
+                      }
+                      onEditorFocusChanged: function(active) { root.profileEditors = Math.max(0, root.profileEditors + (active ? 1 : -1)) }
+                    }
+
+                    Button {
+                      objectName: "basicsDownloadButton"
+                      visible: root.dictationSource === "local" && !root.localModelInstalled
+                      text: "Download"
+                      bordered: true
+                      onClicked: root.activeSection = root.localSectionName
+                    }
+                  }
+                }
+              }
             }
-              errorText: root.errors["dictation.source"] || ""
-              noticeText: root.sourceNotice
-              onSourceRequested: function(next) { root.flipSource(next) }
-              onSetupViewRequested: function(view) {
-                root.setupView = view
-                if (view === "local") root.pendingCloudFlip = false
+
+            // ------------------------------------------------ Local page status line
+            BorderSurface {
+              id: localPageStatus
+              objectName: "localPageStatus"
+              Layout.fillWidth: true
+              visible: root.setupMode && root.activeSection === root.localSectionName
+                && root.dictationSource === "cloud" && !root.fellBack
+                && root.searchText.trim() === ""
+              implicitHeight: localStatusRow.implicitHeight + contentTopInset + contentBottomInset
+
+              RowLayout {
+                id: localStatusRow
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.top: parent.top
+                anchors.leftMargin: parent.contentLeftInset
+                anchors.rightMargin: parent.contentRightInset
+                anchors.topMargin: parent.contentTopInset
+                spacing: Style.spacing.controlGap
+
+                Text {
+                  Layout.fillWidth: true
+                  text: "Not in use. Dictation uses Cloud"
+                    + (root.configuredCloudProvider ? (" (" + root.configuredCloudProvider.label + ")") : "") + "."
+                  color: ShellTheme.Color.foreground
+                  font.family: Style.font.family
+                  font.pixelSize: Style.font.bodySmall
+                  wrapMode: Text.WordWrap
+                }
+
+                Button {
+                  objectName: "dictateWithLocalButton"
+                  text: "Dictate with Local"
+                  bordered: true
+                  enabled: !cli.writing
+                  onClicked: root.flipSource("local")
+                }
+              }
+            }
+
+            // ------------------------------------------------ Cloud page (Option B)
+            ScrollView {
+              id: cloudScroller
+              objectName: "cloudView"
+              Layout.fillWidth: true
+              Layout.fillHeight: true
+              visible: root.setupMode && root.activeSection === root.cloudSectionName && root.searchText.trim() === ""
+              clip: true
+              ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
+
+              ProviderList {
+                id: providerList
+                objectName: "providerList"
+                width: cloudScroller.availableWidth
+                providers: root.cloudProviders
+                dictationSource: root.dictationSource
+                localLabel: root.engineLabel(root.localSetupEngine)
+                fellBack: root.fellBack
+                fromFirstRun: root.fromFirstRunCloud
+                showPostCloudNotice: root.showPostCloudNotice
+                recommendedLocalLabel: root.firstRun && root.firstRun.recommended
+                  ? root.engineLabel(String(root.firstRun.recommended.engine || "")) : "Parakeet"
+                busy: cli.writing
+                errorText: root.errors["dictation.cloud_engine"] || root.errors["whisper.remote_provider"] || ""
+                errors: root.errors
+                choicesFor: function(key) { return root.choicesOf(key) }
+                keySaving: cli.keySaving
+                keyChecking: cli.keyChecking
+                keyNotices: root.keyNotices
+                keyErrors: root.keyErrors
+                keyCheckResults: root.keyCheckResults
+                onDictateWithCloudRequested: root.dictateWithCloud()
+                onUseRequested: function(provider) { root.useCloudProvider(provider) }
+                onSaveKeyRequested: function(id, value) {
+                  root.keyErrors = root.withEntry(root.keyErrors, id, "")
+                  root.keyNotices = root.withEntry(root.keyNotices, id, "")
+                  cli.saveKey(id, value)
+                }
+                onCheckKeyRequested: function(id) { cli.checkKey(id) }
+                onRemoveKeyRequested: function(id) { cli.removeKey(id) }
+                onSetRequested: function(key, value) { root.requestSet(key, value) }
+                onUnsetRequested: function(key) { cli.unsetKey(key) }
+                onDownloadLocalRequested: {
+                  root.showPostCloudNotice = false
+                  var rec = root.firstRun && root.firstRun.recommended ? root.firstRun.recommended : null
+                  cli.startFirstRunDownload(rec && rec.model ? String(rec.model) : "")
+                }
+                onDismissPostCloudNotice: root.showPostCloudNotice = false
+                onEditorFocusChanged: function(active) { root.profileEditors = Math.max(0, root.profileEditors + (active ? 1 : -1)) }
               }
             }
 
@@ -2092,41 +2294,13 @@ Item {
               id: form
               Layout.fillWidth: true
               Layout.fillHeight: true
-              visible: !profilesScroller.visible
+              visible: !profilesScroller.visible && !basicsScroller.visible && !cloudScroller.visible
               setupMode: root.setupMode
-              setupView: root.setupView
+              setupView: "local"
               localEngine: root.localSetupEngine
-              // Each provider's settings sit under its row in the cloud card.
               cloudKeyEngine: ""
               hiddenKeys: root.setupMode ? root.dictationKeys : []
-              cloudCard: Component {
-                CloudSetupCard {
-                  objectName: "cloudSetupCard"
-                  providers: root.cloudProviders
-                  busy: cli.writing
-                  pendingFlip: root.pendingCloudFlip
-                  errorText: root.errors["dictation.cloud_engine"] || root.errors["whisper.remote_provider"] || ""
-                  copyNotice: root.copyNotice
-                  copyNoticeToken: root.copyToken
-                  errors: root.errors
-                  choicesFor: function(key) { return root.choicesOf(key) }
-                  keyTargets: root.keyTargets
-                  keySaving: cli.keySaving
-                  keyNotices: root.keyNotices
-                  keyErrors: root.keyErrors
-                  onSaveKeyRequested: function(id, value) {
-                    root.keyErrors = root.withEntry(root.keyErrors, id, "")
-                    root.keyNotices = root.withEntry(root.keyNotices, id, "")
-                    cli.saveKey(id, value)
-                  }
-                  onUseRequested: function(provider) { root.useCloudProvider(provider) }
-                  onCopyRequested: function(text, token) { root.copyNotice = ""; cli.copyText(text, token) }
-                  onSetRequested: function(key, value) { root.requestSet(key, value) }
-                  onUnsetRequested: function(key) { cli.unsetKey(key) }
-                  onEditorFocusChanged: function(active) { root.profileEditors = Math.max(0, root.profileEditors + (active ? 1 : -1)) }
-                  onRevealRequested: function(item) { form.reveal(item) }
-                }
-              }
+              cloudCard: null
               keys: root.keys
               engine: root.engine
               catalogEngine: root.catalogEngine
@@ -2209,6 +2383,29 @@ Item {
               onReplacementUnsetRequested: function(from) { cli.unsetReplacement(from) }
             }
           }
+        }
+
+        Rectangle {
+          Layout.fillWidth: true
+          implicitHeight: 1
+          visible: !root.degraded
+          color: Util.alpha(ShellTheme.Color.foreground, 0.12)
+        }
+
+        RuntimeFacts {
+          objectName: "runtimeFacts"
+          Layout.fillWidth: true
+          visible: !root.degraded
+          engine: root.engine
+          model: root.activeModelValue
+          dictating: root.dictatingText
+          dictatingProblem: root.dictatingProblem
+          daemonState: root.daemonState
+          statusKnown: root.statusKnown
+          unitState: root.unitState
+          mainPid: root.mainPid
+          vramLabel: root.vramLabel
+          vramText: root.vramText
         }
       }
     }

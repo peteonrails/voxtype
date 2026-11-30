@@ -477,9 +477,10 @@ def main():
                            "from": "~/.config/voxtype/keys/" + t if t in saved else None,
                            "default_file": "~/.config/voxtype/keys/" + t, "overrides_default_file": None,
                            "problem": None if t in saved else "no API key"} for t in targets]))
-    elif args[:2] == ["keys", "set"] and len(args) == 3 and "keys-set" in features(state):
+    elif args[:2] == ["keys", "set"] and len(args) >= 3 and "keys-set" in features(state):
         target = args[2]
-        if target not in key_targets(state):
+        as_json = "--json" in args
+        if target not in key_targets(state) and target not in ("groq", "openai", "together", "mistral", "custom", "soniox"):
             print("error: " + target + " has no API key file to save", file=sys.stderr)
             return 2
         key = sys.stdin.read().strip()
@@ -488,10 +489,29 @@ def main():
             return 2
         state.setdefault("keys_saved", {})[target] = key
         save(state)
-        print("Saved the " + DISPLAY.get(target, target) + " key to ~/.config/voxtype/keys/" + target)
+        if as_json:
+            print(json.dumps({"id": target, "provider": DISPLAY.get(target, target), "ok": True, "saved": True,
+                              "path": "~/.config/voxtype/keys/" + target, "overrides_default_file": None}))
+        else:
+            print("Saved the " + DISPLAY.get(target, target) + " key to ~/.config/voxtype/keys/" + target)
         if target in state.get("key_override", []):
             print("warning: VOXTYPE_" + target.upper() + "_API_KEY is set and wins over this file. "
                   "Remove it to use the saved key.", file=sys.stderr)
+    elif args[:2] == ["keys", "remove"] and len(args) >= 3:
+        target = args[2]
+        removed = state.get("keys_saved", {}).pop(target, None) is not None
+        save(state)
+        print(json.dumps({"id": target, "ok": True, "removed": removed, "still_ready": False, "from": None}))
+    elif args[:2] == ["keys", "check"] and len(args) >= 3:
+        target = args[2]
+        saved = state.get("keys_saved", {})
+        if target in state.get("rejected_keys", []):
+            print(json.dumps({"id": target, "ok": False, "state": "Key rejected", "error": "401 Unauthorized"}))
+            return 2
+        if target not in saved and target not in state.get("credentials", {}):
+            print(json.dumps({"id": target, "ok": False, "state": "Needs a key", "error": "API key required"}))
+            return 2
+        print(json.dumps({"id": target, "ok": True, "state": "Ready", "message": DISPLAY.get(target, target) + " accepted the key."}))
     elif args[:2] == ["config", "validate-selection"]:
         return 0
     else:
