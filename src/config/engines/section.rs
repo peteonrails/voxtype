@@ -21,7 +21,7 @@ use super::credentials::KeySpec;
 use super::{
     CohereConfig, DolphinConfig, GgufConfig, MoonshineConfig, OmnilingualConfig, OpenVinoConfig,
     ParaformerConfig, ParakeetConfig, ParakeetModelType, SenseVoiceConfig, SonioxConfig,
-    TranscriptionEngine,
+    TranscriptionEngine, VOXTYPE_CLOUD_KEY,
 };
 
 /// What an engine's own settings say about the language it writes.
@@ -36,7 +36,7 @@ pub enum EngineLanguage<'a> {
 
 impl<'a> EngineLanguage<'a> {
     /// One configured code, where empty and `auto` mean automatic detection.
-    fn of(code: &'a str) -> Self {
+    pub(super) fn of(code: &'a str) -> Self {
         match code {
             "" | "auto" => EngineLanguage::Open,
             code => EngineLanguage::Fixed(code),
@@ -220,6 +220,18 @@ impl TranscriptionEngine {
                 always_plain_text: false,
                 key: Some(&super::soniox::SONIOX_KEY),
             },
+            TranscriptionEngine::VoxtypeCloud => &EngineInfo {
+                display_name: "Voxtype Cloud",
+                location: Cloud,
+                cargo_feature: None,
+                compiled: true,
+                icon: "\u{1F324}\u{FE0F}", // 🌤️
+                local_model: false,
+                language_key: Some("voxtype-cloud.language"),
+                unconfigured_model: super::voxtype_cloud::VOXTYPE_CLOUD_DEFAULT_MODEL,
+                always_plain_text: false,
+                key: Some(&VOXTYPE_CLOUD_KEY),
+            },
         }
     }
 }
@@ -286,7 +298,7 @@ pub trait EngineSection {
 }
 
 /// One language code, refusing a comma-separated set.
-fn one_code(language: &str, engine: &str, key: &str) -> Result<String, String> {
+pub(super) fn one_code(language: &str, engine: &str, key: &str) -> Result<String, String> {
     if language.contains(',') {
         Err(format!(
             "The {engine} engine takes one language, not the set '{language}'; {key} is unchanged"

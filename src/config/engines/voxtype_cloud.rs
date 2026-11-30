@@ -1,0 +1,211 @@
+//! Voxtype Cloud engine configuration.
+//!
+//! The hosted speech-to-text service behind `engine = "voxtype-cloud"`. A
+//! license key (a free trial's or an account's) is exchanged for
+//! short-lived inference tokens; audio is uploaded as Ogg-Opus when ffmpeg
+//! is available, as WAV otherwise.
+
+use serde::{Deserialize, Serialize};
+
+use super::credentials::{ApiKey, KeyError, KeySpec};
+use super::section::one_code;
+use super::{EngineLanguage, EngineSection};
+
+/// The service a config without `endpoint` uses.
+pub const VOXTYPE_CLOUD_DEFAULT_ENDPOINT: &str = "https://api.voxtype.io";
+
+/// The model a free trial may use, and the default.
+pub const VOXTYPE_CLOUD_DEFAULT_MODEL: &str = "whisper-large-v3-turbo";
+
+/// Environment variable holding the license key itself. It takes precedence
+/// over `license_key_file`.
+pub const VOXTYPE_CLOUD_KEY_ENV_VARS: [&str; 1] = ["VOXTYPE_CLOUD_LICENSE_KEY"];
+
+/// How the engine finds its license key. The default file,
+/// `~/.config/voxtype/keys/voxtype-cloud`, is where a free trial's key is
+/// written.
+pub const VOXTYPE_CLOUD_KEY: KeySpec = KeySpec {
+    provider: "Voxtype Cloud",
+    section: "voxtype-cloud",
+    env_vars: &VOXTYPE_CLOUD_KEY_ENV_VARS,
+    credential: Some("voxtype-cloud-license-key"),
+};
+
+/// How recordings are uploaded.
+#[derive(Debug, Clone, Copy, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum CloudUploadFormat {
+    /// Ogg-Opus through ffmpeg, about a tenth the size of WAV. Falls back to
+    /// WAV when ffmpeg is missing or fails.
+    #[default]
+    Opus,
+    /// 16 kHz mono PCM WAV.
+    Wav,
+}
+
+/// `[voxtype-cloud]`: the hosted engine. Audio leaves this machine.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct VoxtypeCloudConfig {
+    /// File holding the license key and nothing else (`~/` is expanded).
+    /// `VOXTYPE_CLOUD_LICENSE_KEY` takes precedence. Unset reads
+    /// `~/.config/voxtype/keys/voxtype-cloud`, where `voxtype cloud trial`
+    /// writes a trial key. The file must be mode 0600 and yours.
+    #[serde(default)]
+    pub license_key_file: Option<String>,
+
+    /// Service base URL. HTTPS is required except on localhost.
+    /// Default: `https://api.voxtype.io`.
+    #[serde(default)]
+    pub endpoint: Option<String>,
+
+    /// Model to request. Free trials can use only
+    /// `whisper-large-v3-turbo`, the default.
+    #[serde(default = "default_model")]
+    pub model: String,
+
+    /// ISO 639-1 language code. Unset, empty or `auto` detects it.
+    #[serde(default)]
+    pub language: Option<String>,
+
+    /// Upload format: `opus` (default, needs ffmpeg, else WAV) or `wav`.
+    #[serde(default)]
+    pub upload_format: CloudUploadFormat,
+
+    /// Seconds to wait for one request. Default: 60.
+    #[serde(default)]
+    pub timeout_secs: Option<u64>,
+
+    /// While the local engine's model is not on disk yet (a download in
+    /// progress), dictate through Voxtype Cloud, then switch to the local
+    /// model when it appears. Each switch is announced. Default: false, so
+    /// audio never goes to the cloud unless you chose this.
+    #[serde(default)]
+    pub bridge: bool,
+}
+
+fn default_model() -> String {
+    VOXTYPE_CLOUD_DEFAULT_MODEL.to_string()
+}
+
+impl Default for VoxtypeCloudConfig {
+    fn default() -> Self {
+        Self {
+            license_key_file: None,
+            endpoint: None,
+            model: default_model(),
+            language: None,
+            upload_format: CloudUploadFormat::default(),
+            timeout_secs: None,
+            bridge: false,
+        }
+    }
+}
+
+impl VoxtypeCloudConfig {
+    /// The settings a config without a `[voxtype-cloud]` table runs on.
+    pub fn defaults() -> &'static Self {
+        static DEFAULTS: std::sync::OnceLock<VoxtypeCloudConfig> = std::sync::OnceLock::new();
+        DEFAULTS.get_or_init(Self::default)
+    }
+
+    /// The configured endpoint, or the default service.
+    pub fn endpoint(&self) -> &str {
+        self.endpoint
+            .as_deref()
+            .map(str::trim)
+            .filter(|e| !e.is_empty())
+            .unwrap_or(VOXTYPE_CLOUD_DEFAULT_ENDPOINT)
+    }
+
+    /// The language to send, or `None` to let the service detect it.
+    pub fn language_code(&self) -> Option<&str> {
+        self.language
+            .as_deref()
+            .map(str::trim)
+            .filter(|code| !code.is_empty() && *code != "auto")
+    }
+
+    /// The license key and where it came from.
+    pub fn resolve_license_key(&self) -> Result<ApiKey, KeyError> {
+        VOXTYPE_CLOUD_KEY.resolve(self.license_key_file.as_deref())
+    }
+
+    /// Request timeout.
+    pub fn timeout(&self) -> std::time::Duration {
+        std::time::Duration::from_secs(self.timeout_secs.unwrap_or(60).max(5))
+    }
+}
+
+impl EngineSection for VoxtypeCloudConfig {
+    fn model(&self) -> &str {
+        &self.model
+    }
+    fn set_model(&mut self, model: &str) {
+        self.model = model.to_string();
+    }
+    fn language(&self) -> EngineLanguage<'_> {
+        EngineLanguage::of(self.language.as_deref().unwrap_or(""))
+    }
+    fn set_language(&mut self, language: &str, key: &str) -> Result<(), String> {
+        self.language = Some(one_code(language, "voxtype-cloud", key)?);
+        Ok(())
+    }
+    fn api_key_file(&self) -> Option<&str> {
+        self.license_key_file.as_deref()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn defaults_are_the_trial_model_on_the_default_service_with_no_bridge() {
+        let config: VoxtypeCloudConfig = toml::from_str("").unwrap();
+        assert_eq!(config.model, VOXTYPE_CLOUD_DEFAULT_MODEL);
+        assert_eq!(config.endpoint(), VOXTYPE_CLOUD_DEFAULT_ENDPOINT);
+        assert_eq!(config.upload_format, CloudUploadFormat::Opus);
+        assert!(
+            !config.bridge,
+            "audio must never reach the cloud by default"
+        );
+        assert_eq!(config.language_code(), None);
+    }
+
+    #[test]
+    fn auto_and_blank_language_mean_detection() {
+        for value in ["", " ", "auto"] {
+            let config = VoxtypeCloudConfig {
+                language: Some(value.to_string()),
+                ..Default::default()
+            };
+            assert_eq!(config.language_code(), None, "{value:?}");
+        }
+        let config = VoxtypeCloudConfig {
+            language: Some("de".into()),
+            ..Default::default()
+        };
+        assert_eq!(config.language_code(), Some("de"));
+    }
+
+    #[test]
+    fn parses_a_full_table() {
+        let config: VoxtypeCloudConfig = toml::from_str(
+            r#"
+            license_key_file = "~/keys/cloud"
+            endpoint = "http://127.0.0.1:9999"
+            model = "whisper-large-v3-turbo"
+            language = "en"
+            upload_format = "wav"
+            timeout_secs = 30
+            bridge = true
+            "#,
+        )
+        .unwrap();
+        assert_eq!(config.upload_format, CloudUploadFormat::Wav);
+        assert_eq!(config.endpoint(), "http://127.0.0.1:9999");
+        assert!(config.bridge);
+        assert_eq!(config.api_key_file(), Some("~/keys/cloud"));
+        assert_eq!(config.timeout(), std::time::Duration::from_secs(30));
+    }
+}

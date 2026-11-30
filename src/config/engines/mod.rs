@@ -14,6 +14,7 @@ mod parakeet;
 mod section;
 mod sensevoice;
 mod soniox;
+mod voxtype_cloud;
 
 pub use cohere::CohereConfig;
 pub use dolphin::DolphinConfig;
@@ -27,6 +28,10 @@ pub(crate) use section::EngineLanguage;
 pub use section::{EngineInfo, EngineLocation, EngineSection};
 pub use sensevoice::SenseVoiceConfig;
 pub use soniox::{SonioxConfig, SONIOX_KEY, SONIOX_REGIONS};
+pub use voxtype_cloud::{
+    CloudUploadFormat, VoxtypeCloudConfig, VOXTYPE_CLOUD_DEFAULT_ENDPOINT,
+    VOXTYPE_CLOUD_DEFAULT_MODEL, VOXTYPE_CLOUD_KEY,
+};
 
 /// Transcription engine selection (which ASR technology to use)
 #[derive(
@@ -78,6 +83,10 @@ pub enum TranscriptionEngine {
     OpenVino,
     /// Use Soniox (cloud streaming WebSocket STT).
     Soniox,
+    /// Use Voxtype Cloud (hosted batch STT; free trial or license key).
+    #[serde(rename = "voxtype-cloud")]
+    #[strum(serialize = "voxtype-cloud")]
+    VoxtypeCloud,
 }
 
 impl TranscriptionEngine {

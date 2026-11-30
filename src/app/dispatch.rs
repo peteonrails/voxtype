@@ -698,6 +698,10 @@ pub(crate) async fn dispatch(
             .await?;
         }
 
+        Commands::Cloud { action } => {
+            super::cloud::run(action, &config, cli.config.clone()).await?;
+        }
+
         Commands::Doctor { json } => {
             if setup::doctor::run_cli(&config, config_path.as_deref(), json).await {
                 std::process::exit(1);

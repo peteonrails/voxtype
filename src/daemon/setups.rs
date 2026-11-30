@@ -170,7 +170,7 @@ impl Daemon {
         if self.setups.base.is_none() {
             return;
         }
-        let status = crate::status_json::DictationStatus::from_config(self.plain_config());
+        let status = effective_dictation_status(self.plain_config());
         // The tray names a cloud source next to "Ready".
         #[cfg(target_os = "linux")]
         if let Some(tray) = &self.tray {
@@ -179,9 +179,11 @@ impl Daemon {
         if cfg!(test) {
             return;
         }
-        if let Err(e) = status.publish(&Config::runtime_dir()) {
-            tracing::debug!("Could not publish the dictation setup: {e}");
-        }
+        publish_plain(
+            self.plain_config().clone(),
+            Config::runtime_dir(),
+            BRIDGE_WATCH_INTERVAL,
+        );
     }
 
     /// Between recordings, take a flip made in config.toml at once, so
@@ -415,6 +417,8 @@ impl Daemon {
         };
 
         let old_config = std::mem::replace(&mut self.config, config);
+        // Whether in-process Whisper is bridged is a fact about one setup.
+        self.reset_whisper_bridge();
         let old_manager = std::mem::replace(&mut self.model_manager, model_manager);
         let old_preloaded = std::mem::replace(&mut self.transcriber_preloaded, preloaded);
         let old_text = std::mem::replace(&mut self.text_processor, text_processor);
@@ -540,6 +544,7 @@ impl Daemon {
             task.abort();
         }
         self.setups.parked.clear();
+        self.reset_whisper_bridge();
         if self.setups.base.is_some() {
             let base = self.config.clone();
             self.setups.active = Some((
@@ -550,6 +555,74 @@ impl Daemon {
         }
         self.setups.seen_mtime = self.config_mtime();
         self.publish_dictation_status();
+    }
+}
+
+/// How often a published setup that the bridge routes to the cloud looks
+/// for the local model: a stat and a header read.
+const BRIDGE_WATCH_INTERVAL: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Counts publications, so a bridge watcher stops once its setup is stale.
+static PUBLISHED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// The dictation setup `plain` runs now, as published. While the download
+/// bridge routes plain dictation to the cloud, that is the cloud: the
+/// source and engine say so, so a Cloud/Local indicator stays truthful.
+/// The configured setups are reported unchanged.
+pub(crate) fn effective_dictation_status(plain: &Config) -> crate::status_json::DictationStatus {
+    let mut status = crate::status_json::DictationStatus::from_config(plain);
+    if crate::transcribe::bridge::routes_to_cloud(plain) {
+        let cloud = plain.voxtype_cloud.clone().unwrap_or_default();
+        status.source = DictationSource::Cloud.name().to_string();
+        status.engine = crate::config::TranscriptionEngine::VoxtypeCloud
+            .name()
+            .to_string();
+        status.model = cloud.model;
+        status.fell_back = false;
+        // The user chose: the cloud while the model downloads.
+        status.needs_choice = false;
+    }
+    status
+}
+
+fn write_dictation_status(plain: &Config, runtime_dir: &std::path::Path) -> bool {
+    let status = effective_dictation_status(plain);
+    if let Err(e) = status.publish(runtime_dir) {
+        tracing::debug!("Could not publish the dictation setup: {e}");
+    }
+    status.source == DictationSource::Cloud.name()
+        && status.engine == crate::config::TranscriptionEngine::VoxtypeCloud.name()
+}
+
+/// Publish what plain dictation with `plain` does now. The bridge
+/// republishes when it switches to the local model or fails to load it,
+/// and while it routes to the cloud a watcher republishes as soon as the
+/// model lands, between recordings, without waiting for the next one.
+pub(crate) fn publish_plain(
+    plain: Config,
+    runtime_dir: std::path::PathBuf,
+    watch_interval: std::time::Duration,
+) {
+    use std::sync::atomic::Ordering;
+    let generation = PUBLISHED.fetch_add(1, Ordering::AcqRel) + 1;
+    let bridged = write_dictation_status(&plain, &runtime_dir);
+
+    let (listener_config, listener_dir) = (plain.clone(), runtime_dir.clone());
+    crate::transcribe::bridge::set_route_listener(Some(Box::new(move || {
+        write_dictation_status(&listener_config, &listener_dir);
+    })));
+
+    if bridged {
+        std::thread::spawn(move || loop {
+            std::thread::sleep(watch_interval);
+            if PUBLISHED.load(Ordering::Acquire) != generation {
+                return;
+            }
+            if !crate::transcribe::bridge::routes_to_cloud(&plain) {
+                write_dictation_status(&plain, &runtime_dir);
+                return;
+            }
+        });
     }
 }
 
@@ -587,6 +660,7 @@ fn copy_section(to: &mut Config, from: &Config, engine: crate::config::Transcrip
         E::Gguf => to.gguf = from.gguf.clone(),
         E::OpenVino => to.openvino = from.openvino.clone(),
         E::Soniox => to.soniox = from.soniox.clone(),
+        E::VoxtypeCloud => to.voxtype_cloud = from.voxtype_cloud.clone(),
     }
 }
 
@@ -742,5 +816,72 @@ post_process_command = "cat"
         let mut daemon = Daemon::new(config, Some(path));
         daemon.init_setups();
         assert!(daemon.setups.pinned);
+    }
+
+    /// The daemon's published setup tells the truth while the download
+    /// bridge covers a missing model: cloud until the model lands (noticed
+    /// between recordings), local once it does, cloud again if the bridge
+    /// could not load it. One test, since the route is process-wide.
+    #[test]
+    fn the_published_setup_follows_the_bridge() {
+        use crate::status_json::DictationStatus;
+        let runtime = tempfile::tempdir().unwrap();
+        let models = tempfile::tempdir().unwrap();
+        let model = models.path().join("ggml-downloading.bin");
+        let plain = resolved(&format!(
+            "engine = \"whisper\"\n[whisper]\nmodel = \"{}\"\n[voxtype-cloud]\nbridge = true\n",
+            model.display()
+        ));
+        let read = || DictationStatus::read_live(runtime.path()).expect("published");
+        crate::transcribe::bridge::set_route_for_test(None);
+
+        publish_plain(
+            plain.clone(),
+            runtime.path().to_path_buf(),
+            std::time::Duration::from_millis(20),
+        );
+        let bridged = read();
+        assert_eq!(
+            (bridged.source.as_str(), bridged.engine.as_str()),
+            ("cloud", "voxtype-cloud")
+        );
+        assert_eq!(bridged.model, "whisper-large-v3-turbo");
+        assert_eq!(
+            bridged.local_engine.as_deref(),
+            Some("whisper"),
+            "configured setups unchanged"
+        );
+        assert!(!bridged.fell_back && !bridged.needs_choice);
+
+        // The download finishes between recordings: republished as local.
+        std::fs::write(&model, b"weights").unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while read().source != "local" {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "not republished after the model landed"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert_eq!(read().engine, "whisper");
+
+        // The bridge then fails to load it: the listener republishes cloud.
+        crate::transcribe::bridge::set_route_for_test(Some(false));
+        assert_eq!(read().engine, "voxtype-cloud");
+        // And it loads after all.
+        crate::transcribe::bridge::set_route_for_test(Some(true));
+        assert_eq!(read().source, "local");
+
+        // Without the bridge a missing model never reads as the cloud.
+        crate::transcribe::bridge::set_route_for_test(None);
+        crate::transcribe::bridge::set_route_listener(None);
+        std::fs::remove_file(&model).unwrap();
+        let mut off = plain.clone();
+        off.voxtype_cloud.as_mut().unwrap().bridge = false;
+        let status = effective_dictation_status(&off);
+        assert_eq!(
+            (status.source.as_str(), status.engine.as_str()),
+            ("local", "whisper")
+        );
     }
 }

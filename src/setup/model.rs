@@ -2077,7 +2077,9 @@ pub fn model_only_language(engine: TranscriptionEngine, model: &str) -> Option<&
                 .unwrap_or(model);
             whisper_model_english_only(checkpoint)?.then_some("en")
         }
-        TranscriptionEngine::Cohere | TranscriptionEngine::Soniox => None,
+        TranscriptionEngine::Cohere
+        | TranscriptionEngine::Soniox
+        | TranscriptionEngine::VoxtypeCloud => None,
     }
 }
 

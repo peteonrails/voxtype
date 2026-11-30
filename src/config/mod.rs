@@ -44,6 +44,10 @@ pub use engines::{
     ParaformerConfig, ParakeetConfig, ParakeetModelType, SenseVoiceConfig, SonioxConfig,
     TranscriptionEngine, SONIOX_KEY, SONIOX_REGIONS,
 };
+pub use engines::{
+    CloudUploadFormat, VoxtypeCloudConfig, VOXTYPE_CLOUD_DEFAULT_ENDPOINT,
+    VOXTYPE_CLOUD_DEFAULT_MODEL, VOXTYPE_CLOUD_KEY,
+};
 pub use history::{
     parse_app_list as parse_history_app_list, HistoryConfig, HistoryOverrides,
     DEFAULT_EXCLUDE_APPS as DEFAULT_HISTORY_EXCLUDE_APPS,

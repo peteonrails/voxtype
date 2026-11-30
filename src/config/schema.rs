@@ -1097,6 +1097,76 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         "Seconds to wait for an async transcription before giving up.",
     )
     .for_engine("soniox"),
+    // voxtype-cloud
+    spec(
+        "voxtype-cloud.bridge",
+        "voxtype-cloud",
+        "bridge",
+        KeyType::Bool,
+        "Engine",
+        "Cloud while downloading",
+        "While the local model is still downloading, dictate through Voxtype Cloud, then switch to the local model. Each switch is announced.",
+    ),
+    spec(
+        "voxtype-cloud.license_key_file",
+        "voxtype-cloud",
+        "license_key_file",
+        KeyType::String,
+        "Engine",
+        "License key file",
+        "File holding the license key (mode 0600). Unset reads ~/.config/voxtype/keys/voxtype-cloud, where the free trial saves its key.",
+    )
+    .for_engine("voxtype-cloud"),
+    spec(
+        "voxtype-cloud.endpoint",
+        "voxtype-cloud",
+        "endpoint",
+        KeyType::String,
+        "Engine",
+        "Endpoint",
+        "Service base URL. HTTPS is required except on localhost.",
+    )
+    .for_engine("voxtype-cloud"),
+    spec(
+        "voxtype-cloud.model",
+        "voxtype-cloud",
+        "model",
+        KeyType::String,
+        "Engine",
+        "Model",
+        "Hosted model to request. The free trial uses whisper-large-v3-turbo.",
+    )
+    .for_engine("voxtype-cloud"),
+    spec(
+        "voxtype-cloud.language",
+        "voxtype-cloud",
+        "language",
+        KeyType::String,
+        "Engine",
+        "Language",
+        "ISO 639-1 code, or auto to detect.",
+    )
+    .for_engine("voxtype-cloud"),
+    spec(
+        "voxtype-cloud.upload_format",
+        "voxtype-cloud",
+        "upload_format",
+        closed(&["opus", "wav"]),
+        "Engine",
+        "Upload format",
+        "opus is about a tenth the size and needs ffmpeg (WAV is sent without it).",
+    )
+    .for_engine("voxtype-cloud"),
+    spec(
+        "voxtype-cloud.timeout_secs",
+        "voxtype-cloud",
+        "timeout_secs",
+        KeyType::Int { min: 5, max: 600 },
+        "Engine",
+        "Timeout",
+        "Seconds to wait for one request.",
+    )
+    .for_engine("voxtype-cloud"),
     // -- Hotkey -------------------------------------------------------------
     spec(
         "hotkey.enabled",
@@ -3619,6 +3689,7 @@ pub fn resolve(key: &str, cfg: &Config) -> Option<Json> {
     let gg = || cfg.gguf.clone().unwrap_or_default();
     let ov = || cfg.openvino.clone().unwrap_or_default();
     let so = || cfg.soniox.clone().unwrap_or_default();
+    let vc = || cfg.voxtype_cloud.clone().unwrap_or_default();
     // Without a table, post-processing is off; report the values a new
     // table would start with.
     let pp = || cfg.output.post_process.clone().unwrap_or_default();
@@ -3760,6 +3831,13 @@ pub fn resolve(key: &str, cfg: &Config) -> Option<Json> {
         },
         "soniox.async_api" => json!(so().async_api),
         "soniox.async_max_wait_secs" => json!(so().async_max_wait_secs),
+        "voxtype-cloud.bridge" => json!(vc().bridge),
+        "voxtype-cloud.license_key_file" => opt_str(vc().license_key_file.as_ref()),
+        "voxtype-cloud.endpoint" => json!(vc().endpoint()),
+        "voxtype-cloud.model" => json!(vc().model),
+        "voxtype-cloud.language" => opt_str(vc().language.as_ref()),
+        "voxtype-cloud.upload_format" => json!(serde_json::to_value(vc().upload_format).ok()?),
+        "voxtype-cloud.timeout_secs" => json!(vc().timeout().as_secs()),
 
         "hotkey.enabled" => json!(cfg.hotkey.enabled),
         "hotkey.key" => json!(cfg.hotkey.key),
@@ -4769,7 +4847,7 @@ mod tests {
         for s in CONFIG_KEYS {
             let Some(engine) = s.engine else { continue };
             // Whisper and the Soniox cloud client are always compiled in.
-            if engine == "whisper" || engine == "soniox" {
+            if engine == "whisper" || engine == "soniox" || engine == "voxtype-cloud" {
                 assert!(
                     s.requires_feature.is_none(),
                     "{} should not be feature-gated; {} is always compiled in",
@@ -5124,6 +5202,7 @@ mod tests {
             "gguf",
             "openvino",
             "soniox",
+            "voxtype-cloud",
         ]
         .iter()
         .map(|t| format!("[{t}]\nmodel = \"m\"\n"))

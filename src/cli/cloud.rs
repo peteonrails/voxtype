@@ -1,0 +1,66 @@
+//! `voxtype cloud` subcommands.
+
+use clap::Subcommand;
+
+pub const CLOUD_AFTER_HELP: &str = "\
+The free trial needs no account or key. It is tied to this computer by a
+device ID: a one-way hash of /etc/machine-id made for voxtype alone, with no
+hostname, user name or hardware serial in it. `voxtype cloud device-id`
+prints it.
+
+EXAMPLES:
+  voxtype cloud trial                  Start the free trial and dictate through it
+  voxtype cloud trial --bridge         Use the cloud only while a local model downloads
+  voxtype cloud trial --yes --json     For settings panels: no prompt, JSON result
+  voxtype cloud status                 Key, token and device, without the network
+  voxtype cloud status --online        Also this month's usage";
+
+#[derive(Subcommand, Debug, Clone, PartialEq)]
+pub enum CloudAction {
+    /// Start Voxtype Cloud's free trial on this computer
+    ///
+    /// Shows what the device ID is and asks before sending it. On success
+    /// the license key is saved to ~/.config/voxtype/keys/voxtype-cloud
+    /// (mode 0600) and the config is pointed at the cloud: `engine =
+    /// "voxtype-cloud"`, or with --bridge only `[voxtype-cloud] bridge =
+    /// true`, which dictates through the cloud until the local model has
+    /// downloaded. Restart the daemon afterwards.
+    Trial {
+        /// Do not ask; the caller has already shown the device ID notice
+        #[arg(long, short = 'y')]
+        yes: bool,
+
+        /// Use the cloud only while the local model downloads
+        #[arg(long, conflicts_with = "no_activate")]
+        bridge: bool,
+
+        /// Start the trial but leave the config unchanged
+        #[arg(long)]
+        no_activate: bool,
+
+        /// Print the result as JSON
+        #[arg(long)]
+        json: bool,
+    },
+
+    /// Show the license key's source, the token and the device ID
+    Status {
+        /// Also ask the service for this month's usage
+        #[arg(long)]
+        online: bool,
+
+        /// Print the result as JSON
+        #[arg(long)]
+        json: bool,
+    },
+
+    /// Print this computer's device ID and what it is made from
+    ///
+    /// With --json: {"device_id", "short", "disclosure"}, where disclosure
+    /// is the text to show before `voxtype cloud trial --yes`.
+    DeviceId {
+        /// Print the result as JSON
+        #[arg(long)]
+        json: bool,
+    },
+}

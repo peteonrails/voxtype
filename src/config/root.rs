@@ -3,7 +3,7 @@ use super::{
     HotkeyConfig, MeetingConfig, MoonshineConfig, OmnilingualConfig, OpenVinoConfig, OutputConfig,
     ParaformerConfig, ParakeetConfig, Profile, SenseVoiceConfig, SonioxConfig, StatusConfig,
     StreamingConfig, StreamingRecoveryConfig, TextConfig, TranscriptionEngine, VadConfig,
-    WhisperConfig,
+    VoxtypeCloudConfig, WhisperConfig,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -84,6 +84,12 @@ pub struct Config {
     /// (optional, only used when engine = "soniox")
     #[serde(default)]
     pub soniox: Option<SonioxConfig>,
+
+    /// Voxtype Cloud configuration (optional, only used when
+    /// engine = "voxtype-cloud", or by its `bridge` while a local model
+    /// downloads)
+    #[serde(default, rename = "voxtype-cloud")]
+    pub voxtype_cloud: Option<VoxtypeCloudConfig>,
 
     /// Shared sliding-window streaming engine tuning, used by every batch
     /// backend wrapped in `transcribe::sliding_window` (currently `whisper`
@@ -219,6 +225,7 @@ impl Default for Config {
             gguf: None,
             openvino: None,
             soniox: None,
+            voxtype_cloud: None,
             streaming: None,
             streaming_recovery: None,
             text: TextConfig::default(),
@@ -545,6 +552,7 @@ impl Config {
             TranscriptionEngine::Gguf => dyn_ref(&self.gguf),
             TranscriptionEngine::OpenVino => dyn_ref(&self.openvino),
             TranscriptionEngine::Soniox => dyn_ref(&self.soniox),
+            TranscriptionEngine::VoxtypeCloud => dyn_ref(&self.voxtype_cloud),
         }
     }
 
@@ -583,6 +591,7 @@ impl Config {
             TranscriptionEngine::Gguf => update(&mut self.gguf, change),
             TranscriptionEngine::OpenVino => update(&mut self.openvino, change),
             TranscriptionEngine::Soniox => update(&mut self.soniox, change),
+            TranscriptionEngine::VoxtypeCloud => update(&mut self.voxtype_cloud, change),
         }
     }
 

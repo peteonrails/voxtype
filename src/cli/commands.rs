@@ -3,7 +3,9 @@
 use clap::builder::PossibleValuesParser;
 use clap::Subcommand;
 
-use super::{ConfigAction, HistoryAction, InfoAction, MeetingAction, RecordAction, SetupAction};
+use super::{
+    CloudAction, ConfigAction, HistoryAction, InfoAction, MeetingAction, RecordAction, SetupAction,
+};
 
 #[derive(Subcommand)]
 pub enum Commands {
@@ -232,6 +234,13 @@ EXAMPLES:
         /// Wait this long before typing, so the binding's keys are released
         #[arg(long, value_name = "MS", default_value_t = 150)]
         delay_ms: u64,
+    },
+
+    /// Voxtype Cloud: start the free trial, check credentials and usage
+    #[command(after_help = super::CLOUD_AFTER_HELP)]
+    Cloud {
+        #[command(subcommand)]
+        action: CloudAction,
     },
 
     /// Recover, search and manage dictation history

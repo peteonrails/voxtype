@@ -105,7 +105,8 @@ impl ConfigSetError {
 /// Engines `config set engine` and the settings UIs offer, in
 /// [`TranscriptionEngine`] declaration order. Deliberately narrower than the
 /// enum: `soniox` is configured through its own `[soniox]` table and is not
-/// offered by the TUI picker or `config set engine`, so it is excluded here.
+/// offered by the TUI picker or `config set engine`, so it is excluded here,
+/// as is `voxtype-cloud`, which `voxtype cloud trial` sets up.
 /// The `engine_names_track_the_enum` test pins this list against the enum so
 /// a new variant can't be silently forgotten.
 pub const ENGINE_NAMES: &[&str] = &[
@@ -828,7 +829,7 @@ mod tests {
             .collect();
         assert_eq!(
             excluded,
-            [&"soniox"],
+            [&"soniox", &"voxtype-cloud"],
             "new engine variants must be added to ENGINE_NAMES or documented as excluded"
         );
     }
