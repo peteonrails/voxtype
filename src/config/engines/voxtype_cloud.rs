@@ -14,6 +14,11 @@ use super::{EngineLanguage, EngineSection};
 /// The service a config without `endpoint` uses.
 pub const VOXTYPE_CLOUD_DEFAULT_ENDPOINT: &str = "https://api.voxtype.io";
 
+/// Seconds a request waits by default: above the service's bound on one
+/// hosted request (about 155 s), so the client does not hang up on work the
+/// service is still finishing.
+pub const VOXTYPE_CLOUD_DEFAULT_TIMEOUT_SECS: u64 = 180;
+
 /// Turns on `allow_custom_endpoint`; set it to `1` or `true`, anything else
 /// turns it off.
 pub const VOXTYPE_CLOUD_ALLOW_CUSTOM_ENDPOINT_ENV: &str = "VOXTYPE_CLOUD_ALLOW_CUSTOM_ENDPOINT";
@@ -86,7 +91,9 @@ pub struct VoxtypeCloudConfig {
     #[serde(default)]
     pub upload_format: CloudUploadFormat,
 
-    /// Seconds to wait for one request. Default: 60.
+    /// Seconds to wait for one request. Default: 180, above the service's
+    /// own bound on a request (about 155 s), so the client never gives up
+    /// on a request the service is still finishing.
     #[serde(default)]
     pub timeout_secs: Option<u64>,
 
@@ -148,7 +155,11 @@ impl VoxtypeCloudConfig {
 
     /// Request timeout.
     pub fn timeout(&self) -> std::time::Duration {
-        std::time::Duration::from_secs(self.timeout_secs.unwrap_or(60).max(5))
+        std::time::Duration::from_secs(
+            self.timeout_secs
+                .unwrap_or(VOXTYPE_CLOUD_DEFAULT_TIMEOUT_SECS)
+                .max(5),
+        )
     }
 }
 

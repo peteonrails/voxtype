@@ -76,7 +76,14 @@ fn apply_voxtype_cloud_env(config: &mut Config, var: impl Fn(&str) -> Option<Str
     let endpoint = var("VOXTYPE_CLOUD_ENDPOINT");
     let model = var("VOXTYPE_CLOUD_MODEL");
     let language = var("VOXTYPE_CLOUD_LANGUAGE");
-    if endpoint.is_none() && model.is_none() && language.is_none() {
+    let timeout = var("VOXTYPE_CLOUD_TIMEOUT_SECS").and_then(|v| match v.trim().parse::<u64>() {
+        Ok(secs) => Some(secs),
+        Err(_) => {
+            tracing::warn!("Ignoring VOXTYPE_CLOUD_TIMEOUT_SECS={v}: not a number of seconds");
+            None
+        }
+    });
+    if endpoint.is_none() && model.is_none() && language.is_none() && timeout.is_none() {
         return;
     }
     let cloud = config
@@ -90,6 +97,9 @@ fn apply_voxtype_cloud_env(config: &mut Config, var: impl Fn(&str) -> Option<Str
     }
     if let Some(language) = language {
         cloud.language = Some(language).filter(|l| !l.trim().is_empty());
+    }
+    if let Some(secs) = timeout {
+        cloud.timeout_secs = Some(secs);
     }
 }
 
@@ -624,6 +634,26 @@ mod tests {
         let cloud = config.voxtype_cloud.as_ref().unwrap();
         assert_eq!(cloud.model, "gigaam-v4");
         assert_eq!(cloud.endpoint, None);
+    }
+
+    #[test]
+    fn voxtype_cloud_timeout_env_overrides_the_default() {
+        let mut config = Config::default();
+        apply_voxtype_cloud_env(&mut config, |var| {
+            (var == "VOXTYPE_CLOUD_TIMEOUT_SECS").then(|| "240".to_string())
+        });
+        let cloud = config.voxtype_cloud.as_ref().unwrap();
+        assert_eq!(cloud.timeout(), std::time::Duration::from_secs(240));
+
+        let mut config = Config::default();
+        apply_voxtype_cloud_env(&mut config, |var| {
+            (var == "VOXTYPE_CLOUD_TIMEOUT_SECS").then(|| "soon".to_string())
+        });
+        assert!(config.voxtype_cloud.is_none(), "a bad value is ignored");
+        assert_eq!(
+            crate::config::VoxtypeCloudConfig::default().timeout(),
+            std::time::Duration::from_secs(180)
+        );
     }
 
     #[test]

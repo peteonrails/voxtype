@@ -1174,7 +1174,7 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         KeyType::Int { min: 5, max: 600 },
         "Engine",
         "Timeout",
-        "Seconds to wait for one request.",
+        "Seconds to wait for one request (default 180).",
     )
     .for_engine("voxtype-cloud"),
     // -- Hotkey -------------------------------------------------------------
