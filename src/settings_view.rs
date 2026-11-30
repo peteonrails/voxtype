@@ -15,8 +15,25 @@ use std::collections::BTreeMap;
 
 use serde_json::Value as Json;
 
-/// The section the window adds after Engine for `[profiles.<name>]`.
+/// Option B pages: Basics first, then Local and Cloud, then Profiles.
+pub const BASICS_SECTION: &str = "Basics";
+pub const LOCAL_SECTION: &str = "Local";
+pub const CLOUD_SECTION: &str = "Cloud";
+/// The section the window adds after Cloud for `[profiles.<name>]`.
 pub const PROFILES_SECTION: &str = "Profiles";
+
+/// Map legacy `"Engine"` to `"Local"` so callers asking for `"Engine"` still
+/// open a page.
+pub fn canonical_section(name: &str) -> &str {
+    if name.eq_ignore_ascii_case("Engine") {
+        LOCAL_SECTION
+    } else {
+        name
+    }
+}
+
+/// Core settings shown on the Basics page below Dictation and Model/Provider.
+pub const BASICS_KEYS: [&str; 4] = ["hotkey.key", "hotkey.mode", "output.mode", "output.osd"];
 
 /// Keys the Engine page draws in its own cards rather than as form rows,
 /// once the CLI knows the local and cloud setups.
@@ -284,27 +301,46 @@ impl Schema {
         self.key("dictation.source").is_some()
     }
 
-    /// The window's pages, in the order `voxtype configure` lists them
-    /// (a section a newer CLI adds goes last), with Profiles after Engine
-    /// once the CLI knows the setups.
+    /// The window's pages. In Option B setup mode: Basics, Local, Cloud,
+    /// Profiles, then the rest of the schema sections (with `"Engine"` folded
+    /// into Local/Cloud). Older CLIs without `[dictation]` keep their original
+    /// section list.
     pub fn sections(&self) -> Vec<String> {
         let mut out: Vec<String> = Vec::new();
+        if self.setup_mode() {
+            out.push(BASICS_SECTION.into());
+            out.push(LOCAL_SECTION.into());
+            out.push(CLOUD_SECTION.into());
+            out.push(PROFILES_SECTION.into());
+        }
         for k in &self.keys {
-            if k.compiled && k.ty != "map_string" && !out.contains(&k.section) {
-                out.push(k.section.clone());
+            if k.compiled && k.ty != "map_string" {
+                let sec = if self.setup_mode() && k.section == "Engine" {
+                    LOCAL_SECTION
+                } else {
+                    k.section.as_str()
+                };
+                if !out.iter().any(|s| s == sec) {
+                    out.push(sec.to_string());
+                }
             }
         }
         let rank = |s: &String| {
+            if self.setup_mode() {
+                match s.as_str() {
+                    BASICS_SECTION => return 0,
+                    LOCAL_SECTION => return 1,
+                    CLOUD_SECTION => return 2,
+                    PROFILES_SECTION => return 3,
+                    _ => {}
+                }
+            }
             crate::config::schema::SECTIONS
                 .iter()
                 .position(|known| known == s)
-                .unwrap_or(usize::MAX)
+                .map_or(usize::MAX, |pos| pos + 10)
         };
         out.sort_by_key(rank);
-        if self.setup_mode() {
-            let at = out.iter().position(|s| s == "Engine").map_or(0, |p| p + 1);
-            out.insert(at, PROFILES_SECTION.into());
-        }
         out
     }
 }
@@ -693,6 +729,39 @@ pub fn key_visible(
     true
 }
 
+/// Shared Option B state word for a cloud provider row.
+pub fn provider_state_word(p: &Provider) -> &'static str {
+    if p.key_ok {
+        "Ready"
+    } else if p.kind == ProviderKind::Custom {
+        "Not set up"
+    } else {
+        "Needs a key"
+    }
+}
+
+/// Option B Dictation switch labels: `"Local · Parakeet"` and
+/// `"Cloud · ElevenLabs"` (or bare `"Local"` / `"Cloud"` when unset).
+pub fn switch_labels(d: &Dictation, providers: &[Provider]) -> (String, String) {
+    let local_name = engine_label(&d.local_setup_engine());
+    let local = if local_name.is_empty() {
+        "Local".to_string()
+    } else {
+        format!("Local · {local_name}")
+    };
+    let cloud_name = providers
+        .iter()
+        .find(|p| p.configured)
+        .map(|p| p.label.clone())
+        .unwrap_or_default();
+    let cloud = if cloud_name.is_empty() {
+        "Cloud".to_string()
+    } else {
+        format!("Cloud · {cloud_name}")
+    };
+    (local, cloud)
+}
+
 /// The rows of a page, or of a search across every page.
 pub fn visible_keys<'a>(
     schema: &'a Schema,
@@ -707,7 +776,14 @@ pub fn visible_keys<'a>(
         .iter()
         .filter(|k| {
             if query.is_empty() {
-                k.section == section && key_visible(schema, dictation, k, view)
+                let section_matches = if section == BASICS_SECTION {
+                    BASICS_KEYS.contains(&k.key.as_str())
+                } else if section == LOCAL_SECTION {
+                    k.section == LOCAL_SECTION || k.section == "Engine"
+                } else {
+                    k.section == section
+                };
+                section_matches && key_visible(schema, dictation, k, view)
             } else {
                 key_visible(schema, dictation, k, None)
                     && [&k.key, &k.label, &k.description, &k.section]
@@ -1875,7 +1951,16 @@ mod tests {
         gone["section"] = json!("Uncompiled");
         gone["compiled"] = json!(false);
         let s = setup_schema("local", json!("whisper"), json!(null), false);
-        assert_eq!(s.sections(), vec!["Engine", PROFILES_SECTION]);
+        assert_eq!(
+            s.sections(),
+            vec![
+                BASICS_SECTION,
+                LOCAL_SECTION,
+                CLOUD_SECTION,
+                PROFILES_SECTION
+            ]
+        );
+        assert_eq!(canonical_section("Engine"), LOCAL_SECTION);
         let mut history = entry("history.enabled", "bool");
         history["section"] = json!("History");
         let mut later = entry("future.key", "bool");
