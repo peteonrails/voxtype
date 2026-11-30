@@ -24,6 +24,13 @@ pub struct State {
     pub transcript: String,
     pub monthly_cap_reached: bool,
     pub busy: bool,
+    /// Answers the next transcription requests get instead of a
+    /// transcript, in order: status, error code, Retry-After.
+    pub scripted: std::collections::VecDeque<(u16, &'static str, Option<u64>)>,
+    /// The same for trial signups.
+    pub scripted_trials: std::collections::VecDeque<(u16, &'static str, Option<u64>)>,
+    /// Retry-After for the reply being written.
+    retry_after: Option<u64>,
     /// License key -> (device, revoked).
     pub keys: HashMap<String, (String, bool)>,
     /// Token -> expires_at.
@@ -44,6 +51,9 @@ impl Default for State {
             transcript: "hello from the cloud".into(),
             monthly_cap_reached: false,
             busy: false,
+            scripted: Default::default(),
+            scripted_trials: Default::default(),
+            retry_after: None,
             keys: HashMap::new(),
             tokens: HashMap::new(),
             calls: Vec::new(),
@@ -141,8 +151,9 @@ fn serve(stream: TcpStream, state: &Mutex<State>) -> std::io::Result<()> {
         .get("authorization")
         .and_then(|v| v.strip_prefix("Bearer "))
         .map(str::to_string);
+    let mut guard = state.lock().unwrap();
     let (status, reply) = route(
-        &mut state.lock().unwrap(),
+        &mut guard,
         &method,
         &path,
         bearer.as_deref(),
@@ -152,10 +163,16 @@ fn serve(stream: TcpStream, state: &Mutex<State>) -> std::io::Result<()> {
             .unwrap_or(""),
         &body,
     );
+    let retry_after = guard
+        .retry_after
+        .take()
+        .map(|secs| format!("Retry-After: {secs}\r\n"))
+        .unwrap_or_default();
+    drop(guard);
     let mut stream = stream;
     write!(
         stream,
-        "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
+        "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\n{retry_after}Content-Length: {}\r\nConnection: close\r\n\r\n{reply}",
         reply.len()
     )?;
     stream.flush()
@@ -180,6 +197,10 @@ fn route(
     match (method, path) {
         ("POST", "/v1/trial/devices") => {
             state.trial_bodies.push(String::from_utf8_lossy(body).into_owned());
+            if let Some((status, code, retry)) = state.scripted_trials.pop_front() {
+                state.retry_after = retry;
+                return error(status, code);
+            }
             if !state.trials_open {
                 return error(404, "not_found");
             }
@@ -225,6 +246,19 @@ fn route(
             match bearer.and_then(|t| state.tokens.get(t)) {
                 Some(&expires) if expires > now() => {}
                 _ => return error(401, "invalid_api_key"),
+            }
+            if let Some((status, code, retry)) = state.scripted.pop_front() {
+                state.retry_after = retry;
+                if code == "daily_cap_reached" {
+                    return (
+                        status,
+                        serde_json::json!({ "error": { "message": "today used up",
+                            "type": "rate_limit_error", "code": code,
+                            "resets_at": "2030-06-15T00:00:00.000Z" } })
+                        .to_string(),
+                    );
+                }
+                return error(status, code);
             }
             if state.monthly_cap_reached {
                 return (

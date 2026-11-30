@@ -2067,6 +2067,36 @@ through the cloud count against them too. The message says when they reset.
 Until then, dictate with a local model (`voxtype setup model`), or flip to it
 with `voxtype config set dictation.source local`.
 
+### "Today's Voxtype Cloud minutes are used up"
+
+The free tier allows at most 60 minutes of audio per computer in one day,
+meetings included, within the month's 160. The message gives the reset time
+(midnight UTC, shown in your local time). Until then, dictate with a local
+model, or flip to it with `voxtype config set dictation.source local`.
+
+### "Voxtype Cloud is busy", "at capacity" or "the model is busy"
+
+The service could not take the recording right now and said when to try
+again; nothing is counted against your minutes.
+
+- **The model is busy (try again in 5 s):** voxtype waits and retries once
+  on its own. Seeing the message means the retry was busy too; dictate
+  again in a few seconds.
+- **At capacity (try again in 30 s):** the service as a whole is full.
+  Dictate again in about half a minute, or use a local model.
+- **Busy right now (try again in N s):** too many requests in the last
+  minute. Wait the time shown.
+- **Reached its capacity for today:** use a local model until the time shown.
+
+Voxtype does not move cloud dictation to your local model on its own. To
+keep dictating, flip with `voxtype config set dictation.source local`.
+
+### Voxtype Cloud times out on long recordings
+
+Voxtype waits up to 180 seconds for one request, longer than the service
+takes to answer. If you lowered `[voxtype-cloud] timeout_secs`, raise it
+again, or remove it to use the default.
+
 ### A meeting used more minutes than I expected
 
 Voxtype sends Voxtype Cloud only the speech of each meeting chunk, on each
@@ -2079,6 +2109,12 @@ if a noisy room is counted, or record meetings with a local engine.
 
 New signups are paused for a while. A computer that already has a key keeps
 working. Use a local model in the meantime.
+
+### "Voxtype Cloud has reached today's limit for new free-tier signups"
+
+New free-tier signups are limited each day, and today's are taken. Run
+`voxtype cloud trial` again tomorrow. A computer that already started the
+free tier is not affected.
 
 ### "Cannot read a machine ID"
 

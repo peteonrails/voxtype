@@ -25,10 +25,15 @@ systemctl --user restart voxtype
 
 `voxtype cloud trial` starts the free tier. It needs no account and no key,
 and nothing is charged. The free tier gives 160 minutes of audio a month,
-about 20,000 words of dictation. Meetings transcribed through the cloud
-count against the same minutes (see [Meetings](#meetings)). When the month's
+about 20,000 words of dictation, and at most 60 minutes of audio per
+computer in one day. Meetings transcribed through the cloud count against
+the same minutes (see [Meetings](#meetings)). When the day's or the month's
 minutes are used up, cloud dictation stops with a message saying when they
 reset; your local model keeps working.
+
+New free-tier signups are limited each day. When the day's signups are
+taken, `voxtype cloud trial` says to try again tomorrow; computers that
+already started the free tier are not affected.
 
 Two models are available on the free tier:
 
@@ -105,7 +110,7 @@ A license key can also come from:
 # model = "whisper-large-v3-turbo"  # or "gigaam-v4" (English and Russian)
 # language = "auto"           # or an ISO 639-1 code such as "de"
 # upload_format = "opus"      # "opus" (needs ffmpeg) or "wav"
-# timeout_secs = 60
+# timeout_secs = 180
 ```
 
 Every key can be set with `voxtype config set voxtype-cloud.<key> <value>`.
@@ -166,6 +171,32 @@ with `--online` a `usage` object (`audio_seconds_used`,
 that could not be read is `null`, with the reason in the matching
 `device_error`, `license_key_error` or `usage_error`.
 
+## When the service is busy
+
+Voxtype Cloud answers some requests with "busy" instead of a transcript,
+and says how long to wait. Nothing is counted against your minutes when it
+does. What each message means:
+
+| Message | What it means | What to do |
+|---------|---------------|------------|
+| The Voxtype Cloud model is busy. Try again in 5 s | The model you chose is busy for a moment. Voxtype waits and tries once more on its own. | Usually nothing: the retry delivers the text. If it says so again, dictate again in a few seconds. |
+| Voxtype Cloud is at capacity right now. Try again in 30 s | The service as a whole is at capacity. | Dictate again in about 30 seconds, or use a local model. |
+| Voxtype Cloud is busy right now. Try again in N s | Too many requests reached the service in the last minute. | Dictate again after the time shown. |
+| Voxtype Cloud has reached its capacity for today | The service's capacity for the day is used. | Use a local model; the cloud is back after the time shown. |
+| Voxtype Cloud is still transcribing another recording from this computer | Two recordings from this computer were in flight at once. | Dictate again in a moment. |
+| Today's Voxtype Cloud minutes are used up | This computer used the free tier's 60 minutes of audio for the day. | Use a local model until the time shown (midnight UTC, in your local time). |
+| This month's Voxtype Cloud minutes are used up | The free tier's 160 minutes for the month are used. | Use a local model until the date shown. |
+| Voxtype Cloud has reached today's limit for new free-tier signups | Today's signups are taken. | Run `voxtype cloud trial` again tomorrow. |
+
+Voxtype waits up to 180 seconds for one request (`timeout_secs`), longer
+than the service takes to finish or refuse one, so a slow answer is not cut
+off. `VOXTYPE_CLOUD_TIMEOUT_SECS` and `--voxtype-cloud-timeout-secs` change
+it for one run.
+
+Voxtype does not switch to your local model by itself when the cloud is
+busy: dictation keeps the setup you chose. Flip to the local one with
+`voxtype config set dictation.source local` until the cloud is back.
+
 ## Troubleshooting
 
 | Message | What to do |
@@ -175,6 +206,8 @@ that could not be read is `null`, with the reason in the matching
 | Voxtype Cloud did not accept the license key | The key was revoked or replaced. Run `voxtype cloud trial` again; the computer keeps this month's usage. |
 | This month's Voxtype Cloud minutes are used up | The free tier's 160 minutes are used. Use a local model until the date shown: `voxtype setup model` |
 | Voxtype Cloud is not taking new free-tier signups right now | Signups are paused. Use a local model. |
+| Today's Voxtype Cloud minutes are used up | The free tier's 60 minutes for the day are used. Use a local model until the time shown. |
+| Voxtype Cloud is busy, at capacity, or the model is busy | See [When the service is busy](#when-the-service-is-busy). |
 | Voxtype Cloud refused the request (400 model_not_allowed) | The free tier offers `whisper-large-v3-turbo` and `gigaam-v4`: `voxtype config set voxtype-cloud.model whisper-large-v3-turbo` |
 | Cannot read a machine ID | `sudo systemd-machine-id-setup` |
 | [voxtype-cloud] endpoint is ..., not Voxtype Cloud's https://api.voxtype.io | Remove `endpoint`, or set `allow_custom_endpoint = true` if you trust that server |

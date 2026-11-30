@@ -1535,9 +1535,10 @@ systemctl --user restart voxtype
 ```
 
 The free tier gives 160 minutes of audio a month, about 20,000 words of
-dictation. Meetings transcribed through the cloud count against the same
-minutes. It offers two models: Whisper large-v3-turbo (the default, about 100
-languages) and GigaAM-v4 for English and Russian:
+dictation, and at most 60 minutes of audio per computer in one day. Meetings
+transcribed through the cloud count against the same minutes. It offers two
+models: Whisper large-v3-turbo (the default, about 100 languages) and
+GigaAM-v4 for English and Russian:
 
 ```bash
 voxtype config set voxtype-cloud.model gigaam-v4

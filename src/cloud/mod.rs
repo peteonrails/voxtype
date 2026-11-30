@@ -85,6 +85,9 @@ pub fn check_endpoint_allowed(config: &VoxtypeCloudConfig) -> Result<(), CloudEr
     )))
 }
 
+/// The longest Retry-After a recording waits out before trying once more.
+pub const SHORT_RETRY_SECS: u64 = 5;
+
 /// One endpoint, device and set of credential paths.
 pub struct Session {
     client: CloudClient,
@@ -94,6 +97,8 @@ pub struct Session {
     token_path: Option<PathBuf>,
     token: Mutex<Option<CachedToken>>,
     ffmpeg: Option<PathBuf>,
+    /// How a short retry waits; tests make it instant.
+    sleep: fn(std::time::Duration),
 }
 
 impl Session {
@@ -128,7 +133,15 @@ impl Session {
             token_path,
             token: Mutex::new(None),
             ffmpeg,
+            sleep: std::thread::sleep,
         })
+    }
+
+    /// Wait with `sleep` instead of the clock before a short retry.
+    #[cfg(test)]
+    pub(crate) fn with_sleep(mut self, sleep: fn(std::time::Duration)) -> Self {
+        self.sleep = sleep;
+        self
     }
 
     pub fn device_id(&self) -> &str {
@@ -297,19 +310,36 @@ impl Session {
     /// Transcribe one recording. A 401 renews the token once and retries:
     /// tokens expire, and a revoked one is replaced only if the license key
     /// still works.
+    ///
+    /// A busy answer that asks to wait at most [`SHORT_RETRY_SECS`] (a model
+    /// that is busy for a moment) is retried once after that wait, so the
+    /// dictation still lands; a longer wait is reported, since the person
+    /// is waiting for their text.
     pub fn transcribe(&self, samples: &[f32]) -> Result<String, CloudError> {
         let upload = self.encode(samples);
         let language = self.config.language_code();
-        let token = self.token(false)?;
-        match self
-            .client
-            .transcribe(&token.token, &upload, &self.config.model, language)
-        {
+        let send = |force: bool| -> Result<String, CloudError> {
+            let token = self.token(force)?;
+            self.client
+                .transcribe(&token.token, &upload, &self.config.model, language)
+        };
+        let first = match send(false) {
             Err(CloudError::Unauthorized) => {
                 self.forget_token();
-                let token = self.token(true)?;
-                self.client
-                    .transcribe(&token.token, &upload, &self.config.model, language)
+                send(true)
+            }
+            other => other,
+        };
+        match first {
+            Err(busy @ CloudError::Busy { .. })
+                if busy
+                    .retry_after()
+                    .is_some_and(|secs| secs <= SHORT_RETRY_SECS) =>
+            {
+                let wait = busy.retry_after().unwrap_or(1).max(1);
+                tracing::info!("{busy} Retrying once in {wait} s");
+                (self.sleep)(std::time::Duration::from_secs(wait));
+                send(false)
             }
             other => other,
         }

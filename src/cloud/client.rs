@@ -29,10 +29,17 @@ pub enum CloudError {
     Network { endpoint: String, reason: String },
     #[error("Voxtype Cloud did not accept the license key; it may have been revoked or replaced. Run `voxtype cloud trial` again, or check the key.")]
     Unauthorized,
-    #[error("This month's Voxtype Cloud minutes are used up{}. Dictate with a local model until then: voxtype setup model", resets_at.as_deref().map(|r| format!(" (they reset {r})")).unwrap_or_default())]
+    #[error("This month's Voxtype Cloud minutes are used up{}. Dictate with a local model until then: voxtype setup model", resets_at.as_deref().map(|r| format!(" (they reset {})", local_time(r))).unwrap_or_default())]
     MonthlyCapReached { resets_at: Option<String> },
-    #[error("Voxtype Cloud is unavailable right now: {message}{}", retry_after.map(|s| format!(" Retry in {s} s.")).unwrap_or_default())]
+    /// The free tier's daily limit (60 minutes of audio per device per day).
+    #[error("Today's Voxtype Cloud minutes are used up: the free tier allows 60 minutes of audio a day{}. Dictate with a local model until then: voxtype setup model", resets_at.as_deref().map(|r| format!(", and they reset {}", local_time(r))).unwrap_or_default())]
+    DailyCapReached { resets_at: Option<String> },
+    /// The service could not take the request now: `code` says why
+    /// (`service_busy`, `upstream_busy`, `model_busy`, ...), `retry_after`
+    /// when to try again.
+    #[error("{}", busy_message(code, message, *retry_after))]
     Busy {
+        code: String,
         message: String,
         retry_after: Option<u64>,
     },
@@ -40,6 +47,9 @@ pub enum CloudError {
         "Voxtype Cloud is not taking new free-tier signups right now. Use a local model: voxtype setup model"
     )]
     TrialsClosed,
+    /// Today's new free-tier signups are used up (`trial_capacity`).
+    #[error("Voxtype Cloud has reached today's limit for new free-tier signups. Try again tomorrow, and dictate with a local model until then: voxtype setup model")]
+    TrialCapacity,
     #[error("Voxtype Cloud's free tier is not available for this computer.")]
     TrialRefused,
     #[error("Voxtype Cloud refused the request ({status} {code}): {message}")]
@@ -52,6 +62,100 @@ pub enum CloudError {
     Protocol(String),
     #[error("Cannot save the Voxtype Cloud license key to {path}: {reason}")]
     Store { path: String, reason: String },
+}
+
+impl CloudError {
+    /// Whether the failure is temporary on the service's side (busy, at
+    /// capacity, a daily or monthly limit, or unreachable), as opposed to a
+    /// setting or key the user has to fix. A fallback that covers an
+    /// unreachable server can cover these too.
+    pub fn is_temporary(&self) -> bool {
+        matches!(
+            self,
+            CloudError::Network { .. }
+                | CloudError::Busy { .. }
+                | CloudError::DailyCapReached { .. }
+                | CloudError::MonthlyCapReached { .. }
+        )
+    }
+
+    /// How long a busy service asked to wait, when it said.
+    pub fn retry_after(&self) -> Option<u64> {
+        match self {
+            CloudError::Busy { retry_after, .. } => *retry_after,
+            _ => None,
+        }
+    }
+}
+
+/// What a busy answer says to the person dictating.
+fn busy_message(code: &str, message: &str, retry_after: Option<u64>) -> String {
+    let wait = retry_after.map(retry_phrase);
+    let again = |fallback: &str| match &wait {
+        Some(when) => format!("Try again {when}"),
+        None => fallback.to_string(),
+    };
+    let local = "or dictate with a local model: voxtype setup model";
+    match code {
+        "model_busy" => format!(
+            "The Voxtype Cloud model is busy. {}, {local}",
+            again("Try again in a few seconds")
+        ),
+        "upstream_busy" => format!(
+            "Voxtype Cloud is at capacity right now. {}, {local}",
+            again("Try again in a minute")
+        ),
+        "service_busy" => format!(
+            "Voxtype Cloud is busy right now. {}, {local}",
+            again("Try again shortly")
+        ),
+        "service_budget_exhausted" => format!(
+            "Voxtype Cloud has reached its capacity for today. {}, {local}",
+            again("Try again tomorrow")
+        ),
+        "parallel_limit_exceeded" => format!(
+            "Voxtype Cloud is still transcribing another recording from this computer. {}, {local}",
+            again("Try again in a moment")
+        ),
+        _ => {
+            let detail = if message.is_empty() {
+                String::new()
+            } else {
+                format!(" ({message})")
+            };
+            format!(
+                "Voxtype Cloud is unavailable right now{detail}. {}, {local}",
+                again("Try again shortly")
+            )
+        }
+    }
+}
+
+/// "in 5 s", "in about 3 minutes", or "after 19:00" for a long wait.
+fn retry_phrase(secs: u64) -> String {
+    match secs {
+        0..=90 => format!("in {} s", secs.max(1)),
+        91..=3600 => format!("in about {} minutes", secs.div_ceil(60)),
+        _ => {
+            let at = chrono::Local::now() + chrono::Duration::seconds(secs as i64);
+            format!("after {}", at.format("%H:%M"))
+        }
+    }
+}
+
+/// An RFC 3339 time from the service in local time: the time alone when it
+/// is today, else with the date. Anything that does not parse is shown as
+/// it came.
+fn local_time(at: &str) -> String {
+    let Ok(parsed) = chrono::DateTime::parse_from_rfc3339(at) else {
+        return at.to_string();
+    };
+    let local = parsed.with_timezone(&chrono::Local);
+    if local.date_naive() == chrono::Local::now().date_naive() {
+        format!("at {}", local.format("%H:%M"))
+    } else {
+        format!("on {}", local.format("%Y-%m-%d at %H:%M"))
+    }
 }
 
 /// A newly registered trial.
@@ -273,6 +377,7 @@ fn classify(call: Call, status: u16, retry_after: Option<u64>, body: &str) -> Cl
     let code = error.code.clone().unwrap_or_default();
     let message: String = error.message.chars().take(DETAIL_LIMIT).collect();
     match (call, status, code.as_str()) {
+        (Call::Trial, 503, "trial_capacity") => CloudError::TrialCapacity,
         (Call::Trial, 404, _) => CloudError::TrialsClosed,
         (Call::Trial, 403, _) => CloudError::TrialRefused,
         (Call::Trial, 400, "invalid_turnstile_token") => CloudError::TrialsClosed,
@@ -280,12 +385,16 @@ fn classify(call: Call, status: u16, retry_after: Option<u64>, body: &str) -> Cl
         (_, 429, "monthly_cap_reached") => CloudError::MonthlyCapReached {
             resets_at: error.resets_at,
         },
+        (_, 429, "daily_cap_reached") => CloudError::DailyCapReached {
+            resets_at: error.resets_at,
+        },
         (_, 429 | 503, _) => CloudError::Busy {
-            message: if message.is_empty() {
-                format!("status {status}")
+            code: if code.is_empty() {
+                format!("status_{status}")
             } else {
-                message
+                code
             },
+            message,
             retry_after,
         },
         _ => CloudError::Rejected {
@@ -396,6 +505,103 @@ fn multipart(upload: &Upload, model: &str, language: Option<&str>) -> (String, V
 mod tests {
     use super::*;
 
+    fn coded(code: &str, message: &str) -> String {
+        serde_json::json!({ "error": { "message": message, "type": "api_error", "code": code } })
+            .to_string()
+    }
+
+    #[test]
+    fn each_busy_code_says_what_happened_and_when_to_try_again() {
+        let say = |status, code: &str, retry| {
+            let err = classify(Call::Transcribe, status, retry, &coded(code, "server text"));
+            assert!(err.is_temporary(), "{code}: {err}");
+            assert!(err.to_string().contains("local model"), "{code}: {err}");
+            err.to_string()
+        };
+        let model = say(503, "model_busy", Some(5));
+        assert!(
+            model.contains("model is busy") && model.contains("in 5 s"),
+            "{model}"
+        );
+        let upstream = say(503, "upstream_busy", Some(30));
+        assert!(
+            upstream.contains("at capacity") && upstream.contains("in 30 s"),
+            "{upstream}"
+        );
+        let service = say(503, "service_busy", Some(42));
+        assert!(
+            service.contains("busy right now") && service.contains("in 42 s"),
+            "{service}"
+        );
+        let parallel = say(429, "parallel_limit_exceeded", None);
+        assert!(parallel.contains("another recording"), "{parallel}");
+        let unknown = say(503, "something_new", Some(300));
+        assert!(
+            unknown.contains("server text") && unknown.contains("about 5 minutes"),
+            "{unknown}"
+        );
+        // A long wait reads as a time of day, not seconds.
+        let budget = say(503, "service_budget_exhausted", Some(7 * 3600));
+        assert!(
+            budget.contains("for today") && budget.contains("after "),
+            "{budget}"
+        );
+        assert_eq!(
+            classify(Call::Transcribe, 503, Some(5), &coded("model_busy", "")).retry_after(),
+            Some(5)
+        );
+    }
+
+    #[test]
+    fn the_daily_cap_names_the_limit_and_the_reset_time() {
+        let body = serde_json::json!({ "error": { "message": "m", "type": "rate_limit_error",
+            "code": "daily_cap_reached", "resets_at": "2026-12-01T00:00:00.000Z" } })
+        .to_string();
+        let err = classify(Call::Transcribe, 429, Some(3600), &body);
+        assert_eq!(
+            err,
+            CloudError::DailyCapReached {
+                resets_at: Some("2026-12-01T00:00:00.000Z".into())
+            }
+        );
+        let message = err.to_string();
+        assert!(message.contains("60 minutes of audio a day"), "{message}");
+        assert!(message.contains("reset"), "{message}");
+        assert!(
+            !message.contains("T00:00:00"),
+            "local time, not raw: {message}"
+        );
+        assert!(message.contains("voxtype setup model"), "{message}");
+        assert!(err.is_temporary());
+    }
+
+    #[test]
+    fn full_signups_for_today_say_try_tomorrow() {
+        let err = classify(
+            Call::Trial,
+            503,
+            Some(3600),
+            &coded(
+                "trial_capacity",
+                "New trials are paused until tomorrow (UTC).",
+            ),
+        );
+        assert_eq!(err, CloudError::TrialCapacity);
+        assert!(err.to_string().contains("Try again tomorrow"), "{err}");
+        assert!(!err.is_temporary(), "nothing to fall back from: no key yet");
+        // The same code on another call is just busy.
+        assert!(matches!(
+            classify(Call::Transcribe, 503, None, &coded("trial_capacity", "")),
+            CloudError::Busy { .. }
+        ));
+    }
+
+    #[test]
+    fn service_times_are_shown_in_local_time() {
+        assert!(local_time("2030-06-15T12:00:00Z").contains("2030-06-1"));
+        assert_eq!(local_time("soon"), "soon");
+    }
+
     #[test]
     fn only_the_service_itself_is_the_official_endpoint() {
         for official in [
@@ -496,6 +702,7 @@ mod tests {
             }
         );
         assert!(err.to_string().contains("voxtype setup model"));
+        assert!(err.is_temporary());
         let busy = classify(
             Call::Transcribe,
             503,
@@ -505,11 +712,13 @@ mod tests {
         assert_eq!(
             busy,
             CloudError::Busy {
+                code: "service_budget_exhausted".into(),
                 message: "At capacity.".into(),
                 retry_after: Some(42)
             }
         );
-        assert!(busy.to_string().contains("Retry in 42 s"));
+        assert!(busy.to_string().contains("Try again in 42 s"), "{busy}");
+        assert!(busy.is_temporary());
         assert!(matches!(
             classify(
                 Call::Transcribe,

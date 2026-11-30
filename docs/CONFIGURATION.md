@@ -2398,9 +2398,10 @@ Voxtype Cloud, the hosted engine behind `engine = "voxtype-cloud"` (or
 `[dictation] cloud_engine = "voxtype-cloud"`). Audio is sent to Voxtype
 Cloud, transcribed and discarded; the service keeps no recordings and no
 transcripts. `voxtype cloud trial` starts the free tier: no account or key,
-160 minutes of audio a month, with meetings transcribed through the cloud
-counting against the same minutes. See [VOXTYPE_CLOUD.md](VOXTYPE_CLOUD.md)
-for the free tier, the device ID it is tied to, and troubleshooting.
+160 minutes of audio a month (at most 60 in one day), with meetings
+transcribed through the cloud counting against the same minutes. See
+[VOXTYPE_CLOUD.md](VOXTYPE_CLOUD.md) for the free tier, the device ID it is
+tied to, and troubleshooting.
 
 ```toml
 [voxtype-cloud]
@@ -2411,7 +2412,7 @@ for the free tier, the device ID it is tied to, and troubleshooting.
 # model = "whisper-large-v3-turbo"
 # language = "auto"
 # upload_format = "opus"
-# timeout_secs = 60
+# timeout_secs = 180
 ```
 
 | Option | Type | Default | Description |
@@ -2423,7 +2424,7 @@ for the free tier, the device ID it is tied to, and troubleshooting.
 | `model` | String | `whisper-large-v3-turbo` | Model to request. The free tier offers `whisper-large-v3-turbo` and `gigaam-v4` (English and Russian). |
 | `language` | String | `auto` | ISO 639-1 code such as `de`, or `auto` to detect it. |
 | `upload_format` | String | `opus` | `opus` (Ogg-Opus through ffmpeg, about a tenth the size; WAV is sent when ffmpeg is missing) or `wav`. |
-| `timeout_secs` | Integer | `60` | Seconds to wait for one request (5 to 600). |
+| `timeout_secs` | Integer | `180` | Seconds to wait for one request (5 to 600). The default is longer than the service takes to finish or refuse a request. Also `VOXTYPE_CLOUD_TIMEOUT_SECS` and `--voxtype-cloud-timeout-secs`. |
 
 Every option can be set with `voxtype config set voxtype-cloud.<option>
 <value>`. `VOXTYPE_CLOUD_ENDPOINT`, `VOXTYPE_CLOUD_MODEL` and

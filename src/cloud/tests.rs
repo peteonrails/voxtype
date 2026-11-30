@@ -202,7 +202,9 @@ fn the_monthly_cap_and_a_busy_service_are_reported_plainly() {
     f.cloud.state().monthly_cap_reached = true;
     let err = f.session().transcribe(&speech()).unwrap_err();
     assert!(matches!(err, CloudError::MonthlyCapReached { .. }));
-    assert!(err.to_string().contains("2026-12-01"));
+    // In local time, so the date depends on the time zone.
+    assert!(err.to_string().contains("they reset "), "{err}");
+    assert!(!err.to_string().contains("T00:00"), "{err}");
     f.cloud.state().monthly_cap_reached = false;
     f.cloud.state().busy = true;
     assert!(matches!(
@@ -357,4 +359,79 @@ fn without_a_cache_path_the_token_stays_in_memory() {
         session.transcribe(&speech()).unwrap(),
         "hello from the cloud"
     );
+}
+
+#[test]
+fn a_model_busy_for_a_moment_is_retried_once() {
+    let f = Fixture::new();
+    f.trial().unwrap();
+    f.cloud
+        .state()
+        .scripted
+        .push_back((503, "model_busy", Some(5)));
+    let session = f.session().with_sleep(|_| {});
+    assert_eq!(
+        session.transcribe(&speech()).unwrap(),
+        "hello from the cloud"
+    );
+    assert_eq!(f.cloud.state().count("POST /v1/audio/transcriptions"), 2);
+
+    // Busy twice in a row: reported after the one retry.
+    f.cloud
+        .state()
+        .scripted
+        .extend([(503, "model_busy", Some(5)), (503, "model_busy", Some(5))]);
+    let err = session.transcribe(&speech()).unwrap_err();
+    assert!(
+        matches!(err, CloudError::Busy { ref code, .. } if code == "model_busy"),
+        "{err}"
+    );
+    assert_eq!(f.cloud.state().count("POST /v1/audio/transcriptions"), 4);
+}
+
+#[test]
+fn a_long_wait_is_reported_not_waited_out() {
+    let f = Fixture::new();
+    f.trial().unwrap();
+    let session = f.session().with_sleep(|_| panic!("must not wait"));
+    for (code, retry, says) in [
+        ("upstream_busy", 30, "in 30 s"),
+        ("service_busy", 42, "in 42 s"),
+    ] {
+        f.cloud.state().scripted.push_back((503, code, Some(retry)));
+        let err = session.transcribe(&speech()).unwrap_err();
+        assert_eq!(err.retry_after(), Some(retry));
+        assert!(err.is_temporary());
+        assert!(err.to_string().contains(says), "{code}: {err}");
+    }
+}
+
+#[test]
+fn the_daily_cap_is_reported_with_its_reset() {
+    let f = Fixture::new();
+    f.trial().unwrap();
+    f.cloud
+        .state()
+        .scripted
+        .push_back((429, "daily_cap_reached", Some(3600)));
+    let err = f
+        .session()
+        .with_sleep(|_| panic!("must not wait"))
+        .transcribe(&speech())
+        .unwrap_err();
+    assert!(matches!(err, CloudError::DailyCapReached { .. }), "{err}");
+    assert!(err.to_string().contains("2030-06-1"), "{err}");
+    assert!(err.to_string().contains("60 minutes"), "{err}");
+}
+
+#[test]
+fn full_signups_for_today_write_nothing() {
+    let f = Fixture::new();
+    f.cloud
+        .state()
+        .scripted_trials
+        .push_back((503, "trial_capacity", Some(3600)));
+    let err = f.trial().unwrap_err();
+    assert_eq!(err, CloudError::TrialCapacity);
+    assert!(!f.key_path().exists());
 }
