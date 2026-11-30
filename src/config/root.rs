@@ -448,13 +448,70 @@ impl Config {
         Self::runtime_dir_from(std::env::var("XDG_RUNTIME_DIR").ok())
     }
 
+    /// Create and validate the private directory used for local IPC.
+    ///
+    /// Runtime files include sockets and command triggers, so accepting a
+    /// directory owned by another account (or a symlink planted in `/tmp`)
+    /// would let that account impersonate the daemon or inject commands.
+    pub fn ensure_runtime_dir() -> std::io::Result<PathBuf> {
+        let path = Self::runtime_dir();
+        Self::ensure_runtime_dir_at(&path)?;
+        Ok(path)
+    }
+
+    #[cfg(unix)]
+    fn ensure_runtime_dir_at(path: &std::path::Path) -> std::io::Result<()> {
+        use std::fs::{DirBuilder, OpenOptions, Permissions};
+        use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
+
+        match DirBuilder::new().recursive(true).mode(0o700).create(path) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(error),
+        }
+
+        // O_NOFOLLOW closes the symlink race between creation and validation.
+        // Holding the directory fd also means chmod and the final checks all
+        // refer to the object we actually opened.
+        let directory = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
+            .open(path)?;
+        let metadata = directory.metadata()?;
+        let expected_uid = unsafe { libc::geteuid() };
+        if metadata.uid() != expected_uid {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                format!(
+                    "runtime directory {} is owned by uid {}, expected uid {}",
+                    path.display(),
+                    metadata.uid(),
+                    expected_uid
+                ),
+            ));
+        }
+
+        if metadata.mode() & 0o077 != 0 {
+            directory.set_permissions(Permissions::from_mode(0o700))?;
+        }
+
+        let metadata = directory.metadata()?;
+        if !metadata.is_dir() || metadata.uid() != expected_uid || metadata.mode() & 0o077 != 0 {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                format!("runtime directory {} is not private", path.display()),
+            ));
+        }
+        Ok(())
+    }
+
     /// Use XDG_RUNTIME_DIR if available, otherwise fall back to
     /// [`Self::runtime_dir_fallback`].
     fn runtime_dir_from(xdg_runtime_dir: Option<String>) -> PathBuf {
-        xdg_runtime_dir
-            .map(PathBuf::from)
-            .unwrap_or_else(Self::runtime_dir_fallback)
-            .join("voxtype")
+        match xdg_runtime_dir {
+            Some(path) => PathBuf::from(path).join("voxtype"),
+            None => Self::runtime_dir_fallback(),
+        }
     }
 
     /// macOS never sets XDG_RUNTIME_DIR, and a fixed /tmp/voxtype is shared
@@ -463,16 +520,15 @@ impl Config {
     /// `$TMPDIR` (what `temp_dir()` returns there) is private to the user.
     #[cfg(target_os = "macos")]
     fn runtime_dir_fallback() -> PathBuf {
-        std::env::temp_dir()
+        std::env::temp_dir().join("voxtype")
     }
 
-    /// Linux keeps /tmp: the Quickshell OSD, the Omarchy panel and user
-    /// scripts fall back to /tmp/voxtype on their own, so following
-    /// `$TMPDIR` here would split the daemon from them whenever TMPDIR is
-    /// set and XDG_RUNTIME_DIR is not.
+    /// XDG_RUNTIME_DIR is normally set on Linux. For unusual sessions that
+    /// omit it, include the effective uid so an attacker cannot reserve the
+    /// shared `/tmp/voxtype` name before the daemon starts.
     #[cfg(not(target_os = "macos"))]
     fn runtime_dir_fallback() -> PathBuf {
-        PathBuf::from("/tmp")
+        PathBuf::from(format!("/tmp/voxtype-{}", unsafe { libc::geteuid() }))
     }
 
     /// Resolve the state file path from config
@@ -1228,12 +1284,70 @@ mod tests {
             Config::runtime_dir_from(None),
             std::env::temp_dir().join("voxtype")
         );
-        // On Linux, unchanged: the QML frontends fall back to /tmp too.
+        // On Linux, the fallback namespace is private to the effective uid.
         #[cfg(not(target_os = "macos"))]
         assert_eq!(
             Config::runtime_dir_from(None),
-            PathBuf::from("/tmp/voxtype")
+            PathBuf::from(format!("/tmp/voxtype-{}", unsafe { libc::geteuid() }))
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ensure_runtime_dir_creates_a_private_directory() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let parent = tempfile::tempdir().unwrap();
+        let runtime = parent.path().join("runtime");
+        Config::ensure_runtime_dir_at(&runtime).unwrap();
+
+        let metadata = std::fs::metadata(runtime).unwrap();
+        assert!(metadata.is_dir());
+        assert_eq!(metadata.permissions().mode() & 0o777, 0o700);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ensure_runtime_dir_creates_missing_parents() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let parent = tempfile::tempdir().unwrap();
+        let runtime = parent.path().join("missing/session/voxtype");
+        Config::ensure_runtime_dir_at(&runtime).unwrap();
+
+        assert_eq!(
+            std::fs::metadata(runtime).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ensure_runtime_dir_tightens_existing_permissions() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let parent = tempfile::tempdir().unwrap();
+        let runtime = parent.path().join("runtime");
+        std::fs::create_dir(&runtime).unwrap();
+        std::fs::set_permissions(&runtime, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        Config::ensure_runtime_dir_at(&runtime).unwrap();
+        assert_eq!(
+            std::fs::metadata(runtime).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ensure_runtime_dir_rejects_symlinks() {
+        let parent = tempfile::tempdir().unwrap();
+        let target = parent.path().join("target");
+        let runtime = parent.path().join("runtime");
+        std::fs::create_dir(&target).unwrap();
+        std::os::unix::fs::symlink(target, &runtime).unwrap();
+
+        assert!(Config::ensure_runtime_dir_at(&runtime).is_err());
     }
 
     #[test]
