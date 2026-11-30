@@ -1365,7 +1365,7 @@ async fn run_streaming_session(
     };
 
     lifecycle.connected();
-    let (mut write, mut read) = websocket.split();
+    let (mut write, mut read) = (*websocket).split();
     let exit = run_connected_session(
         &mut write,
         &mut read,

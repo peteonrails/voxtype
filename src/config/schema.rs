@@ -5420,7 +5420,16 @@ mod tests {
             }
             let ty = k["type"].as_str().unwrap();
             assert!(
-                ["bool", "int", "float", "string", "enum", "dynamic_enum"].contains(&ty),
+                [
+                    "bool",
+                    "int",
+                    "float",
+                    "string",
+                    "string_list",
+                    "enum",
+                    "dynamic_enum"
+                ]
+                .contains(&ty),
                 "unexpected type tag '{}' in the schema document",
                 ty
             );
