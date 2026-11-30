@@ -25,6 +25,9 @@ Item {
   property bool daemonVersionDiffers: false
   property string configPath: ""
   property bool restarting: false
+  property bool restartNeeded: false
+  property bool daemonRunning: true
+  property bool starting: false
 
   // From `voxtype info accel --json`; the badge draws itself or nothing.
   property string accelState: ""
@@ -32,6 +35,7 @@ Item {
   property string accelEvidence: ""
 
   signal restartRequested()
+  signal startRequested()
   signal tuiRequested()
   signal editConfigRequested()
   signal closeRequested()
@@ -40,16 +44,10 @@ Item {
 
   readonly property color dim: Qt.darker(ShellTheme.Color.foreground, 1.5)
 
-  // A Button sizes itself to its content, so one without an icon comes out
-  // shorter than its neighbours — which is exactly how "Open TUI" ended up
-  // visibly smaller than the buttons either side of it. Rather than trust every
-  // button to have matching content forever, the row takes the tallest natural
-  // height and gives it to all of them, with the control-height token as the
-  // floor. Nothing here is a pixel measurement, so it follows the theme's
-  // spacing tokens and cannot drift again.
   readonly property int actionHeight: Math.max(
     Style.spacing.controlHeight,
     restartAction.implicitHeight,
+    startAction.implicitHeight,
     tuiAction.implicitHeight,
     editAction.implicitHeight,
     closeAction.implicitHeight)
@@ -116,16 +114,35 @@ Item {
       evidence: root.accelEvidence
     }
 
+    // Permanent "Restart daemon" is replaced by conditional "Restart to apply"
+    // (only when a pending change requires a restart and the daemon is running)
+    // and "Start voxtype" (when the daemon is stopped).
     Button {
       id: restartAction
+      objectName: "headerRestartToApply"
+      visible: root.daemonRunning && (root.restartNeeded || root.restarting)
       Layout.alignment: Qt.AlignVCenter
       Layout.preferredHeight: root.actionHeight
-      text: root.restarting ? "Restarting…" : "Restart daemon"
+      text: root.restarting ? "Restarting..." : "Restart to apply"
       iconText: "󰑐"
       bordered: true
       focusable: true
       iconSpinning: root.restarting
       onClicked: root.restartRequested()
+    }
+
+    Button {
+      id: startAction
+      objectName: "headerStartVoxtype"
+      visible: !root.daemonRunning
+      Layout.alignment: Qt.AlignVCenter
+      Layout.preferredHeight: root.actionHeight
+      text: root.starting ? "Starting..." : "Start voxtype"
+      iconText: "󰐊"
+      bordered: true
+      focusable: true
+      enabled: !root.starting
+      onClicked: root.startRequested()
     }
 
     Button {

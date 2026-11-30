@@ -33,6 +33,7 @@ Item {
 
   signal downloadRequested()
   signal cancelRequested()
+  signal localRequested()
   signal cloudRequested()
   signal laterRequested()
 
@@ -92,33 +93,45 @@ Item {
       ChoiceCard {
         objectName: "firstRunDownloadCard"
         width: parent.width
-        heading: "DOWNLOAD A MODEL"
-        title: root.recommendedName !== "" ? root.recommendedName : "The recommended model"
+        heading: "ON THIS COMPUTER"
+        title: {
+          var name = root.recommendedEngine !== "" ? root.engineLabel(root.recommendedEngine) : "The recommended model"
+          return root.recommendedSize !== "" ? (name + " · " + root.recommendedSize) : name
+        }
         detail: {
-          var parts = []
-          if (root.recommendedEngine !== "") parts.push(root.engineLabel(root.recommendedEngine))
-          if (root.recommendedSize !== "") parts.push(root.recommendedSize)
-          var head = parts.length > 0 ? parts.join(", ") + ". " : ""
           var why = root.recommended && root.recommended.reason ? String(root.recommended.reason) + " " : ""
-          return head + why + "Dictation runs on this computer, and your audio never leaves it."
+          return why + "Your audio never leaves this computer."
         }
 
         Item {
           width: parent.width
-          implicitHeight: Math.max(downloadButton.implicitHeight, progress.implicitHeight)
+          implicitHeight: Math.max(downloadRow.implicitHeight, progress.implicitHeight)
 
-          Button {
-            id: downloadButton
-            objectName: "firstRunDownload"
+          Row {
+            id: downloadRow
             visible: !root.downloading
             anchors.left: parent.left
-            text: "Download"
-            iconText: "󰇚"
-            bordered: true
-            enabled: !root.otherDownloadBusy
-            opacity: root.otherDownloadBusy ? 0.45 : 1.0
-            tooltipText: root.recommendedName !== "" ? "Download " + root.recommendedName : "Download the recommended model"
-            onClicked: root.downloadRequested()
+            spacing: Style.spacing.controlGap
+
+            Button {
+              id: downloadButton
+              objectName: "firstRunDownload"
+              text: "Download and use"
+              iconText: "󰇚"
+              bordered: true
+              enabled: !root.otherDownloadBusy
+              opacity: root.otherDownloadBusy ? 0.45 : 1.0
+              tooltipText: root.recommendedName !== "" ? "Download " + root.recommendedName : "Download the recommended model"
+              onClicked: root.downloadRequested()
+            }
+
+            Button {
+              objectName: "firstRunChooseOtherModel"
+              text: "Choose another model"
+              bordered: false
+              enabled: !root.downloading
+              onClicked: root.localRequested()
+            }
           }
 
           DownloadProgress {
@@ -149,13 +162,13 @@ Item {
       ChoiceCard {
         objectName: "firstRunCloudCard"
         width: parent.width
-        heading: "USE THE CLOUD"
+        heading: "IN THE CLOUD"
         title: "A cloud speech provider"
-        detail: "Nothing to download. Your audio is sent to the provider you pick, using your own API key."
+        detail: "Nothing to download. Pick a provider and add its key."
 
         Button {
           objectName: "firstRunCloud"
-          text: "Use the cloud"
+          text: "Pick a provider and add its key"
           iconText: "󰅟"
           bordered: true
           enabled: !root.downloading

@@ -865,6 +865,38 @@ Item {
     }
   }
 
+  property bool starting: false
+  signal daemonStarted(bool ok, string message)
+
+  function startDaemon() {
+    if (root.starting || startProc.running) return
+    root.starting = true
+    startProc.err = ""
+    startProc.launch(["systemctl", "--user", "start", "voxtype"])
+  }
+
+  CliProcess {
+    id: startProc
+    property string err: ""
+    onFailedToStart: {
+      root.starting = false
+      root.daemonStarted(false, "Could not run systemctl to start voxtype.")
+    }
+    stderr: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: startProc.err = String(text || "").trim()
+    }
+    onExited: function(exitCode) {
+      root.starting = false
+      if (exitCode === 0) {
+        root.daemonStarted(true, "")
+        root.fetchStatus()
+      } else {
+        root.daemonStarted(false, startProc.err || ("systemctl start exited " + exitCode))
+      }
+    }
+  }
+
   function performRestart() {
     restartProc.err = ""
     restartProc.launch(["systemctl", "--user", "restart", "voxtype"])
@@ -1693,7 +1725,89 @@ Item {
   // ok, the CLI's sentence ("Saved the Deepgram key to ..."), and its warning
   // when something set earlier in the order still wins over the file.
   signal keySaved(string id, bool ok, string message, string warning)
+  signal keyRemoved(string id, bool ok, string message)
+  signal keyChecked(string id, bool ok, string state, string message)
   readonly property string keySaving: keyProc.running ? keyProc.target : ""
+  readonly property string keyChecking: keyCheckProc.running ? keyCheckProc.target : ""
+
+  function checkKey(id) {
+    if (keyCheckProc.running || keyCheckProc.startPending) return
+    keyCheckProc.target = String(id)
+    keyCheckProc.out = ""
+    keyCheckProc.err = ""
+    keyCheckProc.launch([root.bin, "keys", "check", String(id), "--json"])
+  }
+
+  CliProcess {
+    id: keyCheckProc
+    property string target: ""
+    property string out: ""
+    property string err: ""
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: keyCheckProc.out = String(text || "").trim()
+    }
+    stderr: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: keyCheckProc.err = String(text || "").trim()
+    }
+    onFailedToStart: {
+      root.keyChecked(keyCheckProc.target, false, "Check failed", "Could not run " + root.bin)
+    }
+    onExited: function(exitCode) {
+      var parsed = null
+      try { parsed = JSON.parse(keyCheckProc.out) } catch (e) {}
+      if (parsed && typeof parsed === "object") {
+        var ok = !!parsed.ok
+        var st = String(parsed.state || (ok ? "Ready" : "Check failed"))
+        var msg = String(parsed.message || parsed.error || "")
+        root.keyChecked(keyCheckProc.target, ok, st, msg)
+        return
+      }
+      if (exitCode === 0) {
+        root.keyChecked(keyCheckProc.target, true, "Ready", keyCheckProc.out || "Key accepted.")
+      } else {
+        root.keyChecked(keyCheckProc.target, false, "Check failed", keyCheckProc.err || ("voxtype keys check exited " + exitCode))
+      }
+    }
+  }
+
+  function removeKey(id) {
+    if (keyRemoveProc.running || keyRemoveProc.startPending) return
+    keyRemoveProc.target = String(id)
+    keyRemoveProc.out = ""
+    keyRemoveProc.err = ""
+    keyRemoveProc.launch([root.bin, "keys", "remove", String(id), "--json"])
+  }
+
+  CliProcess {
+    id: keyRemoveProc
+    property string target: ""
+    property string out: ""
+    property string err: ""
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: keyRemoveProc.out = String(text || "").trim()
+    }
+    stderr: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: keyRemoveProc.err = String(text || "").trim()
+    }
+    onFailedToStart: {
+      root.keyRemoved(keyRemoveProc.target, false, "Could not run " + root.bin)
+    }
+    onExited: function(exitCode) {
+      if (exitCode === 0) {
+        root.keyRemoved(keyRemoveProc.target, true, "Key removed.")
+        root.fetchKeyStatus()
+        root.fetchEngines()
+        root.fetchPresets()
+        root.fetchStatus()
+      } else {
+        root.keyRemoved(keyRemoveProc.target, false, keyRemoveProc.err || ("voxtype keys remove exited " + exitCode))
+      }
+    }
+  }
 
   function fetchKeyStatus() {
     if (!root.has("keys-set") || keyStatusProc.running) return
