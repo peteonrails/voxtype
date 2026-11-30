@@ -2391,17 +2391,20 @@ The environment wins, so a key exported for one session overrides the others. A 
 The simplest setup is the default key file, which needs no setting at all:
 
 ```bash
-mkdir -p ~/.config/voxtype/keys
-install -m 600 /dev/null ~/.config/voxtype/keys/deepgram
-$EDITOR ~/.config/voxtype/keys/deepgram        # paste the key, save
+KEY_FILE="${XDG_CONFIG_HOME:-$HOME/.config}/voxtype/keys/deepgram"
+mkdir -p "$(dirname "$KEY_FILE")"
+(umask 077; touch "$KEY_FILE")
+chmod 600 "$KEY_FILE"
+$EDITOR "$KEY_FILE"                            # paste the key, save
 ```
 
 If your dotfiles track `~/.config/voxtype`, keep `keys/` out of the repository, or use a systemd credential instead. An encrypted credential is never stored in plain text and is handed only to the voxtype service (systemd 256 or newer for `--user`):
 
 ```bash
 mkdir -p ~/.config/credstore.encrypted
-# Paste the key, then press Ctrl-D:
-systemd-creds encrypt --user --name=voxtype-deepgram-api-key - \
+# Prompt without echoing the key to the terminal:
+systemd-ask-password -n "Deepgram API key:" | \
+    systemd-creds encrypt --user --name=voxtype-deepgram-api-key - \
     ~/.config/credstore.encrypted/voxtype-deepgram-api-key
 systemctl --user edit voxtype
 #   [Service]
