@@ -205,32 +205,32 @@
                                 <tr>
                                     <td data-label="What">Free-tier account: an identifier made from a one-way hash of the device ID, its status (active, suspended or revoked) and its limits</td>
                                     <td data-label="Why">To give each computer one free tier and apply its limits</td>
-                                    <td data-label="How long">For as long as the account exists. <span class="placeholder">[Set a deletion period for inactive accounts.]</span></td>
+                                    <td data-label="How long">Until you ask us to delete the account (see <a href="#rights">section 11</a>). <span class="placeholder">[Set a deletion period for inactive accounts.]</span></td>
                                 </tr>
                                 <tr>
                                     <td data-label="What">License key digests (a SHA-256 hash of each key, never the key itself), with a label and creation time</td>
                                     <td data-label="Why">To check the key when voxtype renews its token</td>
-                                    <td data-label="How long">Until the key is revoked. A device holds at most five live keys, and signing up again retires the oldest. The record of a retired key is removed once the device has more than ten keys on record.</td>
+                                    <td data-label="How long">Until the key is revoked. A device holds at most five live keys, and signing up again retires the oldest. The record of a retired key is removed once the device has more than ten keys on record. All of them are erased when the account is deleted.</td>
                                 </tr>
                                 <tr>
                                     <td data-label="What">Usage counters per account: requests and audio minutes per hour and per day, and how many requests completed or failed</td>
                                     <td data-label="Why">To enforce the monthly allowance and short-term limits, and to show you your usage</td>
-                                    <td data-label="How long">The hourly counter is replaced each hour. Daily counters: 62 days after the day is closed.</td>
+                                    <td data-label="How long">The hourly counter is replaced each hour. Daily counters: 62 days after the day is closed. Erased when the account is deleted.</td>
                                 </tr>
                                 <tr>
                                     <td data-label="What">Signed daily usage summaries per account (the same totals for one day, signed so they cannot be altered)</td>
                                     <td data-label="Why">Accurate monthly totals and, when paid plans launch, billing</td>
-                                    <td data-label="How long">400 days</td>
+                                    <td data-label="How long">400 days. Erased when the account is deleted.</td>
                                 </tr>
                                 <tr>
                                     <td data-label="What">Request records: a random request ID, its status and timestamps</td>
                                     <td data-label="Why">To limit how many requests run at once and to account for each one</td>
-                                    <td data-label="How long">Deleted when the request finishes. If a client sends a retry key, its hash and a SHA-256 fingerprint of the request are kept for up to 24 hours to stop it being billed twice.</td>
+                                    <td data-label="How long">Deleted when the request finishes. If a client sends a retry key, its hash and a SHA-256 fingerprint of the request are kept for up to 24 hours to stop it being billed twice. Erased when the account is deleted.</td>
                                 </tr>
                                 <tr>
                                     <td data-label="What">Rate-limit counters for sign-ups and token renewals, stored under a keyed hash of the IP address (never the address)</td>
                                     <td data-label="Why">To stop one address flooding the service</td>
-                                    <td data-label="How long">Deleted when the limit window ends: 10 minutes for token renewals, 24 hours for sign-ups</td>
+                                    <td data-label="How long">Deleted when the limit window ends: 10 minutes for token renewals, 24 hours for sign-ups. They are not linked to any account.</td>
                                 </tr>
                                 <tr>
                                     <td data-label="What">Operational logs: event type, model name, audio size and length, processing time, and error categories</td>
@@ -238,14 +238,19 @@
                                     <td data-label="How long"><span class="placeholder">[Cloudflare Workers Logs retention for our plan, to confirm.]</span> These logs do not include request URLs, audio, transcripts, keys, device IDs or IP addresses.</td>
                                 </tr>
                                 <tr>
-                                    <td data-label="What">Service-wide daily cost totals</td>
+                                    <td data-label="What">Service-wide daily cost totals: spend, requests and refusals per day, each total shared by many accounts</td>
                                     <td data-label="Why">To cap what the service can spend in a day</td>
-                                    <td data-label="How long">62 days. These are not linked to any account.</td>
+                                    <td data-label="How long">62 days. They cannot be traced to any one account.</td>
                                 </tr>
                                 <tr>
-                                    <td data-label="What">A record of changes we make to accounts (for example, suspending one), with the time, the action and the account identifier</td>
+                                    <td data-label="What">A record of changes we make to accounts (for example, suspending or deleting one), with the time, the action and the account identifier</td>
                                     <td data-label="Why">Accountability for operator actions</td>
-                                    <td data-label="How long">The most recent 10,000 changes</td>
+                                    <td data-label="How long">Until the entry ages out of our most recent 10,000 operator actions, including after the account is deleted</td>
+                                </tr>
+                                <tr>
+                                    <td data-label="What">Deletion record for a deleted account: its identifier (for a free-tier account, "trial-" plus a one-way digest of the device ID), whether it was a free-tier or standard account, and the date of deletion (UTC). Nothing else.</td>
+                                    <td data-label="Why">So a deleted computer cannot start a new free tier, and a deleted account's identifier is never reused</td>
+                                    <td data-label="How long">For as long as Voxtype Cloud runs</td>
                                 </tr>
                             </tbody>
                         </table>
@@ -305,7 +310,7 @@
                 <div class="article-body">
                     <ul>
                         <li><strong>To provide the service you asked for</strong> (transcribing audio, issuing keys and tokens, counting usage against your allowance): performance of a contract with you.</li>
-                        <li><strong>To prevent abuse and keep the service secure</strong> (one free tier per device, rate limits, operational logs, spending caps): our legitimate interest in running a free service that cannot be exhausted by a few users or attackers.</li>
+                        <li><strong>To prevent abuse and keep the service secure</strong> (one free tier per device, including the deletion record kept after an account is deleted, rate limits, operational logs, spending caps): our legitimate interest in running a free service that cannot be exhausted by a few users or attackers.</li>
                         <li><strong>To meet legal obligations</strong>, such as tax records once paid plans exist.</li>
                     </ul>
                     <p><span class="placeholder">[Counsel to confirm the bases, and whether reading /etc/machine-id to derive the device ID needs further analysis under ePrivacy rules on accessing information stored on a user's device.]</span></p>
@@ -328,8 +333,15 @@
                     <p>We do not know who you are, because the free tier holds no name or email. To find your data we need your device ID. Run <code>voxtype cloud device-id</code> and email the result to <span class="placeholder">[PRIVACY CONTACT EMAIL]</span> with what you would like us to do. We will reply within <span class="placeholder">[30 days / one month]</span>.</p>
                     <ul>
                         <li><strong>Access:</strong> we will send you the account status and the usage counters and daily summaries held for your device.</li>
-                        <li><strong>Deletion:</strong> we will revoke your license keys and delete your account's data. <span class="placeholder">[Confirm the deletion process and its effect: today a deleted or revoked device cannot start a new free tier.]</span> Signed daily summaries that we must keep for billing or legal reasons may be retained for their stated period.</li>
+                        <li><strong>Deletion:</strong> we delete the account for you. There is no way to do this yourself yet. We first block the account so that every token stops working, then erase its limits and status, every license key digest, its usage counters, its signed daily summaries and its request records.</li>
                     </ul>
+                    <p>After deletion we keep only:</p>
+                    <ul>
+                        <li>a deletion record with the account identifier (for a free-tier account, "trial-" plus a one-way digest of your device ID, which cannot be turned back into the device ID or your machine ID), the account type and the date of deletion, for as long as Voxtype Cloud runs;</li>
+                        <li>entries in our record of operator actions about the account, including the deletion itself, until they age out of our most recent 10,000 operator actions;</li>
+                        <li>service-wide daily cost totals and rate-limit counters stored under hashed IP addresses. Neither was ever linked to your account, and both expire on their own: cost totals after 62 days, rate-limit counters within a day.</li>
+                    </ul>
+                    <p><strong>Deleting is permanent and ends the free tier on that computer for good.</strong> Your computer derives the same identifier every time, so the deletion record makes the service refuse a new free tier from it. If you only want to stop using Voxtype Cloud, switch to a local model and delete the key file (see <a href="#computer">section 7</a>) instead. That keeps your free tier available if you come back.</p>
                     <p>There is nothing for us to delete or return about your audio or transcripts, because we never stored them.</p>
 
                     <h3>California residents</h3>
