@@ -37,10 +37,10 @@ jobs:
           - label: meetings-gtk4
             package: meetings-gtk4
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 
       - name: Install Nix
-        uses: DeterminateSystems/nix-installer-action@main
+        uses: DeterminateSystems/nix-installer-action@2559b44fed7d4fc978e8dd0e379661afb8b73590 # main
 
       - name: nix build .#${{ matrix.package }}
         run: nix build .#${{ matrix.package }} --print-build-logs --no-link

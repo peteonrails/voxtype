@@ -146,7 +146,7 @@ jobs:
             companion_libs: ''
             timeout_minutes: 120
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       # Canonical's DNS can go down while public resolvers still answer
       # (2026-11-11), and then apt fails on the runner and in Docker builds.
@@ -203,7 +203,7 @@ jobs:
           echo "Resolved VERSION=${VERSION} (Cargo.toml: ${CARGO_VERSION})"
 
       - name: Install Rust for source-seam regressions
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           components: clippy
 
@@ -428,7 +428,7 @@ jobs:
           fi
 
       - name: Upload artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: voxtype-${{ steps.version.outputs.version }}-linux-${{ matrix.arch }}-${{ matrix.variant }}
           path: releases/${{ steps.version.outputs.version }}/voxtype-${{ steps.version.outputs.version }}-linux-${{ matrix.arch }}-${{ matrix.variant }}*
@@ -474,7 +474,7 @@ jobs:
 
       - name: Upload OSD binaries + audio bridge (ONNX jobs only)
         if: matrix.variant == 'onnx-avx2' || (matrix.arch == 'aarch64' && matrix.variant == 'onnx')
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: voxtype-${{ steps.version.outputs.version }}-linux-${{ matrix.arch }}-osd
           path: |
@@ -491,7 +491,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       # Canonical's DNS can go down while public resolvers still answer
       # (2026-11-11), and then apt fails on the runner and in Docker builds.
@@ -519,7 +519,7 @@ jobs:
           echo "Resolved VERSION=${VERSION}"
 
       - name: Download all build artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           path: artifacts
           # Pull each matrix-job artifact (named voxtype-${VERSION}-linux-${arch}-${variant})
@@ -699,7 +699,7 @@ jobs:
           done
 
       - name: Upload combined artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: voxtype-${{ steps.version.outputs.version }}-linux-all
           path: |
@@ -711,7 +711,7 @@ jobs:
 
       - name: Upload to GitHub release
         if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v1
+        uses: softprops/action-gh-release@de2c0eb89ae2a093876385947365aca7b0e5f844 # v1
         with:
           prerelease: ${{ contains(github.ref_name, '-rc') }}
           fail_on_unmatched_files: true
