@@ -2479,7 +2479,7 @@ mod tests {
         for (engine, field) in [("cohere", FieldId::CoModel), ("parakeet", FieldId::PkModel)] {
             state.engine = engine.to_string();
             state.cursor = state.rows().iter().position(|id| *id == field).unwrap();
-            state.binary_switch_blocked = Some("stale ONNX mismatch");
+            state.binary_switch_blocked = Some("stale ONNX mismatch".to_string());
             state.pending_variant_switch = Some(Variant::OnnxMigraphx);
             state.cycle(0);
             assert!(state.binary_switch_blocked.is_none());
