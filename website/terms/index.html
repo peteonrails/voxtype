@@ -107,7 +107,7 @@
             <article class="news-article legal-section" id="service">
                 <h2>2. The service</h2>
                 <div class="article-body">
-                    <p>Voxtype Cloud transcribes audio that the voxtype app sends to <code>api.voxtype.io</code> and returns the text. You can use it for all dictation, only while a local model downloads, or for meetings. It is off unless you turn it on.</p>
+                    <p>Voxtype Cloud transcribes audio that the voxtype app sends to <code>api.voxtype.io</code> and returns the text. You can use it for all dictation, only while a local model downloads, or for meetings. Meetings use it only when you choose it as the meeting engine; the download-only mode never sends meeting audio. It is off unless you turn it on.</p>
                     <p>The models offered today are Whisper large-v3-turbo, which runs on Cloudflare Workers AI, and GigaAM-v4, which we run on Cloudflare. Which models are available depends on your plan and may change.</p>
                     <p>Audio and transcripts are processed in memory and not stored, as described in the <a href="../privacy/#zero-retention">Privacy Policy</a>. We cannot recover a transcript after it has been returned to you.</p>
                 </div>
@@ -126,10 +126,10 @@
                 <div class="article-body">
                     <p>The free tier needs no account and no payment. Today it includes:</p>
                     <ul>
-                        <li><strong>160 minutes of audio a month per device</strong>, counting dictation and meetings together.</li>
-                        <li>Recordings of up to 5 minutes each. Voxtype splits longer meetings into smaller pieces.</li>
+                        <li><strong>160 minutes of audio a month per device</strong>, about 20,000 words of dictation. Meetings transcribed through the cloud count against the same minutes.</li>
+                        <li>Recordings of up to 5 minutes each. Voxtype splits meetings into smaller pieces and removes the silence from each audio source before uploading, so a meeting counts close to its spoken time.</li>
                         <li>Short-term limits on how much audio and how many requests a device can send in an hour, and one request at a time.</li>
-                        <li>The models listed for the free tier in the app. <span class="placeholder">[Confirm the free-tier model list at launch.]</span></li>
+                        <li>Two models: Whisper large-v3-turbo, the default, for about 100 languages detected automatically, and GigaAM-v4 for English and Russian.</li>
                     </ul>
                     <p>The month runs from the first day of each calendar month, in UTC. When a device uses its allowance, Voxtype Cloud stops accepting its audio until the next month and voxtype tells you when it resets. You are never charged for the free tier.</p>
                     <p>Usage is measured from the length of the audio we receive. A recording counts when we accept it, including when transcription then fails, because we may already have paid for the attempt. Run <code>voxtype cloud status --online</code> to see what you have used and what is left.</p>

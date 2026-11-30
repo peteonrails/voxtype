@@ -140,6 +140,7 @@
 
                     <h3>When you dictate or transcribe a meeting</h3>
                     <p>Each recording is uploaded as Ogg-Opus or WAV audio, with the access token, the model you chose and the language setting. We transcribe the audio and send the text back. We use the audio only to produce that transcript. We read the audio's length from the file itself to count it against your allowance.</p>
+                    <p>Meeting audio is sent only when you choose Voxtype Cloud as the meeting engine. Voxtype uploads a meeting in short parts and removes the silence from each audio source first, so only the speech is sent. Using the cloud only while a local model downloads never sends meeting audio.</p>
 
                     <h3>When you check your usage</h3>
                     <p><code>voxtype cloud status --online</code> asks for this month's usage. We return the minutes used, the minutes left and when the allowance resets.</p>
