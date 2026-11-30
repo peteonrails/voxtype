@@ -47,7 +47,8 @@ pub fn preset_json(p: &'static RemoteProvider, config: &Config) -> serde_json::V
         "translation_model": p.translation_model,
         "docs_url": p.docs_url,
         "env_vars": p.key_env,
-        "key_file": crate::transcribe::remote::preset_default_key_file(p),
+        "key_file": crate::transcribe::remote::preset_default_key_file(p)
+            .map(|path| path.to_string_lossy().into_owned()),
         "systemd_credential": format!("voxtype-{}-api-key", p.id),
         "credentials": match &status {
             Ok(source) => format!("key from {source}"),
@@ -221,6 +222,7 @@ mod tests {
             whisper: crate::config::WhisperConfig {
                 mode: Some(WhisperMode::Remote),
                 remote_provider: Some("groq".to_string()),
+                remote_endpoint: Some("https://proxy.example.com/v1".to_string()),
                 remote_api_key: Some("sk-secret-in-config".to_string()),
                 ..Default::default()
             },
@@ -265,5 +267,17 @@ mod tests {
         let groq = preset_json(&REMOTE_PROVIDERS[0], &config);
         assert_eq!(groq["selected"], true);
         assert_eq!(groq["active"], false);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn non_utf8_key_file_path_serializes_without_panicking() {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt;
+        let path = PathBuf::from(OsStr::from_bytes(b"/tmp/bad-\xff-home/voxtype/keys/groq"));
+        let val = serde_json::json!({
+            "key_file": Some(path).map(|p| p.to_string_lossy().into_owned()),
+        });
+        assert!(val["key_file"].is_string());
     }
 }
