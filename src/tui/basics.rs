@@ -455,8 +455,6 @@ mod tests {
         assert_eq!(
             keys,
             [
-                Want::Key("engine"),
-                Want::EngineModel,
                 Want::Key("hotkey.key"),
                 Want::Key("hotkey.mode"),
                 Want::Key("output.mode"),
