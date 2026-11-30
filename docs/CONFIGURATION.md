@@ -212,10 +212,14 @@ streaming = false
 
 Curated model selection saves `model`, `architecture`, and a compatible
 language together. The downloadable catalog contains Qwen3 ASR 0.6B and 1.7B,
-Moonshine Streaming Small (offline inference only), GigaAM v3 (Russian), and
-Nemotron 3.5 ASR. Japanese Moonshine Base and SenseVoice remain visible only
-in the pending inventory because their model licenses are not cleared for the
-public catalog.
+Moonshine Streaming Small (offline inference only), GigaAM v3 (Russian),
+Nemotron 3.5 ASR, Moonshine Base Japanese, and SenseVoice Small.
+
+SenseVoice Small applies its own inverse text normalization, so its output
+is cased and punctuated, and numbers come out as digits ("9点", "25 to 30
+years"). Voxtype's `text.punctuation_casing` stage does not run on it, and
+`text.format_numbers` leaves the digits it already wrote alone. Before 1.4.0
+this model returned lowercase text without punctuation.
 
 `streaming = true` is rejected at config mutation, setup, validation, and
 runtime boundaries. A model with “streaming” in its upstream name can still be
@@ -3841,7 +3845,8 @@ Restores punctuation, sentence boundaries, and letter casing for plain CTC
 output: Paraformer, Dolphin, Omnilingual, Parakeet configured as `ctc`, and
 SenseVoice when its own `use_itn` is off. The capability gate is strict.
 SenseVoice with ITN, Whisper, Parakeet TDT, Cohere, Moonshine, OpenVINO,
-Soniox, and remote transcription keep their native output unchanged.
+Soniox, the `gguf` engine (SenseVoice Small GGUF included), and remote
+transcription keep their native output unchanged.
 
 ```bash
 voxtype setup punctuation

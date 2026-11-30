@@ -5916,24 +5916,31 @@ dependencies = [
 
 [[package]]
 name = "transcribe-cpp"
-version = "0.2.3"
+version = "0.5.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b405c121ef674311b9e8eba83e45d859663da681952c7b95b730792ffde358e7"
+checksum = "82b6ffc3aa664b29053c48ff14a52585c257d92f560a204563dd3d85fae6e666"
 dependencies = [
  "log",
  "thiserror 2.0.17",
  "transcribe-cpp-sys",
+ "transcribe-cpp-types",
 ]
 
 [[package]]
 name = "transcribe-cpp-sys"
-version = "0.2.3"
+version = "0.5.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "00e81030804f0ce2dd83761ba18e90e0c0c0c2794d68ca008e24245ed6d2702e"
+checksum = "b6d94c272d5610ec0cc79ada0ad4c18ec7d265196eedd8f811781bb101e8dc7b"
 dependencies = [
  "cmake",
  "serde_json",
 ]
+
+[[package]]
+name = "transcribe-cpp-types"
+version = "0.5.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "557f183a92e9f6467bef5722bfdf16cd03a759e3f7b0392c085daa393d5c7318"
 
 [[package]]
 name = "transpose"
@@ -6324,7 +6331,6 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "transcribe-cpp",
- "voxtype",
 ]
 
 [[package]]

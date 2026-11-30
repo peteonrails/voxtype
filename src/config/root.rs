@@ -1139,6 +1139,13 @@ mod tests {
             config.engine = engine;
             assert!(!config.needs_punctuation_casing(), "{engine}");
         }
+
+        // SenseVoice's GGUF punctuates and cases its own output through
+        // transcribe.cpp's ITN, so the restorer must not run on it again.
+        config.engine = TranscriptionEngine::Gguf;
+        config.set_model_for(TranscriptionEngine::Gguf, "SenseVoiceSmall-Q8_0.gguf");
+        assert_eq!(config.gguf.as_ref().unwrap().architecture, "sensevoice");
+        assert!(!config.needs_punctuation_casing());
     }
 
     #[test]

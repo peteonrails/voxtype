@@ -2063,4 +2063,30 @@ mod tests {
 
         assert_eq!(processor.process("well um I think period"), "well I think.");
     }
+
+    /// SenseVoice's GGUF arrives with transcribe.cpp's ITN already applied:
+    /// cased, punctuated, numbers as digits. With every cleanup stage that
+    /// could redo that work turned on, the daemon's processor must hand the
+    /// text back as the engine wrote it.
+    #[test]
+    fn gguf_sensevoice_itn_output_is_not_normalized_twice() {
+        let mut config = engine_config(
+            crate::config::TranscriptionEngine::Gguf,
+            "SenseVoiceSmall-Q8_0.gguf",
+        );
+        config.text.punctuation_casing = true;
+        config.text.format_numbers = true;
+        config.text.repair_sentence_breaks = true;
+        config.text.collapse_restarts = true;
+        let processor =
+            super::TextProcessor::new_for_config(&config.text, config.text_language(), &config);
+        for s in [
+            "And so my fellow Americans ask not what your country can do for you, ask what you can do for your country.",
+            "However, due to the slow communication channels, styles in the West could lag behind by 25 to 30 years.",
+            "开饭时间早上9点至下午5点。",
+            "うちの中学は弁当制で持っていきない場合は50円の学校販売のパンを買う。",
+        ] {
+            assert_eq!(processor.process(s), s);
+        }
+    }
 }
