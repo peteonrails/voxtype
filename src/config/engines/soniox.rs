@@ -3,6 +3,17 @@
 use serde::{Deserialize, Serialize};
 
 use super::super::default_true;
+use super::credentials::KeySpec;
+
+/// Shared API key resolver spec for Soniox. `[soniox] api_key` in config.toml
+/// still works when set; this lets `voxtype keys set soniox` save to
+/// `$XDG_CONFIG_HOME/voxtype/keys/soniox` just like every other cloud provider.
+pub const SONIOX_KEY: KeySpec = KeySpec {
+    provider: "Soniox",
+    section: "soniox",
+    env_vars: &["VOXTYPE_SONIOX_API_KEY", "SONIOX_API_KEY"],
+    credential: None,
+};
 
 /// Region names accepted by `[soniox] region`, in the order Soniox's
 /// data-residency docs list them. A project is pinned to one region and its

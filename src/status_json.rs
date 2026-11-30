@@ -107,6 +107,19 @@ impl IdleNote {
 /// than what config.toml alone says.
 pub const DICTATION_STATUS_FILE: &str = "dictation_status.json";
 
+/// Status of one dictation side (Local or Cloud) for the switch, tray and Basics.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct SideStatus {
+    /// Human-readable label for the side's engine/provider (e.g. "Parakeet",
+    /// "ElevenLabs", "Groq"), or empty when no engine is configured on that side.
+    pub label: String,
+    /// Whether this side can dictate right now.
+    pub ready: bool,
+    /// Shared Option B state word when not ready ("Needs a key", "Key rejected",
+    /// "Not downloaded", "Needs another build", "Not set up"), or `None` when ready.
+    pub problem: Option<String>,
+}
+
 /// The `dictation` object of extended status: which source plain
 /// dictation uses and the engine of each setup.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -132,13 +145,19 @@ pub struct DictationStatus {
     /// remote Whisper a server, a local engine its model.
     #[serde(default = "ready_by_default")]
     pub ready: bool,
-    /// Why it cannot, in a few words ("no API key"); `null` when ready.
+    /// Why it cannot, in a few words ("Needs a key"); `null` when ready.
     #[serde(default)]
     pub problem: Option<String>,
     /// Reported by the running daemon (true), or worked out from the
     /// config file because no daemon is running (false).
     #[serde(default)]
     pub live: bool,
+    /// Per-side status for the Local setup (`{label, ready, problem}`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local: Option<SideStatus>,
+    /// Per-side status for the Cloud setup (`{label, ready, problem}`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cloud: Option<SideStatus>,
 }
 
 impl DictationStatus {
@@ -153,6 +172,8 @@ impl DictationStatus {
         };
         let cloud_configured = config.setup_configured(DictationSource::Cloud);
         let problem = crate::first_run::dictation_problem(config);
+        let local = crate::first_run::side_status(config, DictationSource::Local);
+        let cloud = crate::first_run::side_status(config, DictationSource::Cloud);
         Self {
             source: config.dictation_source().name().to_string(),
             engine: engine.name().to_string(),
@@ -168,6 +189,8 @@ impl DictationStatus {
             ready: problem.is_none(),
             problem,
             live: false,
+            local: Some(local),
+            cloud: Some(cloud),
         }
     }
 
@@ -887,8 +910,17 @@ mod tests {
                 fell_back: false,
                 needs_choice: false,
                 ready: false,
-                problem: Some("no API key".into()),
+                problem: Some("Needs a key".into()),
                 live: false,
+                local: Some(crate::first_run::side_status(
+                    &config,
+                    config::DictationSource::Local
+                )),
+                cloud: Some(SideStatus {
+                    label: "Soniox".into(),
+                    ready: false,
+                    problem: Some("Needs a key".into()),
+                }),
             }
         );
         let ext = ExtendedStatusInfo {
@@ -985,6 +1017,8 @@ mod tests {
             ready: true,
             problem: None,
             live: true,
+            local: None,
+            cloud: None,
         };
         let plain = |note: Option<IdleNote>| -> serde_json::Value {
             serde_json::from_str(&format_state_json_with(

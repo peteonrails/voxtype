@@ -157,6 +157,8 @@ pub enum TrayAction {
     PauseMeeting,
     /// `voxtype meeting resume`.
     ResumeMeeting,
+    /// Switch plain dictation between `"local"` and `"cloud"` (`voxtype config set dictation.source ...`).
+    SelectDictationSource(&'static str),
     /// Turn meeting mode on: `voxtype config set meeting.enabled true`,
     /// then restart the daemon.
     EnableMeetings,
@@ -179,6 +181,8 @@ impl TrayAction {
             Self::CopyLastTranscript => &["history", "copy", "--json"],
             Self::PauseHistory => &["history", "pause", "--json"],
             Self::ResumeHistory => &["history", "resume", "--json"],
+            Self::SelectDictationSource("local") => &["config", "set", "dictation.source", "local"],
+            Self::SelectDictationSource("cloud") => &["config", "set", "dictation.source", "cloud"],
             _ => return None,
         })
     }
@@ -251,6 +255,8 @@ struct VoxtypeTray {
     /// Cloud)", or "Not ready (Soniox Cloud: no API key)". See
     /// [`crate::status_json::IdleNote`].
     source: Option<crate::status_json::IdleNote>,
+    /// Full dictation status for the Option B "Dictate with" radio group.
+    dictation: Option<crate::status_json::DictationStatus>,
 }
 
 impl VoxtypeTray {
@@ -418,6 +424,95 @@ impl VoxtypeTray {
         }
     }
 
+    /// Option B "Dictate with" radio group: `Local (<name>)` / `Cloud (<name>)`.
+    /// Clicking an unready side opens Settings instead of switching to it.
+    fn dictate_with_menu(&self) -> Option<ksni::MenuItem<Self>> {
+        let d = self.dictation.as_ref()?;
+        let format_side = |prefix: &str,
+                           side: Option<&crate::status_json::SideStatus>,
+                           fallback_engine: Option<&str>|
+         -> (String, bool) {
+            if let Some(s) = side {
+                let name = if s.label.is_empty() {
+                    String::new()
+                } else {
+                    s.label.clone()
+                };
+                if s.ready {
+                    let lbl = if name.is_empty() {
+                        prefix.to_string()
+                    } else {
+                        format!("{prefix} ({name})")
+                    };
+                    (lbl, true)
+                } else {
+                    let prob = s.problem.as_deref().unwrap_or("Not ready");
+                    let lbl = if name.is_empty() {
+                        format!("{prefix} ({prob})")
+                    } else {
+                        format!("{prefix} ({name}: {prob})")
+                    };
+                    (lbl, false)
+                }
+            } else {
+                let name = fallback_engine
+                    .and_then(|e| e.parse::<crate::config::TranscriptionEngine>().ok())
+                    .map(|e| e.info().display_name.to_string())
+                    .or_else(|| fallback_engine.map(str::to_string))
+                    .unwrap_or_default();
+                let lbl = if name.is_empty() {
+                    format!("{prefix} (Not set up)")
+                } else {
+                    format!("{prefix} ({name})")
+                };
+                (lbl, !name.is_empty())
+            }
+        };
+
+        let (local_label, local_ready) =
+            format_side("Local", d.local.as_ref(), d.local_engine.as_deref());
+        let (cloud_label, cloud_ready) =
+            format_side("Cloud", d.cloud.as_ref(), d.cloud_engine.as_deref());
+        let selected = if d.source == "cloud" && !d.fell_back {
+            1
+        } else {
+            0
+        };
+        Some(
+            SubMenu {
+                label: "Dictate with".into(),
+                submenu: vec![RadioGroup {
+                    selected,
+                    select: Box::new(move |this: &mut Self, idx| {
+                        let (side, ready) = if idx == 1 {
+                            ("cloud", cloud_ready)
+                        } else {
+                            ("local", local_ready)
+                        };
+                        if ready {
+                            (this.actions)(TrayAction::SelectDictationSource(side));
+                        } else {
+                            (this.actions)(TrayAction::OpenSettings);
+                        }
+                    }),
+                    options: vec![
+                        RadioItem {
+                            label: local_label,
+                            ..Default::default()
+                        },
+                        RadioItem {
+                            label: cloud_label,
+                            ..Default::default()
+                        },
+                    ],
+                }
+                .into()],
+                ..Default::default()
+            }
+            .into(),
+        )
+    }
+
     fn language_menu(&self) -> ksni::MenuItem<Self> {
         let menu = self
             .language
@@ -571,13 +666,16 @@ impl Tray for VoxtypeTray {
     // Hosts use ItemIsMenu to show the native menu. Legacy Activate is harmless.
     fn activate(&mut self, _x: i32, _y: i32) {}
     fn menu(&self) -> Vec<ksni::MenuItem<Self>> {
-        let mut menu: Vec<ksni::MenuItem<Self>> = vec![
-            StandardItem {
-                label: format!("Voxtype: {}", self.status_text()),
-                enabled: false,
-                ..Default::default()
-            }
-            .into(),
+        let mut menu: Vec<ksni::MenuItem<Self>> = vec![StandardItem {
+            label: format!("Voxtype: {}", self.status_text()),
+            enabled: false,
+            ..Default::default()
+        }
+        .into()];
+        if let Some(dictate_with) = self.dictate_with_menu() {
+            menu.push(dictate_with);
+        }
+        menu.push(
             StandardItem {
                 label: "Settings...".into(),
                 icon_name: "preferences-system-symbolic".into(),
@@ -585,7 +683,7 @@ impl Tray for VoxtypeTray {
                 ..Default::default()
             }
             .into(),
-        ];
+        );
         menu.extend(self.upgrade_items());
         menu.push(
             StandardItem {
@@ -801,6 +899,7 @@ fn spawn_inner(
             starting: None,
             start_clicked: Some(start_tx),
             source: source_rx.borrow_and_update().clone(),
+            dictation: None,
         };
         let start = tray.assume_sni_available(true).spawn();
         // Bounded, cancellable startup. D-Bus must never hold dictation startup hostage.
@@ -824,6 +923,9 @@ fn spawn_inner(
                 tray.set_meeting(meeting);
                 tray.history = history;
                 tray.source = source;
+                tray.dictation = crate::status_json::DictationStatus::read_live(
+                    &crate::config::Config::runtime_dir(),
+                );
             })
             .await;
         // The state channel alone decides the tray's lifetime; upgrade senders
@@ -891,7 +993,19 @@ fn spawn_inner(
                 changed = source_rx.changed(), if source_open => {
                     if changed.is_err() { source_open = false; continue; }
                     let source = source_rx.borrow_and_update().clone();
-                    if handle.0.update(|tray| tray.source = source).await.is_none() { break; }
+                    if handle
+                        .0
+                        .update(|tray| {
+                            tray.source = source;
+                            tray.dictation = crate::status_json::DictationStatus::read_live(
+                                &crate::config::Config::runtime_dir(),
+                            );
+                        })
+                        .await
+                        .is_none()
+                    {
+                        break;
+                    }
                 }
             }
         }
@@ -1825,6 +1939,7 @@ mod tests {
             starting: None,
             start_clicked: None,
             source: None,
+            dictation: None,
         };
         let ksni::MenuItem::SubMenu(menu) = tray.language_menu() else {
             panic!("submenu missing")
@@ -1851,6 +1966,7 @@ mod tests {
             starting: None,
             start_clicked: None,
             source: None,
+            dictation: None,
         };
         assert!(tray.menu().iter().any(|item| matches!(item,
             ksni::MenuItem::SubMenu(menu) if menu.label.starts_with("Language"))));
@@ -1868,6 +1984,7 @@ mod tests {
             starting: None,
             start_clicked: None,
             source: None,
+            dictation: None,
         };
         let menu = tray.menu();
         let items: Vec<_> = menu
@@ -1914,6 +2031,7 @@ mod tests {
             starting: None,
             start_clicked: None,
             source: None,
+            dictation: None,
         };
         let idle = tray.icon_pixmap();
         tray.state = TrayState::Recording;
@@ -1960,6 +2078,7 @@ mod tests {
             starting: None,
             start_clicked: None,
             source: None,
+            dictation: None,
         }
     }
 
@@ -2236,6 +2355,7 @@ mod tests {
             starting: None,
             start_clicked: None,
             source: None,
+            dictation: None,
         };
         assert!(t.icon_name().is_empty());
     }
@@ -2253,6 +2373,7 @@ mod tests {
             starting: None,
             start_clicked: None,
             source: None,
+            dictation: None,
         };
         assert!(t.attention_icon_name().is_empty());
     }
@@ -2316,6 +2437,7 @@ mod tests {
             starting: None,
             start_clicked: None,
             source: None,
+            dictation: None,
         }
     }
 
@@ -2633,7 +2755,63 @@ mod tests {
             ready: true,
             problem: None,
             live: true,
+            local: None,
+            cloud: None,
         }
+    }
+
+    #[test]
+    fn dictate_with_radio_group_switches_ready_sides_and_opens_settings_when_unready() {
+        assert_eq!(
+            TrayAction::SelectDictationSource("cloud").cli_args(),
+            Some(&["config", "set", "dictation.source", "cloud"][..])
+        );
+        assert_eq!(
+            TrayAction::SelectDictationSource("local").cli_args(),
+            Some(&["config", "set", "dictation.source", "local"][..])
+        );
+
+        let recorded = Arc::new(Mutex::new(Vec::new()));
+        let mut tray = tray_with(UpgradeMenu::default(), Arc::clone(&recorded));
+        let mut d = dictation("local", "parakeet", false);
+        d.local = Some(crate::status_json::SideStatus {
+            label: "Parakeet".into(),
+            ready: true,
+            problem: None,
+        });
+        d.cloud = Some(crate::status_json::SideStatus {
+            label: "ElevenLabs".into(),
+            ready: false,
+            problem: Some("Needs a key".into()),
+        });
+        tray.dictation = Some(d);
+
+        let items = tray.menu();
+        let sub = items
+            .into_iter()
+            .find_map(|item| match item {
+                ksni::MenuItem::SubMenu(s) if s.label == "Dictate with" => Some(s),
+                _ => None,
+            })
+            .expect("Dictate with submenu present");
+        let group = match sub.submenu.into_iter().next().unwrap() {
+            ksni::MenuItem::RadioGroup(g) => g,
+            _ => panic!("expected RadioGroup"),
+        };
+        assert_eq!(group.selected, 0);
+        assert_eq!(group.options[0].label, "Local (Parakeet)");
+        assert_eq!(group.options[1].label, "Cloud (ElevenLabs: Needs a key)");
+
+        // Clicking ready Local writes dictation.source=local; clicking unready Cloud opens Settings.
+        (group.select)(&mut tray, 0);
+        (group.select)(&mut tray, 1);
+        assert_eq!(
+            *recorded.lock().unwrap(),
+            vec![
+                TrayAction::SelectDictationSource("local"),
+                TrayAction::OpenSettings
+            ]
+        );
     }
 
     #[test]

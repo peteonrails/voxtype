@@ -229,10 +229,16 @@ impl SonioxTranscriber {
         let api_key = config
             .api_key
             .clone()
-            .or_else(|| std::env::var("SONIOX_API_KEY").ok())
+            .filter(|k| !k.trim().is_empty())
+            .or_else(|| {
+                crate::config::SONIOX_KEY
+                    .resolve(None)
+                    .ok()
+                    .map(|k| k.expose().to_string())
+            })
             .ok_or_else(|| {
                 TranscribeError::ConfigError(
-                    "Soniox API key required: set [soniox] api_key or SONIOX_API_KEY".into(),
+                    "Soniox API key required: set [soniox] api_key, SONIOX_API_KEY, or run `voxtype keys set soniox`".into(),
                 )
             })?;
 

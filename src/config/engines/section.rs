@@ -218,7 +218,7 @@ impl TranscriptionEngine {
                 language_key: Some("soniox.language_hints"),
                 unconfigured_model: "soniox (not configured)",
                 always_plain_text: false,
-                key: None,
+                key: Some(&super::soniox::SONIOX_KEY),
             },
             TranscriptionEngine::Deepgram => &EngineInfo {
                 display_name: "Deepgram",

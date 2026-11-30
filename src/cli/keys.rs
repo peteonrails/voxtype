@@ -22,14 +22,36 @@ pub enum KeysAction {
         printf '%s' \"$KEY\" | voxtype keys set deepgram\n  \
         voxtype keys set elevenlabs < ~/Downloads/key.txt")]
     Set {
-        /// Engine whose key to save (`voxtype keys status` lists them)
+        /// Engine or preset whose key to save (`voxtype keys status` lists them)
         engine: String,
+        /// Machine-readable output
+        #[arg(long)]
+        json: bool,
     },
 
-    /// Remove the key file `keys set` wrote for an engine
+    /// Remove the key file `keys set` wrote for an engine or preset
     Remove {
-        /// Engine whose key file to remove
+        /// Engine or preset whose key file to remove
         engine: String,
+        /// Machine-readable output
+        #[arg(long)]
+        json: bool,
+    },
+
+    /// Test a provider or preset's API key with a short silent clip
+    #[command(long_about = "\
+        Test a provider or preset's API key with a short silent clip\n\n\
+        Sends a brief silent audio clip to the configured provider or preset \
+        endpoint so an invalid key or wrong region (such as Soniox) is caught \
+        immediately. Never prints or logs the key.\n\n\
+        Exit codes: 0 when the provider accepts the key, 2 when the key is \
+        missing or rejected, 1 for network or provider errors.")]
+    Check {
+        /// Engine or preset to check
+        engine: String,
+        /// Machine-readable output
+        #[arg(long)]
+        json: bool,
     },
 
     /// Show where each cloud engine's API key comes from, never the key
