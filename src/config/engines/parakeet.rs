@@ -91,6 +91,15 @@ pub struct ParakeetConfig {
     /// `UnifiedStreamingConfig::right_context_secs`.
     #[serde(default = "default_streaming_right_context_secs")]
     pub streaming_right_context_secs: f32,
+
+    /// Longest pause, in seconds, the live stream decodes; the rest of a
+    /// longer pause is left out of the audio it is fed. After a pause as
+    /// long as the left context, the stream has nothing but silence to
+    /// decide the next words from, and drops the first word or two after
+    /// it. Held under the left context. 0 keeps every pause. Default: 0
+    /// (off).
+    #[serde(default = "default_streaming_max_pause_secs")]
+    pub streaming_max_pause_secs: f32,
 }
 
 fn default_gguf_backend() -> String {
@@ -120,6 +129,10 @@ fn default_streaming_right_context_secs() -> f32 {
     0.5
 }
 
+fn default_streaming_max_pause_secs() -> f32 {
+    0.0
+}
+
 impl Default for ParakeetConfig {
     fn default() -> Self {
         Self {
@@ -134,6 +147,7 @@ impl Default for ParakeetConfig {
             streaming_chunk_secs: default_streaming_chunk_secs(),
             streaming_left_context_secs: default_streaming_left_context_secs(),
             streaming_right_context_secs: default_streaming_right_context_secs(),
+            streaming_max_pause_secs: default_streaming_max_pause_secs(),
         }
     }
 }

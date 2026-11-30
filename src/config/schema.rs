@@ -2309,6 +2309,17 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
     .for_engine("parakeet")
     .gated("parakeet"),
     spec(
+        "parakeet.streaming_max_pause_secs",
+        "parakeet",
+        "streaming_max_pause_secs",
+        KeyType::Float { min: 0.0, max: 60.0 },
+        "Advanced",
+        "Streaming pause limit",
+        "Longest pause the live stream decodes; the rest of a longer pause is left out, so the words after it keep their context. 0 keeps every pause.",
+    )
+    .for_engine("parakeet")
+    .gated("parakeet"),
+    spec(
         "streaming.interval_secs",
         "streaming",
         "interval_secs",
@@ -3649,6 +3660,7 @@ pub fn resolve(key: &str, cfg: &Config) -> Option<Json> {
         "parakeet.streaming_chunk_secs" => json!(pk().streaming_chunk_secs),
         "parakeet.streaming_left_context_secs" => json!(pk().streaming_left_context_secs),
         "parakeet.streaming_right_context_secs" => json!(pk().streaming_right_context_secs),
+        "parakeet.streaming_max_pause_secs" => f32_json(pk().streaming_max_pause_secs),
         "streaming.interval_secs" => json!(cfg.streaming.unwrap_or_default().interval_secs),
         "streaming.max_buffer_secs" => json!(cfg.streaming.unwrap_or_default().max_buffer_secs),
         "streaming.min_speech_rms" => json!(cfg.streaming.unwrap_or_default().min_speech_rms),
