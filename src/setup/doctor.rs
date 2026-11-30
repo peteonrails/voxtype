@@ -20,7 +20,35 @@ use serde::Serialize;
 use crate::config::{Config, OutputMode, TranscriptionEngine, VadBackend, WhisperMode};
 use crate::model_catalog::{self, ModelHealth};
 
+use super::distro::{install_command, Distro, Package};
 use super::{DisplayServer, OutputChainStatus};
+
+/// `notify-send`.
+const LIBNOTIFY: Package = Package {
+    arch: "libnotify",
+    debian: "libnotify-bin",
+    fedora: "libnotify",
+    suse: "libnotify-tools",
+    other: "libnotify",
+};
+
+/// `pactl` and `parec`, for meeting loopback capture.
+const PULSE_UTILS: Package = Package {
+    arch: "libpulse",
+    debian: "pulseaudio-utils",
+    fedora: "pulseaudio-utils",
+    suse: "pulseaudio-utils",
+    other: "pulseaudio-utils",
+};
+
+/// `libvulkan.so.1`.
+const VULKAN_LOADER: Package = Package {
+    arch: "vulkan-icd-loader",
+    debian: "libvulkan1",
+    fedora: "vulkan-loader",
+    suse: "libvulkan1",
+    other: "the Vulkan loader",
+};
 
 /// How bad a check result is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
@@ -594,16 +622,22 @@ pub fn lard_check(config: &Config, problem: Option<&super::lard::Problem>) -> Op
 }
 
 /// Can the configured output mode deliver text?
-pub fn output_check(status: &OutputChainStatus, config: &Config) -> Check {
+pub fn output_check(status: &OutputChainStatus, config: &Config, distro: Option<Distro>) -> Check {
     const ID: &str = "output.method";
     let primary = super::configured_primary_method(status, &config.output);
 
     let install_hint = match status.display_server {
-        DisplayServer::Wayland => {
-            "Install wtype: sudo pacman -S wtype (or eitype: cargo install eitype)"
+        DisplayServer::Wayland => format!(
+            "Install wtype: {} (or eitype: cargo install eitype)",
+            install_command(distro, &Package::same("wtype"))
+        ),
+        DisplayServer::MacOS => {
+            "Grant Accessibility permission to voxtype in System Settings".to_string()
         }
-        DisplayServer::MacOS => "Grant Accessibility permission to voxtype in System Settings",
-        _ => "Install dotool, or ydotool and start ydotoold: sudo pacman -S ydotool",
+        _ => format!(
+            "Install dotool, or ydotool and start ydotoold: {}",
+            install_command(distro, &Package::same("ydotool"))
+        ),
     };
 
     match primary.as_deref() {
@@ -730,13 +764,17 @@ pub fn input_access_check(hotkey_enabled: bool, total: usize, readable: usize) -
 }
 
 /// Desktop notifications are how the daemon reports problems.
-pub fn notification_check(notify_send: bool, server: Option<bool>) -> Check {
+pub fn notification_check(
+    notify_send: bool,
+    server: Option<bool>,
+    distro: Option<Distro>,
+) -> Check {
     const ID: &str = "notifications";
     if !notify_send {
         return Check::warn(
             ID,
             "notify-send not found: voxtype cannot show desktop notifications, including error alerts",
-            "Install libnotify (Arch: sudo pacman -S libnotify, Debian/Ubuntu: sudo apt install libnotify-bin)",
+            format!("Install libnotify: {}", install_command(distro, &LIBNOTIFY)),
         );
     }
     match server {
@@ -828,7 +866,11 @@ pub fn osd_check(config: &Config, probe: &dyn crate::osd::frontend::OsdProbe) ->
 }
 
 /// Meeting mode captures the loopback with `parec` and finds it with `pactl`.
-pub fn meeting_check(config: &Config, has_tool: impl Fn(&str) -> bool) -> Option<Check> {
+pub fn meeting_check(
+    config: &Config,
+    has_tool: impl Fn(&str) -> bool,
+    distro: Option<Distro>,
+) -> Option<Check> {
     const ID: &str = "meeting.loopback";
     if !config.meeting.enabled {
         return None;
@@ -854,8 +896,11 @@ pub fn meeting_check(config: &Config, has_tool: impl Fn(&str) -> bool) -> Option
                 "Meeting mode: {} not found, so remote participants will not be recorded",
                 missing.join(" and ")
             ),
-            "Install PulseAudio utilities (Arch: sudo pacman -S libpulse, Debian/Ubuntu: sudo apt install pulseaudio-utils), \
-             or set [meeting.audio] loopback_device = \"disabled\"",
+            format!(
+                "Install the PulseAudio utilities ({}), \
+                 or set [meeting.audio] loopback_device = \"disabled\"",
+                install_command(distro, &PULSE_UTILS)
+            ),
         )
     })
 }
@@ -1072,6 +1117,7 @@ pub fn gpu_check(
     engine: TranscriptionEngine,
     provider_missing: Option<Vec<String>>,
     vulkan_ok: bool,
+    distro: Option<Distro>,
 ) -> Option<Check> {
     const ID: &str = "gpu.runtime";
     let variant = variant?;
@@ -1085,8 +1131,11 @@ pub fn gpu_check(
             Check::error(
                 ID,
                 "GPU (Vulkan) backend selected but libvulkan.so.1 cannot be loaded",
-                "Install the Vulkan loader and your GPU's driver (Arch: sudo pacman -S vulkan-icd-loader, \
-                 Debian/Ubuntu: sudo apt install libvulkan1), or switch to CPU: sudo voxtype setup gpu --disable",
+                format!(
+                    "Install the Vulkan loader and your GPU's driver ({}), \
+                     or switch to CPU: sudo voxtype setup gpu --disable",
+                    install_command(distro, &VULKAN_LOADER)
+                ),
             )
         });
     }
@@ -1439,6 +1488,7 @@ fn env_set(key: &str) -> bool {
 /// Run the checks for `scope`. `config_path` is the `--config` file, if one
 /// was given, so the config-file check looks at the file actually in use.
 pub async fn run(config: &Config, config_path: Option<&Path>, scope: Scope) -> Report {
+    let distro = Distro::current();
     let mut checks = Vec::new();
     let models_dir = Config::models_dir();
     let linux = cfg!(target_os = "linux");
@@ -1500,6 +1550,7 @@ pub async fn run(config: &Config, config_path: Option<&Path>, scope: Scope) -> R
                 config.engine,
                 provider_missing,
                 vulkan_ok,
+                distro,
             ));
         }
     }
@@ -1574,7 +1625,7 @@ pub async fn run(config: &Config, config_path: Option<&Path>, scope: Scope) -> R
             Scope::Full => super::detect_output_chain().await,
             Scope::Startup => super::detect_output_chain_quick(),
         };
-        checks.push(output_check(&status, config));
+        checks.push(output_check(&status, config, distro));
     }
 
     // At startup the evdev listener reports its own failure (and exits), so
@@ -1587,12 +1638,12 @@ pub async fn run(config: &Config, config_path: Option<&Path>, scope: Scope) -> R
             .then(|| command_stdout("busctl", &["--user", "list", "--no-legend", "--no-pager"]))
             .flatten()
             .map(|s| parse_busctl_has_notifications(&s));
-        checks.push(notification_check(on_path("notify-send"), server));
+        checks.push(notification_check(on_path("notify-send"), server, distro));
     }
 
     checks.extend(osd_check(config, &crate::osd::frontend::SystemProbe));
     if linux {
-        checks.extend(meeting_check(config, on_path));
+        checks.extend(meeting_check(config, on_path, distro));
     }
     if scope == Scope::Full && linux {
         let config = config.clone();
@@ -2628,7 +2679,7 @@ mod tests {
     #[test]
     fn output_check_errors_when_nothing_can_type() {
         let config = Config::default();
-        let check = output_check(&chain(DisplayServer::Wayland, &[]), &config);
+        let check = output_check(&chain(DisplayServer::Wayland, &[]), &config, None);
         assert_eq!(check.severity, Severity::Error);
         assert!(check.fix.unwrap().contains("wtype"));
     }
@@ -2636,14 +2687,14 @@ mod tests {
     #[test]
     fn output_check_warns_on_clipboard_only() {
         let config = Config::default();
-        let check = output_check(&chain(DisplayServer::Wayland, &["wl-copy"]), &config);
+        let check = output_check(&chain(DisplayServer::Wayland, &["wl-copy"]), &config, None);
         assert_eq!(check.severity, Severity::Warn);
     }
 
     #[test]
     fn output_check_ok_with_wtype() {
         let config = Config::default();
-        let check = output_check(&chain(DisplayServer::Wayland, &["wtype"]), &config);
+        let check = output_check(&chain(DisplayServer::Wayland, &["wtype"]), &config, None);
         assert_eq!(check.severity, Severity::Ok);
         assert!(check.message.contains("wtype"));
     }
@@ -2698,13 +2749,19 @@ mod tests {
 
     #[test]
     fn notification_checks() {
-        assert_eq!(notification_check(false, None).severity, Severity::Warn);
         assert_eq!(
-            notification_check(true, Some(false)).severity,
+            notification_check(false, None, None).severity,
             Severity::Warn
         );
-        assert_eq!(notification_check(true, Some(true)).severity, Severity::Ok);
-        assert_eq!(notification_check(true, None).severity, Severity::Ok);
+        assert_eq!(
+            notification_check(true, Some(false), None).severity,
+            Severity::Warn
+        );
+        assert_eq!(
+            notification_check(true, Some(true), None).severity,
+            Severity::Ok
+        );
+        assert_eq!(notification_check(true, None, None).severity, Severity::Ok);
     }
 
     #[test]
@@ -2828,19 +2885,19 @@ mod tests {
     #[test]
     fn meeting_check_needs_pulse_tools_for_loopback() {
         let mut config = Config::default();
-        assert!(meeting_check(&config, |_| false).is_none());
+        assert!(meeting_check(&config, |_| false, None).is_none());
         config.meeting.enabled = true;
         config.meeting.audio.loopback_device = "auto".into();
-        let check = meeting_check(&config, |t| t == "parec").unwrap();
+        let check = meeting_check(&config, |t| t == "parec", None).unwrap();
         assert_eq!(check.severity, Severity::Warn);
         assert!(check.message.contains("pactl"));
         assert_eq!(
-            meeting_check(&config, |_| true).unwrap().severity,
+            meeting_check(&config, |_| true, None).unwrap().severity,
             Severity::Ok
         );
         config.meeting.audio.loopback_device = "disabled".into();
         assert_eq!(
-            meeting_check(&config, |_| false).unwrap().severity,
+            meeting_check(&config, |_| false, None).unwrap().severity,
             Severity::Ok
         );
     }
@@ -2875,24 +2932,86 @@ mod tests {
     }
 
     #[test]
+    fn install_fixes_name_this_distros_package_manager() {
+        let config = Config::default();
+        let fedora = Some(Distro::Fedora);
+
+        let fix = |check: Check| check.fix.unwrap();
+        let x11 = fix(output_check(
+            &chain(DisplayServer::X11, &[]),
+            &config,
+            fedora,
+        ));
+        assert!(x11.contains("sudo dnf install ydotool"), "{x11}");
+        assert!(!x11.contains("pacman"), "{x11}");
+        let wayland = fix(output_check(
+            &chain(DisplayServer::Wayland, &[]),
+            &config,
+            fedora,
+        ));
+        assert!(wayland.contains("sudo dnf install wtype"), "{wayland}");
+
+        let notify = fix(notification_check(false, None, Some(Distro::Debian)));
+        assert!(
+            notify.contains("sudo apt install libnotify-bin"),
+            "{notify}"
+        );
+
+        let mut meeting = Config::default();
+        meeting.meeting.enabled = true;
+        meeting.meeting.audio.loopback_device = "auto".into();
+        let pulse = fix(meeting_check(&meeting, |_| false, fedora).unwrap());
+        assert!(
+            pulse.contains("sudo dnf install pulseaudio-utils"),
+            "{pulse}"
+        );
+
+        let vulkan = fix(gpu_check(
+            Some("voxtype-vulkan"),
+            TranscriptionEngine::Whisper,
+            None,
+            false,
+            fedora,
+        )
+        .unwrap());
+        assert!(
+            vulkan.contains("sudo dnf install vulkan-loader"),
+            "{vulkan}"
+        );
+    }
+
+    #[test]
+    fn install_fixes_stay_neutral_on_an_unknown_distro() {
+        let check = output_check(&chain(DisplayServer::X11, &[]), &Config::default(), None);
+        let fix = check.fix.unwrap();
+        assert!(
+            fix.contains("install ydotool with your package manager"),
+            "{fix}"
+        );
+        assert!(!fix.contains("sudo"), "{fix}");
+    }
+
+    #[test]
     fn gpu_check_reports_missing_provider_libs() {
         let check = gpu_check(
             Some("voxtype-onnx-migraphx"),
             TranscriptionEngine::Parakeet,
             Some(vec!["libmigraphx_c.so.3".into()]),
             false,
+            None,
         )
         .unwrap();
         assert_eq!(check.severity, Severity::Error);
         assert!(check.fix.unwrap().contains("migraphx"));
 
-        assert!(gpu_check(None, TranscriptionEngine::Whisper, None, false).is_none());
+        assert!(gpu_check(None, TranscriptionEngine::Whisper, None, false, None).is_none());
         assert_eq!(
             gpu_check(
                 Some("voxtype-vulkan"),
                 TranscriptionEngine::Whisper,
                 None,
-                false
+                false,
+                None
             )
             .unwrap()
             .severity,
@@ -2903,7 +3022,8 @@ mod tests {
                 Some("voxtype-vulkan"),
                 TranscriptionEngine::Whisper,
                 None,
-                true
+                true,
+                None
             )
             .unwrap()
             .severity,
@@ -2914,7 +3034,8 @@ mod tests {
             Some("voxtype-avx2"),
             TranscriptionEngine::Whisper,
             None,
-            true
+            true,
+            None
         )
         .is_none());
     }

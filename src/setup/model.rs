@@ -1851,7 +1851,13 @@ fn curl_download(url: &str, dest: &Path) -> anyhow::Result<std::path::PathBuf> {
         }
         Err(e) => {
             print_failure(&format!("Failed to run curl: {}", e));
-            print_info("Please ensure curl is installed (e.g., 'sudo pacman -S curl')");
+            print_info(&format!(
+                "Please ensure curl is installed ({})",
+                super::distro::install_command(
+                    super::distro::Distro::current(),
+                    &super::distro::Package::same("curl")
+                )
+            ));
             anyhow::bail!("curl not available: {}", e)
         }
     }
