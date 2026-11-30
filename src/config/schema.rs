@@ -1247,6 +1247,15 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         "When a streaming engine's text reaches the output. live types each segment as you speak, without post-processing. on_stop transcribes live but types nothing until you stop, then post-processes and outputs the whole transcript once.",
     ),
     spec(
+        "output.streaming_final_pass",
+        "output",
+        "streaming_final_pass",
+        KeyType::Bool,
+        "Output",
+        "Streaming final pass",
+        "With streaming_commit on_stop, transcribe the whole recording again on stop with the engine's batch mode and output that instead of the streamed text, which is kept if the pass fails.",
+    ),
+    spec(
         "output.auto_submit",
         "output",
         "auto_submit",
@@ -3516,6 +3525,7 @@ pub fn resolve(key: &str, cfg: &Config) -> Option<Json> {
         "output.fallback_to_clipboard" => json!(cfg.output.fallback_to_clipboard),
         "output.keep_undelivered_text" => json!(cfg.output.keep_undelivered_text),
         "output.streaming_commit" => json!(cfg.output.streaming_commit),
+        "output.streaming_final_pass" => json!(cfg.output.streaming_final_pass),
         "output.auto_submit" => json!(cfg.output.auto_submit),
         "output.shift_enter_newlines" => json!(cfg.output.shift_enter_newlines),
         "output.pre_type_delay_ms" => json!(cfg.output.pre_type_delay_ms),

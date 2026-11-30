@@ -1087,6 +1087,14 @@ streaming_commit = "on_stop"
 
 Also available as `--streaming-commit on_stop`, `VOXTYPE_STREAMING_COMMIT=on_stop` or `voxtype config set output.streaming_commit on_stop`.
 
+With `on_stop`, `streaming_final_pass = true` also transcribes the whole recording again when you stop, with the same engine's batch mode, and delivers that instead of the streamed transcript. The batch pass hears every word with the audio around it, so it is usually more accurate, most of all at the end of the recording. It adds its decode time to the wait after you stop. If it fails, the streamed transcript is delivered.
+
+```toml
+[output]
+streaming_commit = "on_stop"
+streaming_final_pass = true
+```
+
 ### Streaming Recovery
 
 Voxtype retains the capture while streaming. If a backend errors before delivering the dictation or does not finish after stop, it transcribes the retained audio with the configured batch backend and sends a **Dictation Recovered** notification. The default stop deadline is 30 seconds: well above Soniox's five-second drain timeout, and long enough for a slow CPU to finish the last window of local streaming transcription.

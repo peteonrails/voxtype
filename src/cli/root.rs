@@ -137,6 +137,20 @@ pub struct Cli {
     )]
     pub streaming_commit: Option<String>,
 
+    /// With --streaming-commit on_stop: transcribe the whole recording again
+    /// on stop with the engine's batch path, and output that instead of the
+    /// streamed text (or use VOXTYPE_STREAMING_FINAL_PASS env var). Use
+    /// --streaming-final-pass=false to output the streamed text.
+    #[arg(
+        long,
+        value_name = "BOOL",
+        help_heading = "Streaming",
+        num_args = 0..=1,
+        default_missing_value = "true",
+        require_equals = true
+    )]
+    pub streaming_final_pass: Option<bool>,
+
     /// GGUF checkpoint path for the shared native engine
     #[arg(
         long,
@@ -1262,6 +1276,15 @@ mod tests {
 
         let cli = Cli::parse_from(["voxtype"]);
         assert_eq!(cli.streaming_recovery, None);
+    }
+
+    #[test]
+    fn streaming_final_pass_flag_parses() {
+        let cli = Cli::parse_from(["voxtype", "--streaming-final-pass"]);
+        assert_eq!(cli.streaming_final_pass, Some(true));
+        let cli = Cli::parse_from(["voxtype", "--streaming-final-pass=false"]);
+        assert_eq!(cli.streaming_final_pass, Some(false));
+        assert_eq!(Cli::parse_from(["voxtype"]).streaming_final_pass, None);
     }
 
     #[test]

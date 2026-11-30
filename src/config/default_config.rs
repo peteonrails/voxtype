@@ -249,6 +249,11 @@ fallback_to_clipboard = true
 # output mode).
 # streaming_commit = "live"
 
+# With streaming_commit = "on_stop": on stop, transcribe the whole recording
+# again with the engine's batch mode and output that instead of the streamed
+# text (kept if the pass fails). More accurate, and slower to arrive.
+# streaming_final_pass = false
+
 # Custom driver order for type mode (optional)
 # Default order: wtype -> dotool -> ydotool -> clipboard
 # Customize to prefer a specific driver or change the fallback order.

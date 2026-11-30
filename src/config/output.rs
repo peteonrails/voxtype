@@ -40,6 +40,15 @@ pub struct OutputConfig {
     #[serde(default)]
     pub streaming_commit: StreamingCommit,
 
+    /// With `streaming_commit = "on_stop"`: when the recording stops,
+    /// transcribe the whole recording again with the active engine's batch
+    /// path and deliver that instead of the streamed transcript. The batch
+    /// pass sees the audio on both sides of every word, where the stream
+    /// decided each word from a few seconds before it. The streamed
+    /// transcript is kept if the pass fails or returns nothing.
+    #[serde(default)]
+    pub streaming_final_pass: bool,
+
     /// Custom driver order for type mode (overrides default: wtype -> dotool -> ydotool -> clipboard)
     /// Specify which drivers to try and in what order.
     /// Example: ["ydotool", "wtype"] to prefer ydotool over wtype
@@ -220,6 +229,7 @@ impl Default for OutputConfig {
             fallback_to_clipboard: true,
             keep_undelivered_text: true,
             streaming_commit: StreamingCommit::Live,
+            streaming_final_pass: false,
             driver_order: None,
             notification: NotificationConfig::default(),
             type_delay_ms: 0,

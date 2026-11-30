@@ -257,6 +257,32 @@ fn cleanup_stale_lockfile(lock_path: &std::path::Path) -> bool {
     false
 }
 
+/// `[output] streaming_final_pass`: transcribe a buffered streaming
+/// session's whole recording with the engine's batch path, which sees the
+/// audio on both sides of every word. The streamed transcript is returned
+/// instead when the pass fails or finds no words.
+fn final_pass(transcriber: &dyn Transcriber, samples: &[f32], streamed: String) -> String {
+    let started = std::time::Instant::now();
+    match transcriber.transcribe(samples) {
+        Ok(text) if !text.trim().is_empty() => {
+            tracing::info!(
+                "Final pass: {:.1}s transcribed again in {}ms",
+                samples.len() as f32 / 16_000.0,
+                started.elapsed().as_millis()
+            );
+            text
+        }
+        Ok(_) => {
+            tracing::warn!("Final pass found no words; keeping the streamed transcript");
+            streamed
+        }
+        Err(error) => {
+            tracing::warn!("Final pass failed ({error}); keeping the streamed transcript");
+            streamed
+        }
+    }
+}
+
 /// Take the single-instance lock in `runtime_dir`, recovering a stale one
 /// left by a daemon that crashed.
 ///
@@ -2940,7 +2966,7 @@ impl Daemon {
             if file_output_path.is_none() && streaming_chain.is_none() && !held.trim().is_empty() {
                 *streaming_session = None;
                 *streaming_chain = None;
-                self.deliver_buffered_streaming_text(state, held);
+                self.deliver_buffered_streaming_text(state, held, samples);
                 return;
             }
         }
@@ -3087,14 +3113,33 @@ impl Daemon {
     /// the typing surface) through the ordinary batch result path: text
     /// processing, post-processing, history and the output chain, exactly
     /// like a batch dictation.
-    fn deliver_buffered_streaming_text(&mut self, state: &mut State, text: String) {
+    ///
+    /// With `[output] streaming_final_pass` a buffered session's recording
+    /// is first transcribed again by the same engine's batch path (see
+    /// [`final_pass`]), and the held text is the fallback.
+    fn deliver_buffered_streaming_text(
+        &mut self,
+        state: &mut State,
+        text: String,
+        samples: Vec<f32>,
+    ) {
         tracing::info!("Delivering buffered streaming text through normal output");
         *state = State::Transcribing { audio: Vec::new() };
         self.update_state("transcribing");
         // The engine that produced the text stays in `active_transcriber`:
         // the result handler records its measured facts in history, as
         // end_streaming does for a session that typed.
-        self.transcription_task = Some(tokio::task::spawn_blocking(move || Ok(text)));
+        let batch = (self.config.output.streaming_commit == crate::config::StreamingCommit::OnStop
+            && self.config.output.streaming_final_pass
+            && !samples.is_empty())
+        .then(|| self.active_transcriber.clone())
+        .flatten();
+        self.transcription_task = Some(tokio::task::spawn_blocking(move || {
+            Ok(match batch {
+                Some(transcriber) => final_pass(transcriber.as_ref(), &samples, text),
+                None => text,
+            })
+        }));
     }
 
     /// Recover a streaming dictation that failed before it typed anything:
@@ -10874,12 +10919,24 @@ while True:
         }
 
         fn daemon(config: Config, outputs: &Outputs) -> Daemon {
+            daemon_with(
+                config,
+                outputs,
+                Arc::new(FakeStreamingTranscriber {
+                    mode: FakeStreamingMode::NeverEndsAfterStop,
+                    recovered_text: "unused",
+                    batch_calls: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+                }),
+            )
+        }
+
+        fn daemon_with(
+            config: Config,
+            outputs: &Outputs,
+            transcriber: Arc<dyn Transcriber>,
+        ) -> Daemon {
             let mut daemon = Daemon::new(config, None);
-            daemon.transcriber_preloaded = Some(Arc::new(FakeStreamingTranscriber {
-                mode: FakeStreamingMode::NeverEndsAfterStop,
-                recovered_text: "unused",
-                batch_calls: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
-            }));
+            daemon.transcriber_preloaded = Some(transcriber);
             daemon.history_test_capture = Some(Box::new(FakeCapture(Some(recovery_samples()))));
             daemon.history_test_streaming_chain = Some(outputs.live.chain());
             daemon.history_test_output_chain = Some(outputs.delivered.chain());
@@ -11168,6 +11225,113 @@ while True:
             );
             assert_eq!(outputs.live.all(), Vec::<String>::new());
             assert_eq!(outputs.delivered.all(), Vec::<String>::new());
+        }
+
+        /// A streaming engine whose batch path fails.
+        struct FailingBatch(FakeStreamingTranscriber);
+
+        impl Transcriber for FailingBatch {
+            fn transcribe(&self, _samples: &[f32]) -> TranscriptionResult {
+                Err(crate::error::TranscribeError::InferenceFailed(
+                    "planned failure".into(),
+                ))
+            }
+
+            fn as_streaming(&self) -> Option<&dyn crate::transcribe::StreamingTranscriber> {
+                Some(&self.0)
+            }
+        }
+
+        fn engine(
+            batch_text: &'static str,
+            calls: &Arc<std::sync::atomic::AtomicUsize>,
+        ) -> FakeStreamingTranscriber {
+            FakeStreamingTranscriber {
+                mode: FakeStreamingMode::NeverEndsAfterStop,
+                recovered_text: batch_text,
+                batch_calls: calls.clone(),
+            }
+        }
+
+        /// One buffered session that streams "Hello word. I use vox" and
+        /// stops; what the batch result path delivered.
+        async fn deliver_with(final_pass: bool, transcriber: Arc<dyn Transcriber>) -> Vec<String> {
+            let mut config = config(true);
+            config.output.streaming_final_pass = final_pass;
+            let outputs = Outputs::default();
+            let mut daemon = daemon_with(config, &outputs, transcriber);
+            let mut s = Session::start(&mut daemon).await;
+            s.event(&mut daemon, final_("Hello word.")).await;
+            s.event(&mut daemon, partial(" I use vox")).await;
+            s.stop(&mut daemon).await;
+            s.end(&mut daemon).await;
+            assert_eq!(outputs.live.all(), Vec::<String>::new());
+            outputs.delivered.all()
+        }
+
+        /// `[output] streaming_final_pass`: the recording the capture kept
+        /// is transcribed once more by the engine's batch path, and that
+        /// text, not the streamed one, goes through text processing and
+        /// post-processing. Off, the batch path is never called.
+        #[tokio::test]
+        async fn the_final_pass_replaces_the_streamed_transcript() {
+            if !in_scratch_runtime("the_final_pass_replaces_the_streamed_transcript") {
+                return;
+            }
+            let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let batch = "Hello world. I use vox type.";
+            assert_eq!(
+                deliver_with(true, Arc::new(engine(batch, &calls))).await,
+                vec!["POST:Hello world. I use voxtype.".to_string()]
+            );
+            assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+            assert_eq!(
+                deliver_with(false, Arc::new(engine(batch, &calls))).await,
+                vec!["POST:Hello word. I use vox".to_string()]
+            );
+            assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        }
+
+        /// A final pass that fails, or finds no words, delivers the
+        /// streamed transcript instead.
+        #[tokio::test]
+        async fn a_failed_or_empty_final_pass_keeps_the_streamed_transcript() {
+            if !in_scratch_runtime("a_failed_or_empty_final_pass_keeps_the_streamed_transcript") {
+                return;
+            }
+            let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let streamed = vec!["POST:Hello word. I use vox".to_string()];
+            assert_eq!(
+                deliver_with(true, Arc::new(FailingBatch(engine("unused", &calls)))).await,
+                streamed
+            );
+            assert_eq!(
+                deliver_with(true, Arc::new(engine(" ", &calls))).await,
+                streamed
+            );
+            assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        }
+
+        /// The final pass belongs to `on_stop`: a live session whose text
+        /// arrived after the stop disowned its typing surface delivers that
+        /// text without one.
+        #[tokio::test]
+        async fn the_final_pass_is_only_for_on_stop_sessions() {
+            if !in_scratch_runtime("the_final_pass_is_only_for_on_stop_sessions") {
+                return;
+            }
+            let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let mut config = config(false);
+            config.output.streaming_final_pass = true;
+            let outputs = Outputs::default();
+            let mut daemon = daemon_with(config, &outputs, Arc::new(engine("batch", &calls)));
+            let mut s = Session::start(&mut daemon).await;
+            s.stop(&mut daemon).await;
+            s.event(&mut daemon, final_("late words")).await;
+            s.end(&mut daemon).await;
+            assert_eq!(outputs.delivered.all(), vec!["POST:late words".to_string()]);
+            assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
         }
 
         /// The startup warning that post-processing does not run while
