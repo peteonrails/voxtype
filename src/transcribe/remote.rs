@@ -128,51 +128,87 @@ fn resolve_api_key_with_source(
     effective_endpoint: Option<&str>,
     env: &impl Fn(&str) -> Option<String>,
 ) -> Result<Option<(String, String)>, TranscribeError> {
-    let resolved = if let Some(key) = set(&config.remote_api_key) {
-        Some((key.to_string(), "[whisper] remote_api_key".to_string()))
-    } else if let Some(key) = env("VOXTYPE_WHISPER_API_KEY")
+    let inline_key = set(&config.remote_api_key);
+    let generic_env_key = env("VOXTYPE_WHISPER_API_KEY")
         .map(|v| v.trim().to_string())
-        .filter(|v| !v.is_empty())
-    {
-        Some((
-            key,
-            "environment variable VOXTYPE_WHISPER_API_KEY".to_string(),
-        ))
-    } else {
-        let key_file = set(&config.remote_api_key_file);
-        match preset {
-            None => match key_file {
-                None => None,
-                Some(file) => {
-                    let path = crate::llm::expand_home(file);
-                    let key = crate::llm::read_key(&path).map_err(|e| {
-                        TranscribeError::ConfigError(format!("remote_api_key_file: {}", e))
-                    })?;
-                    Some((key, format!("key file {}", path.display())))
-                }
-            },
-            Some(p) => {
-                let origin_ok =
-                    effective_endpoint.is_none_or(|ep| same_https_origin(ep, p.endpoint));
-                if !origin_ok {
-                    if let Some(file) = key_file {
-                        let path = match file.strip_prefix("~/") {
-                            Some(rest) => {
-                                home_dir(env).map_or_else(|| PathBuf::from(file), |h| h.join(rest))
-                            }
-                            None => PathBuf::from(file),
-                        };
-                        Some(read_key_file(p, &path, "key file")?)
-                    } else {
-                        let ep = effective_endpoint.unwrap_or("(custom)");
-                        return Err(TranscribeError::ConfigError(format!(
-                            "{}'s automatic API key lookup is disabled because remote_endpoint \
-                             ({}) overrides {}. Unset remote_endpoint to send audio to {}, or \
-                             configure remote_api_key_file / VOXTYPE_WHISPER_API_KEY explicitly \
-                             for that endpoint.",
-                            p.name, ep, p.endpoint, p.name
-                        )));
+        .filter(|v| !v.is_empty());
+    let key_file = set(&config.remote_api_key_file);
+
+    let resolved = match preset {
+        None => {
+            if let Some(key) = inline_key {
+                Some((key.to_string(), "[whisper] remote_api_key".to_string()))
+            } else if let Some(key) = generic_env_key {
+                Some((
+                    key,
+                    "environment variable VOXTYPE_WHISPER_API_KEY".to_string(),
+                ))
+            } else {
+                match key_file {
+                    None => None,
+                    Some(file) => {
+                        let path = crate::llm::expand_home(file);
+                        let key = crate::llm::read_key(&path).map_err(|e| {
+                            TranscribeError::ConfigError(format!("remote_api_key_file: {}", e))
+                        })?;
+                        Some((key, format!("key file {}", path.display())))
                     }
+                }
+            }
+        }
+        Some(p) => {
+            let origin_ok = effective_endpoint.is_none_or(|ep| same_https_origin(ep, p.endpoint));
+            if !origin_ok {
+                // Deliberate custom proxy endpoint: block automatic provider
+                // keys (never leak Groq/OpenAI keys to another host), while
+                // allowing explicit proxy credentials.
+                if let Some(key) = inline_key {
+                    Some((key.to_string(), "[whisper] remote_api_key".to_string()))
+                } else if let Some(key) = generic_env_key {
+                    Some((
+                        key,
+                        "environment variable VOXTYPE_WHISPER_API_KEY".to_string(),
+                    ))
+                } else if let Some(file) = key_file {
+                    let path = match file.strip_prefix("~/") {
+                        Some(rest) => {
+                            home_dir(env).map_or_else(|| PathBuf::from(file), |h| h.join(rest))
+                        }
+                        None => PathBuf::from(file),
+                    };
+                    Some(read_key_file(p, &path, "key file")?)
+                } else {
+                    let ep = effective_endpoint.unwrap_or("(custom)");
+                    return Err(TranscribeError::ConfigError(format!(
+                        "{}'s automatic API key lookup is disabled because remote_endpoint \
+                         ({}) overrides {}. Unset remote_endpoint to send audio to {}, or \
+                         configure remote_api_key_file / VOXTYPE_WHISPER_API_KEY explicitly \
+                         for that endpoint.",
+                        p.name, ep, p.endpoint, p.name
+                    )));
+                }
+            } else {
+                // Built-in preset origin: never silently forward an unscoped
+                // persistent `[whisper] remote_api_key` left over from another
+                // server or provider. An explicit per-session `VOXTYPE_WHISPER_API_KEY`
+                // override still works.
+                if inline_key.is_some() {
+                    return Err(TranscribeError::ConfigError(format!(
+                        "Refusing to send unscoped [whisper] remote_api_key to {} ({}). Use {} \
+                         or ~/.config/voxtype/keys/{} for {}, and unset remote_api_key (or set \
+                         remote_endpoint if you intend a custom proxy).",
+                        p.name,
+                        p.endpoint,
+                        p.api_key_env(),
+                        p.id,
+                        p.name,
+                    )));
+                }
+                if let Some(key) = generic_env_key {
+                    Some((
+                        key,
+                        "environment variable VOXTYPE_WHISPER_API_KEY".to_string(),
+                    ))
                 } else {
                     Some(preset_key(p, key_file, env)?)
                 }
@@ -211,7 +247,8 @@ fn preset_key_status_with(
     p: &'static RemoteProvider,
     env: &impl Fn(&str) -> Option<String>,
 ) -> Result<String, String> {
-    match resolve_api_key_with_source(config, Some(p), Some(p.endpoint), env) {
+    let effective = set(&config.remote_endpoint).unwrap_or(p.endpoint);
+    match resolve_api_key_with_source(config, Some(p), Some(effective), env) {
         Ok(Some((_, source))) => Ok(source),
         Ok(None) => Err(format!("{} needs an API key", p.name)),
         Err(e) => Err(match e {
@@ -2206,18 +2243,40 @@ mod tests {
         }
     }
 
-    /// `remote_api_key` belongs to the remote setup, not to one preset, so
-    /// it counts for every preset: that is the key each would send.
+    /// Unscoped `remote_api_key` is refused on a built-in preset origin so
+    /// switching presets cannot leak an old server's key, while a deliberate
+    /// custom proxy endpoint may use it.
     #[test]
-    fn preset_key_status_reports_an_explicit_remote_key() {
+    fn preset_key_status_refuses_unscoped_generic_key_on_preset_origin() {
         let whisper = WhisperConfig {
             remote_api_key: Some("sk-secret".to_string()),
             ..Default::default()
         };
         let p = remote_provider("together").unwrap();
+        let err = preset_key_status_with(&whisper, p, &no_env).unwrap_err();
+        assert!(err.contains("Refusing to send unscoped"), "{err}");
+        assert!(!err.contains("sk-secret"), "{err}");
+
+        // With a deliberate custom proxy endpoint, the explicit key is accepted
+        // and JSON status matches the daemon.
+        let mut proxy = whisper.clone();
+        proxy.remote_endpoint = Some("https://proxy.example.com/v1".to_string());
         assert_eq!(
-            preset_key_status_with(&whisper, p, &no_env).unwrap(),
+            preset_key_status_with(&proxy, p, &no_env).unwrap(),
             "[whisper] remote_api_key"
+        );
+
+        // With a custom endpoint and only a provider env key, JSON status also
+        // rejects it (matching the daemon).
+        let custom_only = WhisperConfig {
+            remote_endpoint: Some("https://proxy.example.com/v1".to_string()),
+            ..Default::default()
+        };
+        let env = |name: &str| (name == "TOGETHER_API_KEY").then(|| "tg-key".to_string());
+        let err = preset_key_status_with(&custom_only, p, &env).unwrap_err();
+        assert!(
+            err.contains("automatic API key lookup is disabled"),
+            "{err}"
         );
     }
 
@@ -2227,15 +2286,18 @@ mod tests {
         let err = RemoteTranscriber::with_env(&preset_config("groq"), env).unwrap_err();
         assert!(err.to_string().contains("HTTP header"), "{err}");
 
-        // Explicit preset keys must also be validated at startup.
+        // Explicit proxy keys must also be validated at startup.
         let mut explicit = preset_config("groq");
+        explicit.remote_endpoint = Some("https://proxy.example.com/v1".to_string());
         explicit.remote_api_key = Some("gsk\nbad".to_string());
         let err = RemoteTranscriber::with_env(&explicit, no_env).unwrap_err();
         assert!(err.to_string().contains("HTTP header"), "{err}");
 
         let env_generic =
             |name: &str| (name == "VOXTYPE_WHISPER_API_KEY").then(|| "gsk\r\nbad".to_string());
-        let err = RemoteTranscriber::with_env(&preset_config("groq"), env_generic).unwrap_err();
+        let mut proxy_env = preset_config("groq");
+        proxy_env.remote_endpoint = Some("https://proxy.example.com/v1".to_string());
+        let err = RemoteTranscriber::with_env(&proxy_env, env_generic).unwrap_err();
         assert!(err.to_string().contains("HTTP header"), "{err}");
     }
 
