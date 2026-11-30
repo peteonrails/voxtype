@@ -19,10 +19,16 @@
 //! This mirrors the shared resolver for cloud engine keys and moves onto it
 //! once that lands.
 
+use std::env::VarError;
 use std::fmt;
+use std::fs::OpenOptions;
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
 use sha2::{Digest, Sha256};
+
+/// Maximum size for an API key file (64 KiB).
+const MAX_KEY_FILE_BYTES: u64 = 64 * 1024;
 
 /// The variable holding the key itself.
 pub const KEY_ENV: &str = "VOXTYPE_LOCAL_API_KEY";
@@ -103,6 +109,8 @@ impl fmt::Debug for ApiKey {
 /// Why a configured key cannot be used. Never contains the key.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum KeyError {
+    #[error("local API key in environment variable {var} is not valid UTF-8")]
+    EnvNotUnicode { var: &'static str },
     #[error("local API key file {} cannot be read: {reason}", path.display())]
     File { path: PathBuf, reason: String },
     #[error(
@@ -114,7 +122,7 @@ pub enum KeyError {
 
 /// The key, `None` when none is configured (auth off).
 pub fn resolve(key_file: Option<&str>) -> Result<Option<ApiKey>, KeyError> {
-    resolve_with(key_file, |var| std::env::var(var).ok())
+    resolve_with_env(key_file, |var| std::env::var(var))
 }
 
 /// [`resolve`] with the environment supplied, so tests need not touch the
@@ -123,6 +131,15 @@ pub fn resolve(key_file: Option<&str>) -> Result<Option<ApiKey>, KeyError> {
 pub fn resolve_with(
     key_file: Option<&str>,
     env: impl Fn(&str) -> Option<String>,
+) -> Result<Option<ApiKey>, KeyError> {
+    resolve_with_env(key_file, |var| env(var).ok_or(VarError::NotPresent))
+}
+
+/// Like [`resolve_with`], preserving [`VarError::NotUnicode`] so a malformed
+/// environment variable fails rather than silently falling through.
+pub fn resolve_with_env(
+    key_file: Option<&str>,
+    env: impl Fn(&str) -> Result<String, VarError>,
 ) -> Result<Option<ApiKey>, KeyError> {
     let Some(key) = find(key_file, &env)? else {
         return Ok(None);
@@ -135,30 +152,78 @@ pub fn resolve_with(
 
 fn find(
     key_file: Option<&str>,
-    env: &impl Fn(&str) -> Option<String>,
+    env: &impl Fn(&str) -> Result<String, VarError>,
 ) -> Result<Option<ApiKey>, KeyError> {
-    if let Some(value) = env(KEY_ENV) {
-        let key = value.trim();
-        if !key.is_empty() {
-            return Ok(Some(ApiKey::new(key, KeySource::Env(KEY_ENV))));
+    match env(KEY_ENV) {
+        Ok(value) => {
+            let key = value.trim();
+            if !key.is_empty() {
+                return Ok(Some(ApiKey::new(key, KeySource::Env(KEY_ENV))));
+            }
         }
+        Err(VarError::NotPresent) => {}
+        Err(VarError::NotUnicode(_)) => return Err(KeyError::EnvNotUnicode { var: KEY_ENV }),
     }
-    if let Some(path) = configured_path(key_file, env) {
+    let env_opt = |var: &str| env(var).ok();
+    if let Some(path) = configured_path(key_file, &env_opt) {
         return read_file(path.clone(), KeySource::File(path)).map(Some);
     }
-    if let Some(path) = credential_path(env).filter(|path| path.exists()) {
-        return read_file(path.clone(), KeySource::Credential(path)).map(Some);
+    if let Some(path) = credential_path(&env_opt) {
+        if let Some(key) = read_optional_file(path.clone(), KeySource::Credential(path))? {
+            return Ok(Some(key));
+        }
     }
-    if let Some(path) = default_path(env).filter(|path| path.exists()) {
-        return read_file(path.clone(), KeySource::Default(path)).map(Some);
+    if let Some(path) = default_path(&env_opt) {
+        if let Some(key) = read_optional_file(path.clone(), KeySource::Default(path))? {
+            return Ok(Some(key));
+        }
     }
     Ok(None)
 }
 
-fn read_file(path: PathBuf, source: KeySource) -> Result<ApiKey, KeyError> {
-    let text = std::fs::read_to_string(&path).map_err(|e| KeyError::File {
+fn open_key_file(path: &Path) -> io::Result<std::fs::File> {
+    let mut opts = OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_NONBLOCK);
+    }
+    opts.open(path)
+}
+
+fn read_open_file(
+    mut file: std::fs::File,
+    path: PathBuf,
+    source: KeySource,
+) -> Result<ApiKey, KeyError> {
+    let meta = file.metadata().map_err(|e| KeyError::File {
         path: path.clone(),
         reason: e.kind().to_string(),
+    })?;
+    if !meta.is_file() {
+        return Err(KeyError::File {
+            path,
+            reason: "not a regular file".into(),
+        });
+    }
+    let mut buf = Vec::new();
+    file.by_ref()
+        .take(MAX_KEY_FILE_BYTES + 1)
+        .read_to_end(&mut buf)
+        .map_err(|e| KeyError::File {
+            path: path.clone(),
+            reason: e.kind().to_string(),
+        })?;
+    if buf.len() as u64 > MAX_KEY_FILE_BYTES {
+        return Err(KeyError::File {
+            path,
+            reason: "the file is too large".into(),
+        });
+    }
+    let text = String::from_utf8(buf).map_err(|_| KeyError::File {
+        path: path.clone(),
+        reason: "the file is not valid UTF-8".into(),
     })?;
     let key = text.trim();
     if key.is_empty() {
@@ -168,6 +233,28 @@ fn read_file(path: PathBuf, source: KeySource) -> Result<ApiKey, KeyError> {
         });
     }
     Ok(ApiKey::new(key, source))
+}
+
+fn read_file(path: PathBuf, source: KeySource) -> Result<ApiKey, KeyError> {
+    let file = open_key_file(&path).map_err(|e| KeyError::File {
+        path: path.clone(),
+        reason: e.kind().to_string(),
+    })?;
+    read_open_file(file, path, source)
+}
+
+/// Open an optional key file (credential or default path). Only `NotFound`
+/// means absent; permission errors, directories, FIFOs, and oversized/empty
+/// files surface as errors rather than silently turning auth off.
+fn read_optional_file(path: PathBuf, source: KeySource) -> Result<Option<ApiKey>, KeyError> {
+    match open_key_file(&path) {
+        Ok(file) => read_open_file(file, path, source).map(Some),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(KeyError::File {
+            path,
+            reason: e.kind().to_string(),
+        }),
+    }
 }
 
 fn configured_path(
@@ -312,6 +399,70 @@ mod tests {
         assert!(!key.matches("s3cret "));
         assert!(!key.matches(""));
         assert!(!format!("{key:?}").contains("s3cret"));
+    }
+
+    #[test]
+    fn non_unicode_env_var_is_an_error_not_fallback() {
+        let dir = tempfile::tempdir().unwrap();
+        let keys = dir.path().join("voxtype/keys");
+        std::fs::create_dir_all(&keys).unwrap();
+        std::fs::write(keys.join("local-api"), "default-key\n").unwrap();
+        let xdg = dir.path().display().to_string();
+        let err = resolve_with_env(None, |var| match var {
+            KEY_ENV => Err(VarError::NotUnicode(std::ffi::OsString::from("bad"))),
+            "XDG_CONFIG_HOME" => Ok(xdg.clone()),
+            _ => Err(VarError::NotPresent),
+        })
+        .unwrap_err();
+        assert_eq!(err, KeyError::EnvNotUnicode { var: KEY_ENV });
+    }
+
+    #[test]
+    fn non_regular_or_oversized_default_key_file_is_an_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let keys = dir.path().join("voxtype/keys");
+        let default_path = keys.join("local-api");
+        // Directory at default key path -> error, not auth off.
+        std::fs::create_dir_all(&default_path).unwrap();
+        let env = env_of(&[("XDG_CONFIG_HOME", dir.path().display().to_string())]);
+        assert!(matches!(
+            resolve_with(None, &env),
+            Err(KeyError::File { .. })
+        ));
+
+        // Oversized default key file -> error, not auth off.
+        std::fs::remove_dir(&default_path).unwrap();
+        std::fs::write(
+            &default_path,
+            vec![b'a'; (MAX_KEY_FILE_BYTES + 10) as usize],
+        )
+        .unwrap();
+        assert!(matches!(
+            resolve_with(None, &env),
+            Err(KeyError::File { .. })
+        ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unreadable_default_key_dir_is_an_error_not_auth_off() {
+        use std::os::unix::fs::PermissionsExt;
+        // Skip if running as root (mode 0o000 is still readable by root).
+        if unsafe { libc::geteuid() } == 0 {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let keys = dir.path().join("voxtype/keys");
+        std::fs::create_dir_all(&keys).unwrap();
+        std::fs::write(keys.join("local-api"), "secret-key\n").unwrap();
+        std::fs::set_permissions(&keys, std::fs::Permissions::from_mode(0o000)).unwrap();
+
+        let env = env_of(&[("XDG_CONFIG_HOME", dir.path().display().to_string())]);
+        let result = resolve_with(None, &env);
+
+        // Restore permissions so tempdir cleanup succeeds.
+        let _ = std::fs::set_permissions(&keys, std::fs::Permissions::from_mode(0o700));
+        assert!(matches!(result, Err(KeyError::File { .. })));
     }
 
     #[test]

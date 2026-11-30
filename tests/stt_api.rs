@@ -599,6 +599,47 @@ async fn engine_failures_are_server_errors() {
 }
 
 #[tokio::test]
+async fn client_disconnect_during_engine_panic_still_invalidates_backend() {
+    let gate = Arc::new(Gate::default());
+    let (server, _) = start(FakeEngine {
+        panic: true,
+        gate: Some(Arc::clone(&gate)),
+        ..FakeEngine::saying("x")
+    })
+    .await;
+
+    // Start a request and drop the client future once the engine is mid-flight.
+    let url = server.url("/v1/audio/transcriptions");
+    let form = audio_form(wav(1.0, 16_000));
+    let client_task = tokio::spawn(async move {
+        let _ = reqwest::Client::new()
+            .post(url)
+            .multipart(form)
+            .send()
+            .await;
+    });
+    wait_for(|| gate.arrived.load(Ordering::SeqCst) == 1).await;
+    client_task.abort();
+    let _ = client_task.await;
+    // Give Hyper a moment to observe the closed socket and drop the handler future.
+    tokio::time::sleep(Duration::from_millis(50)).await;
+
+    // Release the panicking engine; the detached watcher must still call engine_panicked().
+    gate.open();
+    wait_for(|| server.backend.panics.load(Ordering::SeqCst) == 1).await;
+}
+
+#[tokio::test]
+async fn prompt_with_nul_byte_is_rejected() {
+    let (server, _) = start(FakeEngine::saying("ok")).await;
+    let form = audio_form(wav(1.0, 16_000)).text("prompt", "hello\0world");
+    let (status, error) = error_of(post(&server, form).await).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(error["param"], "prompt");
+    assert_eq!(error["code"], "invalid_value");
+}
+
+#[tokio::test]
 async fn a_model_that_cannot_load_is_503() {
     let mut config = voxtype::Config::default();
     config.whisper.model = "/nonexistent/voxtype-test-model.bin".into();
