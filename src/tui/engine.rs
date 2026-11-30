@@ -73,6 +73,8 @@ pub struct AllFields {
     pub w_on_demand_loading: bool,
     pub w_gpu_isolation: bool,
     /// Only relevant when mode = "remote".
+    /// `remote_provider` preset id, or `None` for a custom endpoint.
+    pub w_remote_provider: Option<String>,
     pub w_remote_endpoint: Option<String>,
     pub w_remote_api_key: Option<String>,
     pub w_remote_model: Option<String>,
@@ -172,6 +174,7 @@ pub enum FieldId {
     WFlashAttention,
     WOnDemandLoading,
     WGpuIsolation,
+    WRemoteProvider,
     WRemoteEndpoint,
     WRemoteApiKey,
     WRemoteModel,
@@ -312,6 +315,7 @@ fn rows_for_engine_with_mode(engine: &str, whisper_mode: &str) -> Vec<FieldId> {
             ]);
             if whisper_mode == "remote" {
                 rows.extend_from_slice(&[
+                    FieldId::WRemoteProvider,
                     FieldId::WRemoteEndpoint,
                     FieldId::WRemoteApiKey,
                     FieldId::WRemoteModel,
@@ -409,6 +413,7 @@ impl EngineState {
             w_flash_attention: ed.get_bool("whisper", "flash_attention").unwrap_or(false),
             w_on_demand_loading: ed.get_bool("whisper", "on_demand_loading").unwrap_or(false),
             w_gpu_isolation: ed.get_bool("whisper", "gpu_isolation").unwrap_or(false),
+            w_remote_provider: ed.get_string("whisper", "remote_provider"),
             w_remote_endpoint: ed.get_string("whisper", "remote_endpoint"),
             w_remote_api_key: ed.get_string("whisper", "remote_api_key"),
             w_remote_model: ed.get_string("whisper", "remote_model"),
@@ -721,6 +726,10 @@ impl EngineState {
         ed.set_bool("whisper", "flash_attention", f.w_flash_attention);
         ed.set_bool("whisper", "on_demand_loading", f.w_on_demand_loading);
         ed.set_bool("whisper", "gpu_isolation", f.w_gpu_isolation);
+        match &f.w_remote_provider {
+            Some(v) if !v.is_empty() => ed.set_string("whisper", "remote_provider", v),
+            _ => ed.unset("whisper", "remote_provider"),
+        }
         match &f.w_remote_endpoint {
             Some(v) if !v.is_empty() => ed.set_string("whisper", "remote_endpoint", v),
             _ => ed.unset("whisper", "remote_endpoint"),
@@ -1086,6 +1095,9 @@ impl EngineState {
             FieldId::WFlashAttention => f.w_flash_attention = !f.w_flash_attention,
             FieldId::WOnDemandLoading => f.w_on_demand_loading = !f.w_on_demand_loading,
             FieldId::WGpuIsolation => f.w_gpu_isolation = !f.w_gpu_isolation,
+            FieldId::WRemoteProvider => {
+                f.w_remote_provider = cycle_remote_provider(f.w_remote_provider.as_deref(), delta)
+            }
             FieldId::WRemoteEndpoint | FieldId::WRemoteApiKey | FieldId::WRemoteModel => {
                 self.start_edit_if_text_field();
                 return;
@@ -1285,6 +1297,50 @@ fn model_present_on_disk(engine: &str, name: &str) -> bool {
     crate::model_catalog::model_installed(engine, name)
 }
 
+/// Step through "custom" (no preset) and every remote provider preset.
+fn cycle_remote_provider(current: Option<&str>, delta: i32) -> Option<String> {
+    let mut choices = vec![""];
+    choices.extend_from_slice(crate::config::REMOTE_PROVIDER_IDS);
+    let next = cycle_str(&choices, current.unwrap_or(""), delta);
+    (!next.is_empty()).then_some(next)
+}
+
+fn remote_provider_guidance(current: Option<&str>) -> Vec<Line<'static>> {
+    let mut lines = vec![
+        heading("Whisper · remote provider"),
+        Line::from(""),
+        Line::from(
+            "Pick a hosted provider to fill in its endpoint, model and API key \
+             variable, or leave it on custom and set the remote endpoint yourself. \
+             Anything you set below overrides the preset.",
+        ),
+        Line::from(""),
+    ];
+    match current.and_then(crate::config::remote_provider) {
+        Some(p) => {
+            lines.push(Line::from(format!("Endpoint: {}", p.endpoint)));
+            lines.push(Line::from(format!("Model: {}", p.model)));
+            lines.push(Line::from(format!(
+                "API key: save it in ~/.config/voxtype/keys/{}, or set {} or \
+                 VOXTYPE_{}_API_KEY for the voxtype service. Leave the API key \
+                 row below unset so the key stays out of config.toml.",
+                p.id,
+                p.api_key_env(),
+                p.id.to_ascii_uppercase()
+            )));
+            lines.push(Line::from(format!("Docs: {}", p.docs_url)));
+        }
+        None => lines.push(Line::from(
+            "custom: voxtype sends audio to the remote endpoint below.",
+        )),
+    }
+    lines.push(Line::from(""));
+    lines.push(Line::from(
+        "Your audio is sent to the provider you pick and billed to your account there.",
+    ));
+    lines
+}
+
 fn cycle_str(choices: &[&'static str], current: &str, delta: i32) -> String {
     if choices.is_empty() {
         return current.to_string();
@@ -1435,6 +1491,15 @@ fn field_label_value(state: &EngineState, fid: FieldId) -> (&'static str, String
             yesno(f.w_on_demand_loading),
         ),
         FieldId::WGpuIsolation => ("Whisper · GPU isolation", yesno(f.w_gpu_isolation)),
+        FieldId::WRemoteProvider => (
+            "Whisper · remote provider",
+            match f.w_remote_provider.as_deref() {
+                None | Some("") => "custom (remote endpoint below)".to_string(),
+                Some(id) => crate::config::remote_provider(id)
+                    .map(|p| p.name.to_string())
+                    .unwrap_or_else(|| format!("{id} (unknown)")),
+            },
+        ),
         FieldId::WRemoteEndpoint => (
             "Whisper · remote endpoint",
             match state.editing.as_ref() {
@@ -2207,6 +2272,7 @@ fn field_guidance(state: &EngineState) -> Vec<Line<'_>> {
         ],
         FieldId::OvOnDemandLoading => on_demand_guidance("OpenVINO"),
 
+        FieldId::WRemoteProvider => remote_provider_guidance(f.w_remote_provider.as_deref()),
         FieldId::WRemoteEndpoint => vec![
             heading("Whisper · remote endpoint"),
             Line::from(""),
@@ -2630,6 +2696,34 @@ mod tests {
         // Already on cli: still shown, so the row can display and leave it.
         assert_eq!(mode_choices("cli", false), ["local", "remote", "cli"]);
         assert_eq!(cycle_str(&mode_choices("cli", false), "cli", 1), "local");
+    }
+
+    #[test]
+    fn remote_provider_cycles_through_custom_and_every_preset() {
+        assert_eq!(cycle_remote_provider(None, 1).as_deref(), Some("groq"));
+        assert_eq!(cycle_remote_provider(Some("groq"), -1), None);
+        assert_eq!(cycle_remote_provider(None, -1).as_deref(), Some("mistral"));
+        let rows = rows_for_engine_with_mode("whisper", "remote");
+        assert!(rows.contains(&FieldId::WRemoteProvider));
+        assert!(!rows_for_engine_with_mode("whisper", "local").contains(&FieldId::WRemoteProvider));
+    }
+
+    #[test]
+    fn remote_provider_round_trips_and_custom_unsets_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(
+            &path,
+            "engine = \"whisper\"\n[whisper]\nmode = \"remote\"\nremote_provider = \"groq\"\n",
+        )
+        .unwrap();
+        let mut ed = ConfigEditor::load_from_path(path.clone()).unwrap();
+        let mut state = EngineState::from_editor(&ed);
+        assert_eq!(state.fields.w_remote_provider.as_deref(), Some("groq"));
+        state.fields.w_remote_provider = None;
+        state.save_to_editor(&mut ed);
+        let saved = std::fs::read_to_string(&path).unwrap();
+        assert!(!saved.contains("remote_provider"), "{saved}");
     }
 
     #[test]

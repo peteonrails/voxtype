@@ -233,6 +233,30 @@ pub struct WhisperConfig {
     #[serde(default)]
     pub remote_send_auto_language: bool,
 
+    /// Request path appended to `remote_endpoint` (default: the OpenAI paths
+    /// `/v1/audio/transcriptions`, or `/v1/audio/translations` when translating)
+    /// Set this for servers that expose a different path, such as a stock
+    /// whisper.cpp server, which only serves `/inference`. When set, the same
+    /// path is used for transcription and translation, since servers with a
+    /// custom path generally do not split the two.
+    #[serde(default)]
+    pub remote_path: Option<String>,
+
+    /// Hosted provider preset: "groq", "openai", "together" or "mistral".
+    /// Fills in remote_endpoint, remote_model, the API key lookup and the
+    /// provider's request quirks; remote_endpoint and remote_model win when
+    /// set. Unset (the default) means no preset, which is how remote mode
+    /// always worked. Only used when mode = "remote".
+    #[serde(default)]
+    pub remote_provider: Option<String>,
+
+    /// File holding the API key for the remote server, so the key stays out
+    /// of config.toml. A leading `~/` is expanded. remote_api_key,
+    /// VOXTYPE_WHISPER_API_KEY and, with a preset, the provider's
+    /// environment variables take precedence when set.
+    #[serde(default)]
+    pub remote_api_key_file: Option<String>,
+
     // --- CLI backend settings ---
     /// Path to whisper-cli binary (optional, searches PATH if not set)
     /// Used when mode = "cli"
@@ -305,6 +329,9 @@ impl Default for WhisperConfig {
             remote_api_key: None,
             remote_timeout_secs: None,
             remote_send_auto_language: false,
+            remote_path: None,
+            remote_provider: None,
+            remote_api_key_file: None,
             whisper_cli_path: None,
         }
     }
