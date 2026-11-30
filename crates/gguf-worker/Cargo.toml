@@ -12,9 +12,11 @@
 # - Depending on voxtype from here would do the same in reverse, because voxtype
 #   links whisper-rs unconditionally.
 #
-# So voxtype never links transcribe-cpp, and this crate never links whisper-rs.
-# voxtype appears below only as a dev-dependency, for tests that check the two
-# config representations still agree; dev-dependencies never reach the binary.
+# So voxtype never links transcribe-cpp, and this crate never links whisper-rs,
+# not even in its tests: a test binary links dev-dependencies, and lld rejects
+# the duplicate ggml symbols outright. The two config representations are kept
+# in agreement through the JSON files in protocol/ instead, which both crates
+# test against.
 [package]
 name = "voxtype-gguf-worker"
 version = "1.3.0"
@@ -34,7 +36,6 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
 [dev-dependencies]
-voxtype = { path = "../..", default-features = false }
 hound = "3"
 tempfile = "3"
 

@@ -6331,7 +6331,6 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "transcribe-cpp",
- "voxtype",
 ]
 
 [[package]]
