@@ -61,7 +61,7 @@ impl VariantMismatch {
                 Hint::Switch { command },
             ) => format!(
                 "{} was built without --features {}. \
-                 Run `{}` (or open `voxtype configure` and press F2) \
+                 Run `{}` (or open `voxtype configure` and press Enter on the Build row) \
                  to switch to {}.",
                 active,
                 self.required_feature,

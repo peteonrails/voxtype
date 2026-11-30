@@ -1,15 +1,11 @@
 //! History collection and privacy settings, using the canonical file-layer form.
 use super::app::{Action, App};
-use super::common::FeedbackLevel;
+use super::common::{self, FeedbackLevel};
 use super::config_editor::{ConfigEditor, EditorError};
 use super::schema_form::{FormOptions, SchemaForm};
 use crate::config::schema;
 use crossterm::event::{KeyCode, KeyEvent};
-use ratatui::{
-    layout::Rect,
-    widgets::{Block, Borders, Paragraph},
-    Frame,
-};
+use ratatui::{layout::Rect, Frame};
 
 pub struct HistoryState {
     pub form: SchemaForm,
@@ -27,7 +23,6 @@ impl HistoryState {
         Self {
             form: SchemaForm::new(
                 FormOptions {
-                    title: "History",
                     group_title: |_| "Collection, retention and privacy".into(),
                     master: None,
                     extra_help: |key| {
@@ -49,7 +44,12 @@ impl HistoryState {
     pub fn save(&mut self) -> Action {
         match ConfigEditor::load() {
             Ok(mut editor) => self.form.save_with_editor(&mut editor),
-            Err(error) => self.form.feedback = Some((FeedbackLevel::Err, format!("load: {error}"))),
+            Err(error) => {
+                self.form.feedback = Some((
+                    FeedbackLevel::Err,
+                    format!("Couldn't read the config: {error}"),
+                ))
+            }
         }
         Action::None
     }
@@ -57,22 +57,20 @@ impl HistoryState {
     pub fn reset(&mut self) {
         match ConfigEditor::load() {
             Ok(editor) => self.form.revert(&editor),
-            Err(error) => self.form.feedback = Some((FeedbackLevel::Err, format!("load: {error}"))),
+            Err(error) => {
+                self.form.feedback = Some((
+                    FeedbackLevel::Err,
+                    format!("Couldn't read the config: {error}"),
+                ))
+            }
         }
     }
 }
 
 pub fn render(frame: &mut Frame, area: Rect, app: &App) {
-    if let Some(state) = &app.history {
-        state.form.render(frame, area);
-    } else {
-        frame.render_widget(
-            Paragraph::new(
-                "Could not load history settings. Check the config file and reopen this section.",
-            )
-            .block(Block::default().borders(Borders::ALL).title("History")),
-            area,
-        );
+    match &app.history {
+        Some(state) => state.form.render(frame, area, app),
+        None => common::render_load_error(frame, area, app),
     }
 }
 
