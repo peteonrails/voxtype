@@ -4,6 +4,7 @@
 pub enum Section {
     Basics,
     Engine,
+    Cloud,
     Hotkey,
     Audio,
     Output,
@@ -24,6 +25,7 @@ impl Section {
     pub const ALL: &'static [Section] = &[
         Section::Basics,
         Section::Engine,
+        Section::Cloud,
         Section::Hotkey,
         Section::Audio,
         Section::Vad,
@@ -42,7 +44,8 @@ impl Section {
     pub const fn label(self) -> &'static str {
         match self {
             Section::Basics => "Basics",
-            Section::Engine => "Engine",
+            Section::Engine => "Local",
+            Section::Cloud => "Cloud",
             Section::Hotkey => "Hotkey",
             Section::Audio => "Audio",
             Section::Output => "Output",
@@ -64,6 +67,7 @@ impl Section {
         match self {
             Section::Basics => 0,
             Section::Engine
+            | Section::Cloud
             | Section::Hotkey
             | Section::Audio
             | Section::Vad
@@ -78,7 +82,8 @@ impl Section {
     pub const fn summary(self) -> &'static str {
         match self {
             Section::Basics => "The settings most people change",
-            Section::Engine => "Model, language and tuning for the engine",
+            Section::Engine => "Local engine, model, language and tuning",
+            Section::Cloud => "Cloud providers and API keys",
             Section::Hotkey => "Listener, hotkey, mode, cancel key",
             Section::Audio => "Microphone, recording limit, media, sounds",
             Section::Vad => "Skipping silence before transcription",
@@ -120,7 +125,7 @@ mod tests {
                 assert_ne!(a, b);
             }
         }
-        assert_eq!(Section::ALL.len(), 14);
+        assert_eq!(Section::ALL.len(), 15);
     }
 
     #[test]

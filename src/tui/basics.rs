@@ -35,6 +35,8 @@ enum Want {
 /// One row on Basics.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Row {
+    /// Option B Dictation switch: Local (<engine>) / Cloud (<provider>).
+    Dictation,
     /// A setting owned by another page, found there by config key.
     Setting(Section, Want),
     /// The installed build can't run the configured engine.
@@ -44,8 +46,6 @@ enum Row {
 }
 
 const SETTINGS: &[(Section, Want)] = &[
-    (Section::Engine, Want::Key("engine")),
-    (Section::Engine, Want::EngineModel),
     (Section::Hotkey, Want::Key("hotkey.key")),
     (Section::Hotkey, Want::Key("hotkey.mode")),
     (Section::Output, Want::Key("output.mode")),
@@ -53,10 +53,24 @@ const SETTINGS: &[(Section, Want)] = &[
 ];
 
 fn row_list(app: &App) -> Vec<Row> {
-    let mut list: Vec<Row> = SETTINGS
-        .iter()
-        .map(|(section, want)| Row::Setting(*section, *want))
-        .collect();
+    let mut list = vec![Row::Dictation];
+    let cloud_selected = app
+        .cloud
+        .as_ref()
+        .is_some_and(|c| c.dictation_source == "cloud");
+    if cloud_selected {
+        list.push(Row::Setting(
+            Section::Cloud,
+            Want::Key("dictation.cloud_engine"),
+        ));
+    } else {
+        list.push(Row::Setting(Section::Engine, Want::EngineModel));
+    }
+    list.extend(
+        SETTINGS
+            .iter()
+            .map(|(section, want)| Row::Setting(*section, *want)),
+    );
     if app.variant_mismatch.is_some() {
         list.push(Row::FixBuild);
     }
@@ -75,6 +89,7 @@ fn current(app: &App) -> Row {
 /// "typing a value" state go to it.
 pub fn target_section(app: &App) -> Section {
     match current(app) {
+        Row::Dictation => Section::Cloud,
         Row::Setting(section, _) => section,
         Row::FixBuild | Row::Download => Section::Basics,
     }
@@ -91,7 +106,7 @@ pub fn on_problem_row(app: &App) -> bool {
                 Remediation::SwitchToVariant { target: Some(_) }
             )
         }),
-        Row::Setting(..) => false,
+        Row::Dictation | Row::Setting(..) => false,
     }
 }
 
@@ -128,6 +143,28 @@ pub fn rows(app: &App) -> Vec<FormRowSpec> {
         .map(|(i, row)| {
             let focused = i == cursor;
             match row {
+                Row::Dictation => {
+                    let (local_lbl, cloud_lbl, is_cloud) = if let Some(c) = app.cloud.as_ref() {
+                        (
+                            c.local_label(),
+                            c.selected_provider().label.to_string(),
+                            c.dictation_source == "cloud",
+                        )
+                    } else {
+                        ("Local".to_string(), "Cloud".to_string(), false)
+                    };
+                    let val = if is_cloud {
+                        format!("○ Local ({local_lbl})  ● Cloud ({cloud_lbl})")
+                    } else {
+                        format!("● Local ({local_lbl})  ○ Cloud ({cloud_lbl})")
+                    };
+                    let row = FormRowSpec::new(focused, "Dictation", val);
+                    if crate::config::schema::find_key("dictation.source").is_some() {
+                        row.key("dictation.source")
+                    } else {
+                        row
+                    }
+                }
                 Row::Setting(section, want) => {
                     let missing = if app.engine.is_some() && want == Want::EngineModel {
                         // A cloud engine has no model to pick here.
@@ -180,6 +217,10 @@ pub fn modified(app: &App, rows: &[FormRowSpec]) -> Vec<bool> {
 fn description(app: &App) -> Vec<Line<'static>> {
     let text = |s: &str| Line::from(s.to_string());
     match current(app) {
+        Row::Dictation => vec![
+            text("Where speech becomes text. Local runs on this computer; Cloud sends audio to your provider."),
+            text("A profile can use the other one from its own shortcut."),
+        ],
         Row::Setting(_, Want::Key("engine")) => {
             let mut lines = vec![text("The engine turns your speech into text.")];
             if let Some(state) = &app.engine {
@@ -335,10 +376,22 @@ pub fn handle_key(app: &mut App, key: KeyEvent) -> Action {
         }
     }
     match current(app) {
+        Row::Dictation => {
+            if matches!(
+                key.code,
+                KeyCode::Left | KeyCode::Right | KeyCode::Char(' ') | KeyCode::Enter
+            ) {
+                if let Some(c) = app.cloud.as_mut() {
+                    c.toggle_source();
+                }
+            }
+            Action::None
+        }
         Row::Setting(section, _) => {
             focus_owner(app);
             match section {
                 Section::Engine => engine::handle_key(app, key),
+                Section::Cloud => super::cloud::handle_key(app, key),
                 Section::Hotkey => hotkey::handle_key(app, key),
                 Section::Output => output_section::handle_key(app, key),
                 Section::Osd => osd_section::handle_key(app, key),

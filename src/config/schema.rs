@@ -35,7 +35,8 @@ pub const SCHEMA_VERSION: u32 = 1;
 /// Sections, in the order the TUI sidebar shows them. Used to group the
 /// human-readable `voxtype config schema` table.
 pub const SECTIONS: &[&str] = &[
-    "Engine",
+    "Local",
+    "Cloud",
     "Hotkey",
     "Audio",
     "Voice detection",
@@ -48,6 +49,18 @@ pub const SECTIONS: &[&str] = &[
     "History",
     "Advanced",
 ];
+
+/// Route legacy `"Engine"` keys into `"Local"` or `"Cloud"` for Option B.
+pub fn effective_section(spec: &KeySpec) -> &'static str {
+    if spec.section != "Engine" {
+        return spec.section;
+    }
+    if spec.key.starts_with("whisper.remote_") || spec.engine == Some("soniox") {
+        "Cloud"
+    } else {
+        "Local"
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum KeyType {
@@ -4012,11 +4025,12 @@ mod tests {
     #[test]
     fn sections_are_known() {
         for s in CONFIG_KEYS {
+            let section = effective_section(s);
             assert!(
-                SECTIONS.contains(&s.section),
+                SECTIONS.contains(&section),
                 "key '{}' has unknown section '{}'",
                 s.key,
-                s.section
+                section
             );
         }
     }
