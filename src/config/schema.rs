@@ -1657,6 +1657,15 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         "Save a transcription to a file when no output method can deliver it. The 200 most recent are kept, readable only by you.",
     ),
     spec(
+        "output.streaming_commit",
+        "output",
+        "streaming_commit",
+        closed(super::STREAMING_COMMIT_CHOICES),
+        "Output",
+        "Streaming commit",
+        "When a streaming engine's text reaches the output. live types each segment as you speak, without post-processing. on_stop transcribes live but types nothing until you stop, then post-processes and outputs the whole transcript once.",
+    ),
+    spec(
         "output.auto_submit",
         "output",
         "auto_submit",
@@ -2403,8 +2412,8 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         "streaming",
         KeyType::Bool,
         "Advanced",
-        "Streaming output",
-        "Emit text while you speak instead of after you release the key. Forces toggle activation.",
+        "Streaming transcription",
+        "Transcribe while you speak. With Live, Voxtype types as you speak. With On stop, Voxtype types the complete transcript after you stop.",
     )
     .for_engine("parakeet")
     .gated("parakeet"),
@@ -4312,6 +4321,7 @@ pub fn resolve(key: &str, cfg: &Config) -> Option<Json> {
         "output.mode" => serde_json::to_value(cfg.output.mode.clone()).ok()?,
         "output.fallback_to_clipboard" => json!(cfg.output.fallback_to_clipboard),
         "output.keep_undelivered_text" => json!(cfg.output.keep_undelivered_text),
+        "output.streaming_commit" => json!(cfg.output.streaming_commit),
         "output.auto_submit" => json!(cfg.output.auto_submit),
         "output.shift_enter_newlines" => json!(cfg.output.shift_enter_newlines),
         "output.pre_type_delay_ms" => json!(cfg.output.pre_type_delay_ms),

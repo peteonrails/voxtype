@@ -65,6 +65,10 @@ impl AdvancedState {
                 return Action::None;
             }
         };
+        self.save_with_editor(&mut ed)
+    }
+
+    fn save_with_editor(&mut self, ed: &mut ConfigEditor) -> Action {
         ed.set_bool("whisper", "eager_processing", self.eager_processing);
         match self.gpu_device {
             Some(n) if n >= 0 => ed.set_int("whisper", "gpu_device", n),
@@ -72,17 +76,6 @@ impl AdvancedState {
         }
         let was_streaming = ed.get_bool("parakeet", "streaming").unwrap_or(false);
         ed.set_bool("parakeet", "streaming", self.streaming);
-
-        // Streaming types while the key would still be held, which confuses
-        // the held-key tracking of Hyprland, Sway and River, so it needs
-        // toggle activation.
-        if self.streaming
-            && ed
-                .get_string("hotkey", "mode")
-                .is_some_and(|m| m == "push_to_talk")
-        {
-            ed.set_string("hotkey", "mode", "toggle");
-        }
 
         // Streaming needs a model that ships tokenizer.model (#423).
         let mut download = None;
@@ -97,6 +90,23 @@ impl AdvancedState {
                     download = Some(model.to_string());
                 }
             }
+        }
+
+        // Streaming that types while recording needs toggle activation
+        // (libinput loses a held key's release). When the Streaming field is
+        // on, ask the daemon's check on the config about to be saved, so
+        // buffered output, on-demand loading and engines that do not stream
+        // keep push-to-talk, as the daemon and the Hotkey section do. A save
+        // that leaves the Streaming field off leaves the hotkey mode alone.
+        // After the model auto-switch, so that a newly enabled `[parakeet]`
+        // section has its model.
+        let promoted_hotkey_mode = self.streaming
+            && ed.get_string("hotkey", "mode").as_deref() == Some("push_to_talk")
+            && ed
+                .daemon_config()
+                .is_some_and(|config| config.streaming_requires_toggle_activation());
+        if promoted_hotkey_mode {
+            ed.set_string("hotkey", "mode", "toggle");
         }
 
         match ed.save() {
@@ -231,4 +241,85 @@ pub fn handle_key(app: &mut App, key: KeyEvent) -> Action {
         _ => {}
     }
     Action::None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Save the section over `source` with its Streaming field set to
+    /// `streaming`, and read the hotkey mode the config file ends up with.
+    /// The section writes its own `[whisper] on_demand_loading`, so that
+    /// field is loaded from `source`, as `AdvancedState::load` does.
+    fn hotkey_mode_after_save(source: &str, streaming: bool) -> Option<String> {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(&path, source).unwrap();
+        let mut ed = ConfigEditor::load_from_path(path.clone()).unwrap();
+        let mut state = AdvancedState {
+            eager_processing: false,
+            gpu_device: None,
+            streaming,
+            field: Field::Streaming,
+            feedback: None,
+            dirty_since_load: true,
+        };
+        state.save_with_editor(&mut ed);
+        assert!(
+            !matches!(&state.feedback, Some((FeedbackLevel::Err, _))),
+            "{:?}",
+            state.feedback
+        );
+        ConfigEditor::load_from_path(path)
+            .unwrap()
+            .get_string("hotkey", "mode")
+    }
+
+    /// Turning the Streaming field on writes toggle activation exactly when
+    /// the daemon would promote push-to-talk (`Config::streaming_active`).
+    /// Buffered output, on-demand loading and an engine that does not stream
+    /// keep push-to-talk, and a save that leaves the field off never touches
+    /// the hotkey mode.
+    ///
+    /// The configs stream through local Whisper, not Parakeet: a streaming
+    /// Parakeet model (`parakeet-unified-en-0.6b`) needs the ONNX backend, so
+    /// a default build refuses to save it, and the question asked is the same
+    /// for every engine.
+    #[test]
+    fn saving_writes_toggle_only_when_the_daemon_would() {
+        let ptt = "[hotkey]\nenabled = false\nmode = \"push_to_talk\"\n";
+        let streaming = format!("{ptt}[whisper]\nstreaming = true\n");
+        let cases = [
+            (streaming.clone(), true, "toggle"),
+            (
+                format!("{streaming}[output]\nstreaming_commit = \"on_stop\"\n"),
+                true,
+                "push_to_talk",
+            ),
+            (
+                format!("{streaming}on_demand_loading = true\n"),
+                true,
+                "push_to_talk",
+            ),
+            // No engine set: Whisper, which does not stream here.
+            (ptt.to_string(), true, "push_to_talk"),
+            // The Streaming field off: saving another field over a config
+            // that already streams leaves the hotkey mode alone. The section
+            // writes `[parakeet] streaming`, so the table needs its model.
+            (
+                format!("{streaming}[parakeet]\nmodel = \"parakeet-tdt-0.6b-v3\"\n"),
+                false,
+                "push_to_talk",
+            ),
+        ];
+        let got: Vec<Option<String>> = cases
+            .iter()
+            .map(|(source, on, _)| hotkey_mode_after_save(source, *on))
+            .collect();
+        let want: Vec<Option<String>> = cases
+            .iter()
+            .map(|(_, _, mode)| Some(mode.to_string()))
+            .collect();
+        assert_eq!(got, want);
+    }
 }
