@@ -108,7 +108,8 @@ impl ConfigSetError {
 /// engine, `soniox` included. Being listed does not mean an engine has models
 /// to download; [`crate::model_catalog::CATALOG_ENGINES`] lists those, and
 /// the cloud engine `deepgram` is here without being there. `soniox` is not
-/// listed: it is configured through its own `[soniox]` table. The
+/// listed: it is configured through its own `[soniox]` table, nor is
+/// `voxtype-cloud`, which `voxtype cloud trial` sets up. The
 /// `engine_names_track_the_enum` test pins this list against the enum so a
 /// new variant can't be silently forgotten.
 pub const ENGINE_NAMES: &[&str] = &[
@@ -836,7 +837,7 @@ mod tests {
             .collect();
         assert_eq!(
             excluded,
-            [&"soniox"],
+            [&"soniox", &"voxtype-cloud"],
             "new engine variants must be added to ENGINE_NAMES or documented as excluded"
         );
     }

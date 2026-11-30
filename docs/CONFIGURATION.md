@@ -243,8 +243,9 @@ A source never falls back to the other one:
 ### cloud_engine
 
 **Type:** String
-**Values:** a cloud engine (`soniox`, and any other cloud engine this build
-has: `voxtype config schema --json` lists them), or `remote` for Whisper's
+**Values:** a cloud engine (`voxtype-cloud`, `soniox`, and any other cloud
+engine this build has: `voxtype config schema --json` lists them), or
+`remote` for Whisper's
 OpenAI-compatible remote mode, which uses the `[whisper]` remote settings
 (`remote_endpoint`, `remote_model`, `remote_api_key`)
 **Default:** the `engine` key when that engine is a cloud engine, or remote
@@ -2922,6 +2923,54 @@ voxtype config set engine assemblyai
 ```
 
 `voxtype doctor` reports which source the key came from (never the key) and warns when the key file can be read by other users.
+
+---
+
+## [voxtype-cloud]
+
+Voxtype Cloud, the hosted engine behind `engine = "voxtype-cloud"` (or
+`[dictation] cloud_engine = "voxtype-cloud"`). Audio is sent to Voxtype
+Cloud, transcribed and discarded; the service keeps no recordings and no
+transcripts. `voxtype cloud trial` starts the free tier: no account or key,
+160 minutes of audio a month (at most 60 in one day), with meetings
+transcribed through the cloud counting against the same minutes. See
+[VOXTYPE_CLOUD.md](VOXTYPE_CLOUD.md) for the free tier, the device ID it is
+tied to, and troubleshooting.
+
+```toml
+[voxtype-cloud]
+# bridge = false
+# license_key_file = "~/keys/voxtype-cloud"
+# endpoint = "https://api.voxtype.io"
+# allow_custom_endpoint = false
+# model = "whisper-large-v3-turbo"
+# language = "auto"
+# upload_format = "opus"
+# timeout_secs = 180
+```
+
+| Option | Type | Default | Description |
+|--------|------|---------|-------------|
+| `bridge` | Bool | `false` | While the local engine's model is still downloading, dictate through Voxtype Cloud, then switch to the local model when it is on disk. Each switch is announced. Meetings never use the bridge. |
+| `license_key_file` | String | unset | File holding the license key (mode 0600, yours). Unset reads `~/.config/voxtype/keys/voxtype-cloud`, where `voxtype cloud trial` saves it. |
+| `endpoint` | String | `https://api.voxtype.io` | Service base URL. HTTPS is required except on localhost. Any other endpoint receives your license key, so it also needs `allow_custom_endpoint`. |
+| `allow_custom_endpoint` | Bool | `false` | Send the license key to an `endpoint` other than `https://api.voxtype.io`. Without it voxtype refuses such an endpoint. Also `VOXTYPE_CLOUD_ALLOW_CUSTOM_ENDPOINT=1` and `--voxtype-cloud-allow-custom-endpoint`. Only for a server you trust. |
+| `model` | String | `whisper-large-v3-turbo` | Model to request. The free tier offers `whisper-large-v3-turbo` and `gigaam-v4` (English and Russian). |
+| `language` | String | `auto` | ISO 639-1 code such as `de`, or `auto` to detect it. |
+| `upload_format` | String | `opus` | `opus` (Ogg-Opus through ffmpeg, about a tenth the size; WAV is sent when ffmpeg is missing) or `wav`. |
+| `timeout_secs` | Integer | `180` | Seconds to wait for one request (5 to 600). The default is longer than the service takes to finish or refuse a request. Also `VOXTYPE_CLOUD_TIMEOUT_SECS` and `--voxtype-cloud-timeout-secs`. |
+
+Every option can be set with `voxtype config set voxtype-cloud.<option>
+<value>`. `VOXTYPE_CLOUD_ENDPOINT`, `VOXTYPE_CLOUD_MODEL` and
+`VOXTYPE_CLOUD_LANGUAGE` override `endpoint`, `model` and `language` for
+one run, for example `VOXTYPE_CLOUD_MODEL=gigaam-v4 voxtype transcribe
+note.wav`. The license key can also come from `VOXTYPE_CLOUD_LICENSE_KEY` or
+the systemd credential `voxtype-cloud-license-key`, which win over the file
+in the same order as other [cloud engine API keys](#cloud-engine-api-keys).
+
+In a meeting, voxtype sends Voxtype Cloud only the speech of each chunk: the
+silence between utterances is taken out on each audio source before upload,
+so a meeting counts close to its spoken time. Timestamps are unchanged.
 
 ---
 

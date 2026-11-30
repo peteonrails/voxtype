@@ -3,7 +3,7 @@ use super::{
     EngineLanguage, EngineSection, GgufConfig, HotkeyConfig, MeetingConfig, MoonshineConfig,
     OmnilingualConfig, OpenVinoConfig, OutputConfig, ParaformerConfig, ParakeetConfig, Profile,
     SenseVoiceConfig, SonioxConfig, StatusConfig, StreamingConfig, StreamingRecoveryConfig,
-    TextConfig, TranscriptionEngine, VadConfig, WhisperConfig, XaiConfig,
+    TextConfig, TranscriptionEngine, VadConfig, VoxtypeCloudConfig, WhisperConfig, XaiConfig,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -96,6 +96,12 @@ pub struct Config {
     /// (optional, only used when engine = "elevenlabs")
     #[serde(default)]
     pub elevenlabs: Option<ElevenLabsConfig>,
+
+    /// Voxtype Cloud configuration (optional, only used when
+    /// engine = "voxtype-cloud", or by its `bridge` while a local model
+    /// downloads)
+    #[serde(default, rename = "voxtype-cloud")]
+    pub voxtype_cloud: Option<VoxtypeCloudConfig>,
 
     /// Shared sliding-window streaming engine tuning, used by every batch
     /// backend wrapped in `transcribe::sliding_window` (currently `whisper`
@@ -243,6 +249,7 @@ impl Default for Config {
             xai: None,
             assemblyai: None,
             elevenlabs: None,
+            voxtype_cloud: None,
             streaming: None,
             streaming_recovery: None,
             deepgram: None,
@@ -604,6 +611,11 @@ impl Config {
                 Some(elevenlabs) => Some(elevenlabs),
                 None => Some(ElevenLabsConfig::defaults()),
             },
+            // A missing [voxtype-cloud] table runs on the defaults.
+            TranscriptionEngine::VoxtypeCloud => match &self.voxtype_cloud {
+                Some(cloud) => Some(cloud),
+                None => Some(VoxtypeCloudConfig::defaults()),
+            },
         }
     }
 
@@ -646,6 +658,7 @@ impl Config {
             TranscriptionEngine::Xai => update(&mut self.xai, change),
             TranscriptionEngine::AssemblyAi => update(&mut self.assemblyai, change),
             TranscriptionEngine::ElevenLabs => update(&mut self.elevenlabs, change),
+            TranscriptionEngine::VoxtypeCloud => update(&mut self.voxtype_cloud, change),
         }
     }
 

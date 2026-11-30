@@ -1058,7 +1058,8 @@ fn detect_missing_model() -> Option<MissingModel> {
         | config::TranscriptionEngine::Deepgram
         | config::TranscriptionEngine::Xai
         | config::TranscriptionEngine::AssemblyAi
-        | config::TranscriptionEngine::ElevenLabs => return None,
+        | config::TranscriptionEngine::ElevenLabs
+        | config::TranscriptionEngine::VoxtypeCloud => return None,
         // OpenVINO models are stored as multi-file IR directories; skip the
         // generic probe here until the TUI grows engine-specific validation.
         config::TranscriptionEngine::OpenVino => return None,

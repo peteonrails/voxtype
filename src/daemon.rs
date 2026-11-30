@@ -1415,6 +1415,10 @@ pub struct Daemon {
     // instance (#643) — get_transcriber_for_recording re-creates it on the
     // next recording when it finds this empty.
     transcriber_preloaded: Option<Arc<dyn Transcriber>>,
+    // Whether in-process Whisper is bridged to the cloud while its model
+    // downloads (0 not decided yet, 1 yes, 2 no). Decided once, at the first
+    // dispatch, so the bridge that switches to local stays in charge.
+    whisper_bridge: std::sync::atomic::AtomicU8,
     // Background tasks for eager chunk transcriptions (chunk_index, task)
     eager_chunk_tasks: Vec<(
         usize,
@@ -1735,6 +1739,7 @@ impl Daemon {
             history_test_completion_observer: None,
             recording_engine,
             transcriber_preloaded: None,
+            whisper_bridge: std::sync::atomic::AtomicU8::new(0),
             eager_chunk_tasks: Vec::new(),
             eager_decoded: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             vad,
@@ -3909,7 +3914,7 @@ impl Daemon {
 
         if self.config.on_demand_loading() {
             // Start model loading in background
-            match self.config.engine {
+            match self.dispatch_engine() {
                 crate::config::TranscriptionEngine::Whisper => {
                     let config = self.config.whisper.clone();
                     let config_path = self.config_path.clone();
@@ -3935,7 +3940,8 @@ impl Daemon {
                 | crate::config::TranscriptionEngine::Deepgram
                 | crate::config::TranscriptionEngine::Xai
                 | crate::config::TranscriptionEngine::AssemblyAi
-                | crate::config::TranscriptionEngine::ElevenLabs => {
+                | crate::config::TranscriptionEngine::ElevenLabs
+                | crate::config::TranscriptionEngine::VoxtypeCloud => {
                     let config = self.config.clone();
                     let vocabulary = vocabulary.clone();
                     self.model_load_task = Some(tokio::task::spawn_blocking(move || {
@@ -3949,7 +3955,7 @@ impl Daemon {
             tracing::debug!("Started background model loading");
         } else {
             // Prepare model (spawns subprocess for gpu_isolation mode)
-            match self.config.engine {
+            match self.dispatch_engine() {
                 crate::config::TranscriptionEngine::Whisper => {
                     if let Some(ref mut mm) = self.model_manager {
                         match mm.prepare_model(model_override, &vocabulary) {
@@ -3975,7 +3981,8 @@ impl Daemon {
                 | crate::config::TranscriptionEngine::Deepgram
                 | crate::config::TranscriptionEngine::Xai
                 | crate::config::TranscriptionEngine::AssemblyAi
-                | crate::config::TranscriptionEngine::ElevenLabs => {
+                | crate::config::TranscriptionEngine::ElevenLabs
+                | crate::config::TranscriptionEngine::VoxtypeCloud => {
                     if let Some(ref t) = self.transcriber_preloaded {
                         let transcriber = t.clone();
                         transcriber.set_vocabulary(&vocabulary);
@@ -4210,8 +4217,10 @@ impl Daemon {
         self.override_load_task = Some((
             name.to_string(),
             tokio::task::spawn_blocking(move || {
+                // Never the cloud bridge: a missing override model is
+                // reported, not sent to the cloud.
                 let transcriber: Arc<dyn Transcriber> =
-                    Arc::from(crate::transcribe::create_transcriber(&config)?);
+                    Arc::from(crate::transcribe::create_engine_transcriber(&config)?);
                 transcriber.set_vocabulary(&vocabulary);
                 transcriber.prepare();
                 Ok(transcriber)
@@ -4273,7 +4282,7 @@ impl Daemon {
             _ => {
                 let config = override_config(&self.config, engine, model);
                 tokio::task::spawn_blocking(move || {
-                    crate::transcribe::create_transcriber(&config).map(Arc::from)
+                    crate::transcribe::create_engine_transcriber(&config).map(Arc::from)
                 })
             }
         };
@@ -4399,7 +4408,7 @@ impl Daemon {
             }
         } else {
             // Use preloaded transcriber based on engine type
-            match self.config.engine {
+            match self.dispatch_engine() {
                 crate::config::TranscriptionEngine::Parakeet
                 | crate::config::TranscriptionEngine::Moonshine
                 | crate::config::TranscriptionEngine::SenseVoice
@@ -4413,7 +4422,8 @@ impl Daemon {
                 | crate::config::TranscriptionEngine::Deepgram
                 | crate::config::TranscriptionEngine::Xai
                 | crate::config::TranscriptionEngine::AssemblyAi
-                | crate::config::TranscriptionEngine::ElevenLabs => {
+                | crate::config::TranscriptionEngine::ElevenLabs
+                | crate::config::TranscriptionEngine::VoxtypeCloud => {
                     if let Some(t) = self.transcriber_preloaded.clone() {
                         t.set_vocabulary(&vocabulary);
                         Ok(t)
@@ -7019,12 +7029,45 @@ impl Daemon {
         matches!(issued_at, Some(issued) if idle_since > 0 && issued < u128::from(idle_since))
     }
 
+    /// Forget the Whisper bridge decision, for a new setup.
+    pub(crate) fn reset_whisper_bridge(&self) {
+        self.whisper_bridge
+            .store(0, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// The engine whose loading path the daemon takes. Normally the
+    /// configured engine; while in-process Whisper is bridged to Voxtype
+    /// Cloud (its model still downloading, `[voxtype-cloud] bridge = true`),
+    /// the factory path instead, so the bridge transcriber is the one used
+    /// and stays in charge after it switches to the local model.
+    fn dispatch_engine(&self) -> crate::config::TranscriptionEngine {
+        use std::sync::atomic::Ordering;
+        let engine = self.config.engine;
+        if engine != crate::config::TranscriptionEngine::Whisper {
+            return engine;
+        }
+        let mut decided = self.whisper_bridge.load(Ordering::Relaxed);
+        if decided == 0 {
+            decided = if crate::transcribe::bridge::should_bridge(&self.config) {
+                1
+            } else {
+                2
+            };
+            self.whisper_bridge.store(decided, Ordering::Relaxed);
+        }
+        if decided == 1 {
+            crate::config::TranscriptionEngine::VoxtypeCloud
+        } else {
+            engine
+        }
+    }
+
     /// Load the transcription model at startup (on_demand_loading off).
     fn preload_transcriber(
         &mut self,
         model_manager: &mut ModelManager,
     ) -> std::result::Result<(), crate::error::TranscribeError> {
-        match self.config.engine {
+        match self.dispatch_engine() {
             crate::config::TranscriptionEngine::Whisper => {
                 if self.config.whisper.streaming {
                     // Streaming needs the transcriber in `transcriber_preloaded`
@@ -7051,7 +7094,8 @@ impl Daemon {
             | crate::config::TranscriptionEngine::Deepgram
             | crate::config::TranscriptionEngine::Xai
             | crate::config::TranscriptionEngine::AssemblyAi
-            | crate::config::TranscriptionEngine::ElevenLabs => {
+            | crate::config::TranscriptionEngine::ElevenLabs
+            | crate::config::TranscriptionEngine::VoxtypeCloud => {
                 // Non-Whisper engines do their own setup; the cloud engines just
                 // validate API key + endpoint at construction (no model to download).
                 self.transcriber_preloaded = Some(Arc::from(

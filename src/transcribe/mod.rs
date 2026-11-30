@@ -17,6 +17,7 @@
 //! - Deepgram cloud transcription, streamed over WebSocket or sent whole over HTTPS (available in every binary)
 
 pub mod audio;
+pub mod bridge;
 pub mod cli;
 pub mod deepgram;
 pub mod elevenlabs;
@@ -32,6 +33,7 @@ pub mod sliding_window;
 pub mod soniox;
 pub mod streaming;
 pub mod subprocess;
+pub mod voxtype_cloud;
 pub mod whisper;
 /// Long-audio windowing shared by the engines with a bounded input length.
 /// Deliberately not feature-gated: see the module docs.
@@ -214,6 +216,17 @@ pub trait Transcriber: Send + Sync {
         false
     }
 
+    /// Whether a meeting sends this engine only the speech of each chunk.
+    /// A hosted service that counts the audio it receives against an
+    /// allowance wants the silence between utterances left out, so a
+    /// meeting costs close to its spoken time. The chunk processor joins
+    /// the utterances with short pauses into one call and maps the
+    /// timestamps back to the chunk. Local engines lose nothing to silence,
+    /// so the default is no.
+    fn send_speech_only(&self) -> bool {
+        false
+    }
+
     /// Prepare for transcription (optional, called when recording starts)
     ///
     /// For subprocess-based transcribers, this spawns the worker process
@@ -286,8 +299,29 @@ pub(crate) fn prompt_with_vocabulary(configured: Option<&str>, terms: &[String])
     })
 }
 
-/// Factory function to create transcriber based on configured engine
+/// Factory function to create transcriber based on configured engine.
+///
+/// With `[voxtype-cloud] bridge = true` and the engine's local model not on
+/// disk yet, this is a [`bridge::BridgeTranscriber`] that dictates through
+/// Voxtype Cloud until the model arrives.
 pub fn create_transcriber(config: &Config) -> Result<Box<dyn Transcriber>, TranscribeError> {
+    if bridge::should_bridge(config) {
+        let cloud_config = config.voxtype_cloud.clone().unwrap_or_default();
+        let cloud = voxtype_cloud::VoxtypeCloudTranscriber::new(&cloud_config)?;
+        tracing::info!(
+            "Local model '{}' is not on disk yet; dictating through Voxtype Cloud until it is",
+            config.model_name()
+        );
+        return Ok(Box::new(bridge::BridgeTranscriber::for_config(
+            config,
+            Box::new(cloud),
+        )));
+    }
+    create_engine_transcriber(config)
+}
+
+/// The configured engine's own transcriber, never the bridge.
+pub fn create_engine_transcriber(config: &Config) -> Result<Box<dyn Transcriber>, TranscribeError> {
     crate::model_selection::validate_config_backend(config).map_err(TranscribeError::InitFailed)?;
     match config.engine {
         TranscriptionEngine::Whisper => {
@@ -509,6 +543,14 @@ pub fn create_transcriber(config: &Config) -> Result<Box<dyn Transcriber>, Trans
         TranscriptionEngine::Deepgram => Ok(Box::new(deepgram::DeepgramTranscriber::new(
             config.deepgram.clone().unwrap_or_default(),
         )?)),
+        TranscriptionEngine::VoxtypeCloud => Ok(Box::new(
+            voxtype_cloud::VoxtypeCloudTranscriber::new(
+                config
+                    .voxtype_cloud
+                    .as_ref()
+                    .unwrap_or_else(|| crate::config::VoxtypeCloudConfig::defaults()),
+            )?,
+        )),
     }
 }
 

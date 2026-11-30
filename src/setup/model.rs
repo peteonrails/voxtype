@@ -2082,7 +2082,8 @@ pub fn model_only_language(engine: TranscriptionEngine, model: &str) -> Option<&
         | TranscriptionEngine::Deepgram
         | TranscriptionEngine::Xai
         | TranscriptionEngine::AssemblyAi
-        | TranscriptionEngine::ElevenLabs => None,
+        | TranscriptionEngine::ElevenLabs
+        | TranscriptionEngine::VoxtypeCloud => None,
     }
 }
 

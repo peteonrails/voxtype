@@ -925,6 +925,7 @@ fn send_macos_native(title: &str, body: &str, engine: Option<TranscriptionEngine
         | TranscriptionEngine::Xai
         | TranscriptionEngine::AssemblyAi
         | TranscriptionEngine::ElevenLabs
+        | TranscriptionEngine::VoxtypeCloud
         | TranscriptionEngine::OpenVino
         | TranscriptionEngine::Gguf => None,
     });

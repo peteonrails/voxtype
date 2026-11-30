@@ -17,6 +17,7 @@ mod parakeet;
 mod section;
 mod sensevoice;
 mod soniox;
+mod voxtype_cloud;
 mod xai;
 
 pub use assemblyai::{
@@ -44,6 +45,10 @@ pub(crate) use section::EngineLanguage;
 pub use section::{EngineInfo, EngineLocation, EngineSection};
 pub use sensevoice::SenseVoiceConfig;
 pub use soniox::{SonioxConfig, SONIOX_KEY, SONIOX_REGIONS};
+pub use voxtype_cloud::{
+    CloudUploadFormat, VoxtypeCloudConfig, VOXTYPE_CLOUD_ALLOW_CUSTOM_ENDPOINT_ENV,
+    VOXTYPE_CLOUD_DEFAULT_ENDPOINT, VOXTYPE_CLOUD_DEFAULT_MODEL, VOXTYPE_CLOUD_KEY,
+};
 pub use xai::{XaiConfig, XAI_API_KEY_ENV_VARS, XAI_DEFAULT_ENDPOINT, XAI_KEY, XAI_MODEL_NAME};
 
 /// Transcription engine selection (which ASR technology to use)
@@ -104,6 +109,10 @@ pub enum TranscriptionEngine {
     AssemblyAi,
     /// Use ElevenLabs Scribe (cloud batch REST or realtime WebSocket).
     ElevenLabs,
+    /// Use Voxtype Cloud (hosted batch STT; free tier or license key).
+    #[serde(rename = "voxtype-cloud")]
+    #[strum(serialize = "voxtype-cloud")]
+    VoxtypeCloud,
 }
 
 impl TranscriptionEngine {

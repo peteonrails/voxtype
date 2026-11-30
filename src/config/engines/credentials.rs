@@ -102,14 +102,32 @@ impl fmt::Debug for ApiKey {
     }
 }
 
-/// Why no usable key was found. Messages name sources, never key contents.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub enum KeyError {
-    #[error(
+/// What [`KeyError::Missing`] says. Voxtype Cloud's key is a license key the
+/// free tier hands out, read from `license_key_file`, so it names the command
+/// that gets one instead of asking for an API key.
+fn missing_message(
+    provider: &str,
+    section: &str,
+    env: &str,
+    default_file: &std::path::Path,
+) -> String {
+    if section == super::VOXTYPE_CLOUD_KEY.section {
+        return format!(
+            "No {provider} license key: start the free tier with `voxtype cloud trial`, \
+             or set {env} or [{section}] license_key_file"
+        );
+    }
+    format!(
         "{provider} API key required: set {env}, put the key in {}, or point [{section}] \
          api_key_file at a file that holds it",
         default_file.display()
-    )]
+    )
+}
+
+/// Why no usable key was found. Messages name sources, never key contents.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum KeyError {
+    #[error("{}", missing_message(provider, section, env, default_file))]
     Missing {
         provider: &'static str,
         section: &'static str,

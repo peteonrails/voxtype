@@ -79,6 +79,11 @@ pub fn shares_dictation_transcriber(dictation: &Config, meeting: &Config) -> boo
     if dictation.engine == TranscriptionEngine::Whisper && dictation.whisper.gpu_isolation {
         return false;
     }
+    // While dictation is bridged to the cloud, its transcriber would send
+    // meeting audio there too. The bridge covers dictation only.
+    if crate::transcribe::bridge::should_bridge(dictation) {
+        return false;
+    }
     match (
         serde_json::to_value(dictation),
         serde_json::to_value(meeting),
@@ -236,5 +241,24 @@ mod tests {
             ),
             "{err}"
         );
+    }
+
+    #[test]
+    fn a_meeting_never_shares_a_transcriber_bridged_to_the_cloud() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut dictation = Config::default();
+        dictation.set_model_for(
+            TranscriptionEngine::Whisper,
+            &dir.path().join("downloading.bin").display().to_string(),
+        );
+        dictation.whisper.on_demand_loading = false;
+        let meeting = dictation.clone();
+        assert!(shares_dictation_transcriber(&dictation, &meeting));
+        let mut bridged = dictation.clone();
+        bridged.voxtype_cloud = Some(crate::config::VoxtypeCloudConfig {
+            bridge: true,
+            ..Default::default()
+        });
+        assert!(!shares_dictation_transcriber(&bridged, &bridged.clone()));
     }
 }

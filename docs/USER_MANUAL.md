@@ -1794,6 +1794,41 @@ local Whisper as the local one.
 A source never falls back to the other: Cloud with no cloud engine keeps
 dictating locally and says so, and Local never sends audio to a cloud engine.
 
+### Voxtype Cloud
+
+Voxtype Cloud is a hosted engine that needs no model, no account and no key.
+It lets you dictate right after installing, or while a local model
+downloads. Start its free tier with:
+
+```bash
+voxtype cloud trial            # explains the device ID, asks, then switches to the cloud
+voxtype cloud trial --bridge   # only while the local model downloads, then local
+systemctl --user restart voxtype
+```
+
+The free tier gives 160 minutes of audio a month, about 20,000 words of
+dictation, and at most 60 minutes of audio per computer in one day. Meetings
+transcribed through the cloud count against the same minutes. It offers two
+models: Whisper large-v3-turbo (the default, about 100 languages) and
+GigaAM-v4 for English and Russian:
+
+```bash
+voxtype config set voxtype-cloud.model gigaam-v4
+voxtype config set dictation.cloud_engine voxtype-cloud   # as your Cloud setup
+voxtype cloud status --online                             # minutes used and left
+```
+
+Audio is sent to Voxtype Cloud, transcribed and discarded: the service keeps
+no recordings and no transcripts. The free tier is tied to this computer by a
+device ID, a one-way hash of `/etc/machine-id` made only for voxtype, with no
+hostname, user name or hardware serial in it. `voxtype cloud device-id`
+prints it and explains what it is made from.
+
+When a meeting uses Voxtype Cloud, voxtype uploads only the speech in each
+chunk, so a 30-minute meeting counts close to its spoken time. See
+[VOXTYPE_CLOUD.md](VOXTYPE_CLOUD.md) for credentials, configuration and
+troubleshooting.
+
 Configs from before 1.4.0 have no `[dictation]` table and keep using `engine`
 as they always did. The first time you flip, the engine you had becomes the
 setup for its source.

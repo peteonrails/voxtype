@@ -318,7 +318,10 @@ impl MeetingDaemon {
             }
             None => {
                 let start = std::time::Instant::now();
-                let transcriber = Arc::from(transcribe::create_transcriber(meeting_app_config)?);
+                // Never the cloud download bridge: it covers dictation only,
+                // and meeting audio stays on this computer.
+                let transcriber =
+                    Arc::from(transcribe::create_engine_transcriber(meeting_app_config)?);
                 tracing::info!(
                     "Meeting model loaded in {:.2}s",
                     start.elapsed().as_secs_f32()

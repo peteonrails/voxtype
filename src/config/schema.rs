@@ -1479,6 +1479,86 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         "Dictation API endpoint. HTTPS is required except on localhost.",
     )
     .for_engine("assemblyai"),
+    // voxtype-cloud
+    spec(
+        "voxtype-cloud.bridge",
+        "voxtype-cloud",
+        "bridge",
+        KeyType::Bool,
+        "Engine",
+        "Cloud while downloading",
+        "While the local model is still downloading, dictate through Voxtype Cloud, then switch to the local model. Each switch is announced.",
+    ),
+    spec(
+        "voxtype-cloud.license_key_file",
+        "voxtype-cloud",
+        "license_key_file",
+        KeyType::String,
+        "Engine",
+        "License key file",
+        "File holding the license key (mode 0600). Unset reads ~/.config/voxtype/keys/voxtype-cloud, where the free tier saves its key.",
+    )
+    .for_engine("voxtype-cloud"),
+    spec(
+        "voxtype-cloud.endpoint",
+        "voxtype-cloud",
+        "endpoint",
+        KeyType::String,
+        "Engine",
+        "Endpoint",
+        "Service base URL. HTTPS is required except on localhost.",
+    )
+    .for_engine("voxtype-cloud"),
+    spec(
+        "voxtype-cloud.allow_custom_endpoint",
+        "voxtype-cloud",
+        "allow_custom_endpoint",
+        KeyType::Bool,
+        "Engine",
+        "Allow another endpoint",
+        "Send the license key to an endpoint other than https://api.voxtype.io. Only for a server you trust.",
+    )
+    .for_engine("voxtype-cloud"),
+    spec(
+        "voxtype-cloud.model",
+        "voxtype-cloud",
+        "model",
+        KeyType::String,
+        "Engine",
+        "Model",
+        "Hosted model to request. The free tier offers whisper-large-v3-turbo (the default) and gigaam-v4 (English and Russian).",
+    )
+    .for_engine("voxtype-cloud"),
+    spec(
+        "voxtype-cloud.language",
+        "voxtype-cloud",
+        "language",
+        KeyType::String,
+        "Engine",
+        "Language",
+        "ISO 639-1 code, or auto to detect.",
+    )
+    .for_engine("voxtype-cloud"),
+    spec(
+        "voxtype-cloud.upload_format",
+        "voxtype-cloud",
+        "upload_format",
+        closed(&["opus", "wav"]),
+        "Engine",
+        "Upload format",
+        "opus is about a tenth the size and needs ffmpeg (WAV is sent without it).",
+    )
+    .for_engine("voxtype-cloud"),
+    spec(
+        "voxtype-cloud.timeout_secs",
+        "voxtype-cloud",
+        "timeout_secs",
+        KeyType::Int { min: 5, max: 600 },
+        "Engine",
+        "Timeout",
+        "Seconds to wait for one request (default 180).",
+    )
+    .for_engine("voxtype-cloud"),
     // -- Hotkey -------------------------------------------------------------
     spec(
         "hotkey.enabled",
@@ -4141,6 +4221,7 @@ pub fn resolve(key: &str, cfg: &Config) -> Option<Json> {
     let xai = || cfg.xai.clone().unwrap_or_default();
     let aai = || cfg.assemblyai.clone().unwrap_or_default();
     let el = || cfg.elevenlabs.clone().unwrap_or_default();
+    let vc = || cfg.voxtype_cloud.clone().unwrap_or_default();
     // Without a table, post-processing is off; report the values a new
     // table would start with.
     let pp = || cfg.output.post_process.clone().unwrap_or_default();
@@ -4309,6 +4390,14 @@ pub fn resolve(key: &str, cfg: &Config) -> Option<Json> {
         },
         "soniox.async_api" => json!(so().async_api),
         "soniox.async_max_wait_secs" => json!(so().async_max_wait_secs),
+        "voxtype-cloud.bridge" => json!(vc().bridge),
+        "voxtype-cloud.license_key_file" => opt_str(vc().license_key_file.as_ref()),
+        "voxtype-cloud.endpoint" => json!(vc().endpoint()),
+        "voxtype-cloud.allow_custom_endpoint" => json!(vc().allow_custom_endpoint),
+        "voxtype-cloud.model" => json!(vc().model),
+        "voxtype-cloud.language" => opt_str(vc().language.as_ref()),
+        "voxtype-cloud.upload_format" => json!(serde_json::to_value(vc().upload_format).ok()?),
+        "voxtype-cloud.timeout_secs" => json!(vc().timeout().as_secs()),
 
         "xai.api_key_file" => opt_str(xai().api_key_file.as_ref()),
         "xai.language" => opt_str(xai().language.as_ref()),
@@ -4797,6 +4886,9 @@ pub const CLI_FEATURES: &[&str] = &[
     "dictation-ready",
     // `keys set|remove|status [--json]`.
     "keys-set",
+    // `cloud trial --yes --json`, `cloud status [--online] --json` and
+    // `cloud device-id --json`.
+    "cloud-trial",
 ];
 
 /// Build the `voxtype config get --json` document: every allowlisted key
@@ -4956,6 +5048,7 @@ mod tests {
         assert_eq!(find("soniox.region")["section"], json!("Cloud"));
         assert!(CLI_FEATURES.contains(&"keys-set"));
         assert!(CLI_FEATURES.contains(&"keys-check"));
+        assert!(CLI_FEATURES.contains(&"cloud-trial"));
     }
 
     #[test]
@@ -5395,7 +5488,13 @@ mod tests {
             // Whisper and the cloud clients are always compiled in.
             if matches!(
                 engine,
-                "whisper" | "soniox" | "deepgram" | "xai" | "assemblyai" | "elevenlabs"
+                "whisper"
+                    | "soniox"
+                    | "deepgram"
+                    | "xai"
+                    | "assemblyai"
+                    | "elevenlabs"
+                    | "voxtype-cloud"
             ) {
                 assert!(
                     s.requires_feature.is_none(),
@@ -5766,6 +5865,7 @@ mod tests {
             "deepgram",
             "xai",
             "assemblyai",
+            "voxtype-cloud",
         ]
         .iter()
         .map(|t| format!("[{t}]\nmodel = \"m\"\n"))

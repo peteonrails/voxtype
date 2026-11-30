@@ -2,7 +2,7 @@ use super::parse::parse_config_salvaging;
 use super::{
     AssemblyAiConfig, Config, DeepgramConfig, ElevenLabsCommitStrategy, ElevenLabsConfig,
     ElevenLabsMode, ElevenLabsRegion, OpenVinoConfig, OutputMode, SonioxConfig,
-    TranscriptionEngine, XaiConfig,
+    TranscriptionEngine, VoxtypeCloudConfig, XaiConfig,
 };
 use crate::error::VoxtypeError;
 use std::path::{Path, PathBuf};
@@ -68,6 +68,40 @@ fn apply_dictation_env(config: &mut Config) {
                 "VOXTYPE_DICTATION_SOURCE is ignored: '{value}' is not local or cloud"
             ),
         }
+    }
+}
+
+/// `VOXTYPE_CLOUD_ENDPOINT`, `VOXTYPE_CLOUD_MODEL` and
+/// `VOXTYPE_CLOUD_LANGUAGE` over `[voxtype-cloud]`. The license key has its
+/// own lookup (`VOXTYPE_CLOUD_LICENSE_KEY`) in the credentials module.
+fn apply_voxtype_cloud_env(config: &mut Config, var: impl Fn(&str) -> Option<String>) {
+    let endpoint = var("VOXTYPE_CLOUD_ENDPOINT");
+    let model = var("VOXTYPE_CLOUD_MODEL");
+    let language = var("VOXTYPE_CLOUD_LANGUAGE");
+    let timeout = var("VOXTYPE_CLOUD_TIMEOUT_SECS").and_then(|v| match v.trim().parse::<u64>() {
+        Ok(secs) => Some(secs),
+        Err(_) => {
+            tracing::warn!("Ignoring VOXTYPE_CLOUD_TIMEOUT_SECS={v}: not a number of seconds");
+            None
+        }
+    });
+    if endpoint.is_none() && model.is_none() && language.is_none() && timeout.is_none() {
+        return;
+    }
+    let cloud = config
+        .voxtype_cloud
+        .get_or_insert_with(VoxtypeCloudConfig::default);
+    if let Some(endpoint) = endpoint {
+        cloud.endpoint = Some(endpoint).filter(|e| !e.trim().is_empty());
+    }
+    if let Some(model) = model.filter(|m| !m.trim().is_empty()) {
+        cloud.model = model.trim().to_string();
+    }
+    if let Some(language) = language {
+        cloud.language = Some(language).filter(|l| !l.trim().is_empty());
+    }
+    if let Some(secs) = timeout {
+        cloud.timeout_secs = Some(secs);
     }
 }
 
@@ -695,6 +729,7 @@ pub fn load_config(path: Option<&Path>) -> Result<Config, VoxtypeError> {
             }
         }
     }
+    apply_voxtype_cloud_env(&mut config, |var| std::env::var(var).ok());
     if let Ok(val) = std::env::var("VOXTYPE_RESTORE_CLIPBOARD") {
         config.output.restore_clipboard = parse_bool_env(&val);
     }
@@ -717,6 +752,12 @@ pub fn load_config(path: Option<&Path>) -> Result<Config, VoxtypeError> {
     }
     if let Ok(val) = std::env::var("VOXTYPE_FORMAT_NUMBERS") {
         config.text.format_numbers = parse_bool_env(&val);
+    }
+    if let Ok(val) = std::env::var(super::VOXTYPE_CLOUD_ALLOW_CUSTOM_ENDPOINT_ENV) {
+        config
+            .voxtype_cloud
+            .get_or_insert_with(Default::default)
+            .allow_custom_endpoint = parse_bool_env(&val);
     }
 
     Ok(config)
@@ -791,6 +832,61 @@ fn env_number<T: std::str::FromStr>(name: &str, target: &mut T) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn voxtype_cloud_env_overrides_the_config_section() {
+        let mut config = Config::default();
+        apply_voxtype_cloud_env(&mut config, |_| None);
+        assert!(
+            config.voxtype_cloud.is_none(),
+            "no variable leaves the section unset"
+        );
+
+        let vars = |var: &str| match var {
+            "VOXTYPE_CLOUD_ENDPOINT" => Some("https://api-staging.voxtype.io".to_string()),
+            "VOXTYPE_CLOUD_MODEL" => Some("gigaam-v4".to_string()),
+            _ => None,
+        };
+        apply_voxtype_cloud_env(&mut config, vars);
+        let cloud = config.voxtype_cloud.as_ref().unwrap();
+        assert_eq!(
+            cloud.endpoint.as_deref(),
+            Some("https://api-staging.voxtype.io")
+        );
+        assert_eq!(cloud.model, "gigaam-v4");
+        assert_eq!(cloud.language, None);
+        assert!(!cloud.bridge, "the rest of the section keeps its defaults");
+
+        // An empty model is ignored rather than sent; an empty endpoint or
+        // language clears back to the default.
+        apply_voxtype_cloud_env(&mut config, |var| match var {
+            "VOXTYPE_CLOUD_MODEL" | "VOXTYPE_CLOUD_ENDPOINT" => Some(" ".to_string()),
+            _ => None,
+        });
+        let cloud = config.voxtype_cloud.as_ref().unwrap();
+        assert_eq!(cloud.model, "gigaam-v4");
+        assert_eq!(cloud.endpoint, None);
+    }
+
+    #[test]
+    fn voxtype_cloud_timeout_env_overrides_the_default() {
+        let mut config = Config::default();
+        apply_voxtype_cloud_env(&mut config, |var| {
+            (var == "VOXTYPE_CLOUD_TIMEOUT_SECS").then(|| "240".to_string())
+        });
+        let cloud = config.voxtype_cloud.as_ref().unwrap();
+        assert_eq!(cloud.timeout(), std::time::Duration::from_secs(240));
+
+        let mut config = Config::default();
+        apply_voxtype_cloud_env(&mut config, |var| {
+            (var == "VOXTYPE_CLOUD_TIMEOUT_SECS").then(|| "soon".to_string())
+        });
+        assert!(config.voxtype_cloud.is_none(), "a bad value is ignored");
+        assert_eq!(
+            crate::config::VoxtypeCloudConfig::default().timeout(),
+            std::time::Duration::from_secs(180)
+        );
+    }
 
     #[test]
     fn driver_order_env_parses_like_the_cli_flag() {

@@ -638,6 +638,25 @@ pub struct Cli {
     )]
     pub elevenlabs_vad_silence_threshold_secs: Option<f32>,
 
+    // -- Voxtype Cloud --
+    /// Let Voxtype Cloud use a [voxtype-cloud] endpoint other than
+    /// https://api.voxtype.io. That server receives your license key, so
+    /// only use this for one you trust (or use
+    /// VOXTYPE_CLOUD_ALLOW_CUSTOM_ENDPOINT=1)
+    #[arg(long, help_heading = "Voxtype Cloud", hide_short_help = true)]
+    pub voxtype_cloud_allow_custom_endpoint: bool,
+
+    /// Seconds Voxtype Cloud waits for one request (default 180, or use
+    /// VOXTYPE_CLOUD_TIMEOUT_SECS)
+    #[arg(
+        long,
+        value_name = "SECS",
+        value_parser = clap::value_parser!(u64).range(5..=600),
+        help_heading = "Voxtype Cloud",
+        hide_short_help = true
+    )]
+    pub voxtype_cloud_timeout_secs: Option<u64>,
+
     // -- Hotkey --
     /// Override hotkey (e.g., SCROLLLOCK, PAUSE, F13, MEDIA, WEV_234, EVTEST_226)
     #[arg(long, value_name = "KEY", help_heading = "Hotkey")]
