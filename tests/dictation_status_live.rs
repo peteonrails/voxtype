@@ -235,7 +235,7 @@ fn a_flip_reaches_the_waybar_follower() {
         let line = rx
             .recv_timeout(left)
             .expect("the follower printed nothing after the flip");
-        if tooltip(&line) == "Voxtype not ready (model not downloaded)" {
+        if tooltip(&line) == "Voxtype not ready (Not downloaded)" {
             break;
         }
     }
