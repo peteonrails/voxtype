@@ -31,6 +31,24 @@ pub struct OutputConfig {
     #[serde(default = "default_true")]
     pub keep_undelivered_text: bool,
 
+    /// When a streaming engine's text reaches the output. `live` (default)
+    /// types each segment as it is transcribed and skips post-processing.
+    /// `on_stop` transcribes live while recording but types nothing until
+    /// the recording stops, then processes the whole transcript once, like a
+    /// batch dictation (text processing with the recording's profile
+    /// vocabulary, the post-process command, the output mode).
+    #[serde(default)]
+    pub streaming_commit: StreamingCommit,
+
+    /// File that mirrors what a streaming session has heard so far
+    /// (finalized text plus the open partial), rewritten atomically as words
+    /// arrive and emptied when the dictation is over. For an OSD or status
+    /// bar that shows live words while nothing is typed
+    /// (`streaming_commit = "on_stop"`). "auto" is
+    /// `$XDG_RUNTIME_DIR/voxtype/live_text`. Default: unset (off).
+    #[serde(default)]
+    pub streaming_preview_file: Option<String>,
+
     /// Custom driver order for type mode (overrides default: wtype -> dotool -> ydotool -> clipboard)
     /// Specify which drivers to try and in what order.
     /// Example: ["ydotool", "wtype"] to prefer ydotool over wtype
@@ -210,6 +228,8 @@ impl Default for OutputConfig {
             mode: OutputMode::default(),
             fallback_to_clipboard: true,
             keep_undelivered_text: true,
+            streaming_commit: StreamingCommit::Live,
+            streaming_preview_file: None,
             driver_order: None,
             notification: NotificationConfig::default(),
             type_delay_ms: 0,
@@ -448,6 +468,48 @@ impl std::str::FromStr for OutputDriver {
     }
 }
 
+impl OutputConfig {
+    /// `streaming_preview_file` as a path: `None` when unset or turned off
+    /// (the same spellings as `state_file`), "auto" for the runtime
+    /// directory's `live_text`.
+    pub fn resolve_streaming_preview_file(&self) -> Option<PathBuf> {
+        let path = self.streaming_preview_file.as_deref()?.trim();
+        match path.to_ascii_lowercase().as_str() {
+            "" | "disabled" | "none" | "off" | "false" => None,
+            "auto" => Some(crate::config::Config::runtime_dir().join("live_text")),
+            _ => Some(PathBuf::from(path)),
+        }
+    }
+}
+
+/// When a streaming engine's text reaches the output (`[output]
+/// streaming_commit`).
+#[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum StreamingCommit {
+    /// Type each segment at the cursor as soon as it is transcribed.
+    #[default]
+    Live,
+    /// Type nothing while recording; when the recording stops, deliver the
+    /// whole transcript once through the batch result path.
+    OnStop,
+}
+
+/// The values `[output] streaming_commit` accepts, in the order the schema
+/// and `--streaming-commit` offer them.
+pub const STREAMING_COMMIT_CHOICES: &[&str] = &["live", "on_stop"];
+
+impl StreamingCommit {
+    /// Parse a config, CLI or environment value.
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "live" => Some(Self::Live),
+            "on_stop" => Some(Self::OnStop),
+            _ => None,
+        }
+    }
+}
+
 /// File write mode when using file output
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "lowercase")]
@@ -463,6 +525,54 @@ pub enum FileMode {
 mod tests {
     use super::*;
     use crate::config::Config;
+
+    #[test]
+    fn streaming_preview_file_resolves_auto_paths_and_off() {
+        let cfg: Config = toml::from_str("").unwrap();
+        assert_eq!(cfg.output.resolve_streaming_preview_file(), None);
+        let cfg: Config = toml::from_str("[output]\nstreaming_preview_file = \"auto\"\n").unwrap();
+        assert_eq!(
+            cfg.output.resolve_streaming_preview_file(),
+            Some(Config::runtime_dir().join("live_text"))
+        );
+        for off in ["", "off", "None", "disabled", "false"] {
+            let output = OutputConfig {
+                streaming_preview_file: Some(off.to_string()),
+                ..Default::default()
+            };
+            assert_eq!(output.resolve_streaming_preview_file(), None, "{off}");
+        }
+        let output = OutputConfig {
+            streaming_preview_file: Some("/run/bar/live".to_string()),
+            ..Default::default()
+        };
+        assert_eq!(
+            output.resolve_streaming_preview_file(),
+            Some(PathBuf::from("/run/bar/live"))
+        );
+    }
+
+    #[test]
+    fn streaming_commit_reads_live_and_on_stop() {
+        let cfg: Config = toml::from_str("").unwrap();
+        assert_eq!(cfg.output.streaming_commit, StreamingCommit::Live);
+        let cfg: Config = toml::from_str("[output]\nstreaming_commit = \"on_stop\"\n").unwrap();
+        assert_eq!(cfg.output.streaming_commit, StreamingCommit::OnStop);
+        assert!(toml::from_str::<Config>("[output]\nstreaming_commit = true\n").is_err());
+
+        for (choice, commit) in STREAMING_COMMIT_CHOICES
+            .iter()
+            .zip([StreamingCommit::Live, StreamingCommit::OnStop])
+        {
+            assert_eq!(StreamingCommit::parse(choice), Some(commit));
+            assert_eq!(serde_json::to_value(commit).unwrap(), *choice);
+        }
+        assert_eq!(
+            StreamingCommit::parse(" ON_STOP\n"),
+            Some(StreamingCommit::OnStop)
+        );
+        assert_eq!(StreamingCommit::parse("true"), None);
+    }
 
     #[test]
     fn post_process_options_without_a_command_load_and_stay_off() {

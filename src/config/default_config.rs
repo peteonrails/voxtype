@@ -242,6 +242,18 @@ fallback_to_clipboard = true
 # out of the notification; an undelivered dictation is then lost.
 # keep_undelivered_text = true
 
+# Streaming engines only: when streamed text is output. "live" types each
+# segment as you speak (no post-processing). "on_stop" transcribes while you
+# speak but types nothing until you stop, then processes the whole transcript
+# once, like a batch dictation (text cleanup, the post-process command, the
+# output mode).
+# streaming_commit = "live"
+
+# Streaming engines: a file that shows the words heard so far, for an OSD or
+# status bar ("auto" = $XDG_RUNTIME_DIR/voxtype/live_text). Emptied when the
+# dictation is over.
+# streaming_preview_file = "auto"
+
 # Custom driver order for type mode (optional)
 # Default order: wtype -> dotool -> ydotool -> clipboard
 # Customize to prefer a specific driver or change the fallback order.
