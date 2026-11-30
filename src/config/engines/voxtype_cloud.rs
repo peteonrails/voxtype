@@ -160,6 +160,22 @@ impl EngineSection for VoxtypeCloudConfig {
 mod tests {
     use super::*;
 
+    /// The cloud's key is a license key from the free tier, read from
+    /// `license_key_file`; the message says how to get one.
+    #[test]
+    fn a_missing_license_key_names_the_free_tier() {
+        let message = KeyError::Missing {
+            provider: VOXTYPE_CLOUD_KEY.provider,
+            section: VOXTYPE_CLOUD_KEY.section,
+            env: "VOXTYPE_CLOUD_LICENSE_KEY",
+            default_file: "/home/me/.config/voxtype/keys/voxtype-cloud".into(),
+        }
+        .to_string();
+        assert!(message.contains("voxtype cloud trial"), "{message}");
+        assert!(message.contains("license_key_file"), "{message}");
+        assert!(!message.contains("api_key_file"), "{message}");
+    }
+
     #[test]
     fn defaults_are_the_trial_model_on_the_default_service_with_no_bridge() {
         let config: VoxtypeCloudConfig = toml::from_str("").unwrap();
