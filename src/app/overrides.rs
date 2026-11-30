@@ -101,6 +101,16 @@ pub(crate) fn apply_cli_overrides(config: &mut config::Config, cli: &Cli) -> Opt
             .get_or_insert_with(Default::default)
             .stop_timeout_secs = timeout_secs;
     }
+    if let Some(commit) = cli
+        .streaming_commit
+        .as_deref()
+        .and_then(config::StreamingCommit::parse)
+    {
+        config.output.streaming_commit = commit;
+    }
+    if let Some(enabled) = cli.streaming_final_pass {
+        config.output.streaming_final_pass = enabled;
+    }
 
     let history = config::HistoryOverrides {
         enabled: cli.history,

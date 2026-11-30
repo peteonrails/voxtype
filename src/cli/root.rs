@@ -125,6 +125,32 @@ pub struct Cli {
     )]
     pub streaming_stop_timeout_secs: Option<u64>,
 
+    /// When streamed text is output: live types each segment as you speak
+    /// (no post-processing); on_stop transcribes live but types nothing
+    /// until you stop, then processes, post-processes and outputs the whole
+    /// transcript once (or use VOXTYPE_STREAMING_COMMIT env var)
+    #[arg(
+        long,
+        value_name = "WHEN",
+        value_parser = ["live", "on_stop"],
+        help_heading = "Streaming"
+    )]
+    pub streaming_commit: Option<String>,
+
+    /// With --streaming-commit on_stop: transcribe the whole recording again
+    /// on stop with the engine's batch path, and output that instead of the
+    /// streamed text (or use VOXTYPE_STREAMING_FINAL_PASS env var). Use
+    /// --streaming-final-pass=false to output the streamed text.
+    #[arg(
+        long,
+        value_name = "BOOL",
+        help_heading = "Streaming",
+        num_args = 0..=1,
+        default_missing_value = "true",
+        require_equals = true
+    )]
+    pub streaming_final_pass: Option<bool>,
+
     /// GGUF checkpoint path for the shared native engine
     #[arg(
         long,
@@ -1269,6 +1295,38 @@ mod tests {
 
         let cli = Cli::parse_from(["voxtype"]);
         assert_eq!(cli.streaming_recovery, None);
+    }
+
+    #[test]
+    fn streaming_final_pass_flag_parses() {
+        let cli = Cli::parse_from(["voxtype", "--streaming-final-pass"]);
+        assert_eq!(cli.streaming_final_pass, Some(true));
+        let cli = Cli::parse_from(["voxtype", "--streaming-final-pass=false"]);
+        assert_eq!(cli.streaming_final_pass, Some(false));
+        assert_eq!(Cli::parse_from(["voxtype"]).streaming_final_pass, None);
+    }
+
+    #[test]
+    fn streaming_commit_flag_offers_the_config_choices() {
+        use clap::CommandFactory;
+        let cmd = Cli::command();
+        let arg = cmd
+            .get_arguments()
+            .find(|a| a.get_id() == "streaming_commit")
+            .expect("--streaming-commit");
+        let values: Vec<String> = arg
+            .get_possible_values()
+            .iter()
+            .map(|v| v.get_name().to_string())
+            .collect();
+        assert_eq!(values, crate::config::STREAMING_COMMIT_CHOICES);
+
+        let cli = Cli::parse_from(["voxtype", "--streaming-commit", "on_stop"]);
+        assert_eq!(cli.streaming_commit.as_deref(), Some("on_stop"));
+        let cli = Cli::parse_from(["voxtype", "--streaming-commit=live"]);
+        assert_eq!(cli.streaming_commit.as_deref(), Some("live"));
+        assert_eq!(Cli::parse_from(["voxtype"]).streaming_commit, None);
+        assert!(Cli::try_parse_from(["voxtype", "--streaming-commit", "true"]).is_err());
     }
 
     #[test]

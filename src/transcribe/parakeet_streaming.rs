@@ -52,6 +52,10 @@ pub struct ParakeetStreamingTranscriber {
     /// Reusable batch instance for `Transcriber::transcribe`. Reset between
     /// calls so no inter-call state leaks.
     batch: Mutex<ParakeetUnified>,
+    /// `[parakeet] max_window_secs` and `window_overlap_secs`, in samples:
+    /// longer batch audio is transcribed in overlapping windows.
+    max_window: usize,
+    window_overlap: usize,
 }
 
 impl ParakeetStreamingTranscriber {
@@ -146,18 +150,14 @@ impl ParakeetStreamingTranscriber {
             handle,
             streaming_config,
             batch: Mutex::new(batch),
+            max_window: (config.max_window_secs.max(0.0) * 16_000.0) as usize,
+            window_overlap: (config.window_overlap_secs.max(0.0) * 16_000.0) as usize,
         })
     }
 }
 
-impl Transcriber for ParakeetStreamingTranscriber {
-    fn transcribe(&self, samples: &[f32]) -> Result<String, TranscribeError> {
-        if samples.is_empty() {
-            return Err(TranscribeError::AudioFormat(
-                "Empty audio buffer".to_string(),
-            ));
-        }
-
+impl ParakeetStreamingTranscriber {
+    fn transcribe_one(&self, samples: &[f32]) -> Result<String, TranscribeError> {
         let mut batch = self.batch.lock().map_err(|e| {
             TranscribeError::InferenceFailed(format!("Failed to lock ParakeetUnified mutex: {}", e))
         })?;
@@ -173,6 +173,42 @@ impl Transcriber for ParakeetStreamingTranscriber {
             })?;
 
         Ok(result.trim().to_string())
+    }
+}
+
+impl Transcriber for ParakeetStreamingTranscriber {
+    fn transcribe(&self, samples: &[f32]) -> Result<String, TranscribeError> {
+        if samples.is_empty() {
+            return Err(TranscribeError::AudioFormat(
+                "Empty audio buffer".to_string(),
+            ));
+        }
+
+        // The offline pass attends over the whole input at once, so its
+        // memory grows with the recording. Long audio (a streaming
+        // recovery, or `[output] streaming_final_pass` on a long take) goes
+        // through the same overlapping windows as the batch transcriber.
+        if self.max_window > 0 && samples.len() > self.max_window {
+            let spans = crate::transcribe::window::windows(
+                samples.len(),
+                self.max_window,
+                self.window_overlap,
+            );
+            tracing::info!(
+                "Parakeet: {:.1}s exceeds the {:.0}s window; transcribing in {} \
+                 overlapping passes",
+                samples.len() as f32 / 16_000.0,
+                self.max_window as f32 / 16_000.0,
+                spans.len()
+            );
+            let mut merged = String::new();
+            for (start, end) in spans {
+                let text = self.transcribe_one(&samples[start..end])?;
+                merged = crate::transcribe::window::merge_overlapping(&merged, &text);
+            }
+            return Ok(merged);
+        }
+        self.transcribe_one(samples)
     }
 
     fn transcribe_timed(&self, _samples: &[f32]) -> Result<Vec<TimedSegment>, TranscribeError> {

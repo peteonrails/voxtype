@@ -31,6 +31,24 @@ pub struct OutputConfig {
     #[serde(default = "default_true")]
     pub keep_undelivered_text: bool,
 
+    /// When a streaming engine's text reaches the output. `live` (default)
+    /// types each segment as it is transcribed and skips post-processing.
+    /// `on_stop` transcribes live while recording but types nothing until
+    /// the recording stops, then processes the whole transcript once, like a
+    /// batch dictation (text processing with the recording's profile
+    /// vocabulary, the post-process command, the output mode).
+    #[serde(default)]
+    pub streaming_commit: StreamingCommit,
+
+    /// With `streaming_commit = "on_stop"`: when the recording stops,
+    /// transcribe the whole recording again with the active engine's batch
+    /// path and deliver that instead of the streamed transcript. The batch
+    /// pass sees the audio on both sides of every word, where the stream
+    /// decided each word from a few seconds before it. The streamed
+    /// transcript is kept if the pass fails or returns nothing.
+    #[serde(default)]
+    pub streaming_final_pass: bool,
+
     /// Custom driver order for type mode (overrides default: wtype -> dotool -> ydotool -> clipboard)
     /// Specify which drivers to try and in what order.
     /// Example: ["ydotool", "wtype"] to prefer ydotool over wtype
@@ -210,6 +228,8 @@ impl Default for OutputConfig {
             mode: OutputMode::default(),
             fallback_to_clipboard: true,
             keep_undelivered_text: true,
+            streaming_commit: StreamingCommit::Live,
+            streaming_final_pass: false,
             driver_order: None,
             notification: NotificationConfig::default(),
             type_delay_ms: 0,
@@ -448,6 +468,34 @@ impl std::str::FromStr for OutputDriver {
     }
 }
 
+/// When a streaming engine's text reaches the output (`[output]
+/// streaming_commit`).
+#[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum StreamingCommit {
+    /// Type each segment at the cursor as soon as it is transcribed.
+    #[default]
+    Live,
+    /// Type nothing while recording; when the recording stops, deliver the
+    /// whole transcript once through the batch result path.
+    OnStop,
+}
+
+/// The values `[output] streaming_commit` accepts, in the order the schema
+/// and `--streaming-commit` offer them.
+pub const STREAMING_COMMIT_CHOICES: &[&str] = &["live", "on_stop"];
+
+impl StreamingCommit {
+    /// Parse a config, CLI or environment value.
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "live" => Some(Self::Live),
+            "on_stop" => Some(Self::OnStop),
+            _ => None,
+        }
+    }
+}
+
 /// File write mode when using file output
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "lowercase")]
@@ -463,6 +511,28 @@ pub enum FileMode {
 mod tests {
     use super::*;
     use crate::config::Config;
+
+    #[test]
+    fn streaming_commit_reads_live_and_on_stop() {
+        let cfg: Config = toml::from_str("").unwrap();
+        assert_eq!(cfg.output.streaming_commit, StreamingCommit::Live);
+        let cfg: Config = toml::from_str("[output]\nstreaming_commit = \"on_stop\"\n").unwrap();
+        assert_eq!(cfg.output.streaming_commit, StreamingCommit::OnStop);
+        assert!(toml::from_str::<Config>("[output]\nstreaming_commit = true\n").is_err());
+
+        for (choice, commit) in STREAMING_COMMIT_CHOICES
+            .iter()
+            .zip([StreamingCommit::Live, StreamingCommit::OnStop])
+        {
+            assert_eq!(StreamingCommit::parse(choice), Some(commit));
+            assert_eq!(serde_json::to_value(commit).unwrap(), *choice);
+        }
+        assert_eq!(
+            StreamingCommit::parse(" ON_STOP\n"),
+            Some(StreamingCommit::OnStop)
+        );
+        assert_eq!(StreamingCommit::parse("true"), None);
+    }
 
     #[test]
     fn post_process_options_without_a_command_load_and_stay_off() {

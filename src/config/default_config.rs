@@ -242,6 +242,18 @@ fallback_to_clipboard = true
 # out of the notification; an undelivered dictation is then lost.
 # keep_undelivered_text = true
 
+# Streaming engines only: when streamed text is output. "live" types each
+# segment as you speak (no post-processing). "on_stop" transcribes while you
+# speak but types nothing until you stop, then processes the whole transcript
+# once, like a batch dictation (text cleanup, the post-process command, the
+# output mode).
+# streaming_commit = "live"
+
+# With streaming_commit = "on_stop": on stop, transcribe the whole recording
+# again with the engine's batch mode and output that instead of the streamed
+# text (kept if the pass fails). More accurate, and slower to arrive.
+# streaming_final_pass = false
+
 # Custom driver order for type mode (optional)
 # Default order: wtype -> dotool -> ydotool -> clipboard
 # Customize to prefer a specific driver or change the fallback order.
