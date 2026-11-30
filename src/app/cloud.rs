@@ -232,7 +232,11 @@ fn print_status(report: &StatusReport) {
     }
     println!(
         "Token:        {}",
-        token_summary(report.token_expires_at, unix_now())
+        token_summary(
+            report.token_expires_at,
+            report.license_key_source.is_some(),
+            unix_now()
+        )
     );
     let format = if report.upload_format == "opus" && !report.ffmpeg {
         "opus requested, ffmpeg missing: sending WAV".to_string()
@@ -276,8 +280,12 @@ fn unix_now() -> u64 {
 /// What `cloud status` says about the cached token at `now`. A token from
 /// before a suspend or a long idle stays in the cache past its expiry; it
 /// is shown as expired, not valid, because the next dictation renews it.
-fn token_summary(expires_at: Option<u64>, now: u64) -> String {
+/// Without a license key nothing can fetch one, so it does not promise to.
+fn token_summary(expires_at: Option<u64>, has_key: bool, now: u64) -> String {
     let Some(at) = expires_at else {
+        if !has_key {
+            return "none cached".to_string();
+        }
         return "none cached (one is fetched on the next dictation)".to_string();
     };
     let when = local_time(at, now);
@@ -326,14 +334,14 @@ mod tests {
 
     #[test]
     fn a_live_token_is_valid_until_its_expiry() {
-        let line = token_summary(Some(NOW + 600), NOW);
+        let line = token_summary(Some(NOW + 600), true, NOW);
         assert!(line.starts_with("cached, valid until "), "{line}");
     }
 
     #[test]
     fn an_expired_token_is_shown_as_expired() {
         for at in [NOW, NOW - 1, NOW - 3 * 86_400] {
-            let line = token_summary(Some(at), NOW);
+            let line = token_summary(Some(at), true, NOW);
             assert!(line.starts_with("cached, expired at "), "{line}");
             assert!(!line.contains("valid"), "{line}");
         }
@@ -341,15 +349,20 @@ mod tests {
 
     #[test]
     fn an_expiry_on_another_day_carries_its_date() {
-        let line = token_summary(Some(NOW - 3 * 86_400), NOW);
+        let line = token_summary(Some(NOW - 3 * 86_400), true, NOW);
         assert!(line.contains('-'), "expected a date in {line}");
     }
 
     #[test]
     fn no_token_says_one_is_fetched() {
         assert_eq!(
-            token_summary(None, NOW),
+            token_summary(None, true, NOW),
             "none cached (one is fetched on the next dictation)"
         );
+    }
+
+    #[test]
+    fn no_token_and_no_key_promises_nothing() {
+        assert_eq!(token_summary(None, false, NOW), "none cached");
     }
 }
