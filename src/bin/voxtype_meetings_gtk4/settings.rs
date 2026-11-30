@@ -886,6 +886,7 @@ impl App {
             default.is_some_and(|p| p.as_path() != std::path::Path::new(&schema.config_path));
         let mut line = sv::restart_banner(&changes);
         let can_restart = !changes.is_empty() && d.daemon_running && !other_file;
+        let can_start = !d.daemon_running && !other_file;
         if !changes.is_empty() {
             if other_file {
                 line.push_str(&format!(
@@ -893,8 +894,10 @@ impl App {
                     schema.config_path
                 ));
             } else if !d.daemon_running {
-                line.push_str(" voxtype isn't running; it uses these settings when it starts.");
+                line.push_str(" voxtype isn't running; start it to apply these settings.");
             }
+        } else if can_start && line.is_empty() {
+            line.push_str("Voxtype daemon is stopped.");
         }
         if !message.is_empty() {
             if !line.is_empty() {
@@ -903,13 +906,17 @@ impl App {
             line.push_str(&message);
         }
         self.banner_label.set_text(&line);
-        self.banner_restart.set_visible(can_restart);
+        self.banner
+            .set_visible(!line.is_empty() || can_restart || can_start);
+        self.banner_restart.set_visible(can_restart || can_start);
         self.banner_restart
             .set_sensitive(!self.restarting.get() && !self.writing.get());
         self.banner_restart.set_label(if self.restarting.get() {
             "Restarting..."
+        } else if can_start {
+            "Start voxtype"
         } else {
-            "Restart voxtype"
+            "Restart to apply"
         });
     }
 
@@ -932,6 +939,7 @@ impl App {
             }
             return;
         }
+        let section = sv::canonical_section(&section).to_string();
         let title = text(&section);
         title.add_css_class("settings-page-title");
         title.set_accessible_role(gtk4::AccessibleRole::Heading);
@@ -941,24 +949,28 @@ impl App {
             self.build_profiles(page, schema, &dictation);
             return;
         }
-        let engine_page = section == "Engine" && dictation.setup_mode;
-        let setup = self.view.borrow().setup;
-        if engine_page {
-            page.append(&self.source_card(schema, &dictation));
-            if setup == SetupView::Local {
-                page.append(&self.local_engine_row(schema, &dictation));
-            } else {
-                page.append(&self.provider_card(schema, &dictation));
+        if section == sv::BASICS_SECTION && dictation.setup_mode {
+            page.append(&self.basics_dictation_card(schema, &dictation));
+            for k in sv::visible_keys(schema, &dictation, sv::BASICS_SECTION, None, "") {
+                page.append(&self.key_row(schema, &dictation, k, false));
             }
+            return;
         }
-        let view = engine_page.then_some(setup);
-        // The cloud setup's settings sit under each provider's row.
-        let keys = if view == Some(SetupView::Cloud) {
-            Vec::new()
-        } else {
-            sv::visible_keys(schema, &dictation, &section, view, "")
-        };
-        if keys.is_empty() && !engine_page {
+        if section == sv::CLOUD_SECTION && dictation.setup_mode {
+            page.append(&self.cloud_page_status_card(schema, &dictation));
+            page.append(&self.provider_card(schema, &dictation));
+            return;
+        }
+        let local_page = section == sv::LOCAL_SECTION && dictation.setup_mode;
+        if local_page {
+            if dictation.source == "cloud" && !dictation.cloud_falls_back() {
+                page.append(&self.local_page_status_card(schema, &dictation));
+            }
+            page.append(&self.local_engine_row(schema, &dictation));
+        }
+        let view = local_page.then_some(SetupView::Local);
+        let keys = sv::visible_keys(schema, &dictation, &section, view, "");
+        if keys.is_empty() && !local_page {
             page.append(&dim("This section has no settings for the current engine."));
         }
         for k in keys {
@@ -1459,6 +1471,165 @@ impl App {
         sv::cloud_providers(schema, &self.data.borrow().engines)
     }
 
+    /// Option B Basics card: one "Dictation" switch whose halves name what each
+    /// side runs ("Local · Parakeet" / "Cloud · ElevenLabs"), plus Row 2
+    /// following the selected side (Model when Local, Provider when Cloud).
+    fn basics_dictation_card(self: &Rc<Self>, schema: &Schema, d: &Dictation) -> gtk4::Widget {
+        let c = card();
+        c.add_css_class("accent");
+        let providers = self.providers(schema);
+        let (local_lbl, cloud_lbl) = sv::switch_labels(d, &providers);
+        let configured = providers.iter().find(|p| p.configured);
+
+        let top = hbox(12);
+        let label_box = vbox(4);
+        label_box.set_hexpand(true);
+        label_box.append(&heading("Dictation"));
+        label_box.append(&dim(
+            "Where speech becomes text. A profile can use the other one from its own shortcut.",
+        ));
+        top.append(&label_box);
+
+        let flipper = hbox(0);
+        flipper.add_css_class("linked");
+        flipper.set_valign(gtk4::Align::Center);
+        let local = gtk4::ToggleButton::with_label(&local_lbl);
+        let cloud = gtk4::ToggleButton::with_label(&cloud_lbl);
+        cloud.set_group(Some(&local));
+        local.set_widget_name("source:local");
+        cloud.set_widget_name("source:cloud");
+        local.set_active(d.source == "local");
+        cloud.set_active(d.source == "cloud");
+        for (b, v) in [(&local, "local"), (&cloud, "cloud")] {
+            let app = self.clone();
+            let current = d.source.clone();
+            b.connect_toggled(move |b| {
+                if b.is_active() && current != v {
+                    app.flip_source(v);
+                }
+            });
+            flipper.append(b);
+        }
+        top.append(&flipper);
+        c.append(&top);
+
+        // Row 2: follows the selected side (Model when Local, Provider when Cloud).
+        let follow = hbox(12);
+        let follow_box = vbox(2);
+        follow_box.set_hexpand(true);
+        let (follow_title, follow_val, btn_label, target_section) = if d.source == "cloud" {
+            let name = configured
+                .map(|p| p.label.clone())
+                .unwrap_or_else(|| "Not set up".into());
+            let action = if configured.is_some() {
+                "Change ›"
+            } else {
+                "Choose ›"
+            };
+            ("Provider", name, action, sv::CLOUD_SECTION)
+        } else {
+            let (local_title, local_detail) = Self::local_title(schema, d);
+            let name = if local_detail.is_empty() {
+                local_title
+            } else {
+                local_detail
+            };
+            ("Model", name, "Change ›", sv::LOCAL_SECTION)
+        };
+        let ft = text(follow_title);
+        ft.add_css_class("settings-label");
+        follow_box.append(&ft);
+        follow_box.append(&dim(&follow_val));
+        follow.append(&follow_box);
+
+        let jump = gtk4::Button::with_label(btn_label);
+        jump.set_valign(gtk4::Align::Center);
+        let app = self.clone();
+        jump.connect_clicked(move |_| {
+            app.view.borrow_mut().section = target_section.into();
+            app.render();
+        });
+        follow.append(&jump);
+        c.append(&gtk4::Separator::new(gtk4::Orientation::Horizontal));
+        c.append(&follow);
+        c.upcast()
+    }
+
+    /// Top status line on the Local page when Cloud is currently dictating,
+    /// with ONE explicit "Dictate with Local" button.
+    fn local_page_status_card(self: &Rc<Self>, schema: &Schema, d: &Dictation) -> gtk4::Widget {
+        let c = card();
+        let providers = self.providers(schema);
+        let cloud_name = providers
+            .iter()
+            .find(|p| p.configured)
+            .map(|p| p.label.clone())
+            .unwrap_or_else(|| sv::engine_label(&d.cloud_engine));
+        let row = hbox(12);
+        let msg = text(&format!("Not in use. Dictation uses Cloud ({cloud_name})."));
+        msg.set_hexpand(true);
+        row.append(&msg);
+        let btn = gtk4::Button::with_label("Dictate with Local");
+        btn.add_css_class("suggested-action");
+        btn.set_widget_name("dictateWithLocal");
+        let app = self.clone();
+        btn.connect_clicked(move |_| app.flip_source("local"));
+        row.append(&btn);
+        c.append(&row);
+        c.upcast()
+    }
+
+    /// Top status line on the Cloud page with ONE explicit "Dictate with Cloud"
+    /// button (the only control on the Cloud page that flips dictation.source).
+    fn cloud_page_status_card(self: &Rc<Self>, schema: &Schema, d: &Dictation) -> gtk4::Widget {
+        let c = card();
+        let providers = self.providers(schema);
+        let configured = providers.iter().find(|p| p.configured);
+        let local_name = sv::engine_label(&d.local_setup_engine());
+        let row = hbox(12);
+        let msg_text = if d.source == "cloud" && !d.cloud_falls_back() {
+            if let Some(p) = configured {
+                if p.key_ok {
+                    format!("Dictating with Cloud ({}).", p.label)
+                } else {
+                    format!(
+                        "Cloud ({}) is selected ({}).",
+                        p.label,
+                        sv::provider_state_word(p)
+                    )
+                }
+            } else {
+                "Cloud isn't set up, dictating locally.".into()
+            }
+        } else if let Some(p) = configured {
+            if p.key_ok {
+                format!(
+                    "Not in use. Dictation uses Local ({local_name}). {} is ready.",
+                    p.label
+                )
+            } else {
+                format!("Not in use. Dictation uses Local ({local_name}).")
+            }
+        } else {
+            format!("Not in use. Dictation uses Local ({local_name}).")
+        };
+        let msg = text(&msg_text);
+        msg.set_hexpand(true);
+        row.append(&msg);
+        if d.source != "cloud" || d.cloud_falls_back() {
+            let btn = gtk4::Button::with_label("Dictate with Cloud");
+            btn.add_css_class("suggested-action");
+            btn.set_widget_name("dictateWithCloud");
+            btn.set_sensitive(configured.is_some());
+            let app = self.clone();
+            btn.connect_clicked(move |_| app.flip_source("cloud"));
+            row.append(&btn);
+        }
+        c.append(&row);
+        c.upcast()
+    }
+
+    #[allow(dead_code)]
     fn source_card(self: &Rc<Self>, schema: &Schema, d: &Dictation) -> gtk4::Widget {
         let c = card();
         c.add_css_class("accent");
@@ -2614,7 +2785,7 @@ impl App {
         {
             let mut v = self.view.borrow_mut();
             v.query.clear();
-            v.section = "Engine".into();
+            v.section = sv::CLOUD_SECTION.into();
             v.setup = SetupView::Cloud;
             v.pending_cloud_flip = cloud_empty;
         }
@@ -2933,7 +3104,7 @@ fn build(app: &gtk4::Application, launch: &Launch) -> Shared {
     banner.set_accessible_role(gtk4::AccessibleRole::Status);
     let banner_label = text("");
     banner_label.set_hexpand(true);
-    let banner_restart = gtk4::Button::with_label("Restart voxtype");
+    let banner_restart = gtk4::Button::with_label("Restart to apply");
     banner_restart.add_css_class("suggested-action");
     banner_restart.set_valign(gtk4::Align::Center);
     banner_restart.set_widget_name("restart");
@@ -3004,7 +3175,12 @@ fn build(app: &gtk4::Application, launch: &Launch) -> Shared {
         header_in_use,
         data: RefCell::new(Data::default()),
         view: RefCell::new(View {
-            section: launch.section.clone().unwrap_or_else(|| "Engine".into()),
+            section: launch
+                .section
+                .as_deref()
+                .map(sv::canonical_section)
+                .unwrap_or(sv::BASICS_SECTION)
+                .to_string(),
             setup: launch.setup.unwrap_or(SetupView::Local),
             query: String::new(),
             pending_cloud_flip: false,
@@ -3198,11 +3374,14 @@ pub(super) fn run() -> glib::ExitCode {
             {
                 let mut v = app.view.borrow_mut();
                 if let Some(s) = &launch.section {
-                    v.section = s.clone();
+                    v.section = sv::canonical_section(s).to_string();
                 }
                 if let Some(s) = launch.setup {
                     v.setup = s;
-                    v.section = "Engine".into();
+                    v.section = match s {
+                        SetupView::Cloud => sv::CLOUD_SECTION.into(),
+                        SetupView::Local => sv::LOCAL_SECTION.into(),
+                    };
                 }
             }
             if launch.setup.is_some() {
