@@ -11,6 +11,8 @@ use crate::meeting::manifest::{Manifest, MeetingContext, MANIFEST_FILE};
 use crate::meeting::notes::MeetingNotes;
 use chrono::{DateTime, TimeZone, Utc};
 use rusqlite::{params, Connection, OptionalExtension};
+use std::fs::{OpenOptions, Permissions};
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::PathBuf;
 use thiserror::Error;
 
@@ -183,11 +185,40 @@ pub struct MeetingStorage {
 impl MeetingStorage {
     /// Open or create meeting storage
     pub fn open(config: StorageConfig) -> Result<Self, StorageError> {
-        // Ensure storage directory exists
-        std::fs::create_dir_all(&config.storage_path)?;
+        // Transcripts, notes, recordings and the search index are private.
+        // Refuse planted directory links and tighten older installations that
+        // were created under a permissive umask.
+        crate::history::store::ensure_private_dir(&config.storage_path)?;
 
         let db_path = config.db_path();
-        let conn = Connection::open(&db_path)?;
+        let file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK)
+            .open(&db_path)?;
+        if !file.metadata()?.is_file() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "Meeting index must be a regular file",
+            )
+            .into());
+        }
+        file.set_permissions(Permissions::from_mode(0o600))?;
+
+        // The directory was vetted above, so resolve only it and ask SQLite
+        // to refuse a linked database file as a second line of defence.
+        let resolved = db_path
+            .parent()
+            .and_then(|parent| db_path.file_name().map(|name| (parent, name)))
+            .map(|(parent, name)| parent.canonicalize().map(|p| p.join(name)))
+            .transpose()?
+            .unwrap_or(db_path);
+        let conn = Connection::open_with_flags(
+            resolved,
+            rusqlite::OpenFlags::default() | rusqlite::OpenFlags::SQLITE_OPEN_NOFOLLOW,
+        )?;
 
         let storage = Self { config, conn };
         storage.init_schema()?;
@@ -199,6 +230,8 @@ impl MeetingStorage {
     fn init_schema(&self) -> Result<(), StorageError> {
         self.conn.execute_batch(
             r#"
+            PRAGMA secure_delete = ON;
+
             CREATE TABLE IF NOT EXISTS meetings (
                 id TEXT PRIMARY KEY,
                 title TEXT,
@@ -365,7 +398,7 @@ impl MeetingStorage {
     pub fn create_meeting(&self, metadata: &MeetingMetadata) -> Result<PathBuf, StorageError> {
         // Create meeting directory
         let meeting_dir = self.config.storage_path.join(metadata.storage_dir_name());
-        std::fs::create_dir_all(&meeting_dir)?;
+        crate::history::store::ensure_private_dir(&meeting_dir)?;
 
         // Insert into database
         self.conn.execute(
@@ -2621,6 +2654,56 @@ mod tests {
             config.db_path(),
             PathBuf::from("/tmp/test-meetings/index.db")
         );
+    }
+
+    #[test]
+    fn meeting_storage_tightens_private_permissions() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let parent = tempfile::tempdir().unwrap();
+        let root = parent.path().join("meetings");
+        std::fs::create_dir(&root).unwrap();
+        std::fs::set_permissions(&root, Permissions::from_mode(0o755)).unwrap();
+        let config = StorageConfig {
+            storage_path: root.clone(),
+            ..Default::default()
+        };
+        let storage = MeetingStorage::open(config).unwrap();
+        let metadata = MeetingMetadata::new(Some("Private".into()));
+        let meeting = storage.create_meeting(&metadata).unwrap();
+
+        assert_eq!(
+            std::fs::metadata(&root).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+        assert_eq!(
+            std::fs::metadata(root.join("index.db"))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o600
+        );
+        assert_eq!(
+            std::fs::metadata(meeting).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+    }
+
+    #[test]
+    fn meeting_storage_rejects_a_symlinked_database() {
+        let parent = tempfile::tempdir().unwrap();
+        let root = parent.path().join("meetings");
+        std::fs::create_dir(&root).unwrap();
+        let target = parent.path().join("other.db");
+        std::fs::write(&target, "not sqlite").unwrap();
+        std::os::unix::fs::symlink(target, root.join("index.db")).unwrap();
+        let config = StorageConfig {
+            storage_path: root,
+            ..Default::default()
+        };
+
+        assert!(MeetingStorage::open(config).is_err());
     }
 
     #[test]
