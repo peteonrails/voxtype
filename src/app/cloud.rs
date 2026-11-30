@@ -144,11 +144,21 @@ fn print_started(started: &cloud::TrialStarted, activated: Option<&str>) {
     }
 }
 
+/// `voxtype cloud status --json`. Flat on purpose: a settings surface reads
+/// each field without unwrapping results. Every `*_error` is `null` when its
+/// value is there.
 #[derive(serde::Serialize)]
 struct StatusReport {
     endpoint: String,
-    device: Result<String, String>,
-    license_key: Result<String, String>,
+    /// The full device ID; `null` when no machine ID could be read.
+    device_id: Option<String>,
+    device_error: Option<String>,
+    /// Where the license key comes from, for display ("default key file
+    /// ~/.config/voxtype/keys/voxtype-cloud", "environment variable ...");
+    /// `null` without a usable key.
+    license_key_source: Option<String>,
+    license_key_error: Option<String>,
+    /// Unix seconds; `null` with no cached token for this key and device.
     token_expires_at: Option<u64>,
     /// Whether the cached token had not yet expired when status ran; `null`
     /// without one. An expired token is renewed on the next dictation.
@@ -156,7 +166,9 @@ struct StatusReport {
     upload_format: String,
     ffmpeg: bool,
     bridge: bool,
-    usage: Option<Result<cloud::Usage, String>>,
+    /// This month's usage, with `--online` only.
+    usage: Option<cloud::Usage>,
+    usage_error: Option<String>,
 }
 
 fn status(cloud_config: &config::VoxtypeCloudConfig, online: bool) -> StatusReport {
@@ -180,31 +192,40 @@ fn status(cloud_config: &config::VoxtypeCloudConfig, online: bool) -> StatusRepo
         (Err(e), true) => Some(Err(e.to_string())),
         _ => None,
     };
+    let device = device::device_id().map_err(|e| e.to_string());
+    let (usage, usage_error) = match usage {
+        Some(Ok(usage)) => (Some(usage), None),
+        Some(Err(e)) => (None, Some(e)),
+        None => (None, None),
+    };
     StatusReport {
         endpoint: cloud_config.endpoint().to_string(),
-        device: device::device_id().map_err(|e| e.to_string()),
-        license_key: license.map(|key| key.source.to_string()),
+        device_error: device.as_ref().err().cloned(),
+        device_id: device.ok(),
+        license_key_source: license.as_ref().ok().map(|key| key.source.to_string()),
+        license_key_error: license.err(),
         token_expires_at,
         token_valid: token_expires_at.map(|at| at > unix_now()),
         upload_format: format!("{:?}", cloud_config.upload_format).to_lowercase(),
         ffmpeg: cloud::opus::find_ffmpeg().is_some(),
         bridge: cloud_config.bridge,
         usage,
+        usage_error,
     }
 }
 
 fn print_status(report: &StatusReport) {
     println!("Endpoint:     {}", report.endpoint);
-    match &report.device {
-        Ok(id) => println!(
+    match (&report.device_id, &report.device_error) {
+        (Some(id), _) => println!(
             "Device ID:    {} (`voxtype cloud device-id` explains it)",
             device::short(id)
         ),
-        Err(e) => println!("Device ID:    unavailable: {e}"),
+        (None, e) => println!("Device ID:    unavailable: {}", e.as_deref().unwrap_or("")),
     }
-    match &report.license_key {
-        Ok(source) => println!("License key:  from {source}"),
-        Err(e) => println!("License key:  {e}"),
+    match (&report.license_key_source, &report.license_key_error) {
+        (Some(source), _) => println!("License key:  from {source}"),
+        (None, e) => println!("License key:  {}", e.as_deref().unwrap_or("none")),
     }
     println!(
         "Token:        {}",
@@ -224,8 +245,8 @@ fn print_status(report: &StatusReport) {
             "off"
         }
     );
-    match &report.usage {
-        Some(Ok(usage)) => match usage.remaining_audio_seconds {
+    match (&report.usage, &report.usage_error) {
+        (Some(usage), _) => match usage.remaining_audio_seconds {
             Some(left) => println!(
                 "This month:   {:.0} min used, {:.0} min left (resets {})",
                 usage.audio_seconds_used / 60.0,
@@ -237,8 +258,8 @@ fn print_status(report: &StatusReport) {
                 usage.audio_seconds_used / 60.0
             ),
         },
-        Some(Err(e)) => println!("This month:   {e}"),
-        None => {}
+        (None, Some(e)) => println!("This month:   {e}"),
+        (None, None) => {}
     }
 }
 

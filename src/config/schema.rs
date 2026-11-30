@@ -4287,6 +4287,9 @@ pub const CLI_FEATURES: &[&str] = &[
     "dictation-ready",
     // `keys set|remove|status [--json]`.
     "keys-set",
+    // `cloud trial --yes --json`, `cloud status [--online] --json` and
+    // `cloud device-id --json`.
+    "cloud-trial",
 ];
 
 /// Build the `voxtype config get --json` document: every allowlisted key
@@ -4445,6 +4448,7 @@ mod tests {
         assert_eq!(find("soniox.region")["section"], json!("Cloud"));
         assert!(CLI_FEATURES.contains(&"keys-set"));
         assert!(CLI_FEATURES.contains(&"keys-check"));
+        assert!(CLI_FEATURES.contains(&"cloud-trial"));
     }
 
     #[test]

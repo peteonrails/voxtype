@@ -135,6 +135,14 @@ voxtype cloud status --online  # also this month's usage
 voxtype doctor                 # includes the cloud.* checks
 ```
 
+`voxtype cloud status --json` prints the same as flat fields for scripts and
+settings panels: `endpoint`, `device_id`, `license_key_source`,
+`token_expires_at`, `token_valid`, `upload_format`, `ffmpeg`, `bridge`, and
+with `--online` a `usage` object (`audio_seconds_used`,
+`monthly_audio_seconds`, `remaining_audio_seconds`, `resets_at`). Each value
+that could not be read is `null`, with the reason in the matching
+`device_error`, `license_key_error` or `usage_error`.
+
 ## Troubleshooting
 
 | Message | What to do |
