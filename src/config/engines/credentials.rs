@@ -20,6 +20,7 @@
 //! the key here, so they agree about whether one is set and where it came
 //! from. Nothing here ever logs or formats the key itself.
 
+use std::env::VarError;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
@@ -135,7 +136,7 @@ impl KeySpec {
     /// Find the key in the order the module documents. `key_file` is the
     /// engine's `api_key_file` setting.
     pub fn resolve(&self, key_file: Option<&str>) -> Result<ApiKey, KeyError> {
-        self.resolve_with(key_file, |var| std::env::var(var).ok())
+        self.resolve_with_env(key_file, |var| std::env::var(var))
     }
 
     /// [`Self::resolve`] with the environment supplied by the caller, so
@@ -145,6 +146,18 @@ impl KeySpec {
         &self,
         key_file: Option<&str>,
         env: impl Fn(&str) -> Option<String>,
+    ) -> Result<ApiKey, KeyError> {
+        self.resolve_with_env(key_file, |var| env(var).ok_or(VarError::NotPresent))
+    }
+
+    /// Like [`Self::resolve_with`], preserving [`VarError::NotUnicode`] so a
+    /// malformed higher-priority environment variable fails with an error
+    /// naming only the variable rather than falling through to a lower-priority
+    /// source.
+    pub fn resolve_with_env(
+        &self,
+        key_file: Option<&str>,
+        env: impl Fn(&str) -> Result<String, VarError>,
     ) -> Result<ApiKey, KeyError> {
         let key = self.find(key_file, &env)?;
         // Every provider sends the key in a header, and a key is visible
@@ -162,28 +175,46 @@ impl KeySpec {
     fn find(
         &self,
         key_file: Option<&str>,
-        env: &impl Fn(&str) -> Option<String>,
+        env: &impl Fn(&str) -> Result<String, VarError>,
     ) -> Result<ApiKey, KeyError> {
         for var in self.env_vars {
-            if let Some(value) = env(var) {
-                let key = value.trim();
-                if !key.is_empty() {
-                    return Ok(ApiKey {
-                        key: key.to_string(),
-                        source: KeySource::Env(var),
+            match env(var) {
+                Ok(value) => {
+                    let key = value.trim();
+                    if !key.is_empty() {
+                        return Ok(ApiKey {
+                            key: key.to_string(),
+                            source: KeySource::Env(var),
+                        });
+                    }
+                }
+                Err(VarError::NotPresent) => {}
+                Err(VarError::NotUnicode(_)) => {
+                    return Err(KeyError::Unsendable {
+                        provider: self.provider,
+                        from: KeySource::Env(var),
                     });
                 }
             }
         }
-        if let Some(path) = configured_path_with(key_file, env) {
+        let env_opt = |var: &str| env(var).ok();
+        if let Some(path) = configured_path_with(key_file, &env_opt) {
             return self.read_file(path.clone(), KeySource::File(path));
         }
-        if let Some(path) = self.credential_path(env).filter(|path| path.exists()) {
-            return self.read_file(path.clone(), KeySource::Credential(path));
+        if let Some(path) = self.credential_path(&env_opt) {
+            if let Some(key) =
+                self.try_read_optional_file(path.clone(), KeySource::Credential(path))?
+            {
+                return Ok(key);
+            }
         }
-        let default_file = self.default_path(env);
-        if let Some(path) = default_file.as_ref().filter(|path| path.exists()) {
-            return self.read_file(path.clone(), KeySource::Default(path.clone()));
+        let default_file = self.default_path(&env_opt);
+        if let Some(path) = default_file.clone() {
+            if let Some(key) =
+                self.try_read_optional_file(path.clone(), KeySource::Default(path))?
+            {
+                return Ok(key);
+            }
         }
         Err(KeyError::Missing {
             provider: self.provider,
@@ -221,11 +252,71 @@ impl KeySpec {
         Some(config_home.join("voxtype").join("keys").join(self.section))
     }
 
+    fn try_read_optional_file(
+        &self,
+        path: PathBuf,
+        source: KeySource,
+    ) -> Result<Option<ApiKey>, KeyError> {
+        match open_key_file(&path) {
+            Ok(file) => self.read_opened_file(file, path, source).map(Some),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(KeyError::File {
+                provider: self.provider,
+                path,
+                reason: e.kind().to_string(),
+            }),
+        }
+    }
+
     fn read_file(&self, path: PathBuf, source: KeySource) -> Result<ApiKey, KeyError> {
-        let text = std::fs::read_to_string(&path).map_err(|e| KeyError::File {
+        let file = open_key_file(&path).map_err(|e| KeyError::File {
             provider: self.provider,
             path: path.clone(),
             reason: e.kind().to_string(),
+        })?;
+        self.read_opened_file(file, path, source)
+    }
+
+    fn read_opened_file(
+        &self,
+        file: std::fs::File,
+        path: PathBuf,
+        source: KeySource,
+    ) -> Result<ApiKey, KeyError> {
+        use std::io::Read;
+
+        const MAX_KEY_FILE_BYTES: u64 = 16 * 1024;
+        let meta = file.metadata().map_err(|e| KeyError::File {
+            provider: self.provider,
+            path: path.clone(),
+            reason: e.kind().to_string(),
+        })?;
+        if !meta.is_file() {
+            return Err(KeyError::File {
+                provider: self.provider,
+                path,
+                reason: "not a regular file".into(),
+            });
+        }
+        let mut bytes = Vec::new();
+        file.take(MAX_KEY_FILE_BYTES + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|e| KeyError::File {
+                provider: self.provider,
+                path: path.clone(),
+                reason: e.kind().to_string(),
+            })?;
+        if bytes.len() as u64 > MAX_KEY_FILE_BYTES {
+            return Err(KeyError::File {
+                provider: self.provider,
+                path,
+                reason: format!("file exceeds {MAX_KEY_FILE_BYTES} bytes"),
+            });
+        }
+        let text = String::from_utf8(bytes).map_err(|_| KeyError::File {
+            provider: self.provider,
+            path: path.clone(),
+            reason: "file is not valid UTF-8".into(),
         })?;
         let key = text.trim();
         if key.is_empty() {
@@ -390,9 +481,21 @@ impl KeySpec {
     }
 }
 
+/// Open a key file without blocking on FIFOs or other special files.
+fn open_key_file(path: &Path) -> std::io::Result<std::fs::File> {
+    let mut opts = std::fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_NONBLOCK);
+    }
+    opts.open(path)
+}
+
 /// The configured key file with `~/` expanded, or `None` when unset or blank.
 pub fn configured_path(key_file: Option<&str>) -> Option<PathBuf> {
-    configured_path_with(key_file, &|var| std::env::var(var).ok())
+    configured_path_with(key_file, &process_env)
 }
 
 fn configured_path_with(
@@ -406,12 +509,52 @@ fn configured_path_with(
     })
 }
 
+/// A variable from the process environment, for [`KeySpec::resolve`].
+///
+/// In unit tests, the variables that point at key files on disk (`HOME`,
+/// `XDG_CONFIG_HOME`, `CREDENTIALS_DIRECTORY`) are only honored when they
+/// point inside the temporary directory, where a test put them on purpose.
+/// Otherwise `HOME` and `XDG_CONFIG_HOME` name an empty scratch directory
+/// and there is no credentials directory, so no test can read the real
+/// keys of the person running it.
+fn process_env(var: &str) -> Option<String> {
+    let value = std::env::var(var).ok();
+    #[cfg(test)]
+    if matches!(var, "HOME" | "XDG_CONFIG_HOME" | "CREDENTIALS_DIRECTORY") {
+        let inside_temp = value
+            .as_deref()
+            .is_some_and(|path| PathBuf::from(path).starts_with(std::env::temp_dir()));
+        if !inside_temp {
+            return (var != "CREDENTIALS_DIRECTORY").then(|| test_sandbox().display().to_string());
+        }
+    }
+    value
+}
+
+/// The account's home directory, or the test sandbox in unit tests.
+fn account_home() -> Option<PathBuf> {
+    #[cfg(test)]
+    return Some(test_sandbox().to_path_buf());
+    #[cfg(not(test))]
+    dirs::home_dir()
+}
+
+/// An empty directory that stands in for the home and config directories
+/// in unit tests, shared by the whole test process.
+#[cfg(test)]
+fn test_sandbox() -> &'static Path {
+    static SANDBOX: std::sync::OnceLock<tempfile::TempDir> = std::sync::OnceLock::new();
+    SANDBOX
+        .get_or_init(|| tempfile::tempdir().expect("test key sandbox"))
+        .path()
+}
+
 /// `HOME` from `env`, or the account's home directory.
 fn home(env: &impl Fn(&str) -> Option<String>) -> Option<PathBuf> {
     env("HOME")
         .filter(|home| !home.is_empty())
         .map(PathBuf::from)
-        .or_else(dirs::home_dir)
+        .or_else(account_home)
 }
 
 /// The file's permission bits when group or others can read or write it,
@@ -669,6 +812,23 @@ mod tests {
             .is_err());
     }
 
+    /// Outside the temporary directory, the process's home, config home and
+    /// credentials directory are replaced in unit tests, so `resolve` can
+    /// never find the real key of whoever runs them.
+    #[test]
+    fn unit_tests_never_read_real_key_files() {
+        for var in ["HOME", "XDG_CONFIG_HOME"] {
+            let value = PathBuf::from(process_env(var).unwrap());
+            assert!(value.starts_with(std::env::temp_dir()), "{var}: {value:?}");
+        }
+        let default = SPEC.default_path(&process_env).unwrap();
+        assert!(default.starts_with(std::env::temp_dir()), "{default:?}");
+        if let Some(dir) = process_env("CREDENTIALS_DIRECTORY") {
+            assert!(PathBuf::from(dir).starts_with(std::env::temp_dir()));
+        }
+        assert!(account_home().unwrap().starts_with(std::env::temp_dir()));
+    }
+
     #[test]
     fn debug_output_never_contains_the_key() {
         let s = Scratch::new();
@@ -695,5 +855,105 @@ mod tests {
         assert_eq!(loose_permissions(&path), None);
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
         assert_eq!(loose_permissions(&path), Some(0o644));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unreadable_higher_priority_credential_does_not_fall_back_to_default() {
+        use std::os::unix::fs::PermissionsExt;
+        // Root bypasses mode 000 checks.
+        if unsafe { libc::geteuid() } == 0 {
+            return;
+        }
+        let s = Scratch::new();
+        let cred_dir = s.dir.path().join("creds");
+        std::fs::create_dir_all(&cred_dir).unwrap();
+        std::fs::write(cred_dir.join("voxtype-example-api-key"), "cred-key").unwrap();
+        std::fs::set_permissions(&cred_dir, std::fs::Permissions::from_mode(0o000)).unwrap();
+
+        let default_path = s.dir.path().join("xdg/voxtype/keys/example");
+        std::fs::create_dir_all(default_path.parent().unwrap()).unwrap();
+        std::fs::write(&default_path, "default-key").unwrap();
+
+        let err = SPEC
+            .resolve_with(
+                None,
+                s.env(&[
+                    ("CREDENTIALS_DIRECTORY", cred_dir.to_str().unwrap()),
+                    (
+                        "XDG_CONFIG_HOME",
+                        s.dir.path().join("xdg").to_str().unwrap(),
+                    ),
+                ]),
+            )
+            .unwrap_err();
+        // Restore permissions before tempdir cleanup.
+        let _ = std::fs::set_permissions(&cred_dir, std::fs::Permissions::from_mode(0o700));
+        assert!(matches!(err, KeyError::File { .. }), "got {err:?}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn non_regular_and_oversized_key_files_are_rejected_without_blocking() {
+        let s = Scratch::new();
+        let fifo = s.dir.path().join("key.fifo");
+        let c_fifo = std::ffi::CString::new(fifo.to_str().unwrap()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(c_fifo.as_ptr(), 0o600) }, 0);
+
+        let err = SPEC
+            .resolve_with(Some(fifo.to_str().unwrap()), s.env(&[]))
+            .unwrap_err();
+        assert!(
+            matches!(err, KeyError::File { ref reason, .. } if reason.contains("regular")),
+            "got {err:?}"
+        );
+
+        let big = s.write("big-key", &"a".repeat(20 * 1024));
+        let err = SPEC.resolve_with(Some(&big), s.env(&[])).unwrap_err();
+        assert!(
+            matches!(err, KeyError::File { ref reason, .. } if reason.contains("exceeds")),
+            "got {err:?}"
+        );
+    }
+
+    #[test]
+    fn non_unicode_env_var_fails_instead_of_falling_back() {
+        let s = Scratch::new();
+        let default_path = s.dir.path().join("xdg/voxtype/keys/example");
+        std::fs::create_dir_all(default_path.parent().unwrap()).unwrap();
+        std::fs::write(&default_path, "default-key").unwrap();
+        let xdg = s.dir.path().join("xdg").to_str().unwrap().to_string();
+
+        // With a lower-priority key present, NotUnicode still fails naming only the var.
+        let err = SPEC
+            .resolve_with_env(None, |var| match var {
+                "VOXTYPE_EXAMPLE_API_KEY" => Err(VarError::NotUnicode("bad".into())),
+                "EXAMPLE_API_KEY" => Ok("lower-priority-key".into()),
+                "XDG_CONFIG_HOME" => Ok(xdg.clone()),
+                _ => Err(VarError::NotPresent),
+            })
+            .unwrap_err();
+        assert_eq!(
+            err,
+            KeyError::Unsendable {
+                provider: SPEC.provider,
+                from: KeySource::Env("VOXTYPE_EXAMPLE_API_KEY"),
+            }
+        );
+
+        // Without any lower-priority key, NotUnicode still reports the variable.
+        let err = SPEC
+            .resolve_with_env(None, |var| match var {
+                "EXAMPLE_API_KEY" => Err(VarError::NotUnicode("bad".into())),
+                _ => Err(VarError::NotPresent),
+            })
+            .unwrap_err();
+        assert_eq!(
+            err,
+            KeyError::Unsendable {
+                provider: SPEC.provider,
+                from: KeySource::Env("EXAMPLE_API_KEY"),
+            }
+        );
     }
 }
