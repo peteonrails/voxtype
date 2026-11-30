@@ -12,8 +12,8 @@ use crate::meeting::notes::MeetingNotes;
 use chrono::{DateTime, TimeZone, Utc};
 use rusqlite::{params, Connection, OptionalExtension};
 use std::fs::{OpenOptions, Permissions};
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-use std::path::PathBuf;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::path::{Path, PathBuf};
 use thiserror::Error;
 
 /// Storage-related errors
@@ -33,6 +33,9 @@ pub enum StorageError {
 
     #[error("Storage path not configured")]
     PathNotConfigured,
+
+    #[error("Meeting storage path is outside the configured root: {0}")]
+    UnsafePath(PathBuf),
 
     #[error("{0}")]
     Search(String),
@@ -394,6 +397,24 @@ impl MeetingStorage {
         Ok(())
     }
 
+    /// Resolve a database-stored meeting directory without allowing the
+    /// database to redirect reads, writes or recursive deletion elsewhere.
+    fn confined_meeting_path(&self, path: &Path) -> Result<PathBuf, StorageError> {
+        let metadata = std::fs::symlink_metadata(path)?;
+        let expected_uid = unsafe { libc::geteuid() };
+        if metadata.file_type().is_symlink() || !metadata.is_dir() || metadata.uid() != expected_uid
+        {
+            return Err(StorageError::UnsafePath(path.to_path_buf()));
+        }
+
+        let root = self.config.storage_path.canonicalize()?;
+        let candidate = path.canonicalize()?;
+        if candidate == root || !candidate.starts_with(&root) {
+            return Err(StorageError::UnsafePath(path.to_path_buf()));
+        }
+        Ok(candidate)
+    }
+
     /// Create a new meeting
     pub fn create_meeting(&self, metadata: &MeetingMetadata) -> Result<PathBuf, StorageError> {
         // Create meeting directory
@@ -428,6 +449,11 @@ impl MeetingStorage {
 
     /// Update meeting metadata
     pub fn update_meeting(&self, metadata: &MeetingMetadata) -> Result<(), StorageError> {
+        let storage_path = metadata
+            .storage_path
+            .as_deref()
+            .map(|path| self.confined_meeting_path(path))
+            .transpose()?;
         self.conn.execute(
             r#"
             UPDATE meetings SET
@@ -462,7 +488,7 @@ impl MeetingStorage {
         )?;
 
         // Update metadata file if storage path exists
-        if let Some(ref path) = metadata.storage_path {
+        if let Some(path) = storage_path {
             let metadata_path = path.join("metadata.json");
             // A caller holding metadata from before the summary was written
             // must not drop it from the file.
@@ -545,6 +571,9 @@ impl MeetingStorage {
 
         let mut result = result;
         if let Some(ref mut metadata) = result {
+            if let Some(path) = metadata.storage_path.as_deref() {
+                metadata.storage_path = Some(self.confined_meeting_path(path)?);
+            }
             metadata.summary = self.get_summary(id)?;
         }
         Ok(result)
@@ -2704,6 +2733,89 @@ mod tests {
         };
 
         assert!(MeetingStorage::open(config).is_err());
+    }
+
+    #[test]
+    fn database_paths_cannot_escape_the_meeting_root() {
+        let (storage, parent) = create_test_storage();
+        let metadata = MeetingMetadata::new(Some("Confined".into()));
+        let id = metadata.id;
+        storage.create_meeting(&metadata).unwrap();
+        let outside = parent
+            .path()
+            .parent()
+            .unwrap()
+            .join(format!("outside-{id}"));
+        std::fs::create_dir(&outside).unwrap();
+        let sentinel = outside.join("keep");
+        std::fs::write(&sentinel, "safe").unwrap();
+        storage
+            .conn
+            .execute(
+                "UPDATE meetings SET storage_path = ?2 WHERE id = ?1",
+                params![id.to_string(), outside.to_string_lossy()],
+            )
+            .unwrap();
+
+        assert!(matches!(
+            storage.get_meeting(&id),
+            Err(StorageError::UnsafePath(_))
+        ));
+        assert!(matches!(
+            storage.delete_meeting(&id),
+            Err(StorageError::UnsafePath(_))
+        ));
+        assert_eq!(std::fs::read_to_string(&sentinel).unwrap(), "safe");
+
+        std::fs::remove_dir_all(outside).unwrap();
+    }
+
+    #[test]
+    fn database_paths_cannot_use_a_symlinked_meeting_directory() {
+        let (storage, parent) = create_test_storage();
+        let metadata = MeetingMetadata::new(Some("Linked".into()));
+        let id = metadata.id;
+        storage.create_meeting(&metadata).unwrap();
+        let outside = parent.path().parent().unwrap().join(format!("linked-{id}"));
+        std::fs::create_dir(&outside).unwrap();
+        let link = parent.path().join("linked-meeting");
+        std::os::unix::fs::symlink(&outside, &link).unwrap();
+        storage
+            .conn
+            .execute(
+                "UPDATE meetings SET storage_path = ?2 WHERE id = ?1",
+                params![id.to_string(), link.to_string_lossy()],
+            )
+            .unwrap();
+
+        assert!(matches!(
+            storage.get_meeting(&id),
+            Err(StorageError::UnsafePath(_))
+        ));
+
+        std::fs::remove_dir_all(outside).unwrap();
+    }
+
+    #[test]
+    fn metadata_updates_cannot_write_outside_the_meeting_root() {
+        let (storage, parent) = create_test_storage();
+        let mut metadata = MeetingMetadata::new(Some("Confined update".into()));
+        storage.create_meeting(&metadata).unwrap();
+        let outside = parent
+            .path()
+            .parent()
+            .unwrap()
+            .join(format!("update-{}", metadata.id));
+        std::fs::create_dir(&outside).unwrap();
+        metadata.storage_path = Some(outside.clone());
+
+        assert!(matches!(
+            storage.update_meeting(&metadata),
+            Err(StorageError::UnsafePath(_))
+        ));
+        assert!(!outside.join("metadata.json").exists());
+
+        std::fs::remove_dir_all(outside).unwrap();
     }
 
     #[test]
