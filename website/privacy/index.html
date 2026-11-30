@@ -196,7 +196,7 @@
             <article class="news-article legal-section" id="retention">
                 <h2>6. What we keep, and for how long</h2>
                 <div class="article-body">
-                    <p>We keep only what we need to run the service, enforce limits and control costs. None of it contains audio, transcripts, raw license keys, raw device IDs or IP addresses.</p>
+                    <p>We keep only what we need to run the service, enforce limits and control costs. None of it contains audio, transcripts, raw license keys, raw device IDs or IP addresses. Cloudflare's own security logs, which do contain IP addresses, are described after the table.</p>
                     <div class="legal-table-wrap">
                         <table class="legal-table">
                             <thead>
@@ -251,12 +251,13 @@
                                 <tr>
                                     <td data-label="What">Deletion record for a deleted account: its identifier (for a free-tier account, "trial-" plus a one-way digest of the device ID), whether it was a free-tier or standard account, and the date of deletion (UTC). Nothing else.</td>
                                     <td data-label="Why">So a deleted computer cannot start a new free tier, and a deleted account's identifier is never reused</td>
-                                    <td data-label="How long">For as long as Voxtype Cloud runs</td>
+                                    <td data-label="How long">Indefinitely: for as long as Voxtype Cloud runs. It has no expiry date.</td>
                                 </tr>
                             </tbody>
                         </table>
                     </div>
-                    <p>Cloudflare's network, as part of carrying traffic, also processes connection data such as IP addresses for security and abuse prevention, under its own policies.</p>
+                    <h3>Cloudflare's security logs</h3>
+                    <p>Zero data retention applies to your audio and transcripts. It does not cover connection data that Cloudflare handles while carrying traffic to the service. Cloudflare's firewall, rate limiting and attack protection record security events, such as a blocked or rate-limited request, with the client IP address, the requested path and the User-Agent. Cloudflare's traffic analytics record the same kind of details for a sample of all requests. We can see both in our Cloudflare dashboard for up to the last 31 days on our plan, as described in <a href="https://developers.cloudflare.com/waf/analytics/security-events/">Cloudflare's Security Events documentation</a>. Cloudflare keeps this data under its own <a href="https://www.cloudflare.com/privacypolicy/">privacy policy</a>. We use it only to protect the service.</p>
                 </div>
             </article>
 
@@ -283,7 +284,7 @@
                                 <tr><th>Provider</th><th>Service</th><th>What it does for us</th></tr>
                             </thead>
                             <tbody>
-                                <tr><td rowspan="6" data-label="Provider">Cloudflare, Inc. <span class="placeholder">[confirm contracting entity]</span></td><td data-label="Service">Network</td><td data-label="What it does for us">Carries all traffic to <code>api.voxtype.io</code> and protects it against attacks</td></tr>
+                                <tr><td rowspan="6" data-label="Provider">Cloudflare, Inc. <span class="placeholder">[confirm contracting entity]</span></td><td data-label="Service">Network</td><td data-label="What it does for us">Carries all traffic to <code>api.voxtype.io</code>, protects it against attacks, and keeps the security logs described in <a href="#retention">section 6</a></td></tr>
                                 <tr><td data-label="Service">Workers</td><td data-label="What it does for us">Runs our API: checks credentials and limits, and passes audio to the model</td></tr>
                                 <tr><td data-label="Service">Durable Objects</td><td data-label="What it does for us">Stores the account, key digest, counter and rate-limit data in section 6</td></tr>
                                 <tr><td data-label="Service">Workers AI</td><td data-label="What it does for us">Runs the Whisper large-v3-turbo model, with zero data retention (see <a href="#zero-retention">section 5</a>)</td></tr>
@@ -338,7 +339,7 @@
                     </ul>
                     <p>After deletion we keep only:</p>
                     <ul>
-                        <li>a deletion record with the account identifier (for a free-tier account, "trial-" plus a one-way digest of your device ID, which cannot be turned back into the device ID or your machine ID), the account type and the date of deletion, for as long as Voxtype Cloud runs;</li>
+                        <li>a deletion record with the account identifier (for a free-tier account, "trial-" plus a one-way digest of your device ID, which cannot be turned back into the device ID or your machine ID), the account type and the date of deletion. We keep it indefinitely, for as long as Voxtype Cloud runs, on the basis of our legitimate interest in preventing abuse of the free tier (see <a href="#legal-bases">section 10</a>). We treat it as personal data, because your computer always produces the same identifier;</li>
                         <li>entries in our record of operator actions about the account, including the deletion itself, until they age out of our most recent 10,000 operator actions;</li>
                         <li>service-wide daily cost totals and rate-limit counters stored under hashed IP addresses. Neither was ever linked to your account, and both expire on their own: cost totals after 62 days, rate-limit counters within a day.</li>
                     </ul>
@@ -346,7 +347,7 @@
                     <p>There is nothing for us to delete or return about your audio or transcripts, because we never stored them.</p>
 
                     <h3>California residents</h3>
-                    <p>We do not sell or share your personal information, as those terms are defined in the California Consumer Privacy Act, and we do not use it for targeted advertising. You have the right to know, delete and correct the personal information we hold, and we will not treat you differently for using those rights. An authorized agent can make a request for you with your written permission. The categories we collect are identifiers (the hashed device identifier, license key digests and, transiently, IP address) and internet activity (usage counts). Our sources, purposes and retention periods are listed above.</p>
+                    <p>We do not sell or share your personal information, as those terms are defined in the California Consumer Privacy Act, and we do not use it for targeted advertising. You have the right to know, delete and correct the personal information we hold, and we will not treat you differently for using those rights. An authorized agent can make a request for you with your written permission. The categories we collect are identifiers (the hashed device identifier, license key digests, and IP addresses in Cloudflare's security logs) and internet activity (usage counts). Our sources, purposes and retention periods are listed above.</p>
                 </div>
             </article>
 
