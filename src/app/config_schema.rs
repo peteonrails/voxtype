@@ -34,7 +34,7 @@ pub(crate) fn run_config_schema(
 
     for section in schema::SECTIONS {
         let keys: Vec<_> = schema::scalar_keys()
-            .filter(|s| s.section == *section)
+            .filter(|s| voxtype::config::schema::effective_section(s) == *section)
             .collect();
         if keys.is_empty() {
             continue;

@@ -79,6 +79,7 @@ pub mod eager;
 pub mod error;
 pub mod failed_recording;
 pub mod failure_notice;
+pub mod first_run;
 pub mod history;
 #[cfg(target_os = "linux")]
 pub mod hotkey;

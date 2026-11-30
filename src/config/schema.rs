@@ -35,7 +35,8 @@ pub const SCHEMA_VERSION: u32 = 1;
 /// Sections, in the order the TUI sidebar shows them. Used to group the
 /// human-readable `voxtype config schema` table.
 pub const SECTIONS: &[&str] = &[
-    "Engine",
+    "Local",
+    "Cloud",
     "Hotkey",
     "Audio",
     "Output",
@@ -48,6 +49,35 @@ pub const SECTIONS: &[&str] = &[
     "Status",
     "Advanced",
 ];
+
+/// Map a legacy section name to its current Option B section.
+pub fn section_alias(name: &str) -> &str {
+    if name.eq_ignore_ascii_case("Engine") {
+        "Local"
+    } else {
+        name
+    }
+}
+
+/// Effective section for a key spec: routes `"Engine"` keys into `"Local"` or
+/// `"Cloud"` based on `EngineInfo.location` (and Whisper's `remote_*` keys +
+/// `dictation.cloud_engine` into `"Cloud"`).
+pub fn effective_section(spec: &KeySpec) -> &'static str {
+    if spec.section != "Engine" {
+        return spec.section;
+    }
+    if spec.key == "dictation.cloud_engine" || spec.key.starts_with("whisper.remote_") {
+        return "Cloud";
+    }
+    if let Some(engine_name) = spec.engine {
+        if let Ok(engine) = engine_name.parse::<super::TranscriptionEngine>() {
+            if engine.info().location == super::EngineLocation::Cloud {
+                return "Cloud";
+            }
+        }
+    }
+    "Local"
+}
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum KeyType {
@@ -323,6 +353,7 @@ pub const REPLACEMENTS_TABLE: &str = "text.replacements";
 // The allowlist.
 // ---------------------------------------------------------------------------
 
+const DICTATION_SOURCE_CHOICES: &[&str] = super::DictationSource::NAMES;
 const FILE_MODE_CHOICES: &[&str] = &["overwrite", "append"];
 const URGENCY_CHOICES: &[&str] = &["low", "normal", "critical"];
 const PASTE_KEY_CHOICES: &[&str] = &["auto", "shift+insert", "ctrl+v", "ctrl+shift+v", "super+v"];
@@ -345,6 +376,42 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         "Transcription engine",
         "Which ASR engine transcribes your audio. Non-whisper engines must be compiled into the binary.",
     ),
+    // The flipper and its two setups. Read again by a running daemon before
+    // each recording, so flipping needs no restart.
+    spec(
+        "dictation.source",
+        "dictation",
+        "source",
+        closed(DICTATION_SOURCE_CHOICES),
+        "Engine",
+        "Dictation source",
+        "Local dictates with a model on this machine. Cloud sends audio to the cloud engine. Unset follows the engine key.",
+    )
+    .live(),
+    spec(
+        "dictation.local_engine",
+        "dictation",
+        "local_engine",
+        KeyType::DynamicEnum {
+            source: "local_engines",
+        },
+        "Engine",
+        "Local engine",
+        "The engine Local dictates with. Its model and settings stay in its own section.",
+    )
+    .live(),
+    spec(
+        "dictation.cloud_engine",
+        "dictation",
+        "cloud_engine",
+        KeyType::DynamicEnum {
+            source: "cloud_engines",
+        },
+        "Engine",
+        "Cloud engine",
+        "The engine Cloud dictates with: a cloud provider, or remote for an OpenAI-compatible server.",
+    )
+    .live(),
     // whisper
     spec(
         "whisper.model",
@@ -2963,6 +3030,214 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
 ];
 
 // ---------------------------------------------------------------------------
+// Profiles
+// ---------------------------------------------------------------------------
+
+/// The settable fields of a `[profiles.<name>]` table. `key`, `table` and
+/// `section` hold the `<name>` placeholder: the profile names come from the
+/// file, so they are listed under the schema's `profiles` object and these
+/// fields under `profile_keys`. A running daemon reads them again before
+/// each recording, so none needs a restart.
+pub const PROFILE_KEYS: &[KeySpec] = &[
+    spec(
+        "profiles.<name>.engine",
+        "profiles.<name>",
+        "engine",
+        KeyType::DynamicEnum {
+            source: "profile_engines",
+        },
+        "Profiles",
+        "Engine",
+        "local or cloud for that setup, or one engine. Unset follows the Local/Cloud switch.",
+    )
+    .live(),
+    spec(
+        "profiles.<name>.model",
+        "profiles.<name>",
+        "model",
+        KeyType::String,
+        "Profiles",
+        "Model",
+        "Model for this profile's engine. Without an engine, the model picks the engine that owns it.",
+    )
+    .live(),
+    spec(
+        "profiles.<name>.language",
+        "profiles.<name>",
+        "language",
+        KeyType::String,
+        "Profiles",
+        "Language",
+        "Language for this profile's engine: en, cs, auto, ...",
+    )
+    .live(),
+    spec(
+        "profiles.<name>.streaming",
+        "profiles.<name>",
+        "streaming",
+        KeyType::Bool,
+        "Profiles",
+        "Streaming",
+        "Turn streaming on or off for this profile's engine.",
+    )
+    .live(),
+    spec(
+        "profiles.<name>.output_mode",
+        "profiles.<name>",
+        "output_mode",
+        closed(OUTPUT_MODE_CHOICES),
+        "Profiles",
+        "Output mode",
+        "How this profile delivers text. Unset uses output.mode.",
+    )
+    .live(),
+    spec(
+        "profiles.<name>.post_process_command",
+        "profiles.<name>",
+        "post_process_command",
+        KeyType::String,
+        "Profiles",
+        "Post-process command",
+        "Command that reshapes this profile's text. Unset uses output.post_process.command.",
+    )
+    .live(),
+    spec(
+        "profiles.<name>.post_process_timeout_ms",
+        "profiles.<name>",
+        "post_process_timeout_ms",
+        KeyType::Int {
+            min: 1,
+            max: 600_000,
+        },
+        "Profiles",
+        "Post-process timeout (ms)",
+        "Timeout for this profile's post-process command.",
+    )
+    .live(),
+];
+
+/// Every value a profile's `engine` takes: `local`, `cloud`, each engine,
+/// then `remote`.
+pub fn profile_engine_choices() -> Vec<&'static str> {
+    use strum::IntoEnumIterator;
+    super::DictationSource::NAMES
+        .iter()
+        .copied()
+        .chain(super::TranscriptionEngine::iter().map(super::TranscriptionEngine::name))
+        .chain(std::iter::once(super::SetupEngine::REMOTE))
+        .collect()
+}
+
+/// A profile name the CLI writes: letters, digits, `-` and `_`, so the
+/// table name never needs quoting.
+pub fn valid_profile_name(name: &str) -> bool {
+    !name.is_empty()
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
+/// A key addressing a profile: `profiles.<name>` (the whole table) or
+/// `profiles.<name>.<field>`.
+#[derive(Debug, Clone)]
+pub struct ProfileKey {
+    pub name: String,
+    pub field: Option<&'static KeySpec>,
+}
+
+impl ProfileKey {
+    pub fn table(&self) -> String {
+        format!("profiles.{}", self.name)
+    }
+
+    pub fn dotted_key(&self) -> String {
+        match self.field {
+            Some(spec) => format!("profiles.{}.{}", self.name, spec.field),
+            None => format!("profiles.{}", self.name),
+        }
+    }
+}
+
+/// Parse a profile key. `Err` for a `profiles.` key with an unknown field
+/// or a name the CLI does not write; `Ok(None)` for any other key.
+pub fn find_profile_key(dotted: &str) -> Result<Option<ProfileKey>, String> {
+    let Some(segments) = split_key_path(dotted) else {
+        return Ok(None);
+    };
+    if segments.first().map(String::as_str) != Some("profiles") {
+        return Ok(None);
+    }
+    let (name, field) = match segments.as_slice() {
+        [_, name] => (name, None),
+        [_, name, field] => (name, Some(field)),
+        _ => {
+            return Err(format!(
+                "'{dotted}' is not a profile key. Use profiles.<name> or profiles.<name>.<field>"
+            ))
+        }
+    };
+    if !valid_profile_name(name) {
+        return Err(format!(
+            "Profile name '{name}' can only hold letters, digits, - and _"
+        ));
+    }
+    let field = match field {
+        None => None,
+        Some(field) => Some(
+            PROFILE_KEYS
+                .iter()
+                .find(|spec| spec.field == field.as_str())
+                .ok_or_else(|| {
+                    format!(
+                        "Profiles have no '{field}' setting. Settable: {}",
+                        PROFILE_KEYS
+                            .iter()
+                            .map(|spec| spec.field)
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    )
+                })?,
+        ),
+    };
+    Ok(Some(ProfileKey {
+        name: name.clone(),
+        field,
+    }))
+}
+
+/// The `profile_keys` entries of the schema document.
+fn profile_keys_json() -> Json {
+    PROFILE_KEYS
+        .iter()
+        .map(|spec| {
+            let mut o = Map::new();
+            o.insert("key".into(), json!(spec.key));
+            o.insert("field".into(), json!(spec.field));
+            o.insert("type".into(), json!(spec.ty.tag()));
+            match spec.ty {
+                KeyType::Int { min, max } => {
+                    o.insert("min".into(), json!(min));
+                    o.insert("max".into(), json!(max));
+                }
+                KeyType::Enum { choices, .. } => {
+                    o.insert("choices".into(), json!(choices));
+                }
+                KeyType::DynamicEnum { source } => {
+                    o.insert("source".into(), json!(source));
+                    o.insert("choices".into(), json!(profile_engine_choices()));
+                }
+                _ => {}
+            }
+            o.insert("section".into(), json!(effective_section(spec)));
+            o.insert("label".into(), json!(spec.label));
+            o.insert("description".into(), json!(spec.description));
+            o.insert("restart_required".into(), json!(spec.restart_required));
+            Json::Object(o)
+        })
+        .collect()
+}
+
+// ---------------------------------------------------------------------------
 // Lookup
 // ---------------------------------------------------------------------------
 
@@ -3350,6 +3625,13 @@ pub fn resolve(key: &str, cfg: &Config) -> Option<Json> {
 
     let v = match key {
         "engine" => json!(cfg.engine.name()),
+        "dictation.source" => json!(cfg.dictation_source().name()),
+        "dictation.local_engine" => cfg
+            .setup_engine(super::DictationSource::Local)
+            .map_or(Json::Null, |e| json!(e.name())),
+        "dictation.cloud_engine" => cfg
+            .setup_engine(super::DictationSource::Cloud)
+            .map_or(Json::Null, |e| json!(e.name())),
 
         "whisper.model" => json!(cfg.whisper.model),
         "whisper.secondary_model" => opt_str(cfg.whisper.secondary_model.as_ref()),
@@ -3811,7 +4093,14 @@ fn key_json(spec: &KeySpec, cfg: &Config, editor: &ConfigEditor) -> Json {
             o.insert("max".into(), json!(max));
         }
         KeyType::Enum { choices, open } => {
-            o.insert("choices".into(), json!(choices));
+            if spec.key == "whisper.mode" {
+                // Remote Whisper is configured from the Cloud page; Local offers
+                // only local and cli while config files and `config set` still
+                // accept `remote`.
+                o.insert("choices".into(), json!(["local", "cli"]));
+            } else {
+                o.insert("choices".into(), json!(choices));
+            }
             if open {
                 o.insert("open".into(), json!(true));
             }
@@ -3823,10 +4112,21 @@ fn key_json(spec: &KeySpec, cfg: &Config, editor: &ConfigEditor) -> Json {
             if source == "styles" {
                 o.insert("open".into(), json!(true));
             }
+            // The engine lists come from the engine descriptor, so they are
+            // known here and listed like a closed enum's.
+            match source {
+                "local_engines" => {
+                    o.insert("choices".into(), json!(super::local_engine_names()));
+                }
+                "cloud_engines" => {
+                    o.insert("choices".into(), json!(super::cloud_engine_names()));
+                }
+                _ => {}
+            }
         }
         _ => {}
     }
-    o.insert("section".into(), json!(spec.section));
+    o.insert("section".into(), json!(effective_section(spec)));
     o.insert("label".into(), json!(spec.label));
     o.insert("description".into(), json!(spec.description));
     o.insert("value".into(), resolve(spec.key, cfg).unwrap_or(Json::Null));
@@ -3879,8 +4179,37 @@ pub fn schema_json(cfg: &Config, path: &Path, editor: &ConfigEditor) -> Json {
         )],
         "replacements": Json::Object(replacements),
         "profiles": profiles,
+        "profile_keys": profile_keys_json(),
+        "section_aliases": { "Engine": "Local" },
+        "cli_features": CLI_FEATURES,
     })
 }
+
+/// What this CLI accepts beyond what older versions did, so a settings
+/// surface can check before passing a flag an older voxtype would reject.
+/// Additive: a name is never removed or renamed once listed.
+pub const CLI_FEATURES: &[&str] = &[
+    // `config set ... --json` and `config unset ... --json`.
+    "config-set-json",
+    "config-unset-json",
+    // `config rename-profile OLD NEW`, and its `--json`.
+    "config-rename-profile",
+    "config-rename-profile-json",
+    // `config set|unset profiles.<name>.<field>` and `profile_keys` here.
+    "profile-keys",
+    // `config select-model ... --keep-source`.
+    "select-model-keep-source",
+    // `setup first-run [--json | --download]`.
+    "setup-first-run",
+    // `keys set|remove <id> --json` (including remote presets).
+    "keys-set",
+    // `keys check <id> --json`.
+    "keys-check",
+    // `ready` and `problem` in status --extended's dictation object.
+    "dictation-ready",
+    // `keys set|remove|status [--json]`.
+    "keys-set",
+];
 
 /// Build the `voxtype config get --json` document: every allowlisted key
 /// mapped to its resolved value, plus the replacements map.
@@ -3965,6 +4294,13 @@ mod tests {
                 v.to_string()
             }
             KeyType::Enum { choices, .. } => choices[choices.len() - 1].to_string(),
+            // The setup keys only keep an engine of their own source.
+            KeyType::DynamicEnum {
+                source: "local_engines",
+            } => "parakeet".to_string(),
+            KeyType::DynamicEnum {
+                source: "cloud_engines",
+            } => "remote".to_string(),
             KeyType::DynamicEnum { .. } => "test-value".to_string(),
             KeyType::String => "test-value".to_string(),
             KeyType::MapString => "test-value".to_string(),
@@ -4002,13 +4338,65 @@ mod tests {
     #[test]
     fn sections_are_known() {
         for s in CONFIG_KEYS {
+            let section = effective_section(s);
             assert!(
-                SECTIONS.contains(&s.section),
+                SECTIONS.contains(&section),
                 "key '{}' has unknown section '{}'",
                 s.key,
-                s.section
+                section
             );
         }
+    }
+
+    #[test]
+    fn option_b_splits_engine_into_local_and_cloud_with_alias() {
+        let cfg = Config::default();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let editor = ConfigEditor::load_from_path(path.clone()).unwrap();
+        let doc = schema_json(&cfg, &path, &editor);
+        assert_eq!(doc["section_aliases"]["Engine"], json!("Local"));
+        assert_eq!(section_alias("Engine"), "Local");
+        assert_eq!(section_alias("Cloud"), "Cloud");
+        let keys = doc["keys"].as_array().unwrap();
+        let find = |k: &str| keys.iter().find(|entry| entry["key"] == k).unwrap();
+        assert_eq!(find("whisper.model")["section"], json!("Local"));
+        assert_eq!(find("whisper.mode")["choices"], json!(["local", "cli"]));
+        assert_eq!(find("whisper.remote_endpoint")["section"], json!("Cloud"));
+        assert_eq!(find("dictation.cloud_engine")["section"], json!("Cloud"));
+        assert_eq!(find("soniox.region")["section"], json!("Cloud"));
+        assert!(CLI_FEATURES.contains(&"keys-set"));
+        assert!(CLI_FEATURES.contains(&"keys-check"));
+    }
+
+    #[test]
+    fn profile_keys_parse_and_reach_the_schema() {
+        let key = find_profile_key("profiles.cs.engine").unwrap().unwrap();
+        assert_eq!(
+            (key.name.as_str(), key.field.unwrap().field),
+            ("cs", "engine")
+        );
+        assert!(find_profile_key("profiles.cs")
+            .unwrap()
+            .unwrap()
+            .field
+            .is_none());
+        assert!(find_profile_key("profiles.cs.nope").is_err());
+        assert!(find_profile_key("profiles.a.b.c").is_err());
+        assert!(find_profile_key("profiles.\"a b\".engine").is_err());
+        assert!(find_profile_key("output.mode").unwrap().is_none());
+        for spec in PROFILE_KEYS {
+            assert!(!spec.restart_required, "{}", spec.key);
+            assert!(spec.key.ends_with(spec.field), "{}", spec.key);
+        }
+        let choices = profile_engine_choices();
+        assert_eq!(&choices[..2], &["local", "cloud"]);
+        assert!(choices.contains(&"remote") && choices.contains(&"soniox"));
+        assert!(CLI_FEATURES.contains(&"config-set-json"));
+        let doc = profile_keys_json();
+        assert_eq!(doc.as_array().unwrap().len(), PROFILE_KEYS.len());
+        assert_eq!(doc[0]["key"], "profiles.<name>.engine");
+        assert_eq!(doc[0]["choices"][0], "local");
     }
 
     /// Invariant 1: no key can be listed without a way to read it back.
@@ -4446,6 +4834,8 @@ mod tests {
         assert_eq!(doc["engine"], json!("whisper"));
         assert!(doc["replacements"].is_object());
         assert!(doc["profiles"].is_object());
+        assert!(doc["profile_keys"].is_array());
+        assert_eq!(doc["cli_features"], json!(CLI_FEATURES));
         let secrets = doc["secrets"].as_array().unwrap();
         assert_eq!(secrets[0]["key"], "meeting.calendar.ics_link");
         assert_eq!(secrets[0]["label"], "Calendar (iCal link)");

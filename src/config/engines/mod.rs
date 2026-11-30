@@ -3,6 +3,7 @@
 use serde::{Deserialize, Serialize};
 
 mod cohere;
+pub mod credentials;
 mod dolphin;
 mod gguf;
 mod moonshine;
@@ -10,6 +11,7 @@ mod omnilingual;
 mod openvino;
 mod paraformer;
 mod parakeet;
+mod section;
 mod sensevoice;
 mod soniox;
 
@@ -21,8 +23,10 @@ pub use omnilingual::OmnilingualConfig;
 pub use openvino::{driver_packages as openvino_driver_packages, OpenVinoConfig};
 pub use paraformer::ParaformerConfig;
 pub use parakeet::{ParakeetConfig, ParakeetModelType};
+pub(crate) use section::EngineLanguage;
+pub use section::{EngineInfo, EngineLocation, EngineSection};
 pub use sensevoice::SenseVoiceConfig;
-pub use soniox::{SonioxConfig, SONIOX_REGIONS};
+pub use soniox::{SonioxConfig, SONIOX_KEY, SONIOX_REGIONS};
 
 /// Transcription engine selection (which ASR technology to use)
 #[derive(
