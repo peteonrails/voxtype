@@ -345,6 +345,9 @@ Item {
     || (root.dictationSource === "cloud" && root.cloudEngine === "")
   property string sourceNotice: ""
   property var keyCheckResults: ({})
+  property var cloudTrialStatus: null
+  property var cloudDeviceInfo: null
+  property string cloudTrialError: ""
 
   readonly property string engineSection: root.localSectionName
 
@@ -1194,6 +1197,7 @@ Item {
     if (next.cli_features && next.cli_features.length !== undefined)
       for (var fi = 0; fi < next.cli_features.length; fi++) features.push(String(next.cli_features[fi]))
     cli.features = features
+    if (cli.has("cloud-trial")) cli.fetchCloudStatus(false)
     if (root.firstRunPending) {
       root.firstRunPending = false
       if (cli.has("setup-first-run")) cli.fetchFirstRun()
@@ -1469,6 +1473,16 @@ Item {
     }
     onKeyChecked: function(id, ok, state, message) {
       root.keyCheckResults = root.withEntry(root.keyCheckResults, id, { ok: ok, state: state, message: message })
+    }
+    onCloudStatusLoaded: function(status) { root.cloudTrialStatus = status }
+    onCloudDeviceIdLoaded: function(info) { root.cloudDeviceInfo = info }
+    onCloudTrialFinished: function(ok, data, error) {
+      root.cloudTrialError = ok ? "" : error
+      if (ok && data && data.restart_required === true) root.noteRestartNeeded()
+      if (ok && root.fromFirstRunCloud) {
+        root.fromFirstRunCloud = false
+        root.showPostCloudNotice = true
+      }
     }
     onStatusDetailsLoaded: function(status) { root.liveDictation = status }
     onWriteWarning: function(key, message) {
@@ -1929,6 +1943,7 @@ Item {
           errorText: root.firstRunError
           formatBytes: function(n) { return cli.formatBytes(n) }
           engineLabel: function(name) { return root.engineLabel(name) }
+          leadingChoice: cli.features.indexOf("cloud-trial") !== -1 ? hostedFirstRunComponent : null
           onDownloadRequested: {
             root.firstRunError = ""
             var rec = root.firstRun && root.firstRun.recommended ? root.firstRun.recommended : null
@@ -2189,6 +2204,7 @@ Item {
                 keyNotices: root.keyNotices
                 keyErrors: root.keyErrors
                 keyCheckResults: root.keyCheckResults
+                hostedSlot: cli.features.indexOf("cloud-trial") !== -1 ? hostedCloudComponent : null
                 onDictateWithCloudRequested: root.dictateWithCloud()
                 onUseRequested: function(provider) { root.useCloudProvider(provider) }
                 onSaveKeyRequested: function(id, value) {
@@ -2360,6 +2376,59 @@ Item {
           vramLabel: root.vramLabel
           vramText: root.vramText
         }
+      }
+    }
+  }
+
+  Component {
+    id: hostedCloudComponent
+    HostedCloudCard {
+      cloudStatus: root.cloudTrialStatus
+      deviceInfo: root.cloudDeviceInfo
+      selected: root.cloudEngine === "voxtype-cloud"
+      fromFirstRun: false
+      loadingDeviceId: cli.cloudDeviceLoading
+      startingTrial: cli.cloudTrialStarting
+      busy: cli.writing
+      trialError: root.cloudTrialError
+      modelValue: root.valueOf("voxtype-cloud.model") || "whisper-large-v3-turbo"
+      bridgeValue: root.valueOf("voxtype-cloud.bridge") === "true"
+      onRequestDeviceId: {
+        root.cloudTrialError = ""
+        cli.fetchCloudDeviceId()
+      }
+      onConfirmStartTrial: function(activate) {
+        root.cloudTrialError = ""
+        cli.startCloudTrial(activate ? "" : "--no-activate")
+      }
+      onSelectHostedRequested: {
+        root.clearError("dictation.cloud_engine")
+        cli.setKey("dictation.cloud_engine", "voxtype-cloud")
+      }
+      onSetSettingRequested: function(key, val) { root.requestSet(key, val) }
+      onRefreshUsageRequested: cli.fetchCloudStatus(true)
+    }
+  }
+
+  Component {
+    id: hostedFirstRunComponent
+    HostedCloudCard {
+      cloudStatus: root.cloudTrialStatus
+      deviceInfo: root.cloudDeviceInfo
+      selected: false
+      fromFirstRun: true
+      loadingDeviceId: cli.cloudDeviceLoading
+      startingTrial: cli.cloudTrialStarting
+      busy: cli.writing
+      trialError: root.cloudTrialError
+      onRequestDeviceId: {
+        root.cloudTrialError = ""
+        cli.fetchCloudDeviceId()
+      }
+      onConfirmStartTrial: function(_activate) {
+        root.cloudTrialError = ""
+        root.fromFirstRunCloud = true
+        cli.startCloudTrial("")
       }
     }
   }

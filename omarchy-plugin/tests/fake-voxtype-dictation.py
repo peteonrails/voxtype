@@ -510,6 +510,55 @@ def main():
             print(json.dumps({"id": target, "ok": False, "state": "Needs a key", "error": "API key required"}))
             return 2
         print(json.dumps({"id": target, "ok": True, "state": "Ready", "message": DISPLAY.get(target, target) + " accepted the key."}))
+    elif args[:2] == ["cloud", "status"] and "cloud-trial" in features(state):
+        cs = state.get("cloud_status", {
+            "endpoint": "https://api.voxtype.io",
+            "device_id": "a" * 64,
+            "device_error": None,
+            "license_key_source": None,
+            "license_key_error": "No Voxtype Cloud license key",
+            "token_expires_at": None,
+            "token_valid": False,
+            "upload_format": "opus",
+            "ffmpeg": True,
+            "bridge": False,
+            "usage": None,
+            "usage_error": None,
+        })
+        print(json.dumps(cs))
+    elif args[:2] == ["cloud", "device-id"] and "cloud-trial" in features(state):
+        print(json.dumps({
+            "device_id": "a" * 64,
+            "short": "aaaaaaaa",
+            "disclosure": "Voxtype sends a one-way hash of this computer's machine ID to Voxtype Cloud.",
+        }))
+    elif args[:2] == ["cloud", "trial"] and "cloud-trial" in features(state):
+        if state.get("cloud_trial_fail"):
+            print(json.dumps({"ok": False, "error": state["cloud_trial_fail"]}))
+            return 1
+        cs = state.setdefault("cloud_status", {})
+        cs["license_key_source"] = "default key file ~/.config/voxtype/keys/voxtype-cloud"
+        cs["license_key_error"] = None
+        cs["usage"] = {
+            "month": "2026-11",
+            "audio_seconds_used": 0.0,
+            "monthly_audio_seconds": 9600,
+            "remaining_audio_seconds": 9600.0,
+            "resets_at": "2026-12-01T00:00:00Z",
+        }
+        save(state)
+        print(json.dumps({
+            "ok": True,
+            "trial": {
+                "registered": True,
+                "key_location": "~/.config/voxtype/keys/voxtype-cloud",
+                "model": "whisper-large-v3-turbo",
+                "monthly_audio_seconds": 9600,
+                "device": "aaaaaaaa",
+            },
+            "activated": None if "--no-activate" in args else "engine",
+            "restart_required": False,
+        }))
     elif args[:2] == ["config", "validate-selection"]:
         return 0
     else:
