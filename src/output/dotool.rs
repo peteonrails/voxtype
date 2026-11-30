@@ -184,32 +184,16 @@ impl DotoolOutput {
             commands.push_str(&format!("typehold {}\n", self.type_delay_ms));
         }
 
-        // dotool's protocol is line-based, so a newline inside the text ends
-        // the `type` command and everything after it is read as further
-        // commands. "Test 1\nTest 2" typed only "Test 1" and then silently
-        // discarded "Test 2" as an unknown command (#530).
-        //
-        // Emit one `type` per line with an explicit key press between them.
         let newline_key = if self.shift_enter_newlines {
             "key shift+enter\n"
         } else {
             "key enter\n"
         };
-        let mut lines = text.split('\n').peekable();
-        while let Some(line) = lines.next() {
-            // A blank line still needs its keypress, but `type ` with nothing
-            // after it is not a useful command.
-            if !line.is_empty() {
-                commands.push_str(&format!("type {}\n", line));
-            }
-            if lines.peek().is_some() {
-                commands.push_str(newline_key);
-            }
-        }
+        Self::push_type_commands(&mut commands, text, newline_key);
 
         // Append text if configured (e.g., a space to separate sentences)
         if let Some(ref append) = self.append_text {
-            commands.push_str(&format!("type {}\n", append));
+            Self::push_type_commands(&mut commands, append, newline_key);
         }
 
         // Send Enter key if auto_submit is enabled
@@ -218,6 +202,29 @@ impl DotoolOutput {
         }
 
         commands
+    }
+
+    /// Frame text for dotool's line-oriented command protocol.
+    ///
+    /// Every user-controlled line receives its own `type` prefix. Without
+    /// that framing, a newline followed by `key ...` or another dotool verb
+    /// becomes a command rather than text. Treat CRLF and lone CR as newlines
+    /// too: remote engines and replacement rules can produce either form.
+    fn push_type_commands(commands: &mut String, text: &str, newline_key: &str) {
+        let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
+        let mut lines = normalized.split('\n').peekable();
+        while let Some(line) = lines.next() {
+            // A blank line still needs its keypress, but `type ` with nothing
+            // after it is not a useful command.
+            if !line.is_empty() {
+                commands.push_str("type ");
+                commands.push_str(line);
+                commands.push('\n');
+            }
+            if lines.peek().is_some() {
+                commands.push_str(newline_key);
+            }
+        }
     }
 
     fn has_xkb_override(&self) -> bool {
@@ -455,6 +462,43 @@ mod tests {
         let dot_pos = cmds.find("type .\n").unwrap();
         let enter_pos = cmds.find("key enter\n").unwrap();
         assert!(dot_pos < enter_pos);
+    }
+
+    #[test]
+    fn transcription_lines_cannot_inject_dotool_commands() {
+        let output = DotoolOutput::new(0, 0, false, None, None, None, false);
+        let cmds = output.build_commands("hello\nkey ctrl+alt+t\r\ntype payload\rkey enter");
+
+        assert_eq!(
+            cmds,
+            concat!(
+                "type hello\n",
+                "key enter\n",
+                "type key ctrl+alt+t\n",
+                "key enter\n",
+                "type type payload\n",
+                "key enter\n",
+                "type key enter\n",
+            )
+        );
+    }
+
+    #[test]
+    fn appended_text_cannot_inject_dotool_commands() {
+        let output = DotoolOutput::new(
+            0,
+            0,
+            false,
+            Some(".\nkey ctrl+alt+t".to_string()),
+            None,
+            None,
+            true,
+        );
+
+        assert_eq!(
+            output.build_commands("hi"),
+            "type hi\ntype .\nkey shift+enter\ntype key ctrl+alt+t\n"
+        );
     }
 
     #[test]
