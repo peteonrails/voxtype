@@ -27,7 +27,7 @@ name = "voxtype-gguf-worker"
 path = "src/main.rs"
 
 [dependencies]
-transcribe-cpp = { version = "=0.2.3", default-features = false }
+transcribe-cpp = { version = "=0.5.2", default-features = false }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tracing = "0.1"
