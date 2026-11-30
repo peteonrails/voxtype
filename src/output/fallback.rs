@@ -93,30 +93,11 @@ pub struct Notice {
 
 /// The package manager command that installs `pkg`, from /etc/os-release.
 fn install_command(os_release: Option<&str>, pkg: &str) -> String {
-    let ids: Vec<String> = os_release
-        .unwrap_or("")
-        .lines()
-        .filter_map(|l| {
-            l.strip_prefix("ID=")
-                .or_else(|| l.strip_prefix("ID_LIKE="))
-                .map(|v| v.trim_matches('"').to_lowercase())
-        })
-        .flat_map(|v| v.split_whitespace().map(str::to_string).collect::<Vec<_>>())
-        .collect();
-    let has = |id: &str| ids.iter().any(|i| i == id);
-    if has("arch") {
-        format!("sudo pacman -S {pkg}")
-    } else if has("debian") || has("ubuntu") {
-        format!("sudo apt install {pkg}")
-    } else if has("fedora") || has("rhel") {
-        format!("sudo dnf install {pkg}")
-    } else if has("suse") || has("opensuse") {
-        format!("sudo zypper install {pkg}")
-    } else if has("nixos") {
-        format!("add {pkg} to environment.systemPackages")
-    } else {
-        format!("install the {pkg} package")
-    }
+    use crate::setup::distro::{self, Distro, Package};
+    distro::install_command(
+        os_release.and_then(Distro::from_os_release),
+        &Package::same(pkg),
+    )
 }
 
 /// First line of an error, shortened for a notification body.
@@ -621,7 +602,10 @@ mod tests {
             install_command(Some("ID=fedora\n"), "wtype"),
             "sudo dnf install wtype"
         );
-        assert_eq!(install_command(None, "wtype"), "install the wtype package");
+        assert_eq!(
+            install_command(None, "wtype"),
+            "install wtype with your package manager"
+        );
     }
 
     #[test]

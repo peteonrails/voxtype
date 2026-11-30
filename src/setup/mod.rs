@@ -16,6 +16,7 @@ pub mod accel;
 pub mod app_bundle;
 pub mod binary;
 pub mod compositor;
+pub mod distro;
 pub mod dms;
 pub mod doctor;
 pub mod gpu;
