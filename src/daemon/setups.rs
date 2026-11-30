@@ -170,11 +170,11 @@ impl Daemon {
         if self.setups.base.is_none() {
             return;
         }
-        let status = effective_dictation_status(self.plain_config());
-        // The tray names a cloud source next to "Ready".
+        // The tray names a cloud source next to "Ready". There is no tray
+        // on macOS, so the status is built only where it is shown.
         #[cfg(target_os = "linux")]
         if let Some(tray) = &self.tray {
-            tray.update_dictation(&status, None);
+            tray.update_dictation(&effective_dictation_status(self.plain_config()), None);
         }
         if cfg!(test) {
             return;
