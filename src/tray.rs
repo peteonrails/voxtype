@@ -56,6 +56,15 @@ impl TrayState {
     }
 }
 
+/// The tray's name for a cloud source, "Soniox Cloud": the same label
+/// Waybar shows. See [`crate::status_json::DictationStatus::cloud_label`].
+pub fn cloud_source_label(
+    status: &crate::status_json::DictationStatus,
+    remote_preset: Option<&str>,
+) -> Option<String> {
+    status.cloud_label(remote_preset)
+}
+
 /// Where a meeting is, as the daemon's `meeting_state` reports it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum MeetingTrayState {
@@ -238,6 +247,10 @@ struct VoxtypeTray {
     starting: Option<std::time::Instant>,
     /// Tells the tray task to arm the start timeout.
     start_clicked: Option<mpsc::UnboundedSender<()>>,
+    /// The idle line when it says more than "Ready": "Ready (Soniox
+    /// Cloud)", or "Not ready (Soniox Cloud: no API key)". See
+    /// [`crate::status_json::IdleNote`].
+    source: Option<crate::status_json::IdleNote>,
 }
 
 impl VoxtypeTray {
@@ -252,16 +265,30 @@ impl VoxtypeTray {
 
     /// The status line, tooltip title and tooltip body. Dictation wins while
     /// it is doing something; only its idle "Ready" gives way to a meeting.
-    fn status_text(&self) -> &'static str {
+    /// Idle names a cloud source, "Ready (Soniox Cloud)", so audio going to
+    /// a provider is never a surprise; the local setup stays plain "Ready".
+    fn status_text(&self) -> String {
+        // A setup that cannot run (a cloud engine with no key) also leaves
+        // the error state behind; its reason says more than "Dictation
+        // failed".
+        if let (TrayState::Error, Some(note @ crate::status_json::IdleNote::NotReady { .. })) =
+            (self.state, &self.source)
+        {
+            return note.tray_text();
+        }
         if self.state != TrayState::Idle {
-            return self.state.tooltip_body();
+            return self.state.tooltip_body().to_string();
         }
         match self.meeting_state() {
-            MeetingTrayState::Idle => self.state.tooltip_body(),
-            MeetingTrayState::Starting => "Starting meeting...",
-            MeetingTrayState::Recording => "Meeting in progress",
-            MeetingTrayState::Paused => "Meeting paused",
-            MeetingTrayState::Finalizing => "Finishing meeting...",
+            MeetingTrayState::Idle => self
+                .source
+                .as_ref()
+                .map(|note| note.tray_text())
+                .unwrap_or_else(|| self.state.tooltip_body().to_string()),
+            MeetingTrayState::Starting => "Starting meeting...".to_string(),
+            MeetingTrayState::Recording => "Meeting in progress".to_string(),
+            MeetingTrayState::Paused => "Meeting paused".to_string(),
+            MeetingTrayState::Finalizing => "Finishing meeting...".to_string(),
         }
     }
 
@@ -532,7 +559,7 @@ impl Tray for VoxtypeTray {
         let description = if self.upgrade.has_offers() {
             format!("{}\n{}", self.status_text(), self.upgrade.offers.join("\n"))
         } else {
-            self.status_text().into()
+            self.status_text()
         };
         ToolTip {
             // Omarchy's compact tooltip displays the title, not the body.
@@ -759,6 +786,7 @@ fn spawn_inner(
     mut upgrade_rx: mpsc::UnboundedReceiver<UpgradeMenu>,
     mut meeting_rx: watch::Receiver<MeetingMenu>,
     mut history_rx: watch::Receiver<HistoryMenu>,
+    mut source_rx: watch::Receiver<Option<crate::status_json::IdleNote>>,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let initial = *rx.borrow_and_update();
@@ -772,6 +800,7 @@ fn spawn_inner(
             history: *history_rx.borrow_and_update(),
             starting: None,
             start_clicked: Some(start_tx),
+            source: source_rx.borrow_and_update().clone(),
         };
         let start = tray.assume_sni_available(true).spawn();
         // Bounded, cancellable startup. D-Bus must never hold dictation startup hostage.
@@ -787,12 +816,14 @@ fn spawn_inner(
         let state = *rx.borrow_and_update();
         let meeting = *meeting_rx.borrow_and_update();
         let history = *history_rx.borrow_and_update();
+        let source = source_rx.borrow_and_update().clone();
         handle
             .0
             .update(|tray| {
                 tray.state = state;
                 tray.set_meeting(meeting);
                 tray.history = history;
+                tray.source = source;
             })
             .await;
         // The state channel alone decides the tray's lifetime; upgrade senders
@@ -801,6 +832,7 @@ fn spawn_inner(
         let mut upgrades_open = true;
         let mut meeting_open = true;
         let mut history_open = true;
+        let mut source_open = true;
         let mut start_deadline: Option<tokio::time::Instant> = None;
         loop {
             tokio::select! {
@@ -856,6 +888,11 @@ fn spawn_inner(
                     let history = *history_rx.borrow_and_update();
                     if handle.0.update(|tray| tray.history = history).await.is_none() { break; }
                 }
+                changed = source_rx.changed(), if source_open => {
+                    if changed.is_err() { source_open = false; continue; }
+                    let source = source_rx.borrow_and_update().clone();
+                    if handle.0.update(|tray| tray.source = source).await.is_none() { break; }
+                }
             }
         }
         handle.0.shutdown().await;
@@ -876,6 +913,7 @@ pub fn spawn_with_actions(
         mpsc::unbounded_channel().1,
         watch::channel(MeetingMenu::default()).1,
         watch::channel(HistoryMenu::default()).1,
+        watch::channel(None).1,
     )
 }
 
@@ -888,6 +926,7 @@ pub fn spawn(rx: watch::Receiver<TrayState>) -> tokio::task::JoinHandle<()> {
         mpsc::unbounded_channel().1,
         watch::channel(MeetingMenu::default()).1,
         watch::channel(HistoryMenu::default()).1,
+        watch::channel(None).1,
     )
 }
 
@@ -917,11 +956,27 @@ fn dispatch_action(action: TrayAction) {
         return;
     }
     tokio::spawn(async move {
-        // On Omarchy with the Settings panel loaded, open the panel; anything
-        // else (no shell, panel not linked, hung shell) opens the TUI.
+        // On Omarchy with the Settings panel loaded, open the panel. Other
+        // desktops get the GTK settings window when it is installed, and
+        // anything else (no shell, no window, no display) the TUI.
         if action == TrayAction::OpenSettings && open_settings_plugin(&["open"]).await {
             OPENING.store(false, Ordering::Release);
             return;
+        }
+        if action == TrayAction::OpenSettings {
+            if let Some(window) = settings_window(None) {
+                let spawned = Command::from(window).spawn();
+                OPENING.store(false, Ordering::Release);
+                match spawned {
+                    // Reap it when it closes; a second launch hands over to
+                    // the running window and exits at once.
+                    Ok(mut child) => {
+                        let _ = child.wait().await;
+                    }
+                    Err(error) => tracing::warn!(%error, "Could not open the settings window"),
+                }
+                return;
+            }
         }
         let result = async {
             let bin = std::env::current_exe()?;
@@ -954,6 +1009,17 @@ fn dispatch_action(action: TrayAction) {
             }
         }
     });
+}
+
+/// The GTK settings window, for desktops without the Omarchy panel.
+/// `setup` opens it on the `local` or `cloud` setup.
+fn settings_window(setup: Option<&str>) -> Option<std::process::Command> {
+    crate::meeting::view::frontend::settings_window_command(
+        &crate::osd::frontend::SystemProbe,
+        None,
+        None,
+        setup,
+    )
 }
 
 fn is_history_action(action: TrayAction) -> bool {
@@ -1192,6 +1258,83 @@ fn find_terminal() -> Option<std::path::PathBuf> {
         .find_map(find_in_path)
 }
 
+/// Open the settings on the cloud setup, for the first-run "Use the cloud"
+/// action: the Omarchy panel's cloud setup (`setup cloud`, which opens the
+/// panel there or jumps to it, and never closes it), then the shell's
+/// `summon` with the `{"setup":"cloud"}` payload for an older panel, then
+/// its Engine section, else `voxtype configure` through its launcher.
+/// Returns whether one of them opened.
+pub async fn open_cloud_settings() -> bool {
+    if open_settings_plugin(&["setup", "cloud"]).await
+        || summon_panel_cloud_setup(find_omarchy_shell()).await
+        || open_settings_engine_section().await
+    {
+        return true;
+    }
+    if !graphical_session() {
+        tracing::warn!("No graphical session; run `voxtype configure` to choose a cloud engine");
+        return false;
+    }
+    // The GTK settings window, straight on its cloud setup.
+    if let Some(window) = settings_window(Some("cloud")) {
+        match Command::from(window).spawn() {
+            Ok(mut child) => {
+                tokio::spawn(async move {
+                    let _ = child.wait().await;
+                });
+                return true;
+            }
+            Err(error) => tracing::warn!(%error, "Could not open the settings window"),
+        }
+    }
+    let launcher = std::env::current_exe()
+        .ok()
+        .and_then(|bin| {
+            bin.parent()
+                .map(|dir| dir.join("voxtype-configure-launcher"))
+        })
+        .filter(|companion| companion.is_file())
+        .unwrap_or_else(|| std::path::PathBuf::from("voxtype-configure-launcher"));
+    match Command::new(launcher)
+        .stdin(std::process::Stdio::null())
+        .status()
+        .await
+    {
+        Ok(status) => status.success(),
+        Err(error) => {
+            tracing::warn!(%error, "Could not open voxtype configure");
+            false
+        }
+    }
+}
+
+/// The cloud setup through the shell's registry, for a panel that predates
+/// the `setup` verb but takes the payload form: `omarchy-shell shell summon
+/// io.voxtype.settings '{"setup":"cloud"}'`. Summon never closes an open
+/// panel. The shell's summon answers `ok` when it opened the panel and
+/// `unknown` when the plugin is missing or disabled, exiting 0 both times,
+/// so only `ok` counts.
+async fn summon_panel_cloud_setup(shell: Option<std::path::PathBuf>) -> bool {
+    let Some(shell) = shell else {
+        return false;
+    };
+    let mut command = Command::new(shell);
+    command
+        .args([
+            "shell",
+            "summon",
+            "io.voxtype.settings",
+            r#"{"setup":"cloud"}"#,
+        ])
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true);
+    match tokio::time::timeout(SETTINGS_PLUGIN_TIMEOUT, command.output()).await {
+        Ok(Ok(out)) => out.status.success() && String::from_utf8_lossy(&out.stdout).trim() == "ok",
+        _ => false,
+    }
+}
+
 /// Asks the Omarchy Settings plugin to open on its Engine section.
 async fn open_settings_engine_section() -> bool {
     open_settings_plugin(&["section", "Engine"]).await
@@ -1322,6 +1465,7 @@ pub struct TrayRuntime {
     meeting_tx: watch::Sender<MeetingMenu>,
     history_tx: watch::Sender<HistoryMenu>,
     history_refresh: Option<tokio::task::JoinHandle<()>>,
+    source_tx: watch::Sender<Option<crate::status_json::IdleNote>>,
 }
 impl TrayRuntime {
     pub fn start(enabled: bool) -> Option<Self> {
@@ -1332,6 +1476,7 @@ impl TrayRuntime {
         let (upgrade_tx, upgrade_rx) = mpsc::unbounded_channel();
         let (meeting_tx, meeting_rx) = watch::channel(MeetingMenu::default());
         let (history_tx, history_rx) = watch::channel(HistoryMenu::default());
+        let (source_tx, source_rx) = watch::channel(None);
         Some(Self {
             tx: Some(tx),
             task: spawn_inner(
@@ -1341,6 +1486,7 @@ impl TrayRuntime {
                 upgrade_rx,
                 meeting_rx,
                 history_rx,
+                source_rx,
             ),
             language: None,
             language_rx: mpsc::unbounded_channel().1,
@@ -1349,6 +1495,7 @@ impl TrayRuntime {
             meeting_tx,
             history_tx,
             history_refresh: None,
+            source_tx,
         })
     }
     /// The daemon's tray. Reads the model upgrade offer once startup has
@@ -1491,6 +1638,7 @@ impl TrayRuntime {
             ..Default::default()
         });
         let (history_tx, history_rx) = watch::channel(HistoryMenu::from(&config.history));
+        let (source_tx, source_rx) = watch::channel(None);
         let task = spawn_inner(
             rx,
             actions,
@@ -1498,6 +1646,7 @@ impl TrayRuntime {
             upgrade_rx,
             meeting_rx,
             history_rx,
+            source_rx,
         );
         Some(Self {
             tx: Some(tx),
@@ -1509,7 +1658,23 @@ impl TrayRuntime {
             meeting_tx,
             history_tx,
             history_refresh: None,
+            source_tx,
         })
+    }
+    /// Show the dictation source next to the idle status: "Ready (Soniox
+    /// Cloud)" while plain dictation goes to a cloud engine. The daemon
+    /// calls this whenever its setup changes, so a flip shows at once.
+    pub fn update_dictation(
+        &self,
+        status: &crate::status_json::DictationStatus,
+        remote_preset: Option<&str>,
+    ) {
+        let label = status.idle_note(remote_preset);
+        self.source_tx.send_if_modified(|old| {
+            let changed = *old != label;
+            *old = label;
+            changed
+        });
     }
     /// Replace the upgrade entries with what the status object now says, for
     /// a caller that already holds it (the daemon after computing it).
@@ -1601,6 +1766,37 @@ mod tests {
         assert_eq!(log.trim(), "io.voxtype.settings open");
     }
 
+    /// An older panel takes the cloud setup only through `shell summon`,
+    /// which answers `ok` when it opened the panel and `unknown` (exit 0)
+    /// when the plugin is missing or disabled.
+    #[tokio::test]
+    async fn summon_counts_only_an_ok_answer() {
+        let dir = tempfile::tempdir().unwrap();
+        let shell = fake_shell(dir.path(), "ok");
+        assert!(summon_panel_cloud_setup(Some(shell)).await);
+        let log = std::fs::read_to_string(dir.path().join("omarchy-shell.log")).unwrap();
+        assert_eq!(
+            log.trim(),
+            r#"shell summon io.voxtype.settings {"setup":"cloud"}"#
+        );
+
+        for answer in ["unknown", ""] {
+            let dir = tempfile::tempdir().unwrap();
+            let shell = fake_shell(dir.path(), answer);
+            assert!(!summon_panel_cloud_setup(Some(shell)).await, "{answer:?}");
+        }
+        assert!(!summon_panel_cloud_setup(None).await);
+    }
+
+    #[tokio::test]
+    async fn the_setup_verb_needs_an_ok_answer() {
+        let dir = tempfile::tempdir().unwrap();
+        let shell = fake_shell(dir.path(), "ok");
+        assert!(open_settings_plugin_with(Some(shell), &["setup", "cloud"]).await);
+        let log = std::fs::read_to_string(dir.path().join("omarchy-shell.log")).unwrap();
+        assert_eq!(log.trim(), "io.voxtype.settings setup cloud");
+    }
+
     #[tokio::test]
     async fn settings_falls_back_when_the_panel_is_not_loaded() {
         let dir = tempfile::tempdir().unwrap();
@@ -1628,6 +1824,7 @@ mod tests {
             meeting: MeetingMenu::default(),
             starting: None,
             start_clicked: None,
+            source: None,
         };
         let ksni::MenuItem::SubMenu(menu) = tray.language_menu() else {
             panic!("submenu missing")
@@ -1653,6 +1850,7 @@ mod tests {
             meeting: MeetingMenu::default(),
             starting: None,
             start_clicked: None,
+            source: None,
         };
         assert!(tray.menu().iter().any(|item| matches!(item,
             ksni::MenuItem::SubMenu(menu) if menu.label.starts_with("Language"))));
@@ -1669,6 +1867,7 @@ mod tests {
             meeting: MeetingMenu::default(),
             starting: None,
             start_clicked: None,
+            source: None,
         };
         let menu = tray.menu();
         let items: Vec<_> = menu
@@ -1714,6 +1913,7 @@ mod tests {
             meeting: MeetingMenu::default(),
             starting: None,
             start_clicked: None,
+            source: None,
         };
         let idle = tray.icon_pixmap();
         tray.state = TrayState::Recording;
@@ -1759,6 +1959,7 @@ mod tests {
             meeting: MeetingMenu::default(),
             starting: None,
             start_clicked: None,
+            source: None,
         }
     }
 
@@ -2034,6 +2235,7 @@ mod tests {
             meeting: MeetingMenu::default(),
             starting: None,
             start_clicked: None,
+            source: None,
         };
         assert!(t.icon_name().is_empty());
     }
@@ -2050,6 +2252,7 @@ mod tests {
             meeting: MeetingMenu::default(),
             starting: None,
             start_clicked: None,
+            source: None,
         };
         assert!(t.attention_icon_name().is_empty());
     }
@@ -2112,6 +2315,7 @@ mod tests {
             meeting,
             starting: None,
             start_clicked: None,
+            source: None,
         }
     }
 
@@ -2411,6 +2615,148 @@ mod tests {
                 assert_eq!(header, format!("Voxtype: {want}"), "{d:?} + {m:?}");
             }
         }
+    }
+
+    fn dictation(
+        source: &str,
+        engine: &str,
+        fell_back: bool,
+    ) -> crate::status_json::DictationStatus {
+        crate::status_json::DictationStatus {
+            source: source.into(),
+            engine: engine.into(),
+            model: String::new(),
+            local_engine: Some("parakeet".into()),
+            cloud_engine: (source == "cloud" && !fell_back).then(|| engine.into()),
+            fell_back,
+            needs_choice: false,
+            ready: true,
+            problem: None,
+            live: true,
+        }
+    }
+
+    #[test]
+    fn the_cloud_source_is_named_and_local_stays_ready() {
+        // Local: plain "Ready", as before.
+        assert_eq!(
+            cloud_source_label(&dictation("local", "parakeet", false), None),
+            None
+        );
+        // Cloud: the engine's display name.
+        assert_eq!(
+            cloud_source_label(&dictation("cloud", "soniox", false), None).as_deref(),
+            Some("Soniox Cloud")
+        );
+        // Cloud with nothing set up dictates locally, so no cloud label.
+        assert_eq!(
+            cloud_source_label(&dictation("cloud", "whisper", true), None),
+            None
+        );
+        // Remote Whisper: the preset name, else "Remote".
+        let remote = dictation("cloud", "remote", false);
+        assert_eq!(
+            cloud_source_label(&remote, None).as_deref(),
+            Some("Remote Cloud")
+        );
+        assert_eq!(
+            cloud_source_label(&remote, Some("groq")).as_deref(),
+            Some("Groq Cloud")
+        );
+        assert_eq!(
+            cloud_source_label(&remote, Some("openai")).as_deref(),
+            Some("OpenAI Cloud")
+        );
+    }
+
+    #[test]
+    fn idle_text_carries_the_cloud_source_and_other_states_do_not() {
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let mut tray = meeting_tray(TrayState::Idle, MeetingMenu::default(), log.clone());
+        tray.source = dictation("cloud", "soniox", false).idle_note(None);
+        assert_eq!(tray.status_text(), "Ready (Soniox Cloud)");
+        assert_eq!(tray.tool_tip().title, "Voxtype: Ready (Soniox Cloud)");
+        assert_eq!(
+            standard_items(&tray).remove(0).label,
+            "Voxtype: Ready (Soniox Cloud)"
+        );
+        tray.state = TrayState::Recording;
+        assert_eq!(tray.status_text(), "Recording...");
+        tray.state = TrayState::Idle;
+        tray.meeting = on(MeetingTrayState::Recording);
+        assert_eq!(tray.status_text(), "Meeting in progress");
+
+        let mut local = meeting_tray(TrayState::Idle, MeetingMenu::default(), log);
+        local.source = dictation("local", "parakeet", false).idle_note(None);
+        assert_eq!(local.status_text(), "Ready");
+    }
+
+    /// A source that cannot run says so instead of "Ready", and never
+    /// pretends to be the other source.
+    #[test]
+    fn a_source_that_cannot_run_reads_not_ready() {
+        let not_ready = |source: &str, engine: &str, problem: &str| {
+            let mut status = dictation(source, engine, false);
+            status.ready = false;
+            status.problem = Some(problem.into());
+            status.idle_note(None)
+        };
+        assert_eq!(
+            not_ready("cloud", "soniox", "no API key")
+                .map(|n| n.tray_text())
+                .as_deref(),
+            Some("Not ready (Soniox Cloud: no API key)")
+        );
+        assert_eq!(
+            not_ready("local", "parakeet", "model not downloaded")
+                .map(|n| n.tray_text())
+                .as_deref(),
+            Some("Not ready (model not downloaded)")
+        );
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let mut tray = meeting_tray(TrayState::Idle, MeetingMenu::default(), log);
+        tray.source = not_ready("cloud", "soniox", "no API key");
+        assert_eq!(
+            tray.tool_tip().title,
+            "Voxtype: Not ready (Soniox Cloud: no API key)"
+        );
+        // The startup failure the missing key causes shows the same reason.
+        tray.state = TrayState::Error;
+        assert_eq!(tray.status_text(), "Not ready (Soniox Cloud: no API key)");
+        tray.state = TrayState::Recording;
+        assert_eq!(tray.status_text(), "Recording...");
+    }
+
+    /// The daemon's update reaches the tray's label, and only a change
+    /// sends anything.
+    #[tokio::test]
+    async fn a_flip_updates_the_label() {
+        let runtime = TrayRuntime {
+            tx: None,
+            task: tokio::spawn(async {}),
+            language: None,
+            language_rx: mpsc::unbounded_channel().1,
+            upgrade_tx: mpsc::unbounded_channel().0,
+            upgrade_refresh: None,
+            meeting_tx: watch::channel(MeetingMenu::default()).0,
+            history_tx: watch::channel(HistoryMenu::default()).0,
+            history_refresh: None,
+            source_tx: watch::channel(None).0,
+        };
+        let mut rx = runtime.source_tx.subscribe();
+        runtime.update_dictation(&dictation("cloud", "soniox", false), None);
+        assert!(rx.has_changed().unwrap());
+        assert_eq!(
+            rx.borrow_and_update()
+                .as_ref()
+                .map(|n| n.tray_text())
+                .as_deref(),
+            Some("Ready (Soniox Cloud)")
+        );
+        runtime.update_dictation(&dictation("cloud", "soniox", false), None);
+        assert!(!rx.has_changed().unwrap());
+        runtime.update_dictation(&dictation("local", "parakeet", false), None);
+        assert_eq!(*rx.borrow_and_update(), None);
     }
 
     #[test]

@@ -664,8 +664,17 @@ Item {
 
   // Keep existing IPC callers and older executable schemas usable without
   // inventing any settings that the executable did not advertise.
+  // Older executables and IPC callers use the earlier page names.
   function canonicalSection(name) {
-    return String(name) === "Text" ? "Text Cleanup" : String(name)
+    var legacy = {
+      "Text": "Text cleanup",
+      "Text Cleanup": "Text cleanup",
+      "VAD": "Voice detection",
+      "OSD": "On-screen display",
+      "Waybar": "Status"
+    }
+    var key = String(name)
+    return legacy.hasOwnProperty(key) ? legacy[key] : key
   }
 
   function applySchema(next) {

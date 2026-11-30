@@ -39,15 +39,18 @@ Item {
   }
   function step() {
     var form = panel.formUnderTest
-    panel.activeSection = "Text Cleanup"
+    panel.activeSection = "Text cleanup"
     if (phase === 0) {
-      check(panel.sections.indexOf("Text Cleanup") !== -1 && panel.sections.indexOf("Text") === -1, "canonical Text Cleanup title missing")
-      check(panel.canonicalSection("Text") === "Text Cleanup", "legacy Text IPC alias missing")
+      check(panel.sections.indexOf("Text cleanup") !== -1 && panel.sections.indexOf("Text") === -1 && panel.sections.indexOf("Text Cleanup") === -1, "canonical Text cleanup title missing")
+      check(panel.canonicalSection("Text") === "Text cleanup", "legacy Text IPC alias missing")
+      check(panel.canonicalSection("Text Cleanup") === "Text cleanup", "legacy Text Cleanup IPC alias missing")
+      check(panel.canonicalSection("VAD") === "Voice detection", "legacy VAD IPC alias missing")
+      check(panel.canonicalSection("OSD") === "On-screen display", "legacy OSD IPC alias missing")
       var summons = []
       panel.shell = ({summon: function(id, payload) { summons.push(JSON.parse(payload).section); return true }})
       check(panel.ipcUnderTest.section("Text") === "ok", "legacy Text IPC request failed")
-      check(panel.ipcUnderTest.section("Text Cleanup") === "ok", "Text Cleanup IPC request failed")
-      check(JSON.stringify(summons) === JSON.stringify(["Text Cleanup", "Text Cleanup"]), "IPC payload not canonical")
+      check(panel.ipcUnderTest.section("Text Cleanup") === "ok", "legacy Text Cleanup IPC request failed")
+      check(JSON.stringify(summons) === JSON.stringify(["Text cleanup", "Text cleanup"]), "IPC payload not canonical")
       if (typeof form.cleanupGroup !== "function") { failure = "missing deterministic and LARD groups"; finish(); return }
       check(form.cleanupGroup("text.filter_filler_words") === "Clean up text", "missing deterministic group")
       check(form.cleanupGroup("text.lard_disfluency") === "LARD disfluency cleanup", "LARD must be separate")
@@ -114,7 +117,7 @@ Item {
         check(form.specFor("text.lard_disfluency") === null, "old schema invents LARD support")
         check(form.visibleKeys.length === 1, "old schema gained unsupported controls")
         panel.applySchema(test.oldSchema)
-        panel.activeSection = "Text Cleanup"
+        panel.activeSection = "Text cleanup"
         Qt.callLater(function() {
           check(form.specFor("text.lard_disfluency") === null, "daily binary falsely offers LARD")
           for (var i = 0; i < form.visibleKeys.length; ++i)

@@ -349,7 +349,7 @@ Inside the panel:
   next to it removes the override (`voxtype config unset`).
 - Settings for engines that are not compiled into your binary render dimmed, and
   the engine picker marks those engines "not in this build".
-- Keys the schema flags `onnx_model_only` (today Parakeet's **Decoder type**) are
+- Keys the schema flags `onnx_model_only` (today Parakeet's **Model type**) are
   hidden while the engine's model is a `.gguf` file, which carries its own
   architecture. A voxtype that predates the flag shows the key as before.
 - A key the schema gives a `notice` shows it under the row. Today that is
@@ -533,7 +533,7 @@ does not exist, removes the binary between two summons, empties `PATH`, and
 makes the `info` readers fail; it checks the error names the binary and that
 nothing stale stays on screen. `test-section-refresh.py` changes the fake CLI's
 answers behind an open panel and checks that `section` re-reads all of them.
-`test-onnx-model-only.py` checks Decoder type is hidden for a GGUF model, shown
+`test-onnx-model-only.py` checks Model type (Decoder type in older schemas) is hidden for a GGUF model, shown
 for an ONNX one, and shown by a schema without the flag.
 `test-lard-notice.py` checks the LARD row shows the schema's `notice` while the
 model is missing, shows nothing without one, and clears it when the model is

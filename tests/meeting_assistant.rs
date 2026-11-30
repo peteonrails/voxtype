@@ -167,6 +167,11 @@ open_command = "env | grep ^VOXTYPE_ | sort > '{}/opened'"
             .env("XDG_DATA_HOME", self.p("data"))
             .env("XDG_RUNTIME_DIR", self.p("runtime"))
             .env("DBUS_SESSION_BUS_ADDRESS", "disabled:")
+            // No display: `meeting ask` opens the GTK meeting window when
+            // voxtype-meetings-gtk4 sits beside the test binary (a build
+            // with --features meetings-gtk4) and a display is reachable.
+            .env_remove("DISPLAY")
+            .env_remove("WAYLAND_DISPLAY")
             .stdin(Stdio::null())
             .arg("--config")
             .arg(self.p("config.toml"))

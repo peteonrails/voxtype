@@ -33,6 +33,10 @@ pub enum ConfigAction {
         /// Explicit GGUF language hint (engine gguf only); omitted preserves a compatible saved hint
         #[arg(long)]
         language: Option<String>,
+        /// Make the model the local setup's without moving [dictation]
+        /// source, so dictation keeps using the cloud when it is on Cloud
+        #[arg(long)]
+        keep_source: bool,
     },
 
     /// Check the active engine/model/backend and installed worker without loading audio
@@ -67,7 +71,15 @@ pub enum ConfigAction {
         voxtype config set engine whisper\n  \
         voxtype config set hotkey.key F13\n  \
         voxtype config set audio.feedback.volume 0.6\n  \
-        voxtype config set text.replacements.btw 'by the way'\n\n\
+        voxtype config set text.replacements.btw 'by the way'\n  \
+        voxtype config set profiles.cs.engine whisper\n  \
+        voxtype config set profiles.cs.language cs\n\n\
+        Profiles are addressed as profiles.<name>.<field>, with the fields \
+        `voxtype config schema --json` lists under profile_keys: engine \
+        (local, cloud, an engine name or remote), model, language, streaming, \
+        output_mode, post_process_command and post_process_timeout_ms. \
+        Setting a field of a profile that does not exist creates it. Names \
+        take letters, digits, - and _.\n\n\
         See `voxtype info engines` for the engines this binary supports.")]
     Set {
         /// Dotted config key, e.g. hotkey.mode or audio.feedback.volume
@@ -75,8 +87,24 @@ pub enum ConfigAction {
         key: String,
 
         /// New value. Booleans accept true/false, 1/0, yes/no, on/off.
-        #[arg(value_name = "VALUE")]
-        value: String,
+        /// Omit when passing `--stdin`.
+        #[arg(
+            value_name = "VALUE",
+            required_unless_present = "stdin",
+            conflicts_with = "stdin"
+        )]
+        value: Option<String>,
+
+        /// Read the new value from stdin (trimmed) so secrets stay out of
+        /// process arguments.
+        #[arg(long)]
+        stdin: bool,
+
+        /// Print the outcome as JSON on stdout: key, value, path,
+        /// restart_required, warning, changed. Errors stay on stderr with
+        /// the same exit codes.
+        #[arg(long)]
+        json: bool,
     },
 
     /// Remove a configuration value, restoring its built-in default
@@ -88,11 +116,38 @@ pub enum ConfigAction {
         most keys it isn't the same thing as \"unset\".\n\n\
         Examples:\n  \
         voxtype config unset whisper.initial_prompt\n  \
-        voxtype config unset text.replacements.btw")]
+        voxtype config unset text.replacements.btw\n  \
+        voxtype config unset profiles.cs.language\n  \
+        voxtype config unset profiles.cs          # removes the whole profile")]
     Unset {
         /// Dotted config key to remove
         #[arg(value_name = "KEY")]
         key: String,
+
+        /// Print the outcome as JSON on stdout (the `config set --json` shape)
+        #[arg(long)]
+        json: bool,
+    },
+
+    /// Rename a profile, keeping its settings and the profile modifier keys that name it
+    #[command(long_about = "\
+        Rename a profile, keeping its settings\n\n\
+        Moves [profiles.OLD] to [profiles.NEW] and points any \
+        [hotkey.profile_modifiers] entry that names OLD at NEW. Compositor \
+        bindings that pass --profile OLD are yours to update.\n\n\
+        Exit codes: 0 on success, 2 when OLD does not exist, NEW already \
+        exists, or a name holds anything but letters, digits, - and _.\n\n\
+        Example:\n  \
+        voxtype config rename-profile cs czech")]
+    RenameProfile {
+        /// Current profile name
+        old: String,
+        /// New profile name
+        new: String,
+
+        /// Print the outcome as JSON on stdout: {"old", "new", "path"}
+        #[arg(long)]
+        json: bool,
     },
 
     /// Print resolved configuration values
@@ -106,7 +161,9 @@ pub enum ConfigAction {
         Examples:\n  \
         voxtype config get hotkey.mode\n  \
         voxtype config get audio.device --json\n  \
-        voxtype config get --json")]
+        voxtype config get --json\n  \
+        voxtype config get profiles               # every profile, as JSON\n  \
+        voxtype config get profiles.cs.engine")]
     Get {
         /// Dotted config key. Omit to print every allowlisted key.
         #[arg(value_name = "KEY")]

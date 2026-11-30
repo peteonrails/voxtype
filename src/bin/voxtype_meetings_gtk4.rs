@@ -9,6 +9,9 @@
 //! you move, resize and alt-tab to, and GNOME has no layer-shell. Plain
 //! GTK4, no libadwaita.
 //!
+//! `--history` opens the dictation history window and `--settings` the
+//! settings window instead (see those modules).
+//!
 //! One instance per session: a second launch (from `voxtype meeting view`)
 //! hands its arguments to the running window through GApplication.
 //!
@@ -27,6 +30,8 @@ use gtk4::{gio, glib};
 
 #[path = "voxtype_meetings_gtk4/history.rs"]
 mod history;
+#[path = "voxtype_meetings_gtk4/settings.rs"]
+mod settings;
 
 use voxtype::meeting::storage::MeetingListEntry;
 use voxtype::meeting::view::client::{spawn_feed, Feed, FeedHandle};
@@ -1448,9 +1453,17 @@ fn main() -> glib::ExitCode {
     if std::env::args().any(|arg| arg == "--history") {
         return history::run();
     }
-    // Before GTK starts: the release check runs this where there is no display.
+    if std::env::args().any(|arg| arg == "--settings") {
+        return settings::run();
+    }
+    // Before GTK starts: the release check and settings-window probe run
+    // these where there is no display.
     if std::env::args().nth(1).as_deref() == Some("--version") {
         println!("voxtype-meetings-gtk4 {}", env!("CARGO_PKG_VERSION"));
+        return glib::ExitCode::SUCCESS;
+    }
+    if std::env::args().nth(1).as_deref() == Some("--supports-settings") {
+        println!("settings");
         return glib::ExitCode::SUCCESS;
     }
     // The smoke test runs without a session bus, where a unique

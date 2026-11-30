@@ -102,6 +102,42 @@ pub struct Cli {
     )]
     pub engine: Option<String>,
 
+    /// Dictate with the local or the cloud setup
+    #[arg(
+        long,
+        value_name = "SOURCE",
+        help_heading = "Transcription",
+        value_parser = ["local", "cloud"],
+        long_help = "Dictate with the local or the cloud setup, overriding [dictation] source.\n\
+        local runs [dictation] local_engine, a model on this machine; cloud runs\n\
+        [dictation] cloud_engine, which sends audio to a provider. A source with no\n\
+        engine never falls back to the other one.\n\
+        Example: voxtype --source cloud daemon"
+    )]
+    pub source: Option<String>,
+
+    /// Engine of the local setup
+    #[arg(
+        long,
+        value_name = "ENGINE",
+        help_heading = "Transcription",
+        long_help = "Engine of the local setup, overriding [dictation] local_engine. Any engine\n\
+        that runs on this machine: whisper, parakeet, moonshine, sensevoice, paraformer,\n\
+        dolphin, omnilingual, cohere, gguf, openvino. Its settings stay in its own table."
+    )]
+    pub local_engine: Option<String>,
+
+    /// Engine of the cloud setup
+    #[arg(
+        long,
+        value_name = "ENGINE",
+        help_heading = "Transcription",
+        long_help = "Engine of the cloud setup, overriding [dictation] cloud_engine. A cloud\n\
+        engine (soniox, ...), or remote for Whisper's OpenAI-compatible remote mode\n\
+        ([whisper] remote_endpoint). `voxtype info engines` lists what this build has."
+    )]
+    pub cloud_engine: Option<String>,
+
     /// Recover lost streaming dictation with the configured batch backend
     /// (enabled by default). Use --streaming-recovery=false to disable.
     #[arg(
@@ -1135,6 +1171,68 @@ mod tests {
     fn test_engine_flag_parakeet() {
         let cli = Cli::parse_from(["voxtype", "--engine", "parakeet"]);
         assert_eq!(cli.engine, Some("parakeet".to_string()));
+    }
+
+    #[test]
+    fn profile_config_commands_parse() {
+        use crate::cli::ConfigAction;
+        let cli = Cli::parse_from([
+            "voxtype",
+            "config",
+            "set",
+            "profiles.cs.engine",
+            "whisper",
+            "--json",
+        ]);
+        match cli.command {
+            Some(Commands::Config {
+                action:
+                    Some(ConfigAction::Set {
+                        key,
+                        value,
+                        stdin,
+                        json,
+                    }),
+            }) => {
+                assert_eq!(
+                    (key.as_str(), value.as_deref(), stdin, json),
+                    ("profiles.cs.engine", Some("whisper"), false, true)
+                );
+            }
+            _ => panic!("expected config set"),
+        }
+        let cli = Cli::parse_from(["voxtype", "config", "rename-profile", "cs", "czech"]);
+        assert!(matches!(
+            cli.command,
+            Some(Commands::Config {
+                action: Some(ConfigAction::RenameProfile { json: false, .. })
+            })
+        ));
+        let cli = Cli::parse_from(["voxtype", "config", "unset", "profiles.cs", "--json"]);
+        assert!(matches!(
+            cli.command,
+            Some(Commands::Config {
+                action: Some(ConfigAction::Unset { json: true, .. })
+            })
+        ));
+    }
+
+    #[test]
+    fn dictation_flags_parse() {
+        let cli = Cli::parse_from([
+            "voxtype",
+            "--source",
+            "cloud",
+            "--local-engine",
+            "parakeet",
+            "--cloud-engine",
+            "remote",
+            "daemon",
+        ]);
+        assert_eq!(cli.source.as_deref(), Some("cloud"));
+        assert_eq!(cli.local_engine.as_deref(), Some("parakeet"));
+        assert_eq!(cli.cloud_engine.as_deref(), Some("remote"));
+        assert!(Cli::try_parse_from(["voxtype", "--source", "sideways"]).is_err());
     }
 
     #[test]

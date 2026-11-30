@@ -38,14 +38,14 @@ pub const SECTIONS: &[&str] = &[
     "Engine",
     "Hotkey",
     "Audio",
+    "Voice detection",
     "Output",
-    "Text Cleanup",
-    "VAD",
+    "Text cleanup",
+    "Notifications",
+    "On-screen display",
+    "Status",
     "Meeting",
     "History",
-    "Notifications",
-    "OSD",
-    "Status",
     "Advanced",
 ];
 
@@ -323,6 +323,7 @@ pub const REPLACEMENTS_TABLE: &str = "text.replacements";
 // The allowlist.
 // ---------------------------------------------------------------------------
 
+const DICTATION_SOURCE_CHOICES: &[&str] = super::DictationSource::NAMES;
 const FILE_MODE_CHOICES: &[&str] = &["overwrite", "append"];
 const URGENCY_CHOICES: &[&str] = &["low", "normal", "critical"];
 const PASTE_KEY_CHOICES: &[&str] = &["auto", "shift+insert", "ctrl+v", "ctrl+shift+v", "super+v"];
@@ -342,9 +343,45 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         "engine",
         closed(ENGINE_CHOICES),
         "Engine",
-        "Transcription engine",
+        "Engine",
         "Which ASR engine transcribes your audio. Non-whisper engines must be compiled into the binary.",
     ),
+    // The flipper and its two setups. Read again by a running daemon before
+    // each recording, so flipping needs no restart.
+    spec(
+        "dictation.source",
+        "dictation",
+        "source",
+        closed(DICTATION_SOURCE_CHOICES),
+        "Engine",
+        "Dictation source",
+        "Local dictates with a model on this machine. Cloud sends audio to the cloud engine. Unset follows the engine key.",
+    )
+    .live(),
+    spec(
+        "dictation.local_engine",
+        "dictation",
+        "local_engine",
+        KeyType::DynamicEnum {
+            source: "local_engines",
+        },
+        "Engine",
+        "Local engine",
+        "The engine Local dictates with. Its model and settings stay in its own section.",
+    )
+    .live(),
+    spec(
+        "dictation.cloud_engine",
+        "dictation",
+        "cloud_engine",
+        KeyType::DynamicEnum {
+            source: "cloud_engines",
+        },
+        "Engine",
+        "Cloud engine",
+        "The engine Cloud dictates with: a cloud provider, or remote for an OpenAI-compatible server.",
+    )
+    .live(),
     // whisper
     spec(
         "whisper.model",
@@ -377,7 +414,7 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         "mode",
         closed(WHISPER_MODE_CHOICES),
         "Engine",
-        "Mode",
+        "Runs",
         "How whisper runs: in-process (local), against an OpenAI-compatible API (remote), or via the whisper-cli subprocess (cli).",
     )
     .for_engine("whisper"),
@@ -468,7 +505,7 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         "model_type",
         closed(PARAKEET_MODEL_TYPE_CHOICES),
         "Engine",
-        "Decoder type",
+        "Model type",
         "Force the decoder family instead of auto-detecting it from the model directory.",
     )
     .for_onnx_engine("parakeet")
@@ -500,7 +537,7 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         "on_demand_loading",
         KeyType::Bool,
         "Engine",
-        "Load on demand",
+        "Load model on demand",
         "Load the model when recording starts and unload at idle, trading first-keystroke latency for memory.",
     )
     .for_onnx_engine("parakeet"),
@@ -521,7 +558,7 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         "quantized",
         KeyType::Bool,
         "Engine",
-        "Quantized weights",
+        "Quantized model",
         "Use the quantized ONNX weights: smaller and faster, marginally less accurate.",
     )
     .for_onnx_engine("moonshine"),
@@ -541,7 +578,7 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         "on_demand_loading",
         KeyType::Bool,
         "Engine",
-        "Load on demand",
+        "Load model on demand",
         "Load the model when recording starts and unload at idle.",
     )
     .for_onnx_engine("moonshine"),
@@ -572,7 +609,7 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         "use_itn",
         KeyType::Bool,
         "Engine",
-        "Inverse text normalization",
+        "Write numbers as digits",
         "Emit numerals and punctuation rather than spelled-out words.",
     )
     .for_onnx_engine("sensevoice"),
@@ -592,7 +629,7 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         "on_demand_loading",
         KeyType::Bool,
         "Engine",
-        "Load on demand",
+        "Load model on demand",
         "Load the model when recording starts and unload at idle.",
     )
     .for_onnx_engine("sensevoice"),
@@ -623,7 +660,7 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         "on_demand_loading",
         KeyType::Bool,
         "Engine",
-        "Load on demand",
+        "Load model on demand",
         "Load the model when recording starts and unload at idle.",
     )
     .for_onnx_engine("paraformer"),
@@ -654,7 +691,7 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         "on_demand_loading",
         KeyType::Bool,
         "Engine",
-        "Load on demand",
+        "Load model on demand",
         "Load the model when recording starts and unload at idle.",
     )
     .for_onnx_engine("dolphin"),
@@ -685,7 +722,7 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         "on_demand_loading",
         KeyType::Bool,
         "Engine",
-        "Load on demand",
+        "Load model on demand",
         "Load the model when recording starts and unload at idle.",
     )
     .for_onnx_engine("omnilingual"),
@@ -756,7 +793,7 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         "on_demand_loading",
         KeyType::Bool,
         "Engine",
-        "Load on demand",
+        "Load model on demand",
         "Load the model when recording starts and unload at idle.",
     )
     .for_onnx_engine("cohere"),
@@ -767,7 +804,7 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         "model",
         KeyType::DynamicEnum { source: "models" },
         "Engine",
-        "Model path",
+        "Model",
         "Path to a curated or custom transcribe.cpp GGUF checkpoint.",
     )
     .for_engine("gguf")
@@ -800,7 +837,7 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         "gguf_backend",
         closed(&["auto", "cpu", "cpu_accel", "vulkan", "metal", "cuda", "rocm"]),
         "Engine",
-        "GGUF backend",
+        "Runs on",
         "Compute backend for the isolated transcribe.cpp worker.",
     )
     .for_engine("gguf")
@@ -822,7 +859,7 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         "on_demand_loading",
         KeyType::Bool,
         "Engine",
-        "Load on demand",
+        "Load model on demand",
         "Load the worker model when recording starts and unload at idle.",
     )
     .for_engine("gguf")
@@ -833,7 +870,7 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         "streaming",
         KeyType::Bool,
         "Engine",
-        "Native streaming",
+        "Type while speaking",
         "Reserved for native streaming; true is rejected until implemented.",
     )
     .for_engine("gguf")
@@ -905,7 +942,7 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         "on_demand_loading",
         KeyType::Bool,
         "Engine",
-        "Load on demand",
+        "Load model on demand",
         "Load the model when recording starts and unload at idle.",
     )
     .for_onnx_engine("openvino"),
@@ -1037,7 +1074,7 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         "enabled",
         KeyType::Bool,
         "Hotkey",
-        "Built-in hotkey listener",
+        "Built-in listener",
         "Watch the keyboard via evdev. Turn this off when your compositor calls `voxtype record` instead.",
     ),
     spec(
@@ -1046,7 +1083,7 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         "key",
         open(HOTKEY_KEY_CHOICES),
         "Hotkey",
-        "Push-to-talk key",
+        "Hotkey",
         "evdev KEY_* name without the prefix, e.g. SCROLLLOCK or F13.",
     ),
     spec(
@@ -1055,7 +1092,7 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         "mode",
         closed(HOTKEY_MODE_CHOICES),
         "Hotkey",
-        "Activation mode",
+        "Hotkey mode",
         "push_to_talk records while the key is held; toggle starts and stops on separate taps.",
     ),
     spec(
@@ -1073,7 +1110,7 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         "paste_last_key",
         open(HOTKEY_PASTE_LAST_CHOICES),
         "Hotkey",
-        "Paste last dictation key",
+        "Paste last dictation",
         "Key, or modifiers and a key joined with +, that sends your last dictation again. Built-in hotkey detection only, and history must be on.",
     ),
     spec(
@@ -1082,7 +1119,7 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         "model_modifier",
         open(HOTKEY_MODIFIER_CHOICES),
         "Hotkey",
-        "Secondary-model modifier",
+        "Second model key",
         "Hold this alongside the hotkey to transcribe with whisper.secondary_model.",
     ),
     // -- Audio --------------------------------------------------------------
@@ -1092,7 +1129,7 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         "device",
         KeyType::DynamicEnum { source: "devices" },
         "Audio",
-        "Input device",
+        "Microphone",
         "Capture device name, or default to follow the system default.",
     ),
     spec(
@@ -1101,7 +1138,7 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         "max_duration_secs",
         KeyType::Int { min: 5, max: 3600 },
         "Audio",
-        "Max recording length",
+        "Longest recording",
         "Safety cap in seconds; recording stops on its own at this point.",
     ),
     spec(
@@ -1119,7 +1156,7 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         "pause_media",
         KeyType::Bool,
         "Audio",
-        "Pause media while recording",
+        "Pause media",
         "Pause MPRIS players when recording starts and resume when it stops.",
     ),
     spec(
@@ -1128,7 +1165,7 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         "duck_media",
         KeyType::Bool,
         "Audio",
-        "Duck media while recording",
+        "Lower media volume",
         "Lower other streams' volume instead of pausing them.",
     ),
     spec(
@@ -1137,7 +1174,7 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         "duck_media_volume_percent",
         KeyType::Int { min: 0, max: 150 },
         "Audio",
-        "Ducked volume",
+        "Lowered to",
         "Target volume percentage for other streams while ducking.",
     ),
     spec(
@@ -1146,7 +1183,7 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         "duck_media_fade_ms",
         KeyType::Int { min: 0, max: 5000 },
         "Audio",
-        "Duck fade",
+        "Fade",
         "Milliseconds to fade media volume down and back up. 0 is instant.",
     ),
     spec(
@@ -1155,7 +1192,7 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         "enabled",
         KeyType::Bool,
         "Audio",
-        "Dead-input guard",
+        "Stop on a dead microphone",
         "Stop a capture that delivers nothing but exact digital silence.",
     ),
     spec(
@@ -1167,7 +1204,7 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
             max: 30_000,
         },
         "Audio",
-        "Dead-input window",
+        "Dead-microphone wait",
         "Milliseconds of all-zero input before the recording is stopped.",
     ),
     spec(
@@ -1179,7 +1216,7 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
             max: 0.0,
         },
         "Audio",
-        "Dead-input threshold",
+        "Live sound level",
         "Frame level in dBFS that ends the check early as live. It cannot stop a recording.",
     ),
     spec(
@@ -1188,7 +1225,7 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         "enabled",
         KeyType::Bool,
         "Audio",
-        "Sound cues",
+        "Sounds",
         "Play a start and stop sound around each recording.",
     ),
     spec(
@@ -1206,7 +1243,7 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         "volume",
         KeyType::Float { min: 0.0, max: 1.0 },
         "Audio",
-        "Cue volume",
+        "Sound volume",
         "Playback volume for the sound cues, 0.0 to 1.0.",
     ),
     // -- Output -------------------------------------------------------------
@@ -1216,7 +1253,7 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         "mode",
         closed(OUTPUT_MODE_CHOICES),
         "Output",
-        "Delivery mode",
+        "Output",
         "type simulates keystrokes, clipboard copies, paste copies then presses the paste keys, file appends to output.file_path.",
     ),
     spec(
@@ -1243,7 +1280,7 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         "auto_submit",
         KeyType::Bool,
         "Output",
-        "Press Enter after typing",
+        "Press Enter after",
         "Send Return once the transcription has been typed.",
     ),
     spec(
@@ -1252,7 +1289,7 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         "shift_enter_newlines",
         KeyType::Bool,
         "Output",
-        "Shift+Enter for newlines",
+        "Line breaks as Shift+Enter",
         "Type embedded newlines as Shift+Enter so chat apps don't submit early.",
     ),
     spec(
@@ -1270,7 +1307,7 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         "append_text",
         KeyType::String,
         "Output",
-        "Append after text",
+        "Add after the text",
         "String added to the end of every transcription, e.g. a trailing space.",
     ),
     spec(
@@ -1324,7 +1361,7 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         "backend",
         closed(POST_PROCESS_BACKEND_CHOICES),
         "Output",
-        "Post-process backend",
+        "Cleanup",
         "Who cleans up each dictation: command (the post-process command), omarchy (the text model Omarchy runs on this machine) or openai (an OpenAI-compatible server). The model backends add roughly 2 to 6 seconds to every dictation; on failure the original text is used.",
     ),
     spec(
@@ -1369,7 +1406,7 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         "text",
         "lard_disfluency",
         KeyType::Bool,
-        "Text Cleanup",
+        "Text cleanup",
         "LARD disfluency cleanup",
         "Opt in to the local English-only LARD model. Download it first with voxtype setup lard: without the model this stage is skipped and the other cleanup stages still run.",
     ),
@@ -1378,8 +1415,8 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         "text",
         "lard_model_path",
         KeyType::String,
-        "Text Cleanup",
-        "LARD model file",
+        "Text cleanup",
+        "LARD model",
         "Path to the local VXDF model. By default use the model installed by voxtype setup lard in the XDG data directory.",
     ),
     spec(
@@ -1387,7 +1424,7 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         "text",
         "language",
         open(TEXT_LANG_CHOICES),
-        "Text Cleanup",
+        "Text cleanup",
         "Dictation language",
         "The language you dictate in (en, en-US, pt-BR), for cleanup that depends on it: LARD is English-only. Set it when a multilingual model detects the language automatically. auto declares nothing. It is not sent to the engine, and an engine language that is set or a single-language model wins over it.",
     ),
@@ -1396,8 +1433,8 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         "text",
         "punctuation_casing",
         KeyType::Bool,
-        "Text Cleanup",
-        "Restore punctuation and casing",
+        "Text cleanup",
+        "Learned punctuation and casing",
         "Add punctuation, sentence boundaries, and letter casing to plain CTC output. Engines that already provide them are unchanged.",
     ),
     spec(
@@ -1405,7 +1442,7 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         "text",
         "spoken_punctuation",
         KeyType::Bool,
-        "Text Cleanup",
+        "Text cleanup",
         "Spoken punctuation",
         "Convert spoken names like \"period\" and \"new line\" into the characters they describe.",
     ),
@@ -1414,8 +1451,8 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         "text",
         "smart_auto_submit",
         KeyType::Bool,
-        "Text Cleanup",
-        "Say \"submit\" to press Enter",
+        "Text cleanup",
+        "Say \"submit\" to send",
         "Strip a trailing \"submit\" from the transcription and press Return instead.",
     ),
     spec(
@@ -1423,8 +1460,8 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         "text",
         "filter_filler_words",
         KeyType::Bool,
-        "Text Cleanup",
-        "Drop filler words",
+        "Text cleanup",
+        "Remove filler words",
         "Remove \"uh\", \"um\" and the rest of text.filler_words from the output.",
     ),
     spec(
@@ -1432,8 +1469,8 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         "text",
         "collapse_restarts",
         KeyType::Bool,
-        "Text Cleanup",
-        "Collapse restarts and stutters",
+        "Text cleanup",
+        "Collapse restarts",
         "Remove self-corrections where a phrase is restarted by repeating a word, plus stutters and \"scratch that\" retractions.",
     ),
     spec(
@@ -1441,7 +1478,7 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         "text",
         "repair_sentence_breaks",
         KeyType::Bool,
-        "Text Cleanup",
+        "Text cleanup",
         "Repair sentence breaks",
         "Join fragments split off by a premature sentence boundary and add question marks to interrogatives.",
     ),
@@ -1450,8 +1487,8 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         "text",
         "format_numbers",
         KeyType::Bool,
-        "Text Cleanup",
-        "Format dictated numbers",
+        "Text cleanup",
+        "Format numbers",
         "Convert spoken quantities to written form (\"twenty five dollars\" -> \"$25\"). Prose-heavy words like \"one\" and \"first\" are left alone.",
     ),
     spec(
@@ -1459,7 +1496,7 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         REPLACEMENTS_TABLE,
         "<from>",
         KeyType::MapString,
-        "Text Cleanup",
+        "Text cleanup",
         "Word replacements",
         "Case-insensitive substitutions applied to the transcription, keyed by the spoken form.",
     ),
@@ -1469,8 +1506,8 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         "vad",
         "enabled",
         KeyType::Bool,
-        "VAD",
-        "Voice activity detection",
+        "Voice detection",
+        "Voice detection",
         "Reject silence-only recordings before they reach the transcriber.",
     ),
     spec(
@@ -1478,8 +1515,8 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         "vad",
         "backend",
         closed(VAD_BACKEND_CHOICES),
-        "VAD",
-        "Backend",
+        "Voice detection",
+        "Method",
         "auto picks per engine; energy is RMS-based with no model; whisper uses the bundled Silero model.",
     ),
     spec(
@@ -1487,8 +1524,8 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         "vad",
         "threshold",
         KeyType::Float { min: 0.0, max: 1.0 },
-        "VAD",
-        "Speech threshold",
+        "Voice detection",
+        "Sensitivity",
         "Confidence required to call a recording speech. Higher rejects more.",
     ),
     // -- Meeting ------------------------------------------------------------
@@ -1574,7 +1611,7 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         "on_recording_start",
         KeyType::Bool,
         "Notifications",
-        "Notify on record start",
+        "When recording starts",
         "Post a desktop notification when recording begins.",
     ),
     spec(
@@ -1583,7 +1620,7 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         "on_recording_stop",
         KeyType::Bool,
         "Notifications",
-        "Notify on record stop",
+        "When recording stops",
         "Post a desktop notification when recording ends and transcription starts.",
     ),
     spec(
@@ -1592,7 +1629,7 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         "on_transcription",
         KeyType::Bool,
         "Notifications",
-        "Notify with the text",
+        "With the text",
         "Post the transcribed text as a notification when it completes.",
     ),
     spec(
@@ -1624,7 +1661,7 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
     ),
     spec(
         "tray.enabled", "tray", "enabled", KeyType::Bool, "Status",
-        "Native system tray",
+        "Tray icon",
         "Show the Linux system tray icon and recording controls. Enabled by default; restart the daemon after changing. Requires a StatusNotifierItem host, such as Omarchy, KDE, Waybar or GNOME AppIndicator.",
     ),
     spec(
@@ -1642,7 +1679,7 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         "osd",
         "enabled",
         KeyType::Bool,
-        "OSD",
+        "On-screen display",
         "On-screen display",
         "Spawn the floating waveform panel while recording.",
     ),
@@ -1651,7 +1688,7 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         "osd",
         "frontend",
         closed(OSD_FRONTEND_CHOICES),
-        "OSD",
+        "On-screen display",
         "Frontend",
         "Which OSD renderer the daemon launches. auto picks quickshell, then gtk4, then native.",
     ),
@@ -1660,7 +1697,7 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         "osd",
         "style",
         KeyType::DynamicEnum { source: "styles" },
-        "OSD",
+        "On-screen display",
         "Style",
         "Quickshell style name, package name, or package path. `voxtype info styles` lists what is installed.",
     ),
@@ -1669,7 +1706,7 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         "osd",
         "plugin_path",
         KeyType::String,
-        "OSD",
+        "On-screen display",
         "Plugin path",
         "Directory of a Quickshell style package under development. QML in this path is trusted. Unset once the package is installed to a search path.",
     ),
@@ -1678,8 +1715,8 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         "osd",
         "palette",
         closed(OSD_PALETTE_CHOICES),
-        "OSD",
-        "Palette source",
+        "On-screen display",
+        "Palette",
         "Where Quickshell recipes take their colors from. Unset lets the selected package decide.",
     ),
     spec(
@@ -1687,8 +1724,8 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         "osd",
         "layout",
         closed(OSD_LAYOUT_CHOICES),
-        "OSD",
-        "Layout preset",
+        "On-screen display",
+        "Layout",
         "Arrangement preset for the Quickshell OSD host.",
     ),
     spec(
@@ -1696,8 +1733,8 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         "osd",
         "position",
         closed(OSD_POSITION_CHOICES),
-        "OSD",
-        "Screen anchor",
+        "On-screen display",
+        "Position",
         "Corner or edge of the focused output the panel anchors to.",
     ),
     spec(
@@ -1705,7 +1742,7 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         "osd",
         "width_px",
         KeyType::Int { min: 80, max: 4096 },
-        "OSD",
+        "On-screen display",
         "Width",
         "Panel width in physical pixels.",
     ),
@@ -1714,7 +1751,7 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         "osd",
         "height_px",
         KeyType::Int { min: 16, max: 2048 },
-        "OSD",
+        "On-screen display",
         "Height",
         "Panel height in physical pixels.",
     ),
@@ -1723,8 +1760,8 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         "osd",
         "margin_px",
         KeyType::Int { min: 0, max: 512 },
-        "OSD",
-        "Edge margin",
+        "On-screen display",
+        "Margin",
         "Gap from the screen edge in logical pixels. Corner anchors use it for both axes; centered anchors never sit closer to the top or bottom edge than this.",
     ),
     spec(
@@ -1732,8 +1769,8 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         "osd",
         "top_margin",
         KeyType::Float { min: 0.0, max: 1.0 },
-        "OSD",
-        "Vertical position",
+        "On-screen display",
+        "Distance from top",
         "Top edge as a fraction of the focused output's height, matching swayosd. Only used by the centered anchors; top-center mirrors values above 0.5.",
     ),
     spec(
@@ -1741,7 +1778,7 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         "osd",
         "opacity",
         KeyType::Float { min: 0.0, max: 1.0 },
-        "OSD",
+        "On-screen display",
         "Opacity",
         "Opacity of the GTK4 and native OSD card. It stays the same while the card is shown.",
     ),
@@ -1750,8 +1787,8 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         "osd",
         "waveform_window_secs",
         KeyType::Float { min: 0.5, max: 30.0 },
-        "OSD",
-        "Waveform window",
+        "On-screen display",
+        "Waveform length",
         "How many seconds of audio the waveform shows at once.",
     ),
     spec(
@@ -1762,8 +1799,8 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
             min: 0.0,
             max: 100.0,
         },
-        "OSD",
-        "Peak decay",
+        "On-screen display",
+        "Peak fall speed",
         "Rate in dB per second at which held peaks fall back.",
     ),
     spec(
@@ -1771,7 +1808,7 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         "osd",
         "waveform_gain",
         KeyType::Float { min: 0.1, max: 50.0 },
-        "OSD",
+        "On-screen display",
         "Waveform gain",
         "Waveform sensitivity on its fixed dB scale. 10 is neutral, each doubling shows input 6 dB louder. Lower for hot mics, raise for quiet ones.",
     ),
@@ -1780,7 +1817,7 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         "osd.frame",
         "background",
         open(OSD_FRAME_BACKGROUND_CHOICES),
-        "OSD",
+        "On-screen display",
         "Frame background",
         "Card background of the Quickshell frame: a palette role name, a literal color like #1e1e2e, or none.",
     ),
@@ -1789,7 +1826,7 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         "osd.frame",
         "border",
         open(OSD_FRAME_BORDER_CHOICES),
-        "OSD",
+        "On-screen display",
         "Frame border",
         "Border of the Quickshell frame: state follows the daemon state color, or use a palette role, a literal color, or none.",
     ),
@@ -1798,7 +1835,7 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         "osd.frame",
         "glow",
         KeyType::Bool,
-        "OSD",
+        "On-screen display",
         "Frame glow",
         "Voice-reactive soft glow around the Quickshell frame.",
     ),
@@ -1807,7 +1844,7 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         "osd.frame",
         "halo",
         KeyType::Bool,
-        "OSD",
+        "On-screen display",
         "Frame halo",
         "Extra outline halo the orb layout renders around the frame.",
     ),
@@ -1878,7 +1915,7 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         "whisper",
         "gpu_isolation",
         KeyType::Bool,
-        "Advanced",
+        "Engine",
         "GPU isolation",
         "Transcribe in a child process that exits afterwards, so GPU memory is released between recordings.",
     )
@@ -1888,8 +1925,8 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         "whisper",
         "on_demand_loading",
         KeyType::Bool,
-        "Advanced",
-        "Load on demand",
+        "Engine",
+        "Load model on demand",
         "Load the whisper model when recording starts and unload at idle.",
     )
     .for_engine("whisper"),
@@ -1898,7 +1935,7 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         "whisper",
         "flash_attention",
         KeyType::Bool,
-        "Advanced",
+        "Engine",
         "Flash attention",
         "Enable whisper.cpp's flash-attention kernels. Faster on supported GPUs.",
     )
@@ -1909,7 +1946,7 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         "eager_processing",
         KeyType::Bool,
         "Advanced",
-        "Eager processing",
+        "Transcribe while recording",
         "Transcribe overlapping chunks while you are still speaking to cut perceived latency.",
     )
     .for_engine("whisper"),
@@ -1919,7 +1956,7 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         "gpu_device",
         KeyType::Int { min: 0, max: 15 },
         "Advanced",
-        "GPU device index",
+        "GPU",
         "Which GPU to run on when more than one is present. Unset uses the first.",
     )
     .for_engine("whisper"),
@@ -1966,7 +2003,7 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         "streaming",
         KeyType::Bool,
         "Advanced",
-        "Streaming transcription",
+        "Streaming output",
         "Emit text while you speak instead of after you release the key. Forces toggle activation.",
     )
     .for_engine("parakeet")
@@ -1977,7 +2014,7 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         "file_path",
         KeyType::String,
         "Output",
-        "Output file",
+        "File",
         "File that file output mode writes transcriptions to. Also the default for --output-file.",
     ),
     spec(
@@ -2183,7 +2220,7 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         "vad",
         "min_speech_duration_ms",
         KeyType::Int { min: 0, max: 10000 },
-        "VAD",
+        "Voice detection",
         "Minimum speech",
         "Recordings with less detected speech than this many milliseconds are discarded.",
     ),
@@ -2192,7 +2229,7 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         "vad",
         "model",
         KeyType::String,
-        "VAD",
+        "Voice detection",
         "VAD model path",
         "Model file for the Whisper VAD backend. Unset uses the default models directory.",
     ),
@@ -2963,6 +3000,214 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
 ];
 
 // ---------------------------------------------------------------------------
+// Profiles
+// ---------------------------------------------------------------------------
+
+/// The settable fields of a `[profiles.<name>]` table. `key`, `table` and
+/// `section` hold the `<name>` placeholder: the profile names come from the
+/// file, so they are listed under the schema's `profiles` object and these
+/// fields under `profile_keys`. A running daemon reads them again before
+/// each recording, so none needs a restart.
+pub const PROFILE_KEYS: &[KeySpec] = &[
+    spec(
+        "profiles.<name>.engine",
+        "profiles.<name>",
+        "engine",
+        KeyType::DynamicEnum {
+            source: "profile_engines",
+        },
+        "Profiles",
+        "Engine",
+        "local or cloud for that setup, or one engine. Unset follows the Local/Cloud switch.",
+    )
+    .live(),
+    spec(
+        "profiles.<name>.model",
+        "profiles.<name>",
+        "model",
+        KeyType::String,
+        "Profiles",
+        "Model",
+        "Model for this profile's engine. Without an engine, the model picks the engine that owns it.",
+    )
+    .live(),
+    spec(
+        "profiles.<name>.language",
+        "profiles.<name>",
+        "language",
+        KeyType::String,
+        "Profiles",
+        "Language",
+        "Language for this profile's engine: en, cs, auto, ...",
+    )
+    .live(),
+    spec(
+        "profiles.<name>.streaming",
+        "profiles.<name>",
+        "streaming",
+        KeyType::Bool,
+        "Profiles",
+        "Streaming",
+        "Turn streaming on or off for this profile's engine.",
+    )
+    .live(),
+    spec(
+        "profiles.<name>.output_mode",
+        "profiles.<name>",
+        "output_mode",
+        closed(OUTPUT_MODE_CHOICES),
+        "Profiles",
+        "Output mode",
+        "How this profile delivers text. Unset uses output.mode.",
+    )
+    .live(),
+    spec(
+        "profiles.<name>.post_process_command",
+        "profiles.<name>",
+        "post_process_command",
+        KeyType::String,
+        "Profiles",
+        "Post-process command",
+        "Command that reshapes this profile's text. Unset uses output.post_process.command.",
+    )
+    .live(),
+    spec(
+        "profiles.<name>.post_process_timeout_ms",
+        "profiles.<name>",
+        "post_process_timeout_ms",
+        KeyType::Int {
+            min: 1,
+            max: 600_000,
+        },
+        "Profiles",
+        "Post-process timeout (ms)",
+        "Timeout for this profile's post-process command.",
+    )
+    .live(),
+];
+
+/// Every value a profile's `engine` takes: `local`, `cloud`, each engine,
+/// then `remote`.
+pub fn profile_engine_choices() -> Vec<&'static str> {
+    use strum::IntoEnumIterator;
+    super::DictationSource::NAMES
+        .iter()
+        .copied()
+        .chain(super::TranscriptionEngine::iter().map(super::TranscriptionEngine::name))
+        .chain(std::iter::once(super::SetupEngine::REMOTE))
+        .collect()
+}
+
+/// A profile name the CLI writes: letters, digits, `-` and `_`, so the
+/// table name never needs quoting.
+pub fn valid_profile_name(name: &str) -> bool {
+    !name.is_empty()
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
+/// A key addressing a profile: `profiles.<name>` (the whole table) or
+/// `profiles.<name>.<field>`.
+#[derive(Debug, Clone)]
+pub struct ProfileKey {
+    pub name: String,
+    pub field: Option<&'static KeySpec>,
+}
+
+impl ProfileKey {
+    pub fn table(&self) -> String {
+        format!("profiles.{}", self.name)
+    }
+
+    pub fn dotted_key(&self) -> String {
+        match self.field {
+            Some(spec) => format!("profiles.{}.{}", self.name, spec.field),
+            None => format!("profiles.{}", self.name),
+        }
+    }
+}
+
+/// Parse a profile key. `Err` for a `profiles.` key with an unknown field
+/// or a name the CLI does not write; `Ok(None)` for any other key.
+pub fn find_profile_key(dotted: &str) -> Result<Option<ProfileKey>, String> {
+    let Some(segments) = split_key_path(dotted) else {
+        return Ok(None);
+    };
+    if segments.first().map(String::as_str) != Some("profiles") {
+        return Ok(None);
+    }
+    let (name, field) = match segments.as_slice() {
+        [_, name] => (name, None),
+        [_, name, field] => (name, Some(field)),
+        _ => {
+            return Err(format!(
+                "'{dotted}' is not a profile key. Use profiles.<name> or profiles.<name>.<field>"
+            ))
+        }
+    };
+    if !valid_profile_name(name) {
+        return Err(format!(
+            "Profile name '{name}' can only hold letters, digits, - and _"
+        ));
+    }
+    let field = match field {
+        None => None,
+        Some(field) => Some(
+            PROFILE_KEYS
+                .iter()
+                .find(|spec| spec.field == field.as_str())
+                .ok_or_else(|| {
+                    format!(
+                        "Profiles have no '{field}' setting. Settable: {}",
+                        PROFILE_KEYS
+                            .iter()
+                            .map(|spec| spec.field)
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    )
+                })?,
+        ),
+    };
+    Ok(Some(ProfileKey {
+        name: name.clone(),
+        field,
+    }))
+}
+
+/// The `profile_keys` entries of the schema document.
+fn profile_keys_json() -> Json {
+    PROFILE_KEYS
+        .iter()
+        .map(|spec| {
+            let mut o = Map::new();
+            o.insert("key".into(), json!(spec.key));
+            o.insert("field".into(), json!(spec.field));
+            o.insert("type".into(), json!(spec.ty.tag()));
+            match spec.ty {
+                KeyType::Int { min, max } => {
+                    o.insert("min".into(), json!(min));
+                    o.insert("max".into(), json!(max));
+                }
+                KeyType::Enum { choices, .. } => {
+                    o.insert("choices".into(), json!(choices));
+                }
+                KeyType::DynamicEnum { source } => {
+                    o.insert("source".into(), json!(source));
+                    o.insert("choices".into(), json!(profile_engine_choices()));
+                }
+                _ => {}
+            }
+            o.insert("section".into(), json!(spec.section));
+            o.insert("label".into(), json!(spec.label));
+            o.insert("description".into(), json!(spec.description));
+            o.insert("restart_required".into(), json!(spec.restart_required));
+            Json::Object(o)
+        })
+        .collect()
+}
+
+// ---------------------------------------------------------------------------
 // Lookup
 // ---------------------------------------------------------------------------
 
@@ -3109,6 +3354,16 @@ pub fn misplaced_section_home(name: &str) -> Option<String> {
 /// Scalar keys only — the ones that appear in the schema's `keys` array.
 pub fn scalar_keys() -> impl Iterator<Item = &'static KeySpec> {
     CONFIG_KEYS.iter().filter(|s| s.ty != KeyType::MapString)
+}
+
+/// The label every settings surface shows for `key`: `voxtype configure`,
+/// `voxtype config schema` and the settings panel. A key missing from the
+/// schema shows as itself, and a TUI test catches it.
+pub fn label(key: &'static str) -> &'static str {
+    CONFIG_KEYS
+        .iter()
+        .find(|s| s.key == key)
+        .map_or(key, |s| s.label)
 }
 
 // ---------------------------------------------------------------------------
@@ -3350,6 +3605,13 @@ pub fn resolve(key: &str, cfg: &Config) -> Option<Json> {
 
     let v = match key {
         "engine" => json!(cfg.engine.name()),
+        "dictation.source" => json!(cfg.dictation_source().name()),
+        "dictation.local_engine" => cfg
+            .setup_engine(super::DictationSource::Local)
+            .map_or(Json::Null, |e| json!(e.name())),
+        "dictation.cloud_engine" => cfg
+            .setup_engine(super::DictationSource::Cloud)
+            .map_or(Json::Null, |e| json!(e.name())),
 
         "whisper.model" => json!(cfg.whisper.model),
         "whisper.secondary_model" => opt_str(cfg.whisper.secondary_model.as_ref()),
@@ -3823,6 +4085,17 @@ fn key_json(spec: &KeySpec, cfg: &Config, editor: &ConfigEditor) -> Json {
             if source == "styles" {
                 o.insert("open".into(), json!(true));
             }
+            // The engine lists come from the engine descriptor, so they are
+            // known here and listed like a closed enum's.
+            match source {
+                "local_engines" => {
+                    o.insert("choices".into(), json!(super::local_engine_names()));
+                }
+                "cloud_engines" => {
+                    o.insert("choices".into(), json!(super::cloud_engine_names()));
+                }
+                _ => {}
+            }
         }
         _ => {}
     }
@@ -3879,8 +4152,33 @@ pub fn schema_json(cfg: &Config, path: &Path, editor: &ConfigEditor) -> Json {
         )],
         "replacements": Json::Object(replacements),
         "profiles": profiles,
+        "profile_keys": profile_keys_json(),
+        "cli_features": CLI_FEATURES,
     })
 }
+
+/// What this CLI accepts beyond what older versions did, so a settings
+/// surface can check before passing a flag an older voxtype would reject.
+/// Additive: a name is never removed or renamed once listed.
+pub const CLI_FEATURES: &[&str] = &[
+    // `config set ... --json` and `config unset ... --json`.
+    "config-set-json",
+    "config-set-stdin",
+    "config-unset-json",
+    // `config rename-profile OLD NEW`, and its `--json`.
+    "config-rename-profile",
+    "config-rename-profile-json",
+    // `config set|unset profiles.<name>.<field>` and `profile_keys` here.
+    "profile-keys",
+    // `config select-model ... --keep-source`.
+    "select-model-keep-source",
+    // `setup first-run [--json | --download]`.
+    "setup-first-run",
+    // `ready` and `problem` in status --extended's dictation object.
+    "dictation-ready",
+    // `keys set|remove|status [--json]`.
+    "keys-set",
+];
 
 /// Build the `voxtype config get --json` document: every allowlisted key
 /// mapped to its resolved value, plus the replacements map.
@@ -3965,6 +4263,13 @@ mod tests {
                 v.to_string()
             }
             KeyType::Enum { choices, .. } => choices[choices.len() - 1].to_string(),
+            // The setup keys only keep an engine of their own source.
+            KeyType::DynamicEnum {
+                source: "local_engines",
+            } => "parakeet".to_string(),
+            KeyType::DynamicEnum {
+                source: "cloud_engines",
+            } => "remote".to_string(),
             KeyType::DynamicEnum { .. } => "test-value".to_string(),
             KeyType::String => "test-value".to_string(),
             KeyType::MapString => "test-value".to_string(),
@@ -4009,6 +4314,36 @@ mod tests {
                 s.section
             );
         }
+    }
+
+    #[test]
+    fn profile_keys_parse_and_reach_the_schema() {
+        let key = find_profile_key("profiles.cs.engine").unwrap().unwrap();
+        assert_eq!(
+            (key.name.as_str(), key.field.unwrap().field),
+            ("cs", "engine")
+        );
+        assert!(find_profile_key("profiles.cs")
+            .unwrap()
+            .unwrap()
+            .field
+            .is_none());
+        assert!(find_profile_key("profiles.cs.nope").is_err());
+        assert!(find_profile_key("profiles.a.b.c").is_err());
+        assert!(find_profile_key("profiles.\"a b\".engine").is_err());
+        assert!(find_profile_key("output.mode").unwrap().is_none());
+        for spec in PROFILE_KEYS {
+            assert!(!spec.restart_required, "{}", spec.key);
+            assert!(spec.key.ends_with(spec.field), "{}", spec.key);
+        }
+        let choices = profile_engine_choices();
+        assert_eq!(&choices[..2], &["local", "cloud"]);
+        assert!(choices.contains(&"remote") && choices.contains(&"soniox"));
+        assert!(CLI_FEATURES.contains(&"config-set-json"));
+        let doc = profile_keys_json();
+        assert_eq!(doc.as_array().unwrap().len(), PROFILE_KEYS.len());
+        assert_eq!(doc[0]["key"], "profiles.<name>.engine");
+        assert_eq!(doc[0]["choices"][0], "local");
     }
 
     /// Invariant 1: no key can be listed without a way to read it back.
@@ -4446,6 +4781,8 @@ mod tests {
         assert_eq!(doc["engine"], json!("whisper"));
         assert!(doc["replacements"].is_object());
         assert!(doc["profiles"].is_object());
+        assert!(doc["profile_keys"].is_array());
+        assert_eq!(doc["cli_features"], json!(CLI_FEATURES));
         let secrets = doc["secrets"].as_array().unwrap();
         assert_eq!(secrets[0]["key"], "meeting.calendar.ics_link");
         assert_eq!(secrets[0]["label"], "Calendar (iCal link)");
@@ -4599,7 +4936,7 @@ mod tests {
             .iter()
             .find(|s| s.key == "text.language")
             .expect("text.language is settable");
-        assert_eq!(spec.section, "Text Cleanup");
+        assert_eq!(spec.section, "Text cleanup");
         assert!(matches!(spec.ty, KeyType::Enum { open: true, .. }));
         assert!(spec.restart_required);
         assert_eq!(spec.engine, None, "one key for every engine");

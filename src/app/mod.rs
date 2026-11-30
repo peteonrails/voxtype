@@ -23,8 +23,10 @@ mod config_set;
 mod config_show;
 mod dispatch;
 pub(crate) mod exit;
+mod first_run;
 mod history;
 mod info;
+mod keys;
 #[cfg(target_os = "macos")]
 mod macos;
 mod meeting;
@@ -35,6 +37,7 @@ mod meeting_watch;
 mod migrate;
 mod overrides;
 mod record;
+mod settings;
 pub(crate) mod sigpipe;
 mod status;
 mod transcribe_file;

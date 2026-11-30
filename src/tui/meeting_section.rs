@@ -7,14 +7,10 @@
 //! shown only as set or not set.
 
 use crossterm::event::{KeyCode, KeyEvent};
-use ratatui::{
-    layout::Rect,
-    widgets::{Block, Borders, Paragraph, Wrap},
-    Frame,
-};
+use ratatui::{layout::Rect, Frame};
 
 use super::app::{Action, App};
-use super::common::FeedbackLevel;
+use super::common::{self, FeedbackLevel};
 use super::config_editor::{ConfigEditor, EditorError};
 use super::schema_form::{FormOptions, SchemaForm, SecretRow};
 use crate::config::schema::{self, KeySpec};
@@ -74,7 +70,6 @@ fn extra_help(key: &str) -> Vec<&'static str> {
 
 fn options() -> FormOptions {
     FormOptions {
-        title: "Meeting Mode",
         group_title,
         master: Some("meeting.enabled"),
         extra_help,
@@ -104,7 +99,10 @@ impl MeetingState {
     pub fn save(&mut self) -> Action {
         match ConfigEditor::load() {
             Ok(mut ed) => self.form.save_with_editor(&mut ed),
-            Err(e) => self.form.feedback = Some((FeedbackLevel::Err, format!("load: {e}"))),
+            Err(e) => {
+                self.form.feedback =
+                    Some((FeedbackLevel::Err, format!("Couldn't read the config: {e}")))
+            }
         }
         Action::None
     }
@@ -112,23 +110,18 @@ impl MeetingState {
     pub fn reset(&mut self) {
         match ConfigEditor::load() {
             Ok(ed) => self.form.revert(&ed),
-            Err(e) => self.form.feedback = Some((FeedbackLevel::Err, format!("load: {e}"))),
+            Err(e) => {
+                self.form.feedback =
+                    Some((FeedbackLevel::Err, format!("Couldn't read the config: {e}")))
+            }
         }
     }
 }
 
 pub fn render(f: &mut Frame, area: Rect, app: &App) {
     match &app.meeting {
-        Some(s) => s.form.render(f, area),
-        None => {
-            let block = Block::default().borders(Borders::ALL).title("Meeting");
-            let inner = block.inner(area);
-            f.render_widget(block, area);
-            f.render_widget(
-                Paragraph::new("Failed to load config.").wrap(Wrap { trim: true }),
-                inner,
-            );
-        }
+        Some(s) => s.form.render(f, area, app),
+        None => common::render_load_error(f, area, app),
     }
 }
 
@@ -180,7 +173,9 @@ mod tests {
     pub(crate) fn screen(state: &MeetingState, w: u16, h: u16) -> String {
         let mut terminal =
             ratatui::Terminal::new(ratatui::backend::TestBackend::new(w, h)).unwrap();
-        terminal.draw(|f| state.form.render(f, f.area())).unwrap();
+        terminal
+            .draw(|f| state.form.render_alone(f, f.area(), "Meeting"))
+            .unwrap();
         let buf = terminal.backend().buffer().clone();
         (0..h)
             .map(|y| {
@@ -311,13 +306,8 @@ mod tests {
         let doc: toml::Value = text.parse().unwrap();
         assert_eq!(doc["meeting"]["enabled"].as_bool(), Some(true));
         assert!(!state.form.is_dirty());
-        // A live key and a restart key say which they are.
         let (level, msg) = state.form.feedback.clone().unwrap();
-        assert!(matches!(level, FeedbackLevel::Warn), "{msg}");
-        assert!(
-            msg.contains("Needs a daemon restart: Meeting mode"),
-            "{msg}"
-        );
+        assert!(matches!(level, FeedbackLevel::Ok), "{msg}");
     }
 
     #[test]
@@ -327,13 +317,11 @@ mod tests {
         // auto, quickshell, gtk4, terminal, none
         state.form.handle_key(key(KeyCode::Right));
         state.form.handle_key(key(KeyCode::Right));
-        assert!(rows_text(&state).contains("gtk4 *"));
+        assert!(rows_text(&state).contains(" gtk4"));
+        assert!(state.form.is_dirty());
         save(&mut state, &path);
         let doc: toml::Value = std::fs::read_to_string(&path).unwrap().parse().unwrap();
         assert_eq!(doc["meeting"]["view"].as_str(), Some("gtk4"));
-        // meeting.view needs no restart.
-        let (_, msg) = state.form.feedback.clone().unwrap();
-        assert_eq!(msg, "Saved; takes effect now");
         // Left wraps from the first choice to the last.
         assert!(state.form.focus_key("meeting.audio.echo_cancel"));
         state.form.handle_key(key(KeyCode::Left));
@@ -378,10 +366,7 @@ mod tests {
         for _ in 0..5 {
             state.form.handle_key(key(KeyCode::Right));
         }
-        assert!(
-            rows_text(&state).contains("600 *"),
-            "clamped at the maximum"
-        );
+        assert!(rows_text(&state).contains(" 600"), "clamped at the maximum");
         save(&mut state, &path);
         let doc: toml::Value = std::fs::read_to_string(&path).unwrap().parse().unwrap();
         assert_eq!(
@@ -436,11 +421,11 @@ mod tests {
             state_for("[meeting.summary]\nremote_api_key = \"sk-live-SECRET42\"\n");
         let text = rows_text(&state);
         assert!(
-            text.contains("Calendar (iCal link)             set"),
+            text.contains("Calendar (iCal link)             Set"),
             "{text}"
         );
         assert!(
-            text.contains("Remote summary API key           set"),
+            text.contains("Remote summary API key           Set"),
             "{text}"
         );
         for focus in ["meeting.summary.remote_api_key", "meeting.calendar.command"] {
@@ -478,7 +463,7 @@ mod tests {
             let ed = ConfigEditor::load_from_path(path.clone()).unwrap();
             (dir, path, MeetingState::from_editor(&ed, secret(false)))
         };
-        assert!(rows_text(&unset).contains("Calendar (iCal link)             not set"));
+        assert!(rows_text(&unset).contains("Calendar (iCal link)             Not set"));
     }
 
     #[test]
