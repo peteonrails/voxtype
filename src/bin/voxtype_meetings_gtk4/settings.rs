@@ -232,6 +232,11 @@ struct Data {
     daemon_running: bool,
     /// The setup a running voxtype dictates with now, per `status`.
     active: Option<sv::ActiveSetup>,
+    /// Hosted Voxtype Cloud status (gated on `cloud-trial` CLI feature).
+    hosted_status: Option<sv::HostedCloudStatus>,
+    hosted_error: String,
+    hosted_busy: bool,
+    hosted_restart_required: bool,
 }
 
 struct View {
@@ -761,6 +766,36 @@ impl App {
             d.bindings = sv::profile_bindings(&grep, &dir.to_string_lossy());
             d.hypr_lua = lua;
         }
+        if self.cli_has("cloud-trial") {
+            let status = self
+                .cli
+                .json(&["cloud", "status", "--json"])
+                .await
+                .as_ref()
+                .and_then(sv::HostedCloudStatus::parse);
+            let started = status.as_ref().is_some_and(sv::HostedCloudStatus::started);
+            self.data.borrow_mut().hosted_status = status;
+            if started {
+                self.refresh_hosted_online();
+            }
+        }
+    }
+
+    /// One-shot online usage fetch on open/refresh (never on a timer).
+    fn refresh_hosted_online(self: &Rc<Self>) {
+        let app = self.clone();
+        glib::spawn_future_local(async move {
+            if let Some(status) = app
+                .cli
+                .json(&["cloud", "status", "--online", "--json"])
+                .await
+                .as_ref()
+                .and_then(sv::HostedCloudStatus::parse)
+            {
+                app.data.borrow_mut().hosted_status = Some(status);
+                app.render();
+            }
+        });
     }
 
     // -------------------------------------------------------- drawing
@@ -874,7 +909,10 @@ impl App {
             self.banner.set_visible(false);
             return;
         };
-        let changes = sv::restart_changes(baseline, schema);
+        let mut changes = sv::restart_changes(baseline, schema);
+        if d.hosted_restart_required && !changes.iter().any(|c| c == sv::HOSTED_LABEL) {
+            changes.push(sv::HOSTED_LABEL.into());
+        }
         let message = self.restart_message.borrow().clone();
         if changes.is_empty() && message.is_empty() {
             self.banner.set_visible(false);
@@ -958,6 +996,9 @@ impl App {
         }
         if section == sv::CLOUD_SECTION && dictation.setup_mode {
             page.append(&self.cloud_page_status_card(schema, &dictation));
+            if sv::has_hosted_cloud(schema) {
+                page.append(&self.hosted_cloud_card(schema, &dictation));
+            }
             page.append(&self.provider_card(schema, &dictation));
             return;
         }
@@ -1518,10 +1559,15 @@ impl App {
         let follow_box = vbox(2);
         follow_box.set_hexpand(true);
         let (follow_title, follow_val, btn_label, target_section) = if d.source == "cloud" {
-            let name = configured
-                .map(|p| p.label.clone())
-                .unwrap_or_else(|| "Not set up".into());
-            let action = if configured.is_some() {
+            let hosted_selected = d.cloud_engine == sv::HOSTED_ENGINE;
+            let name = if hosted_selected {
+                sv::HOSTED_LABEL.to_string()
+            } else {
+                configured
+                    .map(|p| p.label.clone())
+                    .unwrap_or_else(|| "Not set up".into())
+            };
+            let action = if configured.is_some() || hosted_selected {
                 "Change ›"
             } else {
                 "Choose ›"
@@ -1585,10 +1631,23 @@ impl App {
         let c = card();
         let providers = self.providers(schema);
         let configured = providers.iter().find(|p| p.configured);
+        let hosted_selected = d.cloud_engine == sv::HOSTED_ENGINE;
+        let hosted_started = self
+            .data
+            .borrow()
+            .hosted_status
+            .as_ref()
+            .is_some_and(sv::HostedCloudStatus::started);
         let local_name = sv::engine_label(&d.local_setup_engine());
         let row = hbox(12);
         let msg_text = if d.source == "cloud" && !d.cloud_falls_back() {
-            if let Some(p) = configured {
+            if hosted_selected {
+                if hosted_started {
+                    format!("Dictating with Cloud ({}).", sv::HOSTED_LABEL)
+                } else {
+                    format!("Cloud ({}) is selected (Not started).", sv::HOSTED_LABEL)
+                }
+            } else if let Some(p) = configured {
                 if p.key_ok {
                     format!("Dictating with Cloud ({}).", p.label)
                 } else {
@@ -1600,6 +1659,15 @@ impl App {
                 }
             } else {
                 "Cloud isn't set up, dictating locally.".into()
+            }
+        } else if hosted_selected {
+            if hosted_started {
+                format!(
+                    "Not in use. Dictation uses Local ({local_name}). {} is ready.",
+                    sv::HOSTED_LABEL
+                )
+            } else {
+                format!("Not in use. Dictation uses Local ({local_name}).")
             }
         } else if let Some(p) = configured {
             if p.key_ok {
@@ -1620,7 +1688,7 @@ impl App {
             let btn = gtk4::Button::with_label("Dictate with Cloud");
             btn.add_css_class("suggested-action");
             btn.set_widget_name("dictateWithCloud");
-            btn.set_sensitive(configured.is_some());
+            btn.set_sensitive(configured.is_some() || hosted_selected);
             let app = self.clone();
             btn.connect_clicked(move |_| app.flip_source("cloud"));
             row.append(&btn);
@@ -1915,9 +1983,293 @@ impl App {
         row.upcast()
     }
 
+    fn hosted_cloud_card(self: &Rc<Self>, schema: &Schema, d: &Dictation) -> gtk4::Widget {
+        let c = card();
+        c.set_widget_name("hostedCloudCard");
+        c.append(&heading("HOSTED"));
+
+        let (status, err_msg, busy) = {
+            let data = self.data.borrow();
+            (
+                data.hosted_status.clone(),
+                data.hosted_error.clone(),
+                data.hosted_busy,
+            )
+        };
+        let started = status.as_ref().is_some_and(sv::HostedCloudStatus::started);
+        let device_error = status.as_ref().and_then(|s| s.device_error.clone());
+        let selected = d.cloud_engine == sv::HOSTED_ENGINE;
+
+        let line = hbox(10);
+        let left = vbox(2);
+        left.set_hexpand(true);
+        let title = text(sv::HOSTED_LABEL);
+        title.add_css_class("settings-label");
+        left.append(&title);
+        let subtitle_text = if started {
+            status
+                .as_ref()
+                .map(sv::HostedCloudStatus::usage_line)
+                .unwrap_or_else(|| "Free tier: started on this computer".into())
+        } else {
+            sv::HOSTED_SUBTITLE.into()
+        };
+        let subtitle = dim(&subtitle_text);
+        subtitle.set_widget_name("hostedCloudSubtitle");
+        left.append(&subtitle);
+        line.append(&left);
+
+        if !started {
+            let start = gtk4::Button::with_label(if busy {
+                "Starting..."
+            } else {
+                "Start free tier"
+            });
+            start.set_widget_name("hostedStartFreeTier");
+            start.add_css_class("suggested-action");
+            start.set_valign(gtk4::Align::Center);
+            start.set_sensitive(!busy && device_error.is_none());
+            let app = self.clone();
+            start.connect_clicked(move |_| app.open_hosted_consent(false));
+            line.append(&start);
+        } else if selected {
+            let cur = gtk4::Label::new(Some("current"));
+            cur.set_widget_name("hostedCloudCurrent");
+            cur.add_css_class("settings-badge");
+            cur.set_valign(gtk4::Align::Center);
+            line.append(&cur);
+        } else {
+            let use_btn = gtk4::Button::with_label("Use");
+            use_btn.set_widget_name("hostedCloudUse");
+            use_btn.set_valign(gtk4::Align::Center);
+            use_btn.set_sensitive(!self.writing.get());
+            let app = self.clone();
+            use_btn.connect_clicked(move |_| {
+                app.set("dictation.cloud_engine", sv::HOSTED_ENGINE);
+                if std::mem::take(&mut app.view.borrow_mut().pending_cloud_flip) {
+                    app.set("dictation.source", "cloud");
+                }
+            });
+            line.append(&use_btn);
+        }
+        c.append(&line);
+
+        let privacy = dim(sv::HOSTED_PRIVACY);
+        privacy.set_widget_name("hostedCloudPrivacy");
+        c.append(&privacy);
+
+        if let Some(err) = device_error.as_deref() {
+            let l = text(err);
+            l.add_css_class("settings-error");
+            l.set_accessible_role(gtk4::AccessibleRole::Alert);
+            c.append(&l);
+        }
+        if !err_msg.is_empty() {
+            let l = text(&err_msg);
+            l.set_widget_name("hostedCloudError");
+            l.add_css_class("settings-error");
+            l.set_accessible_role(gtk4::AccessibleRole::Alert);
+            c.append(&l);
+        }
+
+        if started || selected {
+            c.append(&gtk4::Separator::new(gtk4::Orientation::Horizontal));
+            // Model radio: voxtype-cloud.model
+            let current_model = {
+                let v = schema.value_text("voxtype-cloud.model");
+                if v.is_empty() {
+                    sv::HOSTED_MODELS[0].0.to_string()
+                } else {
+                    v
+                }
+            };
+            let model_box = vbox(4);
+            let ml = text("Model");
+            ml.add_css_class("settings-label");
+            model_box.append(&ml);
+            let mut group: Option<gtk4::CheckButton> = None;
+            for (id, label) in sv::HOSTED_MODELS {
+                let radio = gtk4::CheckButton::with_label(label);
+                radio.set_widget_name(&format!("hostedModel:{id}"));
+                if let Some(g) = &group {
+                    radio.set_group(Some(g));
+                }
+                radio.set_active(current_model == id);
+                let app = self.clone();
+                let current = current_model.clone();
+                radio.connect_toggled(move |b| {
+                    if b.is_active() && current != id {
+                        app.set("voxtype-cloud.model", id);
+                    }
+                });
+                model_box.append(&radio);
+                if group.is_none() {
+                    group = Some(radio);
+                }
+            }
+            c.append(&model_box);
+
+            // Bridge toggle: voxtype-cloud.bridge
+            let bridge_on = schema
+                .key("voxtype-cloud.bridge")
+                .is_some_and(|k| k.value == Json::Bool(true));
+            let bridge_row = hbox(12);
+            let bl = text("Cloud while downloading");
+            bl.add_css_class("settings-label");
+            bl.set_hexpand(true);
+            let sw = gtk4::Switch::new();
+            sw.set_widget_name("voxtype-cloud.bridge");
+            sw.set_active(bridge_on);
+            sw.set_valign(gtk4::Align::Center);
+            labelled(&sw, &bl, None);
+            let app = self.clone();
+            sw.connect_state_set(move |_, active| {
+                app.set(
+                    "voxtype-cloud.bridge",
+                    if active { "true" } else { "false" },
+                );
+                glib::Propagation::Proceed
+            });
+            bridge_row.append(&bl);
+            bridge_row.append(&sw);
+            c.append(&bridge_row);
+        }
+
+        c.upcast()
+    }
+
+    fn open_hosted_consent(self: &Rc<Self>, activate: bool) {
+        if self.data.borrow().hosted_busy {
+            return;
+        }
+        {
+            let mut d = self.data.borrow_mut();
+            d.hosted_busy = true;
+            d.hosted_error.clear();
+        }
+        self.render();
+        let app = self.clone();
+        glib::spawn_future_local(async move {
+            let doc = app.cli.json(&["cloud", "device-id", "--json"]).await;
+            app.data.borrow_mut().hosted_busy = false;
+            let Some(info) = doc.as_ref().and_then(sv::HostedDeviceInfo::parse) else {
+                app.data.borrow_mut().hosted_error =
+                    "Could not read this computer's device ID.".into();
+                app.render();
+                return;
+            };
+            app.render();
+
+            let dialog = gtk4::Window::builder()
+                .title(sv::HOSTED_CONSENT_TITLE)
+                .transient_for(&app.window)
+                .modal(true)
+                .resizable(false)
+                .default_width(440)
+                .build();
+            let body = vbox(12);
+            body.set_margin_top(18);
+            body.set_margin_bottom(18);
+            body.set_margin_start(18);
+            body.set_margin_end(18);
+            let h = heading(sv::HOSTED_CONSENT_TITLE);
+            body.append(&h);
+            body.append(&text(&info.consent_body()));
+
+            let actions = hbox(8);
+            actions.set_halign(gtk4::Align::End);
+            let cancel = gtk4::Button::with_label("Not now");
+            {
+                let d = dialog.clone();
+                cancel.connect_clicked(move |_| d.close());
+            }
+            let confirm = gtk4::Button::with_label("Start free tier");
+            confirm.add_css_class("suggested-action");
+            {
+                let d = dialog.clone();
+                let app2 = app.clone();
+                confirm.connect_clicked(move |_| {
+                    d.close();
+                    app2.start_hosted_trial(activate);
+                });
+            }
+            actions.append(&cancel);
+            actions.append(&confirm);
+            body.append(&actions);
+            dialog.set_child(Some(&body));
+            dialog.present();
+        });
+    }
+
+    fn start_hosted_trial(self: &Rc<Self>, activate: bool) {
+        {
+            let mut d = self.data.borrow_mut();
+            d.hosted_busy = true;
+            d.hosted_error.clear();
+        }
+        self.render();
+        let app = self.clone();
+        glib::spawn_future_local(async move {
+            let mut args = strings(&["cloud", "trial", "--yes", "--json"]);
+            if !activate {
+                args.push("--no-activate".into());
+            }
+            let out = app.cli.run(args, None).await;
+            let parsed = serde_json::from_str::<Json>(out.stdout.trim())
+                .ok()
+                .and_then(|v| sv::HostedTrialResult::parse(&v));
+            let mut restart_needed = false;
+            match parsed {
+                Some(res) if res.ok => {
+                    restart_needed = res.restart_required;
+                }
+                Some(res) => {
+                    let msg = res.error.unwrap_or_else(|| out.error_line());
+                    let mut d = app.data.borrow_mut();
+                    d.hosted_error = msg;
+                    d.hosted_busy = false;
+                    drop(d);
+                    app.render();
+                    return;
+                }
+                None if !out.ok => {
+                    let mut d = app.data.borrow_mut();
+                    d.hosted_error = out.error_line();
+                    d.hosted_busy = false;
+                    drop(d);
+                    app.render();
+                    return;
+                }
+                None => {}
+            }
+            if restart_needed {
+                app.data.borrow_mut().hosted_restart_required = true;
+            }
+            if activate {
+                app.data.borrow_mut().first_run_dismissed = true;
+            }
+            if let Some(status) = app
+                .cli
+                .json(&["cloud", "status", "--json"])
+                .await
+                .as_ref()
+                .and_then(sv::HostedCloudStatus::parse)
+            {
+                app.data.borrow_mut().hosted_status = Some(status);
+            }
+            app.data.borrow_mut().hosted_busy = false;
+            app.reload(false).await;
+            app.refresh_hosted_online();
+        });
+    }
+
     fn provider_card(self: &Rc<Self>, schema: &Schema, d: &Dictation) -> gtk4::Widget {
         let c = card();
-        c.append(&heading("Cloud provider"));
+        c.append(&heading(if sv::has_hosted_cloud(schema) {
+            "Your own account"
+        } else {
+            "Cloud provider"
+        }));
         c.append(&dim(
             "Click a provider to dictate with it when Cloud is on. Cloud dictation sends your \
              audio to that provider, billed to your account there. Each provider keeps its own \
@@ -2740,6 +3092,50 @@ impl App {
             download.append(&l);
         }
         page.append(&download);
+
+        if self.cli_has("cloud-trial") {
+            let hosted = card();
+            hosted.add_css_class("accent");
+            hosted.append(&heading("HOSTED"));
+            let t = text(sv::HOSTED_LABEL);
+            t.add_css_class("settings-label");
+            hosted.append(&t);
+            hosted.append(&dim(sv::HOSTED_SUBTITLE));
+            hosted.append(&dim(sv::HOSTED_PRIVACY));
+            let hosted_busy = self.data.borrow().hosted_busy;
+            let device_err = self
+                .data
+                .borrow()
+                .hosted_status
+                .as_ref()
+                .and_then(|s| s.device_error.clone());
+            let b = gtk4::Button::with_label(if hosted_busy {
+                "Starting..."
+            } else {
+                "Start free tier"
+            });
+            b.set_widget_name("firstRunHosted");
+            b.add_css_class("suggested-action");
+            b.set_halign(gtk4::Align::Start);
+            b.set_sensitive(busy != Some(true) && !hosted_busy && device_err.is_none());
+            let app = self.clone();
+            b.connect_clicked(move |_| app.open_hosted_consent(true));
+            hosted.append(&b);
+            if let Some(err) = device_err {
+                let l = text(&err);
+                l.add_css_class("settings-error");
+                l.set_accessible_role(gtk4::AccessibleRole::Alert);
+                hosted.append(&l);
+            }
+            let err_msg = self.data.borrow().hosted_error.clone();
+            if !err_msg.is_empty() {
+                let l = text(&err_msg);
+                l.add_css_class("settings-error");
+                l.set_accessible_role(gtk4::AccessibleRole::Alert);
+                hosted.append(&l);
+            }
+            page.append(&hosted);
+        }
 
         let cloud = card();
         cloud.add_css_class("accent");
