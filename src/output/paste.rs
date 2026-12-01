@@ -23,11 +23,11 @@ use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
 
 /// Keystroke-capable drivers, in the order tried when the configured
-/// `driver_order` doesn't name any of them. dotool/clipboard/xclip have no
-/// keystroke-simulation path, so they never appear here.
-const DEFAULT_KEYSTROKE_DRIVER_ORDER: [OutputDriver; 3] = [
+/// `driver_order` doesn't name any of them. Clipboard drivers never appear here.
+const DEFAULT_KEYSTROKE_DRIVER_ORDER: [OutputDriver; 4] = [
     OutputDriver::Wtype,
     OutputDriver::Eitype,
+    OutputDriver::Dotool,
     OutputDriver::Ydotool,
 ];
 
@@ -35,7 +35,7 @@ const DEFAULT_KEYSTROKE_DRIVER_ORDER: [OutputDriver; 3] = [
 /// drivers, preserving relative order. `hyprland` is keystroke-capable but
 /// opt-in: it is never in the default order, and it only works inside a
 /// Hyprland session. When the configured order names none of
-/// wtype/eitype/ydotool (e.g. `["dotool", "clipboard"]` or `["hyprland"]`),
+/// wtype/eitype/dotool/ydotool (e.g. `["clipboard"]` or `["hyprland"]`),
 /// `DEFAULT_KEYSTROKE_DRIVER_ORDER` is appended, so a session without
 /// Hyprland still pastes the way it did before (#938).
 fn resolve_keystroke_driver_order(configured: Option<&[OutputDriver]>) -> Vec<OutputDriver> {
@@ -558,6 +558,37 @@ impl PasteOutput {
         Ok(())
     }
 
+    async fn simulate_paste_dotool(&self, keystroke: &ParsedKeystroke) -> Result<(), OutputError> {
+        let mut child = Command::new("dotool")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| {
+                if e.kind() == std::io::ErrorKind::NotFound {
+                    OutputError::DotoolNotFound
+                } else {
+                    OutputError::CtrlVFailed(e.to_string())
+                }
+            })?;
+        if let Some(mut stdin) = child.stdin.take() {
+            stdin
+                .write_all(format!("key {keystroke}\n").as_bytes())
+                .await
+                .map_err(|e| OutputError::CtrlVFailed(e.to_string()))?;
+        }
+        let output = child
+            .wait_with_output()
+            .await
+            .map_err(|e| OutputError::CtrlVFailed(e.to_string()))?;
+        if !output.status.success() {
+            return Err(OutputError::CtrlVFailed(
+                String::from_utf8_lossy(&output.stderr).into(),
+            ));
+        }
+        Ok(())
+    }
+
     /// Simulate paste keystroke using ydotool
     async fn simulate_paste_ydotool(&self, keystroke: &ParsedKeystroke) -> Result<(), OutputError> {
         let args = keystroke.to_ydotool_args().map_err(|e| {
@@ -623,6 +654,7 @@ impl PasteOutput {
             let (available, name) = match driver {
                 OutputDriver::Wtype => (self.is_wtype_available().await, "wtype"),
                 OutputDriver::Eitype => (self.is_eitype_available().await, "eitype"),
+                OutputDriver::Dotool => (true, "dotool"),
                 OutputDriver::Ydotool => (self.is_ydotool_available().await, "ydotool"),
                 OutputDriver::Hyprland => (self.hyprland.is_available(), "hyprland"),
                 // driver_order is pre-filtered to the keystroke-capable
@@ -638,6 +670,7 @@ impl PasteOutput {
             let result = match driver {
                 OutputDriver::Wtype => self.simulate_paste_wtype(keystroke).await,
                 OutputDriver::Eitype => self.simulate_paste_eitype(keystroke).await,
+                OutputDriver::Dotool => self.simulate_paste_dotool(keystroke).await,
                 OutputDriver::Ydotool => self.simulate_paste_ydotool(keystroke).await,
                 OutputDriver::Hyprland => {
                     self.hyprland
@@ -675,6 +708,7 @@ impl PasteOutput {
             let available = match driver {
                 OutputDriver::Wtype => self.is_wtype_available().await,
                 OutputDriver::Eitype => self.is_eitype_available().await,
+                OutputDriver::Dotool => true,
                 OutputDriver::Ydotool => self.is_ydotool_available().await,
                 OutputDriver::Hyprland => self.hyprland.is_available(),
                 _ => continue,
@@ -691,6 +725,20 @@ impl PasteOutput {
                         continue;
                     }
                 }
+            }
+
+            if *driver == OutputDriver::Dotool {
+                if self
+                    .simulate_paste_dotool(&ParsedKeystroke {
+                        modifiers: Vec::new(),
+                        key: "enter".into(),
+                    })
+                    .await
+                    .is_ok()
+                {
+                    return Ok(());
+                }
+                continue;
             }
 
             let output = match driver {
@@ -867,14 +915,20 @@ impl TextOutput for PasteOutput {
             return false;
         }
 
-        // Check if wtype, eitype, or ydotool is available for keystroke simulation
+        // Check if a keystroke driver is available for simulated paste
         let wtype_available = self.is_wtype_available().await;
         let eitype_available = self.is_eitype_available().await;
+        let dotool_available = self.driver_order.contains(&OutputDriver::Dotool);
         let ydotool_available = self.is_ydotool_available().await;
         let hyprland_available =
             self.driver_order.contains(&OutputDriver::Hyprland) && self.hyprland.is_available();
 
-        if !wtype_available && !eitype_available && !ydotool_available && !hyprland_available {
+        if !wtype_available
+            && !eitype_available
+            && !dotool_available
+            && !ydotool_available
+            && !hyprland_available
+        {
             tracing::debug!(
                 "paste mode unavailable: no keystroke tool available \
                 (wtype needs WAYLAND_DISPLAY, eitype needs libei, ydotool needs daemon running)"

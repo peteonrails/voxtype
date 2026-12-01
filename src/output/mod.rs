@@ -380,6 +380,21 @@ fn create_driver_output(
     })
 }
 
+#[cfg(not(target_os = "macos"))]
+fn create_paste_output(config: &OutputConfig, pre_type_delay_ms: u32) -> Box<dyn TextOutput> {
+    Box::new(paste::PasteOutput::new(
+        config.auto_submit,
+        config.append_text.clone(),
+        config.paste_keys.clone(),
+        config.paste_keys_terminal.clone(),
+        config.driver_order.clone(),
+        config.type_delay_ms,
+        pre_type_delay_ms,
+        config.restore_clipboard,
+        config.restore_clipboard_delay_ms,
+    ))
+}
+
 /// The drivers type mode runs. `hyprland` only sends the paste keystroke
 /// and cannot type text, so it is dropped here; an order that named nothing
 /// else falls back to the default chain rather than typing nothing.
@@ -462,7 +477,15 @@ pub fn create_output_chain_with_override(
                     );
                 }
 
+                let mut paste_added = false;
                 for driver in driver_order.iter() {
+                    if config.fallback_to_clipboard
+                        && !paste_added
+                        && matches!(driver, OutputDriver::Clipboard | OutputDriver::Xclip)
+                    {
+                        chain.push(create_paste_output(config, pre_type_delay_ms));
+                        paste_added = true;
+                    }
                     chain.extend(create_driver_output(*driver, config, pre_type_delay_ms));
                 }
 
@@ -471,6 +494,9 @@ pub fn create_output_chain_with_override(
                     && config.driver_order.is_some()
                     && !driver_order.contains(&OutputDriver::Clipboard)
                 {
+                    if !paste_added {
+                        chain.push(create_paste_output(config, pre_type_delay_ms));
+                    }
                     chain.push(Box::new(clipboard::ClipboardOutput::new(
                         config.append_text.clone(),
                     )));

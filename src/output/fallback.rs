@@ -531,6 +531,11 @@ pub(super) async fn run_chain(
             continue;
         }
 
+        if !text.is_ascii() && matches!(output.name(), "dotool" | "xdotool" | "ydotool") {
+            tracing::debug!("{} skipped for non-ASCII text", output.name());
+            continue;
+        }
+
         if !output.is_available().await {
             tracing::debug!("{} not available, trying next", output.name());
             report.skipped.push(SkippedMethod {
