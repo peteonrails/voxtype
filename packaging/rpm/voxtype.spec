@@ -1,5 +1,5 @@
 Name:           voxtype
-Version:        1.3.2
+Version:        1.4.0
 Release:        1%{?dist}
 Summary:        Push-to-talk voice-to-text for Linux
 
@@ -370,6 +370,11 @@ fi
 %{vt_libdir}/voxtype-meetings-gtk4
 
 %changelog
+* Mon Nov 30 2026 Peter Jackson <pete@peteonrails.com> - 1.4.0-1
+- First-run setup, local and cloud dictation, and graphical settings.
+- New transcription providers, remote presets, and provider key management.
+- Add the Voxtype Cloud client and update the GGUF model worker.
+
 * Fri Nov 27 2026 Peter Jackson <pete@peteonrails.com> - 1.3.2-1
 - Soniox sends the API key in the WebSocket handshake, ahead of Soniox's
   2027-01-15 cutoff, and [soniox] region selects US, EU, Japan or India
