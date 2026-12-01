@@ -44,7 +44,7 @@ Scope {
     onTriggered: {
       if (driver.scenario === "engine_alias") {
         panel.open(JSON.stringify({ section: "Engine" }))
-      } else if (driver.scenario === "cloud_page") {
+      } else if (driver.scenario === "cloud_page" || driver.scenario === "hosted_slot" || driver.scenario === "hosted_error") {
         panel.open(JSON.stringify({ section: "Cloud" }))
       } else if (driver.scenario === "local_page") {
         panel.open(JSON.stringify({ section: "Local" }))
@@ -85,7 +85,22 @@ Scope {
         if (!pl || !pl.visible) return driver.finish(false, "providerList not visible on Cloud page")
         var dictBtn = driver.findByName(panel.renderTest, "dictateWithCloudButton")
         if (!dictBtn || !dictBtn.visible) return driver.finish(false, "dictateWithCloudButton missing")
+        var hostedAbsent = driver.findByName(panel.renderTest, "hostedCloudCard")
+        if (hostedAbsent && hostedAbsent.visible) return driver.finish(false, "hostedCloudCard must be hidden without cloud-trial")
         return driver.finish(true, "Cloud page loaded with ProviderList and Dictate with Cloud")
+      }
+      if (driver.scenario === "hosted_slot" || driver.scenario === "hosted_error") {
+        var slot = driver.findByName(panel.renderTest, "cloudHostedSlot")
+        var hc = slot ? driver.findByName(slot, "hostedCloudCard") : null
+        if (!hc || !hc.visible)
+          return driver.finish(false, "hostedCloudCard not visible: slot=" + (slot ? slot.active : "null"))
+        var dup = driver.findByName(panel.renderTest, "providerRow_voxtype-cloud")
+        if (dup) return driver.finish(false, "voxtype-cloud appeared under Your own account")
+        var startBtn = driver.findByName(slot, "hostedStartButton")
+        if (!startBtn || !startBtn.visible) return driver.finish(false, "hostedStartButton missing")
+        startBtn.clicked()
+        hostedConsentTimer.start()
+        return
       }
       if (driver.scenario === "local_page") {
         var ls = driver.findByName(panel.renderTest, "localPageStatus")
@@ -105,6 +120,44 @@ Scope {
         return driver.finish(true, "Start voxtype visible when stopped")
       }
       driver.finish(true, "ok")
+    }
+  }
+
+  Timer {
+    id: hostedConsentTimer
+    interval: 400
+    running: false
+    repeat: false
+    onTriggered: {
+      var slot = driver.findByName(panel.renderTest, "cloudHostedSlot")
+      var disc = slot ? driver.findByName(slot, "hostedDisclosureText") : null
+      if (!disc || String(disc.text).indexOf("machine ID") === -1)
+        return driver.finish(false, "disclosure text not shown: " + (disc ? disc.text : "null"))
+      var confirmBtn = driver.findByName(slot, "hostedConfirmStartButton")
+      if (!confirmBtn || !confirmBtn.enabled)
+        return driver.finish(false, "hostedConfirmStartButton not enabled")
+      confirmBtn.clicked()
+      hostedResultTimer.start()
+    }
+  }
+
+  Timer {
+    id: hostedResultTimer
+    interval: 500
+    running: false
+    repeat: false
+    onTriggered: {
+      var slot = driver.findByName(panel.renderTest, "cloudHostedSlot")
+      if (driver.scenario === "hosted_error") {
+        var err = slot ? driver.findByName(slot, "hostedTrialError") : null
+        if (!err || String(err.text).indexOf("signups paused") === -1)
+          return driver.finish(false, "expected trial error not shown: " + (err ? err.text : "null"))
+        return driver.finish(true, "Hosted trial error displayed verbatim")
+      }
+      var chip = slot ? driver.findByName(slot, "hostedStateChip") : null
+      if (!chip || String(chip.text) !== "Ready")
+        return driver.finish(false, "hostedStateChip expected Ready, got " + (chip ? chip.text : "null"))
+      driver.finish(true, "Hosted consent and trial start succeeded")
     }
   }
 

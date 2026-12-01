@@ -61,7 +61,7 @@ ColumnLayout {
     var list = root.providers || []
     for (var i = 0; i < list.length; i++) {
       var p = list[i]
-      if (!p.preset && p.engine !== "remote") out.push(p)
+      if (!p.preset && p.engine !== "remote" && p.engine !== "voxtype-cloud") out.push(p)
     }
     return out
   }

@@ -1831,8 +1831,98 @@ Item {
   signal keySaved(string id, bool ok, string message, string warning)
   signal keyRemoved(string id, bool ok, string message)
   signal keyChecked(string id, bool ok, string state, string message)
+  signal cloudStatusLoaded(var status)
+  signal cloudDeviceIdLoaded(var info)
+  signal cloudTrialFinished(bool ok, var data, string error)
   readonly property string keySaving: keyProc.running ? keyProc.target : ""
   readonly property string keyChecking: keyCheckProc.running ? keyCheckProc.target : ""
+  readonly property bool cloudDeviceLoading: cloudDeviceProc.running
+  readonly property bool cloudTrialStarting: cloudTrialProc.running
+
+  function fetchCloudStatus(online) {
+    if (!root.has("cloud-trial") || cloudStatusProc.running) return
+    cloudStatusProc.out = ""
+    var args = [root.bin, "cloud", "status", "--json"]
+    if (online) args.splice(3, 0, "--online")
+    cloudStatusProc.launch(args)
+  }
+
+  CliProcess {
+    id: cloudStatusProc
+    property string out: ""
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: cloudStatusProc.out = String(text || "").trim()
+    }
+    onExited: function(exitCode) {
+      var parsed = null
+      try { parsed = JSON.parse(cloudStatusProc.out) } catch (e) {}
+      if (parsed && typeof parsed === "object") root.cloudStatusLoaded(parsed)
+    }
+  }
+
+  function fetchCloudDeviceId() {
+    if (!root.has("cloud-trial") || cloudDeviceProc.running) return
+    cloudDeviceProc.out = ""
+    cloudDeviceProc.launch([root.bin, "cloud", "device-id", "--json"])
+  }
+
+  CliProcess {
+    id: cloudDeviceProc
+    property string out: ""
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: cloudDeviceProc.out = String(text || "").trim()
+    }
+    onExited: function(exitCode) {
+      var parsed = null
+      try { parsed = JSON.parse(cloudDeviceProc.out) } catch (e) {}
+      root.cloudDeviceIdLoaded(parsed)
+    }
+  }
+
+  function startCloudTrial(flag) {
+    if (!root.has("cloud-trial") || cloudTrialProc.running) return
+    cloudTrialProc.out = ""
+    cloudTrialProc.err = ""
+    var args = [root.bin, "cloud", "trial", "--yes", "--json"]
+    if (flag && String(flag) !== "") args.push(String(flag))
+    cloudTrialProc.launch(args)
+  }
+
+  CliProcess {
+    id: cloudTrialProc
+    property string out: ""
+    property string err: ""
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: cloudTrialProc.out = String(text || "").trim()
+    }
+    stderr: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: cloudTrialProc.err = String(text || "").trim()
+    }
+    onFailedToStart: {
+      root.cloudTrialFinished(false, null, "Could not run " + root.bin)
+    }
+    onExited: function(exitCode) {
+      var parsed = null
+      try { parsed = JSON.parse(cloudTrialProc.out) } catch (e) {}
+      if (parsed && typeof parsed === "object") {
+        if (parsed.ok === true) {
+          root.cloudTrialFinished(true, parsed, "")
+          root.fetchCloudStatus(false)
+          root.fetchSchema()
+          root.fetchEngines()
+          root.fetchStatus()
+          return
+        }
+        root.cloudTrialFinished(false, parsed, String(parsed.error || "Could not start free tier."))
+        return
+      }
+      root.cloudTrialFinished(false, null, cloudTrialProc.err || ("voxtype cloud trial exited " + exitCode))
+    }
+  }
 
   function checkKey(id) {
     if (keyCheckProc.running || keyCheckProc.startPending) return

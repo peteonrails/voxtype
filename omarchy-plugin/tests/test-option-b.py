@@ -58,6 +58,8 @@ def main():
         ("basics", dict(base), "panel-basics.png"),
         ("engine_alias", dict(base), None),
         ("cloud_page", dict(base), "panel-cloud.png"),
+        ("hosted_slot", dict(base, features=["config-set-json", "config-unset-json", "profile-keys", "select-model-keep-source", "setup-first-run", "keys-set", "cloud-trial"], cloud_engines=["voxtype-cloud", "deepgram", "elevenlabs", "soniox"]), "panel-cloud-hosted.png"),
+        ("hosted_error", dict(base, features=["config-set-json", "config-unset-json", "profile-keys", "select-model-keep-source", "setup-first-run", "keys-set", "cloud-trial"], cloud_engines=["voxtype-cloud", "deepgram", "elevenlabs"], cloud_trial_fail="Voxtype Cloud is not taking new free-tier signups paused right now."), None),
         ("local_page", dict(base, dictation={"source": "cloud", "local_engine": "parakeet", "cloud_engine": "elevenlabs"}), "panel-local.png"),
         ("firstrun_cloud", {"engine": "parakeet", "installed": {"parakeet": [], "whisper": []}, "first_run": {"needs_choice": True, "local_model_ready": False, "cloud_configured": False, "recommended": RECOMMENDED}, "engine_details": True, "cloud_engines": ["deepgram", "elevenlabs", "soniox"]}, "panel-first-run.png"),
         ("daemon_stopped", dict(base, daemon="stopped"), None),
