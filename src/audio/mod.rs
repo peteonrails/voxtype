@@ -66,8 +66,8 @@ pub async fn wait_for_signal(
     chunk_rx: &mut mpsc::Receiver<Vec<f32>>,
     timeout: std::time::Duration,
 ) -> Option<Vec<f32>> {
-    let deadline = tokio::time::Instant::now() + timeout;
-    let started = std::time::Instant::now();
+    let started = tokio::time::Instant::now();
+    let deadline = started + timeout;
 
     loop {
         match tokio::time::timeout_at(deadline, chunk_rx.recv()).await {

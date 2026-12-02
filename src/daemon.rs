@@ -2159,6 +2159,19 @@ impl Daemon {
             })
     }
 
+    /// Hold the "listening" cues until the device delivers real samples
+    /// (see [`audio::wait_for_signal`]). Returns the chunk that proved the
+    /// device warm, which the caller must hand to the chunk pump.
+    async fn await_device_warmup(
+        &self,
+        chunk_rx: &mut tokio::sync::mpsc::Receiver<Vec<f32>>,
+    ) -> Option<Vec<f32>> {
+        if !self.config.audio.wait_for_device {
+            return None;
+        }
+        audio::wait_for_signal(chunk_rx, DEVICE_WARMUP_TIMEOUT).await
+    }
+
     /// Arm the dead-input guard for the capture about to start.
     fn start_dead_input_guard(&mut self) -> Option<audio::input_guard::DeadInputGuard> {
         self.dead_input_rx = None;
@@ -2208,19 +2221,13 @@ impl Daemon {
                 Ok(mut chunk_rx) => {
                     // Hold back the "listening" cues (start sound, OSD,
                     // state change — all downstream of this return) until
-                    // the device delivers real samples, so users don't
-                    // speak into a suspended source's warm-up silence.
-                    // The transcript does not depend on the consumed chunks:
-                    // CpalCapture accumulates every sample in its internal
-                    // buffer independently of this channel. The chunk that
-                    // proved the device warm still goes to the chunk pump
-                    // below, so the OSD, the silence tracker and the
-                    // dead-input guard see the first real samples.
-                    let warm_chunk = if self.config.audio.wait_for_device {
-                        audio::wait_for_signal(&mut chunk_rx, DEVICE_WARMUP_TIMEOUT).await
-                    } else {
-                        None
-                    };
+                    // the device warms up. The transcript does not depend
+                    // on the consumed chunks: CpalCapture accumulates every
+                    // sample in its internal buffer independently of this
+                    // channel. The warm chunk goes to the chunk pump below,
+                    // so the OSD, the silence tracker and the dead-input
+                    // guard see the first real samples.
+                    let warm_chunk = self.await_device_warmup(&mut chunk_rx).await;
                     self.is_external_trigger = track_silence;
                     let speech_tracker = self.new_speech_tracker(track_silence);
                     self.silence_tracker = speech_tracker.clone();
@@ -3393,14 +3400,9 @@ impl Daemon {
         match capture {
             Ok(mut capture) => match capture.start().await {
                 Ok(mut chunk_rx) => {
-                    // Same warm-up gate as start_recording_capture; also
-                    // keeps a resuming device's leading zeros out of the
-                    // streaming backend.
-                    let warm_chunk = if self.config.audio.wait_for_device {
-                        audio::wait_for_signal(&mut chunk_rx, DEVICE_WARMUP_TIMEOUT).await
-                    } else {
-                        None
-                    };
+                    // Also keeps a resuming device's leading zeros out of
+                    // the streaming backend.
+                    let warm_chunk = self.await_device_warmup(&mut chunk_rx).await;
                     // Bounded; backed-up streaming backend drops chunks
                     // rather than back-pressuring the capture.
                     let (streaming_tx, streaming_rx) =

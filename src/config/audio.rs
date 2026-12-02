@@ -58,7 +58,7 @@ pub struct AudioConfig {
     /// recording-start cue and showing the OSD. Devices resuming from idle
     /// suspend produce ~0.5s of digital silence; without this gate, users
     /// who speak as soon as they see/hear the cue lose their first word.
-    #[serde(default = "default_audio_wait_for_device")]
+    #[serde(default = "default_true")]
     pub wait_for_device: bool,
 
     /// Audio feedback settings
@@ -117,7 +117,7 @@ impl Default for AudioConfig {
             duck_media: false,
             duck_media_volume_percent: default_duck_media_volume_percent(),
             duck_media_fade_ms: default_duck_media_fade_ms(),
-            wait_for_device: default_audio_wait_for_device(),
+            wait_for_device: true,
             feedback: AudioFeedbackConfig::default(),
             external_trigger_silence_timeout_secs: None,
             external_trigger_speech_threshold_dbfs: default_external_trigger_speech_threshold_dbfs(
@@ -194,10 +194,6 @@ impl Default for DeadInputConfig {
             threshold_dbfs: default_dead_input_threshold_dbfs(),
         }
     }
-}
-
-fn default_audio_wait_for_device() -> bool {
-    true
 }
 
 /// Audio feedback configuration for sound cues
