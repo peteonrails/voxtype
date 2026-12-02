@@ -77,7 +77,7 @@ pub struct StreamingSession {
     last_delivery: Option<Delivered>,
     /// Inter-key delay (ms) applied to backspace bursts, mirroring the
     /// type path's `type_delay_ms`. Without it, revision backspaces fire
-    /// with dotool's tiny default `keydelay` (~2ms) — well under one
+    /// with dotool's default `keydelay` 2ms / `keyhold` 8ms — under one
     /// display frame — so KWin coalesces them and drops events. That
     /// corrupts self-corrections two ways: a dropped backspace leaves a
     /// stray character, and the un-spaced last backspace lets the
@@ -562,7 +562,7 @@ async fn emit_backspaces(count: usize, type_delay_ms: u32) -> usize {
 #[cfg(not(test))]
 async fn try_wtype_backspaces(count: usize, type_delay_ms: u32) -> bool {
     // wtype invocation: `wtype -k BackSpace` repeated, sent as a single
-    // subprocess. See `build_wtype_backspace_args` for the `-s` pacing.
+    // subprocess. See `build_wtype_backspace_args` for the `-d` pacing.
     let mut cmd = Command::new("wtype");
     cmd.args(build_wtype_backspace_args(count, type_delay_ms));
     cmd.stdout(Stdio::null()).stderr(Stdio::null());
@@ -571,18 +571,16 @@ async fn try_wtype_backspaces(count: usize, type_delay_ms: u32) -> bool {
 
 /// Build the wtype argument list for `count` backspaces.
 ///
-/// wtype's `-d` only paces inter-keystroke delay *when typing text*; it
-/// has NO effect on discrete `-k` key presses. The right knob is `-s
-/// TIME` ("sleep before interpreting the following options"), placed
-/// before each `-k` so the BackSpace presses are spaced out and the
-/// compositor doesn't coalesce them.
+/// wtype's `-d` sets the sleep after each key of every following text or
+/// `-k` option, so one `-d` before the `-k` list spaces every BackSpace,
+/// the last one included, exactly like the type path's `-d`.
 fn build_wtype_backspace_args(count: usize, type_delay_ms: u32) -> Vec<String> {
-    let mut args = Vec::with_capacity(count * 4);
+    let mut args = Vec::with_capacity(count * 2 + 2);
+    if type_delay_ms > 0 {
+        args.push("-d".to_string());
+        args.push(type_delay_ms.to_string());
+    }
     for _ in 0..count {
-        if type_delay_ms > 0 {
-            args.push("-s".to_string());
-            args.push(type_delay_ms.to_string());
-        }
         args.push("-k".to_string());
         args.push("BackSpace".to_string());
     }
@@ -625,17 +623,16 @@ async fn try_dotool_backspaces(count: usize, type_delay_ms: u32) -> bool {
 /// Build the dotool command stream for `count` backspaces.
 ///
 /// `key` events obey dotool's `keydelay`/`keyhold` (NOT `typedelay`/
-/// `typehold`, which only apply to `type`). The defaults (~2ms) are far
-/// below one display frame, so without pacing KWin coalesces the
+/// `typehold`, which only apply to `type`). The defaults (2ms delay, 8ms
+/// hold) are below one display frame, so without pacing KWin coalesces the
 /// backspaces and drops some — leaving a stray character after a
 /// self-correction. Match the type path's `type_delay_ms`.
+///
+/// Settings sent through `dotoolc` persist in the shared `dotoold`, so a
+/// paced burst restores dotool's defaults afterwards; the user's other
+/// `key` commands, and a later `type_delay_ms = 0`, keep the stock timing.
 fn build_dotool_backspace_commands(count: usize, type_delay_ms: u32) -> String {
-    if count == 0 {
-        // No keys to send — don't emit bare keydelay/keyhold that would
-        // mutate dotool's persistent state for nothing.
-        return String::new();
-    }
-    let mut buf = String::with_capacity(count * "key backspace\n".len() + 32);
+    let mut buf = String::with_capacity(count * "key backspace\n".len() + 64);
     if type_delay_ms > 0 {
         buf.push_str(&format!("keydelay {}\n", type_delay_ms));
         buf.push_str(&format!("keyhold {}\n", type_delay_ms));
@@ -643,25 +640,46 @@ fn build_dotool_backspace_commands(count: usize, type_delay_ms: u32) -> String {
     for _ in 0..count {
         buf.push_str("key backspace\n");
     }
+    if type_delay_ms > 0 {
+        buf.push_str(&format!(
+            "keydelay {DOTOOL_DEFAULT_KEY_DELAY_MS}\nkeyhold {DOTOOL_DEFAULT_KEY_HOLD_MS}\n"
+        ));
+    }
     buf
 }
+
+/// dotool's documented `keydelay`/`keyhold` defaults (`man dotool`).
+const DOTOOL_DEFAULT_KEY_DELAY_MS: u32 = 2;
+const DOTOOL_DEFAULT_KEY_HOLD_MS: u32 = 8;
 
 #[cfg(not(test))]
 async fn try_ydotool_backspaces(count: usize, type_delay_ms: u32) -> bool {
     // ydotool key 14:1 14:0 sends BackSpace press+release. Linux key
-    // codes: BackSpace = 14. `-d` paces key events like the dotool/wtype
-    // paths; ydotool's own default (12ms) wouldn't track the user's
-    // configured type_delay_ms.
+    // codes: BackSpace = 14.
     let mut cmd = Command::new("ydotool");
-    cmd.arg("key");
-    if type_delay_ms > 0 {
-        cmd.arg("-d").arg(type_delay_ms.to_string());
-    }
-    for _ in 0..count {
-        cmd.arg("14:1").arg("14:0");
-    }
+    cmd.args(build_ydotool_backspace_args(count, type_delay_ms));
     cmd.stdout(Stdio::null()).stderr(Stdio::null());
     matches!(cmd.status().await, Ok(s) if s.success())
+}
+
+/// ydotool's own `key` delay between events when `-d` is not given.
+const YDOTOOL_DEFAULT_KEY_DELAY_MS: u32 = 12;
+
+/// Build the ydotool argument list for `count` backspaces. A configured
+/// delay only ever slows ydotool down: below its 12ms default, `-d` would
+/// fire backspaces faster than an unconfigured install does.
+fn build_ydotool_backspace_args(count: usize, type_delay_ms: u32) -> Vec<String> {
+    let mut args = Vec::with_capacity(count * 2 + 3);
+    args.push("key".to_string());
+    if type_delay_ms > YDOTOOL_DEFAULT_KEY_DELAY_MS {
+        args.push("-d".to_string());
+        args.push(type_delay_ms.to_string());
+    }
+    for _ in 0..count {
+        args.push("14:1".to_string());
+        args.push("14:0".to_string());
+    }
+    args
 }
 
 #[cfg(test)]
@@ -1173,11 +1191,11 @@ mod tests {
     fn dotool_backspaces_set_keydelay_and_keyhold_not_typedelay() {
         // `key backspace` is paced by keydelay/keyhold; typedelay only
         // affects `type`. Setting the wrong knob would leave backspaces
-        // at dotool's ~2ms default and let KWin coalesce them.
+        // at dotool's 2ms/8ms defaults and let KWin coalesce them.
         let cmds = build_dotool_backspace_commands(3, 17);
         assert_eq!(
             cmds,
-            "keydelay 17\nkeyhold 17\nkey backspace\nkey backspace\nkey backspace\n"
+            "keydelay 17\nkeyhold 17\nkey backspace\nkey backspace\nkey backspace\nkeydelay 2\nkeyhold 8\n"
         );
         assert!(!cmds.contains("typedelay"));
         assert!(!cmds.contains("typehold"));
@@ -1192,28 +1210,30 @@ mod tests {
     }
 
     #[test]
-    fn dotool_backspaces_zero_count_emits_nothing() {
-        // No keys → no commands, so a stray call can't mutate dotool's
-        // persistent keydelay/keyhold for nothing.
-        assert_eq!(build_dotool_backspace_commands(0, 17), "");
-        assert_eq!(build_dotool_backspace_commands(0, 0), "");
-    }
-
-    #[test]
-    fn wtype_backspaces_sleep_before_each_key() {
-        // `-s TIME` (sleep before the next option) paces discrete `-k`
-        // presses; wtype's `-d` would be a no-op here (it only spaces
-        // keystrokes when typing text). One `-s` precedes each `-k`.
+    fn wtype_backspaces_set_delay_once_before_keys() {
         let args = build_wtype_backspace_args(2, 17);
-        assert_eq!(
-            args,
-            vec!["-s", "17", "-k", "BackSpace", "-s", "17", "-k", "BackSpace"]
-        );
+        assert_eq!(args, vec!["-d", "17", "-k", "BackSpace", "-k", "BackSpace"]);
     }
 
     #[test]
     fn wtype_backspaces_omit_delay_when_zero() {
         let args = build_wtype_backspace_args(2, 0);
         assert_eq!(args, vec!["-k", "BackSpace", "-k", "BackSpace"]);
+    }
+
+    #[test]
+    fn ydotool_backspaces_never_pace_faster_than_ydotool_default() {
+        // ydotool already spaces key events 12ms apart; a smaller
+        // configured delay must not speed backspaces up.
+        for delay in [0, 5, 12] {
+            assert_eq!(
+                build_ydotool_backspace_args(1, delay),
+                vec!["key", "14:1", "14:0"]
+            );
+        }
+        assert_eq!(
+            build_ydotool_backspace_args(1, 19),
+            vec!["key", "-d", "19", "14:1", "14:0"]
+        );
     }
 }

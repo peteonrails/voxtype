@@ -3037,6 +3037,9 @@ urgency = "normal"  # "low" | "normal" | "critical"
 
 Delay in milliseconds between each typed character. Increase if characters are being dropped.
 
+During streaming dictation the same delay paces the backspaces that revise
+not-yet-final text, so a correction or a cancel takes `count × delay` longer.
+
 On KDE Plasma, the `eitype` driver applies an effective minimum of 1 ms when
 this value is `0`. KWin can otherwise accept a zero-delay event burst while
 silently dropping the tail of a long dictation. Explicit nonzero values are
