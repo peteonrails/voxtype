@@ -163,10 +163,11 @@ fn contains_compiled_blob(dir: &Path) -> bool {
 
 /// OpenVINO GenAI Whisper transcriber for Intel NPU/CPU/GPU.
 ///
-/// Pipeline creation is deferred to `prepare()` (called when recording starts),
-/// hiding the load latency behind recording time. The pipeline is cached and
-/// reused across transcriptions. If `prepare()` was not called, creation happens
-/// on first `transcribe()` call.
+/// The pipeline is created in `new()` and reused across transcriptions. For
+/// on-demand loading the daemon constructs the transcriber in the background
+/// task started by a recording, so creation overlaps the recording instead of
+/// landing after it stops. `prepare()` and `transcribe()` still create a missing
+/// pipeline as a safety net.
 pub struct OpenVinoTranscriber {
     pipeline: Mutex<Option<WhisperPipeline>>,
     model_dir: PathBuf,
@@ -209,9 +210,12 @@ impl OpenVinoTranscriber {
 
     /// Create a new OpenVINO GenAI Whisper transcriber.
     ///
-    /// Resolves the model directory and optionally creates the pipeline immediately
-    /// (when `on_demand_loading` is false). The expensive pipeline creation can be
-    /// deferred to `prepare()` or first `transcribe()`.
+    /// Resolves the model directory and creates the pipeline immediately.
+    /// The daemon decides *when* to construct the transcriber from
+    /// `on_demand_loading`: at startup for the resident case, or in the
+    /// background task started by a recording for the on-demand case. Building
+    /// the pipeline here, rather than lazily in `transcribe()`, is what lets an
+    /// on-demand load overlap the recording instead of landing after it stops.
     pub fn new(config: &OpenVinoConfig) -> Result<Self, TranscribeError> {
         let model_dir = resolve_model_path(&config.model, config.quantized)?;
 
@@ -231,11 +235,7 @@ impl OpenVinoTranscriber {
             );
         }
 
-        let pipeline = if config.on_demand_loading {
-            None
-        } else {
-            Some(Self::create_pipeline(&model_dir, config)?)
-        };
+        let pipeline = Some(Self::create_pipeline(&model_dir, config)?);
 
         tracing::info!("OpenVINO GenAI Whisper initialized");
 
