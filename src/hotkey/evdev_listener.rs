@@ -36,6 +36,8 @@ pub struct EvdevListener {
     secondary_model: Option<String>,
     /// Modifier keys that activate named profiles for post-processing
     profile_modifiers: HashMap<Key, String>,
+    /// Cancel when another key is pressed with the hotkey held
+    cancel_on_other_key: bool,
     /// Signal to stop the listener task
     stop_signal: Option<oneshot::Sender<()>>,
 }
@@ -111,6 +113,7 @@ impl EvdevListener {
             model_modifier,
             secondary_model: None, // Set later via set_secondary_model
             profile_modifiers,
+            cancel_on_other_key: config.cancel_on_other_key,
             stop_signal: None,
         })
     }
@@ -134,6 +137,7 @@ impl HotkeyListener for EvdevListener {
         let model_modifier = self.model_modifier;
         let secondary_model = self.secondary_model.clone();
         let profile_modifiers = self.profile_modifiers.clone();
+        let cancel_on_other_key = self.cancel_on_other_key;
 
         // Open the keyboards here rather than in the task, so a daemon with
         // no usable keyboard (most often a missing 'input' group) gets the
@@ -165,6 +169,7 @@ impl HotkeyListener for EvdevListener {
                 model_modifier,
                 secondary_model,
                 profile_modifiers,
+                cancel_on_other_key,
                 tx,
                 stop_rx,
             ) {
@@ -550,6 +555,37 @@ fn target_key_action(value: i32, is_pressed: bool, modifiers_satisfied: bool) ->
     }
 }
 
+/// How soon after the hotkey another key must go down to count as a
+/// shortcut. A chord like Right Ctrl+C lands well within it; a key pressed
+/// later, mid-dictation, leaves the recording alone.
+const SHORTCUT_WINDOW: Duration = Duration::from_millis(500);
+
+/// Whether pressing `key` while the hotkey is held turns the hotkey into
+/// part of a shortcut. Modifiers, mouse and other buttons (BTN_*), and the
+/// keys voxtype itself reads with the hotkey don't.
+fn is_shortcut_key(
+    key: Key,
+    target_key: Key,
+    model_modifier: Option<Key>,
+    profile_modifiers: &HashMap<Key, String>,
+) -> bool {
+    !(key == target_key
+        || (0x100..0x160).contains(&key.code())
+        || model_modifier == Some(key)
+        || profile_modifiers.contains_key(&key)
+        || matches!(
+            key,
+            Key::KEY_LEFTCTRL
+                | Key::KEY_RIGHTCTRL
+                | Key::KEY_LEFTSHIFT
+                | Key::KEY_RIGHTSHIFT
+                | Key::KEY_LEFTALT
+                | Key::KEY_RIGHTALT
+                | Key::KEY_LEFTMETA
+                | Key::KEY_RIGHTMETA
+        ))
+}
+
 /// Main listener loop running in a blocking task
 #[allow(clippy::too_many_arguments)]
 fn evdev_listener_loop(
@@ -561,6 +597,7 @@ fn evdev_listener_loop(
     model_modifier: Option<Key>,
     secondary_model: Option<String>,
     profile_modifiers: HashMap<Key, String>,
+    cancel_on_other_key: bool,
     tx: mpsc::Sender<HotkeyEvent>,
     mut stop_rx: oneshot::Receiver<()>,
 ) -> Result<(), HotkeyError> {
@@ -579,6 +616,7 @@ fn evdev_listener_loop(
 
     // Track if we're currently "pressed" (to handle repeat events)
     let mut is_pressed = false;
+    let mut pressed_at = Instant::now();
 
     if let Some(cancel) = cancel_key {
         tracing::info!(
@@ -725,6 +763,23 @@ fn evdev_listener_loop(
                 }
             }
 
+            if cancel_on_other_key
+                && is_pressed
+                && value == 1
+                && pressed_at.elapsed() < SHORTCUT_WINDOW
+                && is_shortcut_key(key, target_key, model_modifier, &profile_modifiers)
+            {
+                tracing::debug!(
+                    "{:?} pressed with the hotkey; cancelling the recording",
+                    key
+                );
+                is_pressed = false;
+                if tx.blocking_send(HotkeyEvent::Cancel).is_err() {
+                    return Ok(()); // Channel closed
+                }
+                continue;
+            }
+
             // Check cancel key first (if configured)
             if let Some(cancel) = cancel_key {
                 if key == cancel && value == 1 {
@@ -745,6 +800,7 @@ fn evdev_listener_loop(
                 match target_key_action(value, is_pressed, modifiers_satisfied) {
                     TargetKeyAction::Press => {
                         is_pressed = true;
+                        pressed_at = Instant::now();
 
                         // Determine model override based on model_modifier state
                         let model_override = if model_modifier_held {
@@ -1263,6 +1319,20 @@ mod tests {
         assert_eq!(parse_key_name("leftalt").unwrap(), Key::KEY_LEFTALT);
     }
     use super::*;
+
+    #[test]
+    fn test_is_shortcut_key() {
+        let profiles = HashMap::from([(Key::KEY_RIGHTALT, "formal".to_string())]);
+        let shortcut = |k| is_shortcut_key(k, Key::KEY_RIGHTCTRL, Some(Key::KEY_F13), &profiles);
+        assert!(shortcut(Key::KEY_C));
+        assert!(shortcut(Key::KEY_ENTER));
+        assert!(!shortcut(Key::KEY_RIGHTCTRL));
+        assert!(!shortcut(Key::KEY_LEFTSHIFT));
+        assert!(!shortcut(Key::KEY_RIGHTALT));
+        assert!(!shortcut(Key::KEY_F13));
+        assert!(!shortcut(Key::BTN_LEFT));
+        assert!(!shortcut(Key::BTN_RIGHT));
+    }
 
     /// #556: a device change while the hotkey is held must synthesize a
     /// release. Without it the real key-up is dropped by the `0 if is_pressed`
