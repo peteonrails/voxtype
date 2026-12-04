@@ -728,6 +728,26 @@ mod tests {
     }
 
     #[test]
+    fn edge_glow_example_package_resolves_to_custom_qml() {
+        let package_dir =
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples/osd-packages/edge-glow");
+        let qml_entry = package_dir.join("EdgeGlow.qml");
+
+        assert!(package_dir.join(PACKAGE_MANIFEST).is_file());
+        assert!(qml_entry.is_file());
+
+        let style_name = package_dir.to_string_lossy().to_string();
+        let style = resolve_runtime_style(&OsdConfig::default(), Some(&style_name)).unwrap();
+
+        assert_eq!(style.palette, OsdPaletteSource::Omarchy);
+        assert_eq!(style.layout, OsdLayout::Custom);
+        assert_eq!(style.package_dir.as_deref(), Some(package_dir.as_path()));
+        assert_eq!(style.custom_qml.as_deref(), Some(qml_entry.as_path()));
+        assert_eq!(style.frame.background, "none");
+        assert_eq!(style.frame.border, "none");
+    }
+
+    #[test]
     fn minimal_manifest_preserves_user_layout_frame_and_visual() {
         let tmp = tempdir().unwrap();
         fs::write(
