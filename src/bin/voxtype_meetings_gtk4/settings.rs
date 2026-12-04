@@ -1899,6 +1899,7 @@ impl App {
                 // once one is picked, rather than writing a source that
                 // would stay local.
                 v.setup = SetupView::Cloud;
+                v.section = sv::CLOUD_SECTION.into();
                 v.pending_cloud_flip = true;
                 drop(v);
                 let app = self.clone();
@@ -3599,9 +3600,12 @@ fn build(app: &gtk4::Application, launch: &Launch) -> Shared {
         saving_key: RefCell::new(None),
         sections_shown: RefCell::new(Vec::new()),
     });
-    if launch.setup.is_some() {
+    if let Some(setup) = launch.setup {
         app.data.borrow_mut().first_run_dismissed = true;
-        app.view.borrow_mut().section = "Engine".into();
+        app.view.borrow_mut().section = match setup {
+            SetupView::Local => sv::LOCAL_SECTION.into(),
+            SetupView::Cloud => sv::CLOUD_SECTION.into(),
+        };
     }
     {
         let a = app.clone();

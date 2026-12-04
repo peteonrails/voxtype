@@ -121,34 +121,31 @@ fn widgets(report: &serde_json::Value) -> Vec<String> {
 }
 
 #[test]
-fn the_engine_page_shows_the_local_setup() {
+fn basics_and_the_legacy_engine_alias_show_the_local_setup() {
     let Some(home) = Home::new(51, "engine = \"whisper\"\n") else {
         eprintln!("skipping: gtk4-broadwayd is not available");
         return;
     };
-    let report = home.run(&cli(), &[], "", "engine");
+    let report = home.run(&cli(), &[], "", "basics");
     assert_eq!(report["screen"], "settings", "{report}");
-    assert_eq!(report["section"], "Engine");
+    assert_eq!(report["section"], "Basics");
     assert_eq!(report["schema_error"], "");
     let sections = report["sections"].as_array().unwrap();
-    assert_eq!(sections[0], "Engine");
-    assert_eq!(sections[1], "Profiles");
+    assert_eq!(&sections[..4], &["Basics", "Local", "Cloud", "Profiles"]);
     let w = widgets(&report);
-    for name in [
-        "source:local",
-        "source:cloud",
-        "setupTile:local",
-        "dictation.local_engine",
-        "whisper.model",
-    ] {
-        assert!(w.contains(&name.to_string()), "{name} missing: {w:?}");
+    for name in ["source:local", "source:cloud"] {
+        assert!(w.iter().any(|widget| widget == name), "{name}: {w:?}");
     }
-    // The setup keys are drawn by the cards, not repeated as rows.
-    assert!(!w.contains(&"dictation.source".to_string()));
     assert_eq!(report["banner"], serde_json::Value::Null);
-    // No voxtype runs in this home, so nothing says which setup is in use.
     assert_eq!(report["header_in_use"], serde_json::Value::Null);
-    assert!(!w.contains(&"inUseNow".to_string()));
+
+    let local = home.run(&cli(), &["--section", "Engine"], "", "local");
+    assert_eq!(local["section"], "Local", "{local}");
+    let w = widgets(&local);
+    for name in ["dictation.local_engine", "whisper.model"] {
+        assert!(w.iter().any(|widget| widget == name), "{name}: {w:?}");
+    }
+    assert!(!w.iter().any(|widget| widget == "dictation.source"));
 }
 
 #[test]
@@ -179,8 +176,8 @@ fn a_running_voxtype_says_which_setup_it_uses() {
         report["header_in_use"], "Dictating: Cloud (Soniox)",
         "{report}"
     );
-    assert!(widgets(&report).contains(&"inUseNow".to_string()));
-    // The Engine page opens on the setup dictation uses.
+    assert!(widgets(&report).contains(&"headerInUse".to_string()));
+    assert_eq!(report["section"], "Basics");
     assert_eq!(report["setup"], "cloud", "{report}");
 }
 
@@ -222,8 +219,8 @@ fn a_restart_setting_raises_the_banner() {
         banner.starts_with("Microphone changes when voxtype restarts."),
         "{report}"
     );
-    // No daemon runs in this home, so there is nothing to restart.
-    assert_eq!(report["restart_button"], false);
+    // A stopped daemon can be started from the banner.
+    assert_eq!(report["restart_button"], true);
     assert!(banner.contains("isn't running"), "{banner}");
 }
 
@@ -260,7 +257,9 @@ fn first_run_offers_both_ways_and_can_wait() {
     // `--setup cloud` (the notice's Use the cloud) skips the choice.
     let direct = home.run_raw(&cli(), &["--setup", "cloud"], "", "setup-cloud");
     assert_eq!(direct["screen"], "settings");
+    assert_eq!(direct["section"], "Cloud");
     assert_eq!(direct["setup"], "cloud");
+    assert!(widgets(&direct).contains(&"hostedCloudCard".to_string()));
     // Nothing was written by looking.
     assert_eq!(home.config(), "engine = \"whisper\"\n");
 }
@@ -437,7 +436,7 @@ fn every_cloud_provider_is_a_row_and_a_click_switches() {
         "addKey:elevenlabs",
         "providerCurrent:soniox",
         "providerSettings:remote",
-        "providerSwitcher",
+        "hostedCloudCard",
     ] {
         assert!(w.contains(&name.to_string()), "{name}: {w:?}");
     }

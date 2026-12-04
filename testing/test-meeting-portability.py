@@ -14,9 +14,10 @@ ROOT = Path(__file__).resolve().parents[1]
 class MeetingPortabilityTests(unittest.TestCase):
     def test_ci_explicitly_provisions_rust_and_clippy(self):
         workflow = (ROOT / ".github/workflows/build-linux.yml").read_text()
-        self.assertIn("uses: dtolnay/rust-toolchain@stable", workflow)
+        rust = re.search(r"(?m)^ +uses: dtolnay/rust-toolchain@[0-9a-f]{40} # stable$", workflow)
+        self.assertIsNotNone(rust, "pin the stable Rust action to a commit")
         self.assertIn("components: clippy", workflow)
-        self.assertLess(workflow.index("uses: dtolnay/rust-toolchain@stable"),
+        self.assertLess(rust.start(),
                         workflow.index("- name: Check release transport and desktop assets"))
 
     def test_unix_process_groups_have_a_unix_dependency(self):

@@ -249,7 +249,7 @@ impl TranscriptionEngine {
                 location: Cloud,
                 cargo_feature: None,
                 compiled: true,
-                icon: "\u{2601}\u{FE0F}", // ☁️
+                icon: "\u{1F5E3}\u{FE0F}", // 🗣️
                 local_model: false,
                 language_key: Some("assemblyai.language_codes"),
                 unconfigured_model: super::ASSEMBLYAI_MODEL_NAME,
@@ -646,8 +646,9 @@ mod tests {
     /// The descriptor and the sections agree: every engine with a language
     /// key can set its language, every cloud engine is in every binary and
     /// reads no local model, and every engine but Whisper and the cloud
-    /// engines on the shared key resolver (which run on their defaults) has
-    /// an optional section that a missing table leaves unset.
+    /// engines that run on their defaults without a table has an optional
+    /// section that a missing table leaves unset. Soniox requires its table,
+    /// even though it can read its credential through the shared resolver.
     #[test]
     fn info_and_sections_agree() {
         for engine in TranscriptionEngine::iter() {
@@ -669,7 +670,8 @@ mod tests {
             let missing = config.section(engine).is_none();
             assert_eq!(
                 missing,
-                engine != TranscriptionEngine::Whisper && info.key.is_none(),
+                engine != TranscriptionEngine::Whisper
+                    && (info.key.is_none() || engine == TranscriptionEngine::Soniox),
                 "{}",
                 engine.name()
             );

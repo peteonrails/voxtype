@@ -335,9 +335,10 @@ impl Schema {
                     _ => {}
                 }
             }
+            let name = if s == "Engine" { LOCAL_SECTION } else { s };
             crate::config::schema::SECTIONS
                 .iter()
-                .position(|known| known == s)
+                .position(|known| *known == name)
                 .map_or(usize::MAX, |pos| pos + 10)
         };
         out.sort_by_key(rank);

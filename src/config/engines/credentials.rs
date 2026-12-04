@@ -154,7 +154,7 @@ impl KeySpec {
     /// Find the key in the order the module documents. `key_file` is the
     /// engine's `api_key_file` setting.
     pub fn resolve(&self, key_file: Option<&str>) -> Result<ApiKey, KeyError> {
-        self.resolve_with_env(key_file, |var| std::env::var(var))
+        self.resolve_with_env(key_file, process_env_result)
     }
 
     /// [`Self::resolve`] with the environment supplied by the caller, so
@@ -536,14 +536,22 @@ fn configured_path_with(
 /// and there is no credentials directory, so no test can read the real
 /// keys of the person running it.
 fn process_env(var: &str) -> Option<String> {
-    let value = std::env::var(var).ok();
+    process_env_result(var).ok()
+}
+
+fn process_env_result(var: &str) -> Result<String, VarError> {
+    let value = std::env::var(var);
     #[cfg(test)]
     if matches!(var, "HOME" | "XDG_CONFIG_HOME" | "CREDENTIALS_DIRECTORY") {
         let inside_temp = value
             .as_deref()
-            .is_some_and(|path| PathBuf::from(path).starts_with(std::env::temp_dir()));
+            .is_ok_and(|path| PathBuf::from(path).starts_with(std::env::temp_dir()));
         if !inside_temp {
-            return (var != "CREDENTIALS_DIRECTORY").then(|| test_sandbox().display().to_string());
+            return if var == "CREDENTIALS_DIRECTORY" {
+                Err(VarError::NotPresent)
+            } else {
+                Ok(test_sandbox().display().to_string())
+            };
         }
     }
     value

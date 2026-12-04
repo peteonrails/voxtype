@@ -614,6 +614,9 @@ mod tests {
     #[test]
     fn the_default_events_path_is_in_the_runtime_dir() {
         use crate::meeting::speaker_names::feed;
-        assert!(feed::default_path().ends_with("voxtype/meeting-speakers.ndjson"));
+        assert_eq!(
+            feed::default_path(),
+            crate::config::Config::runtime_dir().join("meeting-speakers.ndjson")
+        );
     }
 }

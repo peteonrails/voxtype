@@ -392,7 +392,7 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         "source",
         closed(DICTATION_SOURCE_CHOICES),
         "Engine",
-        "Dictation source",
+        "Dictation",
         "Local dictates with a model on this machine. Cloud sends audio to the cloud engine. Unset follows the engine key.",
     )
     .live(),
@@ -416,7 +416,7 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
             source: "cloud_engines",
         },
         "Engine",
-        "Cloud engine",
+        "Provider",
         "The engine Cloud dictates with: a cloud provider, or remote for an OpenAI-compatible server.",
     )
     .live(),
