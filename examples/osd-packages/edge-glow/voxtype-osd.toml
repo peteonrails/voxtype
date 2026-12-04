@@ -1,0 +1,19 @@
+name = "edge-glow"
+version = "0.1.0"
+description = "Active-window bottom-weighted fluid border glow and compact recording pill, following the Omarchy theme."
+compatibility = "voxtype quickshell style packages"
+palette = "omarchy"
+layout = "custom"
+qml_entry = "EdgeGlow.qml"
+
+[frame]
+background = "none"
+border = "none"
+glow = false
+halo = false
+
+[[visual.layers]]
+type = "waveform"
+source = "peak"
+color = "foreground"
+order = 10
