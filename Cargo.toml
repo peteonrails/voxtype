@@ -178,6 +178,7 @@ png = "0.17"
 ksni = { version = "0.3.7", default-features = false, features = ["tokio"] }
 # Input handling (evdev for kernel-level key events)
 evdev = "0.13.2"
+xkbcommon = { version = "0.8", optional = true, default-features = false }
 inotify = "0.10"  # Watch /dev/input for device hotplug
 # MPRIS media-player control over the session bus. Talking D-Bus directly
 # instead of shelling out to playerctl lets us see MPRIS-compliant players
@@ -190,6 +191,8 @@ nix = { version = "0.29", features = ["signal", "process", "user"] }
 
 [features]
 default = ["itn"]
+# Native, clipboard-free Linux keyboard output. Requires libxkbcommon.
+uinput = ["dep:xkbcommon"]
 # OSD frontends. Each binary is gated on its own feature so users can
 # build only the rendering stack they need. Real GUI deps land in
 # Commits 4a/4b; the lists below grow then.

@@ -6310,6 +6310,7 @@ dependencies = [
  "wgpu",
  "which",
  "whisper-rs",
+ "xkbcommon",
  "zbus 4.4.0",
 ]
 

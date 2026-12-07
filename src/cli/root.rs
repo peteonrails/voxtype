@@ -468,10 +468,12 @@ pub struct Cli {
         value_name = "DRIVERS",
         help_heading = "Output",
         long_help = "Output driver order (comma-separated).\n\
-        Available: wtype, eitype, dotool, xdotool, ydotool, clipboard, xclip, hyprland.\n\
+        Available: uinput, wtype, eitype, dotool, xdotool, ydotool, clipboard, xclip, hyprland.\n\
         Paste mode uses the keystroke drivers in this order (wtype, eitype,\n\
         ydotool, hyprland). hyprland sends the paste keystroke through\n\
         Hyprland's own dispatcher; it is paste-only and opt-in.\n\
+        uinput is an exclusive Linux type-mode driver (requires the uinput\n\
+        build feature); it never uses the clipboard.\n\
         Env: VOXTYPE_DRIVER_ORDER\n\
         Example: --driver=ydotool,wtype,clipboard\n\
         Example: --paste --driver=hyprland,wtype"
@@ -611,6 +613,18 @@ pub struct Cli {
         hide_short_help = true
     )]
     pub dotool_xkb_variant: Option<String>,
+
+    /// Layout assigned to the Voxtype virtual keyboard (native uinput driver)
+    #[arg(long, value_name = "LAYOUT", help_heading = "Output")]
+    pub uinput_xkb_layout: Option<String>,
+
+    /// Variant assigned to the Voxtype virtual keyboard (native uinput driver)
+    #[arg(long, value_name = "VARIANT", help_heading = "Output")]
+    pub uinput_xkb_variant: Option<String>,
+
+    /// Device readiness hook; receives the compiled native XKB keymap on stdin
+    #[arg(long, value_name = "COMMAND", help_heading = "Output")]
+    pub uinput_ready_command: Option<String>,
 
     /// Keyboard layout for eitype (e.g., de, ru, us). Passed as `-l <LAYOUT>`.
     /// Overrides any layout derived from the transcribed language.

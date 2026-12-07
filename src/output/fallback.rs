@@ -521,6 +521,8 @@ pub(super) async fn run_chain(
         modifier_skip: skip_keystroke_methods,
         ..Default::default()
     };
+    // Legacy command-line typing tools need ASCII quotes; native output does not.
+    let normalized = super::normalize_quotes(text);
     let mut result = Err(OutputError::AllMethodsFailed);
     for (position, output) in chain.iter().enumerate() {
         if skip_keystroke_methods && is_keystroke_method(output.name()) {
@@ -543,6 +545,11 @@ pub(super) async fn run_chain(
         if let Some(context) = history_context {
             context.capture().await;
         }
+        let text = if output.normalize_quotes() {
+            normalized.as_ref()
+        } else {
+            text
+        };
         let attempt = output.output(text).await;
         if let Some(context) = history_context {
             context.capture().await;
@@ -556,6 +563,14 @@ pub(super) async fn run_chain(
                     fell_back: position > 0,
                     text: text.to_string(),
                 });
+                break;
+            }
+            Err(e @ OutputError::KeyboardStopped(_)) => {
+                report.skipped.push(SkippedMethod {
+                    name: output.name(),
+                    reason: SkipReason::Failed(e.to_string()),
+                });
+                result = Err(e);
                 break;
             }
             Err(e) => {
