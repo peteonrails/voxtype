@@ -411,4 +411,63 @@ mod tests {
 
         assert_eq!(transcribed_chunks(chunking, &samples), vec![0, 2]);
     }
+
+    fn load_vad_fixture(name: &str) -> Vec<f32> {
+        let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let path = [
+            manifest.join("tests/fixtures/vad").join(name),
+            manifest.join("../../tests/fixtures/vad").join(name),
+        ]
+        .into_iter()
+        .find(|p| p.exists())
+        .unwrap_or_else(|| panic!("missing test fixture {name}"));
+        let mut reader = hound::WavReader::open(&path).unwrap();
+        reader
+            .samples::<i16>()
+            .map(|s| s.unwrap() as f32 / 32768.0)
+            .collect()
+    }
+
+    #[test]
+    fn keeps_speech_fixtures_across_pause() {
+        let chunking = CohereChunking::new(&CohereConfig::default()).unwrap();
+        let hello = load_vad_fixture("speech_hello.wav");
+        let quiet = load_vad_fixture("speech_quiet.wav");
+        let noise = load_vad_fixture("low_noise.wav");
+
+        let mut samples: Vec<f32> = noise
+            .iter()
+            .copied()
+            .cycle()
+            .take(90 * SAMPLE_RATE)
+            .collect();
+        samples[2 * SAMPLE_RATE..2 * SAMPLE_RATE + hello.len()].copy_from_slice(&hello);
+        samples[75 * SAMPLE_RATE..75 * SAMPLE_RATE + quiet.len()].copy_from_slice(&quiet);
+
+        assert_eq!(transcribed_chunks(chunking, &samples), vec![0, 2]);
+    }
+
+    #[test]
+    fn keeps_modulated_speech_at_mixed_volumes() {
+        let chunking = CohereChunking::new(&CohereConfig::default()).unwrap();
+        let mut samples = room_noise(90 * SAMPLE_RATE, 0.0003, 53);
+        let add_syllables = |buf: &mut [f32], start_secs: f32, amplitude: f32| {
+            for k in 0..8 {
+                let start = ((start_secs + k as f32 * 0.35) * SAMPLE_RATE as f32) as usize;
+                let len = SAMPLE_RATE / 5;
+                for (i, sample) in buf[start..start + len].iter_mut().enumerate() {
+                    let env = (std::f32::consts::PI * i as f32 / len as f32).sin();
+                    let carrier = (i as f32 * 220.0 * std::f32::consts::TAU / SAMPLE_RATE as f32)
+                        .sin()
+                        + 0.4
+                            * (i as f32 * 660.0 * std::f32::consts::TAU / SAMPLE_RATE as f32).sin();
+                    *sample += env * carrier * amplitude;
+                }
+            }
+        };
+        add_syllables(&mut samples, 2.0, 0.12);
+        add_syllables(&mut samples, 75.0, 0.008);
+
+        assert_eq!(transcribed_chunks(chunking, &samples), vec![0, 2]);
+    }
 }
