@@ -344,6 +344,8 @@ type_delay_ms = 0
 # model = "qwen3"
 # api_key_file = "~/.config/llama/key"
 # prompt = "..."        # replaces the built-in cleanup instructions
+# reasoning_effort = "low"  # sent as reasoning_effort; reasoning models think
+#                           # first by default, which adds latency
 
 [output.notification]
 # Show notification when recording starts (hotkey pressed)

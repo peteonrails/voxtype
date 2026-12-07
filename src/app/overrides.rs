@@ -543,7 +543,8 @@ fn apply_llm_overrides(config: &mut config::Config, cli: &Cli) {
         || cli.post_process_model.is_some()
         || cli.post_process_url.is_some()
         || cli.post_process_api_key_file.is_some()
-        || cli.post_process_prompt.is_some();
+        || cli.post_process_prompt.is_some()
+        || cli.post_process_reasoning_effort.is_some();
     if any_post_process {
         let pp = config
             .output
@@ -563,6 +564,9 @@ fn apply_llm_overrides(config: &mut config::Config, cli: &Cli) {
         }
         if let Some(prompt) = &cli.post_process_prompt {
             pp.prompt = Some(prompt.clone());
+        }
+        if let Some(effort) = &cli.post_process_reasoning_effort {
+            pp.reasoning_effort = Some(effort.clone());
         }
     }
     let summary = &mut config.meeting.summary;
