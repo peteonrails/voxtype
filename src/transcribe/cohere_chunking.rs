@@ -9,8 +9,11 @@ const HALF_WINDOW: usize = SAMPLE_RATE / 20; // 50 ms on each side
 const FRAME_SAMPLES: usize = SAMPLE_RATE / 50; // 20 ms
 const SUSTAINED_FRAMES: usize = 5; // 100 ms consecutive run
 const MIN_DB: f32 = -120.0;
+const MUTE_DB: f32 = -105.0;
 const MIN_SPEECH_DB: f32 = -90.0;
 const MIN_DYNAMIC_RANGE_DB: f32 = 10.0;
+const MAX_FLOOR_MARGIN_DB: f32 = 20.0;
+const MAX_SPEECH_DROP_DB: f32 = 35.0;
 const FLOOR_PERCENTILE: f32 = 0.20;
 const SPEECH_LEVEL_RANK: usize = 10; // ~280 ms of sustained speech
 
@@ -149,12 +152,16 @@ fn sustained_windows(dbs: &[f32]) -> impl Iterator<Item = f32> + '_ {
 // Cohere applies per-chunk CMVN, so a chunk holding only room tone gets
 // normalized to speech variance and loops until the 512-token cap.
 fn speech_threshold_db(chunk_dbs: &[Vec<f32>]) -> Option<f32> {
-    let mut all_dbs: Vec<f32> = chunk_dbs.iter().flat_map(|c| c.iter().copied()).collect();
-    if all_dbs.is_empty() {
-        return None;
+    let mut unmuted_dbs: Vec<f32> = chunk_dbs
+        .iter()
+        .flat_map(|c| c.iter().copied())
+        .filter(|&db| db > MUTE_DB)
+        .collect();
+    if unmuted_dbs.is_empty() {
+        return Some(MIN_SPEECH_DB);
     }
-    let floor_idx = ((all_dbs.len() - 1) as f32 * FLOOR_PERCENTILE) as usize;
-    let (_, &mut floor, _) = all_dbs.select_nth_unstable_by(floor_idx, f32::total_cmp);
+    let floor_idx = ((unmuted_dbs.len() - 1) as f32 * FLOOR_PERCENTILE) as usize;
+    let (_, &mut floor, _) = unmuted_dbs.select_nth_unstable_by(floor_idx, f32::total_cmp);
 
     let mut sustained: Vec<f32> = chunk_dbs
         .iter()
@@ -169,7 +176,12 @@ fn speech_threshold_db(chunk_dbs: &[Vec<f32>]) -> Option<f32> {
     if speech - floor < MIN_DYNAMIC_RANGE_DB {
         return None;
     }
-    Some(floor + 0.5 * (speech - floor))
+    let midpoint = floor + 0.5 * (speech - floor);
+    Some(
+        midpoint
+            .min(floor + MAX_FLOOR_MARGIN_DB)
+            .max(speech - MAX_SPEECH_DROP_DB),
+    )
 }
 
 fn quietest_cut(samples: &[f32], low: usize, high: usize, target: usize) -> usize {
@@ -352,5 +364,51 @@ mod tests {
         let short = vec![0.0; 5 * SAMPLE_RATE];
 
         assert_eq!(transcribed_chunks(chunking, &short), vec![0]);
+    }
+
+    #[test]
+    fn keeps_quiet_speech_after_loud_speech() {
+        let chunking = CohereChunking::new(&CohereConfig::default()).unwrap();
+        let mut samples = room_noise(100 * SAMPLE_RATE, 0.0003, 31);
+        // -20 dB speech in chunk 0, -48 dB quiet speech in chunk 2 over -75 dB floor.
+        add_tone(&mut samples, 2.0, 8.0, 0.14);
+        add_tone(&mut samples, 80.0, 8.0, 0.0056);
+
+        assert_eq!(transcribed_chunks(chunking, &samples), vec![0, 2]);
+    }
+
+    #[test]
+    fn keeps_speech_despite_loud_transients() {
+        let chunking = CohereChunking::new(&CohereConfig::default()).unwrap();
+        let mut samples = room_noise(100 * SAMPLE_RATE, 0.0005, 19);
+        add_tone(&mut samples, 2.0, 8.0, 0.04);
+        for offset in [12.0, 14.0, 16.0, 18.0] {
+            add_tone(&mut samples, offset, 0.15, 0.8);
+        }
+        add_tone(&mut samples, 80.0, 8.0, 0.04);
+
+        assert_eq!(transcribed_chunks(chunking, &samples), vec![0, 2]);
+    }
+
+    #[test]
+    fn skips_room_tone_after_muted_chunk() {
+        let chunking = CohereChunking::new(&CohereConfig::default()).unwrap();
+        let mut samples = room_noise(130 * SAMPLE_RATE, 0.001, 11);
+        add_tone(&mut samples, 2.0, 10.0, 0.05);
+        samples[35 * SAMPLE_RATE..70 * SAMPLE_RATE].fill(0.0);
+        add_tone(&mut samples, 110.0, 10.0, 0.05);
+
+        assert_eq!(transcribed_chunks(chunking, &samples), vec![0, 3]);
+    }
+
+    #[test]
+    fn keeps_very_quiet_speech() {
+        let chunking = CohereChunking::new(&CohereConfig::default()).unwrap();
+        let mut samples = room_noise(90 * SAMPLE_RATE, 0.0001, 41);
+        // -65 dB speech over ~-85 dB floor (+20 dB SNR).
+        add_tone(&mut samples, 2.0, 6.0, 0.0008);
+        add_tone(&mut samples, 75.0, 6.0, 0.0008);
+
+        assert_eq!(transcribed_chunks(chunking, &samples), vec![0, 2]);
     }
 }
