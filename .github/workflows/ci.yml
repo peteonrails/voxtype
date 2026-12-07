@@ -176,12 +176,32 @@ jobs:
       - name: cargo test (macOS)
         run: cargo test
 
+  uinput:
+    name: native uinput (no device access)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Pin Ubuntu mirror addresses if DNS is down
+        run: bash scripts/ci/pin-ubuntu-mirrors.sh
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - name: Install build dependencies and keymaps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libasound2-dev libclang-dev cmake libxkbcommon-dev libxkbcommon-tools xkb-data xvfb xinput x11-xkb-utils
+      - name: Check native keyboard output
+        run: |
+          cargo clippy --features uinput --all-targets --no-deps -- -D warnings
+          cargo test --features uinput
+          python3 tests/uinput_xorg_readiness.py
+
   # Aggregator job — branch protection only needs to require `ci-success`.
   # Adding/removing parallel checks above just updates the `needs:` list;
   # the protection rule never needs to be touched.
   ci-success:
     name: ci-success
-    needs: [fmt, clippy, clippy-features, test, macos-check]
+    needs: [fmt, clippy, clippy-features, test, macos-check, uinput]
     if: always()
     runs-on: ubuntu-latest
     steps:
@@ -193,13 +213,15 @@ jobs:
           clippy_features='${{ needs.clippy-features.result }}'
           test='${{ needs.test.result }}'
           macos='${{ needs.macos-check.result }}'
+          uinput='${{ needs.uinput.result }}'
           echo "fmt:             $fmt"
           echo "clippy:          $clippy"
           echo "clippy-features: $clippy_features"
           echo "test:            $test"
           echo "macos-check:     $macos"
+          echo "uinput:          $uinput"
           if [[ "$fmt" != success || "$clippy" != success || "$clippy_features" != success \
-                || "$test" != success || "$macos" != success ]]; then
+                || "$test" != success || "$macos" != success || "$uinput" != success ]]; then
             echo "::error::One or more required jobs failed"
             exit 1
           fi

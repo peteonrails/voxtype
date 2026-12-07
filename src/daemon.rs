@@ -3198,9 +3198,9 @@ impl Daemon {
         self.streaming_recovery_file_output_path = None;
 
         self.restore_recording_media();
-        if streaming_chain.is_some() {
+        if let Some(chain) = streaming_chain.as_deref() {
             if let Some(session) = streaming_session.as_mut() {
-                if let Err(error) = session.rewind().await {
+                if let Err(error) = session.rewind(chain).await {
                     tracing::warn!("Streaming rewind failed: {}", error);
                 }
             }
