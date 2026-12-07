@@ -3413,6 +3413,24 @@ Instructions for the model backends, replacing the built-in prompt. The dictatio
 
 **CLI override:** `--post-process-prompt` / **Environment variable:** `VOXTYPE_POST_PROCESS_PROMPT`
 
+### reasoning_effort
+
+**Type:** String
+**Default:** unset (nothing is sent; the server's default applies)
+
+Sent as `reasoning_effort` in the chat request to the `"openai"` backend. Reasoning models, such as OpenAI's current models, think before they answer by default, which adds a second or more to every dictation. Cleanup rarely needs it: `"low"`, `"minimal"` or `"none"` (whichever the model accepts) keeps the delay down. Servers that do not know the field may reject the request, so leave it unset for those.
+
+```toml
+[output.post_process]
+backend = "openai"
+url = "https://api.openai.com/v1"
+model = "gpt-6-luna"
+api_key_file = "~/.config/voxtype/openai.key"
+reasoning_effort = "low"
+```
+
+**CLI override:** `--post-process-reasoning-effort` / **Environment variable:** `VOXTYPE_POST_PROCESS_REASONING_EFFORT`
+
 ### Context from Previous Dictation
 
 When post-processing is enabled, voxtype passes the previous dictation's text via the `VOXTYPE_CONTEXT` environment variable (if the previous dictation was within 60 seconds). This helps LLM-based cleanup scripts maintain continuity across rapid-fire dictations.

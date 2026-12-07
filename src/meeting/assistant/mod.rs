@@ -341,6 +341,7 @@ impl Backend {
                     user: prompt,
                     timeout,
                     stream: true,
+                    reasoning_effort: None,
                 },
                 on_text,
             )

@@ -1363,6 +1363,15 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         "Post-process prompt",
         "Instructions for the model backends. Unset uses a built-in prompt that fixes errors and keeps the wording.",
     ),
+    spec(
+        "output.post_process.reasoning_effort",
+        "output.post_process",
+        "reasoning_effort",
+        KeyType::String,
+        "Output",
+        "Post-process reasoning effort",
+        "Sent to the openai backend as reasoning_effort, e.g. none, minimal or low. Unset sends nothing and the server's default applies; reasoning models think first by default, which slows every dictation.",
+    ),
     // -- Text ---------------------------------------------------------------
     spec(
         "text.lard_disfluency",
@@ -3523,6 +3532,7 @@ pub fn resolve(key: &str, cfg: &Config) -> Option<Json> {
         "output.post_process.url" => opt_str(pp().url.as_ref()),
         "output.post_process.api_key_file" => opt_str(pp().api_key_file.as_ref()),
         "output.post_process.prompt" => opt_str(pp().prompt.as_ref()),
+        "output.post_process.reasoning_effort" => opt_str(pp().reasoning_effort.as_ref()),
 
         "text.lard_disfluency" => json!(cfg.text.lard_disfluency),
         "text.lard_model_path" => json!(cfg.text.lard_model_path),

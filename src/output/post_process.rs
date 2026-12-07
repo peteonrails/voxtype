@@ -74,6 +74,7 @@ typically 2 to 6 seconds more. Set [output.post_process] backend = \"command\" t
 struct LlmCleanup {
     config: LlmConfig,
     prompt: Option<String>,
+    reasoning_effort: Option<String>,
     env: OmarchyEnv,
     endpoint: Mutex<Option<Endpoint>>,
 }
@@ -107,6 +108,7 @@ impl LlmCleanup {
             user: text,
             timeout,
             stream: false,
+            reasoning_effort: self.reasoning_effort.as_deref(),
         };
         let remembered = self.endpoint.lock().unwrap().clone();
         let fresh = remembered.is_none();
@@ -195,6 +197,7 @@ impl PostProcessor {
                 Arc::new(LlmCleanup {
                     config: cfg,
                     prompt: config.prompt.clone(),
+                    reasoning_effort: config.reasoning_effort.clone(),
                     env: OmarchyEnv::from_process(),
                     endpoint: Mutex::new(None),
                 })

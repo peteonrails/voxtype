@@ -926,6 +926,16 @@ pub struct Cli {
     )]
     pub post_process_prompt: Option<String>,
 
+    /// Reasoning effort for the openai post-process backend (e.g. none, minimal, low)
+    #[arg(
+        long,
+        value_name = "EFFORT",
+        env = "VOXTYPE_POST_PROCESS_REASONING_EFFORT",
+        help_heading = "Output",
+        hide_short_help = true
+    )]
+    pub post_process_reasoning_effort: Option<String>,
+
     /// Meeting summary backend: disabled, local, remote, omarchy, openai
     #[arg(
         long,
