@@ -2557,8 +2557,7 @@ impl Daemon {
             } else {
                 tracing::debug!("Eager recording produced empty result");
                 self.active_transcriber = None;
-                self.publish_osd_outcome(osd::session::OutcomeKind::Empty, 0);
-                self.reset_to_idle(state).await;
+                self.finish_empty_eager_recording(state).await;
             }
             *eager_transcriber = None;
         }
@@ -5417,6 +5416,12 @@ impl Daemon {
         output::deferred_notice::flush().await;
     }
 
+    /// End an eager recording whose chunks and tail produced no text.
+    async fn finish_empty_eager_recording(&mut self, state: &mut State) {
+        self.publish_osd_outcome(osd::session::OutcomeKind::Empty, 0);
+        self.reset_to_idle(state).await;
+    }
+
     /// Spawn a transcription task for a single chunk (eager processing)
     fn spawn_chunk_transcription(
         &mut self,
@@ -7221,8 +7226,7 @@ impl Daemon {
                                     self.handle_transcription_result(&mut state, Ok(Ok(text))).await;
                                 } else {
                                     tracing::debug!("Eager recording produced empty result");
-                                    self.publish_osd_outcome(osd::session::OutcomeKind::Empty, 0);
-                                    self.reset_to_idle(&mut state).await;
+                                    self.finish_empty_eager_recording(&mut state).await;
                                 }
                                 eager_transcriber = None;
                             }
@@ -7364,8 +7368,7 @@ impl Daemon {
                                     self.handle_transcription_result(&mut state, Ok(Ok(text))).await;
                                 } else {
                                     tracing::debug!("Eager recording produced empty result");
-                                    self.publish_osd_outcome(osd::session::OutcomeKind::Empty, 0);
-                                    self.reset_to_idle(&mut state).await;
+                                    self.finish_empty_eager_recording(&mut state).await;
                                 }
                                 eager_transcriber = None;
                             }
@@ -7607,8 +7610,7 @@ impl Daemon {
                                 self.handle_transcription_result(&mut state, Ok(Ok(text))).await;
                             } else {
                                 tracing::debug!("Eager recording timeout produced empty result");
-                                self.publish_osd_outcome(osd::session::OutcomeKind::Empty, 0);
-                                self.reset_to_idle(&mut state).await;
+                                self.finish_empty_eager_recording(&mut state).await;
                             }
                             eager_transcriber = None;
                         } else {
