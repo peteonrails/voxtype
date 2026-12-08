@@ -1313,6 +1313,9 @@ pub struct Daemon {
             std::result::Result<Arc<dyn Transcriber>, crate::error::TranscribeError>,
         >,
     >,
+    // A failed on-demand load that eager chunking took from `model_load_task`
+    // during recording; recording stop reports it in the task's place.
+    model_load_error: Option<crate::error::TranscribeError>,
     // Transcriber for the most recent `--model` override the active engine
     // can't serve (see `model_catalog::OverrideRoute::Separate`), keyed by
     // the override name. One slot: the default model stays loaded separately.
@@ -1636,6 +1639,7 @@ impl Daemon {
             model_notices: Default::default(),
             model_failed_at_startup: false,
             model_load_task: None,
+            model_load_error: None,
             override_cache: None,
             override_load_task: None,
             whisper_prepare_task: None,
@@ -2556,7 +2560,6 @@ impl Daemon {
                 self.handle_transcription_result(state, Ok(Ok(text))).await;
             } else {
                 tracing::debug!("Eager recording produced empty result");
-                self.active_transcriber = None;
                 self.finish_empty_eager_recording(state).await;
             }
             *eager_transcriber = None;
@@ -3319,6 +3322,9 @@ impl Daemon {
                 *tasks_in_flight = 0;
             }
             *eager_transcriber = None;
+            // A dispatched chunk stored the model here; release it so an
+            // on-demand model unloads.
+            self.active_transcriber = None;
             self.publish_osd_outcome(osd::session::OutcomeKind::NoInput, 0);
             self.reset_to_idle(state).await;
         }
@@ -3462,6 +3468,8 @@ impl Daemon {
         }
 
         if self.config.on_demand_loading() {
+            // A failure left by an earlier recording belongs to that one.
+            self.model_load_error = None;
             // Start model loading in background
             match self.config.engine {
                 crate::config::TranscriptionEngine::Whisper => {
@@ -3792,6 +3800,43 @@ impl Daemon {
         }
     }
 
+    /// The on-demand model once its background load has finished, without
+    /// waiting for it. Eager chunking polls this during recording for
+    /// engines other than Whisper, which have no preloaded transcriber when
+    /// `on_demand_loading` is on.
+    ///
+    /// The loaded transcriber moves to the caller, which drops it when the
+    /// recording ends, so the model is still freed after each recording. A
+    /// failed load is kept in `model_load_error`, and recording stop reports
+    /// it as it would have reported the task's own failure.
+    async fn ready_on_demand_model(
+        &mut self,
+        model_override: Option<&str>,
+    ) -> Option<Arc<dyn Transcriber>> {
+        if !self
+            .model_load_task
+            .as_ref()
+            .is_some_and(|task| task.is_finished())
+        {
+            return None;
+        }
+        let task = self.model_load_task.take()?;
+        let failure = match task.await {
+            Ok(Ok(transcriber)) => {
+                tracing::debug!("On-demand model loaded; eager chunks can start");
+                self.note_recording_model_ready(model_override);
+                return Some(transcriber);
+            }
+            Ok(Err(e)) => e,
+            Err(e) => {
+                crate::error::TranscribeError::InitFailed(format!("model loading panicked: {e}"))
+            }
+        };
+        tracing::debug!("On-demand model failed to load: {}", failure);
+        self.model_load_error = Some(failure);
+        None
+    }
+
     /// The transcriber for an override the active engine can't serve: the
     /// cached one, the load started at recording start, or a fresh build.
     async fn override_transcriber(
@@ -3855,21 +3900,28 @@ impl Daemon {
             .get_transcriber_for_recording_inner(model_override)
             .await;
         if result.is_ok() {
-            self.recording_engine = self.recording_engine_and_model(model_override).0;
-            self.model_notices.clear();
-            if self.model_failed_at_startup && model_override.is_none() {
-                // The model the startup preload could not load has loaded
-                // now, so the next startup failure is news again.
-                self.model_failed_at_startup = false;
-                let _ = std::fs::remove_file(Config::runtime_dir().join(STARTUP_FAILURE_MARKER));
-                let _ = std::fs::remove_file(
-                    Config::runtime_dir().join(crate::status_json::MODEL_UNAVAILABLE_FILE),
-                );
-            }
+            self.note_recording_model_ready(model_override);
         } else {
             self.publish_osd_outcome(osd::session::OutcomeKind::Error, 0);
         }
         result
+    }
+
+    /// Bookkeeping for a recording whose model has loaded: the engine it
+    /// records with, and clearing failure notices so the next failure is
+    /// news again. Also called when eager chunking takes an on-demand load.
+    fn note_recording_model_ready(&mut self, model_override: Option<&str>) {
+        self.recording_engine = self.recording_engine_and_model(model_override).0;
+        self.model_notices.clear();
+        if self.model_failed_at_startup && model_override.is_none() {
+            // The model the startup preload could not load has loaded
+            // now, so the next startup failure is news again.
+            self.model_failed_at_startup = false;
+            let _ = std::fs::remove_file(Config::runtime_dir().join(STARTUP_FAILURE_MARKER));
+            let _ = std::fs::remove_file(
+                Config::runtime_dir().join(crate::status_json::MODEL_UNAVAILABLE_FILE),
+            );
+        }
     }
 
     async fn get_transcriber_for_recording_inner(
@@ -3919,6 +3971,11 @@ impl Daemon {
                         Err(())
                     }
                 }
+            } else if let Some(e) = self.model_load_error.take() {
+                // Eager chunking took the finished load during recording.
+                tracing::error!("Model loading failed: {}", e);
+                self.report_model_failure(model_override, &e).await;
+                Err(())
             } else {
                 tracing::error!("No model loading task found");
                 self.play_feedback(SoundEvent::Error);
@@ -5418,8 +5475,16 @@ impl Daemon {
 
     /// End an eager recording whose chunks and tail produced no text.
     async fn finish_empty_eager_recording(&mut self, state: &mut State) {
-        self.publish_osd_outcome(osd::session::OutcomeKind::Empty, 0);
+        self.release_empty_eager_recording();
         self.reset_to_idle(state).await;
+    }
+
+    /// `finish_eager_recording` stored the transcriber in
+    /// `active_transcriber`; releasing it lets an on-demand model unload
+    /// instead of staying loaded until the next recording.
+    fn release_empty_eager_recording(&mut self) {
+        self.active_transcriber = None;
+        self.publish_osd_outcome(osd::session::OutcomeKind::Empty, 0);
     }
 
     /// Spawn a transcription task for a single chunk (eager processing)
@@ -7424,12 +7489,17 @@ impl Daemon {
                             State::EagerRecording { model_override, .. } => model_override.clone(),
                             _ => None,
                         };
-                        let separate_override = model_override.as_deref().is_some_and(|name| {
-                            matches!(
-                                model_catalog::override_route(&self.config, name),
-                                Ok(model_catalog::OverrideRoute::Separate { .. })
-                            )
-                        });
+                        // One lookup, so both decisions below see the same route.
+                        let route = model_override
+                            .as_deref()
+                            .map(|name| model_catalog::override_route(&self.config, name));
+                        let separate_override = matches!(
+                            route,
+                            Some(Ok(model_catalog::OverrideRoute::Separate { .. }))
+                        );
+                        // An override that does not resolve left the previous
+                        // load in place: never hand that one out.
+                        let override_resolves = !matches!(route, Some(Err(_)));
                         let model_override = model_override.as_deref();
                         if separate_override {
                             // Chunks wait until the override model has loaded;
@@ -7439,6 +7509,17 @@ impl Daemon {
                             }
                         } else {
                             eager_transcriber = self.transcriber_preloaded.clone();
+                        }
+                        if !separate_override
+                            && override_resolves
+                            && eager_transcriber.is_none()
+                            && self.config.on_demand_loading()
+                            && self.config.engine
+                                != crate::config::TranscriptionEngine::Whisper
+                        {
+                            // Chunks wait until the background load started at
+                            // recording start has finished; the poll retries.
+                            eager_transcriber = self.ready_on_demand_model(model_override).await;
                         }
                         if !separate_override
                             && eager_transcriber.is_none()
@@ -9666,6 +9747,133 @@ while True:
         fn transcribe(&self, _samples: &[f32]) -> TranscriptionResult {
             Ok(self.0.to_string())
         }
+    }
+
+    fn on_demand_parakeet_daemon() -> Daemon {
+        let config = Config {
+            engine: TranscriptionEngine::Parakeet,
+            parakeet: Some(crate::config::ParakeetConfig {
+                on_demand_loading: true,
+                ..Default::default()
+            }),
+            state_file: None,
+            ..Default::default()
+        };
+        Daemon::new(config, None)
+    }
+
+    async fn wait_until_finished(daemon: &Daemon) {
+        for _ in 0..500 {
+            if daemon
+                .model_load_task
+                .as_ref()
+                .is_some_and(|task| task.is_finished())
+            {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("model load task did not finish");
+    }
+
+    /// Eager chunking for an on-demand engine waits while the background load
+    /// runs, then takes the loaded model; the daemon keeps no copy of it, so
+    /// the model is freed when the recording drops it.
+    #[tokio::test]
+    async fn eager_takes_the_on_demand_model_once_it_has_loaded() {
+        let mut daemon = on_demand_parakeet_daemon();
+        let (release, gate) = std::sync::mpsc::channel::<()>();
+        daemon.model_load_task = Some(tokio::task::spawn_blocking(move || {
+            gate.recv().unwrap();
+            Ok(Arc::new(FixedTranscriber("loaded")) as Arc<dyn Transcriber>)
+        }));
+
+        assert!(daemon.ready_on_demand_model(None).await.is_none());
+        assert!(
+            daemon.model_load_task.is_some(),
+            "a running load stays pending"
+        );
+
+        release.send(()).unwrap();
+        wait_until_finished(&daemon).await;
+        let transcriber = daemon
+            .ready_on_demand_model(None)
+            .await
+            .expect("the finished load is handed to eager chunking");
+        assert_eq!(transcriber.transcribe(&[]).unwrap(), "loaded");
+        assert!(daemon.model_load_task.is_none());
+        assert!(daemon.model_load_error.is_none());
+        assert!(daemon.transcriber_preloaded.is_none());
+        assert_eq!(Arc::strong_count(&transcriber), 1);
+    }
+
+    /// A failed load taken during recording is kept for recording stop to
+    /// report, and later polls neither retry nor replace it.
+    #[tokio::test]
+    async fn eager_keeps_a_failed_on_demand_load_for_recording_stop() {
+        let mut daemon = on_demand_parakeet_daemon();
+        daemon.model_load_task = Some(tokio::task::spawn_blocking(|| {
+            Err(crate::error::TranscribeError::InitFailed("no model".into()))
+        }));
+        wait_until_finished(&daemon).await;
+
+        assert!(daemon.ready_on_demand_model(None).await.is_none());
+        assert!(daemon.model_load_task.is_none());
+        assert!(matches!(
+            &daemon.model_load_error,
+            Some(crate::error::TranscribeError::InitFailed(msg)) if msg == "no model"
+        ));
+
+        assert!(daemon.ready_on_demand_model(None).await.is_none());
+        assert!(daemon.model_load_task.is_none());
+        assert!(daemon.model_load_error.is_some());
+    }
+
+    /// An eager recording that ends with no text must not keep the model:
+    /// with on-demand loading the daemon would otherwise hold the model (and a
+    /// GGUF worker process) while idle until the next recording.
+    #[tokio::test]
+    async fn an_empty_eager_recording_releases_the_model() {
+        let mut daemon = on_demand_parakeet_daemon();
+        let transcriber: Arc<dyn Transcriber> = Arc::new(FixedTranscriber(""));
+        let weak = Arc::downgrade(&transcriber);
+        let mut state = State::EagerRecording {
+            started_at: std::time::Instant::now(),
+            model_override: None,
+            accumulated_audio: Vec::new(),
+            chunks_sent: 0,
+            chunk_results: Vec::new(),
+            tasks_in_flight: 0,
+        };
+
+        assert!(daemon
+            .finish_eager_recording(&mut state, transcriber)
+            .await
+            .is_none());
+        assert!(daemon.active_transcriber.is_some());
+        // Only the release step: going idle cleans up the live runtime
+        // directory, which a test must not touch.
+        daemon.release_empty_eager_recording();
+
+        assert!(daemon.active_transcriber.is_none());
+        assert!(weak.upgrade().is_none(), "nothing may still hold the model");
+    }
+
+    /// A load that panics is kept as a load failure, like the stop path's
+    /// own handling of a panicked task.
+    #[tokio::test]
+    async fn eager_keeps_a_panicked_on_demand_load_as_a_failure() {
+        let mut daemon = on_demand_parakeet_daemon();
+        daemon.model_load_task = Some(tokio::task::spawn_blocking(|| {
+            panic!("load blew up");
+        }));
+        wait_until_finished(&daemon).await;
+
+        assert!(daemon.ready_on_demand_model(None).await.is_none());
+        assert!(matches!(
+            &daemon.model_load_error,
+            Some(crate::error::TranscribeError::InitFailed(msg)) if msg.contains("panicked")
+        ));
     }
 
     /// The event loop is the only reader of a meeting's events, and it runs
