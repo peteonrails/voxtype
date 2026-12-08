@@ -926,9 +926,15 @@ impl MeetingMetadata {
             .unwrap_or_else(|| self.started_at.format("Meeting %Y-%m-%d %H:%M").to_string())
     }
 
-    /// Generate the default storage directory name
+    /// The meeting's folder name: its date, its title when it has one, and
+    /// the first group of its ID. The ID is what makes the name the
+    /// meeting's own: two meetings with the same title on one day would
+    /// otherwise share a folder, and the later one would overwrite the
+    /// earlier one's transcript, summary and audio.
     pub fn storage_dir_name(&self) -> String {
         let date = self.started_at.format("%Y-%m-%d").to_string();
+        let id = self.id.0.to_string();
+        let short_id = id.split('-').next().unwrap_or("meeting");
         if let Some(ref title) = self.title {
             // Sanitize title for filesystem
             let safe_title: String = title
@@ -943,13 +949,9 @@ impl MeetingMetadata {
                     }
                 })
                 .collect();
-            format!("{}-{}", date, safe_title.to_lowercase())
+            format!("{}-{}-{}", date, safe_title.to_lowercase(), short_id)
         } else {
-            format!(
-                "{}-{}",
-                date,
-                self.id.0.to_string().split('-').next().unwrap_or("meeting")
-            )
+            format!("{}-{}", date, short_id)
         }
     }
 }
@@ -1155,7 +1157,21 @@ mod tests {
             .unwrap()
             .into();
         let dir_name = metadata.storage_dir_name();
-        assert!(dir_name.starts_with("2024-01-15-team-standup_"));
+        let id = metadata.id.to_string();
+        let short_id = id.split('-').next().unwrap();
+        assert_eq!(dir_name, format!("2024-01-15-team-standup_-{short_id}"));
+    }
+
+    #[test]
+    fn meetings_with_the_same_title_and_date_get_different_dir_names() {
+        let started_at: DateTime<Utc> = DateTime::parse_from_rfc3339("2024-01-15T10:30:00Z")
+            .unwrap()
+            .into();
+        let mut first = MeetingMetadata::new(Some("Google Meet call".to_string()));
+        let mut second = MeetingMetadata::new(Some("Google Meet call".to_string()));
+        first.started_at = started_at;
+        second.started_at = started_at;
+        assert_ne!(first.storage_dir_name(), second.storage_dir_name());
     }
 
     #[test]

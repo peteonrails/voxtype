@@ -214,7 +214,7 @@ fast:
     "duration_secs": 1868,
     "status": "completed",
     "chunk_count": 63,
-    "storage_path": "/home/me/.local/share/voxtype/meetings/2026-11-11-release-sync",
+    "storage_path": "/home/me/.local/share/voxtype/meetings/2026-11-11-release-sync-a32baa9b",
     "audio_retained": true,
     "url": "https://meet.google.com/abc-defg-hij",
     "has_summary": true,
@@ -535,7 +535,7 @@ with the summary at stop off, or with no transcript, sends neither.
 #### `summary_ready`
 
 ```json
-{"event": "summary_ready", "meeting_id": "a32baa9b-b9df-4051-8830-b422d21495ed", "agent": "claude", "agent_name": "Claude", "path": "/home/me/.local/share/voxtype/meetings/2026-11-11-release-sync/summary.md", "summary": {"summary": "Release sync for 1.2.1. The build passed on every variant; one known issue goes in the release notes.", "key_points": ["The Omarchy package and settings panel work"], "action_items": [{"description": "Draft the release notes", "assignee": "Dana", "completed": false}, {"description": "Tag the release", "assignee": "You", "completed": false}], "decisions": ["Ship with the restart banner as a known issue", "Tag tomorrow at 10"], "chapters": [{"start_ms": 1000, "title": "Build status"}, {"start_ms": 23000, "title": "Known issue"}], "generated_at": "2026-11-11T15:33:06.967Z", "model": "claude"}}
+{"event": "summary_ready", "meeting_id": "a32baa9b-b9df-4051-8830-b422d21495ed", "agent": "claude", "agent_name": "Claude", "path": "/home/me/.local/share/voxtype/meetings/2026-11-11-release-sync-a32baa9b/summary.md", "summary": {"summary": "Release sync for 1.2.1. The build passed on every variant; one known issue goes in the release notes.", "key_points": ["The Omarchy package and settings panel work"], "action_items": [{"description": "Draft the release notes", "assignee": "Dana", "completed": false}, {"description": "Tag the release", "assignee": "You", "completed": false}], "decisions": ["Ship with the restart banner as a known issue", "Tag tomorrow at 10"], "chapters": [{"start_ms": 1000, "title": "Build status"}, {"start_ms": 23000, "title": "Known issue"}], "generated_at": "2026-11-11T15:33:06.967Z", "model": "claude"}}
 ```
 
 `agent` is `claude`, `codex`, `pi`, `local:<model>`, or `ollama` / `remote`
@@ -708,7 +708,7 @@ With `--json` it prints the meeting's metadata, as `meeting show --json`
 has it under `metadata` (with `summary` once written), plus `recovered`:
 
 ```json
-{"id": "a32baa9b-b9df-4051-8830-b422d21495ed", "title": "Release sync", "started_at": "2026-11-11T15:00:04Z", "ended_at": "2026-11-11T15:21:40Z", "duration_secs": 1296, "status": "completed", "chunk_count": 86, "storage_path": "/home/me/.local/share/voxtype/meetings/2026-11-11-release-sync", "audio_retained": true, "recovered": {"transcribed_chunks": 1, "summary": {"state": "written", "agent": "claude", "path": "/home/me/.local/share/voxtype/meetings/2026-11-11-release-sync/summary.md"}, "post_meeting_command": "succeeded"}}
+{"id": "a32baa9b-b9df-4051-8830-b422d21495ed", "title": "Release sync", "started_at": "2026-11-11T15:00:04Z", "ended_at": "2026-11-11T15:21:40Z", "duration_secs": 1296, "status": "completed", "chunk_count": 86, "storage_path": "/home/me/.local/share/voxtype/meetings/2026-11-11-release-sync-a32baa9b", "audio_retained": true, "recovered": {"transcribed_chunks": 1, "summary": {"state": "written", "agent": "claude", "path": "/home/me/.local/share/voxtype/meetings/2026-11-11-release-sync-a32baa9b/summary.md"}, "post_meeting_command": "succeeded"}}
 ```
 
 `recovered.transcribed_chunks` counts the chunks transcribed from the
@@ -1104,7 +1104,7 @@ result. Logs go to stderr.
 ```json
 {"event": "progress", "meeting_id": "...", "operation": "import", "state": "transcribing", "chunks_done": 3, "chunks_total": 5, "position_ms": 89000, "duration_ms": 150000}
 {"event": "progress", "meeting_id": "...", "operation": "import", "state": "done", "chunks_done": 5, "chunks_total": 5, "position_ms": 150000, "duration_ms": 150000}
-{"event": "imported", "meeting_id": "...", "title": "Client call", "folder": "/home/me/.local/share/voxtype/meetings/2026-11-02-client-call", "started_at": "2026-11-02T15:00:00Z", "duration_ms": 150000, "channels": "mic,loopback", "segments": 42, "engine": "whisper", "model": "base.en", "audio_files": ["mic.opus", "loopback.opus", "mixed.opus"]}
+{"event": "imported", "meeting_id": "...", "title": "Client call", "folder": "/home/me/.local/share/voxtype/meetings/2026-11-02-client-call-...", "started_at": "2026-11-02T15:00:00Z", "duration_ms": 150000, "channels": "mic,loopback", "segments": 42, "engine": "whisper", "model": "base.en", "audio_files": ["mic.opus", "loopback.opus", "mixed.opus"]}
 ```
 
 ```json
@@ -1129,10 +1129,11 @@ result. Logs go to stderr.
 ### The meeting folder and `meeting.json`
 
 Every meeting has a folder under the storage path
-(`~/.local/share/voxtype/meetings/<date>-<title>/` by default), and every
-folder has a `meeting.json` manifest describing the meeting and the files
-beside it. Read the manifest rather than guessing file names, and rather than
-`metadata.json`, which is voxtype's internal record.
+(`~/.local/share/voxtype/meetings/<date>-<title>-<id>/` by default, where
+`<id>` is the first group of the meeting ID; a meeting without a title gets
+`<date>-<id>`), and every folder has a `meeting.json` manifest describing the
+meeting and the files beside it. Read the manifest rather than guessing file
+names, and rather than `metadata.json`, which is voxtype's internal record.
 
 ```json
 {

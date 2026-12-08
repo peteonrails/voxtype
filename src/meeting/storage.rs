@@ -343,9 +343,12 @@ impl MeetingStorage {
 
     /// Create a new meeting
     pub fn create_meeting(&self, metadata: &MeetingMetadata) -> Result<PathBuf, StorageError> {
-        // Create meeting directory
+        // The folder name carries the meeting's ID, so the folder is new.
+        // create_dir fails on one that exists all the same, so that a
+        // meeting can never write over another meeting's files.
+        std::fs::create_dir_all(&self.config.storage_path)?;
         let meeting_dir = self.config.storage_path.join(metadata.storage_dir_name());
-        std::fs::create_dir_all(&meeting_dir)?;
+        std::fs::create_dir(&meeting_dir)?;
 
         // Insert into database
         self.conn.execute(
@@ -3228,6 +3231,63 @@ mod tests {
         assert!(path.is_dir());
         // Should also write metadata.json
         assert!(path.join("metadata.json").exists());
+    }
+
+    #[test]
+    fn meetings_with_the_same_title_and_date_get_their_own_folders() {
+        let (storage, _temp) = create_test_storage();
+        let started_at = chrono::Utc
+            .timestamp_opt(1_800_000_000, 0)
+            .single()
+            .unwrap();
+        let mut paths = Vec::new();
+        for text in ["first", "second", "third"] {
+            let mut metadata = MeetingMetadata::new(Some("Google Meet call".to_string()));
+            metadata.started_at = started_at;
+            let path = storage.create_meeting(&metadata).unwrap();
+            std::fs::write(path.join("transcript.md"), text).unwrap();
+            assert_eq!(
+                storage
+                    .get_meeting(&metadata.id)
+                    .unwrap()
+                    .unwrap()
+                    .storage_path,
+                Some(path.clone())
+            );
+            paths.push(path);
+        }
+
+        assert_ne!(paths[0], paths[1]);
+        assert_ne!(paths[0], paths[2]);
+        assert_ne!(paths[1], paths[2]);
+        // Each meeting still has what it wrote.
+        for (path, text) in paths.iter().zip(["first", "second", "third"]) {
+            assert_eq!(
+                std::fs::read_to_string(path.join("transcript.md")).unwrap(),
+                text
+            );
+        }
+    }
+
+    #[test]
+    fn a_meeting_never_takes_a_folder_that_is_already_there() {
+        let (storage, temp) = create_test_storage();
+        let metadata = MeetingMetadata::new(Some("Standup".to_string()));
+        let taken = temp.path().join(metadata.storage_dir_name());
+        std::fs::create_dir(&taken).unwrap();
+        std::fs::write(taken.join("transcript.md"), "kept").unwrap();
+
+        assert!(matches!(
+            storage.create_meeting(&metadata),
+            Err(StorageError::Io(e)) if e.kind() == std::io::ErrorKind::AlreadyExists
+        ));
+
+        assert_eq!(
+            std::fs::read_to_string(taken.join("transcript.md")).unwrap(),
+            "kept"
+        );
+        assert!(!taken.join("metadata.json").exists());
+        assert!(storage.get_meeting(&metadata.id).unwrap().is_none());
     }
 
     #[test]

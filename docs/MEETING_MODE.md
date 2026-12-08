@@ -1457,12 +1457,12 @@ max_transcript_chars = 100000
 
 ## Storage
 
-Meetings are kept under `~/.local/share/voxtype/meetings/` by default, or the `storage_path` you set. Each meeting gets a folder named by its date and title, and `index.db`, a SQLite database, indexes them all for fast listing:
+Meetings are kept under `~/.local/share/voxtype/meetings/` by default, or the `storage_path` you set. Each meeting gets a folder named by its date, its title and the first group of its ID, and `index.db`, a SQLite database, indexes them all for fast listing:
 
 ```
 ~/.local/share/voxtype/meetings/
   index.db
-  2026-11-11-release-sync/
+  2026-11-11-release-sync-a32baa9b/
     meeting.json
     transcript.json
     transcript.md
