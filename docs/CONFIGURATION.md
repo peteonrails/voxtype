@@ -618,6 +618,8 @@ When `true`, lowers active media stream volume when recording starts and restore
 
 Use this as an alternative to `pause_media` when you want music or video to keep playing quietly during push-to-talk.
 
+Some players close their stream while paused and open a new one on resume, and the session manager (WirePlumber, or PulseAudio's stream-restore) gives the new stream the volume the old one had last: the ducked one. When a ducked stream has closed by the time recording stops, voxtype watches for the application's next stream for up to an hour and sets it back to the original volume, as long as it opens at the ducked volume. A volume you have changed in the meantime is left alone.
+
 ```toml
 [audio]
 duck_media = true

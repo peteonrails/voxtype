@@ -1404,10 +1404,18 @@ pub struct Daemon {
     paused_media_players: Vec<String>,
     // Audio streams that were ducked when recording started (for restore on recording stop)
     ducked_media_streams: Vec<audio::media::DuckedMediaStream>,
-    // In-flight media volume fade, down at recording start or up at stop. Held
-    // so the next duck/restore can serialize against it; see
-    // `duck_media_streams` for why capturing originals mid-fade is unsafe.
+    // In-flight fade down at recording start. Aborted by the restore, whose
+    // final write corrects an interrupted ramp.
     media_fade_task: Option<tokio::task::JoinHandle<()>>,
+    // Restore after recording stop: the fade up, then a watch for ducked
+    // streams that closed during the recording and reopen at the ducked
+    // volume. Yields the streams still waiting when cancelled. Held so the
+    // next duck can serialize against it; see `duck_media_streams`.
+    media_restore_task: Option<tokio::task::JoinHandle<Vec<audio::media::DuckedMediaStream>>>,
+    media_restore_cancel: Option<tokio::sync::oneshot::Sender<()>>,
+    // Ducked streams whose application has not reopened them yet, carried to
+    // the next restore's watch.
+    unrestored_media_streams: Vec<audio::media::DuckedMediaStream>,
     // Set when `max_duration_secs` ends the session in flight, so the
     // outcome published for the OSD can say the limit stopped it.
     osd_limit_reached: bool,
@@ -1677,6 +1685,9 @@ impl Daemon {
             paused_media_players: Vec::new(),
             ducked_media_streams: Vec::new(),
             media_fade_task: None,
+            media_restore_task: None,
+            media_restore_cancel: None,
+            unrestored_media_streams: Vec::new(),
             osd_limit_reached: false,
             osd_session_started_at_ms: 0,
             osd_session_suppressed: std::sync::atomic::AtomicBool::new(false),
@@ -1825,6 +1836,16 @@ impl Daemon {
             // as the new originals — every fast toggle cycle would then store
             // a quieter baseline and media would drift down permanently.
             // Normally already finished, so this costs nothing.
+            // The watch for reopened streams only needs to stop: what it has
+            // not restored yet is carried into this recording's restore.
+            if let Some(cancel) = self.media_restore_cancel.take() {
+                let _ = cancel.send(());
+            }
+            if let Some(task) = self.media_restore_task.take() {
+                if let Ok(pending) = task.await {
+                    self.unrestored_media_streams.extend(pending);
+                }
+            }
             if let Some(task) = self.media_fade_task.take() {
                 let _ = task.await;
             }
@@ -1840,21 +1861,28 @@ impl Daemon {
 
     /// Restore any audio streams that were ducked at recording start
     fn restore_ducked_media_streams(&mut self) {
-        if !self.ducked_media_streams.is_empty() {
-            // Abort rather than await a fade still on its way down: this path
-            // is synchronous, and the restore we are about to spawn ends by
-            // writing the stored originals, so an interrupted duck ramp is
-            // corrected either way.
-            if let Some(task) = self.media_fade_task.take() {
-                task.abort();
-            }
-            let streams = std::mem::take(&mut self.ducked_media_streams);
-            self.media_fade_task = Some(tokio::spawn(audio::media::restore_ducked_audio(
-                streams,
-                self.config.audio.duck_media_volume_percent,
-                self.config.audio.duck_media_fade_ms,
-            )));
+        if self.ducked_media_streams.is_empty() && self.unrestored_media_streams.is_empty() {
+            return;
         }
+        // Abort rather than await a fade still on its way down: this path
+        // is synchronous, and the restore we are about to spawn ends by
+        // writing the stored originals, so an interrupted duck ramp is
+        // corrected either way.
+        if let Some(task) = self.media_fade_task.take() {
+            task.abort();
+        }
+        let streams = std::mem::take(&mut self.ducked_media_streams);
+        let carried = std::mem::take(&mut self.unrestored_media_streams);
+        let volume_percent = self.config.audio.duck_media_volume_percent;
+        let fade_ms = self.config.audio.duck_media_fade_ms;
+        let (cancel, cancelled) = tokio::sync::oneshot::channel();
+        self.media_restore_cancel = Some(cancel);
+        self.media_restore_task = Some(tokio::spawn(async move {
+            let (mut pending, restored) =
+                audio::media::restore_ducked_audio(streams, volume_percent, fade_ms).await;
+            pending.extend(carried);
+            audio::media::watch_returning_streams(pending, restored, cancelled).await
+        }));
     }
 
     /// Resume any MPRIS media players that were paused at recording start
@@ -1878,6 +1906,25 @@ impl Daemon {
     fn restore_recording_media(&mut self) {
         self.restore_ducked_media_streams();
         self.resume_media_players();
+    }
+
+    /// At shutdown, let a restore still fading up finish and stop the watch
+    /// for returning streams: the process exits without running destructors,
+    /// which would otherwise leave streams ducked and `pactl subscribe`
+    /// running. Bounded so a stuck sound server cannot hold shutdown.
+    async fn finish_media_restore(&mut self) {
+        if let Some(cancel) = self.media_restore_cancel.take() {
+            let _ = cancel.send(());
+        }
+        if let Some(mut task) = self.media_restore_task.take() {
+            let budget = std::time::Duration::from_millis(
+                u64::from(self.config.audio.duck_media_fade_ms) + 2000,
+            );
+            if tokio::time::timeout(budget, &mut task).await.is_err() {
+                tracing::warn!("Media volume restore did not finish before shutdown");
+                task.abort();
+            }
+        }
     }
 
     /// Leave the failure visible until the next recording/state change, without
@@ -8143,6 +8190,7 @@ impl Daemon {
             let _ = capture.stop().await;
         }
         self.restore_recording_media();
+        self.finish_media_restore().await;
         notification::close_persistent().await;
 
         // Cleanup hotkey listener

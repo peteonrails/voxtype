@@ -732,6 +732,20 @@ A source stuck on a DC offset is not stopped: its samples are not zero. If a
 dictation still produces no text without this alert, record the source with
 `arecord` and check the playback.
 
+### Media stays quiet after a recording with `duck_media`
+
+**Cause:** The player closed its stream during the recording, often a few
+seconds after being paused, and the session manager remembered the ducked
+volume for that application. Voxtype restores the application's next stream
+when it opens at the ducked volume, but only while the daemon keeps running
+and for up to an hour. If the daemon restarted in between, or the player came
+back later than that, the ducked volume is still remembered.
+
+**Solution:** Set the application's volume back in your sound settings or
+with `pactl set-sink-input-volume <index> 100%` (`pactl list sink-inputs`
+shows the index). The session manager remembers the corrected volume from
+then on. Run the daemon with `-vv` to see which streams it is waiting for.
+
 ### "Audio format not supported"
 
 **Cause:** Audio device doesn't support 16kHz sample rate.

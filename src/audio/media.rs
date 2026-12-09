@@ -25,16 +25,34 @@
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 #[derive(Debug, Clone)]
 pub struct DuckedMediaStream {
+    /// Sink-input index. Only valid while this one stream exists: a player
+    /// that tears its stream down on pause comes back under a new index.
     index: u32,
+    /// Per-channel volumes before ducking.
     volumes: Vec<String>,
+    /// Per-channel volumes ducking set, so a stream that comes back from the
+    /// same application can be recognised as still carrying the duck.
+    ducked: Vec<String>,
+    /// Which application the stream belongs to, stable across the streams
+    /// it opens. Empty when the stream carries none of the properties.
+    identity: Vec<(String, String)>,
+    /// When a restore found the stream closed. The watch for its return
+    /// gives up on it `RETURN_WATCH_TTL` later.
+    gone_since: Option<tokio::time::Instant>,
 }
 
 #[cfg(target_os = "linux")]
 mod imp {
     use super::DuckedMediaStream;
     use serde_json::Value;
+    use std::collections::{HashMap, HashSet};
+    use std::process::Stdio;
+    use std::time::Duration;
+    use tokio::io::{AsyncBufReadExt, BufReader};
     use tokio::process::Command;
+    use tokio::sync::oneshot;
     use tokio::task::JoinHandle;
+    use tokio::time::Instant;
     use tracing::{debug, warn};
     use zbus::{fdo::DBusProxy, Connection, Proxy};
 
@@ -163,6 +181,7 @@ mod imp {
                     .arg("set-sink-input-volume")
                     .arg(stream.index.to_string())
                     .args(scaled_volumes(&stream.volumes, factor))
+                    .kill_on_drop(true)
                     .status()
                     .await;
             }
@@ -185,6 +204,7 @@ mod imp {
                 .arg("set-sink-input-volume")
                 .arg(stream.index.to_string())
                 .args(&target)
+                .kill_on_drop(true)
                 .status()
                 .await
             {
@@ -232,6 +252,10 @@ mod imp {
         }
 
         let factor = volume_percent.min(150);
+        let mut streams = streams;
+        for stream in &mut streams {
+            stream.ducked = scaled_volumes(&stream.volumes, factor);
+        }
         let fading = streams.clone();
         let handle = tokio::spawn(async move {
             ramp_streams(&fading, 100, factor, fade_ms).await;
@@ -242,33 +266,48 @@ mod imp {
     }
 
     /// Restore stream volumes captured by `duck_playing_audio`.
+    ///
+    /// Returns the streams that went away during the recording and so could
+    /// not be restored by index. Players such as browsers close their stream
+    /// a few seconds after being paused, and the session manager (WirePlumber's
+    /// restore-stream, PulseAudio's module-stream-restore) remembers the last
+    /// volume per application and applies it to the next stream: the ducked
+    /// one. Hand the result to `watch_returning_streams`.
     pub async fn restore_ducked_audio(
         streams: Vec<DuckedMediaStream>,
         ducked_percent: u8,
         fade_ms: u32,
-    ) {
+    ) -> (Vec<DuckedMediaStream>, Vec<u32>) {
         if streams.is_empty() {
-            return;
+            return (Vec::new(), Vec::new());
         }
 
-        ramp_streams(&streams, ducked_percent.min(150), 100, fade_ms).await;
+        let (present, mut gone): (Vec<_>, Vec<_>) = match pactl_list("sink-inputs").await {
+            Ok(current) => streams
+                .into_iter()
+                .partition(|stream| still_present(stream, &current)),
+            Err(e) => {
+                debug!("Failed to list audio streams before restoring, restoring by index: {e}");
+                (streams, Vec::new())
+            }
+        };
 
-        let total = streams.len();
-        let mut restored = 0usize;
-        for stream in streams {
+        ramp_streams(&present, ducked_percent.min(150), 100, fade_ms).await;
+
+        let total = present.len();
+        let mut restored = Vec::new();
+        for stream in present {
             debug!(stream = stream.index, "Restoring ducked media stream");
-            match Command::new("pactl")
-                .arg("set-sink-input-volume")
-                .arg(stream.index.to_string())
-                .args(&stream.volumes)
-                .status()
-                .await
-            {
-                Ok(status) if status.success() => restored += 1,
-                Ok(status) => warn!(
-                    stream = stream.index,
-                    "Media duck restore failed with status: {status}"
-                ),
+            match set_volumes(stream.index, &stream.volumes).await {
+                Ok(status) if status.success() => restored.push(stream.index),
+                Ok(status) => {
+                    // Most likely closed between the listing and now.
+                    debug!(
+                        stream = stream.index,
+                        "Media duck restore failed with status: {status}"
+                    );
+                    gone.push(stream);
+                }
                 Err(e) => warn!(
                     stream = stream.index,
                     "Failed to run pactl for media duck restore: {e}"
@@ -276,7 +315,366 @@ mod imp {
             }
         }
 
-        debug!("Restored {restored}/{total} ducked media stream(s)");
+        debug!("Restored {}/{total} ducked media stream(s)", restored.len());
+        // A stream without an identity could never be matched again, and
+        // would keep the watch running for nothing.
+        let unidentified = gone.len();
+        gone.retain(|stream| !stream.identity.is_empty());
+        if gone.len() < unidentified {
+            debug!(
+                "{} closed media stream(s) have no application properties; not watching for them",
+                unidentified - gone.len()
+            );
+        }
+        if !gone.is_empty() {
+            debug!(
+                "{} ducked media stream(s) closed during recording; restoring them when they return",
+                gone.len()
+            );
+        }
+        let now = Instant::now();
+        for stream in &mut gone {
+            stream.gone_since.get_or_insert(now);
+        }
+        (gone, restored)
+    }
+
+    /// How long the watch waits for a closed stream to come back. Long enough
+    /// for media paused well past the end of a recording; bounded so a stream
+    /// that never returns does not keep `pactl subscribe` running for good.
+    const RETURN_WATCH_TTL: Duration = Duration::from_secs(60 * 60);
+
+    /// How long a stream counts as just opened. The session manager applies
+    /// the remembered, ducked volume as a stream starts. A stream that
+    /// reaches that volume later got there another way, such as the user
+    /// dragging its slider, and is left alone.
+    const RETURN_SETTLE: Duration = Duration::from_secs(5);
+
+    /// Restore streams that `restore_ducked_audio` could not, as their
+    /// applications open new streams at the ducked volume.
+    ///
+    /// Runs until every stream is restored or has waited `RETURN_WATCH_TTL`,
+    /// or `cancel` fires (or its sender is dropped), and returns the streams
+    /// still waiting so the caller can hand them to the next restore. Only a
+    /// stream opened in the last `RETURN_SETTLE`, from the same application,
+    /// at the volume ducking set, is touched. `restored` are the streams the
+    /// restore just set back: still open, so never a returning one.
+    pub async fn watch_returning_streams(
+        pending: Vec<DuckedMediaStream>,
+        restored: Vec<u32>,
+        mut cancel: oneshot::Receiver<()>,
+    ) -> Vec<DuckedMediaStream> {
+        let mut pending = drop_expired(pending);
+        if pending.is_empty() || cancel.try_recv().is_ok() {
+            return pending;
+        }
+        let mut watch = ReturnWatch {
+            restored: restored.into_iter().collect(),
+            opened: HashMap::new(),
+        };
+
+        // Subscribe before the first look so a stream opened in between is
+        // not missed. The event lines are translated, so they are read in the
+        // C locale.
+        let mut child = match Command::new("pactl")
+            .arg("subscribe")
+            .env("LC_ALL", "C")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .kill_on_drop(true)
+            .spawn()
+        {
+            Ok(child) => child,
+            Err(e) => {
+                warn!("Failed to watch for returning media streams: {e}");
+                return restore_returned_streams(pending, &mut watch).await;
+            }
+        };
+        let Some(stdout) = child.stdout.take() else {
+            return restore_returned_streams(pending, &mut watch).await;
+        };
+        let mut events = BufReader::new(stdout).lines();
+
+        pending = restore_returned_streams(pending, &mut watch).await;
+        while !pending.is_empty() {
+            let expiry = pending
+                .iter()
+                .filter_map(|stream| stream.gone_since)
+                .min()
+                .map_or_else(Instant::now, |since| since + RETURN_WATCH_TTL);
+            tokio::select! {
+                biased;
+                _ = &mut cancel => break,
+                _ = tokio::time::sleep_until(expiry) => pending = drop_expired(pending),
+                line = events.next_line() => match line {
+                    Ok(Some(line)) => match sink_input_event(&line) {
+                        Some((SinkInputEvent::New, index)) => {
+                            watch.opened.insert(index, Instant::now());
+                            pending = restore_returned_streams(pending, &mut watch).await;
+                        }
+                        Some((SinkInputEvent::Change, _)) => {
+                            pending = restore_returned_streams(pending, &mut watch).await;
+                        }
+                        None => {}
+                    },
+                    Ok(None) | Err(_) => {
+                        debug!("pactl subscribe ended; no longer watching for returning media streams");
+                        break;
+                    }
+                },
+            }
+        }
+        let _ = child.kill().await;
+        pending
+    }
+
+    /// What the watch knows about the streams it has seen.
+    struct ReturnWatch {
+        /// Streams the restore set back.
+        restored: HashSet<u32>,
+        /// When each open stream was first seen.
+        opened: HashMap<u32, Instant>,
+    }
+
+    impl ReturnWatch {
+        /// Streams that may not be taken for a returning one: those the
+        /// restore set back, and those open longer than `RETURN_SETTLE`.
+        /// Updates the bookkeeping for the streams open now first, so an
+        /// index the server hands out again counts as a new stream.
+        fn skip(&mut self, current: &Value, now: Instant) -> HashSet<u32> {
+            let present: HashSet<u32> = current
+                .as_array()
+                .map(|streams| {
+                    streams
+                        .iter()
+                        .filter_map(|stream| value_as_u32(stream.get("index")?))
+                        .collect()
+                })
+                .unwrap_or_default();
+            self.opened.retain(|index, _| present.contains(index));
+            self.restored.retain(|index| present.contains(index));
+            for &index in &present {
+                self.opened.entry(index).or_insert(now);
+            }
+            present
+                .into_iter()
+                .filter(|index| {
+                    self.restored.contains(index) || self.opened[index] + RETURN_SETTLE < now
+                })
+                .collect()
+        }
+    }
+
+    fn drop_expired(pending: Vec<DuckedMediaStream>) -> Vec<DuckedMediaStream> {
+        let now = Instant::now();
+        let (waiting, expired): (Vec<_>, Vec<_>) = pending.into_iter().partition(|stream| {
+            stream
+                .gone_since
+                .is_none_or(|since| now < since + RETURN_WATCH_TTL)
+        });
+        if !expired.is_empty() {
+            debug!(
+                "{} ducked media stream(s) did not come back within {} minutes; no longer watching for them",
+                expired.len(),
+                RETURN_WATCH_TTL.as_secs() / 60
+            );
+        }
+        waiting
+    }
+
+    /// One pass of `watch_returning_streams`: restore each pending stream
+    /// whose application has just opened a stream at the ducked volume.
+    async fn restore_returned_streams(
+        pending: Vec<DuckedMediaStream>,
+        watch: &mut ReturnWatch,
+    ) -> Vec<DuckedMediaStream> {
+        let current = match pactl_list("sink-inputs").await {
+            Ok(current) => current,
+            Err(e) => {
+                debug!("Failed to list audio streams: {e}");
+                return pending;
+            }
+        };
+
+        let skip = watch.skip(&current, Instant::now());
+        let matches = find_returned_streams(&pending, &current, &skip);
+        let mut remaining = Vec::new();
+        for (position, stream) in pending.into_iter().enumerate() {
+            let Some(&(_, index, channels)) = matches.iter().find(|(p, _, _)| *p == position)
+            else {
+                remaining.push(stream);
+                continue;
+            };
+            // Another channel layout only matches a volume that was the same
+            // on every channel, which pactl applies to all of them from one.
+            let volumes = if channels == stream.volumes.len() {
+                &stream.volumes[..]
+            } else {
+                &stream.volumes[..1]
+            };
+            match set_volumes(index, volumes).await {
+                Ok(status) if status.success() => debug!(
+                    stream = index,
+                    previous = stream.index,
+                    "Restored ducked media stream that came back under a new index"
+                ),
+                Ok(status) => {
+                    debug!(
+                        stream = index,
+                        "Restoring a returned media stream failed with status: {status}"
+                    );
+                    remaining.push(stream);
+                }
+                Err(e) => {
+                    warn!(
+                        stream = index,
+                        "Failed to run pactl to restore a returned media stream: {e}"
+                    );
+                    remaining.push(stream);
+                }
+            }
+        }
+        remaining
+    }
+
+    async fn set_volumes(
+        index: u32,
+        volumes: &[String],
+    ) -> std::io::Result<std::process::ExitStatus> {
+        Command::new("pactl")
+            .arg("set-sink-input-volume")
+            .arg(index.to_string())
+            .args(volumes)
+            .status()
+            .await
+    }
+
+    /// Whether the stream ducking saved still exists under its index. The
+    /// application is compared too, so an index reused by another stream is
+    /// not mistaken for it.
+    fn still_present(stream: &DuckedMediaStream, current: &Value) -> bool {
+        current.as_array().is_some_and(|current| {
+            current.iter().any(|candidate| {
+                candidate.get("index").and_then(value_as_u32) == Some(stream.index)
+                    && stream_identity(candidate) == stream.identity
+            })
+        })
+    }
+
+    /// Pair pending streams with current streams of the same application at
+    /// the ducked volume, as `(position in pending, current index, channels)`. Each
+    /// current stream is claimed at most once, and `skip` (streams the restore
+    /// set back) never: another stream of the same application can sit at
+    /// this one's ducked volume. A pending stream's own old index may match,
+    /// since the server reuses freed indexes.
+    fn find_returned_streams(
+        pending: &[DuckedMediaStream],
+        current: &Value,
+        skip: &HashSet<u32>,
+    ) -> Vec<(usize, u32, usize)> {
+        let Some(current) = current.as_array() else {
+            return Vec::new();
+        };
+        let mut claimed = HashSet::new();
+        let mut matches = Vec::new();
+        for (position, stream) in pending.iter().enumerate() {
+            // Without an identity any stream at the same volume would match.
+            if stream.identity.is_empty() {
+                continue;
+            }
+            let found = current.iter().find_map(|candidate| {
+                let index = value_as_u32(candidate.get("index")?)?;
+                let volumes = stream_volumes(candidate);
+                let returned = !claimed.contains(&index)
+                    && !skip.contains(&index)
+                    && stream_identity(candidate) == stream.identity
+                    && volumes_match(&volumes, &stream.ducked);
+                returned.then_some((index, volumes.len()))
+            });
+            if let Some((index, channels)) = found {
+                claimed.insert(index);
+                matches.push((position, index, channels));
+            }
+        }
+        matches
+    }
+
+    /// Properties that name the application behind a stream, the same ones
+    /// session managers key remembered stream volumes on. `node.name` only
+    /// stands in when none of them is set.
+    fn stream_identity(stream: &Value) -> Vec<(String, String)> {
+        const KEYS: [&str; 4] = [
+            "application.id",
+            "application.name",
+            "application.process.binary",
+            "media.role",
+        ];
+        let Some(properties) = stream.get("properties") else {
+            return Vec::new();
+        };
+        let pick = |keys: &[&str]| -> Vec<(String, String)> {
+            keys.iter()
+                .filter_map(|key| {
+                    let value = properties.get(*key)?.as_str()?;
+                    (!value.is_empty()).then(|| ((*key).to_owned(), value.to_owned()))
+                })
+                .collect()
+        };
+        let identity = pick(&KEYS);
+        if identity.is_empty() {
+            pick(&["node.name"])
+        } else {
+            identity
+        }
+    }
+
+    /// Whether `current` is the volume ducking wrote, allowing for rounding.
+    /// A stream reopened with another channel layout (stereo, then mono)
+    /// matches when the ducked volume was the same on every channel.
+    fn volumes_match(current: &[String], ducked: &[String]) -> bool {
+        let percents = |volumes: &[String]| -> Option<Vec<f32>> {
+            volumes
+                .iter()
+                .map(|volume| volume.trim().trim_end_matches('%').parse::<f32>().ok())
+                .collect()
+        };
+        let (Some(current), Some(ducked)) = (percents(current), percents(ducked)) else {
+            return false;
+        };
+        if current.is_empty() || ducked.is_empty() {
+            return false;
+        }
+        if current.len() == ducked.len() {
+            return current
+                .iter()
+                .zip(&ducked)
+                .all(|(a, b)| (a - b).abs() <= 1.0);
+        }
+        let level = ducked[0];
+        ducked
+            .iter()
+            .chain(&current)
+            .all(|volume| (volume - level).abs() <= 1.0)
+    }
+
+    #[derive(Debug, PartialEq)]
+    enum SinkInputEvent {
+        New,
+        Change,
+    }
+
+    /// A `pactl subscribe` line about a sink input appearing or changing, e.g.
+    /// `Event 'new' on sink-input #113`, with the sink input's index.
+    fn sink_input_event(line: &str) -> Option<(SinkInputEvent, u32)> {
+        let rest = line.strip_prefix("Event '")?;
+        let (kind, rest) = rest.split_once("' on sink-input #")?;
+        let index = rest.trim().parse().ok()?;
+        match kind {
+            "new" => Some((SinkInputEvent::New, index)),
+            "change" => Some((SinkInputEvent::Change, index)),
+            _ => None,
+        }
     }
 
     async fn list_active_sink_inputs() -> Result<Vec<DuckedMediaStream>, String> {
@@ -338,7 +736,13 @@ mod imp {
                 if volumes.is_empty() {
                     None
                 } else {
-                    Some(DuckedMediaStream { index, volumes })
+                    Some(DuckedMediaStream {
+                        index,
+                        volumes,
+                        ducked: Vec::new(),
+                        identity: stream_identity(stream),
+                        gone_since: None,
+                    })
                 }
             })
             .collect()
@@ -751,11 +1155,234 @@ mod imp {
             // which is only 12.5% of the amplitude.
             assert_eq!(scaled_volumes(&["100%".to_string()], 50), vec!["79%"]);
         }
+
+        /// A playing stream owned by `app`, at `volume` on both channels.
+        fn app_stream(index: u32, app: &str, volume: &str) -> Value {
+            serde_json::json!({
+                "index": index,
+                "mute": false,
+                "corked": false,
+                "properties": {
+                    "application.name": app,
+                    "application.process.binary": app.to_lowercase(),
+                    "media.name": format!("{app} track {index}"),
+                },
+                "volume": {
+                    "front-left": { "value_percent": volume },
+                    "front-right": { "value_percent": volume }
+                }
+            })
+        }
+
+        /// What `duck_playing_audio` saves for `app_stream(index, app, "100%")`
+        /// ducked to `ducked`.
+        fn ducked(index: u32, app: &str, ducked: &str) -> DuckedMediaStream {
+            let mut stream = parse_sink_inputs(
+                &serde_json::json!([app_stream(index, app, "100%")]),
+                &Value::Null,
+                1,
+            )
+            .remove(0);
+            stream.ducked = vec![ducked.to_string(), ducked.to_string()];
+            stream
+        }
+
+        #[test]
+        fn identity_ignores_the_per_track_media_name() {
+            let first = stream_identity(&app_stream(1, "Firefox", "100%"));
+            let second = stream_identity(&app_stream(2, "Firefox", "100%"));
+            assert!(!first.is_empty());
+            assert_eq!(first, second);
+            assert_ne!(first, stream_identity(&app_stream(3, "mpv", "100%")));
+        }
+
+        #[test]
+        fn identity_falls_back_to_the_node_name() {
+            let stream = serde_json::json!({
+                "index": 1,
+                "properties": { "node.name": "alsa_playback.game" }
+            });
+            assert_eq!(
+                stream_identity(&stream),
+                vec![("node.name".to_string(), "alsa_playback.game".to_string())]
+            );
+        }
+
+        #[test]
+        fn a_stream_is_still_present_only_under_its_own_index_and_application() {
+            let saved = ducked(10, "Firefox", "70%");
+            let same = serde_json::json!([app_stream(10, "Firefox", "70%")]);
+            let reused = serde_json::json!([app_stream(10, "mpv", "70%")]);
+            let gone = serde_json::json!([app_stream(11, "Firefox", "70%")]);
+            assert!(still_present(&saved, &same));
+            assert!(!still_present(&saved, &reused));
+            assert!(!still_present(&saved, &gone));
+        }
+
+        /// The reported bug: the player closed its stream while paused, and
+        /// the session manager reopened it at the remembered, ducked volume.
+        #[test]
+        fn a_stream_reopened_at_the_ducked_volume_is_found_under_its_new_index() {
+            let pending = vec![ducked(10, "Firefox", "70%")];
+            let current = serde_json::json!([
+                app_stream(20, "mpv", "70%"),
+                app_stream(21, "Firefox", "70%"),
+            ]);
+            assert_eq!(
+                find_returned_streams(&pending, &current, &HashSet::new()),
+                vec![(0, 21, 2)]
+            );
+        }
+
+        #[test]
+        fn a_reopened_stream_whose_volume_the_user_changed_is_left_alone() {
+            let pending = vec![ducked(10, "Firefox", "70%")];
+            let current = serde_json::json!([app_stream(21, "Firefox", "55%")]);
+            assert!(find_returned_streams(&pending, &current, &HashSet::new()).is_empty());
+        }
+
+        #[test]
+        fn rounding_of_the_ducked_volume_still_matches() {
+            let pending = vec![ducked(10, "Firefox", "70%")];
+            let current = serde_json::json!([app_stream(21, "Firefox", "71%")]);
+            assert_eq!(
+                find_returned_streams(&pending, &current, &HashSet::new()),
+                vec![(0, 21, 2)]
+            );
+        }
+
+        #[test]
+        fn each_reopened_stream_restores_only_one_pending_stream() {
+            let pending = vec![ducked(10, "Firefox", "70%"), ducked(11, "Firefox", "70%")];
+            let current = serde_json::json!([app_stream(21, "Firefox", "70%")]);
+            assert_eq!(
+                find_returned_streams(&pending, &current, &HashSet::new()),
+                vec![(0, 21, 2)]
+            );
+        }
+
+        #[test]
+        fn a_stream_without_identity_is_never_matched_by_volume_alone() {
+            let mut pending = ducked(10, "Firefox", "70%");
+            pending.identity.clear();
+            let current = serde_json::json!([{
+                "index": 21,
+                "volume": {
+                    "front-left": { "value_percent": "70%" },
+                    "front-right": { "value_percent": "70%" }
+                }
+            }]);
+            assert!(find_returned_streams(&[pending], &current, &HashSet::new()).is_empty());
+        }
+
+        /// The server reuses freed indexes, so the reopened stream can come
+        /// back under the closed one's.
+        #[test]
+        fn a_reopened_stream_under_its_old_index_is_found() {
+            let pending = vec![ducked(10, "Firefox", "70%")];
+            let current = serde_json::json!([app_stream(10, "Firefox", "70%")]);
+            assert_eq!(
+                find_returned_streams(&pending, &current, &HashSet::new()),
+                vec![(0, 10, 2)]
+            );
+        }
+
+        /// Tab B stayed open and was restored to its own 70%, which is tab A's
+        /// ducked volume. It must not be raised to tab A's original.
+        #[test]
+        fn a_stream_the_restore_set_back_is_never_taken_for_a_returning_one() {
+            let pending = vec![ducked(10, "Firefox", "70%")];
+            let current = serde_json::json!([app_stream(11, "Firefox", "70%")]);
+            let restored = HashSet::from([11]);
+            assert!(find_returned_streams(&pending, &current, &restored).is_empty());
+        }
+
+        #[test]
+        fn empty_properties_do_not_make_an_identity() {
+            let stream = serde_json::json!({
+                "index": 5,
+                "properties": { "application.id": "", "node.name": "alsa_playback.game" }
+            });
+            assert_eq!(
+                stream_identity(&stream),
+                vec![("node.name".to_string(), "alsa_playback.game".to_string())]
+            );
+        }
+
+        #[test]
+        fn recognises_sink_input_events_from_pactl_subscribe() {
+            assert_eq!(
+                sink_input_event("Event 'new' on sink-input #113"),
+                Some((SinkInputEvent::New, 113))
+            );
+            assert_eq!(
+                sink_input_event("Event 'change' on sink-input #113"),
+                Some((SinkInputEvent::Change, 113))
+            );
+            assert_eq!(sink_input_event("Event 'remove' on sink-input #113"), None);
+            assert_eq!(sink_input_event("Event 'change' on sink #56"), None);
+        }
+
+        #[test]
+        fn a_stereo_stream_reopened_as_mono_matches_an_even_duck() {
+            let pending = vec![ducked(10, "Firefox", "70%")];
+            let current = serde_json::json!([{
+                "index": 21,
+                "properties": {
+                    "application.name": "Firefox",
+                    "application.process.binary": "firefox",
+                },
+                "volume": { "mono": { "value_percent": "70%" } }
+            }]);
+            assert_eq!(
+                find_returned_streams(&pending, &current, &HashSet::new()),
+                vec![(0, 21, 1)]
+            );
+            assert!(!volumes_match(
+                &["70%".to_string()],
+                &["70%".to_string(), "50%".to_string()]
+            ));
+        }
+
+        /// A stream open for a while that reaches the ducked volume, such as
+        /// the user dragging its slider past it, is not a returning stream.
+        #[test]
+        fn only_streams_opened_just_now_count_as_returning() {
+            let mut watch = ReturnWatch {
+                restored: HashSet::from([11]),
+                opened: HashMap::new(),
+            };
+            let start = Instant::now();
+            let current = serde_json::json!([
+                app_stream(11, "Firefox", "70%"),
+                app_stream(21, "Firefox", "70%"),
+            ]);
+            assert_eq!(watch.skip(&current, start), HashSet::from([11]));
+            let later = start + RETURN_SETTLE + Duration::from_secs(1);
+            assert_eq!(watch.skip(&current, later), HashSet::from([11, 21]));
+            // Index 21 closes and the server hands it out again.
+            watch.skip(&serde_json::json!([]), later);
+            let reused = serde_json::json!([app_stream(21, "Firefox", "70%")]);
+            assert!(watch.skip(&reused, later).is_empty());
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn streams_that_never_return_are_dropped_after_the_ttl() {
+            let mut stream = ducked(10, "Firefox", "70%");
+            stream.gone_since = Some(Instant::now());
+            let pending = drop_expired(vec![stream]);
+            assert_eq!(pending.len(), 1);
+            tokio::time::advance(RETURN_WATCH_TTL).await;
+            assert!(drop_expired(pending).is_empty());
+        }
     }
 }
 
 #[cfg(target_os = "linux")]
-pub use imp::{duck_playing_audio, pause_playing_players, restore_ducked_audio, resume_players};
+pub use imp::{
+    duck_playing_audio, pause_playing_players, restore_ducked_audio, resume_players,
+    watch_returning_streams,
+};
 
 // On non-Linux targets MPRIS doesn't apply. Keep the public API stable
 // so the daemon doesn't need to cfg-gate every call site.
@@ -780,5 +1407,15 @@ pub async fn restore_ducked_audio(
     _streams: Vec<DuckedMediaStream>,
     _ducked_percent: u8,
     _fade_ms: u32,
-) {
+) -> (Vec<DuckedMediaStream>, Vec<u32>) {
+    (Vec::new(), Vec::new())
+}
+
+#[cfg(not(target_os = "linux"))]
+pub async fn watch_returning_streams(
+    _pending: Vec<DuckedMediaStream>,
+    _restored: Vec<u32>,
+    _cancel: tokio::sync::oneshot::Receiver<()>,
+) -> Vec<DuckedMediaStream> {
+    Vec::new()
 }
