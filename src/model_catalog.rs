@@ -433,6 +433,12 @@ pub(crate) fn override_route_in(
                 }
             })?;
         }
+        if config.whisper.effective_mode() == crate::config::WhisperMode::Ctranslate2 {
+            #[cfg(feature = "ctranslate2")]
+            crate::model_selection::ctranslate2_model_path_for("model", name)?;
+            #[cfg(not(feature = "ctranslate2"))]
+            return Err("CTranslate2 requires a build with --features ctranslate2".into());
+        }
         return Ok(OverrideRoute::WhisperManager);
     }
     if let Some(problem) = override_problem_in(models_dir, config, name) {
@@ -1087,5 +1093,33 @@ mod tests {
             "moonshine-base-ja",
             separate(Moonshine, "base-ja")
         ));
+    }
+
+    #[test]
+    fn ctranslate2_override_route_validates_directory_or_compiled_feature() {
+        let dir = tempfile::tempdir().unwrap();
+        let model_dir = dir.path().join("ct2");
+        std::fs::create_dir(&model_dir).unwrap();
+        for name in [
+            "model.bin",
+            "config.json",
+            "tokenizer.json",
+            "vocabulary.txt",
+        ] {
+            std::fs::write(model_dir.join(name), b"fixture").unwrap();
+        }
+        let mut config = Config::default();
+        config.whisper.mode = Some(crate::config::WhisperMode::Ctranslate2);
+
+        let valid = override_route_in(dir.path(), &config, model_dir.to_str().unwrap());
+        let bad_name = override_route_in(dir.path(), &config, "base.en");
+        if cfg!(feature = "ctranslate2") {
+            assert_eq!(valid, Ok(OverrideRoute::WhisperManager));
+            let err = bad_name.unwrap_err();
+            assert!(err.contains("model must be an absolute path"), "{err}");
+        } else {
+            assert!(valid.unwrap_err().contains("--features ctranslate2"));
+            assert!(bad_name.unwrap_err().contains("--features ctranslate2"));
+        }
     }
 }

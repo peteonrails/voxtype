@@ -95,7 +95,7 @@ impl ModelManager {
         }
 
         // For GPU isolation, always create fresh subprocess
-        if self.config.gpu_isolation {
+        if self.config.gpu_isolation && self.config.effective_mode() == WhisperMode::Local {
             return self.create_subprocess_transcriber(&model_name);
         }
 
@@ -156,13 +156,18 @@ impl ModelManager {
         let mut config = self.config.clone();
         config.model = model.to_string();
 
-        let transcriber = transcribe::whisper::WhisperTranscriber::new(&config)?;
+        let transcriber: Box<dyn Transcriber> =
+            if config.effective_mode() == WhisperMode::Ctranslate2 {
+                transcribe::create_whisper_transcriber(&config)?
+            } else {
+                Box::new(transcribe::whisper::WhisperTranscriber::new(&config)?)
+            };
         let is_primary = model == self.config.model;
 
         self.loaded_models.insert(
             model.to_string(),
             LoadedModel {
-                transcriber: Arc::new(transcriber),
+                transcriber: Arc::from(transcriber),
                 last_used: Instant::now(),
                 is_primary,
             },
@@ -236,7 +241,7 @@ impl ModelManager {
             return Ok(());
         }
 
-        if self.config.gpu_isolation {
+        if self.config.gpu_isolation && self.config.effective_mode() == WhisperMode::Local {
             tracing::debug!("Skipping primary model preload (gpu_isolation=true)");
             return Ok(());
         }
@@ -520,5 +525,18 @@ mod tests {
         assert!(body.contains("name=\"model\"\r\n\r\nwhisper-large-v3-turbo\r\n"));
         assert!(!body.contains("name=\"model\"\r\n\r\nlarge-v3-turbo\r\n"));
         server.join().unwrap();
+    }
+
+    #[test]
+    fn ctranslate2_preload_primary_does_not_skip_for_gpu_isolation() {
+        let config = WhisperConfig {
+            mode: Some(WhisperMode::Ctranslate2),
+            model: "base.en".to_string(),
+            on_demand_loading: false,
+            gpu_isolation: true,
+            ..Default::default()
+        };
+        let mut manager = ModelManager::new(&config, None);
+        assert!(manager.preload_primary().is_err());
     }
 }

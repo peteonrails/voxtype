@@ -1,5 +1,5 @@
 use super::parse::parse_config_salvaging;
-use super::{Config, OpenVinoConfig, OutputMode, SonioxConfig, TranscriptionEngine};
+use super::{Config, OpenVinoConfig, OutputMode, SonioxConfig, TranscriptionEngine, WhisperMode};
 use crate::error::VoxtypeError;
 use std::path::{Path, PathBuf};
 
@@ -24,6 +24,11 @@ fn parse_driver_order_env(value: &str) -> Result<Vec<super::OutputDriver>, Strin
 /// Only "1" and "true" (case-insensitive) are truthy; everything else is falsy.
 fn parse_bool_env(val: &str) -> bool {
     val == "1" || val.eq_ignore_ascii_case("true")
+}
+
+/// Parse `VOXTYPE_WHISPER_MODE` case-insensitively to match `--whisper-mode`.
+fn parse_whisper_mode_env(raw: &str) -> Option<WhisperMode> {
+    serde_json::from_value(serde_json::Value::String(raw.trim().to_ascii_lowercase())).ok()
 }
 
 /// Top-level tables that voxtype only reads nested elsewhere, as
@@ -204,6 +209,15 @@ pub fn load_config(path: Option<&Path>) -> Result<Config, VoxtypeError> {
     }
 
     // Whisper / engine
+    if let Ok(mode) = std::env::var("VOXTYPE_WHISPER_MODE") {
+        match parse_whisper_mode_env(&mode) {
+            Some(mode) => config.whisper.mode = Some(mode),
+            None => tracing::warn!("Unknown VOXTYPE_WHISPER_MODE value: {}", mode),
+        }
+    }
+    if let Ok(precision) = std::env::var("VOXTYPE_CTRANSLATE2_COMPUTE_TYPE") {
+        config.whisper.ctranslate2_compute_type = Some(precision);
+    }
     if let Ok(model) = std::env::var("VOXTYPE_MODEL") {
         config.whisper.model = model;
     }
@@ -681,5 +695,15 @@ mod tests {
             Config::default().audio.max_duration_secs,
             "the bad section falls back to its default"
         );
+    }
+
+    #[test]
+    fn whisper_mode_env_parses_case_insensitively() {
+        assert_eq!(
+            parse_whisper_mode_env("CTRANSLATE2"),
+            Some(WhisperMode::Ctranslate2)
+        );
+        assert_eq!(parse_whisper_mode_env(" Local "), Some(WhisperMode::Local));
+        assert_eq!(parse_whisper_mode_env("invalid"), None);
     }
 }

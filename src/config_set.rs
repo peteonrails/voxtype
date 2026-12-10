@@ -295,18 +295,23 @@ fn select_model_in(
             hint: hint.to_string(),
         });
     }
-    crate::model_selection::validate_ready_in(engine, model, models_dir)
-        .and_then(|()| {
-            if matches!(engine, "gguf" | "parakeet" | "cohere") {
-                Ok(())
-            } else {
-                crate::model_selection::validate_installed_in(engine, model, models_dir)
-            }
-        })
-        .and_then(|()| crate::model_selection::validate_worker(engine, model))
-        .map_err(ConfigSetError::IncompatibleModel)?;
-
     let mut editor = ConfigEditor::load_from_path(path)?;
+    let existing = editor.candidate_config()?;
+    let ctranslate2 = engine == "whisper"
+        && existing.whisper.effective_mode() == crate::config::WhisperMode::Ctranslate2;
+    if !ctranslate2 {
+        crate::model_selection::validate_ready_in(engine, model, models_dir)
+            .and_then(|()| {
+                if matches!(engine, "gguf" | "parakeet" | "cohere") {
+                    Ok(())
+                } else {
+                    crate::model_selection::validate_installed_in(engine, model, models_dir)
+                }
+            })
+            .and_then(|()| crate::model_selection::validate_worker(engine, model))
+            .map_err(ConfigSetError::IncompatibleModel)?;
+    }
+
     editor.set_string(engine, "model", model);
     if let Some(language) = language {
         editor.set_string("gguf", "language", language);
@@ -402,19 +407,49 @@ fn whisper_cli_warning(key: &str, editor: &ConfigEditor) -> Option<String> {
     ))
 }
 
-/// Both write warnings, joined.
+/// The CTranslate2 problem a write to the Whisper mode, model, options, or
+/// engine leaves behind. The value is still written, matching `whisper_cli_warning`.
+fn whisper_ctranslate2_warning(key: &str, editor: &ConfigEditor) -> Option<String> {
+    if !matches!(
+        key,
+        "engine"
+            | "whisper.mode"
+            | "whisper.model"
+            | "whisper.ctranslate2_compute_type"
+            | "whisper.streaming"
+            | "whisper.gpu_isolation"
+            | "whisper.gpu_device"
+            | "whisper.flash_attention"
+            | "whisper.context_window_optimization"
+            | "whisper.threads"
+    ) {
+        return None;
+    }
+    let candidate = editor.candidate_config().ok()?;
+    if candidate.engine != crate::config::TranscriptionEngine::Whisper
+        || candidate.whisper.effective_mode() != crate::config::WhisperMode::Ctranslate2
+    {
+        return None;
+    }
+    crate::model_selection::validate_ctranslate2_config(&candidate.whisper).err()
+}
+
+fn join_warnings(parts: impl IntoIterator<Item = Option<String>>) -> Option<String> {
+    let joined: Vec<String> = parts.into_iter().flatten().collect();
+    (!joined.is_empty()).then(|| joined.join(". "))
+}
+
+/// Write warnings, joined.
 fn write_warning(
     key: &str,
     lard_before: Option<crate::setup::lard::Problem>,
     editor: &ConfigEditor,
 ) -> Option<String> {
-    match (
+    join_warnings([
         lard_warning(key, lard_before, editor),
         whisper_cli_warning(key, editor),
-    ) {
-        (Some(a), Some(b)) => Some(format!("{a}. {b}")),
-        (a, b) => a.or(b),
-    }
+        whisper_ctranslate2_warning(key, editor),
+    ])
 }
 
 /// The LARD problem of the config an editor holds, before it is edited.
@@ -447,7 +482,12 @@ pub fn set_key(path: PathBuf, key: &str, raw: &str) -> Result<SetOutcome, Config
         let written = set_engine(path, raw)?;
         let warning = ConfigEditor::load_from_path(written.clone())
             .ok()
-            .and_then(|editor| whisper_cli_warning("engine", &editor));
+            .and_then(|editor| {
+                join_warnings([
+                    whisper_cli_warning("engine", &editor),
+                    whisper_ctranslate2_warning("engine", &editor),
+                ])
+            });
         return Ok(SetOutcome {
             key: "engine".to_string(),
             value: TypedValue::Str(raw.to_string()),
@@ -1131,6 +1171,43 @@ gguf_backend = "cpu"
 
         let out = set_key(path, "whisper.mode", "local").unwrap();
         assert_eq!(out.warning, None);
+    }
+
+    #[test]
+    fn ctranslate2_mode_warns_and_compute_type_respects_feature_gate() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        fs::write(
+            &path,
+            "engine = \"whisper\"\n[whisper]\nmodel = \"base.en\"\n",
+        )
+        .unwrap();
+
+        let out = set_key(path.clone(), "whisper.mode", "ctranslate2").unwrap();
+        let warning = out
+            .warning
+            .expect("ctranslate2 without weights or feature must warn");
+        if cfg!(feature = "ctranslate2") {
+            assert!(warning.contains("absolute path"), "{warning}");
+        } else {
+            assert!(warning.contains("--features ctranslate2"), "{warning}");
+        }
+        assert!(fs::read_to_string(&path)
+            .unwrap()
+            .contains("mode = \"ctranslate2\""));
+
+        let res = set_key(path, "whisper.ctranslate2_compute_type", "int8");
+        if cfg!(feature = "ctranslate2") {
+            assert!(res.is_ok());
+        } else {
+            assert!(matches!(
+                res,
+                Err(ConfigSetError::KeyFeatureNotCompiled {
+                    key: "whisper.ctranslate2_compute_type",
+                    feature: "ctranslate2",
+                })
+            ));
+        }
     }
 
     #[test]
@@ -1879,6 +1956,47 @@ type_delay_ms = 5
                 "{engine}: {message}"
             );
             assert_eq!(fs::read_to_string(&path).unwrap(), PARAKEET_CONFIG);
+        }
+    }
+
+    #[test]
+    fn select_model_ctranslate2_validates_directory_atomically() {
+        let original = "engine = \"whisper\"\n[whisper]\nmode = \"ctranslate2\"\nmodel = \"old\"\n";
+        let (_dir, path) = temp_config(original);
+        let models = tempfile::tempdir().unwrap();
+        let model = models.path().join("ct2");
+        fs::create_dir(&model).unwrap();
+        for file in [
+            "model.bin",
+            "config.json",
+            "tokenizer.json",
+            "vocabulary.txt",
+        ] {
+            fs::write(model.join(file), b"fixture").unwrap();
+        }
+        let name = model.to_str().unwrap();
+        if cfg!(feature = "ctranslate2") {
+            select_model_in(path.clone(), "whisper", name, None, models.path()).unwrap();
+            let selected = reload(&path);
+            assert_eq!(selected.whisper.model, name);
+            assert_eq!(
+                selected.whisper.effective_mode(),
+                crate::config::WhisperMode::Ctranslate2
+            );
+            let before = fs::read_to_string(&path).unwrap();
+            fs::remove_file(model.join("tokenizer.json")).unwrap();
+            let error =
+                select_model_in(path.clone(), "whisper", name, None, models.path()).unwrap_err();
+            assert!(error.to_string().contains("tokenizer.json"), "{error}");
+            assert_eq!(fs::read_to_string(&path).unwrap(), before);
+        } else {
+            let error =
+                select_model_in(path.clone(), "whisper", name, None, models.path()).unwrap_err();
+            assert!(
+                error.to_string().contains("--features ctranslate2"),
+                "{error}"
+            );
+            assert_eq!(fs::read_to_string(&path).unwrap(), original);
         }
     }
 

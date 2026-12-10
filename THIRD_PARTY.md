@@ -36,3 +36,10 @@ at revision `e73636d4f797dec63c3081bb6ed5c7b0bb3f2089` instead of the model
 repository's raw SentencePiece file. The tokenizer vocabulary IDs were
 verified against that SentencePiece model. Both files are mirrored through
 models.voxtype.io and pinned by the per-file SHA-256 hashes in its manifest.
+
+## CTranslate2 (optional native Whisper backend)
+
+The `ctranslate2` feature uses `ct2rs-sys` (MIT) to bind CTranslate2 (MIT),
+including its bundled native dependencies. No Python package is installed.
+See https://github.com/jkawamoto/ctranslate2-rs and
+https://github.com/OpenNMT/CTranslate2 for licenses and bundled notices.

@@ -137,6 +137,20 @@ pub fn model_load_failed(
         };
     }
 
+    if config.engine == TranscriptionEngine::Whisper
+        && config.whisper.effective_mode() == WhisperMode::Ctranslate2
+    {
+        return Notice {
+            title: "Voxtype: CTranslate2 backend failed to start".to_string(),
+            body: format!(
+                "{}. {consequence} Check `voxtype doctor`, build with `--features ctranslate2` \
+                 and provision a local CTranslate2 Whisper directory, or switch back with \
+                 `voxtype config set whisper.mode local`.",
+                detail(&message),
+            ),
+        };
+    }
+
     if is_remote(config) {
         return Notice {
             title: format!("Voxtype: {label} engine failed to start"),
@@ -232,6 +246,28 @@ mod tests {
             notice.body
         );
         assert!(!notice.body.contains("--download"), "{}", notice.body);
+    }
+
+    #[test]
+    fn ctranslate2_failure_offers_feature_doctor_and_local_mode_without_ggml_download() {
+        let mut config = Config::default();
+        config.whisper.mode = Some(WhisperMode::Ctranslate2);
+        for msg in [
+            "CTranslate2 is not compiled into this binary. Build with --features ctranslate2, or set whisper.mode = \"local\".",
+            "Missing /models/ct2/model.bin. Download CTranslate2-format Whisper weights; whisper.cpp weights are incompatible",
+        ] {
+            let err = TranscribeError::InitFailed(msg.into());
+            let notice = model_load_failed(&config, "/models/ct2", &err, true);
+            assert_eq!(notice.title, "Voxtype: CTranslate2 backend failed to start");
+            assert!(notice.body.contains("--features ctranslate2"), "{}", notice.body);
+            assert!(
+                notice.body.contains("voxtype config set whisper.mode local"),
+                "{}",
+                notice.body
+            );
+            assert!(notice.body.contains("voxtype doctor"), "{}", notice.body);
+            assert!(!notice.body.contains("--download"), "{}", notice.body);
+        }
     }
 
     #[test]

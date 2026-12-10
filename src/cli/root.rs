@@ -246,10 +246,15 @@ pub struct Cli {
     #[arg(long, help_heading = "Whisper", hide_short_help = true)]
     pub flash_attention: bool,
 
-    /// Whisper execution mode: local, remote, or cli
+    /// Native CTranslate2 CPU precision (requires --features ctranslate2)
+    #[arg(long, env = "VOXTYPE_CTRANSLATE2_COMPUTE_TYPE", value_parser = ["auto", "int8", "float32"], help_heading = "Whisper", hide_short_help = true)]
+    pub ctranslate2_compute_type: Option<String>,
+
+    /// Whisper execution mode: local, remote, cli, or ctranslate2
     #[arg(
         long,
         value_name = "MODE",
+        env = "VOXTYPE_WHISPER_MODE",
         help_heading = "Whisper",
         hide_short_help = true
     )]

@@ -40,6 +40,75 @@ pub fn is_gguf(model: &str) -> bool {
     model.to_ascii_lowercase().ends_with(".gguf")
 }
 
+/// Validate explicitly provisioned CTranslate2 weights without loading native code.
+pub fn ctranslate2_model_path(model: &str) -> Result<PathBuf, String> {
+    ctranslate2_model_path_for("whisper.model", model)
+}
+
+/// Validate explicitly provisioned CTranslate2 weights for a named config field or flag.
+pub fn ctranslate2_model_path_for(field: &str, model: &str) -> Result<PathBuf, String> {
+    let path = Path::new(model);
+    if !path.is_absolute() {
+        return Err(format!("{field} must be an absolute path to a local CTranslate2 model directory (containing model.bin, config.json, and tokenizer.json), not a whisper.cpp .bin model"));
+    }
+    for file in ["model.bin", "config.json", "tokenizer.json"] {
+        if !path.join(file).is_file() {
+            return Err(format!("Missing {}. Download CTranslate2-format Whisper weights; whisper.cpp weights are incompatible", path.join(file).display()));
+        }
+    }
+    if !["vocabulary.txt", "vocabulary.json"]
+        .iter()
+        .any(|file| path.join(file).is_file())
+    {
+        return Err(format!(
+            "CTranslate2 vocabulary.txt or vocabulary.json is missing in {}",
+            path.display()
+        ));
+    }
+    Ok(path.to_path_buf())
+}
+
+/// Validate Whisper options supported by the native CTranslate2 CPU backend.
+pub fn validate_ctranslate2_options(whisper: &crate::config::WhisperConfig) -> Result<(), String> {
+    if whisper.streaming
+        || whisper.gpu_isolation
+        || whisper.gpu_device.is_some()
+        || whisper.flash_attention
+        || whisper.context_window_optimization
+    {
+        return Err("CTranslate2 currently supports CPU batch inference. Disable whisper.streaming, gpu_isolation, gpu_device, flash_attention, and context_window_optimization for this mode".into());
+    }
+    if whisper.threads == Some(0) {
+        return Err("whisper.threads must be greater than zero when specified".into());
+    }
+    if let crate::config::LanguageConfig::Multiple(codes) = &whisper.language {
+        if codes.is_empty() || codes.iter().any(|code| code == "auto") {
+            return Err(
+                "A constrained language set must contain language codes, not auto or an empty list"
+                    .into(),
+            );
+        }
+    }
+    if let Some(other) = whisper.ctranslate2_compute_type.as_deref() {
+        if !matches!(other, "auto" | "int8" | "float32") {
+            return Err(format!(
+                "Unsupported CPU compute type '{other}'; choose auto, int8, or float32"
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Validate that CTranslate2 is compiled in and configured with compatible options and weights.
+pub fn validate_ctranslate2_config(whisper: &crate::config::WhisperConfig) -> Result<(), String> {
+    if !cfg!(feature = "ctranslate2") {
+        return Err("CTranslate2 is not compiled into this binary. Build with --features ctranslate2, or set whisper.mode = \"local\".".into());
+    }
+    validate_ctranslate2_options(whisper)?;
+    ctranslate2_model_path(&whisper.model)?;
+    Ok(())
+}
+
 /// Do not silently turn an explicit streaming request into batch inference.
 pub fn validate_mode(engine: &str, model: &str, streaming: bool) -> Result<(), String> {
     if engine == "parakeet" && is_gguf(model) && streaming {
@@ -296,6 +365,11 @@ pub fn validate_config_backend(config: &Config) -> Result<(), String> {
     ) {
         validate_backend(config.engine.name(), config.model_name())?;
     }
+    if config.engine == TranscriptionEngine::Whisper
+        && config.whisper.effective_mode() == crate::config::WhisperMode::Ctranslate2
+    {
+        validate_ctranslate2_config(&config.whisper)?;
+    }
     if config.engine == TranscriptionEngine::Gguf {
         let gguf = config.gguf.as_ref().ok_or_else(|| {
             "GGUF engine selected but [gguf] config section is missing. Config unchanged."
@@ -415,5 +489,53 @@ mod tests {
             false
         )
         .is_ok());
+    }
+
+    #[test]
+    fn ctranslate2_validation_checks_field_options_and_backend() {
+        let dir = tempfile::tempdir().unwrap();
+        let model_dir = dir.path().join("ct2");
+        std::fs::create_dir(&model_dir).unwrap();
+        for name in [
+            "model.bin",
+            "config.json",
+            "tokenizer.json",
+            "vocabulary.txt",
+        ] {
+            std::fs::write(model_dir.join(name), b"fixture").unwrap();
+        }
+        let err = ctranslate2_model_path_for("whisper.secondary_model", "base.en").unwrap_err();
+        assert!(err.contains("whisper.secondary_model"), "{err}");
+
+        let mut whisper = crate::config::WhisperConfig {
+            mode: Some(crate::config::WhisperMode::Ctranslate2),
+            model: model_dir.to_string_lossy().into_owned(),
+            ..Default::default()
+        };
+        assert!(validate_ctranslate2_options(&whisper).is_ok());
+
+        whisper.flash_attention = true;
+        assert!(validate_ctranslate2_options(&whisper)
+            .unwrap_err()
+            .contains("CPU batch"));
+        whisper.flash_attention = false;
+
+        whisper.threads = Some(0);
+        assert!(validate_ctranslate2_options(&whisper).is_err());
+        whisper.threads = None;
+
+        whisper.ctranslate2_compute_type = Some("float16".into());
+        assert!(validate_ctranslate2_options(&whisper).is_err());
+        whisper.ctranslate2_compute_type = Some("int8".into());
+
+        let cfg = Config {
+            whisper,
+            ..Default::default()
+        };
+        let res = validate_config_backend(&cfg);
+        assert_eq!(res.is_ok(), cfg!(feature = "ctranslate2"));
+        if !cfg!(feature = "ctranslate2") {
+            assert!(res.unwrap_err().contains("--features ctranslate2"));
+        }
     }
 }
