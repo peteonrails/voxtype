@@ -6430,10 +6430,21 @@ impl Daemon {
 
     /// Whether a start request stamped `issued_at` was issued while the
     /// daemon was still busy with the previous dictation. Requests with no
-    /// stamp (a bare SIGUSR1) are taken as current.
+    /// stamp (a bare SIGUSR1) are taken as current. So is every request
+    /// while `idle_since` is ahead of the wall clock: the clock stepped back
+    /// after the daemon went idle (an NTP correction, say), and stamps taken
+    /// since then cannot be ordered against it (#1200).
     fn start_request_predates_idle(&self, issued_at: Option<u128>) -> bool {
-        let idle_since = self.idle_since.load(std::sync::atomic::Ordering::Relaxed);
-        matches!(issued_at, Some(issued) if idle_since > 0 && issued < u128::from(idle_since))
+        let idle_since = u128::from(self.idle_since.load(std::sync::atomic::Ordering::Relaxed));
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        if idle_since > now {
+            tracing::debug!("The clock went back since the daemon went idle; taking the start request as current");
+            return false;
+        }
+        matches!(issued_at, Some(issued) if idle_since > 0 && issued < idle_since)
     }
 
     /// Load the transcription model at startup (on_demand_loading off).
@@ -10954,5 +10965,28 @@ while True:
 
         // A bare SIGUSR1 carries no stamp and keeps working.
         assert!(!daemon.start_request_predates_idle(None));
+    }
+
+    /// #1200: the wall clock stepped back (an NTP correction) after the
+    /// daemon went idle, leaving `idle_since` in the future. A start issued
+    /// after the step was not sent while the daemon was busy and must run.
+    #[test]
+    fn a_start_after_the_clock_steps_back_is_not_ignored() {
+        let config = Config {
+            state_file: None,
+            ..Default::default()
+        };
+        let daemon = Daemon::new(config, None);
+        daemon.update_state("recording");
+        daemon.update_state("idle");
+
+        // Same as going idle nine hours ahead of the corrected clock.
+        let step_back = Duration::from_secs(9 * 60 * 60).as_nanos() as u64;
+        daemon
+            .idle_since
+            .fetch_add(step_back, std::sync::atomic::Ordering::Relaxed);
+
+        let issued = trigger_stamp().parse::<u128>().unwrap();
+        assert!(!daemon.start_request_predates_idle(Some(issued)));
     }
 }
