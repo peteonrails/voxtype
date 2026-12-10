@@ -1066,14 +1066,14 @@ fn drop_restarted_copy(text: &str) -> Option<String> {
         .map(|start| words[..start].join(" "))
 }
 
-fn has_repetition_loop(text: &str) -> bool {
+pub(super) fn has_repetition_loop(text: &str) -> bool {
     let words: Vec<&str> = text.split_whitespace().collect();
     find_repetition_loop(&words).is_some() || find_dominant_ngram(&words).is_some()
 }
 
 /// Keeps one copy of each phrase Whisper looped on, including residual
 /// interspersed sentence loops when a retry could not escape them.
-fn collapse_repetition_loops(text: &str) -> String {
+pub(super) fn collapse_repetition_loops(text: &str) -> String {
     let mut words: Vec<&str> = text.split_whitespace().collect();
     while let Some((start, len, copies)) = find_repetition_loop(&words) {
         words.drain(start + len..start + copies * len);
@@ -1219,7 +1219,7 @@ fn is_empty_or_punctuation(text: &str) -> bool {
     !trimmed.chars().any(|c| c.is_alphanumeric())
 }
 
-fn is_degenerate_transcript(text: &str) -> bool {
+pub(super) fn is_degenerate_transcript(text: &str) -> bool {
     is_empty_or_punctuation(text) || has_repetition_loop(text)
 }
 

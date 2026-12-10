@@ -49,3 +49,10 @@ models.voxtype.io and pinned by the per-file SHA-256 hashes in its manifest.
 INT4 Zipformer acoustic models (~35–48 MiB per language pack, covering 75+
 languages) and the companion TinyLID spoken language identification model
 (~4.4 MiB), executed in pure Rust via `voxasr::tinyasr`.
+
+## CTranslate2 (optional native Whisper backend)
+
+The `ctranslate2` feature uses `ct2rs-sys` (MIT) to bind CTranslate2 (MIT),
+including its bundled native dependencies. No Python package is installed.
+See https://github.com/jkawamoto/ctranslate2-rs and
+https://github.com/OpenNMT/CTranslate2 for licenses and bundled notices.

@@ -86,6 +86,7 @@ pub struct AllFields {
     // Whisper
     pub w_model: String,
     pub w_mode: String,
+    pub w_ctranslate2_compute_type: Option<String>,
     /// `[whisper] whisper_cli_path`, not editable here; read so cli mode
     /// is judged against the binary the daemon would actually run.
     pub w_cli_path: Option<String>,
@@ -216,6 +217,7 @@ pub enum FieldId {
     // Whisper
     WModel,
     WMode,
+    WCtranslate2ComputeType,
     WLanguage,
     WTranslate,
     WThreads,
@@ -301,7 +303,8 @@ pub enum FieldId {
 /// Cohere Transcribe 2.0 / 2.0 Nano supports `auto` plus the 14 supported languages.
 const CO_LANG_CHOICES: &[&str] = crate::config::COHERE_LANGUAGE_CHOICES;
 
-const MODE_CHOICES: &[&str] = &["local", "remote", "cli"];
+const MODE_CHOICES: &[&str] = &["local", "remote", "cli", "ctranslate2"];
+const CT2_COMPUTE_CHOICES: &[&str] = &["auto", "int8", "float32"];
 
 /// The Whisper modes the picker cycles through. `cli` needs a whisper-cli
 /// binary no package installs, and cycling left from `local` used to wrap
@@ -316,6 +319,9 @@ fn mode_choices(current: &str, cli_available: bool) -> Vec<&'static str> {
         .iter()
         .copied()
         .filter(|m| *m != "cli" || cli_available || current == "cli")
+        .filter(|m| {
+            *m != "ctranslate2" || cfg!(feature = "ctranslate2") || current == "ctranslate2"
+        })
         .collect()
 }
 
@@ -466,6 +472,11 @@ fn rows_for_engine_with_mode(engine: &str, whisper_mode: &str) -> Vec<FieldId> {
                 FieldId::ModelFamily,
                 FieldId::WModel,
                 FieldId::WMode,
+            ]);
+            if whisper_mode == "ctranslate2" {
+                rows.push(FieldId::WCtranslate2ComputeType);
+            }
+            rows.extend_from_slice(&[
                 FieldId::WLanguage,
                 FieldId::WTranslate,
                 FieldId::WThreads,
@@ -618,6 +629,7 @@ impl EngineState {
             w_mode: ed
                 .get_string("whisper", "mode")
                 .unwrap_or_else(|| "local".to_string()),
+            w_ctranslate2_compute_type: ed.get_string("whisper", "ctranslate2_compute_type"),
             w_cli_path: ed.get_string("whisper", "whisper_cli_path"),
             w_language: ed
                 .get_string("whisper", "language")
@@ -910,6 +922,22 @@ impl EngineState {
     }
 
     fn save_to_editor(&mut self, ed: &mut ConfigEditor) -> Action {
+        if self.engine == "whisper" && self.fields.w_mode == "ctranslate2" {
+            let mut candidate = ed.candidate_config().map(|c| c.whisper).unwrap_or_default();
+            candidate.mode = Some(crate::config::WhisperMode::Ctranslate2);
+            candidate.model = self.fields.w_model.clone();
+            candidate.threads = self.fields.w_threads.and_then(|n| usize::try_from(n).ok());
+            candidate.ctranslate2_compute_type = self.fields.w_ctranslate2_compute_type.clone();
+            candidate.flash_attention = self.fields.w_flash_attention;
+            candidate.gpu_isolation = self.fields.w_gpu_isolation;
+            if let Err(message) = crate::model_selection::validate_ctranslate2_config(&candidate) {
+                self.feedback = Some(Feedback {
+                    level: FeedbackLevel::Err,
+                    message,
+                });
+                return Action::None;
+            }
+        }
         if let Some(model) = active_model_for_engine(&self.engine, &self.fields) {
             if matches!(self.engine.as_str(), "parakeet" | "cohere") {
                 let ready = crate::model_selection::validate_mode(
@@ -952,6 +980,10 @@ impl EngineState {
         // Whisper — always written; voxtype assumes a Whisper config exists.
         ed.set_string("whisper", "model", &f.w_model);
         ed.set_string("whisper", "mode", &f.w_mode);
+        match f.w_ctranslate2_compute_type.as_deref() {
+            Some(v) if !v.is_empty() => ed.set_string("whisper", "ctranslate2_compute_type", v),
+            _ => ed.unset("whisper", "ctranslate2_compute_type"),
+        }
         ed.set_string("whisper", "language", &f.w_language);
         ed.set_bool("whisper", "translate", f.w_translate);
         match f.w_threads {
@@ -1133,10 +1165,14 @@ impl EngineState {
                     self.fields.ta_section_existed = true;
                 }
                 let active_model = active_model_for_engine(&self.engine, &self.fields);
-                let download_needed = active_model
-                    .as_deref()
-                    .map(|m| !model_present_on_disk(&self.engine, m))
-                    .unwrap_or(false);
+                // CTranslate2 weights are explicitly provisioned directories;
+                // the Whisper download catalog contains incompatible GGML files.
+                let download_needed = !(self.engine == "whisper"
+                    && self.fields.w_mode == "ctranslate2")
+                    && active_model
+                        .as_deref()
+                        .map(|m| !model_present_on_disk(&self.engine, m))
+                        .unwrap_or(false);
 
                 let next_action = match (download_needed, active_model.clone()) {
                     (true, Some(model)) => Action::DownloadModel {
@@ -1255,10 +1291,13 @@ impl EngineState {
 
     fn start_edit_if_text_field(&mut self) -> bool {
         let field = self.current_field();
-        if !Self::is_text_field(field) {
+        if !Self::is_text_field(field)
+            && !(field == FieldId::WModel && self.fields.w_mode == "ctranslate2")
+        {
             return false;
         }
         let initial = match field {
+            FieldId::WModel => self.fields.w_model.clone(),
             FieldId::WPrompt => self.fields.w_initial_prompt.clone().unwrap_or_default(),
             FieldId::WRemoteEndpoint => self.fields.w_remote_endpoint.clone().unwrap_or_default(),
             FieldId::WRemoteApiKey => self.fields.w_remote_api_key.clone().unwrap_or_default(),
@@ -1296,6 +1335,7 @@ impl EngineState {
             Some(buffer.clone())
         };
         match field {
+            FieldId::WModel => self.fields.w_model = buffer,
             FieldId::WPrompt => self.fields.w_initial_prompt = opt,
             FieldId::WRemoteEndpoint => self.fields.w_remote_endpoint = opt,
             FieldId::WRemoteApiKey => self.fields.w_remote_api_key = opt,
@@ -1479,6 +1519,13 @@ impl EngineState {
                 let cli =
                     crate::transcribe::cli::find_whisper_cli(f.w_cli_path.as_deref()).is_some();
                 f.w_mode = cycle_str(&mode_choices(&f.w_mode, cli), &f.w_mode, delta);
+                let max = self.rows().len().saturating_sub(1);
+                self.cursor = self.cursor.min(max);
+            }
+            FieldId::WCtranslate2ComputeType => {
+                let current = f.w_ctranslate2_compute_type.as_deref().unwrap_or("auto");
+                let next = cycle_str(CT2_COMPUTE_CHOICES, current, delta);
+                f.w_ctranslate2_compute_type = (next != "auto").then_some(next);
             }
             FieldId::WLanguage => f.w_language = cycle_str(LANG_CHOICES, &f.w_language, delta),
             FieldId::WTranslate => f.w_translate = !f.w_translate,
@@ -1844,6 +1891,7 @@ fn field_key(fid: FieldId) -> Option<&'static str> {
         | FieldId::RetiredModel => return None,
         FieldId::WModel => "whisper.model",
         FieldId::WMode => "whisper.mode",
+        FieldId::WCtranslate2ComputeType => "whisper.ctranslate2_compute_type",
         FieldId::WLanguage => "whisper.language",
         FieldId::WTranslate => "whisper.translate",
         FieldId::WThreads => "whisper.threads",
@@ -1927,8 +1975,16 @@ fn field_value(state: &EngineState, fid: FieldId) -> String {
         FieldId::ModelFamily => family_label(state.model_family_filter).to_string(),
         FieldId::RetiredModel => "Select a 2.0 GGUF model".to_string(),
 
-        FieldId::WModel => f.w_model.clone(),
+        FieldId::WModel => match state.editing.as_ref() {
+            Some(e) if e.field == FieldId::WModel => e.input.caret_string(),
+            _ => f.w_model.clone(),
+        },
         FieldId::WMode => capitalize_mode(&f.w_mode),
+        FieldId::WCtranslate2ComputeType => f
+            .w_ctranslate2_compute_type
+            .as_deref()
+            .unwrap_or("auto")
+            .to_string(),
         FieldId::WLanguage => language_name(&f.w_language),
         FieldId::WTranslate => yesno(f.w_translate),
         FieldId::WThreads => f
@@ -2515,7 +2571,18 @@ fn field_guidance(state: &EngineState) -> Vec<Line<'_>> {
             lines
         }
 
+        FieldId::WModel if f.w_mode == "ctranslate2" => vec![
+            heading("CTranslate2 · model directory"),
+            Line::from("Enter an absolute path to local CTranslate2 Whisper weights."),
+            Line::from("Requires model.bin, config.json, tokenizer.json and model vocabulary files."),
+            Line::from("whisper.cpp .bin weights are incompatible. Models are provisioned separately."),
+        ],
         FieldId::WModel => model_guidance(state, &f.w_model, false),
+        FieldId::WCtranslate2ComputeType => vec![
+            heading("Whisper · CTranslate2 precision"),
+            Line::from("Select CPU compute precision for native CTranslate2 inference."),
+            Line::from("Choices: auto, default, int8, int8_float32, float32."),
+        ],
         FieldId::PkModel => model_guidance(state, &f.pk_model, false),
         FieldId::CoModel => model_guidance(state, &f.co_model, false),
         FieldId::GgModel => model_guidance(state, &f.gg_model, true),
@@ -3671,15 +3738,111 @@ mod tests {
     /// needs a binary nothing installs.
     #[test]
     fn whisper_mode_offers_cli_only_when_it_can_run() {
-        assert_eq!(mode_choices("local", false), ["local", "remote"]);
+        let offered = |current, cli| {
+            mode_choices(current, cli)
+                .into_iter()
+                .filter(|m| *m != "ctranslate2")
+                .collect::<Vec<_>>()
+        };
         assert_eq!(
-            cycle_str(&mode_choices("local", false), "local", -1),
-            "remote"
+            mode_choices("local", false).contains(&"ctranslate2"),
+            cfg!(feature = "ctranslate2")
         );
-        assert_eq!(mode_choices("local", true), ["local", "remote", "cli"]);
+        assert!(mode_choices("ctranslate2", false).contains(&"ctranslate2"));
+        assert_eq!(offered("local", false), ["local", "remote"]);
+        assert_eq!(cycle_str(&offered("local", false), "local", -1), "remote");
+        assert_eq!(offered("local", true), ["local", "remote", "cli"]);
         // Already on cli: still shown, so the row can display and leave it.
-        assert_eq!(mode_choices("cli", false), ["local", "remote", "cli"]);
-        assert_eq!(cycle_str(&mode_choices("cli", false), "cli", 1), "local");
+        assert_eq!(offered("cli", false), ["local", "remote", "cli"]);
+        assert_eq!(cycle_str(&offered("cli", false), "cli", 1), "local");
+    }
+
+    #[test]
+    #[cfg(feature = "ctranslate2")]
+    fn ctranslate2_directory_can_be_edited_and_saved_without_ggml_download() {
+        let directory = tempfile::tempdir().unwrap();
+        let model = directory.path().join("ct2-model");
+        std::fs::create_dir(&model).unwrap();
+        for name in [
+            "model.bin",
+            "config.json",
+            "tokenizer.json",
+            "vocabulary.txt",
+        ] {
+            std::fs::write(model.join(name), b"fixture").unwrap();
+        }
+        let mut editor =
+            ConfigEditor::load_from_path(directory.path().join("config.toml")).unwrap();
+        let mut state = EngineState::from_editor(&editor);
+        state.fields.w_mode = "ctranslate2".into();
+        assert!(state.rows().contains(&FieldId::WCtranslate2ComputeType));
+        state.cursor = state
+            .rows()
+            .iter()
+            .position(|field| *field == FieldId::WModel)
+            .unwrap();
+        // Cycling WModel in ctranslate2 mode opens inline editing without dirtying until commit.
+        state.cycle(1);
+        assert!(state.editing.is_some());
+        assert!(!state.dirty_since_load);
+        let (_, display) = field_label_value(&state, FieldId::WModel);
+        assert_eq!(
+            display,
+            state.editing.as_ref().unwrap().input.caret_string()
+        );
+
+        state.commit_text_edit(FieldId::WModel, model.to_str().unwrap().into());
+
+        // Cycle compute type to int8 and save.
+        state.cursor = state
+            .rows()
+            .iter()
+            .position(|field| *field == FieldId::WCtranslate2ComputeType)
+            .unwrap();
+        state.cycle(1);
+        assert_eq!(
+            state.fields.w_ctranslate2_compute_type.as_deref(),
+            Some("int8")
+        );
+
+        assert!(matches!(state.save_to_editor(&mut editor), Action::None));
+        assert_eq!(
+            editor.get_string("whisper", "model").as_deref(),
+            Some(model.to_str().unwrap())
+        );
+        assert_eq!(
+            editor
+                .get_string("whisper", "ctranslate2_compute_type")
+                .as_deref(),
+            Some("int8")
+        );
+        assert!(matches!(
+            state.feedback.as_ref().unwrap().level,
+            FeedbackLevel::Ok
+        ));
+
+        // Incompatible Whisper flags are rejected on save.
+        state.fields.w_flash_attention = true;
+        assert!(matches!(state.save_to_editor(&mut editor), Action::None));
+        assert!(matches!(
+            state.feedback.as_ref().unwrap().level,
+            FeedbackLevel::Err
+        ));
+        state.fields.w_flash_attention = false;
+        state.fields.w_gpu_isolation = true;
+        assert!(matches!(state.save_to_editor(&mut editor), Action::None));
+        assert!(matches!(
+            state.feedback.as_ref().unwrap().level,
+            FeedbackLevel::Err
+        ));
+    }
+
+    #[test]
+    fn ctranslate2_compute_type_row_only_appears_in_ctranslate2_mode() {
+        assert!(!rows_for_engine_with_mode("whisper", "local")
+            .contains(&FieldId::WCtranslate2ComputeType));
+        assert!(rows_for_engine_with_mode("whisper", "ctranslate2")
+            .contains(&FieldId::WCtranslate2ComputeType));
     }
 
     #[test]

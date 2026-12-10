@@ -4780,3 +4780,10 @@ graphical settings views.
   language atomically, preserves comments and unrelated settings, defers daemon
   restarts during active dictation or meetings, and stores an undo snapshot in
   `$XDG_STATE_HOME/voxtype/advisor.json` that survives restarts.
+
+## Native CTranslate2 Whisper
+
+An optional CPU backend runs CTranslate2 directly without Python. Build with
+`--features ctranslate2`, select `[whisper] mode = "ctranslate2"`, and set
+`model` to an absolute CTranslate2 model directory. Existing whisper.cpp `.bin`
+weights are incompatible. See [setup, supported settings and recovery](CTRANSLATE2.md).
