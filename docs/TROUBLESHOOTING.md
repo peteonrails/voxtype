@@ -2784,3 +2784,10 @@ We want to hear from you! Voxtype is a young project and your feedback helps mak
 
 - **Something not working?** If Voxtype doesn't install cleanly, doesn't work on your system, or is buggy in any way, please [open an issue](https://github.com/peteonrails/voxtype/issues). I actively monitor and respond to issues.
 - **Like Voxtype?** I don't accept donations, but if you find it useful, a star on the [GitHub repository](https://github.com/peteonrails/voxtype) would mean a lot!
+
+## Native CTranslate2 Whisper
+
+An optional CPU backend runs CTranslate2 directly without Python. Build with
+`--features ctranslate2`, select `[whisper] mode = "ctranslate2"`, and set
+`model` to an absolute CTranslate2 model directory. Existing whisper.cpp `.bin`
+weights are incompatible. See [setup, supported settings and recovery](CTRANSLATE2.md).

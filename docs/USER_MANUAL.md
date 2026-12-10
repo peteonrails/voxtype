@@ -3602,3 +3602,10 @@ leaves configuration unchanged. Restart separately when ready to apply it.
 Other engine catalogs remain browsable, but this local hotfix only adds
 cross-engine activation for generic GGUF. Existing configured-engine Use and
 terminal configuration retain their RC2 behavior.
+
+## Native CTranslate2 Whisper
+
+An optional CPU backend runs CTranslate2 directly without Python. Build with
+`--features ctranslate2`, select `[whisper] mode = "ctranslate2"`, and set
+`model` to an absolute CTranslate2 model directory. Existing whisper.cpp `.bin`
+weights are incompatible. See [setup, supported settings and recovery](CTRANSLATE2.md).

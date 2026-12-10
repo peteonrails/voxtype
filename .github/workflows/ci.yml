@@ -102,6 +102,12 @@ jobs:
           --features parakeet,moonshine,sensevoice,paraformer,dolphin,omnilingual,cohere,ml-diarization
           -- -D warnings
 
+      - name: cargo clippy (native CTranslate2)
+        run: cargo clippy --all-targets --no-deps --features ctranslate2 -- -D warnings
+
+      - name: cargo test (native CTranslate2)
+        run: cargo test --lib --features ctranslate2 -- ctranslate2 config::whisper:: config::schema:: config_set:: model_catalog:: model_manager:: model_selection:: setup::doctor:: failure_notice:: tui::engine::
+
       - name: cargo clippy (native OSD)
         run: cargo clippy --all-targets --no-deps --features osd-native -- -D warnings
 

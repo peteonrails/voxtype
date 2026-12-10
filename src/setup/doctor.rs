@@ -203,8 +203,58 @@ pub fn engine_model_check(config: &Config, models_dir: &Path, soniox_env_key: bo
         };
     }
 
+    if engine == TranscriptionEngine::Whisper
+        && config.whisper.effective_mode() == WhisperMode::Ctranslate2
+    {
+        return ctranslate2_model_check(
+            ID,
+            "whisper.model",
+            &config.whisper,
+            &config.whisper.model,
+            Severity::Error,
+            true,
+        );
+    }
     let model = config.model_name();
     model_presence_check(ID, name, model, models_dir, Severity::Error)
+}
+
+fn ctranslate2_model_check(
+    id: &'static str,
+    field: &str,
+    whisper: &crate::config::WhisperConfig,
+    model: &str,
+    severity: Severity,
+    check_options: bool,
+) -> Check {
+    let fail = |message: String, fix: String| match severity {
+        Severity::Error => Check::error(id, message, fix),
+        _ => Check::warn(id, message, fix),
+    };
+    if !cfg!(feature = "ctranslate2") {
+        return fail(
+            "CTranslate2 is not compiled into this binary".to_string(),
+            "Build with --features ctranslate2, or set whisper.mode = \"local\"".to_string(),
+        );
+    }
+    if let Err(message) = crate::model_selection::ctranslate2_model_path_for(field, model) {
+        return fail(
+            message,
+            format!(
+                "Provision CTranslate2 weights and set {field} to their absolute directory; GGML .bin models are incompatible"
+            ),
+        );
+    }
+    if check_options {
+        if let Err(message) = crate::model_selection::validate_ctranslate2_options(whisper) {
+            return fail(
+                message,
+                "Disable incompatible whisper.cpp options in [whisper], or set whisper.mode = \"local\""
+                    .to_string(),
+            );
+        }
+    }
+    Check::ok(id, format!("CTranslate2 model directory: {model}"))
 }
 
 /// One model's presence, shared by the primary and secondary model checks.
@@ -265,6 +315,16 @@ pub fn secondary_model_check(config: &Config, models_dir: &Path) -> Option<Check
         return None;
     }
     let model = config.whisper.secondary_model.as_deref()?;
+    if config.whisper.effective_mode() == WhisperMode::Ctranslate2 {
+        return Some(ctranslate2_model_check(
+            "transcription.secondary_model",
+            "whisper.secondary_model",
+            &config.whisper,
+            model,
+            Severity::Warn,
+            false,
+        ));
+    }
     Some(model_presence_check(
         "transcription.secondary_model",
         "whisper",
@@ -1721,6 +1781,47 @@ mod tests {
 
         config.engine = TranscriptionEngine::Parakeet;
         assert!(whisper_cli_check(&config, Some("x".into())).is_none());
+    }
+
+    #[test]
+    fn ctranslate2_checks_weights_options_and_secondary_severity() {
+        let dir = tempfile::tempdir().unwrap();
+        let model_dir = dir.path().join("ct2");
+        std::fs::create_dir(&model_dir).unwrap();
+        for name in [
+            "model.bin",
+            "config.json",
+            "tokenizer.json",
+            "vocabulary.txt",
+        ] {
+            std::fs::write(model_dir.join(name), b"fixture").unwrap();
+        }
+        let mut config = Config::default();
+        config.whisper.mode = Some(WhisperMode::Ctranslate2);
+        config.whisper.model = model_dir.to_string_lossy().into_owned();
+        config.whisper.secondary_model = Some("base.en".into());
+
+        let primary = engine_model_check(&config, dir.path(), false);
+        let secondary = secondary_model_check(&config, dir.path()).unwrap();
+        if cfg!(feature = "ctranslate2") {
+            assert_eq!(primary.severity, Severity::Ok);
+            assert_eq!(secondary.severity, Severity::Warn);
+            assert!(secondary.message.contains("whisper.secondary_model"));
+
+            config.whisper.gpu_isolation = true;
+            let bad_opt = engine_model_check(&config, dir.path(), false);
+            assert_eq!(bad_opt.severity, Severity::Error);
+            assert!(bad_opt.message.contains("CPU batch"));
+
+            config.whisper.gpu_isolation = false;
+            config.whisper.model = "base.en".into();
+            let bad_path = engine_model_check(&config, dir.path(), false);
+            assert_eq!(bad_path.severity, Severity::Error);
+            assert!(bad_path.message.contains("whisper.model"));
+        } else {
+            assert_eq!(primary.severity, Severity::Error);
+            assert_eq!(secondary.severity, Severity::Warn);
+        }
     }
 
     #[test]

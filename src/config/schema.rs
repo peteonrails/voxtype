@@ -202,6 +202,7 @@ pub fn feature_compiled(feature: &str) -> bool {
         "cohere" => cfg!(any(feature = "cohere", feature = "cohere-gguf")),
         "gguf" => cfg!(feature = "gguf"),
         "openvino" => cfg!(feature = "openvino-whisper"),
+        "ctranslate2" => cfg!(feature = "ctranslate2"),
         _ => false,
     }
 }
@@ -217,7 +218,7 @@ pub fn feature_compiled(feature: &str) -> bool {
 /// offers today.
 const ENGINE_CHOICES: &[&str] = crate::config_set::ENGINE_NAMES;
 
-const WHISPER_MODE_CHOICES: &[&str] = &["local", "remote", "cli"];
+const WHISPER_MODE_CHOICES: &[&str] = &["local", "remote", "cli", "ctranslate2"];
 const WHISPER_LANG_CHOICES: &[&str] = &[
     "auto", "en", "fr", "de", "it", "es", "pt", "nl", "pl", "zh", "ja", "ko", "ru", "ar",
 ];
@@ -353,7 +354,7 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         KeyType::DynamicEnum { source: "models" },
         "Engine",
         "Model",
-        "Whisper model name (tiny, base.en, large-v3-turbo, ...) or an absolute path to a .bin file.",
+        "Whisper model name or absolute .bin path; mode=ctranslate2 requires an absolute CTranslate2 model directory.",
     )
     .for_engine("whisper"),
     // Paired with `hotkey.model_modifier`: the modifier picks this model for
@@ -372,13 +373,24 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
     )
     .for_engine("whisper"),
     spec(
+        "whisper.ctranslate2_compute_type",
+        "whisper",
+        "ctranslate2_compute_type",
+        closed(&["auto", "int8", "float32"]),
+        "Engine",
+        "CTranslate2 precision",
+        "CPU computation precision for native CTranslate2. Requires a ctranslate2 build. Unset uses auto.",
+    )
+    .for_engine("whisper")
+    .gated("ctranslate2"),
+    spec(
         "whisper.mode",
         "whisper",
         "mode",
         closed(WHISPER_MODE_CHOICES),
         "Engine",
         "Mode",
-        "How whisper runs: in-process (local), against an OpenAI-compatible API (remote), or via the whisper-cli subprocess (cli).",
+        "How whisper runs: in-process (local), against an OpenAI-compatible API (remote), via the whisper-cli subprocess (cli), or native CTranslate2 CPU inference (ctranslate2).",
     )
     .for_engine("whisper"),
     spec(
@@ -3352,6 +3364,9 @@ pub fn resolve(key: &str, cfg: &Config) -> Option<Json> {
         "engine" => json!(cfg.engine.name()),
 
         "whisper.model" => json!(cfg.whisper.model),
+        "whisper.ctranslate2_compute_type" => {
+            opt_str(cfg.whisper.ctranslate2_compute_type.as_ref())
+        }
         "whisper.secondary_model" => opt_str(cfg.whisper.secondary_model.as_ref()),
         "whisper.mode" => {
             let mode = cfg.whisper.mode.or(cfg.whisper.backend).unwrap_or_default();
@@ -3792,6 +3807,12 @@ pub fn key_notice(spec: &KeySpec, cfg: &Config) -> Option<String> {
     match spec.key {
         "text.lard_disfluency" => crate::setup::lard::problem(cfg).map(|p| p.summary()),
         "text.language" => cfg.text_language_conflict(),
+        "whisper.mode"
+            if cfg.engine == crate::config::TranscriptionEngine::Whisper
+                && cfg.whisper.effective_mode() == crate::config::WhisperMode::Ctranslate2 =>
+        {
+            crate::model_selection::validate_ctranslate2_config(&cfg.whisper).err()
+        }
         _ => None,
     }
 }
@@ -3811,7 +3832,19 @@ fn key_json(spec: &KeySpec, cfg: &Config, editor: &ConfigEditor) -> Json {
             o.insert("max".into(), json!(max));
         }
         KeyType::Enum { choices, open } => {
-            o.insert("choices".into(), json!(choices));
+            if spec.key == "whisper.mode"
+                && !cfg!(feature = "ctranslate2")
+                && cfg.whisper.effective_mode() != crate::config::WhisperMode::Ctranslate2
+            {
+                let filtered: Vec<&str> = choices
+                    .iter()
+                    .copied()
+                    .filter(|c| *c != "ctranslate2")
+                    .collect();
+                o.insert("choices".into(), json!(filtered));
+            } else {
+                o.insert("choices".into(), json!(choices));
+            }
             if open {
                 o.insert("open".into(), json!(true));
             }
@@ -4380,8 +4413,11 @@ mod tests {
     fn onnx_engine_keys_are_feature_gated() {
         for s in CONFIG_KEYS {
             let Some(engine) = s.engine else { continue };
-            // Whisper and the Soniox cloud client are always compiled in.
-            if engine == "whisper" || engine == "soniox" {
+            // Whisper and the Soniox cloud client are always compiled in,
+            // except the optional CTranslate2 Whisper compute type.
+            if s.key == "whisper.ctranslate2_compute_type" {
+                assert_eq!(s.requires_feature, Some("ctranslate2"));
+            } else if engine == "whisper" || engine == "soniox" {
                 assert!(
                     s.requires_feature.is_none(),
                     "{} should not be feature-gated; {} is always compiled in",
@@ -4756,5 +4792,50 @@ mod tests {
             missing.is_empty(),
             "config fields with no schema key: {missing:?}"
         );
+    }
+
+    #[test]
+    fn ctranslate2_schema_gating_and_notices_reflect_compiled_feature() {
+        let (_dir, path) = temp_config();
+        let ed = ConfigEditor::load_from_path(path.clone()).unwrap();
+        let cfg = load_config(Some(&path)).unwrap();
+        let doc = schema_json(&cfg, &path, &ed);
+        let keys = doc["keys"].as_array().unwrap();
+
+        let compute_type = keys
+            .iter()
+            .find(|k| k["key"] == json!("whisper.ctranslate2_compute_type"))
+            .unwrap();
+        assert_eq!(
+            compute_type["compiled"],
+            json!(cfg!(feature = "ctranslate2"))
+        );
+
+        let mode_entry = keys
+            .iter()
+            .find(|k| k["key"] == json!("whisper.mode"))
+            .unwrap();
+        let choices = mode_entry["choices"].as_array().unwrap();
+        assert_eq!(
+            choices.iter().any(|c| c == "ctranslate2"),
+            cfg!(feature = "ctranslate2")
+        );
+        assert!(mode_entry.get("notice").is_none());
+
+        let mut ct2_cfg = cfg.clone();
+        ct2_cfg.whisper.mode = Some(crate::config::WhisperMode::Ctranslate2);
+        let doc_ct2 = schema_json(&ct2_cfg, &path, &ed);
+        let mode_ct2 = doc_ct2["keys"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|k| k["key"] == json!("whisper.mode"))
+            .unwrap();
+        assert!(mode_ct2["choices"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| c == "ctranslate2"));
+        assert!(mode_ct2.get("notice").and_then(|v| v.as_str()).is_some());
     }
 }

@@ -15,6 +15,8 @@
 //! - Optionally OpenVINO Whisper for Intel NPU/CPU/GPU (when `openvino-whisper` feature is enabled)
 
 pub mod cli;
+#[cfg(feature = "ctranslate2")]
+pub mod ctranslate2;
 pub mod lines;
 mod metadata;
 pub use metadata::RuntimeMetadata;
@@ -573,6 +575,16 @@ pub fn create_transcriber_with_config_path(
         WhisperMode::Remote => {
             tracing::info!("Using remote whisper transcription mode");
             Ok(Box::new(remote::RemoteTranscriber::new(config)?))
+        }
+        WhisperMode::Ctranslate2 => {
+            #[cfg(feature = "ctranslate2")]
+            {
+                Ok(Box::new(ctranslate2::Ctranslate2Transcriber::new(config)?))
+            }
+            #[cfg(not(feature = "ctranslate2"))]
+            {
+                Err(TranscribeError::InitFailed("CTranslate2 is not compiled into this binary. Build with --features ctranslate2, or set whisper.mode = \"local\".".into()))
+            }
         }
         WhisperMode::Cli => {
             tracing::info!("Using whisper-cli subprocess backend");

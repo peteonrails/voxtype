@@ -105,6 +105,8 @@ tokenizers = { version = "0.20", optional = true, default-features = false, feat
 # processing; grammars are compiled in, so no runtime data files.
 text-processing-rs = { version = "0.2", optional = true }
 rustfft = { version = "6", optional = true }
+# Native CTranslate2 bindings; no Python runtime or network model loading.
+ct2rs-sys = { version = "=0.11.5", optional = true, default-features = false, features = ["ruy"] }
 
 # OpenVINO GenAI backend (Intel NPU/CPU/GPU via OpenVINO GenAI WhisperPipeline)
 # `runtime-linking` loads libopenvino_genai.so at runtime via openvino-finder.
@@ -189,6 +191,7 @@ zbus = { version = "4", default-features = false, features = ["tokio"] }
 nix = { version = "0.29", features = ["signal", "process", "user"] }
 
 [features]
+ctranslate2 = ["dep:ct2rs-sys", "dep:rustfft", "dep:tokenizers"]
 default = ["itn"]
 # OSD frontends. Each binary is gated on its own feature so users can
 # build only the rendering stack they need. Real GUI deps land in

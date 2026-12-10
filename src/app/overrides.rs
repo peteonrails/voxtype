@@ -130,15 +130,19 @@ pub(crate) fn apply_cli_overrides(config: &mut config::Config, cli: &Cli) -> Opt
     if let Some(delay) = cli.restore_clipboard_delay_ms {
         config.output.restore_clipboard_delay_ms = delay;
     }
+    if let Some(ref precision) = cli.ctranslate2_compute_type {
+        config.whisper.ctranslate2_compute_type = Some(precision.clone());
+    }
     // Model admission must see the mode selected for this invocation.
     if let Some(ref mode) = cli.whisper_mode {
         match mode.to_lowercase().as_str() {
             "local" => config.whisper.mode = Some(config::WhisperMode::Local),
             "remote" => config.whisper.mode = Some(config::WhisperMode::Remote),
             "cli" => config.whisper.mode = Some(config::WhisperMode::Cli),
+            "ctranslate2" => config.whisper.mode = Some(config::WhisperMode::Ctranslate2),
             _ => {
                 eprintln!(
-                    "Error: Invalid whisper mode '{}'. Valid options: local, remote, cli",
+                    "Error: Invalid whisper mode '{}'. Valid options: local, remote, cli, ctranslate2",
                     mode
                 );
                 std::process::exit(1);
@@ -167,6 +171,10 @@ pub(crate) fn apply_cli_overrides(config: &mut config::Config, cli: &Cli) -> Opt
             config.whisper.model = model.clone();
         } else if let Some((engine, resolved)) = other_engine {
             config.set_model_for(engine, &resolved);
+        } else if config.whisper.effective_mode() == config::WhisperMode::Ctranslate2 {
+            // CTranslate2 uses explicitly provisioned directories, which are
+            // deliberately absent from the whisper.cpp download catalog.
+            config.whisper.model = model.clone();
         } else if matches!(cli.command, Some(voxtype::Commands::Record { .. })) {
             // `record` forwards the name to the daemon, which rejects an unknown
             // one with its own error; a "using default" warning would contradict it.
@@ -580,5 +588,45 @@ fn apply_llm_overrides(config: &mut config::Config, cli: &Cli) {
     }
     if let Some(file) = &cli.summary_openai_api_key_file {
         summary.openai_api_key_file = Some(file.clone());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::Parser;
+
+    #[test]
+    fn ctranslate2_flags_and_cross_engine_model_override_work() {
+        let mut config = config::Config::default();
+        let cli = Cli::parse_from([
+            "voxtype",
+            "--whisper-mode",
+            "ctranslate2",
+            "--model",
+            "/abs/ct2-dir",
+            "--ctranslate2-compute-type",
+            "int8",
+        ]);
+        apply_cli_overrides(&mut config, &cli);
+        assert_eq!(config.whisper.mode, Some(config::WhisperMode::Ctranslate2));
+        assert_eq!(config.whisper.model, "/abs/ct2-dir");
+        assert_eq!(
+            config.whisper.ctranslate2_compute_type.as_deref(),
+            Some("int8")
+        );
+
+        // With whisper.mode = ctranslate2 configured, another engine's catalog
+        // model still selects that engine rather than setting whisper.model.
+        let mut cross_config = config::Config::default();
+        cross_config.whisper.mode = Some(config::WhisperMode::Ctranslate2);
+        let cli = Cli::parse_from(["voxtype", "--model", "parakeet-tdt-0.6b-v3"]);
+        apply_cli_overrides(&mut cross_config, &cli);
+        assert_eq!(cross_config.engine, config::TranscriptionEngine::Parakeet);
+        assert_eq!(
+            cross_config.parakeet.as_ref().unwrap().model,
+            "parakeet-tdt-0.6b-v3"
+        );
+        assert_eq!(cross_config.whisper.model, "base.en");
     }
 }
