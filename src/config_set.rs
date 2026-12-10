@@ -295,18 +295,23 @@ fn select_model_in(
             hint: hint.to_string(),
         });
     }
-    crate::model_selection::validate_ready_in(engine, model, models_dir)
-        .and_then(|()| {
-            if matches!(engine, "gguf" | "parakeet" | "cohere") {
-                Ok(())
-            } else {
-                crate::model_selection::validate_installed_in(engine, model, models_dir)
-            }
-        })
-        .and_then(|()| crate::model_selection::validate_worker(engine, model))
-        .map_err(ConfigSetError::IncompatibleModel)?;
-
     let mut editor = ConfigEditor::load_from_path(path)?;
+    let existing = editor.candidate_config()?;
+    let ctranslate2 = engine == "whisper"
+        && existing.whisper.effective_mode() == crate::config::WhisperMode::Ctranslate2;
+    if !ctranslate2 {
+        crate::model_selection::validate_ready_in(engine, model, models_dir)
+            .and_then(|()| {
+                if matches!(engine, "gguf" | "parakeet" | "cohere") {
+                    Ok(())
+                } else {
+                    crate::model_selection::validate_installed_in(engine, model, models_dir)
+                }
+            })
+            .and_then(|()| crate::model_selection::validate_worker(engine, model))
+            .map_err(ConfigSetError::IncompatibleModel)?;
+    }
+
     editor.set_string(engine, "model", model);
     if let Some(language) = language {
         editor.set_string("gguf", "language", language);
@@ -1951,6 +1956,47 @@ type_delay_ms = 5
                 "{engine}: {message}"
             );
             assert_eq!(fs::read_to_string(&path).unwrap(), PARAKEET_CONFIG);
+        }
+    }
+
+    #[test]
+    fn select_model_ctranslate2_validates_directory_atomically() {
+        let original = "engine = \"whisper\"\n[whisper]\nmode = \"ctranslate2\"\nmodel = \"old\"\n";
+        let (_dir, path) = temp_config(original);
+        let models = tempfile::tempdir().unwrap();
+        let model = models.path().join("ct2");
+        fs::create_dir(&model).unwrap();
+        for file in [
+            "model.bin",
+            "config.json",
+            "tokenizer.json",
+            "vocabulary.txt",
+        ] {
+            fs::write(model.join(file), b"fixture").unwrap();
+        }
+        let name = model.to_str().unwrap();
+        if cfg!(feature = "ctranslate2") {
+            select_model_in(path.clone(), "whisper", name, None, models.path()).unwrap();
+            let selected = reload(&path);
+            assert_eq!(selected.whisper.model, name);
+            assert_eq!(
+                selected.whisper.effective_mode(),
+                crate::config::WhisperMode::Ctranslate2
+            );
+            let before = fs::read_to_string(&path).unwrap();
+            fs::remove_file(model.join("tokenizer.json")).unwrap();
+            let error =
+                select_model_in(path.clone(), "whisper", name, None, models.path()).unwrap_err();
+            assert!(error.to_string().contains("tokenizer.json"), "{error}");
+            assert_eq!(fs::read_to_string(&path).unwrap(), before);
+        } else {
+            let error =
+                select_model_in(path.clone(), "whisper", name, None, models.path()).unwrap_err();
+            assert!(
+                error.to_string().contains("--features ctranslate2"),
+                "{error}"
+            );
+            assert_eq!(fs::read_to_string(&path).unwrap(), original);
         }
     }
 
