@@ -33,12 +33,26 @@ enum Health {
 
 struct Worker {
     child: Child,
-    stdin: ChildStdin,
+    stdin: Option<ChildStdin>,
     stdout: BufReader<ChildStdout>,
 }
 
+const WORKER_GRACEFUL_SHUTDOWN: std::time::Duration = std::time::Duration::from_secs(2);
+
 impl Drop for Worker {
     fn drop(&mut self) {
+        // Close stdin first so the worker observes EOF and drops its native
+        // backend cleanly (releasing GPU/NPU sessions and FastRPC/Vulkan
+        // mappings) before falling back to SIGKILL if it wedges.
+        drop(self.stdin.take());
+        let deadline = std::time::Instant::now() + WORKER_GRACEFUL_SHUTDOWN;
+        loop {
+            match self.child.try_wait() {
+                Ok(Some(_)) | Err(_) => return,
+                Ok(None) if std::time::Instant::now() >= deadline => break,
+                Ok(None) => std::thread::sleep(std::time::Duration::from_millis(10)),
+            }
+        }
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
@@ -169,7 +183,7 @@ impl GgufSubprocessTranscriber {
             self.publish_acceleration(child.id());
             return Ok(Worker {
                 child,
-                stdin,
+                stdin: Some(stdin),
                 stdout,
             });
         }
@@ -226,11 +240,16 @@ impl GgufSubprocessTranscriber {
             )))
         };
         let bytes: Vec<u8> = samples.iter().flat_map(|s| s.to_le_bytes()).collect();
-        worker
-            .stdin
+        let stdin = worker.stdin.as_mut().ok_or_else(|| {
+            broken(TranscribeError::InferenceFailed(format!(
+                "{} GGUF worker stdin closed",
+                self.name
+            )))
+        })?;
+        stdin
             .write_all(&(samples.len() as u32).to_le_bytes())
-            .and_then(|()| worker.stdin.write_all(&bytes))
-            .and_then(|()| worker.stdin.flush())
+            .and_then(|()| stdin.write_all(&bytes))
+            .and_then(|()| stdin.flush())
             .map_err(pipe)?;
 
         let mut line = String::new();
@@ -770,5 +789,33 @@ mod tests {
         assert!(matches!(error, TranscribeError::InitFailed(_)));
         assert!(error.to_string().contains(path.to_str().unwrap()));
         assert!(error.to_string().contains("Vulkan device unavailable"));
+    }
+
+    #[test]
+    fn worker_drop_closes_stdin_for_clean_eof_shutdown_before_sigkill() {
+        let marker = tempfile::NamedTempFile::new().expect("temp marker");
+        let marker_path = marker.path().to_path_buf();
+        let mut child = Command::new("/bin/sh")
+            .arg("-c")
+            .arg("cat >/dev/null; printf clean > \"$1\"")
+            .arg("sh")
+            .arg(&marker_path)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .expect("spawn sh");
+        let stdin = child.stdin.take().expect("stdin");
+        let stdout = BufReader::new(child.stdout.take().expect("stdout"));
+        let worker = Worker {
+            child,
+            stdin: Some(stdin),
+            stdout,
+        };
+        drop(worker);
+        assert_eq!(
+            std::fs::read_to_string(&marker_path).expect("read marker"),
+            "clean",
+            "worker should exit via stdin EOF cleanup rather than immediate SIGKILL"
+        );
     }
 }
