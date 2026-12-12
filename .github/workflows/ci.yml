@@ -148,9 +148,7 @@ jobs:
   # typechecked during review. #576 shipped that way: a config-rewriting bug in
   # the menu bar that no Linux job could see.
   #
-  # This is a check, not a build: no signing, no notarization, no universal
-  # binary, no packaging. It exists to make macOS-only code fail in the PR that
-  # writes it.
+  # Check macOS-only code and exercise the Apple Silicon DMG before release.
   macos-check:
     name: macos-check
     runs-on: macos-15
@@ -175,6 +173,31 @@ jobs:
 
       - name: cargo test (macOS)
         run: cargo test
+
+      - name: Build Apple Silicon DMG with speaker separation
+        id: diarization
+        run: |
+          VERSION=$(awk -F '"' '/^version = / { print $2; exit }' Cargo.toml)
+          CLANG_RT="$(clang --print-resource-dir)/lib/darwin/libclang_rt.osx.a"
+          RUSTFLAGS="-C link-arg=${CLANG_RT}" ./scripts/build-macos.sh "$VERSION" arm64-diarization
+          ./scripts/build-macos-dmg.sh "$VERSION" arm64-diarization
+          echo "dmg=releases/${VERSION}/arm64-diarization/voxtype-${VERSION}-macos-arm64-diarization.dmg" >> "$GITHUB_OUTPUT"
+
+      - name: Import a call with the packaged CLI
+        env:
+          DMG: ${{ steps.diarization.outputs.dmg }}
+        run: |
+          if ! command -v ffmpeg || ! command -v ffprobe; then
+            brew install ffmpeg
+          fi
+          python3 testing/test-macos-diarization.py "$DMG"
+
+      - name: Upload the Apple Silicon DMG
+        uses: actions/upload-artifact@v4
+        with:
+          name: voxtype-macos-arm64-diarization
+          path: ${{ steps.diarization.outputs.dmg }}
+          if-no-files-found: error
 
   # Aggregator job — branch protection only needs to require `ci-success`.
   # Adding/removing parallel checks above just updates the `needs:` list;

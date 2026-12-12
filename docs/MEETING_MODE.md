@@ -985,6 +985,16 @@ It runs in your terminal, not in the daemon, so it never interrupts a meeting be
 
 **Channels.** By default every channel is mixed into one track. Lines then have no side (they show as `Unknown` until you label them), and with `ml` diarization each voice gets its own speaker. A call recorded with you on one channel and the others on another can say so: `--channels mic,loopback` (or `loopback,mic`) names each channel in order, so lines are attributed to You and Remote, and `hybrid` diarization splits the remote side into Remote 1, Remote 2. `ignore` (or `-`) skips a channel.
 
+On Apple Silicon with macOS 14 or later, install the [DMG with speaker separation](INSTALL.md#macos). Install FFmpeg so that `ffmpeg` and `ffprobe` are on your path.
+
+If the first channel contains your microphone and the second contains remote voices, run this command.
+
+```bash
+voxtype meeting import recording.wav --channels mic,loopback --diarization hybrid
+```
+
+On first use, hybrid diarization downloads the ECAPA-TDNN speaker model (about 84 MB). If the model cannot load, Voxtype uses `You` and `Remote` as the speaker labels.
+
 **Date.** The meeting is dated by `--date` (RFC 3339), else by the file's `creation_time` tag, else by its modification time. Its length is the recording's.
 
 **Audio.** The recording is kept in the meeting folder as `mixed.opus`, plus `mic.opus` and `loopback.opus` when channels are mapped, whatever `retain_audio` says, so the meeting can be played back and transcribed again. The original file is left where it is.

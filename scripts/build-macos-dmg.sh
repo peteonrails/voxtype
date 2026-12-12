@@ -13,7 +13,7 @@
 #   - Swift apps will be built automatically
 #
 # Usage:
-#   ./scripts/build-macos-dmg.sh 0.6.0-rc1
+#   ./scripts/build-macos-dmg.sh VERSION [arm64|universal|arm64-diarization]
 #
 # Phases. By default this builds the .app and then packages the DMG from it.
 # CI needs to sign the .app in between, so each phase can run alone:
@@ -23,9 +23,10 @@
 set -euo pipefail
 
 VERSION="${1:-}"
+VARIANT="${2:-}"
 
 if [[ -z "$VERSION" ]]; then
-    echo "Usage: $0 VERSION"
+    echo "Usage: $0 VERSION [arm64|universal|arm64-diarization]"
     echo "Example: $0 0.6.0-rc1"
     exit 1
 fi
@@ -39,25 +40,33 @@ NC='\033[0m'
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_DIR="$(dirname "$SCRIPT_DIR")"
 RELEASES_DIR="${PROJECT_DIR}/releases/${VERSION}"
-APP_DIR="${RELEASES_DIR}/Voxtype.app"
 
-# Find the binary (try arm64 first, then universal)
-if [[ -f "${RELEASES_DIR}/voxtype-${VERSION}-macos-arm64" ]]; then
-    BINARY="${RELEASES_DIR}/voxtype-${VERSION}-macos-arm64"
-    DMG_PATH="${RELEASES_DIR}/voxtype-${VERSION}-macos-arm64.dmg"
-elif [[ -f "${RELEASES_DIR}/voxtype-${VERSION}-macos-universal" ]]; then
-    BINARY="${RELEASES_DIR}/voxtype-${VERSION}-macos-universal"
-    DMG_PATH="${RELEASES_DIR}/voxtype-${VERSION}-macos-universal.dmg"
-else
-    echo -e "${RED}Error: No binary found in ${RELEASES_DIR}${NC}"
-    echo "Expected: voxtype-${VERSION}-macos-arm64 or voxtype-${VERSION}-macos-universal"
+# Preserve automatic binary selection for callers that omit the variant.
+if [[ -z "$VARIANT" ]]; then
+    if [[ -f "${RELEASES_DIR}/voxtype-${VERSION}-macos-arm64" ]]; then
+        VARIANT=arm64
+    else
+        VARIANT=universal
+    fi
+fi
+MINIMUM_MACOS=13.0
+case "$VARIANT" in
+    arm64|universal) ;;
+    arm64-diarization)
+        RELEASES_DIR="${RELEASES_DIR}/${VARIANT}"
+        # The Microsoft ONNX Runtime prebuilt requires macOS 14.
+        MINIMUM_MACOS=14.0
+        ;;
+    *) echo "Unknown macOS variant: $VARIANT" >&2; exit 1 ;;
+esac
+
+APP_DIR="${RELEASES_DIR}/Voxtype.app"
+BINARY="${RELEASES_DIR}/voxtype-${VERSION}-macos-${VARIANT}"
+DMG_PATH="${BINARY}.dmg"
+if [[ ! -f "$BINARY" ]]; then
+    echo -e "${RED}Error: Binary not found: $BINARY${NC}"
     exit 1
 fi
-
-# If build-macos.sh built with ONNX engines, libonnxruntime.<ver>.dylib will
-# be sitting next to the binary in releases/. Pick it up so we can bundle it
-# into the .app/Contents/Frameworks/ and make the binary's rpath point at it.
-ORT_DYLIB="$(ls "${RELEASES_DIR}"/libonnxruntime.*.dylib 2>/dev/null | head -1 || true)"
 
 if [[ "${VOXTYPE_SKIP_APP:-}" == "1" ]]; then
     if [[ ! -d "$APP_DIR" ]]; then
@@ -75,12 +84,12 @@ echo
 # Build Swift apps
 echo -e "${YELLOW}Building VoxtypeMenubar...${NC}"
 cd "${PROJECT_DIR}/macos/VoxtypeMenubar"
-./build-app.sh > /dev/null 2>&1
+./build-app.sh > /dev/null
 MENUBAR_APP="${PROJECT_DIR}/macos/VoxtypeMenubar/.build/VoxtypeMenubar.app"
 
 echo -e "${YELLOW}Building VoxtypeSetup...${NC}"
 cd "${PROJECT_DIR}/macos/VoxtypeSetup"
-./build-app.sh > /dev/null 2>&1
+./build-app.sh > /dev/null
 SETUP_APP="${PROJECT_DIR}/macos/VoxtypeSetup/.build/VoxtypeSetup.app"
 
 # Verify Swift apps exist
@@ -108,10 +117,28 @@ chmod +x "$APP_DIR/Contents/MacOS/voxtype-bin"
 # Contents/Frameworks/ and patch the binary so it can find it at runtime.
 # The dylib's install_name is `@rpath/libonnxruntime.<ver>.dylib`, so we
 # add `@executable_path/../Frameworks` to the binary's rpath list.
+ORT_DYLIB=""
+if [[ "$VARIANT" != "universal" ]]; then
+    ORT_NAME=$(otool -L "$BINARY" | awk '$1 ~ /^@rpath\/libonnxruntime\..*\.dylib$/ { print $1 }')
+    if [[ -n "$ORT_NAME" ]]; then
+        ORT_DYLIB="${RELEASES_DIR}/${ORT_NAME##*/}"
+        if [[ ! -f "$ORT_DYLIB" ]]; then
+            echo "Missing ONNX Runtime library: $ORT_DYLIB" >&2
+            exit 1
+        fi
+    elif [[ "$VARIANT" == "arm64-diarization" ]]; then
+        echo "The diarization binary must link to ONNX Runtime." >&2
+        exit 1
+    fi
+fi
 if [[ -n "$ORT_DYLIB" ]]; then
     echo -e "${YELLOW}Bundling $(basename "$ORT_DYLIB") into Frameworks/...${NC}"
     mkdir -p "$APP_DIR/Contents/Frameworks"
     cp "$ORT_DYLIB" "$APP_DIR/Contents/Frameworks/"
+    if [[ "$VARIANT" == "arm64-diarization" ]]; then
+        cp "${RELEASES_DIR}/onnxruntime-LICENSE.txt" \
+            "${RELEASES_DIR}/onnxruntime-ThirdPartyNotices.txt" "$APP_DIR/Contents/Resources/"
+    fi
 
     # Drop any existing rpath entry first so re-runs are idempotent. The
     # delete fails harmlessly if the rpath wasn't already there.
@@ -167,7 +194,7 @@ cat > "$APP_DIR/Contents/Info.plist" << EOF
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>LSMinimumSystemVersion</key>
-    <string>13.0</string>
+    <string>${MINIMUM_MACOS}</string>
     <key>NSHighResolutionCapable</key>
     <true/>
     <key>LSUIElement</key>
@@ -232,5 +259,6 @@ echo "${CHECKSUM}  $(basename "$DMG_PATH")" > "${RELEASES_DIR}/macos-SHA256SUMS.
 echo
 echo "Next steps:"
 echo "  1. Test the DMG: open '$DMG_PATH'"
-echo "  2. Update Homebrew cask with new SHA256: $CHECKSUM"
-echo "  3. Upload to GitHub release"
+if [[ "$VARIANT" == "universal" ]]; then
+    echo "  2. Update Homebrew cask with new SHA256: $CHECKSUM"
+fi
