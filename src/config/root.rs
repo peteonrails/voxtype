@@ -933,10 +933,20 @@ impl Config {
         }
     }
 
-    /// Get the model name/path for the active engine (for logging)
+    /// Get the model name/path for the active engine (for logging and display)
     pub fn model_name(&self) -> &str {
         match self.engine {
-            TranscriptionEngine::Whisper => &self.whisper.model,
+            TranscriptionEngine::Whisper => {
+                if self.whisper.effective_mode() == super::WhisperMode::Remote {
+                    self.whisper
+                        .remote_model
+                        .as_deref()
+                        .filter(|m| !m.is_empty())
+                        .unwrap_or("whisper-1")
+                } else {
+                    &self.whisper.model
+                }
+            }
             TranscriptionEngine::Parakeet => self
                 .parakeet
                 .as_ref()

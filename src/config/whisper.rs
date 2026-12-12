@@ -627,4 +627,42 @@ mod tests {
         let config = Config::default();
         assert_eq!(config.model_name(), "base.en");
     }
+
+    #[test]
+    fn test_config_model_name_whisper_remote() {
+        let mut config = Config::default();
+        config.whisper.mode = Some(WhisperMode::Remote);
+        config.whisper.model = "large-v3".to_string();
+        config.whisper.remote_model = Some("whisper-large-v3-turbo".to_string());
+        assert_eq!(config.model_name(), "whisper-large-v3-turbo");
+    }
+
+    #[test]
+    fn test_config_model_name_whisper_remote_defaults_to_whisper_1() {
+        let mut config = Config::default();
+        config.whisper.mode = Some(WhisperMode::Remote);
+        config.whisper.model = "large-v3".to_string();
+        config.whisper.remote_model = None;
+        assert_eq!(config.model_name(), "whisper-1");
+
+        config.whisper.remote_model = Some(String::new());
+        assert_eq!(config.model_name(), "whisper-1");
+    }
+
+    #[test]
+    fn test_config_model_name_whisper_deprecated_remote_backend() {
+        let mut config = Config::default();
+        config.whisper.backend = Some(WhisperMode::Remote);
+        config.whisper.remote_model = Some("gigaam".to_string());
+        assert_eq!(config.model_name(), "gigaam");
+    }
+
+    #[test]
+    fn test_config_model_name_whisper_local_ignores_remote_model() {
+        let mut config = Config::default();
+        config.whisper.mode = Some(WhisperMode::Local);
+        config.whisper.model = "small.en".to_string();
+        config.whisper.remote_model = Some("whisper-1".to_string());
+        assert_eq!(config.model_name(), "small.en");
+    }
 }
