@@ -772,9 +772,9 @@ Controls audio feedback sounds (beeps when recording starts/stops).
 **Default:** `false`
 **Required:** No
 
-When `true`, plays audio cues when recording starts and stops. For streaming
-recordings, the stop cue plays when capture stops, before the final transcript
-is delivered.
+When `true`, plays audio cues when recording starts and stops. When you stop a
+streaming recording, the stop cue plays as soon as capture stops, before the
+final transcript is delivered.
 
 ### theme
 

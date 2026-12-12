@@ -1094,7 +1094,7 @@ See [SONIOX.md](SONIOX.md) for the full reference (realtime vs async modes, perf
 
 ### Streaming Recovery
 
-Voxtype retains the capture while streaming. If a backend errors before delivering the dictation or does not finish after stop, it transcribes the retained audio with the configured batch backend and sends a **Dictation Recovered** notification. The default stop deadline is 30 seconds: well above Soniox's five-second drain timeout, and long enough for a slow CPU to finish the last window of local streaming transcription.
+Voxtype retains the capture while streaming. If a backend errors before delivering the dictation, does not finish after stop, or finishes with no text although the audio holds speech, it transcribes the retained audio with the configured batch backend and sends a **Dictation Recovered** notification. The speech check is the `[vad]` detector when one is enabled, and the energy detector otherwise. The default stop deadline is 30 seconds: well above Soniox's five-second drain timeout, and long enough for a slow CPU to finish the last window of local streaming transcription.
 
 ```toml
 [streaming_recovery]
