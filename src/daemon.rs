@@ -2665,7 +2665,11 @@ impl Daemon {
         streaming_chain: &mut Option<Vec<Box<dyn TextOutput>>>,
         disown_output: bool,
     ) {
+        let was_recording = audio_capture.is_some();
         self.stop_streaming_capture(audio_capture).await;
+        if was_recording {
+            self.play_feedback(SoundEvent::RecordingStop);
+        }
         self.arm_streaming_stop_watchdog();
         if disown_output {
             *streaming_chain = None;
@@ -2698,9 +2702,8 @@ impl Daemon {
     /// socket cannot hold the daemon.
     ///
     /// A session that typed text finishes as it always has. One that typed
-    /// nothing is not thrown away: after a failure its retained audio goes
-    /// through batch transcription, and text that arrived after the stop
-    /// disowned the typing surface goes through the batch output path.
+    /// nothing recovers retained audio after a failure or an empty result.
+    /// Text held after a stop goes through the batch output path.
     async fn end_streaming(
         &mut self,
         state: &mut State,
@@ -2745,7 +2748,11 @@ impl Daemon {
             StreamingEndReason::Completed => None,
         };
         if typed_chars == 0 {
-            if failure.is_some() && self.streaming_recovery_enabled() && !samples.is_empty() {
+            let recover = self.streaming_recovery_enabled()
+                && !samples.is_empty()
+                && (failure.is_some()
+                    || (buffered.trim().is_empty() && self.empty_stream_has_speech(&samples)));
+            if recover {
                 *streaming_session = None;
                 *streaming_chain = None;
                 self.recover_streaming_audio(state, file_output_path, samples)
@@ -2902,6 +2909,40 @@ impl Daemon {
         *state = State::Idle;
         self.update_state("idle");
         self.discard_recording_overrides();
+    }
+
+    /// Whether a session that ended normally with no text should recover
+    /// its audio. The engine already heard that audio and returned nothing,
+    /// and a batch retry on silence can return a hallucination instead, so
+    /// the audio must hold speech. A configured `[vad]` is applied by
+    /// [`Self::recover_streaming_audio`] itself; without one, the energy
+    /// detector decides here, on the audio with its mean removed: the
+    /// detector measures plain loudness, so a microphone's DC offset would
+    /// otherwise count every frame as speech.
+    fn empty_stream_has_speech(&self, samples: &[f32]) -> bool {
+        if self.vad.is_some() {
+            return true;
+        }
+        let mean = samples.iter().map(|&s| f64::from(s)).sum::<f64>() / samples.len() as f64;
+        let centred: Vec<f32> = samples.iter().map(|&s| s - mean as f32).collect();
+        let detector = crate::vad::EnergyVad::new(&self.config.vad);
+        match crate::vad::VoiceActivityDetector::detect(&detector, &centred) {
+            Ok(result) => {
+                if !result.has_speech {
+                    tracing::debug!(
+                        "Streaming session ended empty on audio with no speech; not recovering"
+                    );
+                }
+                result.has_speech
+            }
+            Err(error) => {
+                tracing::warn!(
+                    "Speech check of an empty streaming result failed, recovering anyway: {}",
+                    error
+                );
+                true
+            }
+        }
     }
 
     /// Deliver text a streaming session buffered but never typed (it
@@ -10564,8 +10605,7 @@ while True:
 
     impl Transcriber for FakeStreamingTranscriber {
         fn transcribe(&self, samples: &[f32]) -> TranscriptionResult {
-            assert_eq!(samples.len(), 4_800);
-            assert!(samples.iter().all(|sample| *sample == 0.25));
+            assert_eq!(samples, recovery_samples().as_slice());
             self.batch_calls
                 .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             Ok(self.recovered_text.to_string())
@@ -10630,8 +10670,13 @@ while True:
         }
     }
 
+    /// 0.3 s of a 440 Hz tone at -12 dBFS: sound the energy detector counts
+    /// as speech once the mean is removed, as recovery after an empty
+    /// result requires.
     fn recovery_samples() -> Vec<f32> {
-        vec![0.25; 4_800]
+        (0..4_800)
+            .map(|i| 0.25 * (i as f32 * std::f32::consts::TAU * 440.0 / 16_000.0).sin())
+            .collect()
     }
 
     fn recovery_test_daemon(transcriber: Arc<dyn Transcriber>, output_path: &Path) -> Daemon {
@@ -10731,6 +10776,131 @@ while True:
 
         assert_streaming_recovery_output(&mut daemon, &mut state, &output).await;
         assert_eq!(batch_calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn empty_completed_stream_recovers_the_recording() {
+        let dir = TempDir::new().unwrap();
+        let output = dir.path().join("recovered.txt");
+        let batch_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let fake = Arc::new(FakeStreamingTranscriber {
+            mode: FakeStreamingMode::Error,
+            recovered_text: "recovered dictation",
+            batch_calls: batch_calls.clone(),
+        });
+        let mut daemon = recovery_test_daemon(fake, &output);
+        let mut state = State::Streaming {
+            started_at: Instant::now(),
+            model_override: None,
+            partial_buffer: String::new(),
+            finalized_text: String::new(),
+            typed_chars: 0,
+            file_output_path: Some(output.clone()),
+        };
+        let mut capture: Option<Box<dyn AudioCapture>> =
+            Some(Box::new(FakeCapture(Some(recovery_samples()))));
+        let mut session = Some(StreamingSession::new());
+        let mut chain = Some(Vec::new());
+
+        daemon
+            .end_streaming(
+                &mut state,
+                &mut capture,
+                &mut None,
+                &mut session,
+                &mut chain,
+                StreamingEndReason::Completed,
+            )
+            .await;
+
+        assert_streaming_recovery_output(&mut daemon, &mut state, &output).await;
+        assert_eq!(batch_calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn empty_completed_stream_of_silence_is_not_recovered() {
+        let dir = TempDir::new().unwrap();
+        let output = dir.path().join("recovered.txt");
+        let batch_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let fake = Arc::new(FakeStreamingTranscriber {
+            mode: FakeStreamingMode::Error,
+            recovered_text: "a hallucination",
+            batch_calls: batch_calls.clone(),
+        });
+        let mut daemon = recovery_test_daemon(fake, &output);
+        let mut state = State::Streaming {
+            started_at: Instant::now(),
+            model_override: None,
+            partial_buffer: String::new(),
+            finalized_text: String::new(),
+            typed_chars: 0,
+            file_output_path: Some(output.clone()),
+        };
+        let mut capture: Option<Box<dyn AudioCapture>> =
+            Some(Box::new(FakeCapture(Some(vec![-0.21; 16_000]))));
+        let mut session = Some(StreamingSession::new());
+        let mut chain = Some(Vec::new());
+
+        daemon
+            .end_streaming(
+                &mut state,
+                &mut capture,
+                &mut None,
+                &mut session,
+                &mut chain,
+                StreamingEndReason::Completed,
+            )
+            .await;
+
+        assert!(daemon.transcription_task.is_none());
+        assert!(!matches!(state, State::Transcribing { .. }));
+        assert_eq!(batch_calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+    }
+
+    /// Runs in a process of its own so the log capture is the only
+    /// subscriber when the feedback warning's call site is first reached.
+    #[tokio::test]
+    async fn streaming_stop_plays_the_stop_cue_once() {
+        if !crate::test_support::own_process(
+            "daemon::tests::streaming_stop_plays_the_stop_cue_once",
+            |_| {},
+        ) {
+            return;
+        }
+        let dir = TempDir::new().unwrap();
+        fs::write(dir.path().join("stop.wav"), b"not a wav").unwrap();
+        let feedback_config = crate::config::AudioFeedbackConfig {
+            enabled: true,
+            theme: dir.path().to_string_lossy().into_owned(),
+            ..Default::default()
+        };
+        let fake = Arc::new(FakeStreamingTranscriber {
+            mode: FakeStreamingMode::Error,
+            recovered_text: "unused",
+            batch_calls: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+        });
+        let mut daemon = recovery_test_daemon(fake, &dir.path().join("out.txt"));
+        daemon.audio_feedback = Some(AudioFeedback::new(&feedback_config).unwrap());
+        let log = crate::test_support::LogCapture::at(tracing::Level::WARN);
+        let mut capture: Option<Box<dyn AudioCapture>> =
+            Some(Box::new(FakeCapture(Some(recovery_samples()))));
+        let mut chain = Some(Vec::new());
+
+        daemon
+            .request_streaming_stop(&mut capture, &mut chain, true)
+            .await;
+        assert_eq!(
+            log.text().matches("Failed to play feedback sound").count(),
+            1
+        );
+
+        daemon
+            .request_streaming_stop(&mut capture, &mut chain, true)
+            .await;
+        assert_eq!(
+            log.text().matches("Failed to play feedback sound").count(),
+            1
+        );
     }
 
     #[tokio::test]

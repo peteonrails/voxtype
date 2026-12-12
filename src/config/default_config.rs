@@ -220,8 +220,9 @@ translate = false
 
 # --- Streaming recovery ---
 #
-# Applies to every streaming backend. If a backend errors or never finishes
-# after stop, Voxtype transcribes the capture with the configured batch backend.
+# Applies to every streaming backend. If a backend errors, never finishes after
+# stop, or finishes with no text although the audio holds speech, Voxtype
+# transcribes the capture with the configured batch backend.
 # [streaming_recovery]
 # enabled = true
 # stop_timeout_secs = 30
