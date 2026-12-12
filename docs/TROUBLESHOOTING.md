@@ -2004,7 +2004,7 @@ Network or DNS issue reaching the Soniox realtime host (`wss://stt-rt.soniox.com
 - Firewall / corporate proxy blocking outbound 443
 - VPN that mangles WebSocket handshakes
 
-Voxtype retains captured audio and recovers it through the configured batch backend when streaming fails before delivery. It notifies you with **Dictation Recovered**. To disable this fallback or change its stop deadline:
+Voxtype retains captured audio and recovers it through the configured batch backend when streaming fails or ends without delivering text. It notifies you with **Dictation Recovered**. To disable this fallback or change its stop deadline:
 
 ```toml
 [streaming_recovery]
