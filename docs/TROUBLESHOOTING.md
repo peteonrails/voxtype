@@ -2358,6 +2358,9 @@ done
   imported meeting, have it.
 - **A model or engine is refused**: the same checks as `meeting start
   --model` apply; download the model first (`voxtype setup model`).
+- **All remote voices have the label `Remote` after a hybrid import on macOS.**
+  Use the [DMG with speaker separation](INSTALL_MACOS.md#install-speaker-separation).
+  Check the channel order and look for a speaker model download or load error.
 - **Speaker names look swapped after transcribing again with `ml`
   diarization**: the speaker numbers come from a new clustering. Rename them
   with `voxtype meeting label`.

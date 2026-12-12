@@ -1,12 +1,11 @@
 #!/bin/bash
 #
-# Build voxtype for macOS (arm64) with all transcription engines.
+# Build Voxtype for Apple Silicon. Select arm64-diarization for speaker separation.
 #
 # This script:
 #   1. Downloads Microsoft's official ONNX Runtime prebuilt (cached)
-#   2. Builds with --features "gpu-metal,parakeet-coreml,moonshine,sensevoice,
-#      paraformer,dolphin,omnilingual,cohere"
-#   3. Copies the binary and libonnxruntime.dylib into releases/${VERSION}/
+#   2. Builds the selected Cargo features
+#   3. Copies the binary and libonnxruntime.dylib into the package directory
 #
 # The DMG packaging step (build-macos-dmg.sh) bundles the dylib into
 # Voxtype.app/Contents/Frameworks/ and patches the binary's rpath.
@@ -17,17 +16,20 @@
 #
 # Usage:
 #   ./scripts/build-macos.sh 0.7.0-rc1
+#   ./scripts/build-macos.sh 0.7.0-rc1 arm64-diarization
 #
 # Outputs:
 #   releases/${VERSION}/voxtype-${VERSION}-macos-arm64
 #   releases/${VERSION}/libonnxruntime.${ORT_VERSION}.dylib
+# The arm64-diarization variant uses releases/${VERSION}/arm64-diarization/.
 
 set -euo pipefail
 
 VERSION="${1:-}"
+VARIANT="${2:-arm64}"
 
-if [[ -z "$VERSION" ]]; then
-    echo "Usage: $0 VERSION"
+if [[ -z "$VERSION" || ( "$VARIANT" != "arm64" && "$VARIANT" != "arm64-diarization" ) ]]; then
+    echo "Usage: $0 VERSION [arm64|arm64-diarization]"
     echo "Example: $0 0.7.0-rc1"
     exit 1
 fi
@@ -50,8 +52,15 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_DIR="$(dirname "$SCRIPT_DIR")"
 CACHE_DIR="${PROJECT_DIR}/.cache/onnxruntime"
 RELEASES_DIR="${PROJECT_DIR}/releases/${VERSION}"
+TARGET_DIR="${PROJECT_DIR}/target"
+if [[ "$VARIANT" == "arm64-diarization" ]]; then
+    ENGINE_FEATURES="gpu-metal,ml-diarization"
+    RELEASES_DIR="${RELEASES_DIR}/${VARIANT}"
+    TARGET_DIR="${TARGET_DIR}/macos-diarization"
+    export MACOSX_DEPLOYMENT_TARGET=14.0
+fi
 
-echo -e "${GREEN}Building voxtype ${VERSION} for macOS (arm64)...${NC}"
+echo -e "${GREEN}Building voxtype ${VERSION} for macOS (${VARIANT})...${NC}"
 echo
 
 if [[ "$(uname)" != "Darwin" ]]; then
@@ -75,11 +84,13 @@ ORT_URL="https://github.com/microsoft/onnxruntime/releases/download/v${ORT_VERSI
 
 if [[ ! -d "$ORT_DIR" ]]; then
     echo -e "${YELLOW}Downloading ONNX Runtime ${ORT_VERSION} from Microsoft...${NC}"
-    curl -fL --max-time 300 -o "${CACHE_DIR}/${ORT_TARBALL}" "$ORT_URL"
+    DOWNLOAD_DIR=$(mktemp -d "${CACHE_DIR}/download.XXXXXX")
+    trap 'rm -rf "$DOWNLOAD_DIR"' EXIT
+    curl -fL --retry 3 --max-time 300 -o "${DOWNLOAD_DIR}/${ORT_TARBALL}" "$ORT_URL"
 
     echo "Extracting..."
-    tar -xzf "${CACHE_DIR}/${ORT_TARBALL}" -C "$CACHE_DIR"
-    rm -f "${CACHE_DIR}/${ORT_TARBALL}"
+    tar -xzf "${DOWNLOAD_DIR}/${ORT_TARBALL}" -C "$DOWNLOAD_DIR"
+    mv -n "${DOWNLOAD_DIR}/${ORT_DIR##*/}" "$CACHE_DIR/"
 else
     echo "Using cached ONNX Runtime: ${ORT_DIR}"
 fi
@@ -92,10 +103,10 @@ if [[ ! -f "${ORT_LIB_DIR}/${ORT_DYLIB_NAME}" ]]; then
     exit 1
 fi
 
-# ---- Build voxtype with all engine features --------------------------------
+# ---- Build voxtype --------------------------------------------------------
 
 echo
-echo -e "${YELLOW}Building voxtype with all engines (${ENGINE_FEATURES})...${NC}"
+echo -e "${YELLOW}Building voxtype with ${ENGINE_FEATURES}...${NC}"
 rustup target add aarch64-apple-darwin >/dev/null 2>&1 || true
 
 (
@@ -103,12 +114,13 @@ rustup target add aarch64-apple-darwin >/dev/null 2>&1 || true
     ORT_STRATEGY=system \
     ORT_LIB_LOCATION="$ORT_LIB_DIR" \
     ORT_PREFER_DYNAMIC_LINK=1 \
-        cargo build --release \
+        cargo build --locked --release \
             --target aarch64-apple-darwin \
+            --target-dir "$TARGET_DIR" \
             --features "$ENGINE_FEATURES"
 )
 
-BUILT_BINARY="${PROJECT_DIR}/target/aarch64-apple-darwin/release/voxtype"
+BUILT_BINARY="${TARGET_DIR}/aarch64-apple-darwin/release/voxtype"
 
 if [[ ! -f "$BUILT_BINARY" ]]; then
     echo -e "${RED}Error: build did not produce ${BUILT_BINARY}${NC}"
@@ -117,12 +129,16 @@ fi
 
 # ---- Stage outputs into releases/ -----------------------------------------
 
-OUTPUT_BINARY="${RELEASES_DIR}/voxtype-${VERSION}-macos-arm64"
+OUTPUT_BINARY="${RELEASES_DIR}/voxtype-${VERSION}-macos-${VARIANT}"
 OUTPUT_DYLIB="${RELEASES_DIR}/${ORT_DYLIB_NAME}"
 
 cp "$BUILT_BINARY" "$OUTPUT_BINARY"
 chmod +x "$OUTPUT_BINARY"
 cp "${ORT_LIB_DIR}/${ORT_DYLIB_NAME}" "$OUTPUT_DYLIB"
+if [[ "$VARIANT" == "arm64-diarization" ]]; then
+    cp "${ORT_DIR}/LICENSE" "${RELEASES_DIR}/onnxruntime-LICENSE.txt"
+    cp "${ORT_DIR}/ThirdPartyNotices.txt" "${RELEASES_DIR}/onnxruntime-ThirdPartyNotices.txt"
+fi
 
 # Smoke-test: verify the binary executes when given access to the dylib.
 echo
@@ -136,10 +152,9 @@ echo
 echo -e "${GREEN}Build complete!${NC}"
 echo "  Binary:   $OUTPUT_BINARY  ($BINARY_SIZE)"
 echo "  Dylib:    $OUTPUT_DYLIB  ($DYLIB_SIZE)"
-echo "  Engines:  whisper, parakeet (CoreML), moonshine, sensevoice,"
-echo "            paraformer, dolphin, omnilingual, cohere"
+echo "  Features: $ENGINE_FEATURES"
 echo
 echo "Next steps:"
-echo "  1. Build DMG:    ./scripts/build-macos-dmg.sh ${VERSION}"
+echo "  1. Build DMG:    ./scripts/build-macos-dmg.sh ${VERSION} ${VARIANT}"
 echo "  2. Sign binary:  ./scripts/sign-macos.sh ${OUTPUT_BINARY}  (optional, needs Dev ID)"
 echo "  3. Notarize:     ./scripts/notarize-macos.sh <DMG>"

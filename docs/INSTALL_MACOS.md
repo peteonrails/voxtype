@@ -1,15 +1,28 @@
 # Voxtype macOS Installation Guide
 
-Voxtype is a push-to-talk voice-to-text tool with fast, local speech recognition using Parakeet or Whisper.
-
-> **Note:** macOS support is in beta. The binaries are currently unsigned, which requires a few extra steps during installation. Once we have signed and notarized binaries, this process will be simpler.
+Voxtype is a push-to-talk voice-to-text tool. The macOS release packages use Whisper for local speech recognition.
 
 ## Requirements
 
-- macOS 13 (Ventura) or later
-- Apple Silicon or Intel (the release binary is universal)
+- Apple Silicon or Intel with macOS 13 (Ventura) or later for the universal DMG
+- Apple Silicon with macOS 14 (Sonoma) or later for the DMG with speaker separation
 - Microphone access
 - Input Monitoring permission (for global hotkey)
+
+## Install Speaker Separation
+
+Download `voxtype-<version>-macos-arm64-diarization.dmg` from the [release downloads](https://github.com/peteonrails/voxtype/releases/latest).
+Open the DMG. Drag Voxtype into Applications. Open Voxtype to run the setup wizard.
+
+Install FFmpeg. Put `ffmpeg` and `ffprobe` on your path. Run this command for a stereo recording with your microphone first and remote voices second.
+
+```bash
+/Applications/Voxtype.app/Contents/MacOS/voxtype-bin meeting import recording.wav \
+  --channels mic,loopback --diarization hybrid
+```
+
+The first import with hybrid diarization downloads the ECAPA-TDNN speaker model (about 84 MB).
+See [Importing a Recording](MEETING_MODE.md#importing-a-recording) for other channel orders.
 
 ## Installation via Homebrew (Recommended)
 
@@ -34,8 +47,7 @@ voxtype configure
 
 ### First-Time Security Setup
 
-The binary is not signed or notarized yet, so macOS asks about it on first run.
-This is a one-time setup:
+On first use, grant the permissions for dictation.
 
 1. **Grant Input Monitoring permission (required for the hotkey):**
    - Open **System Settings** > **Privacy & Security** > **Input Monitoring**
@@ -52,10 +64,6 @@ This is a one-time setup:
 ### Download a Speech Model
 
 ```bash
-# Recommended: Parakeet (fast, accurate)
-voxtype setup --download --model parakeet-tdt-0.6b-v3-int8
-
-# Or use Whisper
 voxtype setup --download --model base.en
 ```
 
@@ -95,14 +103,11 @@ keep using it until you move the file to `~/.config/voxtype/`.
 
 ```toml
 # Transcription engine
-engine = "parakeet"  # or "whisper"
+engine = "whisper"
 
 [hotkey]
 key = "RIGHTALT"     # Right Option key
 mode = "push_to_talk"  # or "toggle"
-
-[parakeet]
-model = "parakeet-tdt-0.6b-v3-int8"
 
 [whisper]
 model = "base.en"
@@ -134,12 +139,12 @@ See [CONFIGURATION.md](CONFIGURATION.md) for full options.
 
 ### "Voxtype was blocked" / "damaged app"
 
-This happens because the app is unsigned. Go to System Settings > Privacy & Security and click "Open Anyway".
+If macOS blocks a build without Developer ID signing, open System Settings > Privacy & Security. Click "Open Anyway" if macOS shows it.
 
 ### Model not found
 
 ```bash
-voxtype setup --download --model parakeet-tdt-0.6b-v3-int8
+voxtype setup --download --model base.en
 ```
 
 ### Daemon not starting

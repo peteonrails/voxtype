@@ -1,6 +1,6 @@
 name: Build macOS
 
-# `contents: write` is required by softprops/action-gh-release@v1 to create
+# `contents: write` is required by softprops/action-gh-release to create
 # the GH release and upload assets on tag push. Without it the upload step
 # fails with HTTP 403 even though the cargo build succeeds.
 permissions:
@@ -29,8 +29,7 @@ jobs:
     env:
       HAS_SIGNING_CERT: ${{ secrets.APPLE_DEVELOPER_ID_CERT != '' }}
       HAS_NOTARY_CREDS: ${{ secrets.APPLE_ID != '' }}
-      # Every Info.plist we ship says LSMinimumSystemVersion 13.0, the cask
-      # says `>= :ventura`, and the docs say Ventura or later — but nothing
+      # The universal Info.plist and the cask require macOS 13, but nothing
       # told the compiler, so clang defaulted the deployment target to the
       # runner's own OS version. Symbols newer than the declared floor then
       # got linked strongly instead of weakly, and the binary aborted at
@@ -113,7 +112,8 @@ jobs:
           set -euo pipefail
           VERSION=${{ steps.version.outputs.version }}
           BIN=releases/${VERSION}/voxtype-${VERSION}-macos-universal
-          lipo -info "$BIN"
+          ARCHS=$(lipo -archs "$BIN")
+          echo "Architectures: $ARCHS"
           "$BIN" --version
 
           # The env var above is an instruction; this is the check that it
@@ -123,6 +123,10 @@ jobs:
           # in this workflow would notice.
           EXPECTED=13.0
           for ARCH in x86_64 arm64; do
+            if [[ " $ARCHS " != *" $ARCH "* ]]; then
+              echo "::error::Missing $ARCH in the universal binary"
+              exit 1
+            fi
             MINOS=$(vtool -arch "$ARCH" -show-build "$BIN" \
               | awk '/minos/ {print $2; exit}')
             echo "$ARCH minos=$MINOS (expected <= $EXPECTED)"
@@ -139,6 +143,11 @@ jobs:
             fi
           done
 
+      - name: Build Apple Silicon binary with speaker separation
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: ./scripts/build-macos.sh "$VERSION" arm64-diarization
+
       - name: Import certificate
         if: env.HAS_SIGNING_CERT == 'true'
         env:
@@ -149,22 +158,22 @@ jobs:
           KEYCHAIN_PATH=$RUNNER_TEMP/app-signing.keychain-db
           KEYCHAIN_PASSWORD=$(openssl rand -base64 32)
 
-          security create-keychain -p "$KEYCHAIN_PASSWORD" $KEYCHAIN_PATH
-          security set-keychain-settings -lut 21600 $KEYCHAIN_PATH
-          security unlock-keychain -p "$KEYCHAIN_PASSWORD" $KEYCHAIN_PATH
+          security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
 
           # Import certificate
           echo "$APPLE_DEVELOPER_ID_CERT" | base64 --decode > certificate.p12
           security import certificate.p12 -P "$APPLE_DEVELOPER_ID_CERT_PASSWORD" \
-            -A -t cert -f pkcs12 -k $KEYCHAIN_PATH
+            -A -t cert -f pkcs12 -k "$KEYCHAIN_PATH"
           rm certificate.p12
 
           # Add keychain to search list
-          security list-keychain -d user -s $KEYCHAIN_PATH
+          security list-keychain -d user -s "$KEYCHAIN_PATH"
 
           # Allow codesign to access key
           security set-key-partition-list -S apple-tool:,apple:,codesign: \
-            -s -k "$KEYCHAIN_PASSWORD" $KEYCHAIN_PATH
+            -s -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
 
       - name: Sign binary
         if: env.HAS_SIGNING_CERT == 'true'
@@ -188,7 +197,7 @@ jobs:
           codesign --verify --strict --verbose=2 "$BINARY"
 
       - name: Notarize binary
-        if: env.HAS_NOTARY_CREDS == 'true'
+        if: env.HAS_SIGNING_CERT == 'true' && env.HAS_NOTARY_CREDS == 'true'
         env:
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_ID_PASSWORD: ${{ secrets.APPLE_ID_PASSWORD }}
@@ -211,68 +220,80 @@ jobs:
       - name: Build app bundle
         run: |
           VERSION=${{ steps.version.outputs.version }}
-          VOXTYPE_SKIP_DMG=1 ./scripts/build-macos-dmg.sh "$VERSION"
+          for VARIANT in universal arm64-diarization; do
+            VOXTYPE_SKIP_DMG=1 ./scripts/build-macos-dmg.sh "$VERSION" "$VARIANT"
+          done
 
       - name: Sign app bundle
         if: env.HAS_SIGNING_CERT == 'true'
         run: |
           VERSION=${{ steps.version.outputs.version }}
-          APP=releases/${VERSION}/Voxtype.app
 
           IDENTITY=$(security find-identity -v -p codesigning | \
             grep "Developer ID Application" | head -1 | \
             sed 's/.*"\(.*\)".*/\1/')
 
-          # Inner code first, then the wrapper. build-macos-dmg.sh ad-hoc signs
-          # the inner binary so it runs unsigned locally; re-sign it here with
-          # the real identity before sealing the outer bundle.
-          codesign --force --timestamp --options runtime \
-            --sign "$IDENTITY" \
-            "$APP/Contents/MacOS/VoxtypeMenubar.app" \
-            "$APP/Contents/MacOS/VoxtypeSetup.app"
+          for APP in "releases/${VERSION}/Voxtype.app" \
+                     "releases/${VERSION}/arm64-diarization/Voxtype.app"; do
+            codesign --force --timestamp --options runtime \
+              --sign "$IDENTITY" \
+              "$APP/Contents/MacOS/VoxtypeMenubar.app" \
+              "$APP/Contents/MacOS/VoxtypeSetup.app"
 
-          codesign --force --deep --timestamp --options runtime \
-            --sign "$IDENTITY" "$APP"
+            for DYLIB in "$APP/Contents/Frameworks/"*.dylib; do
+              [[ -f "$DYLIB" ]] || continue
+              codesign --force --timestamp --options runtime --sign "$IDENTITY" "$DYLIB"
+            done
 
-          codesign --verify --strict --deep --verbose=2 "$APP"
+            codesign --force --deep --timestamp --options runtime \
+              --sign "$IDENTITY" "$APP"
+            codesign --verify --strict --deep --verbose=2 "$APP"
+          done
 
       - name: Package DMG
         run: |
           VERSION=${{ steps.version.outputs.version }}
-          VOXTYPE_SKIP_APP=1 ./scripts/build-macos-dmg.sh "$VERSION"
+          for VARIANT in universal arm64-diarization; do
+            VOXTYPE_SKIP_APP=1 ./scripts/build-macos-dmg.sh "$VERSION" "$VARIANT"
+          done
+          cp "releases/${VERSION}/arm64-diarization/voxtype-${VERSION}-macos-arm64-diarization.dmg" \
+            "releases/${VERSION}/"
 
       - name: Sign DMG
         if: env.HAS_SIGNING_CERT == 'true'
         run: |
           VERSION=${{ steps.version.outputs.version }}
-          DMG=releases/${VERSION}/voxtype-${VERSION}-macos-universal.dmg
 
           IDENTITY=$(security find-identity -v -p codesigning | \
             grep "Developer ID Application" | head -1 | \
             sed 's/.*"\(.*\)".*/\1/')
 
-          codesign --force --timestamp --sign "$IDENTITY" "$DMG"
+          for VARIANT in universal arm64-diarization; do
+            DMG="releases/${VERSION}/voxtype-${VERSION}-macos-${VARIANT}.dmg"
+            codesign --force --timestamp --sign "$IDENTITY" "$DMG"
+          done
 
       - name: Notarize and staple DMG
-        if: env.HAS_NOTARY_CREDS == 'true'
+        if: env.HAS_SIGNING_CERT == 'true' && env.HAS_NOTARY_CREDS == 'true'
         env:
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_ID_PASSWORD: ${{ secrets.APPLE_ID_PASSWORD }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: |
           VERSION=${{ steps.version.outputs.version }}
-          DMG=releases/${VERSION}/voxtype-${VERSION}-macos-universal.dmg
 
-          xcrun notarytool submit "$DMG" \
-            --apple-id "$APPLE_ID" \
-            --password "$APPLE_ID_PASSWORD" \
-            --team-id "$APPLE_TEAM_ID" \
-            --wait
+          for VARIANT in universal arm64-diarization; do
+            DMG="releases/${VERSION}/voxtype-${VERSION}-macos-${VARIANT}.dmg"
+            xcrun notarytool submit "$DMG" \
+              --apple-id "$APPLE_ID" \
+              --password "$APPLE_ID_PASSWORD" \
+              --team-id "$APPLE_TEAM_ID" \
+              --wait
 
-          # A DMG can hold the ticket, so staple it. This is what makes the
-          # download work on a machine with no network path to Apple.
-          xcrun stapler staple "$DMG"
-          xcrun stapler validate "$DMG"
+            # Staple the ticket for offline Gatekeeper checks.
+            xcrun stapler staple "$DMG"
+            xcrun stapler validate "$DMG"
+          done
 
       - name: Generate checksums
         run: |
@@ -281,7 +302,10 @@ jobs:
           # Namespaced per platform. Both this job and build-linux.yml upload
           # to the same release, and a bare SHA256SUMS.txt from each meant one
           # silently clobbered the other.
-          shasum -a 256 voxtype-* > SHA256SUMS-macos.txt
+          shasum -a 256 \
+            "voxtype-${VERSION}-macos-universal" \
+            "voxtype-${VERSION}-macos-universal.dmg" \
+            "voxtype-${VERSION}-macos-arm64-diarization.dmg" > SHA256SUMS-macos.txt
           cat SHA256SUMS-macos.txt
 
       - name: Upload artifacts
@@ -294,7 +318,7 @@ jobs:
 
       - name: Upload to release
         if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
-        uses: softprops/action-gh-release@v1
+        uses: softprops/action-gh-release@v2
         with:
           # Whichever workflow finishes first CREATES the release, and a
           # created release defaults to prerelease=false, which GitHub then
@@ -302,6 +326,7 @@ jobs:
           # v1.1.0-rc2 tag published an RC as the latest release. Every
           # workflow that can create the release must set this.
           prerelease: ${{ contains(github.ref_name, '-rc') }}
+          fail_on_unmatched_files: true
           files: |
             releases/${{ steps.version.outputs.version }}/voxtype-*
             releases/${{ steps.version.outputs.version }}/SHA256SUMS-macos.txt

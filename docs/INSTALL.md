@@ -224,14 +224,18 @@ Fedora's ydotool ships as a system service that needs extra setup. See [TROUBLES
 
 ### macOS
 
-Universal binary: Apple Silicon and Intel. Uses Microsoft ONNX Runtime so every engine is available, including Parakeet on the Neural Engine path.
+The universal DMG and the Homebrew cask support Apple Silicon and Intel Macs with macOS 13 or later. They include Whisper.
 
 ```bash
 brew install --cask peteonrails/voxtype/voxtype
 voxtype configure
 ```
 
-Or download `voxtype-1.3.1-macos-universal.dmg` from the [latest release](https://github.com/peteonrails/voxtype/releases/latest). First launch opens a setup wizard that walks you through accessibility permissions, model download, and the FN-key hotkey.
+You can also get `voxtype-<version>-macos-universal.dmg` from the [release downloads](https://github.com/peteonrails/voxtype/releases/latest).
+
+For speaker separation on Apple Silicon with macOS 14 or later, download `voxtype-<version>-macos-arm64-diarization.dmg`. This DMG includes Whisper and ONNX Runtime. See [Importing a Recording](MEETING_MODE.md#importing-a-recording) for the import command. The first import with hybrid diarization downloads the ECAPA-TDNN speaker model.
+
+On first launch, the setup wizard helps you grant accessibility permissions, download a transcription model, and set the FN-key hotkey.
 
 ### NixOS
 
