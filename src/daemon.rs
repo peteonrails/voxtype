@@ -2916,13 +2916,17 @@ impl Daemon {
     /// and a batch retry on silence can return a hallucination instead, so
     /// the audio must hold speech. A configured `[vad]` is applied by
     /// [`Self::recover_streaming_audio`] itself; without one, the energy
-    /// detector decides here.
+    /// detector decides here, on the audio with its mean removed: the
+    /// detector measures plain loudness, so a microphone's DC offset would
+    /// otherwise count every frame as speech.
     fn empty_stream_has_speech(&self, samples: &[f32]) -> bool {
         if self.vad.is_some() {
             return true;
         }
+        let mean = samples.iter().map(|&s| f64::from(s)).sum::<f64>() / samples.len() as f64;
+        let centred: Vec<f32> = samples.iter().map(|&s| s - mean as f32).collect();
         let detector = crate::vad::EnergyVad::new(&self.config.vad);
-        match crate::vad::VoiceActivityDetector::detect(&detector, samples) {
+        match crate::vad::VoiceActivityDetector::detect(&detector, &centred) {
             Ok(result) => {
                 if !result.has_speech {
                     tracing::debug!(
@@ -10601,8 +10605,7 @@ while True:
 
     impl Transcriber for FakeStreamingTranscriber {
         fn transcribe(&self, samples: &[f32]) -> TranscriptionResult {
-            assert_eq!(samples.len(), 4_800);
-            assert!(samples.iter().all(|sample| *sample == 0.25));
+            assert_eq!(samples, recovery_samples().as_slice());
             self.batch_calls
                 .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             Ok(self.recovered_text.to_string())
@@ -10667,8 +10670,13 @@ while True:
         }
     }
 
+    /// 0.3 s of a 440 Hz tone at -12 dBFS: sound the energy detector counts
+    /// as speech once the mean is removed, as recovery after an empty
+    /// result requires.
     fn recovery_samples() -> Vec<f32> {
-        vec![0.25; 4_800]
+        (0..4_800)
+            .map(|i| 0.25 * (i as f32 * std::f32::consts::TAU * 440.0 / 16_000.0).sin())
+            .collect()
     }
 
     fn recovery_test_daemon(transcriber: Arc<dyn Transcriber>, output_path: &Path) -> Daemon {
@@ -10829,7 +10837,7 @@ while True:
             file_output_path: Some(output.clone()),
         };
         let mut capture: Option<Box<dyn AudioCapture>> =
-            Some(Box::new(FakeCapture(Some(vec![0.0; 16_000]))));
+            Some(Box::new(FakeCapture(Some(vec![-0.21; 16_000]))));
         let mut session = Some(StreamingSession::new());
         let mut chain = Some(Vec::new());
 

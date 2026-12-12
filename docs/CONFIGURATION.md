@@ -1580,11 +1580,11 @@ There's no need to migrate an existing config that already works the way you wan
 
 ## [streaming_recovery]
 
-Controls recovery for every streaming backend, including Parakeet and Soniox. When a backend errors, ends without text, or exceeds the stop deadline, Voxtype uses the audio retained by the capture and the configured batch backend to deliver the dictation through the normal output path.
+Controls recovery for every streaming backend, including Parakeet and Soniox. When a backend errors, ends without text although the audio holds speech, or exceeds the stop deadline, Voxtype uses the audio retained by the capture and the configured batch backend to deliver the dictation through the normal output path. The speech check is the `[vad]` detector when one is enabled, and the energy detector otherwise.
 
 | Option | Type | Default | Description |
 |--------|------|---------|-------------|
-| `enabled` | Boolean | `true` | Recover retained audio with the configured batch backend when streaming ends without delivering text |
+| `enabled` | Boolean | `true` | Recover retained audio with the configured batch backend when streaming fails, or ends without delivering text although the audio holds speech |
 | `stop_timeout_secs` | Integer | `30` | Wait this many seconds after microphone stop for the streaming backend to finish, then tear it down and recover the dictation. Range: `1`–`120` |
 
 `VOXTYPE_STREAMING_RECOVERY` and `VOXTYPE_STREAMING_STOP_TIMEOUT_SECS` set these values for one process. The matching CLI flags are `--streaming-recovery=false` and `--streaming-stop-timeout-secs 30`.
