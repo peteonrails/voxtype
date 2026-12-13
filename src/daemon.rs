@@ -8343,8 +8343,36 @@ while True:
     /// restarted it into the same failure, so the tray, status, meetings and
     /// history went with it. It keeps running now, marked as failed so the
     /// tray does not claim to be ready.
+    ///
+    /// The failure writes `model_unavailable` into the runtime directory, so
+    /// the test runs again in a child with a scratch one. In the test process
+    /// it would land in the real `$XDG_RUNTIME_DIR/voxtype`, where a running
+    /// daemon's status would say the model failed and the status_json tests
+    /// would read it.
     #[tokio::test]
     async fn a_model_that_fails_to_preload_leaves_the_daemon_running() {
+        if std::env::var_os("VOXTYPE_PRELOAD_FAILURE_CHILD").is_none() {
+            let runtime = tempfile::tempdir().unwrap();
+            // The daemon makes this directory before it preloads.
+            std::fs::create_dir_all(runtime.path().join("voxtype")).unwrap();
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "daemon::tests::a_model_that_fails_to_preload_leaves_the_daemon_running",
+                    "--nocapture",
+                ])
+                .env("VOXTYPE_PRELOAD_FAILURE_CHILD", "1")
+                .env("XDG_RUNTIME_DIR", runtime.path())
+                .status()
+                .unwrap();
+            assert!(status.success());
+            // Checked here, not in the child: a child that matched no test
+            // also exits 0. The status reads the file the failure wrote.
+            assert!(crate::status_json::model_unavailable_in(
+                &runtime.path().join("voxtype")
+            ));
+            return;
+        }
         let dir = tempfile::tempdir().unwrap();
         let mut config = crate::config::Config::default();
         config.whisper.model = dir.path().join("missing.bin").to_string_lossy().into();
