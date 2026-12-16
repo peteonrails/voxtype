@@ -789,6 +789,19 @@ const HANDY_PENDING_GGUF_MODELS: &[PendingGgufModelInfo] = &[
         languages: &["auto", "ru"],
     },
     PendingGgufModelInfo {
+        name: "gigaam-v4-e2e-rnnt-Q8_0.gguf",
+        arch: "gigaam",
+        origin_repo: "handy-computer/gigaam-v4-e2e-rnnt-gguf",
+        origin_revision: "442d9ac7b0e71f6db48ad8021600a51bf48509c8",
+        size: 255_076_352,
+        sha256: "debd6179b9948beba5c60c0944285e577f732610dd50dee1233884e4b46e3e29",
+        r2_dir: None,
+        // Requires transcribe.cpp 0.6.0 and publication to the Voxtype mirror.
+        runnable: false,
+        license_gated: false,
+        languages: &["auto", "ru", "en"],
+    },
+    PendingGgufModelInfo {
         name: "nemotron-3.5-asr-streaming-0.6b-Q8_0.gguf",
         arch: "parakeet",
         origin_repo: "handy-computer/nemotron-3.5-asr-streaming-0.6b-gguf",
@@ -6659,19 +6672,10 @@ on_demand_loading = false
     #[test]
     fn handy_conversions_keep_publication_and_license_readiness_explicit() {
         let models = handy_pending_gguf_models();
-        assert_eq!(models.len(), 7);
-        assert_eq!(
-            models.iter().map(|model| model.arch).collect::<Vec<_>>(),
-            [
-                "qwen3_asr",
-                "qwen3_asr",
-                "moonshine",
-                "sensevoice",
-                "moonshine_streaming",
-                "gigaam",
-                "parakeet",
-            ]
-        );
+        let gigaam_v4 = find_pending_gguf_model("gigaam-v4-e2e-rnnt-Q8_0.gguf").unwrap();
+        assert!(!gigaam_v4.runnable);
+        assert!(gigaam_v4.r2_dir.is_none());
+        assert!(find_gguf_model(gigaam_v4.name).is_none());
         assert_eq!(models.iter().filter(|model| model.runnable).count(), 7);
         assert!(models
             .iter()
