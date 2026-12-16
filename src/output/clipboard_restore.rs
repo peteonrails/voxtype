@@ -340,24 +340,41 @@ static PENDING: Mutex<Option<PendingRestore>> = Mutex::new(None);
 /// Schedule putting `original` back `delay` after a paste of `pasted`.
 /// Returns at once: the paste is done, and the daemon can report success
 /// and take the next command while the delay runs (#1079).
-pub(crate) fn schedule_restore(original: ClipboardContent, pasted: Vec<u8>, delay: Duration) {
+///
+/// `hold_selection` keeps an optional in-process Wayland clipboard offer alive
+/// until `still_holds` finishes and is dropped right before writing `original`
+/// back (or immediately if superseded).
+pub(crate) fn schedule_restore(
+    original: ClipboardContent,
+    pasted: Vec<u8>,
+    delay: Duration,
+    hold_selection: Option<Box<dyn Send + 'static>>,
+) {
     let (cancel, cancelled) = oneshot::channel::<()>();
     let check = pasted.clone();
     let task = tokio::spawn(async move {
+        let mut hold_selection = hold_selection;
         tokio::select! {
             _ = tokio::time::sleep(delay) => {}
-            _ = cancelled => return RestoreOutcome::Superseded(original),
+            _ = cancelled => {
+                drop(hold_selection);
+                return RestoreOutcome::Superseded(original);
+            }
         }
         let outcome = match still_holds(&check).await {
             Some(false) => RestoreOutcome::KeptNewerCopy,
             None => RestoreOutcome::Failed(
                 "could not read the clipboard to check for a newer copy".into(),
             ),
-            Some(true) => match write_back(&original).await {
-                Ok(()) => RestoreOutcome::Restored,
-                Err(e) => RestoreOutcome::Failed(e),
-            },
+            Some(true) => {
+                drop(hold_selection.take());
+                match write_back(&original).await {
+                    Ok(()) => RestoreOutcome::Restored,
+                    Err(e) => RestoreOutcome::Failed(e),
+                }
+            }
         };
+        drop(hold_selection);
         match &outcome {
             RestoreOutcome::Restored => tracing::debug!("Restored original clipboard content"),
             RestoreOutcome::KeptNewerCopy => tracing::info!(
