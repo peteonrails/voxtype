@@ -1202,7 +1202,13 @@ The fields:
   transcript `meeting retranscribe` replaced, `transcript.v1.json` and on,
   oldest first), `audio_mic`, `audio_loopback` or `audio_mixed`. Names are relative to the folder. Audio is `.opus` (Ogg
   Opus, 16 kHz mono), or `.wav` (16-bit PCM, 16 kHz mono) when ffmpeg was
-  missing; match on `kind`, not on the name.
+  missing; match on `kind`, not on the name. A meeting the daemon carried on
+  after a restart has more than one file per audio kind, in order: `mic.opus`,
+  then `mic.part2.opus` and on. `audio-parts.json` gives where each later part
+  starts on the meeting's timeline (`[{"part": 2, "start_ms": 84000}]`); a part
+  can be shorter than the time before the next one (the encoder's last page is
+  lost in a crash), so lay the parts out by `start_ms`, padding with silence,
+  rather than back to back.
 - `echo_cancel`: the echo handling the meeting used: `webrtc` (PipeWire's
   WebRTC echo canceller), `gtcrn` (the speech enhancer) or `none`. `null`
   for meetings recorded before 1.3.0.
@@ -1211,7 +1217,15 @@ The fields:
 The folder can hold files the manifest does not list: `asks.jsonl` (one
 saved answer per line, read them through `meeting show --json`),
 `assistant-context.json` (the assistant's running summary of a long
-meeting) and `metadata.json`. They are internal.
+meeting), `metadata.json`, `live.json` (the running meeting's checkpoint,
+removed when it stops), `audio-parts.json` (above) and `.joined/` (parts
+joined for playback). They are internal.
+
+`transcript.json` has a `gaps` list when the daemon restarted during the
+meeting: `[{"at_ms": 84000, "missing_ms": 1800}]`, where `at_ms` is the
+point on the timeline where the audio before the gap ends and the audio
+after it begins (the timeline does not skip the lost time) and `missing_ms`
+about how much went unrecorded. It is absent otherwise.
 
 The manifest is written when a meeting starts and rewritten after every
 chunk, when it stops, when its transcript is edited (labels, moves, text
@@ -1336,6 +1350,7 @@ can change in any release; use the command named instead.
 | `$XDG_STATE_HOME/voxtype/meeting-view.json` | No | Where the view was left, per host and screen; the view's **Reset position and size** |
 | `$XDG_STATE_HOME/voxtype/meeting_offer.json` | No | The answers to the "Turn on meetings" offer |
 | `$XDG_STATE_HOME/voxtype/meeting-recover-notified.json` | No | `voxtype meeting recover --json` lists the meetings; this only remembers which were announced |
+| `$XDG_RUNTIME_DIR/voxtype/meeting-spool/` | No | The running meeting's audio not yet transcribed, for carrying it on after a crash |
 
 ## What Voxtype will not do for you
 

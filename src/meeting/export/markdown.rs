@@ -108,8 +108,14 @@ impl Exporter for MarkdownExporter {
         output.push_str("## Transcript\n\n");
 
         let mut last_speaker = String::new();
+        let mut gaps = meeting.transcript.gaps.iter().peekable();
 
         for segment in &meeting.transcript.segments {
+            while let Some(gap) = gaps.next_if(|g| g.at_ms <= segment.start_ms) {
+                output.push_str(&format!("> *{}*\n\n", gap.describe()));
+                // The next line names its speaker again.
+                last_speaker.clear();
+            }
             if options.include_speakers {
                 let speaker = segment.speaker_display();
                 if speaker != last_speaker {
@@ -136,6 +142,9 @@ impl Exporter for MarkdownExporter {
                     output.push_str(&format!("> {}\n\n", line));
                 }
             }
+        }
+        for gap in gaps {
+            output.push_str(&format!("> *{}*\n\n", gap.describe()));
         }
 
         Ok(output)

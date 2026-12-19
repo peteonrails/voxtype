@@ -3239,7 +3239,9 @@ voxtype meeting assistant allow claude
 voxtype meeting delete <id>
 voxtype meeting delete <id> --force   # Skip confirmation
 
-# Finish or discard a meeting the daemon never finished (it crashed or was killed)
+# Finish or discard a meeting the daemon never finished. A daemon that crashes
+# mid-meeting and restarts within two minutes carries the meeting on by itself
+# (see MEETING_MODE.md, "When Voxtype Restarts Mid-Meeting"); these are for the rest.
 voxtype meeting recover
 voxtype meeting recover --finish <id>
 voxtype meeting recover --discard <id>

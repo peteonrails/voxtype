@@ -2400,6 +2400,16 @@ The command runs in the meeting folder with `VOXTYPE_MEETING_ID`,
 `VOXTYPE_MEETING_DIR` and `VOXTYPE_MEETING_MANIFEST` set, and without a
 terminal: anything that prompts for input fails.
 
+### A meeting was carried on after a restart
+
+The "Meeting carried on after a restart" notification means the daemon died
+during a meeting (see the log for why) and the new one picked the meeting
+back up. The transcript says where audio is missing, usually a second or
+two. Nothing needs doing. If the same meeting keeps restarting, the cause
+is in the log: `journalctl --user -u voxtype -b`. A meeting is carried on only
+within two minutes of the crash and only when it was not paused; otherwise
+it shows as interrupted, below.
+
 ### A meeting shows as interrupted, with no summary
 
 This is what the "A meeting didn't finish" notification is about. The

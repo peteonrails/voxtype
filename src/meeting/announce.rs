@@ -538,7 +538,7 @@ pub fn link_pairs(ours: &[Port], theirs: &[Port]) -> Vec<(u32, u32)> {
 
 /// When the announcement played, on the meeting's timeline, and what it
 /// said, so the meeting keeps it out of the transcript.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Window {
     pub start_ms: u64,
     pub end_ms: u64,
