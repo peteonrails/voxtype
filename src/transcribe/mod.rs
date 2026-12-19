@@ -87,6 +87,10 @@ pub mod cohere;
 pub mod gguf_subprocess;
 pub mod guarded;
 
+/// voxtype's own inference engine, in process (Parakeet GGUF today).
+#[cfg(feature = "native-engine")]
+pub mod native;
+
 #[cfg(any(
     feature = "cohere",
     feature = "cohere-gguf",
@@ -291,6 +295,15 @@ fn create_engine(config: &Config) -> Result<Box<dyn Transcriber>, TranscribeErro
                 )
             })?;
             if is_gguf_model(&parakeet_config.model) {
+                #[cfg(feature = "native-engine")]
+                if crate::config::EngineRuntime::effective(parakeet_config.runtime)
+                    == crate::config::EngineRuntime::Native
+                {
+                    return Ok(Box::new(native::NativeTranscriber::parakeet(
+                        parakeet_config,
+                        &config.inference,
+                    )?));
+                }
                 #[cfg(feature = "parakeet-gguf")]
                 {
                     return Ok(Box::new(

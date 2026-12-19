@@ -200,6 +200,9 @@ pub struct MeetingDaemon {
     storage: MeetingStorage,
     current_meeting: Option<MeetingData>,
     transcriber: Option<Arc<dyn Transcriber>>,
+    /// Keeps GPU models resident (no `gpu_release`) for the meeting's life.
+    #[cfg(feature = "native-engine")]
+    _resident: crate::transcribe::native::ResidentHold,
     diarizer: Option<Box<dyn diarization::Diarizer>>,
     /// Why the configured diarization backend was replaced, for the user
     diarization_notice: Option<String>,
@@ -346,6 +349,8 @@ impl MeetingDaemon {
             storage,
             current_meeting: None,
             transcriber: Some(transcriber),
+            #[cfg(feature = "native-engine")]
+            _resident: crate::transcribe::native::ResidentHold::new(),
             diarizer,
             diarization_notice,
             engine_name,
@@ -387,6 +392,8 @@ impl MeetingDaemon {
             state: MeetingState::Idle,
             current_meeting: None,
             transcriber: Some(transcriber),
+            #[cfg(feature = "native-engine")]
+            _resident: crate::transcribe::native::ResidentHold::new(),
             diarizer,
             diarization_notice: None,
             engine_name: "test".to_string(),

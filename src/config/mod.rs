@@ -42,7 +42,7 @@ pub use history::{
     DEFAULT_EXCLUDE_APPS as DEFAULT_HISTORY_EXCLUDE_APPS,
 };
 pub use hotkey::{ActivationMode, HotkeyConfig};
-pub use inference::{GpuRelease, InferenceConfig};
+pub use inference::{EngineRuntime, GpuRelease, InferenceConfig};
 pub use language::{LanguageConfig, COHERE_LANGUAGES};
 pub use load::{load_config, resolve_config_file, save_config};
 pub use meeting::{

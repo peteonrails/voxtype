@@ -6226,11 +6226,40 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
+name = "voxasr"
+version = "0.1.0"
+dependencies = [
+ "voxasr-core",
+ "voxasr-vk",
+ "voxasr-x86",
+]
+
+[[package]]
+name = "voxasr-core"
+version = "0.1.0"
+
+[[package]]
+name = "voxasr-vk"
+version = "0.1.0"
+dependencies = [
+ "ash",
+ "voxasr-core",
+]
+
+[[package]]
+name = "voxasr-x86"
+version = "0.1.0"
+dependencies = [
+ "voxasr-core",
+]
+
+[[package]]
 name = "voxtype"
 version = "1.3.2"
 dependencies = [
  "anyhow",
  "async-trait",
+ "base64 0.22.1",
  "bytemuck",
  "cachedir",
  "cairo-rs 0.22.0",
@@ -6303,6 +6332,7 @@ dependencies = [
  "tray-icon",
  "ureq 2.12.1",
  "uuid",
+ "voxasr",
  "wayland-backend",
  "wayland-client",
  "wayland-protocols",

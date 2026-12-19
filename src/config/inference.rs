@@ -25,6 +25,72 @@ impl GpuRelease {
     pub const CHOICES: &'static [&'static str] = &["never", "idle", "after_each"];
 }
 
+/// Which implementation runs a model family: voxtype's own engine or the one
+/// it used before. A hidden per-family setting (`[parakeet] runtime`), with
+/// `VOXTYPE_RUNTIME` over it; the family is still chosen by `engine`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EngineRuntime {
+    /// voxtype's own engine, in process.
+    Native,
+    /// The engine the family used before (ONNX Runtime or the GGUF worker).
+    Legacy,
+}
+
+impl EngineRuntime {
+    pub const CHOICES: &'static [&'static str] = &["native", "legacy"];
+    /// Environment override, ahead of the config file.
+    pub const ENV: &'static str = "VOXTYPE_RUNTIME";
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "native" => Some(Self::Native),
+            "legacy" => Some(Self::Legacy),
+            _ => None,
+        }
+    }
+
+    /// The runtime for a family: `VOXTYPE_RUNTIME` when set to a known
+    /// value, else the family's setting, else legacy.
+    pub fn effective(configured: Option<Self>) -> Self {
+        Self::effective_from(std::env::var(Self::ENV).ok().as_deref(), configured)
+    }
+
+    fn effective_from(env: Option<&str>, configured: Option<Self>) -> Self {
+        if let Some(raw) = env.filter(|v| !v.trim().is_empty()) {
+            match Self::parse(raw) {
+                Some(runtime) => return runtime,
+                None => tracing::warn!(
+                    "Ignoring {}={:?}: expected one of {}",
+                    Self::ENV,
+                    raw,
+                    Self::CHOICES.join(", ")
+                ),
+            }
+        }
+        configured.unwrap_or(Self::Legacy)
+    }
+}
+
+/// An unknown `runtime` value is logged and treated as unset.
+pub(crate) fn lenient_runtime<'de, D>(deserializer: D) -> Result<Option<EngineRuntime>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let raw = Option::<String>::deserialize(deserializer)?;
+    Ok(raw.and_then(|value| {
+        let parsed = EngineRuntime::parse(&value);
+        if parsed.is_none() {
+            tracing::warn!(
+                "Ignoring runtime = {:?}: expected one of {}",
+                value,
+                EngineRuntime::CHOICES.join(", ")
+            );
+        }
+        parsed
+    }))
+}
+
 /// `[inference]`: device, threads and GPU memory policy shared by engines.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 pub struct InferenceConfig {
@@ -144,6 +210,41 @@ mod tests {
         .unwrap();
         assert_eq!(cfg.inference.gpu_release, None);
         assert_eq!(cfg.inference.threads, Some(2));
+    }
+
+    #[test]
+    fn runtime_defaults_to_legacy_and_the_environment_wins() {
+        use EngineRuntime::*;
+        assert_eq!(EngineRuntime::effective_from(None, None), Legacy);
+        assert_eq!(EngineRuntime::effective_from(None, Some(Native)), Native);
+        assert_eq!(
+            EngineRuntime::effective_from(Some("legacy"), Some(Native)),
+            Legacy
+        );
+        assert_eq!(
+            EngineRuntime::effective_from(Some(" Native "), None),
+            Native
+        );
+        assert_eq!(
+            EngineRuntime::effective_from(Some("bogus"), Some(Native)),
+            Native
+        );
+        assert_eq!(
+            EngineRuntime::effective_from(Some(""), Some(Native)),
+            Native
+        );
+    }
+
+    #[test]
+    fn parakeet_runtime_is_hidden_and_lenient() {
+        let cfg: Config =
+            toml::from_str("[parakeet]\nmodel = \"m.gguf\"\nruntime = \"native\"\n").unwrap();
+        assert_eq!(cfg.parakeet.unwrap().runtime, Some(EngineRuntime::Native));
+        let cfg: Config =
+            toml::from_str("[parakeet]\nmodel = \"m.gguf\"\nruntime = \"warp\"\n").unwrap();
+        assert_eq!(cfg.parakeet.as_ref().unwrap().runtime, None);
+        let out = toml::to_string_pretty(&cfg).unwrap();
+        assert!(!out.contains("runtime"), "{out}");
     }
 
     #[test]

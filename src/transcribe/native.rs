@@ -1,0 +1,830 @@
+//! voxtype's own inference engine (voxasr), in process.
+//!
+//! One model file loads once per process and device: dictation and each
+//! meeting track get their own [`NativeTranscriber`], and they share the
+//! weights through a registry of weak references. Each transcriber keeps a
+//! few idle sessions (activation arenas and decoder state) so a call never
+//! waits for another's buffers.
+//!
+//! Failure handling, without a helper process:
+//!
+//! - A panic is caught by [`super::guarded::Guarded`], which every engine
+//!   from the factory sits behind; the session in use is dropped with it.
+//! - Around every GPU phase (load, prepare, transcribe, free) a breadcrumb
+//!   is left for [`crate::gpu_quarantine`], so a driver crash that takes the
+//!   process down keeps the next start on the CPU.
+//! - A lost device or a GPU hang (`DeviceLost`, `Timeout`) records a GPU
+//!   strike, drops the model, reloads it on the CPU and transcribes the same
+//!   audio again. The model moves back to the GPU once the quarantine allows.
+//!
+//! GPU memory goes back to the system when the model's last `Arc` drops:
+//! `[inference] gpu_release` decides when this transcriber lets go of it.
+
+use super::lines::{lines_from_words, TimedWord};
+use super::{RuntimeMetadata, TimedSegment, Transcriber};
+use crate::config::{Config, GpuRelease, InferenceConfig, ParakeetConfig};
+use crate::error::TranscribeError;
+use std::collections::HashMap;
+use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, Weak};
+use std::time::{Duration, Instant};
+use voxasr::device::{Choice, Selected};
+
+/// Parakeet models are fixed at 16 kHz mono.
+const SAMPLE_RATE: usize = 16_000;
+/// What `prepare()` sizes a session's arenas for, while the user speaks.
+/// Longer clips re-plan once, then keep the larger arenas.
+const PREPARE_SECS: f64 = 30.0;
+/// Idle sessions kept per transcriber; more only while calls overlap.
+const POOL_CAP: usize = 2;
+/// The engine name in GPU breadcrumbs and strikes.
+const ENGINE: &str = "native";
+
+/// Poison-tolerant lock: a panic elsewhere must not wedge transcription (#643).
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+// ---------------------------------------------------------------------------
+// Process-wide sharing
+
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct ModelKey {
+    path: String,
+    /// "cpu" or "vulkan:N"
+    device: String,
+    threads: usize,
+}
+
+/// Engine runtimes by thread count and loaded models by file, device and
+/// threads. Weak references only: the transcribers own what they use, so
+/// the last one to let go frees the memory.
+#[derive(Default)]
+struct Registry {
+    runtimes: Mutex<HashMap<usize, Weak<voxasr::Runtime>>>,
+    models: Mutex<HashMap<ModelKey, Weak<voxasr::Model>>>,
+}
+
+fn registry() -> &'static Registry {
+    static REGISTRY: OnceLock<Registry> = OnceLock::new();
+    REGISTRY.get_or_init(Registry::default)
+}
+
+impl Registry {
+    fn runtime(&self, threads: usize) -> Result<Arc<voxasr::Runtime>, TranscribeError> {
+        let mut runtimes = lock(&self.runtimes);
+        if let Some(rt) = runtimes.get(&threads).and_then(Weak::upgrade) {
+            return Ok(rt);
+        }
+        let rt = Arc::new(
+            voxasr::Runtime::new(voxasr::RuntimeOptions {
+                threads,
+                ..Default::default()
+            })
+            .map_err(|e| TranscribeError::InitFailed(format!("native engine: {e}")))?,
+        );
+        runtimes.retain(|_, w| w.strong_count() > 0);
+        runtimes.insert(threads, Arc::downgrade(&rt));
+        Ok(rt)
+    }
+
+    /// The loaded model for `key`, if another transcriber holds one that is
+    /// still usable.
+    fn shared(&self, key: &ModelKey) -> Option<Arc<voxasr::Model>> {
+        lock(&self.models)
+            .get(key)
+            .and_then(Weak::upgrade)
+            .filter(|m| !m.is_lost())
+    }
+
+    fn publish(&self, key: ModelKey, model: &Arc<voxasr::Model>) {
+        let mut models = lock(&self.models);
+        models.retain(|_, w| w.strong_count() > 0);
+        models.insert(key, Arc::downgrade(model));
+    }
+}
+
+/// Meetings in progress: while any runs, no transcriber gives its GPU model
+/// back, since a meeting transcribes a chunk every few seconds.
+static RESIDENT_HOLDS: AtomicUsize = AtomicUsize::new(0);
+
+/// Keeps GPU models resident while it lives; a meeting holds one.
+#[must_use = "the hold ends when this is dropped"]
+pub struct ResidentHold(());
+
+impl ResidentHold {
+    pub fn new() -> Self {
+        RESIDENT_HOLDS.fetch_add(1, Ordering::SeqCst);
+        Self(())
+    }
+}
+
+impl Default for ResidentHold {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Drop for ResidentHold {
+    fn drop(&mut self) {
+        RESIDENT_HOLDS.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+fn resident_held() -> bool {
+    RESIDENT_HOLDS.load(Ordering::SeqCst) > 0
+}
+
+// ---------------------------------------------------------------------------
+// Settings
+
+/// Where the model should run, from `[inference] device` or else the
+/// family's `gguf_backend`. Backends voxasr does not have (CUDA, ROCm,
+/// Metal) mean "the best device there is".
+fn device_choice(family_backend: &str, inference: &InferenceConfig) -> Choice {
+    let (raw, source) = match inference.device.as_deref() {
+        Some(d) if !d.trim().is_empty() => (d, "[inference] device"),
+        _ => (family_backend, "gguf_backend"),
+    };
+    let value = raw.trim().to_ascii_lowercase();
+    let value = match value.as_str() {
+        "cpu_accel" => "cpu",
+        v => v,
+    };
+    voxasr::device::parse_choice(value).unwrap_or_else(|_| {
+        tracing::warn!(
+            "{source} = {raw:?} is not a device the native engine has (auto, cpu, gpu, \
+             vulkan, vulkan:N); picking the best one"
+        );
+        Choice::Auto
+    })
+}
+
+/// `[inference] gpu_release`, or when unset: release when idle on battery,
+/// keep the model resident on mains power.
+fn gpu_release(inference: &InferenceConfig) -> GpuRelease {
+    inference.gpu_release.unwrap_or_else(|| {
+        if on_battery(Path::new("/sys/class/power_supply")) {
+            GpuRelease::Idle
+        } else {
+            GpuRelease::Never
+        }
+    })
+}
+
+/// A battery is discharging and no mains supply is online.
+fn on_battery(power_supply: &Path) -> bool {
+    let Ok(entries) = std::fs::read_dir(power_supply) else {
+        return false;
+    };
+    let read = |dir: &Path, name: &str| {
+        std::fs::read_to_string(dir.join(name))
+            .map(|s| s.trim().to_string())
+            .unwrap_or_default()
+    };
+    let mut discharging = false;
+    for entry in entries.flatten() {
+        let dir = entry.path();
+        match read(&dir, "type").as_str() {
+            "Mains" | "USB" if read(&dir, "online") == "1" => return false,
+            "Battery" if read(&dir, "status") == "Discharging" => discharging = true,
+            _ => {}
+        }
+    }
+    discharging
+}
+
+// ---------------------------------------------------------------------------
+// The transcriber
+
+struct Loaded {
+    // Sessions first: they hold device buffers that must go before the model.
+    sessions: Vec<voxasr::Session>,
+    model: Arc<voxasr::Model>,
+    /// For breadcrumbs: "vulkan:0 (AMD Radeon ...)", `None` on the CPU.
+    gpu: Option<String>,
+}
+
+#[derive(Default)]
+struct State {
+    loaded: Option<Loaded>,
+    /// On the CPU only because the GPU is quarantined (or was lost), so the
+    /// model moves back once the quarantine ends.
+    quarantined: bool,
+    last_use: Option<Instant>,
+    /// What the last loaded model reported, kept across releases.
+    metadata: RuntimeMetadata,
+}
+
+struct Inner {
+    /// Display name, e.g. "Parakeet".
+    name: &'static str,
+    path: String,
+    choice: Choice,
+    threads: usize,
+    release: GpuRelease,
+    idle: Duration,
+    /// Longest audio sent through the model in one pass, in samples
+    /// (0: no windowing), and the overlap between windows.
+    max_window: usize,
+    window_overlap: usize,
+    runtime: Arc<voxasr::Runtime>,
+    state: Mutex<State>,
+}
+
+/// Stops the idle-release thread when the transcriber goes.
+#[derive(Default)]
+struct Stop {
+    stopped: Mutex<bool>,
+    wake: Condvar,
+}
+
+pub struct NativeTranscriber {
+    inner: Arc<Inner>,
+    short_clips_are_cheap: bool,
+    reaper: Option<Arc<Stop>>,
+}
+
+impl Drop for NativeTranscriber {
+    fn drop(&mut self) {
+        if let Some(stop) = &self.reaper {
+            *lock(&stop.stopped) = true;
+            stop.wake.notify_all();
+        }
+    }
+}
+
+impl NativeTranscriber {
+    /// Parakeet TDT from a `.gguf` file.
+    pub fn parakeet(
+        config: &ParakeetConfig,
+        inference: &InferenceConfig,
+    ) -> Result<Self, TranscribeError> {
+        if config.streaming {
+            return Err(TranscribeError::ConfigError(
+                "[parakeet] streaming = true needs an ONNX streaming model; GGUF models \
+                 run in batch mode only. Set streaming = false, or use an ONNX model \
+                 such as parakeet-unified-en-0.6b"
+                    .to_string(),
+            ));
+        }
+        let path = resolve_model(&config.model)?;
+        let info = voxasr::Runtime::inspect(&path).map_err(|e| {
+            TranscribeError::InitFailed(format!("Cannot read {path} as a GGUF model: {e}"))
+        })?;
+        if info.architecture != "parakeet" {
+            return Err(TranscribeError::InitFailed(format!(
+                "{path} is a '{}' GGUF, not a Parakeet model",
+                info.architecture
+            )));
+        }
+        let threads = inference.threads.or(config.threads).unwrap_or(0);
+        let inner = Inner {
+            name: "Parakeet",
+            path,
+            choice: device_choice(&config.gguf_backend, inference),
+            threads,
+            release: gpu_release(inference),
+            idle: Duration::from_secs(inference.gpu_idle_secs.max(1)),
+            max_window: (config.max_window_secs.max(0.0) * SAMPLE_RATE as f32) as usize,
+            window_overlap: (config.window_overlap_secs.max(0.0) * SAMPLE_RATE as f32) as usize,
+            runtime: registry().runtime(threads)?,
+            state: Mutex::new(State::default()),
+        };
+        let this = Self::start(inner, true);
+        // Load now, like the other engines: a bad file fails at startup
+        // rather than mid-recording.
+        this.inner.ensure_loaded(&mut lock(&this.inner.state))?;
+        Ok(this)
+    }
+
+    fn start(inner: Inner, short_clips_are_cheap: bool) -> Self {
+        let inner = Arc::new(inner);
+        let reaper = (inner.release == GpuRelease::Idle).then(|| {
+            let stop = Arc::new(Stop::default());
+            spawn_reaper(Arc::downgrade(&inner), stop.clone());
+            stop
+        });
+        Self {
+            inner,
+            // Parakeet's encoder runs on the clip's own length (no 30 s
+            // padding), so a short clip costs proportionally less.
+            short_clips_are_cheap,
+            reaper,
+        }
+    }
+}
+
+/// Releases the GPU model after `idle` without a transcription.
+fn spawn_reaper(inner: Weak<Inner>, stop: Arc<Stop>) {
+    let spawned = std::thread::Builder::new()
+        .name("voxtype-gpu-release".into())
+        .spawn(move || loop {
+            let wait = match inner.upgrade() {
+                Some(inner) => inner.release_if_idle(),
+                None => return,
+            };
+            let stopped = lock(&stop.stopped);
+            if *stopped {
+                return;
+            }
+            let (stopped, _) = stop
+                .wake
+                .wait_timeout_while(stopped, wait, |s| !*s)
+                .unwrap_or_else(|e| e.into_inner());
+            if *stopped {
+                return;
+            }
+        });
+    if let Err(e) = spawned {
+        tracing::warn!("Cannot start the GPU release timer: {e}; the model stays resident");
+    }
+}
+
+impl Inner {
+    /// Drop a CPU model loaded only because of a quarantine that has ended,
+    /// so the next load goes back to the GPU. Checked at `prepare()` only:
+    /// it reads the strike record.
+    fn end_quarantine(&self, state: &mut State) {
+        if state.quarantined && crate::gpu_quarantine::verdict().allows_gpu() {
+            tracing::info!(
+                "GPU quarantine is over; moving the {} model back to the GPU",
+                self.name
+            );
+            self.release(state, "quarantine over");
+            state.quarantined = false;
+        }
+    }
+
+    /// Load the model unless a usable one is loaded, on the CPU while the
+    /// GPU is quarantined.
+    fn ensure_loaded(&self, state: &mut State) -> Result<(), TranscribeError> {
+        if let Some(loaded) = &state.loaded {
+            if !loaded.model.is_lost() {
+                return Ok(());
+            }
+            tracing::warn!("The {} model's GPU was lost; loading it again", self.name);
+            self.release(state, "device lost");
+        }
+        let mut choice = self.choice.clone();
+        state.quarantined = false;
+        if choice != Choice::Cpu {
+            if let Some(reason) = crate::gpu_quarantine::cpu_reason() {
+                tracing::warn!("{reason}; loading the {} model on the CPU", self.name);
+                choice = Choice::Cpu;
+                state.quarantined = true;
+            }
+        }
+        self.load(state, &choice)
+    }
+
+    fn load(&self, state: &mut State, choice: &Choice) -> Result<(), TranscribeError> {
+        let selected = self
+            .runtime
+            .select(choice)
+            .map_err(|e| TranscribeError::InitFailed(format!("native engine: {e}")))?;
+        let (device, gpu) = match &selected {
+            Selected::Cpu => ("cpu".to_string(), None),
+            Selected::Vulkan(d) => (
+                format!("vulkan:{}", d.index),
+                Some(format!("vulkan:{} ({})", d.index, d.name)),
+            ),
+        };
+        let key = ModelKey {
+            path: self.path.clone(),
+            device: device.clone(),
+            threads: self.threads,
+        };
+        let started = Instant::now();
+        let model = match registry().shared(&key) {
+            Some(model) => model,
+            None => {
+                let pinned = match &selected {
+                    Selected::Cpu => Choice::Cpu,
+                    Selected::Vulkan(d) => Choice::Vulkan(Some(d.index)),
+                };
+                let _phase = gpu
+                    .as_deref()
+                    .map(|g| crate::gpu_quarantine::phase(ENGINE, g, "load"));
+                let model = self.runtime.load(&self.path, &pinned).map_err(|e| {
+                    TranscribeError::InitFailed(format!("Cannot load {}: {e}", self.path))
+                })?;
+                registry().publish(key, &model);
+                model
+            }
+        };
+        let load_ms = started.elapsed().as_millis() as u64;
+        tracing::info!(
+            "{} model loaded on {} in {:.2}s (native engine)",
+            self.name,
+            model.device,
+            load_ms as f32 / 1000.0
+        );
+        state.metadata = RuntimeMetadata {
+            model: Path::new(&self.path)
+                .file_name()
+                .map(|f| f.to_string_lossy().into_owned()),
+            backend: Some(model.device.clone()),
+            model_load_ms: Some(load_ms),
+        };
+        state.loaded = Some(Loaded {
+            sessions: Vec::new(),
+            model,
+            gpu,
+        });
+        Ok(())
+    }
+
+    /// Let go of the model. On a GPU, the last holder's drop tears the
+    /// device down, so it runs as a breadcrumbed phase.
+    fn release(&self, state: &mut State, why: &str) {
+        let Some(loaded) = state.loaded.take() else {
+            return;
+        };
+        tracing::info!(
+            "Releasing the {} model on {} ({why})",
+            self.name,
+            loaded.model.device
+        );
+        let _phase = loaded
+            .gpu
+            .as_deref()
+            .map(|g| crate::gpu_quarantine::phase(ENGINE, g, "free"));
+        drop(loaded);
+    }
+
+    /// Release the GPU model if it sat idle long enough; returns how long
+    /// to wait before looking again.
+    fn release_if_idle(&self) -> Duration {
+        let mut state = lock(&self.state);
+        let on_gpu = state.loaded.as_ref().is_some_and(|l| l.gpu.is_some());
+        let Some(last) = state.last_use.filter(|_| on_gpu) else {
+            return self.idle;
+        };
+        let elapsed = last.elapsed();
+        if resident_held() {
+            return self.idle;
+        }
+        if elapsed >= self.idle {
+            self.release(&mut state, "idle");
+            self.idle
+        } else {
+            self.idle - elapsed
+        }
+    }
+
+    /// A session to transcribe with, loading the model first if needed.
+    fn checkout(&self) -> Result<(voxasr::Session, Option<String>), TranscribeError> {
+        let mut state = lock(&self.state);
+        self.ensure_loaded(&mut state)?;
+        state.last_use = Some(Instant::now());
+        let loaded = state.loaded.as_mut().expect("loaded above");
+        let gpu = loaded.gpu.clone();
+        let session = match loaded.sessions.pop() {
+            Some(s) => s,
+            None => {
+                let _phase = gpu
+                    .as_deref()
+                    .map(|g| crate::gpu_quarantine::phase(ENGINE, g, "prepare"));
+                loaded.model.session().map_err(|e| {
+                    TranscribeError::InferenceFailed(format!("native engine session: {e}"))
+                })?
+            }
+        };
+        Ok((session, gpu))
+    }
+
+    /// Return a session to the pool, unless its model was released or
+    /// replaced meanwhile.
+    fn checkin(&self, session: voxasr::Session) {
+        let mut state = lock(&self.state);
+        state.last_use = Some(Instant::now());
+        if let Some(loaded) = state.loaded.as_mut() {
+            if Arc::ptr_eq(&loaded.model, session.model()) && loaded.sessions.len() < POOL_CAP {
+                loaded.sessions.push(session);
+                return;
+            }
+        }
+        drop(state);
+        drop(session);
+    }
+
+    /// After a call: `after_each` gives the GPU memory back now.
+    fn after_call(&self) {
+        if self.release != GpuRelease::AfterEach || resident_held() {
+            return;
+        }
+        let mut state = lock(&self.state);
+        if state.loaded.as_ref().is_some_and(|l| l.gpu.is_some()) {
+            self.release(&mut state, "gpu_release = after_each");
+        }
+    }
+
+    /// One pass through the model; on a lost GPU, the same audio again on
+    /// the CPU.
+    fn pass(&self, samples: &[f32]) -> Result<String, TranscribeError> {
+        match self.pass_once(samples) {
+            Err(Lost { device, error }) => {
+                self.device_lost(&device, &error);
+                self.pass_once(samples).map_err(|l| {
+                    TranscribeError::InferenceFailed(format!(
+                        "native engine: {} failed on the CPU after losing the GPU: {}",
+                        self.name, l.error
+                    ))
+                })?
+            }
+            Ok(result) => result,
+        }
+    }
+
+    fn pass_once(&self, samples: &[f32]) -> Result<Result<String, TranscribeError>, Lost> {
+        let (mut session, gpu) = match self.checkout() {
+            Ok(s) => s,
+            Err(e) => return Ok(Err(e)),
+        };
+        let result = {
+            let _phase = gpu
+                .as_deref()
+                .map(|g| crate::gpu_quarantine::phase(ENGINE, g, "transcribe"));
+            session.transcribe(samples)
+        };
+        match result {
+            Ok(transcript) => {
+                self.checkin(session);
+                Ok(Ok(transcript.text))
+            }
+            // Too short to hold a word: nothing was said.
+            Err(voxasr::Error::Audio(_)) => {
+                self.checkin(session);
+                Ok(Ok(String::new()))
+            }
+            Err(e) if e.device_lost() => {
+                drop(session);
+                Err(Lost {
+                    device: gpu.unwrap_or_else(|| "cpu".into()),
+                    error: e,
+                })
+            }
+            // The session's state is suspect after a failure: drop it.
+            Err(e) => Ok(Err(TranscribeError::InferenceFailed(format!(
+                "native engine: {e}"
+            )))),
+        }
+    }
+
+    /// Record a strike, drop the model and load it on the CPU for the retry.
+    fn device_lost(&self, device: &str, error: &voxasr::Error) {
+        let verdict = crate::gpu_quarantine::record_crash(
+            ENGINE,
+            device,
+            "transcribe",
+            &format!("the GPU was lost mid-transcription ({error})"),
+        );
+        let mut state = lock(&self.state);
+        tracing::warn!(
+            "{}: {error} on {device}; transcribing the same audio again on the CPU",
+            self.name
+        );
+        if let crate::gpu_quarantine::Verdict::Cpu(q) = verdict {
+            tracing::warn!("{}", q.summary(unix_now()));
+        }
+        self.release(&mut state, "device lost");
+        state.quarantined = true;
+        if let Err(e) = self.load(&mut state, &Choice::Cpu) {
+            tracing::error!("Cannot load the {} model on the CPU: {e}", self.name);
+        }
+    }
+
+    fn transcribe_text(&self, samples: &[f32]) -> Result<String, TranscribeError> {
+        if samples.is_empty() {
+            return Ok(String::new());
+        }
+        let started = Instant::now();
+        // Full attention: memory grows with the square of the length, so a
+        // long recording is windowed exactly as the other Parakeet paths do.
+        let text = if self.max_window > 0 && samples.len() > self.max_window {
+            let spans = super::window::windows(samples.len(), self.max_window, self.window_overlap);
+            tracing::info!(
+                "{}: {:.1}s exceeds the {:.0}s window; transcribing in {} overlapping passes",
+                self.name,
+                samples.len() as f32 / SAMPLE_RATE as f32,
+                self.max_window as f32 / SAMPLE_RATE as f32,
+                spans.len()
+            );
+            let mut merged = String::new();
+            for (begin, end) in spans {
+                let pass = self.pass(&samples[begin..end])?;
+                merged = super::window::merge_overlapping(&merged, &pass);
+            }
+            merged
+        } else {
+            self.pass(samples)?
+        };
+        self.after_call();
+        super::log_transcription(&format!("{} (native)", self.name), started, &text);
+        Ok(text.trim().to_string())
+    }
+}
+
+struct Lost {
+    device: String,
+    error: voxasr::Error,
+}
+
+impl Transcriber for NativeTranscriber {
+    fn transcribe(&self, samples: &[f32]) -> Result<String, TranscribeError> {
+        self.inner.transcribe_text(samples)
+    }
+
+    /// One line over the clip until the engine times its words; then a line
+    /// per sentence through [`lines_from_words`], as the GGUF worker gives.
+    fn transcribe_timed(&self, samples: &[f32]) -> Result<Vec<TimedSegment>, TranscribeError> {
+        let text = self.inner.transcribe_text(samples)?;
+        Ok(lines(&text, &[], samples.len() as f32 / SAMPLE_RATE as f32))
+    }
+
+    fn short_clips_are_cheap(&self) -> bool {
+        self.short_clips_are_cheap
+    }
+
+    /// Reload a released or lost model and have a session sized while the
+    /// user speaks.
+    fn prepare(&self) {
+        let inner = &self.inner;
+        let mut state = lock(&inner.state);
+        inner.end_quarantine(&mut state);
+        if let Err(e) = inner.ensure_loaded(&mut state) {
+            tracing::warn!("{} prepare: {e}", inner.name);
+            return;
+        }
+        state.last_use = Some(Instant::now());
+        let loaded = state.loaded.as_mut().expect("loaded above");
+        if !loaded.sessions.is_empty() {
+            return;
+        }
+        let _phase = loaded
+            .gpu
+            .as_deref()
+            .map(|g| crate::gpu_quarantine::phase(ENGINE, g, "prepare"));
+        let session = loaded.model.session().and_then(|mut s| {
+            s.prepare(PREPARE_SECS)?;
+            Ok(s)
+        });
+        match session {
+            Ok(s) => loaded.sessions.push(s),
+            Err(e) => tracing::warn!("{} prepare: {e}", inner.name),
+        }
+    }
+
+    fn runtime_metadata(&self) -> RuntimeMetadata {
+        lock(&self.inner.state).metadata.clone()
+    }
+}
+
+/// Meeting lines: by the word rules when there are words, else the text as
+/// one line over the clip.
+fn lines(text: &str, words: &[TimedWord], duration_secs: f32) -> Vec<TimedSegment> {
+    let lines = lines_from_words(words);
+    if !lines.is_empty() {
+        return lines;
+    }
+    let text = text.trim();
+    if text.is_empty() {
+        return Vec::new();
+    }
+    vec![TimedSegment {
+        text: text.to_string(),
+        start_secs: 0.0,
+        end_secs: duration_secs,
+    }]
+}
+
+fn resolve_model(model: &str) -> Result<String, TranscribeError> {
+    let path = crate::model_selection::model_path_in(&Config::models_dir(), model);
+    std::fs::metadata(&path)
+        .map_err(|e| TranscribeError::ModelNotFound(format!("{}: {e}", path.display())))?;
+    Ok(path.to_string_lossy().into_owned())
+}
+
+fn unix_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn inference(device: Option<&str>) -> InferenceConfig {
+        InferenceConfig {
+            device: device.map(str::to_string),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn inference_device_wins_over_the_family_backend() {
+        assert_eq!(
+            device_choice("vulkan", &inference(None)),
+            Choice::Vulkan(None)
+        );
+        assert_eq!(
+            device_choice("vulkan", &inference(Some("cpu"))),
+            Choice::Cpu
+        );
+        assert_eq!(device_choice("CPU_ACCEL", &inference(None)), Choice::Cpu);
+        assert_eq!(
+            device_choice("auto", &inference(Some("vulkan:1"))),
+            Choice::Vulkan(Some(1))
+        );
+        assert_eq!(device_choice("auto", &inference(Some(" "))), Choice::Auto);
+        // Backends the engine lacks pick the best device there is.
+        assert_eq!(device_choice("cuda", &inference(None)), Choice::Auto);
+    }
+
+    #[test]
+    fn gpu_release_setting_wins() {
+        let set = InferenceConfig {
+            gpu_release: Some(GpuRelease::AfterEach),
+            ..Default::default()
+        };
+        assert_eq!(gpu_release(&set), GpuRelease::AfterEach);
+    }
+
+    fn supply(dir: &Path, name: &str, files: &[(&str, &str)]) {
+        let d = dir.join(name);
+        std::fs::create_dir_all(&d).unwrap();
+        for (f, v) in files {
+            std::fs::write(d.join(f), format!("{v}\n")).unwrap();
+        }
+    }
+
+    #[test]
+    fn battery_means_discharging_with_no_mains() {
+        let t = tempfile::tempdir().unwrap();
+        assert!(!on_battery(t.path()), "no supplies: a desktop");
+        supply(
+            t.path(),
+            "BAT0",
+            &[("type", "Battery"), ("status", "Discharging")],
+        );
+        assert!(on_battery(t.path()));
+        supply(t.path(), "AC", &[("type", "Mains"), ("online", "1")]);
+        assert!(!on_battery(t.path()));
+        assert!(!on_battery(&t.path().join("missing")));
+    }
+
+    #[test]
+    fn lines_fall_back_to_one_line_over_the_clip() {
+        assert!(lines("  ", &[], 2.0).is_empty());
+        let one = lines(" Hello there. ", &[], 2.5);
+        assert_eq!(one.len(), 1);
+        assert_eq!(one[0].text, "Hello there.");
+        assert_eq!((one[0].start_secs, one[0].end_secs), (0.0, 2.5));
+        let words = [
+            TimedWord {
+                text: "Hello".into(),
+                start_secs: 0.1,
+                end_secs: 0.4,
+            },
+            TimedWord {
+                text: "there.".into(),
+                start_secs: 0.5,
+                end_secs: 0.9,
+            },
+        ];
+        let timed = lines("Hello there.", &words, 2.5);
+        assert_eq!((timed[0].start_secs, timed[0].end_secs), (0.1, 0.9));
+    }
+
+    #[test]
+    fn a_missing_model_names_the_path() {
+        let cfg = ParakeetConfig {
+            model: "/nonexistent/voxtype/parakeet.gguf".into(),
+            ..Default::default()
+        };
+        let err = NativeTranscriber::parakeet(&cfg, &InferenceConfig::default())
+            .err()
+            .unwrap();
+        assert!(matches!(err, TranscribeError::ModelNotFound(_)), "{err}");
+        assert!(err
+            .to_string()
+            .contains("/nonexistent/voxtype/parakeet.gguf"));
+    }
+
+    #[test]
+    fn streaming_is_a_config_error() {
+        let cfg = ParakeetConfig {
+            model: "/nonexistent/x.gguf".into(),
+            streaming: true,
+            ..Default::default()
+        };
+        let err = NativeTranscriber::parakeet(&cfg, &InferenceConfig::default())
+            .err()
+            .unwrap();
+        assert!(matches!(err, TranscribeError::ConfigError(_)), "{err}");
+    }
+}

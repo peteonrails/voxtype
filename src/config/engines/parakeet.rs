@@ -91,6 +91,16 @@ pub struct ParakeetConfig {
     /// `UnifiedStreamingConfig::right_context_secs`.
     #[serde(default = "default_streaming_right_context_secs")]
     pub streaming_right_context_secs: f32,
+
+    /// Hidden: which implementation runs Parakeet GGUF models, "native"
+    /// (voxtype's own engine, in process) or "legacy" (the GGUF worker).
+    /// Unset means legacy. `VOXTYPE_RUNTIME` overrides it.
+    #[serde(
+        default,
+        deserialize_with = "crate::config::inference::lenient_runtime",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub runtime: Option<crate::config::EngineRuntime>,
 }
 
 fn default_gguf_backend() -> String {
@@ -134,6 +144,7 @@ impl Default for ParakeetConfig {
             streaming_chunk_secs: default_streaming_chunk_secs(),
             streaming_left_context_secs: default_streaming_left_context_secs(),
             streaming_right_context_secs: default_streaming_right_context_secs(),
+            runtime: None,
         }
     }
 }

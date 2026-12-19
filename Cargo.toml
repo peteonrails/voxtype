@@ -93,6 +93,9 @@ whisper-rs = { version = "0.16.0", features = ["raw-api"] }
 # Runtime at build time over native-tls (OpenSSL). openssl-sys does not build
 # against OpenSSL 4, which Arch now ships, so take parakeet-rs without its
 # defaults and ask ort for the same features with rustls instead.
+# The native inference engine (private while unpublished; see native-engine).
+voxasr = { path = "../../../voxasr-engine/crates/voxasr", optional = true }
+base64 = { version = "0.22", optional = true }
 parakeet-rs = { version = "0.3.5", optional = true, default-features = false, features = ["cpu"] }
 
 # ONNX-based ASR engines (Moonshine, SenseVoice, Paraformer, Dolphin, Omnilingual)
@@ -239,6 +242,9 @@ parakeet-coreml = ["parakeet", "parakeet-rs/coreml"]
 # itself must never depend on transcribe-cpp: its ggml collides with
 # whisper-rs's. See crates/gguf-worker/Cargo.toml.
 parakeet-gguf = []
+# voxtype's own inference engine, in process: Parakeet GGUF today, chosen
+# per family by the hidden `runtime = "native"` (or VOXTYPE_RUNTIME).
+native-engine = ["dep:voxasr", "dep:base64", "parakeet-gguf"]
 gguf = []
 # Dynamic loading for system ONNX Runtime (used by Nix builds)
 parakeet-load-dynamic = ["parakeet", "parakeet-rs/load-dynamic"]
@@ -386,6 +392,10 @@ path = "src/bin/voxtype_osd_quickshell.rs"
 [[bin]]
 name = "voxtype-mirror-registry"
 path = "src/bin/voxtype_mirror_registry.rs"
+
+[[example]]
+name = "native_bench"
+required-features = ["native-engine"]
 
 [[example]]
 name = "inspect_cohere_onnx"
