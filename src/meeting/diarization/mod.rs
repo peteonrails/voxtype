@@ -12,6 +12,9 @@
 pub mod hybrid;
 pub mod ml;
 pub mod simple;
+/// Sortformer stream diarization (voxtype's own engine).
+#[cfg(feature = "native-engine")]
+pub mod sortformer;
 
 use crate::meeting::data::AudioSource;
 use std::collections::HashMap;
