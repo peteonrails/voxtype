@@ -4590,7 +4590,7 @@ Enable speaker diarization to identify different speakers in meeting transcripts
 
 ### backend
 
-**Type:** String (`"simple"`, `"ml"`, `"hybrid"`, `"subprocess"`)
+**Type:** String (`"simple"`, `"ml"`, `"hybrid"`)
 **Default:** `"simple"`
 **Required:** No
 **CLI:** `voxtype meeting start --diarization <backend>` (or `VOXTYPE_MEETING_DIARIZATION`) for one meeting
@@ -4600,7 +4600,7 @@ Diarization backend to use:
 - `"simple"` - Uses audio source (mic vs loopback) to attribute speech as "You" or "Remote". No model download required.
 - `"ml"` - ONNX-based speaker embeddings (ECAPA-TDNN) to identify individual remote speakers. The model is downloaded automatically on first use. **Experimental:** speaker clustering works best with longer speech segments; short segments may produce too many unique speaker IDs.
 - `"hybrid"` - Your microphone is always "You"; ECAPA-TDNN clustering runs only over system audio and names the remote participants. One remote voice is "Remote"; once a second voice speaks, they are "Remote 1", "Remote 2" and so on, and segments already saved as "Remote" (with any label given to it) become "Remote 1". Echo of the call on your microphone cannot become a speaker. Requires the `ml-diarization` feature (the ONNX binaries) and the same model as `"ml"`; otherwise it falls back to `"simple"` with a warning, and `--diarization hybrid` on the command line is refused.
-- `"subprocess"` - Same as `"ml"` in a separate process for memory isolation.
+- `"subprocess"` - Removed. It never ran speaker clustering, so a config that still names it gets the `"simple"` labels it always got, plus a notice suggesting `"hybrid"` or `"ml"`.
 
 ```bash
 voxtype config set meeting.diarization.backend hybrid

@@ -8,12 +8,10 @@
 //! - **ML**: ONNX-based speaker embeddings with clustering (Phase 3)
 //! - **Hybrid**: the track splits you from them, ML clustering splits the
 //!   remote side into Remote 1, Remote 2, ...
-//! - **Subprocess**: Memory-isolated ML diarization for resource-constrained systems
 
 pub mod hybrid;
 pub mod ml;
 pub mod simple;
-pub mod subprocess;
 
 use crate::meeting::data::AudioSource;
 use std::collections::HashMap;
@@ -160,7 +158,7 @@ pub trait Diarizer: Send + Sync {
 pub struct DiarizationConfig {
     /// Enable diarization
     pub enabled: bool,
-    /// Backend to use: "simple", "ml", "hybrid" or "subprocess"
+    /// Backend to use: "simple", "ml" or "hybrid"
     pub backend: String,
     /// Maximum number of speakers to detect
     pub max_speakers: u32,
@@ -233,13 +231,15 @@ pub fn create_diarizer(config: &DiarizationConfig) -> (Box<dyn Diarizer>, Option
                 reason
             )),
         },
-        "subprocess" => {
-            // Subprocess diarizer for memory-isolated ML diarization
-            (
-                Box::new(subprocess::SubprocessDiarizer::new(config.clone())),
-                None,
-            )
-        }
+        // The "subprocess" backend never ran ML clustering: its worker was
+        // a stub, so it always ended up with source-based labels. Keep
+        // giving those, and say how to get real clustering.
+        "subprocess" => fallback(
+            "Speaker labels fall back to mic/remote only: the \"subprocess\" diarization \
+             backend has been removed. Set [meeting.diarization] backend to \"hybrid\" or \
+             \"ml\" for speaker clustering, or \"simple\" to keep these labels."
+                .to_string(),
+        ),
         other => fallback(format!(
             "Speaker labels fall back to mic/remote only: unknown diarization backend \
              '{}'. Set [meeting.diarization] backend to \"simple\", \"ml\" or \"hybrid\".",
@@ -379,6 +379,17 @@ mod tests {
         let notice = notice.expect("fallback must be explained");
         assert!(notice.contains("'bogus'"));
         assert!(notice.contains("backend"));
+    }
+
+    /// Configs from before the stub was removed keep the labels they got,
+    /// and are told how to get clustering.
+    #[test]
+    fn removed_subprocess_backend_falls_back_with_notice() {
+        let (diarizer, notice) = create_diarizer(&config_with_backend("subprocess"));
+        assert_eq!(diarizer.name(), "simple");
+        let notice = notice.expect("fallback must be explained");
+        assert!(notice.contains("removed"), "{notice}");
+        assert!(notice.contains("hybrid"), "{notice}");
     }
 
     #[cfg(not(feature = "ml-diarization"))]
