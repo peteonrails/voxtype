@@ -111,7 +111,7 @@ impl LiveCheckpoint {
             version: VERSION,
             meeting_id: meeting_id.to_string(),
             pid: std::process::id(),
-            process_start: process_start(std::process::id()),
+            process_start: crate::process_identity::own_start_ticks(),
             written_at_ms: unix_ms(),
             chunks_processed: 0,
             next_segment_id: 0,
@@ -147,7 +147,8 @@ impl LiveCheckpoint {
 
     /// Whether the process that wrote it is still running.
     pub fn writer_alive(&self) -> bool {
-        process_alive(self.pid, self.process_start)
+        self.pid == std::process::id()
+            || crate::process_identity::is_alive(self.pid, self.process_start)
     }
 
     /// Where the timeline picks up again: the furthest track.
@@ -264,30 +265,6 @@ pub fn unix_ms() -> u64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
         .unwrap_or(0)
-}
-
-/// A process's start time in clock ticks since boot (field 22 of
-/// `/proc/<pid>/stat`).
-fn process_start(pid: u32) -> Option<u64> {
-    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
-    let after_name = &stat[stat.rfind(')')? + 1..];
-    after_name.split_whitespace().nth(19)?.parse().ok()
-}
-
-/// Whether `pid` is still the process that started at `start`.
-fn process_alive(pid: u32, start: Option<u64>) -> bool {
-    if pid == std::process::id() {
-        return true;
-    }
-    if Path::new("/proc/self/stat").exists() {
-        return match (process_start(pid), start) {
-            (Some(now), Some(then)) => now == then,
-            (Some(_), None) => true,
-            (None, _) => false,
-        };
-    }
-    // SAFETY: signal 0 only checks that the process exists.
-    unsafe { libc::kill(pid as libc::pid_t, 0) == 0 }
 }
 
 #[cfg(test)]

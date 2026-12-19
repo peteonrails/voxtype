@@ -99,6 +99,7 @@ pub mod model_upgrade;
 pub mod notification;
 pub mod osd;
 pub mod output;
+pub mod process_identity;
 pub mod setup;
 pub mod state;
 pub mod status_json;

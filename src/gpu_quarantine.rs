@@ -218,7 +218,7 @@ pub fn phase(engine: &str, device: &str, phase: &str) -> Phase {
     let driver = driver_info();
     let crumb = Breadcrumb {
         pid: std::process::id(),
-        process_start: process_start(std::process::id()),
+        process_start: crate::process_identity::own_start_ticks(),
         device: device.to_string(),
         driver: driver.version,
         driver_fingerprint: driver.fingerprint,
@@ -295,7 +295,9 @@ fn check_previous_run_in(inflight: &Path, state: &Path, now: u64) -> Option<Stri
         let _ = std::fs::remove_file(inflight);
         return None;
     };
-    if crumb.pid == std::process::id() || process_alive(crumb.pid, crumb.process_start) {
+    if crumb.pid == std::process::id()
+        || crate::process_identity::is_alive(crumb.pid, crumb.process_start)
+    {
         return None;
     }
     let _ = std::fs::remove_file(inflight);
@@ -491,28 +493,6 @@ fn resolve_library(library: &str) -> Option<PathBuf> {
     .find(|p| p.exists())
 }
 
-/// A process's start time in clock ticks since boot (field 22 of
-/// `/proc/<pid>/stat`).
-fn process_start(pid: u32) -> Option<u64> {
-    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
-    // The command name is in parentheses and may hold spaces.
-    let after_name = &stat[stat.rfind(')')? + 1..];
-    after_name.split_whitespace().nth(19)?.parse().ok()
-}
-
-/// Whether `pid` is still the process that wrote a breadcrumb.
-fn process_alive(pid: u32, start: Option<u64>) -> bool {
-    if Path::new("/proc/self/stat").exists() {
-        return match (process_start(pid), start) {
-            (Some(now), Some(then)) => now == then,
-            (Some(_), None) => true,
-            (None, _) => false,
-        };
-    }
-    // SAFETY: signal 0 only checks that the process exists.
-    unsafe { libc::kill(pid as libc::pid_t, 0) == 0 }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -650,18 +630,13 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (inflight, state) = (dir.path().join("gpu-inflight"), dir.path().join("q.json"));
         let me = std::process::id();
-        write_breadcrumb(&inflight, &crumb(me, process_start(me)));
+        write_breadcrumb(
+            &inflight,
+            &crumb(me, crate::process_identity::own_start_ticks()),
+        );
         assert!(check_previous_run_in(&inflight, &state, T).is_none());
         assert!(inflight.exists());
         assert!(!state.exists());
-    }
-
-    #[test]
-    fn a_reused_pid_does_not_pass_for_the_writer() {
-        let me = std::process::id();
-        let start = process_start(me).expect("Linux /proc");
-        assert!(process_alive(me, Some(start)));
-        assert!(!process_alive(me, Some(start + 1)));
     }
 
     #[test]
