@@ -87,7 +87,12 @@ pub mod cohere;
 pub mod gguf_subprocess;
 pub mod guarded;
 
-#[cfg(any(feature = "cohere", feature = "cohere-gguf", feature = "gguf"))]
+#[cfg(any(
+    feature = "cohere",
+    feature = "cohere-gguf",
+    feature = "parakeet-gguf",
+    feature = "gguf"
+))]
 // Without the ONNX engine, voxtype only validates the settings; the chunker
 // itself runs in voxtype-gguf-worker, which compiles this same file.
 #[cfg_attr(not(feature = "cohere"), allow(dead_code))]
