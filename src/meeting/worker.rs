@@ -59,6 +59,10 @@ pub struct PairOutcome {
     pub keeps_audio: bool,
     /// The meeting the pair belongs to
     pub meeting_id: Option<MeetingId>,
+    /// The pair's length per track as handed over, for dropping it from
+    /// the meeting's spool
+    pub mic_samples: usize,
+    pub loopback_samples: usize,
 }
 
 /// What the event loop reads about the meeting every tick, without waiting
@@ -278,6 +282,7 @@ fn run(
         }
     };
     while let Some(pair) = jobs.blocking_recv() {
+        let lengths = (pair.mic.len(), pair.loopback.len());
         let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             process(&shared, &runtime, pair)
         }))
@@ -290,8 +295,12 @@ fn run(
                 silent_tracks: Vec::new(),
                 keeps_audio: false,
                 meeting_id: lock_status(&shared.status).meeting_id,
+                mic_samples: 0,
+                loopback_samples: 0,
             }
         });
+        let mut outcome = outcome;
+        (outcome.mic_samples, outcome.loopback_samples) = lengths;
         let _ = events.send(MeetingEvent::PairProcessed(outcome));
         shared.pending.send_modify(|n| *n = n.saturating_sub(1));
     }
@@ -306,8 +315,11 @@ fn process(shared: &Shared, runtime: &tokio::runtime::Runtime, pair: Pair) -> Pa
     // Echo and noise come off the microphone before it is transcribed.
     if let Some(enhance) = enhancer.filter(|_| !mic.is_empty()) {
         match enhance(&mic) {
-            Ok(enhanced) => {
+            Ok(mut enhanced) => {
                 tracing::debug!("GTCRN enhanced mic chunk ({} samples)", enhanced.len());
+                // The timeline advances by the samples handed over, so the
+                // cleaned track keeps the length it came in with.
+                enhanced.resize(mic.len(), 0.0);
                 mic = enhanced;
             }
             Err(e) => tracing::warn!("GTCRN enhancement failed, using raw mic: {}", e),
@@ -322,6 +334,8 @@ fn process(shared: &Shared, runtime: &tokio::runtime::Runtime, pair: Pair) -> Pa
             silent_tracks: Vec::new(),
             keeps_audio: false,
             meeting_id: None,
+            mic_samples: 0,
+            loopback_samples: 0,
         };
     };
     let error = runtime.block_on(daemon.process_pair(mic, loopback));
@@ -331,6 +345,8 @@ fn process(shared: &Shared, runtime: &tokio::runtime::Runtime, pair: Pair) -> Pa
         silent_tracks: daemon.silent_tracks(),
         keeps_audio: daemon.keeps_audio(),
         meeting_id: daemon.current_meeting_id(),
+        mic_samples: 0,
+        loopback_samples: 0,
     };
     *lock_status(&shared.status) = Status::of(daemon);
     outcome
@@ -344,13 +360,15 @@ fn drain_unprocessed(
     events: &super::MeetingEventSender,
     why: &str,
 ) {
-    while jobs.blocking_recv().is_some() {
+    while let Some(pair) = jobs.blocking_recv() {
         let _ = events.send(MeetingEvent::PairProcessed(PairOutcome {
             error: Some(format!("Meeting audio could not be processed: {}", why)),
             track_changes: Vec::new(),
             silent_tracks: Vec::new(),
             keeps_audio: false,
             meeting_id: lock_status(&shared.status).meeting_id,
+            mic_samples: pair.mic.len(),
+            loopback_samples: pair.loopback.len(),
         }));
         shared.pending.send_modify(|n| *n = n.saturating_sub(1));
     }

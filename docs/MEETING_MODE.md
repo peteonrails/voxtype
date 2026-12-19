@@ -36,6 +36,7 @@ Meeting mode provides continuous transcription for meetings, lectures, interview
   - [Exporting Transcripts](#exporting-transcripts)
   - [Sharing a Meeting](#sharing-a-meeting)
   - [Deleting Meetings](#deleting-meetings)
+  - [When Voxtype Restarts Mid-Meeting](#when-voxtype-restarts-mid-meeting)
   - [Recovering an Interrupted Meeting](#recovering-an-interrupted-meeting)
 - [Meeting Audio](#meeting-audio)
   - [Checking the Audio](#checking-the-audio)
@@ -897,6 +898,34 @@ voxtype meeting delete <meeting-id> --force
 
 Permanently deletes the meeting: its record, its folder and everything in it, audio included. Without `--force` it refuses and deletes nothing.
 
+### When Voxtype Restarts Mid-Meeting
+
+If the daemon crashes or is killed while a meeting records, systemd starts it
+again within a second, and the new daemon carries the meeting on: the same
+meeting, the same speaker names (`Remote 2` stays `Remote 2`), and the
+timeline picking up where it stopped. A notification says so, and the
+transcript marks the spot ("Recording interrupted: voxtype restarted and
+about 2 s of audio is missing here"). Only the second or two the restart
+took is lost. The audio not transcribed yet when it crashed (the chunk being
+recorded and any chunks still waiting for the transcription engine) is kept in
+`$XDG_RUNTIME_DIR/voxtype/meeting-spool/` (memory only, readable by you
+alone, deleted when the meeting stops) and transcribed first.
+
+This happens only when all of these hold; otherwise the meeting is left for
+recovery as below:
+
+- the meeting was recording, not paused;
+- the daemon died on its own (a crash, `kill -9`, the OOM killer), not
+  through `systemctl --user stop` or `meeting stop`, which end the meeting;
+- the new daemon started within two minutes.
+
+With `retain_audio` on, the audio after the restart goes into a new set of
+files beside the first, `mic.part2.opus`, `loopback.part2.opus` and
+`mixed.part2.opus` (`part3` after a second restart). `meeting play`,
+`meeting waveform`, `meeting retranscribe` and `meeting recover` join the
+parts on the meeting's timeline, so a timestamp still points at the same
+moment.
+
 ### Recovering an Interrupted Meeting
 
 A meeting is saved while it records: the transcript after every chunk, and the audio as it arrives when `retain_audio` is on. If the daemon crashes, is killed, or the computer loses power mid-meeting, all of that is still in the meeting's folder, but the meeting never ends: it has no end time, no summary, and `post_meeting_command` never ran. The next time the daemon starts it marks such meetings `interrupted`, the meeting view offers to finish them, and a notification says "A meeting didn't finish". For one meeting it has a **Finish** button, which finishes it as below, and an **Open** button for the meeting view; for several, **Open**. It comes once per meeting, not on every restart, and follows [`status_notifications`](CONFIGURATION.md#status_notifications): by default it is skipped while the meeting view is on screen, since the view shows the same.
@@ -943,7 +972,7 @@ With `retain_audio = true` the meeting folder also keeps the meeting's audio, as
 - `loopback.opus`: the other side, from the loopback device. A meeting recorded without loopback has no loopback file.
 - `mixed.opus`: the two summed, for listening back.
 
-The three files are the same length and start when the meeting starts, so a transcript timestamp is the same moment in each. Time spent paused is left out of both the audio and the transcript.
+The three files are the same length and start when the meeting starts, so a transcript timestamp is the same moment in each. A meeting carried on after a restart continues in `mic.part2.opus` and so on (see [When Voxtype Restarts Mid-Meeting](#when-voxtype-restarts-mid-meeting)). Time spent paused is left out of both the audio and the transcript.
 
 Audio goes to disk chunk by chunk as the meeting records (every `chunk_duration_secs`, 30 seconds by default), not at the end. If voxtype crashes mid-meeting, the files keep everything up to the last chunk handed over before the crash and play as they are; the next daemon start marks the meeting completed in `meeting.json`.
 

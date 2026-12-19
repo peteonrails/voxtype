@@ -433,14 +433,24 @@ impl MeetingStorage {
     /// finished. Their folders stay as they are for `meeting recover`.
     /// Returns how many there were.
     pub fn interrupt_stale_meetings(&self) -> Result<u32, StorageError> {
+        self.interrupt_stale_meetings_except(None)
+    }
+
+    /// [`Self::interrupt_stale_meetings`], leaving `keep` (a meeting about
+    /// to be carried on) as it is.
+    pub fn interrupt_stale_meetings_except(
+        &self,
+        keep: Option<&MeetingId>,
+    ) -> Result<u32, StorageError> {
+        let keep = keep.map(|id| id.to_string()).unwrap_or_default();
         let stale: Vec<String> = self
             .conn
-            .prepare("SELECT id FROM meetings WHERE status IN ('active', 'paused')")?
-            .query_map([], |row| row.get(0))?
+            .prepare("SELECT id FROM meetings WHERE status IN ('active', 'paused') AND id != ?1")?
+            .query_map([&keep], |row| row.get(0))?
             .collect::<Result<_, _>>()?;
         let count = self.conn.execute(
-            "UPDATE meetings SET status = 'interrupted' WHERE status IN ('active', 'paused')",
-            [],
+            "UPDATE meetings SET status = 'interrupted' WHERE status IN ('active', 'paused') AND id != ?1",
+            [&keep],
         )?;
         for id in stale.iter().filter_map(|id| MeetingId::parse(id).ok()) {
             if let Ok(Some(mut metadata)) = self.get_meeting(&id) {

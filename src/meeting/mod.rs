@@ -36,6 +36,7 @@ pub mod export;
 pub mod hook;
 pub mod import;
 pub mod levels;
+pub mod live;
 pub mod manifest;
 pub mod meeting_recorder;
 pub mod my_name;
@@ -51,6 +52,7 @@ pub mod search;
 pub mod share;
 pub mod silent_track;
 pub mod soundcheck;
+pub mod spool;
 pub mod start;
 pub mod state;
 pub mod status_notice;
@@ -66,7 +68,7 @@ pub mod worker;
 pub use chunk::{ChunkBuffer, ChunkConfig, ChunkProcessor, ProcessedChunk, VoiceActivityDetector};
 pub use data::{
     ActionItem, AudioSource, MeetingData, MeetingId, MeetingMetadata, MeetingStatus,
-    MeetingSummary, SegmentAnnotation, Transcript, TranscriptSegment,
+    MeetingSummary, SegmentAnnotation, Transcript, TranscriptGap, TranscriptSegment,
 };
 pub use events::{DiarizationInfo, MeetingEventHub, MeetingHudState};
 pub use export::{export_meeting, export_meeting_to_file, ExportFormat, ExportOptions};
@@ -242,6 +244,15 @@ pub struct MeetingDaemon {
     silent_tracks: silent_track::Monitor,
     /// What the watch found since the caller last asked
     track_changes: Vec<silent_track::Change>,
+    /// Write `live.json` so a crashed daemon can carry the meeting on.
+    /// Only the daemon does; an import or retranscription never resumes.
+    checkpoints: bool,
+    /// The retained-audio part being written: 1, or more after a resume
+    audio_part: u32,
+    /// Samples of each track handed to `process_pair` since the meeting
+    /// began, for the checkpoint
+    consumed_mic: u64,
+    consumed_loopback: u64,
 }
 
 /// Who the title names as the user, when titles name speakers at all:
@@ -354,6 +365,10 @@ impl MeetingDaemon {
             announcement: None,
             silent_tracks: silent_track::Monitor::default(),
             track_changes: Vec::new(),
+            checkpoints: false,
+            audio_part: 1,
+            consumed_mic: 0,
+            consumed_loopback: 0,
         })
     }
 
@@ -391,7 +406,218 @@ impl MeetingDaemon {
             announcement: None,
             silent_tracks: silent_track::Monitor::default(),
             track_changes: Vec::new(),
+            checkpoints: false,
+            audio_part: 1,
+            consumed_mic: 0,
+            consumed_loopback: 0,
         }
+    }
+
+    /// Write `live.json` after every chunk, so a daemon that crashes can
+    /// carry this meeting on when it restarts ([`live`]).
+    pub fn enable_checkpoints(&mut self) {
+        self.checkpoints = true;
+    }
+
+    /// The meeting is ending on purpose: remove its checkpoint first, so a
+    /// crash while the last chunk is transcribed leaves it for `meeting
+    /// recover` rather than starting it up again.
+    pub fn end_checkpoints(&mut self) {
+        self.checkpoints = false;
+        if let Some(dir) = self.meeting_dir() {
+            live::LiveCheckpoint::remove(&dir);
+        }
+    }
+
+    fn meeting_dir(&self) -> Option<std::path::PathBuf> {
+        self.current_meeting.as_ref()?.metadata.storage_path.clone()
+    }
+
+    /// The running meeting's progress, as [`live::LiveCheckpoint`].
+    pub fn checkpoint(&self) -> Option<live::LiveCheckpoint> {
+        let id = self.current_meeting_id()?;
+        let mut checkpoint = live::LiveCheckpoint::now(&id);
+        checkpoint.chunks_processed = self.state.chunks_processed();
+        checkpoint.next_segment_id = self.next_segment_id;
+        let offset = |source| self.source_offsets.get(&source).copied().unwrap_or(0);
+        checkpoint.mic_offset_ms = offset(AudioSource::Microphone);
+        checkpoint.loopback_offset_ms = offset(AudioSource::Loopback);
+        checkpoint.paused = self.state.is_paused();
+        checkpoint.announcement = self.announcement.clone();
+        checkpoint.diarizer = self
+            .diarizer
+            .as_ref()
+            .and_then(|d| Some(live::DiarizerState::new(d.name(), d.snapshot()?)));
+        let mut own: Vec<u32> = self.own_voice_ids.iter().copied().collect();
+        own.sort_unstable();
+        checkpoint.own_voice_ids = own;
+        checkpoint.audio_part = self.audio_part;
+        checkpoint.consumed_mic_samples = self.consumed_mic;
+        checkpoint.consumed_loopback_samples = self.consumed_loopback;
+        Some(checkpoint)
+    }
+
+    fn write_checkpoint(&self) {
+        if !self.checkpoints || !(self.state.is_active() || self.state.is_paused()) {
+            return;
+        }
+        let (Some(dir), Some(checkpoint)) = (self.meeting_dir(), self.checkpoint()) else {
+            return;
+        };
+        if let Err(e) = checkpoint.write(&dir) {
+            tracing::warn!("Cannot write the meeting checkpoint: {}", e);
+        }
+    }
+
+    /// Carry on the meeting a crashed daemon was recording, as `plan` found
+    /// it: the same meeting, its speakers, its place on the timeline, a gap
+    /// marked where audio was lost, and its audio continuing in a new part.
+    /// The caller transcribes the plan's spooled audio first.
+    pub async fn resume_from(&mut self, plan: &live::ResumePlan) -> Result<MeetingId> {
+        if !self.state.is_idle() {
+            return Err(MeetingError::AlreadyInProgress.into());
+        }
+        let id = plan.meeting_id;
+        let mut metadata = self
+            .storage
+            .get_meeting(&id)
+            .map_err(|e| MeetingError::Storage(e.to_string()))?
+            .ok_or_else(|| MeetingError::Storage(format!("meeting {id} is gone")))?;
+        let mut transcript = match self.storage.load_transcript_all(&id) {
+            Ok(t) => t,
+            Err(storage::StorageError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => {
+                Transcript::default()
+            }
+            Err(e) => return Err(MeetingError::Storage(e.to_string()).into()),
+        };
+        let checkpoint = &plan.checkpoint;
+        let resume_ms = checkpoint.resume_ms();
+
+        // The spooled audio comes first after the restart, so the audio that
+        // was lost lies after it.
+        let (spool_mic, spool_loopback) = plan.spooled_audio();
+        let spooled_ms = spool_mic.len().max(spool_loopback.len()) as u64 * 1000
+            / ChunkConfig::default().sample_rate as u64;
+        transcript.gaps.push(TranscriptGap {
+            at_ms: resume_ms + spooled_ms,
+            missing_ms: plan.gap_ms,
+        });
+
+        self.source_offsets = HashMap::from([
+            (AudioSource::Microphone, checkpoint.mic_offset_ms),
+            (AudioSource::Loopback, checkpoint.loopback_offset_ms),
+        ]);
+        let highest_id = transcript
+            .segments
+            .iter()
+            .map(|s| s.id + 1)
+            .max()
+            .unwrap_or(0);
+        self.next_segment_id = checkpoint.next_segment_id.max(highest_id);
+        self.own_voice_ids = checkpoint.own_voice_ids.iter().copied().collect();
+        self.consumed_mic = checkpoint.consumed_mic_samples;
+        self.consumed_loopback = checkpoint.consumed_loopback_samples;
+        self.announcement = checkpoint.announcement.clone();
+        self.title_labels = self.labels_for_title(metadata.title.as_deref());
+        self.silent_tracks = silent_track::Monitor::new(self.config.vad_threshold);
+        self.track_changes.clear();
+        self.last_chunk_text.clear();
+
+        if let Some(ref diarizer) = self.diarizer {
+            match &checkpoint.diarizer {
+                Some(saved) if saved.backend == diarizer.name() => {
+                    match diarizer.restore(&saved.bytes()) {
+                        Ok(()) => tracing::info!("Restored the meeting's speakers"),
+                        Err(e) => tracing::warn!("Speakers start over after the restart: {}", e),
+                    }
+                }
+                Some(saved) => tracing::warn!(
+                    "Speakers start over after the restart: they were found by the {} \
+                     diarizer, not {}",
+                    saved.backend,
+                    diarizer.name()
+                ),
+                None => {}
+            }
+            diarizer.note_gap(plan.gap_ms);
+        }
+
+        self.audio = None;
+        if let Some(dir) = metadata
+            .storage_path
+            .clone()
+            .filter(|_| self.config.retain_audio)
+        {
+            let part = retained_audio::next_part(&dir).max(checkpoint.audio_part + 1);
+            let recorded = retained_audio::record_part(
+                &dir,
+                retained_audio::AudioPart {
+                    part,
+                    start_ms: resume_ms,
+                },
+            );
+            if let Err(e) = recorded {
+                tracing::warn!("Cannot record where audio part {} starts: {}", part, e);
+            }
+            match retained_audio::AudioRetainer::start_part(
+                &dir,
+                retained_audio::Encoder::detect(),
+                part,
+            ) {
+                Ok(audio) => {
+                    self.audio = Some(audio);
+                    self.audio_part = part;
+                    metadata.audio_retained = true;
+                }
+                Err(e) => tracing::error!("Failed to start keeping meeting audio: {}", e),
+            }
+        }
+
+        let elapsed = (chrono::Utc::now() - metadata.started_at)
+            .to_std()
+            .unwrap_or_default();
+        let started_at = std::time::Instant::now()
+            .checked_sub(elapsed)
+            .unwrap_or_else(std::time::Instant::now);
+        self.state = MeetingState::Active {
+            started_at,
+            current_chunk: ChunkState::Recording {
+                started_at: std::time::Instant::now(),
+            },
+            chunks_processed: checkpoint.chunks_processed,
+        };
+
+        metadata.status = MeetingStatus::Active;
+        if let Err(e) = self.storage.update_meeting(&metadata) {
+            tracing::warn!("Failed to update the resumed meeting: {}", e);
+        }
+        let title = metadata.title.clone();
+        let started = metadata.started_at;
+        let (diarization_enabled, diarization_backend) = match &self.config.diarization {
+            Some(cfg) => (cfg.enabled, Some(cfg.backend.clone())),
+            None => (false, None),
+        };
+        self.current_meeting = Some(MeetingData {
+            metadata,
+            transcript,
+            notes: None,
+        });
+        self.persist_transcript();
+        self.write_checkpoint();
+
+        self.emit(MeetingEvent::Started {
+            meeting_id: id,
+            title,
+            started_at: started,
+            diarization_enabled,
+            diarization_backend,
+        });
+        tracing::warn!(
+            "Meeting {} carried on after a restart; about {} s of audio is missing",
+            id,
+            plan.gap_ms.div_ceil(1000)
+        );
+        Ok(id)
     }
 
     /// Why the configured diarization backend could not be used, if it
@@ -474,6 +700,10 @@ impl MeetingDaemon {
         self.own_voice_ids.clear();
         self.silent_tracks = silent_track::Monitor::new(self.config.vad_threshold);
         self.track_changes.clear();
+        self.audio_part = 1;
+        self.consumed_mic = 0;
+        self.consumed_loopback = 0;
+        self.write_checkpoint();
 
         self.emit(MeetingEvent::Started {
             meeting_id,
@@ -494,6 +724,7 @@ impl MeetingDaemon {
         }
 
         self.state = std::mem::take(&mut self.state).pause();
+        self.write_checkpoint();
         self.emit(MeetingEvent::Paused);
         tracing::info!("Meeting paused");
 
@@ -507,6 +738,7 @@ impl MeetingDaemon {
         }
 
         self.state = std::mem::take(&mut self.state).resume();
+        self.write_checkpoint();
         self.emit(MeetingEvent::Resumed);
         tracing::info!("Meeting resumed");
 
@@ -518,6 +750,7 @@ impl MeetingDaemon {
         if self.state.is_idle() {
             return Err(MeetingError::NotInProgress.into());
         }
+        self.end_checkpoints();
 
         self.state = std::mem::take(&mut self.state).stop();
         self.last_chunk_text.clear();
@@ -616,6 +849,7 @@ impl MeetingDaemon {
     /// timeline, so chunks covering it leave it out of the transcript.
     pub fn set_announcement(&mut self, window: announce::Window) {
         self.announcement = Some(window);
+        self.write_checkpoint();
     }
 
     /// When the recording announcement played, once it has.
@@ -686,6 +920,10 @@ impl MeetingDaemon {
     /// the other still processed; the first such error is returned, so the
     /// caller can tell the user that part of the transcript is missing.
     pub async fn process_pair(&mut self, mic: Vec<f32>, loopback: Vec<f32>) -> Option<String> {
+        // Counted whatever becomes of the pair (paused, failed), so the
+        // checkpoint written below says how much of the spool it covers.
+        self.consumed_mic += mic.len() as u64;
+        self.consumed_loopback += loopback.len() as u64;
         // Kept as recorded, before VAD skips anything, so the files hold
         // the whole meeting on the transcript's timeline. Paused audio is
         // dropped like it is from the transcript.
@@ -874,6 +1112,7 @@ impl MeetingDaemon {
         }
 
         self.persist_transcript();
+        self.write_checkpoint();
         for (chunk_id, segments) in done {
             self.emit(MeetingEvent::ChunkProcessed { chunk_id, segments });
         }
