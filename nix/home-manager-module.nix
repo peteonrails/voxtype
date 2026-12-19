@@ -216,13 +216,16 @@ in {
         Documentation = "https://voxtype.io";
         PartOf = [ "graphical-session.target" ];
         After = [ "graphical-session.target" "pipewire.service" "pipewire-pulse.service" ];
+        StartLimitIntervalSec = 0;
       };
 
       Service = {
         Type = "simple";
         ExecStart = "${cfg.package}/bin/voxtype daemon";
         Restart = "on-failure";
-        RestartSec = 5;
+        RestartSec = 1;
+        RestartSteps = 5;
+        RestartMaxDelaySec = 30;
       };
 
       Install = {
