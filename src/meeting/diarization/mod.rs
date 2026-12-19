@@ -10,6 +10,9 @@
 //!   remote side into Remote 1, Remote 2, ...
 
 pub mod hybrid;
+/// ECAPA slot identity over Sortformer's slots.
+#[cfg(feature = "native-engine")]
+pub mod l2;
 pub mod ml;
 pub mod simple;
 /// Sortformer stream diarization (voxtype's own engine).
