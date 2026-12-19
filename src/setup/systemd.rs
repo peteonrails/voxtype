@@ -28,12 +28,15 @@ Description=Voxtype push-to-talk voice-to-text daemon
 Documentation=https://voxtype.io
 PartOf=graphical-session.target
 After=graphical-session.target
+StartLimitIntervalSec=0
 
 [Service]
 Type=simple
 ExecStart={voxtype_path} daemon
 Restart=on-failure
-RestartSec=5
+RestartSec=1
+RestartSteps=5
+RestartMaxDelaySec=30
 
 # Ensure we have access to the display
 Environment=XDG_RUNTIME_DIR=%t

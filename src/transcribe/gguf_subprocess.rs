@@ -20,6 +20,7 @@ use std::ffi::OsStr;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
 const READY_SIGNAL: &str = "READY";
@@ -35,6 +36,8 @@ struct Worker {
     child: Child,
     stdin: ChildStdin,
     stdout: BufReader<ChildStdout>,
+    /// The `gguf_backend` it was started with
+    backend: String,
 }
 
 impl Drop for Worker {
@@ -52,6 +55,9 @@ pub struct GgufSubprocessTranscriber {
     /// The engine's config section, model path already resolved.
     config_json: String,
     worker: Mutex<Option<Worker>>,
+    /// The worker runs on the CPU only because a GPU crash quarantined it,
+    /// so it moves back once the quarantine ends.
+    quarantined: AtomicBool,
 }
 
 impl GgufSubprocessTranscriber {
@@ -103,6 +109,7 @@ impl GgufSubprocessTranscriber {
             name,
             config_json,
             worker: Mutex::new(None),
+            quarantined: AtomicBool::new(false),
         };
         let start = std::time::Instant::now();
         *this.lock()? = Some(this.spawn()?);
@@ -114,19 +121,66 @@ impl GgufSubprocessTranscriber {
         Ok(this)
     }
 
+    /// The worker, even after a panic while it was held: that worker may be
+    /// mid-request, so it is replaced rather than reused (#643).
     fn lock(&self) -> Result<std::sync::MutexGuard<'_, Option<Worker>>, TranscribeError> {
-        self.worker
-            .lock()
-            .map_err(|e| TranscribeError::InferenceFailed(format!("GGUF worker lock: {e}")))
+        Ok(self.worker.lock().unwrap_or_else(|poisoned| {
+            let mut worker = poisoned.into_inner();
+            *worker = None;
+            self.worker.clear_poison();
+            worker
+        }))
+    }
+
+    /// The backend to start a worker with: the configured one, or the CPU
+    /// while a GPU crash keeps the GPU off.
+    fn backend_for_spawn(&self) -> (String, String) {
+        let requested = requested_backend(&self.config_json);
+        if uses_gpu(&requested) {
+            if let Some(reason) = crate::gpu_quarantine::cpu_reason() {
+                tracing::warn!(
+                    "{}; starting the {} GGUF worker on the CPU",
+                    reason,
+                    self.name
+                );
+                self.quarantined.store(true, Ordering::SeqCst);
+                return ("cpu".to_string(), with_backend(&self.config_json, "cpu"));
+            }
+        }
+        self.quarantined.store(false, Ordering::SeqCst);
+        (requested, self.config_json.clone())
+    }
+
+    /// Record a GPU strike when `child` died of a crash while on a GPU
+    /// backend. Returns what the user should know about the GPU now.
+    fn note_crash(&self, child: &mut Child, backend: &str, phase: &str) -> Option<String> {
+        if !uses_gpu(backend) {
+            return None;
+        }
+        let signal = crash_signal(child)?;
+        let verdict = crate::gpu_quarantine::record_crash(
+            "gguf",
+            &format!("{backend} (GGUF worker)"),
+            phase,
+            &format!(
+                "the {} GGUF worker was killed by signal {signal}",
+                self.name
+            ),
+        );
+        match verdict {
+            crate::gpu_quarantine::Verdict::Cpu(q) => Some(q.summary(unix_now())),
+            crate::gpu_quarantine::Verdict::Gpu => None,
+        }
     }
 
     fn spawn(&self) -> Result<Worker, TranscribeError> {
         let path = worker_path();
+        let (backend, config_json) = self.backend_for_spawn();
         let mut child = Command::new(&path)
             .arg("--engine")
             .arg(self.engine)
             .arg("--config-json")
-            .arg(&self.config_json)
+            .arg(&config_json)
             // The worker reports the backend transcribe.cpp actually bound
             // (Vulkan, or a CPU fallback) here, for `voxtype status`. Workers
             // that predate this ignore it.
@@ -171,18 +225,22 @@ impl GgufSubprocessTranscriber {
                 child,
                 stdin,
                 stdout,
+                backend,
             });
         }
 
-        let _ = child.kill();
-        let _ = child.wait();
         if read == 0 {
+            let gpu = self.note_crash(&mut child, &backend, "load");
+            let _ = child.wait();
             return Err(TranscribeError::InitFailed(format!(
-                "{} GGUF worker {} exited before loading the model; its output is in the log above",
+                "{} GGUF worker {} exited before loading the model; its output is in the log above{}",
                 self.name,
-                path.display()
+                path.display(),
+                gpu.map(|g| format!(". {g}")).unwrap_or_default()
             )));
         }
+        let _ = child.kill();
+        let _ = child.wait();
         // The worker reports a load failure as a protocol line in place of READY.
         Err(protocol_error(&line)
             .map(|error| name_initializing_worker(error, &path))
@@ -266,6 +324,15 @@ impl Transcriber for GgufSubprocessTranscriber {
 
     fn prepare(&self) {
         let Ok(mut guard) = self.lock() else { return };
+        // Back to the GPU once a crash's quarantine is over.
+        if self.quarantined.load(Ordering::SeqCst) && crate::gpu_quarantine::verdict().allows_gpu()
+        {
+            tracing::info!(
+                "GPU quarantine is over; restarting the {} GGUF worker",
+                self.name
+            );
+            *guard = None;
+        }
         let alive = guard
             .as_mut()
             .is_some_and(|w| matches!(w.child.try_wait(), Ok(None)));
@@ -299,13 +366,18 @@ impl GgufSubprocessTranscriber {
         if guard.is_none() {
             *guard = Some(self.spawn()?);
         }
-        match self.run(guard.as_mut().expect("worker present"), samples) {
+        let worker = guard.as_mut().expect("worker present");
+        match self.run(worker, samples) {
             Ok(reply) => Ok(reply),
-            Err((e, health)) => {
-                if health == Health::Broken {
-                    *guard = None;
-                }
-                Err(e)
+            Err((e, Health::Serving)) => Err(e),
+            Err((e, Health::Broken)) => {
+                let backend = worker.backend.clone();
+                let gpu = self.note_crash(&mut worker.child, &backend, "transcribe");
+                *guard = None;
+                Err(match gpu {
+                    Some(gpu) => TranscribeError::InferenceFailed(format!("{e}. {gpu}")),
+                    None => e,
+                })
             }
         }
     }
@@ -364,6 +436,55 @@ impl Reply {
 /// Resolve a bare model name against the models directory, the same way the
 /// in-process engines did, and fail here if the file is missing so the error
 /// names the path the user configured.
+/// The `gguf_backend` a worker config asks for ("auto" when absent).
+fn requested_backend(config_json: &str) -> String {
+    serde_json::from_str::<serde_json::Value>(config_json)
+        .ok()
+        .and_then(|v| v["gguf_backend"].as_str().map(str::to_string))
+        .unwrap_or_else(|| "auto".to_string())
+}
+
+/// Whether a backend may run on a GPU. "auto" may.
+fn uses_gpu(backend: &str) -> bool {
+    !matches!(backend.trim(), "cpu" | "cpu_accel")
+}
+
+/// The worker config with its `gguf_backend` replaced.
+fn with_backend(config_json: &str, backend: &str) -> String {
+    match serde_json::from_str::<serde_json::Value>(config_json) {
+        Ok(mut value) => {
+            value["gguf_backend"] = serde_json::Value::from(backend);
+            value.to_string()
+        }
+        Err(_) => config_json.to_string(),
+    }
+}
+
+/// The signal a dead worker was killed by, when it is one a crashing driver
+/// raises (not a kill the daemon or the OOM killer sent).
+fn crash_signal(child: &mut Child) -> Option<i32> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt;
+        let signal = child.wait().ok()?.signal()?;
+        [libc::SIGSEGV, libc::SIGABRT, libc::SIGBUS, libc::SIGFPE]
+            .contains(&signal)
+            .then_some(signal)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = child;
+        None
+    }
+}
+
+fn unix_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
 fn resolve_model(model: &str) -> Result<String, TranscribeError> {
     let path = crate::model_selection::model_path_in(&Config::models_dir(), model);
     std::fs::metadata(&path)
@@ -514,6 +635,36 @@ mod tests {
     /// A worker that times words sends them; one that predates word times
     /// (or runs Cohere, which has none) sends text only and the meeting
     /// gets one line over the clip, as before.
+    #[test]
+    fn the_backend_can_be_swapped_for_the_cpu() {
+        let config = r#"{"model":"m.gguf","gguf_backend":"vulkan","threads":4}"#;
+        assert_eq!(requested_backend(config), "vulkan");
+        let cpu = with_backend(config, "cpu");
+        assert_eq!(requested_backend(&cpu), "cpu");
+        assert!(cpu.contains("\"threads\":4"), "{cpu}");
+        assert_eq!(requested_backend(r#"{"model":"m"}"#), "auto");
+        assert!(uses_gpu("auto") && uses_gpu("vulkan"));
+        assert!(!uses_gpu("cpu") && !uses_gpu("cpu_accel"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_crash_signals_count_as_crashes() {
+        let died_of = |signal: &str| {
+            let mut child = Command::new("sh")
+                .arg("-c")
+                .arg(format!("kill -{signal} $$"))
+                .spawn()
+                .unwrap();
+            crash_signal(&mut child)
+        };
+        assert_eq!(died_of("SEGV"), Some(libc::SIGSEGV));
+        assert_eq!(died_of("ABRT"), Some(libc::SIGABRT));
+        assert_eq!(died_of("KILL"), None, "a kill is not a driver crash");
+        let mut clean = Command::new("true").spawn().unwrap();
+        assert_eq!(crash_signal(&mut clean), None);
+    }
+
     #[test]
     fn word_times_make_lines_and_their_absence_one_line() {
         let timed: serde_json::Value = serde_json::from_str(

@@ -1307,6 +1307,9 @@ pub struct Daemon {
     // The startup preload failed and no recording has loaded the model since.
     // The tray shows its error state while this holds.
     model_failed_at_startup: bool,
+    /// The GPU was quarantined when this daemon started, so its models may
+    /// be on the CPU; they are reloaded once the quarantine ends.
+    gpu_quarantined_at_start: bool,
     // Background task for loading model on-demand
     model_load_task: Option<
         tokio::task::JoinHandle<
@@ -1635,6 +1638,7 @@ impl Daemon {
             capture_notices: Default::default(),
             model_notices: Default::default(),
             model_failed_at_startup: false,
+            gpu_quarantined_at_start: false,
             model_load_task: None,
             override_cache: None,
             override_load_task: None,
@@ -6436,6 +6440,37 @@ impl Daemon {
         matches!(issued_at, Some(issued) if idle_since > 0 && issued < u128::from(idle_since))
     }
 
+    /// Record a GPU crash the previous daemon left a breadcrumb for, tell the
+    /// user when the GPU is off because of one, and start leaving
+    /// breadcrumbs for this run.
+    async fn check_gpu_quarantine(&mut self) {
+        let crashed = crate::gpu_quarantine::check_previous_run();
+        crate::gpu_quarantine::enable_breadcrumbs();
+        let crate::gpu_quarantine::Verdict::Cpu(quarantine) = crate::gpu_quarantine::verdict()
+        else {
+            return;
+        };
+        self.gpu_quarantined_at_start = true;
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let summary = quarantine.summary(now);
+        tracing::warn!("{}", summary);
+        // Once per crash, not on every restart while the GPU stays off.
+        if crashed.is_some() {
+            send_notification_with_lifetime(
+                "Voxtype restarted after a GPU crash",
+                &summary,
+                false,
+                self.config.engine,
+                "normal",
+                Lifetime::Millis(15000),
+            )
+            .await;
+        }
+    }
+
     /// Load the transcription model at startup (on_demand_loading off).
     fn preload_transcriber(
         &mut self,
@@ -6646,6 +6681,9 @@ impl Daemon {
         // crashed daemon's leftover lockfile is recovered as stale on the
         // next start.
         let _instance_lock = acquire_instance_lock(&Config::runtime_dir())?;
+
+        // Before any model load: did the previous daemon die on the GPU?
+        self.check_gpu_quarantine().await;
 
         // Engine-vs-binary mismatch check at startup so users see a desktop
         // notification before the first transcription attempt would fail.
@@ -7973,6 +8011,20 @@ impl Daemon {
                         if let Some(ref mut mm) = self.model_manager {
                             mm.evict_idle_models();
                         }
+                        // A short GPU quarantine has run out: models loaded on
+                        // the CPU because of it load again on the GPU.
+                        if self.gpu_quarantined_at_start
+                            && crate::gpu_quarantine::verdict().allows_gpu()
+                        {
+                            self.gpu_quarantined_at_start = false;
+                            if let Some(ref mut mm) = self.model_manager {
+                                let dropped = mm.drop_loaded_models();
+                                tracing::info!(
+                                    "GPU quarantine is over; {} model(s) reload on the GPU",
+                                    dropped
+                                );
+                            }
+                        }
                     }
 
                     self.handle_meeting_triggers().await;
@@ -8169,6 +8221,9 @@ impl Daemon {
             tracing::info!("Stopping active meeting on shutdown");
             let _ = self.stop_meeting().await;
         }
+
+        // A clean exit, whatever GPU work is still on another thread.
+        crate::gpu_quarantine::clean_exit();
 
         // Remove override files on shutdown
         cleanup_profile_override();

@@ -51,6 +51,8 @@ pub struct ExtendedStatusInfo {
     pub model_upgrade: Option<UpgradeStatus>,
     /// The OSD frontend in use: `quickshell`, `gtk4`, `native` or `none`.
     pub osd_frontend_active: String,
+    /// Why the GPU is off after a crash, when it is (`null` otherwise)
+    pub gpu_quarantine: Option<String>,
 }
 
 /// Meeting-mode status, surfaced in extended JSON output so external
@@ -106,6 +108,7 @@ impl ExtendedStatusInfo {
             backend,
             model_upgrade: model_upgrade_for(config),
             osd_frontend_active: osd_frontend_active(config, inv.daemon_pid.is_some()),
+            gpu_quarantine: crate::gpu_quarantine::cpu_reason(),
         }
     }
 
@@ -115,6 +118,7 @@ impl ExtendedStatusInfo {
         self.model_upgrade = model_upgrade_for(config);
         self.osd_frontend_active =
             osd_frontend_active(config, crate::daemon_status::is_daemon_running());
+        self.gpu_quarantine = crate::gpu_quarantine::cpu_reason();
     }
 }
 
@@ -336,13 +340,17 @@ pub fn format_state_json(
                 tooltip.push('\n');
                 tooltip.push_str(MODEL_UPDATE_LINE);
             }
+            if let Some(ref quarantine) = info.gpu_quarantine {
+                tooltip.push('\n');
+                tooltip.push_str(quarantine);
+            }
             let upgrade = info
                 .model_upgrade
                 .as_ref()
                 .and_then(|status| serde_json::to_string(status).ok())
                 .unwrap_or_else(|| "null".to_string());
             let mut out = format!(
-                r#"{{"text": {}, "alt": {}, "class": {}, "tooltip": {}, "model": {}, "device": {}, "backend": {}, "model_upgrade": {}, "osd_frontend_active": {}"#,
+                r#"{{"text": {}, "alt": {}, "class": {}, "tooltip": {}, "model": {}, "device": {}, "backend": {}, "model_upgrade": {}, "osd_frontend_active": {}, "gpu_quarantine": {}"#,
                 json_str(text),
                 json_str(alt),
                 json_str(class),
@@ -352,6 +360,10 @@ pub fn format_state_json(
                 json_str(&info.backend),
                 upgrade,
                 json_str(&info.osd_frontend_active),
+                info.gpu_quarantine
+                    .as_deref()
+                    .map(json_str)
+                    .unwrap_or_else(|| "null".to_string()),
             );
             if let Some(m) = meeting {
                 out.push_str(&format!(
@@ -525,15 +537,44 @@ mod tests {
             backend: "CPU (AVX2)".to_string(),
             model_upgrade: None,
             osd_frontend_active: "gtk4".to_string(),
+            gpu_quarantine: None,
         };
         assert_eq!(
             format_state_json("recording", &icons, Some(&ext), None),
-            r#"{"text": "R", "alt": "recording", "class": "recording", "tooltip": "Recording...\nModel: base.en\nDevice: default\nBackend: CPU (AVX2)", "model": "base.en", "device": "default", "backend": "CPU (AVX2)", "model_upgrade": null, "osd_frontend_active": "gtk4"}"#,
+            r#"{"text": "R", "alt": "recording", "class": "recording", "tooltip": "Recording...\nModel: base.en\nDevice: default\nBackend: CPU (AVX2)", "model": "base.en", "device": "default", "backend": "CPU (AVX2)", "model_upgrade": null, "osd_frontend_active": "gtk4", "gpu_quarantine": null}"#,
         );
         assert_eq!(
             format_state_json("idle", &icons, Some(&ext), None),
-            r#"{"text": "I", "alt": "idle", "class": "idle", "tooltip": "Voxtype ready - hold hotkey to record\nModel: base.en\nDevice: default\nBackend: CPU (AVX2)", "model": "base.en", "device": "default", "backend": "CPU (AVX2)", "model_upgrade": null, "osd_frontend_active": "gtk4"}"#,
+            r#"{"text": "I", "alt": "idle", "class": "idle", "tooltip": "Voxtype ready - hold hotkey to record\nModel: base.en\nDevice: default\nBackend: CPU (AVX2)", "model": "base.en", "device": "default", "backend": "CPU (AVX2)", "model_upgrade": null, "osd_frontend_active": "gtk4", "gpu_quarantine": null}"#,
         );
+    }
+
+    /// A GPU quarantine reaches `status --format json --extended` as a string
+    /// and the tooltip as a line of its own.
+    #[test]
+    fn format_state_json_reports_a_gpu_quarantine() {
+        let icons = config::ResolvedIcons {
+            idle: "I".to_string(),
+            recording: "R".to_string(),
+            streaming: "S".to_string(),
+            transcribing: "T".to_string(),
+            stopped: "X".to_string(),
+        };
+        let ext = ExtendedStatusInfo {
+            model: "base.en".to_string(),
+            device: "default".to_string(),
+            backend: "Vulkan".to_string(),
+            model_upgrade: None,
+            osd_frontend_active: "none".to_string(),
+            gpu_quarantine: Some("GPU paused after a crash".to_string()),
+        };
+        let json: serde_json::Value =
+            serde_json::from_str(&format_state_json("idle", &icons, Some(&ext), None)).unwrap();
+        assert_eq!(json["gpu_quarantine"], "GPU paused after a crash");
+        assert!(json["tooltip"]
+            .as_str()
+            .unwrap()
+            .ends_with("\nGPU paused after a crash"));
     }
 
     /// Meeting fields are additive and only appear when both `extended` and
@@ -554,6 +595,7 @@ mod tests {
             backend: "CPU (AVX2)".to_string(),
             model_upgrade: None,
             osd_frontend_active: "gtk4".to_string(),
+            gpu_quarantine: None,
         };
 
         // A meeting in progress: meeting_id is present.
@@ -564,7 +606,7 @@ mod tests {
         };
         assert_eq!(
             format_state_json("recording", &icons, Some(&ext), Some(&meeting)),
-            r#"{"text": "R", "alt": "recording", "class": "recording", "tooltip": "Recording...\nModel: base.en\nDevice: default\nBackend: CPU (AVX2)", "model": "base.en", "device": "default", "backend": "CPU (AVX2)", "model_upgrade": null, "osd_frontend_active": "gtk4", "meeting_active": true, "meeting_status": "recording", "meeting_id": "abc-123"}"#,
+            r#"{"text": "R", "alt": "recording", "class": "recording", "tooltip": "Recording...\nModel: base.en\nDevice: default\nBackend: CPU (AVX2)", "model": "base.en", "device": "default", "backend": "CPU (AVX2)", "model_upgrade": null, "osd_frontend_active": "gtk4", "gpu_quarantine": null, "meeting_active": true, "meeting_status": "recording", "meeting_id": "abc-123"}"#,
         );
 
         // No meeting running: meeting_id is omitted entirely, not emitted as null.
@@ -575,7 +617,7 @@ mod tests {
         };
         assert_eq!(
             format_state_json("idle", &icons, Some(&ext), Some(&no_meeting)),
-            r#"{"text": "I", "alt": "idle", "class": "idle", "tooltip": "Voxtype ready - hold hotkey to record\nModel: base.en\nDevice: default\nBackend: CPU (AVX2)", "model": "base.en", "device": "default", "backend": "CPU (AVX2)", "model_upgrade": null, "osd_frontend_active": "gtk4", "meeting_active": false, "meeting_status": "idle"}"#,
+            r#"{"text": "I", "alt": "idle", "class": "idle", "tooltip": "Voxtype ready - hold hotkey to record\nModel: base.en\nDevice: default\nBackend: CPU (AVX2)", "model": "base.en", "device": "default", "backend": "CPU (AVX2)", "model_upgrade": null, "osd_frontend_active": "gtk4", "gpu_quarantine": null, "meeting_active": false, "meeting_status": "idle"}"#,
         );
 
         // Non-extended callers see no meeting fields at all, even if passed.
@@ -604,6 +646,7 @@ mod tests {
             backend: r#"GPU \\ CUDA"#.to_string(),
             model_upgrade: None,
             osd_frontend_active: "gtk4".to_string(),
+            gpu_quarantine: None,
         };
 
         let json = format_state_json("recording", &icons, Some(&ext), None);
@@ -672,6 +715,7 @@ mod tests {
             backend: "ONNX CPU (AVX2)".to_string(),
             model_upgrade: Some(upgrade(false)),
             osd_frontend_active: "quickshell".to_string(),
+            gpu_quarantine: None,
         };
         let json = format_state_json("idle", &icons, Some(&ext), None);
         let value: serde_json::Value = serde_json::from_str(&json).unwrap();
