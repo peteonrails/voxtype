@@ -2621,6 +2621,34 @@ exec systemctl --user import-environment WAYLAND_DISPLAY DISPLAY
 
 `voxtype setup systemd` also checks the user manager's environment and prints this fix when the variables are missing.
 
+### Restart settings: "Unknown key name 'RestartSteps'" in the log
+
+The voxtype unit restarts the daemon within a second of a crash, so a
+meeting it was recording loses as little audio as possible, then waits
+longer after each further failure, up to 30 seconds, and never gives up:
+
+```ini
+[Unit]
+StartLimitIntervalSec=0
+
+[Service]
+Restart=on-failure
+RestartSec=1
+RestartSteps=5
+RestartMaxDelaySec=30
+```
+
+`RestartSteps` and `RestartMaxDelaySec` need systemd 254 or later. Older
+versions (Ubuntu 22.04 ships 249, Debian 12 ships 252) log `Unknown key
+name 'RestartSteps' in section 'Service', ignoring` and the same for
+`RestartMaxDelaySec`. The warning is harmless: the daemon still restarts
+after a second, just every second rather than backing off. Check the version
+with `systemctl --version`.
+
+A unit written by an older `voxtype setup systemd` keeps `RestartSec=5`.
+Run `voxtype setup systemd` again to rewrite it with the new settings; it
+reloads systemd itself.
+
 ### Service doesn't start on login
 
 ```bash

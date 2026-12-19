@@ -216,6 +216,7 @@ in {
         Documentation = "https://voxtype.io";
         PartOf = [ "graphical-session.target" ];
         After = [ "graphical-session.target" "pipewire.service" "pipewire-pulse.service" ];
+        # Never give up: quick restarts would otherwise hit the start limit.
         StartLimitIntervalSec = 0;
       };
 
@@ -223,6 +224,8 @@ in {
         Type = "simple";
         ExecStart = "${cfg.package}/bin/voxtype daemon";
         Restart = "on-failure";
+        # Back within a second after a crash (a meeting loses little audio),
+        # backing off to 30s; RestartSteps/RestartMaxDelaySec need systemd 254+.
         RestartSec = 1;
         RestartSteps = 5;
         RestartMaxDelaySec = 30;

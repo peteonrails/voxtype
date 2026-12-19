@@ -13,8 +13,9 @@ Type=simple
 ExecStart=/usr/bin/voxtype -q daemon
 Restart=on-failure
 # Restart within a second, so a meeting interrupted by a crash loses
-# little audio, then back off up to 30s (systemd 254+; older ones ignore
-# RestartSteps and keep retrying every second).
+# little audio, then back off up to 30s. RestartSteps and
+# RestartMaxDelaySec need systemd 254 or later; older versions log
+# "Unknown key name" for them and keep retrying every second.
 RestartSec=1
 RestartSteps=5
 RestartMaxDelaySec=30
