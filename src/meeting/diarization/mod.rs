@@ -17,7 +17,7 @@ use crate::meeting::data::AudioSource;
 use std::collections::HashMap;
 
 /// Speaker identifier
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum SpeakerId {
     /// The local user (from microphone)
     You,
@@ -147,6 +147,32 @@ pub trait Diarizer: Send + Sync {
     /// already labelled. Called after every chunk; most backends never merge.
     fn merge_similar_speakers(&self) -> Vec<(SpeakerId, SpeakerId)> {
         Vec::new()
+    }
+
+    /// The backend's speaker state (who it has heard, and the names it has
+    /// given them) as an opaque blob, so a meeting interrupted by a crash
+    /// can carry on with the same speaker labels. `None` when the backend
+    /// keeps no state between chunks.
+    fn snapshot(&self) -> Option<Vec<u8>> {
+        None
+    }
+
+    /// Replace the speaker state with one from [`Diarizer::snapshot`]. A
+    /// blob this backend cannot use (another backend's, another version's,
+    /// or corrupt) is an error and leaves the current state untouched.
+    fn restore(&self, snapshot: &[u8]) -> Result<(), String> {
+        let _ = snapshot;
+        Err(format!(
+            "the {} diarizer keeps no speaker state to restore",
+            self.name()
+        ))
+    }
+
+    /// Audio was lost for `ms` milliseconds before the next chunk, for
+    /// example while the daemon restarted. Backends that carry a speaker
+    /// across chunk boundaries should stop doing so over the gap.
+    fn note_gap(&self, ms: u64) {
+        let _ = ms;
     }
 
     /// Get the backend name
@@ -390,6 +416,28 @@ mod tests {
         let notice = notice.expect("fallback must be explained");
         assert!(notice.contains("removed"), "{notice}");
         assert!(notice.contains("hybrid"), "{notice}");
+    }
+
+    #[test]
+    fn a_stateless_backend_has_no_snapshot_and_refuses_one() {
+        let (diarizer, _) = create_diarizer(&config_with_backend("simple"));
+        assert!(diarizer.snapshot().is_none());
+        assert!(diarizer.restore(b"{}").is_err());
+        diarizer.note_gap(1_000);
+    }
+
+    #[test]
+    fn speaker_ids_round_trip_through_json() {
+        for id in [
+            SpeakerId::You,
+            SpeakerId::Remote,
+            SpeakerId::Unknown,
+            SpeakerId::Named("Remote 2".into()),
+            SpeakerId::Auto(7),
+        ] {
+            let json = serde_json::to_string(&id).unwrap();
+            assert_eq!(serde_json::from_str::<SpeakerId>(&json).unwrap(), id);
+        }
     }
 
     #[cfg(not(feature = "ml-diarization"))]

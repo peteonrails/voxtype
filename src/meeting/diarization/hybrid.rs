@@ -20,6 +20,23 @@ use std::sync::Mutex;
 /// The name every remote segment carries while only one remote voice is known.
 const SINGLE_REMOTE: &str = "Remote";
 
+/// Version of the [`HybridSnapshot`] format.
+const SNAPSHOT_VERSION: u32 = 1;
+
+/// Naming state plus the inner clusterer's own snapshot, JSON encoded.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct HybridSnapshot {
+    version: u32,
+    backend: String,
+    clusters: u32,
+    last_cluster: Option<u32>,
+    #[serde(default)]
+    pending_renames: Vec<(String, String)>,
+    /// The clusterer's snapshot, when it keeps one.
+    #[serde(default)]
+    remote: Option<serde_json::Value>,
+}
+
 #[derive(Default)]
 struct HybridState {
     /// Remote clusters seen so far. Cluster IDs come from the inner
@@ -193,6 +210,68 @@ impl Diarizer for HybridDiarizer {
             ));
         }
         renames
+    }
+
+    fn snapshot(&self) -> Option<Vec<u8>> {
+        let remote = match self.remote.snapshot() {
+            Some(blob) => match serde_json::from_slice(&blob) {
+                Ok(value) => Some(value),
+                Err(e) => {
+                    tracing::warn!("Speaker clusterer snapshot is not JSON: {}", e);
+                    return None;
+                }
+            },
+            None => None,
+        };
+        let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        serde_json::to_vec(&HybridSnapshot {
+            version: SNAPSHOT_VERSION,
+            backend: "hybrid".to_string(),
+            clusters: state.clusters,
+            last_cluster: state.last_cluster,
+            pending_renames: state.pending_renames.clone(),
+            remote,
+        })
+        .ok()
+    }
+
+    fn restore(&self, snapshot: &[u8]) -> Result<(), String> {
+        let parsed: HybridSnapshot = serde_json::from_slice(snapshot)
+            .map_err(|e| format!("unreadable speaker snapshot: {}", e))?;
+        if parsed.backend != "hybrid" {
+            return Err(format!(
+                "snapshot is from the {} diarizer, not hybrid",
+                parsed.backend
+            ));
+        }
+        if parsed.version != SNAPSHOT_VERSION {
+            return Err(format!(
+                "snapshot version {} is not {}",
+                parsed.version, SNAPSHOT_VERSION
+            ));
+        }
+        if let Some(remote) = parsed.remote {
+            let blob = serde_json::to_vec(&remote).map_err(|e| e.to_string())?;
+            self.remote.restore(&blob)?;
+        }
+        *self.state.lock().unwrap_or_else(|e| e.into_inner()) = HybridState {
+            clusters: parsed.clusters,
+            last_cluster: parsed.last_cluster,
+            pending_renames: parsed.pending_renames,
+        };
+        Ok(())
+    }
+
+    /// Short loopback clips normally follow the last remote voice, but
+    /// across a gap in the audio that voice may no longer be talking.
+    fn note_gap(&self, ms: u64) {
+        if ms > 0 {
+            self.state
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .last_cluster = None;
+        }
+        self.remote.note_gap(ms);
     }
 
     fn name(&self) -> &'static str {
@@ -423,6 +502,103 @@ mod tests {
         fn name(&self) -> &'static str {
             "merging"
         }
+    }
+
+    /// A clusterer whose whole state is a counter, to see snapshots nest.
+    #[derive(Default)]
+    struct Counting(Mutex<u32>);
+
+    impl Diarizer for Counting {
+        fn diarize(
+            &self,
+            _samples: &[f32],
+            _source: AudioSource,
+            _start: u64,
+            segs: &[TranscriptSegment],
+        ) -> Vec<DiarizedSegment> {
+            let mut n = self.0.lock().unwrap();
+            segs.iter()
+                .map(|seg| {
+                    *n += 1;
+                    DiarizedSegment {
+                        speaker: SpeakerId::Auto(*n % 2),
+                        start_ms: seg.start_ms,
+                        end_ms: seg.end_ms,
+                        text: seg.text.clone(),
+                        confidence: 0.8,
+                    }
+                })
+                .collect()
+        }
+
+        fn snapshot(&self) -> Option<Vec<u8>> {
+            serde_json::to_vec(&*self.0.lock().unwrap()).ok()
+        }
+
+        fn restore(&self, blob: &[u8]) -> Result<(), String> {
+            *self.0.lock().unwrap() = serde_json::from_slice(blob).map_err(|e| e.to_string())?;
+            Ok(())
+        }
+
+        fn name(&self) -> &'static str {
+            "counting"
+        }
+    }
+
+    #[test]
+    fn a_restored_hybrid_diarizer_keeps_its_names_and_its_clusterer() {
+        let before = HybridDiarizer::new(Box::<Counting>::default());
+        let first = before.diarize(
+            &[],
+            AudioSource::Loopback,
+            0,
+            &segs(3, AudioSource::Loopback),
+        );
+        assert_eq!(names(&first), vec!["Remote 2", "Remote 1", "Remote 2"]);
+        let blob = before.snapshot().expect("hybrid keeps state");
+
+        let after = HybridDiarizer::new(Box::<Counting>::default());
+        after.restore(&blob).unwrap();
+        let next = segs(2, AudioSource::Loopback);
+        assert_eq!(
+            names(&after.diarize(&[], AudioSource::Loopback, 30_000, &next)),
+            names(&before.diarize(&[], AudioSource::Loopback, 30_000, &next)),
+        );
+        assert_eq!(after.take_speaker_renames(), before.take_speaker_renames());
+    }
+
+    #[test]
+    fn restore_rejects_another_backends_snapshot() {
+        let d = HybridDiarizer::new(Box::<Counting>::default());
+        assert!(d
+            .restore(br#"{"version":1,"backend":"ml","clusters":0,"last_cluster":null}"#)
+            .is_err());
+        assert!(d.restore(b"[]").is_err());
+    }
+
+    #[test]
+    fn after_a_gap_a_short_clip_no_longer_follows_the_last_voice() {
+        let (inner, _) = Scripted::new(vec![
+            SpeakerId::Auto(0),
+            SpeakerId::Auto(1),
+            SpeakerId::Unknown,
+        ]);
+        let d = HybridDiarizer::new(Box::new(inner));
+        d.diarize(
+            &[],
+            AudioSource::Loopback,
+            0,
+            &segs(2, AudioSource::Loopback),
+        );
+
+        d.note_gap(5_000);
+        let out = d.diarize(
+            &[],
+            AudioSource::Loopback,
+            40_000,
+            &segs(1, AudioSource::Loopback),
+        );
+        assert_eq!(names(&out), vec!["Remote"]);
     }
 
     #[test]
