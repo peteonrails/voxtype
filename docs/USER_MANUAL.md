@@ -559,9 +559,10 @@ and history). Without either, or without a display, it runs
 `voxtype configure` in the terminal instead.
 
 ```bash
-voxtype settings                  # open on the Engine section
+voxtype settings                  # open on the Basics section
 voxtype settings --section Audio  # open on a section
-voxtype settings --setup cloud    # open the Engine section on the cloud setup
+voxtype settings --section Cloud  # open on the Cloud page
+voxtype settings --setup cloud    # open the Cloud setup
 ```
 
 The window is built from the same config schema as `voxtype configure` and the
@@ -571,31 +572,36 @@ your desktop's light or dark theme, and every control works from the keyboard:
 Tab moves between controls, the arrow keys move through the section list, and
 typing in **Search settings** finds a setting in any section.
 
-- **Engine** opens with the Local/Cloud flipper and a tile for each setup. The
-  flipper picks the setup plain dictation uses; the tiles pick which setup the
-  page below edits, and editing one never switches to it. While voxtype runs,
-  the window header and the flipper say which setup dictation is using right
-  now, such as "Dictating: Cloud (ElevenLabs)" or "Dictating: Local (Whisper
-  small)". Cloud with no provider set up still dictates locally, and the line
-  says so. The cloud setup lists
-  the cloud providers this build has, says whether each has an API key, and for
-  the one in use says where voxtype looks for the key, with a command to copy.
-  The window never asks for or stores a key itself.
-- **Profiles** lists `[profiles.<name>]`. Each profile can follow the flipper,
-  use Local or Cloud, or use one engine, with its own model, language and
-  streaming, and its own output mode and cleanup command. Profile changes
-  apply to the next recording without a restart. Each card says how to start the profile from its own shortcut:
-  a binding to copy on Hyprland (and the bindings that already start it), or
-  the command to add in GNOME's or KDE's keyboard shortcut settings, with a
-  button that opens them.
+- **Basics** opens with the **Dictation** switch (`Local` / `Cloud`, naming the
+  engine on each side) and the active **Model** or **Provider** row right below
+  it, followed by core hotkey and output settings. The tray menu exposes the
+  same choice under **Dictate with**.
+- **Local** and **Cloud** edit each setup separately. Installing a local model
+  or saving a cloud API key prepares that side without switching your active
+  dictation source until you click **Dictate with Local** / **Dictate with
+  Cloud** or flip the **Dictation** switch.
+  - On **Cloud**, **Hosted** offers **Voxtype Cloud** (free tier, no account or
+    API key; shows the device-ID disclosure before starting) and **Your own
+    account** lists the third-party cloud providers and Remote Whisper presets.
+    Pasted keys are written through `voxtype keys set` over standard input
+    rather than saved in `config.toml`.
+- **Profiles** lists `[profiles.<name>]`. Each profile can follow the active
+  dictation source, use Local or Cloud, or pin one engine, with its own model,
+  language and streaming, and its own output mode and cleanup command. Profile
+  changes apply to the next recording without a restart. Each card says how to
+  start the profile from its own shortcut: a binding to copy on Hyprland (and
+  the bindings that already start it), or the command to add in GNOME's or
+  KDE's keyboard shortcut settings, with a button that opens them.
 - When voxtype has neither a speech model nor a cloud provider, the window
   opens on **Set up dictation**: download the model recommended for this
-  computer, or use the cloud. **Choose later** shows every setting, and the
-  choice comes back until dictation is set up.
+  computer, start the **Voxtype Cloud** free tier, or pick your own cloud
+  provider. **Choose later** shows every setting, and the choice comes back
+  until dictation is set up.
 - A setting marked "Applies after a restart" raises a banner when you change
-  it. **Restart voxtype** restarts the service, and never during a dictation
-  or a meeting: it says so and waits for you instead. The arrow beside a
-  setting you changed puts it back to its default (`voxtype config unset`).
+  it. **Restart to apply** (or **Start voxtype** when the daemon is stopped)
+  never restarts during a dictation or a meeting: it says so and waits for you
+  instead. The arrow beside a setting you changed puts it back to its default
+  (`voxtype config unset`).
 
 ### `voxtype configure`
 
@@ -1249,9 +1255,8 @@ Deepgram transcribes in the cloud without running a model on your computer, usin
 The API key stays out of `config.toml`. Put it alone in the default key file, or set `DEEPGRAM_API_KEY` in the daemon's environment. [Cloud engine API keys](CONFIGURATION.md#cloud-engine-api-keys) lists every place voxtype looks, including a systemd credential.
 
 ```bash
-mkdir -p ~/.config/voxtype/keys
-install -m 600 /dev/null ~/.config/voxtype/keys/deepgram
-$EDITOR ~/.config/voxtype/keys/deepgram        # paste the key, save
+voxtype keys set deepgram      # reads the key from stdin and saves it with mode 0600
+voxtype keys check deepgram    # confirms which key source voxtype resolves
 ```
 
 Then configure:
@@ -1309,10 +1314,9 @@ xAI's Grok speech-to-text runs in the cloud with your own xAI API key. When you 
 Keep the key out of `config.toml`: put it alone in the default key file, or set `XAI_API_KEY` in the daemon's environment. [Cloud engine API keys](CONFIGURATION.md#cloud-engine-api-keys) lists every place voxtype looks, including a systemd credential.
 
 ```bash
-mkdir -p ~/.config/voxtype/keys
-install -m 600 /dev/null ~/.config/voxtype/keys/xai
-$EDITOR ~/.config/voxtype/keys/xai        # paste the key, save
-voxtype config set engine xai
+voxtype keys set xai           # reads the key from stdin and saves it with mode 0600
+voxtype keys check xai         # confirms which key source voxtype resolves
+voxtype config set dictation.cloud_engine xai
 voxtype doctor
 ```
 
@@ -1765,12 +1769,13 @@ Any valid evdev key name works. Common choices:
 ## Local and Cloud Dictation
 
 Voxtype keeps two setups: a **Local** one that transcribes on this machine,
-and a **Cloud** one that sends audio to a provider. A flipper picks the one
-your dictation hotkey uses, and you can flip at any time without restarting:
+and a **Cloud** one that sends audio to a provider. The **Dictation** switch in
+**Basics** (and **Dictate with** in the tray menu) picks the one your dictation
+hotkey uses, and you can switch at any time without restarting:
 
 ```toml
 [dictation]
-source = "local"           # the flipper: "local" or "cloud"
+source = "local"           # active setup: "local" or "cloud"
 local_engine = "parakeet"  # settings in [parakeet]
 cloud_engine = "soniox"    # settings in [soniox]
 ```
@@ -1781,11 +1786,13 @@ voxtype config set dictation.source local
 voxtype status --format json --extended      # "dictation": {"source": ...}
 ```
 
-The Omarchy panel and `voxtype configure` show the same flipper. Each setup
-keeps its own engine settings, so switching never loses the model, language
-or API key of the other one. The daemon keeps both ready: the cloud setup
-holds no model, and the local model stays loaded as `on_demand_loading`
-says.
+The Omarchy panel, GTK settings window and `voxtype configure` all separate
+**Basics**, **Local** and **Cloud** the same way. Downloading a local model or
+saving a cloud key edits that side without switching `dictation.source` until
+you choose to dictate with it. Each setup keeps its own engine settings, so
+switching never loses the model, language or API key of the other one. The
+daemon keeps both ready: the cloud setup holds no model, and the local model
+stays loaded as `on_demand_loading` says.
 
 `cloud_engine = "remote"` uses Whisper's OpenAI-compatible remote mode (see
 [Remote Whisper Servers](#remote-whisper-servers)) as the cloud setup, next to
@@ -2390,7 +2397,7 @@ voxtype info presets                    # every preset, and whether its key is f
 voxtype setup remote --disable          # back to local transcription
 ```
 
-`--provider` writes this to your config, which you can also do by hand or in `voxtype configure` (Engine page, remote provider row):
+`--provider` writes this to your config, which you can also do by hand or in `voxtype configure` (**Cloud** page, **Whisper services** group):
 
 ```toml
 [whisper]
@@ -2398,14 +2405,15 @@ mode = "remote"
 remote_provider = "groq"
 ```
 
-Then give voxtype the key. The simplest way keeps it out of config.toml and needs no other setting:
+Then give voxtype the key. The simplest way keeps it out of `config.toml` and needs no other setting:
 
 ```bash
-KEY_FILE="${XDG_CONFIG_HOME:-$HOME/.config}/voxtype/keys/groq"
-install -d -m 700 "$(dirname "$KEY_FILE")"
-(umask 077; touch "$KEY_FILE") && $EDITOR "$KEY_FILE"
+voxtype keys set groq          # paste the key on stdin (saved with mode 0600)
+voxtype keys check groq        # verify local key resolution
 systemctl --user restart voxtype
 ```
+
+Supported preset key IDs are `groq`, `openai`, `together`, `mistral` (and `custom` for your own OpenAI-compatible endpoint). Built-in preset keys are scoped to that provider's HTTPS origin: setting an explicit custom `remote_endpoint` points requests at your custom server instead of the preset's host, and unscoped `[whisper] remote_api_key` values are not sent to built-in preset origins. To fall back to a downloaded local Whisper model when an eligible remote request fails, enable `[whisper] remote_fallback_to_local = true`. (Voxtype Cloud is separate from Remote Whisper presets and uses its own free-tier signup via `voxtype cloud trial`, never `voxtype keys set`.)
 
 Voxtype also takes the key from `VOXTYPE_GROQ_API_KEY` or `GROQ_API_KEY` in the service's environment, from a file named by `remote_api_key_file`, or from a systemd credential. The full order is in [CONFIGURATION.md](CONFIGURATION.md#remote_provider). Set `remote_model` to use another of the provider's models.
 

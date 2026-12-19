@@ -36,7 +36,7 @@ The minimum for every prebuilt x86_64 binary is **x86-64-v2**: SSE4.2, POPCNT, S
 
 | Binaries | Built for | Runs on |
 |----------|-----------|---------|
-| `baseline` daemon, OSD (`voxtype-osd*`), meetings window, audio bridge | x86-64-v2 | Nehalem / Bulldozer and newer |
+| `baseline` daemon, OSD (`voxtype-osd*`), GTK4 settings & meetings window, audio bridge | x86-64-v2 | Nehalem / Bulldozer and newer |
 | `avx2`, `vulkan`, `onnx-avx2` and the GPU ONNX variants | Haswell (AVX2, FMA, BMI1/2) | Intel Haswell (2013) and newer, AMD Excavator (2015), any Ryzen or EPYC |
 | `avx512`, `onnx-avx512` | AVX-512 | CPUs with AVX-512F |
 
@@ -235,7 +235,7 @@ voxtype configure
 
 Installing downloads no speech model. Until there is a model or a cloud engine, Voxtype asks how to transcribe in a dialog: **Download a model** (the recommended one for this Mac, with progress notifications), **Use the cloud** (opens `voxtype configure` in Terminal) or **Later**, which leaves a notification naming the two commands above. `voxtype setup first-run` on its own shows the recommended model and why.
 
-Or download `voxtype-1.3.1-macos-universal.dmg` from the [latest release](https://github.com/peteonrails/voxtype/releases/latest). First launch opens a setup wizard that walks you through accessibility permissions and the FN-key hotkey; run `voxtype setup first-run --download` (or `voxtype configure` for the cloud) to choose how to transcribe.
+Or download the universal macOS disk image (`voxtype-<version>-macos-universal.dmg`) from the [latest release](https://github.com/peteonrails/voxtype/releases/latest). First launch opens a setup wizard that walks you through accessibility permissions and the FN-key hotkey; run `voxtype setup first-run --download` (or `voxtype configure` for the cloud) to choose how to transcribe.
 
 ### NixOS
 
@@ -253,7 +253,7 @@ nix build github:peteonrails/voxtype/v1.3.1#osd-gtk4
 inputs.voxtype.url = "github:peteonrails/voxtype/v1.3.1";
 ```
 
-Each voxtype package includes the GGUF worker, the Quickshell QML tree (the OSD and the Voxtype Meetings view), the Voxtype Configuration and Voxtype Meetings desktop entries, and the `voxtype` icon. The GTK4 meetings window, which `voxtype meeting view` opens on desktops without Quickshell, is its own output, `meetings-gtk4`; install it beside the voxtype package so the daemon finds it on `PATH`. The wrapper puts the typing and clipboard tools on `PATH`, and appends ffmpeg, the PulseAudio client tools (`parec`, `pactl`, `paplay`), xdg-utils and bubblewrap for the meeting features, plus curl for model downloads and `which` for the output driver probes, so the system's own copies take precedence when present.
+Each voxtype package includes the GGUF worker, the Quickshell QML tree (the OSD and the Voxtype Meetings view), the Voxtype Configuration and Voxtype Meetings desktop entries, and the `voxtype` icon. The GTK4 companion (`voxtype-meetings-gtk4`), which provides both `voxtype settings` on desktops without the Omarchy panel and `voxtype meeting view` on desktops without Quickshell, is its own output, `meetings-gtk4`; install it beside the voxtype package so the daemon finds it on `PATH`. The wrapper puts the typing and clipboard tools on `PATH`, and appends ffmpeg, the PulseAudio client tools (`parec`, `pactl`, `paplay`), xdg-utils and bubblewrap for the meeting features, plus curl for model downloads and `which` for the output driver probes, so the system's own copies take precedence when present.
 
 Two things the meeting features use are not included:
 
@@ -362,7 +362,7 @@ RUSTFLAGS="-C target-cpu=native" cargo build --release
 
 ## Post-Install Setup
 
-> Most settings can be configured interactively with `voxtype configure` (or by searching for "Voxtype Configuration" in Walker, fuzzel, rofi, KRunner, or GNOME Activities). The steps below set up the system-level pieces the TUI can't change for you.
+> Most settings can be configured interactively with `voxtype settings` (opens the Omarchy panel on Omarchy, or the GTK4 settings window when `voxtype-meetings-gtk4` is installed) or `voxtype configure` in a terminal (also available as "Voxtype Configuration" in Walker, fuzzel, rofi, KRunner, or GNOME Activities). The steps below cover first-run transcription setup and the system-level pieces the settings UI does not change for you.
 
 ### 1. Bind a key to `voxtype record`
 
@@ -370,16 +370,25 @@ Bind `voxtype record start` and `voxtype record stop` (push-to-talk) or `voxtype
 
 The built-in evdev hotkey is a fallback for desktops where nothing can run `voxtype record`. It needs `input` group membership, which lets every program you run read every keystroke. Don't add it on Hyprland or Omarchy, which removes users from the group on purpose; see [The `input` group trade-off](USER_MANUAL.md#the-input-group-trade-off).
 
-### 2. Download a Whisper model
+### 2. Choose how to transcribe (first run)
+
+Installing Voxtype does not automatically download a speech model. On first run with no model downloaded and no cloud provider configured, `voxtype settings` and `voxtype setup first-run` offer two choices:
+
+- **Download a local model** (recommended for this machine, with its size shown): `voxtype setup first-run --download`
+- **Use the cloud** (no download): start the **Voxtype Cloud** free tier with `voxtype cloud trial` or pick a provider in `voxtype settings` / `voxtype configure` under **Cloud**.
 
 ```bash
-# Interactive: checks the install and offers to download
-voxtype setup
+# Inspect the recommended local model for this machine
+voxtype setup first-run
 
-# Or directly download the default (base.en, 142 MB)
-voxtype setup --download
+# Download the recommended model
+voxtype setup first-run --download
 
-# Or pick another model interactively
+# Or open the settings window (Omarchy panel or GTK4 companion) / TUI
+voxtype settings
+voxtype configure
+
+# Or pick any model manually
 voxtype setup model
 ```
 

@@ -283,10 +283,11 @@ does not parse is reported there with its line number.
 
 ### A change shows "Not restarted"
 
-**Restart voxtype** refuses while a dictation or a meeting is in progress, and
+**Restart to apply** refuses while a dictation or a meeting is in progress, and
 when the saved engine or model cannot run (for example a model that is not
 downloaded). The banner says which. The setting is saved either way; restart
-once the dictation or meeting ends, or fix the model first.
+once the dictation or meeting ends, or fix the model first. When the daemon is
+stopped, the banner offers **Start voxtype** instead.
 
 ## Dictation history
 
@@ -922,15 +923,23 @@ is installed.
 ### "Voxtype needs a way to transcribe" on first start
 
 Installing voxtype downloads no model. With no model on disk and no cloud
-engine, the daemon offers **Download a model** or **Use the cloud** in one
-notification, and offers it again when a recording finds no model.
+engine, `voxtype settings` and the daemon offer **Download a model**, **Voxtype
+Cloud** (Hosted free tier), or **Use the cloud** (your own provider), and offer
+it again when a recording finds no model.
 
 - No buttons on the notification: your notification server has no action
-  support. Run `voxtype setup first-run --download`, or choose a cloud engine
-  with `voxtype configure`.
+  support. Run `voxtype setup first-run --download`, start the hosted free tier
+  with `voxtype cloud trial`, or choose a cloud provider in `voxtype settings`
+  or `voxtype configure` (**Cloud** page).
 - The download failed: the progress notification says why. Retry with
   `voxtype setup first-run --download`, which prints the full error. It
   needs to reach `https://models.voxtype.io`.
+- Hosted signup failed or is unavailable: Voxtype shows the consent disclosure
+  before starting a free tier and reports any startup or usage error verbatim.
+  See [VOXTYPE_CLOUD.md](VOXTYPE_CLOUD.md) for hosted signup, device-ID, and
+  monthly usage troubleshooting. If hosted signup is unavailable, switch to a
+  local model with `voxtype setup first-run --download` (or pick a model on the
+  **Local** page).
 - Pick a different model: `voxtype setup first-run` prints the
   recommendation and why; `voxtype setup --download --model <NAME> --activate`
   downloads any other one.
@@ -939,10 +948,12 @@ notification, and offers it again when a recording finds no model.
 
 `[dictation] source = "cloud"` with no `cloud_engine` keeps dictating locally,
 on purpose: audio never goes to the cloud unless a cloud engine is chosen.
-`voxtype status --format json --extended` shows `"cloud_engine": null`.
+`voxtype status --format json --extended` shows `"cloud_engine": null`. Pick a
+provider under **Cloud** (**Hosted** or **Your own account**) in `voxtype
+settings`, or set it from the CLI:
 
 ```bash
-voxtype config set dictation.cloud_engine soniox   # or remote, ...
+voxtype config set dictation.cloud_engine soniox   # or deepgram, remote, voxtype-cloud, ...
 ```
 
 `config set dictation.cloud_engine` refuses a local engine (and
@@ -955,17 +966,21 @@ choices this build has.
 cannot run, and says why. Voxtype does not switch to the other source on its
 own, so a cloud setup without a key never dictates locally behind your back.
 
-- `no API key`: save one with `voxtype keys set <engine>` (it reads the key
-  from standard input), or set the provider's variable. `voxtype keys status`
-  shows where each engine's key comes from, and what wins over the saved file.
+- `no API key`: save one with `voxtype keys set <id>` (it reads the key from
+  standard input for cloud engines and Remote Whisper presets), or set the
+  provider's variable. `voxtype keys check <id>` inspects local key resolution
+  (provider authentication is verified on use), and `voxtype keys status` shows
+  where each key comes from and what wins over the saved file.
 - `no server address`: remote Whisper needs `[whisper] remote_endpoint`.
-- `model not downloaded`: `voxtype setup first-run --download`, or pick a
-  model with `voxtype setup model`.
+- `Not downloaded`: `voxtype setup first-run --download`, or pick a model on
+  the **Local** page or with `voxtype setup model`.
+- Hosted free tier not started or usage limit reached: see
+  [VOXTYPE_CLOUD.md](VOXTYPE_CLOUD.md).
 
 `voxtype status --format json --extended` carries the same reason as
 `dictation.problem`.
 
-### Flipping Local/Cloud has no effect until a restart
+### Switching Local/Cloud in Basics or the tray has no effect until a restart
 
 A running daemon reads `[dictation]` again before each recording. It does not
 when the setups were chosen at startup with `--source`, `--local-engine`,
@@ -2098,9 +2113,8 @@ model = "tiny.en"
 The daemon found no key. The systemd user service does not see variables exported in your shell, which is the usual reason a key that works in a terminal is missing from the service. Put the key in the default key file, which needs no setting:
 
 ```bash
-mkdir -p ~/.config/voxtype/keys
-install -m 600 /dev/null ~/.config/voxtype/keys/deepgram
-$EDITOR ~/.config/voxtype/keys/deepgram        # paste the key, save
+voxtype keys set deepgram
+voxtype keys check deepgram
 systemctl --user restart voxtype
 ```
 
@@ -2147,9 +2161,8 @@ See [DEEPGRAM.md](DEEPGRAM.md) for the complete provider configuration.
 The daemon found no key. The systemd user service does not see variables exported in your shell, which is the usual reason a key that works in a terminal is missing from the service. Put the key in the default key file, which needs no setting:
 
 ```bash
-mkdir -p ~/.config/voxtype/keys
-install -m 600 /dev/null ~/.config/voxtype/keys/xai
-$EDITOR ~/.config/voxtype/keys/xai        # paste the key, save
+voxtype keys set xai
+voxtype keys check xai
 systemctl --user restart voxtype
 ```
 
@@ -2188,9 +2201,8 @@ See [XAI.md](XAI.md) for the full engine reference.
 The daemon found no key. The systemd user service does not see variables exported in your shell, which is the usual reason a key that works in a terminal is missing from the service. Put the key in the default key file, which needs no setting:
 
 ```bash
-KEY_FILE="${XDG_CONFIG_HOME:-$HOME/.config}/voxtype/keys/assemblyai"
-install -d -m 700 "$(dirname "$KEY_FILE")"
-(umask 077; touch "$KEY_FILE") && $EDITOR "$KEY_FILE"   # paste the key, save
+voxtype keys set assemblyai
+voxtype keys check assemblyai
 systemctl --user restart voxtype
 ```
 
@@ -2208,7 +2220,7 @@ HTTP 401 means AssemblyAI did not accept the key, 402 that the account has no cr
 
 ### "AssemblyAI refused the request settings"
 
-HTTP 400 means AssemblyAI would not take one of the settings Voxtype sent. The message ends with AssemblyAI's own reason. Voxtype checks `language_codes`, `rewrite_mode` and the length of `stt_prompt` at startup, so the usual cause left is an `llm_instruction` AssemblyAI cannot use. Empty the setting the reason names.
+HTTP 400 means AssemblyAI would not take one of the settings Voxtype sent. Voxtype validates `language_codes`, `rewrite_mode`, and the 6,000-character `stt_prompt` limit before saving in CLI, TUI, and GTK settings as well as at startup, so the usual cause left is an `llm_instruction` AssemblyAI cannot use. Provider errors are sanitized so raw HTTP response bodies are not written to logs. Empty or adjust the setting and retry.
 
 ### "the recording is too long for AssemblyAI" or "cannot read the audio format"
 
@@ -2220,7 +2232,7 @@ HTTP 503, 502 or 504: AssemblyAI's side is busy or down. Record again in a momen
 
 ### The cleanup did not happen
 
-When AssemblyAI's cleanup fails, the request still succeeds and Voxtype types the words as spoken, with a warning in the log naming AssemblyAI's reason (`journalctl --user -u voxtype | grep AssemblyAI`).
+When AssemblyAI's cleanup fails, the request still succeeds and Voxtype types the words as spoken, with a sanitized warning in the log (`journalctl --user -u voxtype | grep AssemblyAI`; raw provider response bodies are not logged).
 
 ### The typed text leaves out words I said
 
@@ -2233,6 +2245,9 @@ Confirm the machine can reach `https://dictation.assemblyai.com`. Raise `[assemb
 ### `voxtype doctor` warns the key file is readable by other users
 
 Run the `chmod 600` the warning names.
+
+---
+
 ## Remote Backend Issues
 
 ### "Server returned 404" with `mode = "remote"`
@@ -2360,9 +2375,8 @@ hosted providers.
 The daemon found no key. The systemd user service does not see variables exported in your shell, which is the usual reason a key that works in a terminal is missing from the service. Put the key in the default key file, which needs no setting:
 
 ```bash
-mkdir -p ~/.config/voxtype/keys
-install -m 600 /dev/null ~/.config/voxtype/keys/elevenlabs
-$EDITOR ~/.config/voxtype/keys/elevenlabs        # paste the key, save
+voxtype keys set elevenlabs
+voxtype keys check elevenlabs
 systemctl --user restart voxtype
 ```
 

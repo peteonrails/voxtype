@@ -1568,21 +1568,21 @@ A preset also sends each request the way that provider documents it:
 
 With `translate = true`, a provider without translation is a configuration error at startup rather than a silent transcription.
 
-**API key.** A preset looks for the key in this order and uses the first it finds:
+**API key and credential scoping.** Built-in preset key IDs are `groq`, `openai`, `together`, and `mistral` (with `custom` for your own OpenAI-compatible server). A preset looks for the key in this order and uses the first it finds:
 
-1. `remote_api_key` or `VOXTYPE_WHISPER_API_KEY`, as before presets
-2. `VOXTYPE_<PROVIDER>_API_KEY`, for example `VOXTYPE_GROQ_API_KEY`
-3. The provider's own variable, for example `GROQ_API_KEY`
-4. The file named by [`remote_api_key_file`](#remote_api_key_file)
-5. `$CREDENTIALS_DIRECTORY/voxtype-<provider>-api-key`, from systemd's `LoadCredential=`
-6. `~/.config/voxtype/keys/<provider>` (`$XDG_CONFIG_HOME/voxtype/keys/<provider>`)
+1. `VOXTYPE_<PROVIDER>_API_KEY`, for example `VOXTYPE_GROQ_API_KEY`
+2. The provider's own variable, for example `GROQ_API_KEY`
+3. The file named by [`remote_api_key_file`](#remote_api_key_file)
+4. `$CREDENTIALS_DIRECTORY/voxtype-<provider>-api-key`, from systemd's `LoadCredential=`
+5. `~/.config/voxtype/keys/<provider>` (`$XDG_CONFIG_HOME/voxtype/keys/<provider>`)
 
-The last one needs no other setting, so the easiest way to keep the key out of config.toml is:
+For built-in preset HTTPS origins, Voxtype refuses an unscoped `[whisper] remote_api_key` so one provider's key cannot accidentally be sent to another preset. Setting an explicit custom `remote_endpoint` routes requests to that server instead of the preset's host. To fall back to a downloaded local Whisper model when an eligible remote request fails, set `remote_fallback_to_local = true`. (Voxtype Cloud is separate from Remote Whisper presets and uses its own free-tier signup via `voxtype cloud trial`, never `voxtype keys set`.)
+
+The simplest way to save a preset key keeps it out of `config.toml`:
 
 ```bash
-KEY_FILE="${XDG_CONFIG_HOME:-$HOME/.config}/voxtype/keys/groq"
-install -d -m 700 "$(dirname "$KEY_FILE")"
-(umask 077; touch "$KEY_FILE") && $EDITOR "$KEY_FILE"
+voxtype keys set groq          # reads the key from stdin, saves with mode 0600
+voxtype keys check groq        # checks local key resolution and source
 ```
 
 If no key is found, voxtype reports it at startup and in `voxtype doctor`, before the first dictation.
@@ -2405,10 +2405,9 @@ Deepgram is a paid cloud STT provider. No model runs on your machine. With `stre
 The key never goes in `config.toml`. Voxtype reads it from `VOXTYPE_DEEPGRAM_API_KEY`, `DEEPGRAM_API_KEY`, the file named by `api_key_file`, the systemd credential `voxtype-deepgram-api-key`, or the default key file `~/.config/voxtype/keys/deepgram`, in that order. See [Cloud engine API keys](#cloud-engine-api-keys).
 
 ```bash
-mkdir -p ~/.config/voxtype/keys
-install -m 600 /dev/null ~/.config/voxtype/keys/deepgram
-$EDITOR ~/.config/voxtype/keys/deepgram        # paste the key, save
-voxtype config set engine deepgram
+voxtype keys set deepgram
+voxtype keys check deepgram
+voxtype config set dictation.cloud_engine deepgram
 ```
 
 `voxtype doctor` reports which source the key came from (never the key) and warns when the key file can be read by other users.
@@ -2430,9 +2429,8 @@ ElevenLabs is a paid cloud provider: you use your own ElevenLabs API key and Ele
 The key never goes in `config.toml`. Voxtype reads it from `VOXTYPE_ELEVENLABS_API_KEY`, `ELEVENLABS_API_KEY`, the file named by `api_key_file`, the systemd credential `voxtype-elevenlabs-api-key`, or the default key file `~/.config/voxtype/keys/elevenlabs`, in that order. See [Cloud engine API keys](#cloud-engine-api-keys).
 
 ```bash
-mkdir -p ~/.config/voxtype/keys
-install -m 600 /dev/null ~/.config/voxtype/keys/elevenlabs
-$EDITOR ~/.config/voxtype/keys/elevenlabs        # paste the key, save
+voxtype keys set elevenlabs
+voxtype keys check elevenlabs
 systemctl --user restart voxtype
 ```
 
@@ -2878,10 +2876,9 @@ xAI is a paid cloud provider: you use your own xAI API key and xAI bills your ac
 The key never goes in `config.toml`. Voxtype reads it from `VOXTYPE_XAI_API_KEY`, `XAI_API_KEY`, the file named by `api_key_file`, the systemd credential `voxtype-xai-api-key`, or the default key file `~/.config/voxtype/keys/xai`, in that order. See [Cloud engine API keys](#cloud-engine-api-keys).
 
 ```bash
-mkdir -p ~/.config/voxtype/keys
-install -m 600 /dev/null ~/.config/voxtype/keys/xai
-$EDITOR ~/.config/voxtype/keys/xai        # paste the key, save
-voxtype config set engine xai
+voxtype keys set xai
+voxtype keys check xai
+voxtype config set dictation.cloud_engine xai
 ```
 
 `voxtype doctor` reports which source the key came from (never the key) and warns when the key file can be read by other users.
@@ -2902,24 +2899,23 @@ Voxtype uses the `/v1/transcribe` endpoint, which takes a finished recording of 
 |--------|----------|---------------------|---------|-------------|
 | `api_key_file` | `--assemblyai-api-key-file` | `VOXTYPE_ASSEMBLYAI_API_KEY_FILE` | unset | File holding the API key and nothing else (`~/` is expanded) |
 | `cleanup` | `--assemblyai-cleanup` | `VOXTYPE_ASSEMBLYAI_CLEANUP` | `true` | Type the cleaned-up transcript; `false` types the words as spoken |
-| `language_codes` | `--language` | `VOXTYPE_LANGUAGE` | `[]` | Languages to expect, such as `["en"]` or `["en", "es"]`. Empty lets AssemblyAI decide. `--language en,es` sets a list and `auto` clears it. AssemblyAI takes `en`, `es`, `de`, `fr`, `it`, `pt`, `tr`, `nl`, `sv`, `no`, `da`, `fi`, `hi`, `vi`, `ar`, `he`, `ja`, `ur`, `zh`, `ko`, `ca`, `gl`, `ru`, `ro`, `et`, `fa`, `yue`, `af`, `mr`, `zu`, `xh` and `nn`; any other code stops the engine at startup |
-| `stt_prompt` | `--assemblyai-stt-prompt` | `VOXTYPE_ASSEMBLYAI_STT_PROMPT` | unset | Context for the transcription, such as the topic or how names are spelled. Up to 6000 characters |
+| `language_codes` | `--language` | `VOXTYPE_LANGUAGE` | `[]` | Languages to expect, such as `["en"]` or `["en", "es"]`. Empty lets AssemblyAI detect the language automatically. `--language en,es` sets a list and `auto` clears it. AssemblyAI accepts `en`, `es`, `de`, `fr`, `it`, `pt`, `tr`, `nl`, `sv`, `no`, `da`, `fi`, `hi`, `vi`, `ar`, `he`, `ja`, `ur`, `zh`, `ko`, `ca`, `gl`, `ru`, `ro`, `et`, `fa`, `yue`, `af`, `mr`, `zu`, `xh` and `nn`; invalid codes are rejected before saving in CLI (`voxtype config set`), TUI, and GTK settings, as well as at startup |
+| `stt_prompt` | `--assemblyai-stt-prompt` | `VOXTYPE_ASSEMBLYAI_STT_PROMPT` | unset | Context for the transcription, such as the topic or how names are spelled. Up to 6,000 characters (validated before saving in CLI, TUI, and GTK settings) |
 | `llm_instruction` | `--assemblyai-llm-instruction` | `VOXTYPE_ASSEMBLYAI_LLM_INSTRUCTION` | unset | Replaces AssemblyAI's default cleanup task, for example `"Rewrite as a bulleted list"`. Unset keeps the default cleanup |
-| `rewrite_mode` | `--assemblyai-rewrite-mode` | `VOXTYPE_ASSEMBLYAI_REWRITE_MODE` | unset | `smart` (AssemblyAI's default) or `fast`. Any other value stops the engine at startup |
-| `timeout_secs` | - | - | `90` | Seconds to wait for the whole request (at least 5). AssemblyAI recommends 90 |
+| `rewrite_mode` | `--assemblyai-rewrite-mode` | `VOXTYPE_ASSEMBLYAI_REWRITE_MODE` | unset | `smart` (AssemblyAI's default) or `fast`. Any other value is rejected before saving and at startup |
+| `timeout_secs` | `--assemblyai-timeout-secs` | `VOXTYPE_ASSEMBLYAI_TIMEOUT_SECS` | `90` | Seconds to wait for the whole request (5 to 3600). AssemblyAI recommends 90 |
 | `endpoint` | `--assemblyai-endpoint` | `VOXTYPE_ASSEMBLYAI_ENDPOINT` | `"https://dictation.assemblyai.com/v1/transcribe"` | HTTPS is required except on localhost |
 
-Profile vocabulary (`[profiles.<name>.vocabulary]`) is sent as `keyterms_prompt`, so names and jargon come out spelled the way you write them. AssemblyAI takes up to 100 terms of 8000 characters in all; Voxtype sends the first terms that fit and logs a warning about the rest.
+Profile vocabulary (`[profiles.<name>.vocabulary]`) is sent as `keyterms_prompt`, so names and jargon come out spelled the way you write them. AssemblyAI takes up to 100 terms of 8000 characters in all; Voxtype sends the first terms that fit and logs a warning about the rest. Provider errors are sanitized so raw HTTP response bodies are not written to logs or notifications.
 
 ### API key
 
 The key never goes in `config.toml`. Voxtype reads it from `VOXTYPE_ASSEMBLYAI_API_KEY`, `ASSEMBLYAI_API_KEY`, the file named by `api_key_file`, the systemd credential `voxtype-assemblyai-api-key`, or the default key file `~/.config/voxtype/keys/assemblyai`, in that order. See [Cloud engine API keys](#cloud-engine-api-keys).
 
 ```bash
-KEY_FILE="${XDG_CONFIG_HOME:-$HOME/.config}/voxtype/keys/assemblyai"
-install -d -m 700 "$(dirname "$KEY_FILE")"
-(umask 077; touch "$KEY_FILE") && $EDITOR "$KEY_FILE"   # paste the key, save
-voxtype config set engine assemblyai
+voxtype keys set assemblyai      # reads the key from stdin, saves with mode 0600
+voxtype keys check assemblyai    # confirms which key source voxtype resolves
+voxtype config set dictation.cloud_engine assemblyai
 ```
 
 `voxtype doctor` reports which source the key came from (never the key) and warns when the key file can be read by other users.
@@ -3112,12 +3108,13 @@ The simplest setup is the default key file, which needs no setting at all. `voxt
 ```bash
 voxtype keys set deepgram            # paste the key, press Enter
 printf '%s' "$KEY" | voxtype keys set deepgram
-voxtype keys status                  # where each engine's key comes from
+voxtype keys check deepgram          # inspect local key resolution and validity
+voxtype keys status                  # where each provider or preset key comes from
 voxtype keys status --json           # {id, provider, ready, source, from, default_file, overrides_default_file, problem}
 voxtype keys remove deepgram
 ```
 
-`keys set` warns when a variable, an `api_key_file` or a systemd credential is set, since those win over the saved file. It takes the engines that read a key file; Soniox still reads `SONIOX_API_KEY` or `[soniox] api_key`. By hand:
+`voxtype keys check <id>` inspects local key resolution (which source won and whether the file is readable and non-empty); provider authentication is verified when a request is sent. `keys set` warns when an environment variable, an `api_key_file`, or a systemd credential is set, since those win over the saved file. Supported IDs include cloud engines (`deepgram`, `elevenlabs`, `soniox`, `assemblyai`, `xai`) and Remote Whisper presets (`groq`, `openai`, `together`, `mistral`, `custom`). Voxtype Cloud has its own signup (`voxtype cloud trial`) and does not use `voxtype keys set`. By hand:
 
 ```bash
 KEY_FILE="${XDG_CONFIG_HOME:-$HOME/.config}/voxtype/keys/deepgram"

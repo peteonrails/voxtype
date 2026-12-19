@@ -1,27 +1,32 @@
 # Model Selection Guide
 
-This guide helps you choose the right transcription engine and model for voxtype v0.6.0. The choice depends on your language, hardware, and how you use dictation.
+This guide helps you choose the right transcription engine and model for voxtype. The choice depends on your language, hardware, and whether you want audio to stay on your machine or use a cloud service.
 
-Voxtype includes local engines plus two native cloud providers. Whisper, Remote Whisper, Deepgram, and Soniox ship in every binary; ONNX engines require an ONNX binary variant.
+Voxtype includes local engines (which require downloading a model file once) plus cloud providers (which need no local model download: **Voxtype Cloud** uses a free-tier signup, while third-party providers use your own API key). Whisper, Remote Whisper, Voxtype Cloud, Deepgram, ElevenLabs, Soniox, AssemblyAI, and xAI ship in every binary; ONNX engines require an ONNX binary variant.
 
 ---
 
 ## Quick Comparison
 
-| Engine | Languages | Architecture | Model Size | Speed (CPU) | Punctuation | Binary |
-|--------|-----------|-------------|------------|-------------|-------------|--------|
-| **Whisper** | 99+ | Encoder-decoder | 75 MB - 3.1 GB | Moderate | No (use post-process) | Standard |
-| **Parakeet** | 25 European | TDT/CTC | 670 MB - 2.6 GB | Fast | Yes (TDT) | ONNX |
-| **Moonshine** | en, ja, zh, ko, ar | Encoder-decoder | 100 - 237 MB | Fast | No | ONNX |
-| **SenseVoice** | zh, en, ja, ko, yue | Encoder-only CTC | 239 - 938 MB | Fast | Yes (ITN) | ONNX |
-| **Paraformer** | zh, en | Encoder-predictor-decoder | 220 - 487 MB | Fast | No | ONNX |
-| **Dolphin** | 40+ langs, 22 Chinese dialects | CTC E-Branchformer | 198 MB | Fast | No | ONNX |
-| **Omnilingual** | 1600+ | CTC wav2vec2 | 3.9 GB | Moderate | No | ONNX |
-| **Cohere** | 14 | Encoder-decoder | 1.5 - 3.9 GB | Slow (CPU) | Yes | ONNX |
-| **Soniox** (cloud) | 60+ | Cloud (WebSocket / REST) | n/a (no local model) | Cloud-bound | Yes | Built-in |
-| **Deepgram** (cloud) | Multilingual | Cloud (WebSocket / HTTPS) | n/a (no local model) | Cloud-bound | Yes | Built-in |
+| Engine | Mode | Languages | Model / Credentials | Speed (CPU) | Punctuation | Binary |
+|--------|------|-----------|---------------------|-------------|-------------|--------|
+| **Whisper** | Local batch | 99+ | 75 MB - 3.1 GB download | Moderate | No (use post-process) | Standard |
+| **Parakeet** | Local batch / stream | 25 European | 670 MB - 2.6 GB download | Fast | Yes (TDT) | GGUF / ONNX |
+| **Moonshine** | Local batch | en, ja, zh, ko, ar | 100 - 237 MB download | Fast | No | ONNX |
+| **SenseVoice** | Local batch | zh, en, ja, ko, yue | 239 - 938 MB download | Fast | Yes (ITN) | GGUF / ONNX |
+| **Paraformer** | Local batch | zh, en | 220 - 487 MB download | Fast | No | ONNX |
+| **Dolphin** | Local batch | 40+ langs, 22 Chinese dialects | 198 MB download | Fast | No | ONNX |
+| **Omnilingual** | Local batch | 1600+ | 3.9 GB download | Moderate | No | ONNX |
+| **Cohere** | Local batch | 14 | 1.5 - 3.9 GB download | Slow (CPU) | Yes | GGUF / ONNX |
+| **Voxtype Cloud** | Hosted batch | ~100 (`whisper-large-v3-turbo`) or en/ru (`gigaam-v4`) | Free tier (`voxtype cloud trial`), no account or key | Cloud-bound | Yes | Built-in |
+| **Deepgram** | Cloud realtime + batch | Multilingual | Own API key (`voxtype keys set deepgram`) | Cloud-bound | Yes | Built-in |
+| **ElevenLabs** | Cloud realtime + batch | Multilingual | Own API key (`voxtype keys set elevenlabs`) | Cloud-bound | Yes | Built-in |
+| **Soniox** | Cloud realtime + batch | 60+ | Own API key (`voxtype keys set soniox`) | Cloud-bound | Yes | Built-in |
+| **AssemblyAI** | Cloud batch (with cleanup) | 32 | Own API key (`voxtype keys set assemblyai`) | Cloud-bound | Yes | Built-in |
+| **xAI** | Cloud batch | Multilingual | Own API key (`voxtype keys set xai`) | Cloud-bound | Yes | Built-in |
+| **Remote Whisper** | Cloud or self-hosted batch | 99+ (provider-dependent) | Presets (`groq`, `openai`, `together`, `mistral`) via `voxtype keys set <preset>`, or custom server | Network-bound | Provider-dependent | Built-in |
 
-**Deepgram** streams dictation while you speak and types each phrase at a pause, or sends a completed recording as a WAV, which makes it a simple fit for low-power computers. **Soniox** supports streaming partials as well as REST. Both are paid cloud services and send audio off-device. See [DEEPGRAM.md](DEEPGRAM.md) and [SONIOX.md](SONIOX.md).
+Local engines download model files to disk and never send audio off your computer. Cloud providers need no local model download: **Voxtype Cloud** ([VOXTYPE_CLOUD.md](VOXTYPE_CLOUD.md)) offers a hosted free tier with no account or key, while **Deepgram** ([DEEPGRAM.md](DEEPGRAM.md)), **ElevenLabs** ([CONFIGURATION.md](CONFIGURATION.md#elevenlabs)), **Soniox** ([SONIOX.md](SONIOX.md)), **AssemblyAI** ([CONFIGURATION.md](CONFIGURATION.md#assemblyai)), **xAI** ([XAI.md](XAI.md)), and **Remote Whisper presets** ([CONFIGURATION.md](CONFIGURATION.md#remote-backend-settings)) use your own provider credentials.
 
 ---
 
@@ -33,10 +38,11 @@ Start here and follow the path that matches your situation.
 What language(s) do you speak?
 │
 ├─ English only
-│   ├─ Want best accuracy + punctuation? → Parakeet TDT (ONNX binary)
+│   ├─ Want best accuracy + punctuation? → Parakeet TDT (GGUF / ONNX)
 │   ├─ Want smallest/fastest model?      → Moonshine tiny (ONNX binary)
-│   ├─ Want simplest setup?              → Whisper small.en (standard binary)
-│   ├─ Want to offload a slow laptop?    → Deepgram (cloud)
+│   ├─ Want simplest local setup?        → Whisper small.en (standard binary)
+│   ├─ Want zero-setup cloud free tier?  → Voxtype Cloud (hosted batch, no key)
+│   ├─ Want your own cloud provider?     → Deepgram / ElevenLabs (realtime or batch), AssemblyAI / xAI / Remote Whisper presets (batch)
 │   └─ On a laptop / saving battery?     → Whisper small.en + on_demand_loading
 │
 ├─ Chinese (Mandarin or Cantonese)
@@ -60,17 +66,17 @@ What language(s) do you speak?
 └─ Rare or uncommon language
     └─ → Omnilingual (1600+ languages) or Whisper
 
-OR — independently of language:
+OR (independently of language):
 
 ├─ Want sub-second live partials at the cursor?
 │   ├─ English + GPU available?           → Parakeet TDT (streaming, local)
-│   └─ Any of 60+ languages, paid OK?     → Soniox (cloud, sub-100ms partials)
+│   └─ Cloud streaming with own key?      → Deepgram, ElevenLabs, or Soniox
 │
-├─ Want highest accuracy and don't mind a few seconds of wait?
-│   └─ Soniox async API (cloud, stt-async-v6)
+├─ Want built-in cloud filler-word cleanup without a local LLM?
+│   └─ AssemblyAI Dictation (cloud batch)
 │
 └─ Cannot send audio off-device (privacy-sensitive)?
-    └─ Pick any *local* engine above. Never Deepgram or Soniox.
+    └─ Pick any *local* engine above (or a self-hosted Remote Whisper server).
 ```
 
 ---

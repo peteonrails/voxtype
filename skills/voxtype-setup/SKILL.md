@@ -23,8 +23,14 @@ confirm, change, verify.
   doesn't support. `voxtype config schema` lists every key it accepts.
 - **Don't guess flags.** If a command here fails, run it with `--help`. The
   `--help` output is Voxtype's documentation.
-- **Never pick a cloud engine (Soniox, Deepgram, remote Whisper) without
-  asking.** Every other engine keeps the audio on the machine.
+- **Never pick an off-device engine without explicit opt-in.** Off-device
+  engines include Voxtype Cloud (the hosted free tier), third-party cloud
+  accounts (Deepgram, ElevenLabs, Soniox, AssemblyAI, xAI, and Remote Whisper
+  presets such as Groq, OpenAI, Together, and Mistral), and remote Whisper
+  pointing at a server outside this machine. Local engines and self-hosted
+  remote Whisper on the local network keep audio under the user's control.
+  For Voxtype Cloud, always preserve the consent step: show `voxtype cloud
+  device-id` and get an explicit yes before running `voxtype cloud trial`.
 
 ## 1. Look
 
@@ -32,10 +38,13 @@ Run these and read the output:
 
 ```bash
 voxtype --version
+voxtype setup first-run --json # whether first-run setup is needed and the recommended local model
 voxtype info variants          # CPU/GPU detected, installed variants, and a ★ recommendation
 voxtype setup gpu --status     # active backend, every GPU, Vulkan runtime
-voxtype info engines           # engines compiled into this binary, which one is active
+voxtype info engines --json    # engines compiled into this binary, local/cloud location, credential status
+voxtype info presets --json    # built-in Remote Whisper presets (groq, openai, together, mistral) and key status
 voxtype info models            # downloadable and installed models per engine
+voxtype keys status            # saved API keys and environment overrides across providers and presets
 voxtype config get --json      # current effective settings
 voxtype setup migrate --json   # upgrade offers for the current model (GGUF, Parakeet Ultra)
 voxtype doctor                 # every check voxtype knows, with a Fix: line under each problem
@@ -115,7 +124,16 @@ Ask only what the output can't tell you:
 
 1. Which languages do you dictate in?
 2. On a laptop: is battery life or speed the priority?
-3. Is sending audio to a paid cloud service ever acceptable? (Default: no.)
+3. Do you want dictation to stay strictly on this machine, or are you open to
+   sending audio off-device? Off-device options fall into three groups:
+   - **Voxtype Cloud (Hosted free tier):** 160 minutes of audio a month, no
+     account or API key, audio transcribed and discarded.
+   - **Your own cloud account:** Deepgram, ElevenLabs, Soniox, AssemblyAI,
+     xAI, or a Remote Whisper preset (Groq, OpenAI, Together, Mistral) billed
+     to your own API key.
+   - **Self-hosted remote Whisper:** your own OpenAI-compatible or
+     `whisper-server` endpoint.
+   (Default: local only.)
 4. Do you want words to appear while you are still speaking (streaming), or
    only after you release the key?
 5. Where do you dictate most: terminals, chat apps or AI agents, editors,
@@ -213,16 +231,39 @@ keybindings the fix is `hotkey.enabled false`, not the `input` group.
 After the user approves the plan:
 
 1. Back up `config.toml`.
-2. Download the model: `voxtype setup --download --model <name>`. Downloading
-   does not select it.
-3. Select it: `voxtype config select-model <engine> <model>` sets both in one
-   checked write (the same as `voxtype config set engine <engine>` and
-   `voxtype config set <engine>.model <name>`), or accept a migrate offer with
-   `voxtype setup migrate --accept <offer>`, which downloads, verifies and
-   switches in one step.
-4. Apply the acceleration, threads and memory settings from the plan.
-5. Check the selection before restarting: `voxtype config validate-selection`
-6. Restart the daemon: `systemctl --user restart voxtype`
+2. **Keep Local and Cloud setups separate.** Voxtype stores both a Local setup
+   (`dictation.local_engine`) and a Cloud setup (`dictation.cloud_engine`),
+   while `dictation.source` (`local` or `cloud`) chooses which one plain
+   dictation uses. Editing one side does not switch to it until you change
+   `dictation.source`.
+   - **First run:** if `voxtype setup first-run --json` reports
+     `needs_choice: true`, either download the recommended local model with
+     `voxtype setup first-run --download` or set up a cloud provider and switch
+     `dictation.source` to `cloud`.
+   - **Local model:** download with `voxtype setup --download --model <name>`
+     (downloading does not select it), then select with
+     `voxtype config select-model <engine> <model>`. Add `--keep-source` when
+     preparing the Local side while `dictation.source` is `cloud` so you do not
+     flip the active source. Or accept a migrate offer with
+     `voxtype setup migrate --accept <offer>`, which downloads, verifies and
+     switches in one step.
+   - **Your own cloud provider or preset:** save the API key via stdin (never
+     on a command line or in `config.toml`) with `voxtype keys set <id>` where
+     `<id>` is an engine (`deepgram`, `elevenlabs`, `soniox`, `assemblyai`,
+     `xai`) or a Remote Whisper preset (`groq`, `openai`, `together`,
+     `mistral`, `custom`). Verify with `voxtype keys check <id>` or
+     `voxtype keys status`, and remove with `voxtype keys remove <id>`.
+   - **Voxtype Cloud (Hosted free tier):** run `voxtype cloud device-id` and
+     show the disclosure to the user first. Only after explicit confirmation,
+     run `voxtype cloud trial` (or `voxtype cloud trial --no-activate` to set
+     up the Cloud side without switching away from Local). Never run
+     `voxtype keys set voxtype-cloud`.
+   - **Profiles:** a profile under `[profiles.<name>]` can set `engine =
+     "local"`, `engine = "cloud"`, or a specific engine name so a second
+     shortcut uses the other setup without changing plain dictation.
+3. Apply the acceleration, threads and memory settings from the plan.
+4. Check the selection before restarting: `voxtype config validate-selection`
+5. Restart the daemon: `systemctl --user restart voxtype`
 
 ## 5. Verify
 
