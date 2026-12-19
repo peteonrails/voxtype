@@ -213,6 +213,13 @@ pub enum SetupAction {
         /// Show current backend status
         #[arg(long)]
         status: bool,
+
+        /// Use the GPU again after voxtype turned it off because it crashed
+        /// there. Voxtype keeps a GPU that crashed it twice in a day off until
+        /// the graphics driver changes; run this after fixing the cause, then
+        /// restart the daemon: systemctl --user restart voxtype
+        #[arg(long)]
+        retry: bool,
     },
 
     /// Manage Intel NPU acceleration through OpenVINO

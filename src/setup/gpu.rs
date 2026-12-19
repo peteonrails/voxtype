@@ -944,8 +944,25 @@ fn disable_simple_mode() -> anyhow::Result<()> {
 /// Show current GPU/backend status. `config` says which engine is active: a
 /// GGUF model runs in voxtype-gguf-worker on its own `gguf_backend`, so the
 /// variant hints below do not apply to it.
+/// `voxtype setup gpu --retry`: forget the GPU crashes that turned the GPU
+/// off, so the next model load tries it again.
+pub fn retry() -> anyhow::Result<()> {
+    let was_off = crate::gpu_quarantine::retry()?;
+    if was_off {
+        println!("The GPU is back on. Restart the daemon to load the model on it:");
+        println!("  systemctl --user restart voxtype");
+    } else {
+        println!("The GPU was not turned off; nothing to retry.");
+    }
+    Ok(())
+}
+
 pub fn show_status(config: &crate::config::Config) {
     println!("=== Voxtype Backend Status ===\n");
+
+    if let Some(reason) = crate::gpu_quarantine::cpu_reason() {
+        println!("{}\n", reason);
+    }
 
     let tiered = is_tiered_mode();
     let active_bin = get_active_binary_path();

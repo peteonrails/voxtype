@@ -1872,6 +1872,46 @@ systemctl --user restart voxtype
 voxtype info accel
 ```
 
+### Voxtype switched to the CPU after a GPU crash
+
+**Cause:** Voxtype crashed inside the GPU driver: a segfault or abort while
+loading a model onto the GPU, transcribing on it or freeing it, or the GGUF
+worker dying of one on Vulkan. Nothing in the process can catch that kind of
+crash, so before each GPU step the daemon writes a note to
+`$XDG_RUNTIME_DIR/voxtype/gpu-inflight` and removes it afterwards. A daemon
+that starts and finds the note left by a process that is gone records the
+crash in `~/.local/state/voxtype/gpu-quarantine.json` and keeps off the GPU,
+so it does not crash again in a loop:
+
+- after one crash, it uses the CPU for 10 minutes, then loads the model on the
+  GPU again;
+- after two crashes within 24 hours on the same driver, it uses the CPU until
+  the driver changes (a kernel, Mesa, NVIDIA or other Vulkan driver update).
+
+Transcription keeps working throughout, at CPU speed. A meeting interrupted
+by the crash loses about the second it takes systemd to restart the daemon.
+
+**Check:**
+```bash
+voxtype setup gpu                                  # first line says why
+voxtype status --format json --extended | jq .gpu_quarantine
+journalctl --user -u voxtype | grep -i "gpu strike\|died during GPU"
+```
+
+**Solutions:**
+
+1. Update the graphics driver. A changed driver lifts the quarantine by itself
+   at the next daemon start.
+2. If the crash had another cause (you killed the daemon with `kill -9` while
+   it was transcribing, or the machine ran out of memory), turn the GPU back on:
+```bash
+voxtype setup gpu --retry
+systemctl --user restart voxtype
+```
+3. If the GPU keeps crashing, pin the engine to the CPU instead
+   (`voxtype setup gpu --disable`, or `<engine>.gguf_backend = "cpu"` for a
+   GGUF model) and report the crash with the output of `voxtype info accel`.
+
 ### `setup gpu --enable` says Vulkan is not available on this machine
 
 **Cause:** `voxtype setup gpu --enable` checks that the Vulkan build can run before switching to it, because a build that cannot run crashes on every start and systemd restarts it in a loop. It refuses in two cases:

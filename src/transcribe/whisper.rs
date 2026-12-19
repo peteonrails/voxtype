@@ -45,6 +45,19 @@ pub struct WhisperTranscriber {
     /// Kept between transcriptions, since creating one allocates the KV
     /// caches and compute buffers again.
     state: Mutex<Option<WhisperState>>,
+    /// The GPU the model is on, for the crash breadcrumb; `None` on the CPU.
+    gpu_device: Option<String>,
+    /// Marks freeing the model as GPU work. Last, so it outlives the
+    /// context and state it covers.
+    gpu_unload: Option<crate::gpu_quarantine::Phase>,
+}
+
+impl Drop for WhisperTranscriber {
+    /// Freeing GPU buffers is driver code too (#814), so a crash in it is
+    /// recorded like one while transcribing.
+    fn drop(&mut self) {
+        self.gpu_unload = self.gpu_phase("unload");
+    }
 }
 
 impl WhisperTranscriber {
@@ -91,15 +104,31 @@ impl WhisperTranscriber {
         if config.flash_attention {
             tracing::info!("Flash attention enabled");
         }
+        // A GPU that crashed voxtype recently stays off for a while.
+        let quarantined = GPU_BACKEND
+            .filter(|_| ctx_params.use_gpu)
+            .and_then(|_| crate::gpu_quarantine::cpu_reason());
+        if let Some(ref reason) = quarantined {
+            tracing::warn!("{}; loading Whisper on the CPU", reason);
+            ctx_params.use_gpu(false);
+        }
 
         let cpu_context = !ctx_params.use_gpu;
-        let ctx = WhisperContext::new_with_params(
-            model_path
-                .to_str()
-                .ok_or_else(|| TranscribeError::ModelNotFound("Invalid path".to_string()))?,
-            ctx_params,
-        )
-        .map_err(|e| TranscribeError::InitFailed(e.to_string()))?;
+        let gpu_device = GPU_BACKEND.filter(|_| !cpu_context).map(|backend| {
+            device_index
+                .map(|i| format!("{backend}:{i}"))
+                .unwrap_or_else(|| format!("{backend}:default"))
+        });
+        let model_path_str = model_path
+            .to_str()
+            .ok_or_else(|| TranscribeError::ModelNotFound("Invalid path".to_string()))?;
+        let ctx = {
+            let _gpu = gpu_device
+                .as_deref()
+                .map(|device| crate::gpu_quarantine::phase("whisper", device, "load"));
+            WhisperContext::new_with_params(model_path_str, ctx_params)
+                .map_err(|e| TranscribeError::InitFailed(e.to_string()))?
+        };
 
         tracing::info!("Model loaded in {:.2}s", start.elapsed().as_secs_f32());
         let runtime = RuntimeMetadata {
@@ -108,7 +137,7 @@ impl WhisperTranscriber {
             model_load_ms: Some(start.elapsed().as_millis() as u64),
         };
 
-        if let Some(backend) = GPU_BACKEND {
+        if let (Some(backend), None) = (GPU_BACKEND, &quarantined) {
             report_gpu_outcome(backend, device_index.unwrap_or(0), &ggml_gpu_devices());
         }
 
@@ -127,7 +156,16 @@ impl WhisperTranscriber {
             cpu_context,
             decoded: AtomicBool::new(false),
             state: Mutex::new(None),
+            gpu_device,
+            gpu_unload: None,
         })
+    }
+
+    /// Mark GPU work of `phase` in progress while the returned value lives.
+    fn gpu_phase(&self, phase: &str) -> Option<crate::gpu_quarantine::Phase> {
+        self.gpu_device
+            .as_deref()
+            .map(|device| crate::gpu_quarantine::phase("whisper", device, phase))
     }
 
     fn build_params<'a, 'b>(
@@ -261,6 +299,7 @@ impl WhisperTranscriber {
         &self,
         f: impl FnOnce(&mut WhisperState) -> Result<R, TranscribeError>,
     ) -> Result<R, TranscribeError> {
+        let _gpu = self.gpu_phase("transcribe");
         with_cached(
             &self.state,
             || {
@@ -369,10 +408,19 @@ impl Transcriber for WhisperTranscriber {
     /// Creates the Whisper state while the user speaks. A state in use
     /// already exists, so a busy lock is left alone.
     fn prepare(&self) {
-        let Ok(mut state) = self.state.try_lock() else {
-            return;
+        let mut state = match self.state.try_lock() {
+            Ok(state) => state,
+            Err(std::sync::TryLockError::WouldBlock) => return,
+            // A call panicked mid-decode: its state is suspect, so start over.
+            Err(std::sync::TryLockError::Poisoned(poisoned)) => {
+                let mut state = poisoned.into_inner();
+                *state = None;
+                self.state.clear_poison();
+                state
+            }
         };
         if state.is_none() {
+            let _gpu = self.gpu_phase("prepare");
             match self.ctx.create_state() {
                 Ok(created) => *state = Some(created),
                 Err(e) => tracing::warn!("Failed to create the Whisper state: {}", e),
@@ -555,8 +603,18 @@ fn with_cached<T, R>(
     create: impl FnOnce() -> Result<T, TranscribeError>,
     f: impl FnOnce(&mut T) -> Result<R, TranscribeError>,
 ) -> Result<R, TranscribeError> {
-    let Ok(mut cached) = slot.try_lock() else {
-        return f(&mut create()?);
+    let mut cached = match slot.try_lock() {
+        Ok(cached) => cached,
+        Err(std::sync::TryLockError::WouldBlock) => return f(&mut create()?),
+        // A panic mid-call poisoned the slot: drop what it held, which may be
+        // half-updated, and keep caching. Falling back to a fresh value on
+        // every call would quietly give up the cache for good.
+        Err(std::sync::TryLockError::Poisoned(poisoned)) => {
+            let mut cached = poisoned.into_inner();
+            *cached = None;
+            slot.clear_poison();
+            cached
+        }
     };
     if cached.is_none() {
         *cached = Some(create()?);
@@ -1002,6 +1060,38 @@ mod tests {
             median(reused),
             median(create),
         );
+    }
+
+    /// A panic mid-decode poisons the state lock. The state it held is
+    /// dropped as suspect, and caching carries on rather than creating a
+    /// fresh state on every call from then on (#643).
+    #[test]
+    fn with_cached_recovers_from_a_poisoned_slot() {
+        let slot = Mutex::new(Some(1));
+        let _ = std::panic::catch_unwind(|| {
+            let _held = slot.lock().unwrap();
+            panic!("decode blew up");
+        });
+        assert!(slot.is_poisoned());
+
+        let mut created = 0;
+        let value = with_cached(
+            &slot,
+            || {
+                created += 1;
+                Ok(7)
+            },
+            |v| Ok(*v),
+        );
+        assert_eq!(value.unwrap(), 7, "the suspect value is not reused");
+        assert_eq!(created, 1);
+        assert!(!slot.is_poisoned());
+        let again = with_cached(
+            &slot,
+            || -> Result<i32, TranscribeError> { unreachable!() },
+            |v| Ok(*v),
+        );
+        assert_eq!(again.unwrap(), 7, "and the new one is cached");
     }
 
     #[test]

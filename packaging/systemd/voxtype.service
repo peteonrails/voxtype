@@ -4,12 +4,20 @@ Documentation=man:voxtype(1)
 PartOf=graphical-session.target
 After=graphical-session.target pipewire.service pipewire-pulse.service
 Wants=ydotool.service
+# Never give up restarting: the quick first restart would otherwise hit
+# the default start limit while something at login is still not ready.
+StartLimitIntervalSec=0
 
 [Service]
 Type=simple
 ExecStart=/usr/bin/voxtype -q daemon
 Restart=on-failure
-RestartSec=5
+# Restart within a second, so a meeting interrupted by a crash loses
+# little audio, then back off up to 30s (systemd 254+; older ones ignore
+# RestartSteps and keep retrying every second).
+RestartSec=1
+RestartSteps=5
+RestartMaxDelaySec=30
 
 # Note: User must be in 'input' group for evdev access
 # Before enabling this service, run: voxtype setup --download

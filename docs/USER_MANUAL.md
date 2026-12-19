@@ -768,7 +768,19 @@ Manage GPU acceleration backends.
 voxtype setup gpu            # Show current backend status
 voxtype setup gpu --enable   # Switch to Vulkan GPU backend (requires sudo)
 voxtype setup gpu --disable  # Switch back to CPU backend (requires sudo)
+voxtype setup gpu --retry    # Use the GPU again after a crash turned it off
 ```
+
+If the GPU driver crashes Voxtype (a segfault or abort while loading a model,
+transcribing or freeing it), systemd restarts the daemon within a second and
+it transcribes on the CPU for the next 10 minutes. You get a notification
+saying so, and `voxtype setup gpu` and `voxtype status --format json
+--extended` (the `gpu_quarantine` field and the tooltip) show why. A second
+crash within 24 hours on the same driver keeps the GPU off until the driver
+changes (a kernel, Mesa or NVIDIA update) or you run `voxtype setup gpu
+--retry` and restart the daemon. The same applies to the GGUF worker on
+Vulkan: when it crashes, its next start uses the CPU. See
+[TROUBLESHOOTING.md](TROUBLESHOOTING.md#voxtype-switched-to-the-cpu-after-a-gpu-crash).
 
 A GGUF model (Cohere or Parakeet with a `.gguf` file, or `engine = "gguf"`)
 runs in `voxtype-gguf-worker` on `<engine>.gguf_backend` rather than on the
