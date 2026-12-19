@@ -237,6 +237,37 @@ or `VOXTYPE_GGUF_ON_DEMAND_LOADING=false`.
 
 ---
 
+## [inference]
+
+Device, thread and GPU memory settings meant to apply to every engine at
+once, instead of per engine. **This version reads and checks the section
+but no engine acts on it yet.** Each engine keeps using its own settings
+(`threads`, `gguf_backend`, `[whisper] gpu_isolation` and so on), so adding
+the section changes nothing today. It is documented now so configs written
+for a later version still load in this one.
+
+```toml
+[inference]
+device = "auto"          # e.g. "auto", "cpu", "gpu", "vulkan"
+threads = 8
+gpu_release = "idle"     # "never", "idle" or "after_each"
+gpu_idle_secs = 300
+```
+
+| Key | Type | Default | Meaning |
+|-----|------|---------|---------|
+| `device` | String | unset | Compute device for inference. Unset leaves the choice to each engine. |
+| `threads` | Integer | unset | CPU threads for inference. Unset leaves the choice to each engine. |
+| `gpu_release` | String | unset | When to free GPU memory: `never` keeps the model loaded for the fastest next transcription, `idle` frees it after `gpu_idle_secs` without one, `after_each` frees it after every transcription (what `gpu_isolation = true` does today). Unset lets voxtype decide. |
+| `gpu_idle_secs` | Integer | `300` | Idle time before `gpu_release = "idle"` frees GPU memory. |
+
+Unknown keys in the section are ignored, and an unknown `gpu_release`
+value is logged as a warning and treated as unset, so the daemon always
+starts. `voxtype config set` and the settings panels do not offer these
+keys while nothing reads them; edit the file by hand.
+
+---
+
 ## [hotkey]
 
 Controls which key triggers push-to-talk recording.
@@ -4590,7 +4621,7 @@ Enable speaker diarization to identify different speakers in meeting transcripts
 
 ### backend
 
-**Type:** String (`"simple"`, `"ml"`, `"hybrid"`, `"subprocess"`)
+**Type:** String (`"simple"`, `"ml"`, `"hybrid"`)
 **Default:** `"simple"`
 **Required:** No
 **CLI:** `voxtype meeting start --diarization <backend>` (or `VOXTYPE_MEETING_DIARIZATION`) for one meeting
@@ -4600,7 +4631,7 @@ Diarization backend to use:
 - `"simple"` - Uses audio source (mic vs loopback) to attribute speech as "You" or "Remote". No model download required.
 - `"ml"` - ONNX-based speaker embeddings (ECAPA-TDNN) to identify individual remote speakers. The model is downloaded automatically on first use. **Experimental:** speaker clustering works best with longer speech segments; short segments may produce too many unique speaker IDs.
 - `"hybrid"` - Your microphone is always "You"; ECAPA-TDNN clustering runs only over system audio and names the remote participants. One remote voice is "Remote"; once a second voice speaks, they are "Remote 1", "Remote 2" and so on, and segments already saved as "Remote" (with any label given to it) become "Remote 1". Echo of the call on your microphone cannot become a speaker. Requires the `ml-diarization` feature (the ONNX binaries) and the same model as `"ml"`; otherwise it falls back to `"simple"` with a warning, and `--diarization hybrid` on the command line is refused.
-- `"subprocess"` - Same as `"ml"` in a separate process for memory isolation.
+- `"subprocess"` - Removed. It never ran speaker clustering, so a config that still names it gets the `"simple"` labels it always got, plus a notice suggesting `"hybrid"` or `"ml"`.
 
 ```bash
 voxtype config set meeting.diarization.backend hybrid

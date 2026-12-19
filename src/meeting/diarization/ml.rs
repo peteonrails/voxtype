@@ -26,6 +26,31 @@ pub const MIN_MINT_MS: u64 = 1_500;
 /// different people near 0.
 pub const MERGE_SIMILARITY: f32 = 0.5;
 
+/// Version of the [`MlSnapshot`] format. Bump it when a change would make
+/// an older snapshot restore into the wrong speakers.
+const SNAPSHOT_VERSION: u32 = 1;
+
+/// Speaker state as [`Diarizer::snapshot`] writes it, JSON encoded.
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+struct MlSnapshot {
+    version: u32,
+    backend: String,
+    /// Centroids, in the order the clusterer keeps them.
+    #[serde(default)]
+    speakers: Vec<CentroidSnapshot>,
+    #[serde(default)]
+    next_speaker_id: u32,
+    #[serde(default)]
+    labels: HashMap<u32, String>,
+}
+
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+struct CentroidSnapshot {
+    speaker: SpeakerId,
+    count: u32,
+    vector: Vec<f32>,
+}
+
 /// Speaker embedding (voice fingerprint)
 #[derive(Debug, Clone)]
 pub struct SpeakerEmbedding {
@@ -94,6 +119,77 @@ impl MlDiarizerState {
             #[cfg(feature = "ml-diarization")]
             next_speaker_id: 0,
         }
+    }
+
+    fn to_snapshot(&self) -> MlSnapshot {
+        MlSnapshot {
+            version: SNAPSHOT_VERSION,
+            backend: "ml".to_string(),
+            #[cfg(feature = "ml-diarization")]
+            speakers: self
+                .speaker_embeddings
+                .iter()
+                .map(|e| CentroidSnapshot {
+                    speaker: e.speaker_id.clone(),
+                    count: e.count,
+                    vector: e.vector.clone(),
+                })
+                .collect(),
+            #[cfg(not(feature = "ml-diarization"))]
+            speakers: Vec::new(),
+            #[cfg(feature = "ml-diarization")]
+            next_speaker_id: self.next_speaker_id,
+            #[cfg(not(feature = "ml-diarization"))]
+            next_speaker_id: 0,
+            labels: self.speaker_labels.clone(),
+        }
+    }
+
+    /// The state a snapshot describes, or why it cannot be used.
+    fn from_snapshot(snapshot: MlSnapshot) -> Result<Self, String> {
+        if snapshot.backend != "ml" {
+            return Err(format!(
+                "snapshot is from the {} diarizer, not ml",
+                snapshot.backend
+            ));
+        }
+        if snapshot.version != SNAPSHOT_VERSION {
+            return Err(format!(
+                "snapshot version {} is not {}",
+                snapshot.version, SNAPSHOT_VERSION
+            ));
+        }
+        let dims: std::collections::HashSet<usize> =
+            snapshot.speakers.iter().map(|c| c.vector.len()).collect();
+        if dims.len() > 1 || dims.contains(&0) {
+            return Err("snapshot centroids differ in size".to_string());
+        }
+        let highest = snapshot
+            .speakers
+            .iter()
+            .filter_map(|c| match c.speaker {
+                SpeakerId::Auto(n) => Some(n),
+                _ => None,
+            })
+            .max();
+        if highest.is_some_and(|n| n >= snapshot.next_speaker_id) {
+            return Err("snapshot would reuse a speaker number".to_string());
+        }
+        Ok(Self {
+            #[cfg(feature = "ml-diarization")]
+            speaker_embeddings: snapshot
+                .speakers
+                .into_iter()
+                .map(|c| SpeakerEmbedding {
+                    vector: c.vector,
+                    speaker_id: c.speaker,
+                    count: c.count,
+                })
+                .collect(),
+            speaker_labels: snapshot.labels,
+            #[cfg(feature = "ml-diarization")]
+            next_speaker_id: snapshot.next_speaker_id,
+        })
     }
 
     /// The cluster an embedding is most similar to, with that similarity.
@@ -577,6 +673,21 @@ impl Diarizer for MlDiarizer {
         Vec::new()
     }
 
+    fn snapshot(&self) -> Option<Vec<u8>> {
+        let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        serde_json::to_vec(&state.to_snapshot())
+            .map_err(|e| tracing::warn!("Could not snapshot speaker state: {}", e))
+            .ok()
+    }
+
+    fn restore(&self, snapshot: &[u8]) -> Result<(), String> {
+        let parsed: MlSnapshot = serde_json::from_slice(snapshot)
+            .map_err(|e| format!("unreadable speaker snapshot: {}", e))?;
+        let restored = MlDiarizerState::from_snapshot(parsed)?;
+        *self.state.lock().unwrap_or_else(|e| e.into_inner()) = restored;
+        Ok(())
+    }
+
     fn name(&self) -> &'static str {
         "ml"
     }
@@ -812,6 +923,92 @@ mod tests {
             ),
             SpeakerId::Auto(0)
         );
+    }
+
+    #[test]
+    fn labels_survive_a_snapshot_and_restore() {
+        let before = MlDiarizer::default();
+        before.label_speaker(0, "Alice".to_string());
+        let blob = before.snapshot().expect("ml keeps state");
+
+        let after = MlDiarizer::default();
+        after.restore(&blob).unwrap();
+        assert_eq!(
+            after.get_label(&SpeakerId::Auto(0)),
+            Some("Alice".to_string())
+        );
+    }
+
+    #[test]
+    fn restore_rejects_foreign_or_corrupt_snapshots_and_keeps_its_state() {
+        let d = MlDiarizer::default();
+        d.label_speaker(3, "Kept".to_string());
+
+        assert!(d.restore(b"not json").is_err());
+        assert!(d
+            .restore(br#"{"version":1,"backend":"hybrid","next_speaker_id":0}"#)
+            .is_err());
+        assert!(d
+            .restore(br#"{"version":99,"backend":"ml","next_speaker_id":0}"#)
+            .is_err());
+        let reused = br#"{"version":1,"backend":"ml","next_speaker_id":1,
+            "speakers":[{"speaker":{"Auto":1},"count":1,"vector":[1.0]}]}"#;
+        assert!(d.restore(reused).is_err());
+        let ragged = br#"{"version":1,"backend":"ml","next_speaker_id":2,
+            "speakers":[{"speaker":{"Auto":0},"count":1,"vector":[1.0]},
+                        {"speaker":{"Auto":1},"count":1,"vector":[1.0,0.0]}]}"#;
+        assert!(d.restore(ragged).is_err());
+
+        assert_eq!(d.get_label(&SpeakerId::Auto(3)), Some("Kept".to_string()));
+    }
+
+    /// A restored clusterer must label new speech exactly as the original
+    /// would have, centroids, counts and the next speaker number included.
+    #[test]
+    #[cfg(feature = "ml-diarization")]
+    fn a_restored_clusterer_continues_like_the_original() {
+        let original = MlDiarizer::default();
+        {
+            let mut s = original.state.lock().unwrap();
+            s.assign_segment(&[voice(0), voice(0)], 6_000, 0.25, 10);
+            s.assign_segment(
+                &[vec![0.9, 0.1, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]],
+                4_000,
+                0.25,
+                10,
+            );
+            s.assign_segment(&[voice(1)], 5_000, 0.25, 10);
+        }
+        let restored = MlDiarizer::default();
+        restored.restore(&original.snapshot().unwrap()).unwrap();
+
+        for probe in [
+            voice(2),
+            voice(1),
+            vec![0.7, 0.3, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+        ] {
+            let a = original.state.lock().unwrap().assign_segment(
+                std::slice::from_ref(&probe),
+                5_000,
+                0.25,
+                10,
+            );
+            let b = restored
+                .state
+                .lock()
+                .unwrap()
+                .assign_segment(&[probe], 5_000, 0.25, 10);
+            assert_eq!(a, b);
+        }
+        let (a, b) = (
+            original.state.lock().unwrap(),
+            restored.state.lock().unwrap(),
+        );
+        assert_eq!(a.next_speaker_id, b.next_speaker_id);
+        for (x, y) in a.speaker_embeddings.iter().zip(&b.speaker_embeddings) {
+            assert_eq!(x.vector, y.vector, "centroids round-trip bit for bit");
+            assert_eq!(x.count, y.count);
+        }
     }
 
     #[test]

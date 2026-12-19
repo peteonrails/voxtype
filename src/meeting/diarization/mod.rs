@@ -8,18 +8,16 @@
 //! - **ML**: ONNX-based speaker embeddings with clustering (Phase 3)
 //! - **Hybrid**: the track splits you from them, ML clustering splits the
 //!   remote side into Remote 1, Remote 2, ...
-//! - **Subprocess**: Memory-isolated ML diarization for resource-constrained systems
 
 pub mod hybrid;
 pub mod ml;
 pub mod simple;
-pub mod subprocess;
 
 use crate::meeting::data::AudioSource;
 use std::collections::HashMap;
 
 /// Speaker identifier
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum SpeakerId {
     /// The local user (from microphone)
     You,
@@ -151,6 +149,32 @@ pub trait Diarizer: Send + Sync {
         Vec::new()
     }
 
+    /// The backend's speaker state (who it has heard, and the names it has
+    /// given them) as an opaque blob, so a meeting interrupted by a crash
+    /// can carry on with the same speaker labels. `None` when the backend
+    /// keeps no state between chunks.
+    fn snapshot(&self) -> Option<Vec<u8>> {
+        None
+    }
+
+    /// Replace the speaker state with one from [`Diarizer::snapshot`]. A
+    /// blob this backend cannot use (another backend's, another version's,
+    /// or corrupt) is an error and leaves the current state untouched.
+    fn restore(&self, snapshot: &[u8]) -> Result<(), String> {
+        let _ = snapshot;
+        Err(format!(
+            "the {} diarizer keeps no speaker state to restore",
+            self.name()
+        ))
+    }
+
+    /// Audio was lost for `ms` milliseconds before the next chunk, for
+    /// example while the daemon restarted. Backends that carry a speaker
+    /// across chunk boundaries should stop doing so over the gap.
+    fn note_gap(&self, ms: u64) {
+        let _ = ms;
+    }
+
     /// Get the backend name
     fn name(&self) -> &'static str;
 }
@@ -160,7 +184,7 @@ pub trait Diarizer: Send + Sync {
 pub struct DiarizationConfig {
     /// Enable diarization
     pub enabled: bool,
-    /// Backend to use: "simple", "ml", "hybrid" or "subprocess"
+    /// Backend to use: "simple", "ml" or "hybrid"
     pub backend: String,
     /// Maximum number of speakers to detect
     pub max_speakers: u32,
@@ -233,13 +257,15 @@ pub fn create_diarizer(config: &DiarizationConfig) -> (Box<dyn Diarizer>, Option
                 reason
             )),
         },
-        "subprocess" => {
-            // Subprocess diarizer for memory-isolated ML diarization
-            (
-                Box::new(subprocess::SubprocessDiarizer::new(config.clone())),
-                None,
-            )
-        }
+        // The "subprocess" backend never ran ML clustering: its worker was
+        // a stub, so it always ended up with source-based labels. Keep
+        // giving those, and say how to get real clustering.
+        "subprocess" => fallback(
+            "Speaker labels fall back to mic/remote only: the \"subprocess\" diarization \
+             backend has been removed. Set [meeting.diarization] backend to \"hybrid\" or \
+             \"ml\" for speaker clustering, or \"simple\" to keep these labels."
+                .to_string(),
+        ),
         other => fallback(format!(
             "Speaker labels fall back to mic/remote only: unknown diarization backend \
              '{}'. Set [meeting.diarization] backend to \"simple\", \"ml\" or \"hybrid\".",
@@ -379,6 +405,39 @@ mod tests {
         let notice = notice.expect("fallback must be explained");
         assert!(notice.contains("'bogus'"));
         assert!(notice.contains("backend"));
+    }
+
+    /// Configs from before the stub was removed keep the labels they got,
+    /// and are told how to get clustering.
+    #[test]
+    fn removed_subprocess_backend_falls_back_with_notice() {
+        let (diarizer, notice) = create_diarizer(&config_with_backend("subprocess"));
+        assert_eq!(diarizer.name(), "simple");
+        let notice = notice.expect("fallback must be explained");
+        assert!(notice.contains("removed"), "{notice}");
+        assert!(notice.contains("hybrid"), "{notice}");
+    }
+
+    #[test]
+    fn a_stateless_backend_has_no_snapshot_and_refuses_one() {
+        let (diarizer, _) = create_diarizer(&config_with_backend("simple"));
+        assert!(diarizer.snapshot().is_none());
+        assert!(diarizer.restore(b"{}").is_err());
+        diarizer.note_gap(1_000);
+    }
+
+    #[test]
+    fn speaker_ids_round_trip_through_json() {
+        for id in [
+            SpeakerId::You,
+            SpeakerId::Remote,
+            SpeakerId::Unknown,
+            SpeakerId::Named("Remote 2".into()),
+            SpeakerId::Auto(7),
+        ] {
+            let json = serde_json::to_string(&id).unwrap();
+            assert_eq!(serde_json::from_str::<SpeakerId>(&json).unwrap(), id);
+        }
     }
 
     #[cfg(not(feature = "ml-diarization"))]
