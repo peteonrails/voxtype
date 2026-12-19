@@ -237,6 +237,37 @@ or `VOXTYPE_GGUF_ON_DEMAND_LOADING=false`.
 
 ---
 
+## [inference]
+
+Device, thread and GPU memory settings meant to apply to every engine at
+once, instead of per engine. **This version reads and checks the section
+but no engine acts on it yet.** Each engine keeps using its own settings
+(`threads`, `gguf_backend`, `[whisper] gpu_isolation` and so on), so adding
+the section changes nothing today. It is documented now so configs written
+for a later version still load in this one.
+
+```toml
+[inference]
+device = "auto"          # e.g. "auto", "cpu", "gpu", "vulkan"
+threads = 8
+gpu_release = "idle"     # "never", "idle" or "after_each"
+gpu_idle_secs = 300
+```
+
+| Key | Type | Default | Meaning |
+|-----|------|---------|---------|
+| `device` | String | unset | Compute device for inference. Unset leaves the choice to each engine. |
+| `threads` | Integer | unset | CPU threads for inference. Unset leaves the choice to each engine. |
+| `gpu_release` | String | unset | When to free GPU memory: `never` keeps the model loaded for the fastest next transcription, `idle` frees it after `gpu_idle_secs` without one, `after_each` frees it after every transcription (what `gpu_isolation = true` does today). Unset lets voxtype decide. |
+| `gpu_idle_secs` | Integer | `300` | Idle time before `gpu_release = "idle"` frees GPU memory. |
+
+Unknown keys in the section are ignored, and an unknown `gpu_release`
+value is logged as a warning and treated as unset, so the daemon always
+starts. `voxtype config set` and the settings panels do not offer these
+keys while nothing reads them; edit the file by hand.
+
+---
+
 ## [hotkey]
 
 Controls which key triggers push-to-talk recording.

@@ -108,6 +108,12 @@ pub struct Config {
     #[serde(default)]
     pub streaming_recovery: Option<StreamingRecoveryConfig>,
 
+    /// Device, threads and GPU memory policy shared by every engine.
+    /// Parsed for forward compatibility; engines still read their own
+    /// per-engine settings.
+    #[serde(default, skip_serializing_if = "super::InferenceConfig::is_default")]
+    pub inference: super::InferenceConfig,
+
     /// Text processing configuration (replacements, spoken punctuation)
     #[serde(default)]
     pub text: TextConfig,
@@ -226,6 +232,7 @@ impl Default for Config {
             soniox: None,
             streaming: None,
             streaming_recovery: None,
+            inference: super::InferenceConfig::default(),
             text: TextConfig::default(),
             vad: VadConfig::default(),
             status: StatusConfig::default(),
