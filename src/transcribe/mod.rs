@@ -85,6 +85,7 @@ pub mod cohere;
 /// whisper-rs's.
 #[cfg(any(feature = "cohere-gguf", feature = "parakeet-gguf", feature = "gguf"))]
 pub mod gguf_subprocess;
+pub mod guarded;
 
 #[cfg(any(feature = "cohere", feature = "cohere-gguf", feature = "gguf"))]
 // Without the ONNX engine, voxtype only validates the settings; the chunker
@@ -239,8 +240,25 @@ pub(crate) fn prompt_with_vocabulary(configured: Option<&str>, terms: &[String])
     })
 }
 
-/// Factory function to create transcriber based on configured engine
+/// Factory function to create transcriber based on configured engine.
+///
+/// The engine comes behind a panic boundary ([`guarded::Guarded`]) that
+/// drops and reloads it after a panic. Streaming engines are returned as
+/// they are, since their streams borrow the engine.
 pub fn create_transcriber(config: &Config) -> Result<Box<dyn Transcriber>, TranscribeError> {
+    let engine = create_engine(config)?;
+    if engine.as_streaming().is_some() {
+        return Ok(engine);
+    }
+    let rebuild_config = config.clone();
+    Ok(Box::new(guarded::Guarded::new(
+        format!("{:?}", config.engine),
+        engine,
+        move || create_engine(&rebuild_config),
+    )))
+}
+
+fn create_engine(config: &Config) -> Result<Box<dyn Transcriber>, TranscribeError> {
     crate::model_selection::validate_config_backend(config).map_err(TranscribeError::InitFailed)?;
     match config.engine {
         TranscriptionEngine::Whisper => {
