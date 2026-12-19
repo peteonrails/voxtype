@@ -73,6 +73,271 @@ pub fn track_file(stem: &str, format: AudioFormat) -> String {
     format!("{}.{}", stem, format.extension())
 }
 
+/// The file name of part `part` of a track: part 1 is the track file itself
+/// (`mic.opus`), later parts follow a restart (`mic.part2.opus`).
+pub fn part_file(stem: &str, format: AudioFormat, part: u32) -> String {
+    if part <= 1 {
+        track_file(stem, format)
+    } else {
+        format!("{}.part{}.{}", stem, part, format.extension())
+    }
+}
+
+/// Where each part after the first starts on the meeting's timeline, kept
+/// beside the audio: a part can be shorter than the time it covers (the
+/// encoder's last page is lost in a crash), so the parts are laid out by
+/// these offsets rather than back to back.
+pub const PARTS_FILE: &str = "audio-parts.json";
+
+/// One part of the retained audio.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct AudioPart {
+    /// 1 for the first part
+    pub part: u32,
+    /// Where it starts on the meeting's timeline
+    pub start_ms: u64,
+}
+
+/// The parts recorded in `dir`, part 1 at 0 included, in order.
+pub fn audio_parts(dir: &Path) -> Vec<AudioPart> {
+    let mut parts: Vec<AudioPart> = std::fs::read(dir.join(PARTS_FILE))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default();
+    parts.retain(|p| p.part > 1);
+    parts.insert(
+        0,
+        AudioPart {
+            part: 1,
+            start_ms: 0,
+        },
+    );
+    parts.sort_by_key(|p| p.part);
+    parts.dedup_by_key(|p| p.part);
+    parts
+}
+
+/// Record that part `part` starts at `start_ms`.
+pub fn record_part(dir: &Path, part: AudioPart) -> std::io::Result<()> {
+    let mut parts: Vec<AudioPart> = audio_parts(dir)
+        .into_iter()
+        .filter(|p| p.part > 1 && p.part != part.part)
+        .collect();
+    parts.push(part);
+    parts.sort_by_key(|p| p.part);
+    let staged = dir.join(format!(".{}.{}", PARTS_FILE, std::process::id()));
+    std::fs::write(&staged, serde_json::to_vec_pretty(&parts)?)?;
+    std::fs::rename(&staged, dir.join(PARTS_FILE))
+}
+
+/// The next part number for a meeting folder: one past the highest part on
+/// disk or recorded.
+pub fn next_part(dir: &Path) -> u32 {
+    let recorded = audio_parts(dir).iter().map(|p| p.part).max().unwrap_or(1);
+    let on_disk = [MIC, LOOPBACK, MIXED]
+        .iter()
+        .flat_map(|stem| track_parts(dir, stem))
+        .map(|(part, _)| part)
+        .max()
+        .unwrap_or(1);
+    recorded.max(on_disk) + 1
+}
+
+/// Every part of one track in `dir`, as (part, file name) in part order.
+pub fn track_parts(dir: &Path, stem: &str) -> Vec<(u32, String)> {
+    let mut parts = Vec::new();
+    for format in [AudioFormat::Opus, AudioFormat::Wav] {
+        let first = track_file(stem, format);
+        if dir.join(&first).is_file() {
+            parts.push((1, first));
+        }
+    }
+    let prefix = format!("{stem}.part");
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let Ok(name) = entry.file_name().into_string() else {
+            continue;
+        };
+        let Some(rest) = name.strip_prefix(&prefix) else {
+            continue;
+        };
+        let Some((number, ext)) = rest.split_once('.') else {
+            continue;
+        };
+        if !matches!(ext, "opus" | "wav") {
+            continue;
+        }
+        if let Ok(part) = number.parse::<u32>() {
+            if part > 1 {
+                parts.push((part, name));
+            }
+        }
+    }
+    parts.sort();
+    parts
+}
+
+/// Every retained file in `dir`, later parts included, as (track stem, file
+/// name), for listing the folder.
+pub fn retained_files_all(dir: &Path) -> Vec<(&'static str, String)> {
+    [MIC, LOOPBACK, MIXED]
+        .into_iter()
+        .flat_map(|stem| {
+            track_parts(dir, stem)
+                .into_iter()
+                .map(move |(_, file)| (stem, file))
+        })
+        .collect()
+}
+
+/// Folder for tracks joined from their parts, hidden in the meeting folder.
+pub const JOINED_DIR: &str = ".joined";
+
+/// The file to read a track from whole: `first` (the track's part 1, as
+/// [`retained_files`] names it) when the track has a single part, otherwise
+/// its parts joined on the meeting's timeline into `.joined/`. The join is
+/// cached until a part changes. When joining fails, the first part is
+/// returned with a warning, which plays the meeting up to the restart.
+pub fn playable(dir: &Path, stem: &str, first: &str) -> PathBuf {
+    let parts = track_parts(dir, stem);
+    if parts.len() <= 1 {
+        return dir.join(first);
+    }
+    match join_parts(dir, stem, &parts) {
+        Ok(path) => path,
+        Err(e) => {
+            tracing::warn!(
+                "Could not join the {} parts of the {} track: {}; using the first part",
+                parts.len(),
+                stem,
+                e
+            );
+            dir.join(first)
+        }
+    }
+}
+
+fn join_parts(dir: &Path, stem: &str, parts: &[(u32, String)]) -> std::io::Result<PathBuf> {
+    let format = if parts[0].1.ends_with(".wav") {
+        AudioFormat::Wav
+    } else {
+        AudioFormat::Opus
+    };
+    let out_dir = dir.join(JOINED_DIR);
+    std::fs::create_dir_all(&out_dir)?;
+    let out = out_dir.join(track_file(stem, format));
+    let newest_part = parts
+        .iter()
+        .filter_map(|(_, f)| std::fs::metadata(dir.join(f)).ok()?.modified().ok())
+        .max();
+    let joined_at = std::fs::metadata(&out).ok().and_then(|m| m.modified().ok());
+    if let (Some(newest), Some(joined)) = (newest_part, joined_at) {
+        if joined >= newest {
+            return Ok(out);
+        }
+    }
+
+    let offsets = audio_parts(dir);
+    let start_of = |part: u32| offsets.iter().find(|p| p.part == part).map(|p| p.start_ms);
+    // How long each part but the last plays: up to where the next starts.
+    let spans: Vec<Option<u64>> = parts
+        .iter()
+        .enumerate()
+        .map(|(i, (part, _))| {
+            let next = parts.get(i + 1)?;
+            Some(start_of(next.0)?.saturating_sub(start_of(*part)?))
+        })
+        .collect();
+
+    let staged = out_dir.join(format!(
+        ".{}.{}",
+        track_file(stem, format),
+        std::process::id()
+    ));
+    match format {
+        AudioFormat::Wav => join_wav(dir, parts, &spans, &staged)?,
+        AudioFormat::Opus => join_with_ffmpeg(dir, parts, &spans, &staged)?,
+    }
+    std::fs::rename(&staged, &out)?;
+    Ok(out)
+}
+
+fn ms_to_samples(ms: u64) -> usize {
+    (ms * SAMPLE_RATE as u64 / 1000) as usize
+}
+
+fn join_wav(
+    dir: &Path,
+    parts: &[(u32, String)],
+    spans: &[Option<u64>],
+    out: &Path,
+) -> std::io::Result<()> {
+    let spec = hound::WavSpec {
+        channels: 1,
+        sample_rate: SAMPLE_RATE,
+        bits_per_sample: 16,
+        sample_format: hound::SampleFormat::Int,
+    };
+    let err = |e: hound::Error| std::io::Error::other(e.to_string());
+    let mut writer = hound::WavWriter::create(out, spec).map_err(err)?;
+    for ((_, file), span) in parts.iter().zip(spans) {
+        let reader = hound::WavReader::open(dir.join(file)).map_err(err)?;
+        let samples: Vec<i16> = reader
+            .into_samples::<i16>()
+            .filter_map(|s| s.ok())
+            .collect();
+        let len = span.map(ms_to_samples).unwrap_or(samples.len());
+        for i in 0..len {
+            writer
+                .write_sample(samples.get(i).copied().unwrap_or(0))
+                .map_err(err)?;
+        }
+    }
+    writer.finalize().map_err(err)
+}
+
+fn join_with_ffmpeg(
+    dir: &Path,
+    parts: &[(u32, String)],
+    spans: &[Option<u64>],
+    out: &Path,
+) -> std::io::Result<()> {
+    let Encoder::Ffmpeg(ffmpeg) = Encoder::detect() else {
+        return Err(std::io::Error::other("ffmpeg is needed to join Opus parts"));
+    };
+    let mut cmd = Command::new(ffmpeg);
+    cmd.args(["-hide_banner", "-loglevel", "error", "-nostdin", "-y"]);
+    let mut filter = String::new();
+    for (i, ((_, file), span)) in parts.iter().zip(spans).enumerate() {
+        cmd.arg("-i").arg(dir.join(file));
+        match span {
+            // Silence past a short part, and nothing past where the next starts.
+            Some(ms) => filter.push_str(&format!(
+                "[{i}:a]apad,atrim=end={:.3},asetpts=N/SR/TB[a{i}];",
+                *ms as f64 / 1000.0
+            )),
+            None => filter.push_str(&format!("[{i}:a]anull[a{i}];")),
+        }
+    }
+    for i in 0..parts.len() {
+        filter.push_str(&format!("[a{i}]"));
+    }
+    filter.push_str(&format!("concat=n={}:v=0:a=1[out]", parts.len()));
+    cmd.args(["-filter_complex", &filter, "-map", "[out]"])
+        .args(["-ar", &SAMPLE_RATE.to_string(), "-ac", "1"])
+        .args(encoder_args(AudioFormat::Opus))
+        .arg(out)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped());
+    let output = cmd.output()?;
+    if !output.status.success() {
+        return Err(std::io::Error::other(
+            String::from_utf8_lossy(&output.stderr).trim().to_string(),
+        ));
+    }
+    Ok(())
+}
+
 /// How retained audio is encoded.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Encoder {
@@ -151,8 +416,8 @@ struct Track {
 }
 
 impl Track {
-    fn open(dir: &Path, stem: &str, encoder: &Encoder) -> std::io::Result<Self> {
-        let file = track_file(stem, encoder.format());
+    fn open(dir: &Path, stem: &str, encoder: &Encoder, part: u32) -> std::io::Result<Self> {
+        let file = part_file(stem, encoder.format(), part);
         let path = dir.join(&file);
         let sink = match encoder {
             Encoder::Ffmpeg(ffmpeg) => {
@@ -329,6 +594,7 @@ enum Msg {
 struct Writer {
     dir: PathBuf,
     encoder: Encoder,
+    part: u32,
     mic: Track,
     /// Opened at the first loopback audio, so a mic-only meeting has no
     /// loopback file full of silence
@@ -345,7 +611,7 @@ impl Writer {
             return;
         }
         if !loopback.is_empty() && self.loopback.is_none() {
-            match Track::open(&self.dir, LOOPBACK, &self.encoder) {
+            match Track::open(&self.dir, LOOPBACK, &self.encoder, self.part) {
                 Ok(mut track) => {
                     track.write_silence(self.written);
                     self.loopback = Some(track);
@@ -413,10 +679,16 @@ impl AudioRetainer {
     /// Start the mic and mixed tracks in `dir`. When ffmpeg cannot be
     /// started, falls back to WAV.
     pub fn start(dir: &Path, encoder: Encoder) -> std::io::Result<Self> {
+        Self::start_part(dir, encoder, 1)
+    }
+
+    /// Start writing part `part` of the tracks, as a meeting resumed after
+    /// a restart does: its earlier parts stay as they are.
+    pub fn start_part(dir: &Path, encoder: Encoder, part: u32) -> std::io::Result<Self> {
         let open = |encoder: &Encoder| -> std::io::Result<(Track, Track)> {
             Ok((
-                Track::open(dir, MIC, encoder)?,
-                Track::open(dir, MIXED, encoder)?,
+                Track::open(dir, MIC, encoder, part)?,
+                Track::open(dir, MIXED, encoder, part)?,
             ))
         };
         let (encoder, (mic, mixed)) = match open(&encoder) {
@@ -436,6 +708,7 @@ impl AudioRetainer {
         let writer = Writer {
             dir: dir.to_path_buf(),
             encoder,
+            part,
             mic,
             loopback: None,
             mixed,
@@ -791,6 +1064,130 @@ mod tests {
         // 0.5 + 0.25 of the same tone at its peak.
         let peak = mixed.iter().map(|s| s.unsigned_abs()).max().unwrap();
         assert!((peak as f32 / 32767.0 - 0.75).abs() < 0.01, "{peak}");
+    }
+
+    #[test]
+    fn parts_are_found_in_order_and_the_next_one_numbered() {
+        let dir = tempfile::tempdir().unwrap();
+        for name in [
+            "mic.opus",
+            "mic.part3.opus",
+            "mic.part2.opus",
+            "mixed.opus",
+            "mic.partx.opus",
+        ] {
+            std::fs::write(dir.path().join(name), b"x").unwrap();
+        }
+        assert_eq!(
+            track_parts(dir.path(), MIC),
+            vec![
+                (1, "mic.opus".to_string()),
+                (2, "mic.part2.opus".to_string()),
+                (3, "mic.part3.opus".to_string())
+            ]
+        );
+        assert_eq!(next_part(dir.path()), 4);
+        // Only part 1 counts as the track for has-audio checks.
+        assert_eq!(retained_files(dir.path()).len(), 2);
+        assert_eq!(retained_files_all(dir.path()).len(), 4);
+    }
+
+    /// Parts are laid out by where they start, so a first part cut short by
+    /// a crash leaves silence rather than pulling the rest of the meeting
+    /// early, and one that runs long is trimmed.
+    #[test]
+    fn wav_parts_join_on_the_meeting_timeline() {
+        let dir = tempfile::tempdir().unwrap();
+        let write = |name: &str, secs: f32| {
+            let mut w = hound::WavWriter::create(
+                dir.path().join(name),
+                hound::WavSpec {
+                    channels: 1,
+                    sample_rate: SAMPLE_RATE,
+                    bits_per_sample: 16,
+                    sample_format: hound::SampleFormat::Int,
+                },
+            )
+            .unwrap();
+            for _ in 0..(secs * SAMPLE_RATE as f32) as usize {
+                w.write_sample(1000i16).unwrap();
+            }
+            w.finalize().unwrap();
+        };
+        write("mic.wav", 1.5);
+        write("mic.part2.wav", 1.0);
+        write("mic.part3.wav", 0.5);
+        record_part(
+            dir.path(),
+            AudioPart {
+                part: 2,
+                start_ms: 2_000,
+            },
+        )
+        .unwrap();
+        record_part(
+            dir.path(),
+            AudioPart {
+                part: 3,
+                start_ms: 2_500,
+            },
+        )
+        .unwrap();
+
+        let joined = playable(dir.path(), MIC, "mic.wav");
+        assert!(
+            joined.starts_with(dir.path().join(JOINED_DIR)),
+            "{joined:?}"
+        );
+        let samples: Vec<i16> = hound::WavReader::open(&joined)
+            .unwrap()
+            .into_samples::<i16>()
+            .map(|s| s.unwrap())
+            .collect();
+        // 2 s for part 1 (1.5 s + 0.5 s silence), 0.5 s of part 2, all of part 3.
+        assert_eq!(samples.len(), 3 * SAMPLE_RATE as usize);
+        assert_eq!(samples[SAMPLE_RATE as usize], 1000);
+        assert_eq!(
+            samples[SAMPLE_RATE as usize * 7 / 4],
+            0,
+            "padding after part 1"
+        );
+        assert_eq!(samples[SAMPLE_RATE as usize * 9 / 4], 1000, "part 2");
+        // Cached until a part changes.
+        let again = playable(dir.path(), MIC, "mic.wav");
+        assert_eq!(again, joined);
+        // A single-part track is read as it is.
+        assert_eq!(
+            playable(dir.path(), MIXED, "mixed.wav"),
+            dir.path().join("mixed.wav")
+        );
+    }
+
+    #[test]
+    fn opus_parts_join_with_ffmpeg() {
+        let Some(encoder) = ffmpeg() else { return };
+        let dir = tempfile::tempdir().unwrap();
+        let first = AudioRetainer::start(dir.path(), encoder.clone()).unwrap();
+        let mut first = first;
+        first.push(tone(1.0, 0.3), Vec::new());
+        assert!(first.finish());
+        let mut second = AudioRetainer::start_part(dir.path(), encoder, 2).unwrap();
+        second.push(tone(1.0, 0.3), Vec::new());
+        assert!(second.finish());
+        assert!(dir.path().join("mic.part2.opus").is_file());
+        record_part(
+            dir.path(),
+            AudioPart {
+                part: 2,
+                start_ms: 1_500,
+            },
+        )
+        .unwrap();
+
+        let joined = playable(dir.path(), MIC, "mic.opus");
+        assert!(joined.starts_with(dir.path().join(JOINED_DIR)));
+        let secs = decode(&joined).len() as f32 / SAMPLE_RATE as f32;
+        assert!((secs - 2.5).abs() < 0.1, "{secs} s");
     }
 
     #[test]
