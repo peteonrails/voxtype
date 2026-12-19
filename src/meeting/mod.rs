@@ -61,6 +61,7 @@ pub mod title_labels;
 pub mod view;
 pub mod view_presence;
 pub mod waveform;
+pub mod worker;
 
 pub use chunk::{ChunkBuffer, ChunkConfig, ChunkProcessor, ProcessedChunk, VoiceActivityDetector};
 pub use data::{
@@ -160,6 +161,9 @@ pub enum MeetingEvent {
     Stopped { meeting_id: MeetingId },
     /// Error occurred
     Error(String),
+    /// The meeting worker finished a pair of chunks; what it found for the
+    /// daemon to tell the user. Follows that pair's `ChunkProcessed` events.
+    PairProcessed(worker::PairOutcome),
 }
 
 /// The sending end of a meeting's event channel, held by [`MeetingDaemon`].
@@ -171,10 +175,11 @@ pub type MeetingEventReceiver = mpsc::UnboundedReceiver<MeetingEvent>;
 
 /// The channel a [`MeetingDaemon`] publishes its events on.
 ///
-/// Unbounded, so that sending never waits. The meeting runs on the task
-/// that reads this channel: the daemon's event loop awaits `process_pair`,
+/// Unbounded, so that sending never waits. Most of the meeting runs on the
+/// task that reads this channel: the daemon's event loop awaits
 /// `apply_segment_edits`, `retitle` and the rest inline, and only gets back
-/// to reading events once they return. With a bounded channel, a call that
+/// to reading events once they return. Chunks are processed on the meeting
+/// worker's thread ([`worker::MeetingWorker`]), whose events arrive here too. With a bounded channel, a call that
 /// published more events than the channel had room for waited for a reader
 /// that was waiting for the call, and the whole daemon stopped: no more
 /// chunks, no dictation, no `meeting stop`. Naming a speaker who had 52
@@ -1113,6 +1118,11 @@ impl MeetingDaemon {
                 tracing::warn!("Failed to persist transcript incrementally: {}", e);
             }
         }
+    }
+
+    /// Another handle on this meeting's event channel.
+    pub fn event_sender(&self) -> MeetingEventSender {
+        self.event_tx.clone()
     }
 
     /// Publish an event without ever waiting for it to be read: see
