@@ -7087,6 +7087,8 @@ impl Daemon {
                                 }
 
                                 tracing::info!("Recording started");
+                                #[cfg(target_os = "linux")]
+                                crate::output::modifier_guard::prefetch();
 
                                 // Send notification if enabled
                                 if self.config.output.notification.on_recording_start {
@@ -7244,6 +7246,8 @@ impl Daemon {
 
                                 // Start recording
                                 tracing::info!("Recording started (toggle mode)");
+                                #[cfg(target_os = "linux")]
+                                crate::output::modifier_guard::prefetch();
 
                                 if self.config.output.notification.on_recording_start {
                                     send_notification_with_lifetime("Recording Started", "Press hotkey again to stop", self.config.output.notification.show_engine_icon, self.config.engine, &self.config.output.notification.urgency, Lifetime::UntilClosed).await;
@@ -7666,6 +7670,8 @@ impl Daemon {
                             continue;
                         }
                         tracing::info!("Recording started (external trigger), model_override = {:?}", model_override);
+                        #[cfg(target_os = "linux")]
+                        crate::output::modifier_guard::prefetch();
 
                         if self.config.output.notification.on_recording_start {
                             send_notification_with_lifetime("Recording Started", "External trigger", self.config.output.notification.show_engine_icon, self.config.engine, &self.config.output.notification.urgency, Lifetime::UntilClosed).await;

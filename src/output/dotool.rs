@@ -358,14 +358,7 @@ impl TextOutput for DotoolOutput {
 
     async fn is_available(&self) -> bool {
         // Check if dotool exists in PATH
-        Command::new("which")
-            .arg("dotool")
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .await
-            .map(|s| s.success())
-            .unwrap_or(false)
+        super::on_path("dotool")
     }
 
     fn name(&self) -> &'static str {

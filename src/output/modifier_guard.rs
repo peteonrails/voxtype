@@ -12,12 +12,14 @@
 //! errors): the guard becomes `Disabled` and `wait_for_release` returns
 //! immediately so output proceeds as before.
 //!
-//! Re-enumerated on every output call so hotplug (Bluetooth keyboards plugged
-//! in mid-session) is handled implicitly without needing inotify watchers in
-//! the output path.
+//! Re-enumerated for every dictation so hotplug (Bluetooth keyboards plugged
+//! in mid-session) is handled implicitly without needing inotify watchers.
+//! The scan runs when recording starts ([`prefetch`]), so its cost (tens of
+//! milliseconds) overlaps the recording instead of delaying the output.
 
 use evdev::{AttributeSet, Device, KeyCode as Key};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 /// Modifier keys whose presence we treat as "do not type yet". All of these
@@ -33,6 +35,46 @@ const MODIFIER_KEYS: &[Key] = &[
     Key::KEY_LEFTMETA,
     Key::KEY_RIGHTMETA,
 ];
+
+/// A scan done ahead of time, taken by the next output.
+static PREFETCHED: Mutex<Option<(Instant, ModifierGuard)>> = Mutex::new(None);
+
+/// A prefetched scan older than this is discarded and the devices are
+/// scanned again. Longer than any recording (`max_duration_secs` tops out at
+/// minutes), short enough that a scan from a dictation abandoned long ago is
+/// never used.
+const PREFETCH_MAX_AGE: Duration = Duration::from_secs(15 * 60);
+
+/// Scan the input devices on a background thread, for the next output to
+/// take with [`take_or_scan`]. Called when recording starts.
+pub fn prefetch() {
+    let spawned = std::thread::Builder::new()
+        .name("modifier-guard-scan".into())
+        .spawn(|| {
+            let guard = ModifierGuard::new();
+            *PREFETCHED.lock().unwrap_or_else(|e| e.into_inner()) = Some((Instant::now(), guard));
+        });
+    if let Err(e) = spawned {
+        tracing::debug!(error = %e, "modifier_guard: prefetch thread did not start");
+    }
+}
+
+/// The prefetched scan when there is a recent one, else a fresh scan. A
+/// prefetch still running counts as none: scanning again costs no more
+/// than waiting for it would.
+pub fn take_or_scan() -> ModifierGuard {
+    let prefetched = PREFETCHED.lock().unwrap_or_else(|e| e.into_inner()).take();
+    match prefetched {
+        Some((at, guard)) if at.elapsed() < PREFETCH_MAX_AGE => {
+            tracing::debug!(
+                age_ms = at.elapsed().as_millis() as u64,
+                "modifier_guard: using the scan from recording start"
+            );
+            guard
+        }
+        _ => ModifierGuard::new(),
+    }
+}
 
 /// Snapshot-based modifier-state checker.
 pub enum ModifierGuard {

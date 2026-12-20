@@ -56,6 +56,12 @@ use std::path::PathBuf;
 use std::process::Stdio;
 use tokio::process::Command;
 
+/// Whether `name` is an executable on `PATH`. Looked up in-process: forking
+/// `which` for each tool cost tens of milliseconds on every dictation.
+pub(crate) fn on_path(name: &str) -> bool {
+    which::which(name).is_ok()
+}
+
 /// Find the ydotool daemon socket by checking known locations.
 ///
 /// Fedora places the socket at `/tmp/.ydotool_socket`, while the ydotool CLI
@@ -717,7 +723,7 @@ pub async fn output_with_fallback_report(
     if options.wait_for_modifier_release
         && chain_synthesizes_keystrokes(chain.iter().map(|o| o.name()))
     {
-        let mut guard = modifier_guard::ModifierGuard::new();
+        let mut guard = modifier_guard::take_or_scan();
         if guard
             .wait_for_release(options.modifier_release_timeout)
             .await
