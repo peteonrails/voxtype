@@ -145,7 +145,8 @@ pub(crate) fn shared_model(
     threads: usize,
 ) -> Result<Arc<voxasr::Model>, String> {
     let runtime = registry().runtime(threads).map_err(|e| e.to_string())?;
-    let selected = runtime.select(choice).map_err(|e| e.to_string())?;
+    // Held until the load below, so it reuses the listing's Vulkan instance.
+    let (selected, _instance) = runtime.select_held(choice).map_err(|e| e.to_string())?;
     let (device, pinned) = match &selected {
         Selected::Cpu => ("cpu".to_string(), Choice::Cpu),
         Selected::Vulkan(d) => (format!("vulkan:{}", d.index), Choice::Vulkan(Some(d.index))),
@@ -504,9 +505,10 @@ impl Inner {
     }
 
     fn load(&self, state: &mut State, choice: &Choice) -> Result<(), TranscribeError> {
-        let selected = self
+        // Held until the load below, so it reuses the listing's Vulkan instance.
+        let (selected, _instance) = self
             .runtime
-            .select(choice)
+            .select_held(choice)
             .map_err(|e| TranscribeError::InitFailed(format!("native engine: {e}")))?;
         let (device, gpu) = match &selected {
             Selected::Cpu => ("cpu".to_string(), None),
