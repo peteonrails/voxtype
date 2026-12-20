@@ -95,7 +95,7 @@ whisper-rs = { version = "0.16.0", features = ["raw-api"] }
 # defaults and ask ort for the same features with rustls instead.
 # The native inference engine (private while unpublished; see native-engine).
 # Pinned to a commit of the local engine repo, so its working tree can move.
-voxasr = { git = "file:///home/pete/Work/voxasr-engine", rev = "9ebd2047c8e6854d1cf3fe14e37ebd34fe6aa954", optional = true }
+voxasr = { git = "file:///home/pete/Work/voxasr-engine", rev = "529abc3937300967336f12abacca80b67f815ab1", optional = true }
 base64 = { version = "0.22", optional = true }
 parakeet-rs = { version = "0.3.5", optional = true, default-features = false, features = ["cpu"] }
 

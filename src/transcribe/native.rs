@@ -474,6 +474,8 @@ impl Inner {
     }
 
     fn load(&self, state: &mut State, choice: &Choice) -> Result<(), TranscribeError> {
+        // One Vulkan instance for the listing and the load.
+        let _instance = (*choice != Choice::Cpu).then(|| self.runtime.hold_instance());
         let selected = self
             .runtime
             .select(choice)
