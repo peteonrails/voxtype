@@ -1316,6 +1316,20 @@ mod tests {
             .contains("weight type 8"));
     }
 
+    /// voxtype's language menu and constrained detection use whisper-rs's
+    /// table; the engine's must give every code and name the same id.
+    #[test]
+    fn whisper_language_table_matches_whisper_rs() {
+        for id in 0..=whisper_rs::get_lang_max_id() {
+            let code = whisper_rs::get_lang_str(id).unwrap();
+            let name = whisper_rs::get_lang_str_full(id).unwrap();
+            assert_eq!(voxasr::whisper::lang_id(code), Some(id as usize), "{code}");
+            assert_eq!(voxasr::whisper::lang_id(name), Some(id as usize), "{name}");
+            assert_eq!(voxasr::whisper::lang_str(id as usize), Some(code));
+        }
+        assert_eq!(voxasr::whisper::lang_id("xx"), None);
+    }
+
     #[test]
     fn streaming_is_a_config_error() {
         let cfg = ParakeetConfig {
