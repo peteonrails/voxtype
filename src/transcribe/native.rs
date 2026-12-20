@@ -560,7 +560,7 @@ impl Inner {
 
     /// One pass through the model; on a lost GPU, the same audio again on
     /// the CPU.
-    fn pass(&self, samples: &[f32]) -> Result<String, TranscribeError> {
+    fn pass(&self, samples: &[f32]) -> Result<Pass, TranscribeError> {
         match self.pass_once(samples) {
             Err(Lost { device, error }) => {
                 self.device_lost(&device, &error);
@@ -575,7 +575,7 @@ impl Inner {
         }
     }
 
-    fn pass_once(&self, samples: &[f32]) -> Result<Result<String, TranscribeError>, Lost> {
+    fn pass_once(&self, samples: &[f32]) -> Result<Result<Pass, TranscribeError>, Lost> {
         let (mut session, gpu) = match self.checkout() {
             Ok(s) => s,
             Err(e) => return Ok(Err(e)),
@@ -589,12 +589,13 @@ impl Inner {
         match result {
             Ok(transcript) => {
                 self.checkin(session);
-                Ok(Ok(transcript.text))
+                let words = timed_words(&transcript.words);
+                Ok(Ok((transcript.text, words)))
             }
             // Too short to hold a word: nothing was said.
             Err(voxasr::Error::Audio(_)) => {
                 self.checkin(session);
-                Ok(Ok(String::new()))
+                Ok(Ok((String::new(), Vec::new())))
             }
             Err(e) if e.device_lost() => {
                 drop(session);
@@ -633,14 +634,17 @@ impl Inner {
         }
     }
 
-    fn transcribe_text(&self, samples: &[f32]) -> Result<String, TranscribeError> {
+    /// The transcript and, from a single pass, its words: a windowed pass
+    /// would need its words stitched across the overlap, so it is one line,
+    /// as the GGUF worker does.
+    fn run(&self, samples: &[f32]) -> Result<Pass, TranscribeError> {
         if samples.is_empty() {
-            return Ok(String::new());
+            return Ok((String::new(), Vec::new()));
         }
         let started = Instant::now();
         // Full attention: memory grows with the square of the length, so a
         // long recording is windowed exactly as the other Parakeet paths do.
-        let text = if self.max_window > 0 && samples.len() > self.max_window {
+        let (text, words) = if self.max_window > 0 && samples.len() > self.max_window {
             let spans = super::window::windows(samples.len(), self.max_window, self.window_overlap);
             tracing::info!(
                 "{}: {:.1}s exceeds the {:.0}s window; transcribing in {} overlapping passes",
@@ -651,17 +655,33 @@ impl Inner {
             );
             let mut merged = String::new();
             for (begin, end) in spans {
-                let pass = self.pass(&samples[begin..end])?;
+                let (pass, _) = self.pass(&samples[begin..end])?;
                 merged = super::window::merge_overlapping(&merged, &pass);
             }
-            merged
+            (merged, Vec::new())
         } else {
             self.pass(samples)?
         };
         self.after_call();
         super::log_transcription(&format!("{} (native)", self.name), started, &text);
-        Ok(text.trim().to_string())
+        Ok((text.trim().to_string(), words))
     }
+}
+
+/// A transcript and its words.
+type Pass = (String, Vec<TimedWord>);
+
+/// The engine's words as meeting-line words, blank ones dropped.
+fn timed_words(words: &[voxasr::Word]) -> Vec<TimedWord> {
+    words
+        .iter()
+        .filter(|w| !w.text.trim().is_empty())
+        .map(|w| TimedWord {
+            text: w.text.trim().to_string(),
+            start_secs: w.t0_ms as f32 / 1000.0,
+            end_secs: w.t1_ms.max(w.t0_ms) as f32 / 1000.0,
+        })
+        .collect()
 }
 
 struct Lost {
@@ -671,14 +691,18 @@ struct Lost {
 
 impl Transcriber for NativeTranscriber {
     fn transcribe(&self, samples: &[f32]) -> Result<String, TranscribeError> {
-        self.inner.transcribe_text(samples)
+        Ok(self.inner.run(samples)?.0)
     }
 
-    /// One line over the clip until the engine times its words; then a line
-    /// per sentence through [`lines_from_words`], as the GGUF worker gives.
+    /// A line per sentence from the engine's word times, through
+    /// [`lines_from_words`]; one line over the clip for a windowed pass.
     fn transcribe_timed(&self, samples: &[f32]) -> Result<Vec<TimedSegment>, TranscribeError> {
-        let text = self.inner.transcribe_text(samples)?;
-        Ok(lines(&text, &[], samples.len() as f32 / SAMPLE_RATE as f32))
+        let (text, words) = self.inner.run(samples)?;
+        Ok(lines(
+            &text,
+            &words,
+            samples.len() as f32 / SAMPLE_RATE as f32,
+        ))
     }
 
     fn short_clips_are_cheap(&self) -> bool {

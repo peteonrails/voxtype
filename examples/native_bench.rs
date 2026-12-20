@@ -116,6 +116,17 @@ fn main() -> anyhow::Result<()> {
     let mut steady = calls[1.min(calls.len() - 1)..].to_vec();
     steady.sort_by(|a, b| a.partial_cmp(b).unwrap());
     let median = steady[steady.len() / 2];
+    // NB_TIMED=1: the meeting lines too, as (text, start, end).
+    let timed: Option<Vec<(String, f32, f32)>> = match std::env::var("NB_TIMED").as_deref() {
+        Ok("1") => Some(
+            transcriber
+                .transcribe_timed(&samples)?
+                .into_iter()
+                .map(|l| (l.text, l.start_secs, l.end_secs))
+                .collect(),
+        ),
+        _ => None,
+    };
     let meta = transcriber.runtime_metadata();
     let after_calls = gpu_footprint();
     let mut after_idle = None;
@@ -138,7 +149,7 @@ fn main() -> anyhow::Result<()> {
             "audio_s": samples.len() as f64 / 16000.0,
             "load_ms": load_ms, "prepare_ms": prepare_ms,
             "first_ms": first, "steady_median_ms": median, "calls_ms": calls,
-            "backend": meta.backend, "text": text,
+            "backend": meta.backend, "text": text, "timed": timed,
             "gpu_before": before, "gpu_after_calls": after_calls,
             "gpu_after_idle": after_idle, "gpu_after_reload": after_reload,
         })
