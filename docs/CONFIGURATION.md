@@ -1736,6 +1736,8 @@ The TDT ONNX exports carry a fixed-size attention bias, and exceeding it does no
 
 Set to `0` to send the whole buffer in one pass.
 
+Parakeet Ultra GGUF models on voxtype's own engine (`runtime = "native"`) ignore this setting: the model finds pauses with its own voice-activity head and cuts long audio there into pieces of at most 30 seconds, which is how it was trained to be used.
+
 ### window_overlap_secs
 
 **Type:** Float
