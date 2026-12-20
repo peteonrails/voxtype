@@ -423,6 +423,15 @@ fn create_engine(config: &Config) -> Result<Box<dyn Transcriber>, TranscribeErro
                 )
             })?;
             if is_gguf_model(&cfg.model) {
+                #[cfg(feature = "native-engine")]
+                if crate::config::EngineRuntime::effective(cfg.runtime)
+                    == crate::config::EngineRuntime::Native
+                {
+                    return Ok(Box::new(native::NativeTranscriber::cohere(
+                        cfg,
+                        &config.inference,
+                    )?));
+                }
                 #[cfg(feature = "cohere-gguf")]
                 { return Ok(Box::new(gguf_subprocess::GgufSubprocessTranscriber::cohere(cfg)?)); }
                 #[cfg(not(feature = "cohere-gguf"))]

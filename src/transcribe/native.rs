@@ -20,9 +20,10 @@
 //! GPU memory goes back to the system when the model's last `Arc` drops:
 //! `[inference] gpu_release` decides when this transcriber lets go of it.
 
+use super::cohere_chunking::CohereChunking;
 use super::lines::{lines_from_words, TimedWord};
 use super::{RuntimeMetadata, TimedSegment, Transcriber};
-use crate::config::{Config, GpuRelease, InferenceConfig, ParakeetConfig};
+use crate::config::{CohereConfig, Config, GpuRelease, InferenceConfig, ParakeetConfig};
 use crate::error::TranscribeError;
 use std::collections::HashMap;
 use std::path::Path;
@@ -31,7 +32,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, Weak};
 use std::time::{Duration, Instant};
 use voxasr::device::{Choice, Selected};
 
-/// Parakeet models are fixed at 16 kHz mono.
+/// Parakeet and Cohere models are fixed at 16 kHz mono.
 const SAMPLE_RATE: usize = 16_000;
 /// What `prepare()` sizes a session's arenas for, while the user speaks.
 /// Longer clips re-plan once, then keep the larger arenas.
@@ -266,6 +267,10 @@ struct Inner {
     /// (0: no windowing), and the overlap between windows.
     max_window: usize,
     window_overlap: usize,
+    /// Cohere: cut long audio at quiet points, as the other Cohere paths do,
+    /// and transcribe in this language.
+    chunking: Option<CohereChunking>,
+    language: Option<String>,
     runtime: Arc<voxasr::Runtime>,
     state: Mutex<State>,
 }
@@ -326,12 +331,58 @@ impl NativeTranscriber {
             idle: Duration::from_secs(inference.gpu_idle_secs.max(1)),
             max_window: (config.max_window_secs.max(0.0) * SAMPLE_RATE as f32) as usize,
             window_overlap: (config.window_overlap_secs.max(0.0) * SAMPLE_RATE as f32) as usize,
+            chunking: None,
+            language: None,
             runtime: registry().runtime(threads)?,
             state: Mutex::new(State::default()),
         };
         let this = Self::start(inner, true);
         // Load now, like the other engines: a bad file fails at startup
         // rather than mid-recording.
+        this.inner.ensure_loaded(&mut lock(&this.inner.state))?;
+        Ok(this)
+    }
+
+    /// Cohere Transcribe from a `.gguf` file.
+    pub fn cohere(
+        config: &CohereConfig,
+        inference: &InferenceConfig,
+    ) -> Result<Self, TranscribeError> {
+        let chunking = CohereChunking::new(config)?;
+        if !crate::config::COHERE_LANGUAGES.contains(&config.language.as_str()) {
+            return Err(TranscribeError::ConfigError(format!(
+                "Unsupported Cohere language '{}'. Supported: {}",
+                config.language,
+                crate::config::COHERE_LANGUAGES.join(", ")
+            )));
+        }
+        let path = resolve_model(&config.model)?;
+        let info = voxasr::Runtime::inspect(&path).map_err(|e| {
+            TranscribeError::InitFailed(format!("Cannot read {path} as a GGUF model: {e}"))
+        })?;
+        if info.architecture != "cohere_asr" {
+            return Err(TranscribeError::InitFailed(format!(
+                "{path} is a '{}' GGUF, not a Cohere Transcribe model",
+                info.architecture
+            )));
+        }
+        let threads = inference.threads.or(config.threads).unwrap_or(0);
+        let inner = Inner {
+            name: "Cohere",
+            path,
+            choice: device_choice(&config.gguf_backend, inference),
+            threads,
+            release: gpu_release(inference),
+            idle: Duration::from_secs(inference.gpu_idle_secs.max(1)),
+            max_window: 0,
+            window_overlap: 0,
+            chunking: Some(chunking),
+            language: Some(config.language.clone()),
+            runtime: registry().runtime(threads)?,
+            state: Mutex::new(State::default()),
+        };
+        // The encoder runs on the clip's own length here too.
+        let this = Self::start(inner, true);
         this.inner.ensure_loaded(&mut lock(&this.inner.state))?;
         Ok(this)
     }
@@ -524,12 +575,21 @@ impl Inner {
                 let _phase = gpu
                     .as_deref()
                     .map(|g| crate::gpu_quarantine::phase(ENGINE, g, "prepare"));
-                loaded.model.session().map_err(|e| {
+                self.new_session(&loaded.model).map_err(|e| {
                     TranscribeError::InferenceFailed(format!("native engine session: {e}"))
                 })?
             }
         };
         Ok((session, gpu))
+    }
+
+    /// A session on `model`, in this transcriber's language.
+    fn new_session(&self, model: &Arc<voxasr::Model>) -> Result<voxasr::Session, voxasr::Error> {
+        let mut s = model.session()?;
+        if let Some(lang) = &self.language {
+            s.set_language(lang)?;
+        }
+        Ok(s)
     }
 
     /// Return a session to the pool, unless its model was released or
@@ -644,7 +704,13 @@ impl Inner {
         let started = Instant::now();
         // Full attention: memory grows with the square of the length, so a
         // long recording is windowed exactly as the other Parakeet paths do.
-        let (text, words) = if self.max_window > 0 && samples.len() > self.max_window {
+        let (text, words) = if let Some(chunking) = self.chunking {
+            // Cohere: one pass per quiet-boundary chunk (at most
+            // max_chunk_secs), joined; a single chunk keeps no words either,
+            // as the decoder gives none.
+            let text = chunking.transcribe(samples, |chunk| Ok(self.pass(chunk)?.0))?;
+            (text, Vec::new())
+        } else if self.max_window > 0 && samples.len() > self.max_window {
             let spans = super::window::windows(samples.len(), self.max_window, self.window_overlap);
             tracing::info!(
                 "{}: {:.1}s exceeds the {:.0}s window; transcribing in {} overlapping passes",
@@ -728,7 +794,7 @@ impl Transcriber for NativeTranscriber {
             .gpu
             .as_deref()
             .map(|g| crate::gpu_quarantine::phase(ENGINE, g, "prepare"));
-        let session = loaded.model.session().and_then(|mut s| {
+        let session = inner.new_session(&loaded.model).and_then(|mut s| {
             s.prepare(PREPARE_SECS)?;
             Ok(s)
         });
@@ -874,6 +940,27 @@ mod tests {
         assert!(err
             .to_string()
             .contains("/nonexistent/voxtype/parakeet.gguf"));
+    }
+
+    #[test]
+    fn cohere_checks_language_and_model_before_loading() {
+        let cfg = CohereConfig {
+            model: "/nonexistent/voxtype/cohere.gguf".into(),
+            language: "xx".into(),
+            ..Default::default()
+        };
+        let err = NativeTranscriber::cohere(&cfg, &InferenceConfig::default())
+            .err()
+            .unwrap();
+        assert!(matches!(err, TranscribeError::ConfigError(_)), "{err}");
+        let cfg = CohereConfig {
+            model: "/nonexistent/voxtype/cohere.gguf".into(),
+            ..Default::default()
+        };
+        let err = NativeTranscriber::cohere(&cfg, &InferenceConfig::default())
+            .err()
+            .unwrap();
+        assert!(matches!(err, TranscribeError::ModelNotFound(_)), "{err}");
     }
 
     #[test]
