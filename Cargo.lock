@@ -6228,22 +6228,31 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 [[package]]
 name = "voxasr"
 version = "0.1.0"
-source = "git+file:///home/pete/Work/voxasr-engine?rev=3d8eabe5b99384c3d8753b06ae44c9737bb0139d#3d8eabe5b99384c3d8753b06ae44c9737bb0139d"
+source = "git+file:///home/pete/Work/voxasr-engine?rev=ea05acde0e8b74ce24f6f2523170b1fd28601905#ea05acde0e8b74ce24f6f2523170b1fd28601905"
 dependencies = [
+ "voxasr-arm",
  "voxasr-core",
  "voxasr-vk",
  "voxasr-x86",
 ]
 
 [[package]]
+name = "voxasr-arm"
+version = "0.1.0"
+source = "git+file:///home/pete/Work/voxasr-engine?rev=ea05acde0e8b74ce24f6f2523170b1fd28601905#ea05acde0e8b74ce24f6f2523170b1fd28601905"
+dependencies = [
+ "voxasr-core",
+]
+
+[[package]]
 name = "voxasr-core"
 version = "0.1.0"
-source = "git+file:///home/pete/Work/voxasr-engine?rev=3d8eabe5b99384c3d8753b06ae44c9737bb0139d#3d8eabe5b99384c3d8753b06ae44c9737bb0139d"
+source = "git+file:///home/pete/Work/voxasr-engine?rev=ea05acde0e8b74ce24f6f2523170b1fd28601905#ea05acde0e8b74ce24f6f2523170b1fd28601905"
 
 [[package]]
 name = "voxasr-vk"
 version = "0.1.0"
-source = "git+file:///home/pete/Work/voxasr-engine?rev=3d8eabe5b99384c3d8753b06ae44c9737bb0139d#3d8eabe5b99384c3d8753b06ae44c9737bb0139d"
+source = "git+file:///home/pete/Work/voxasr-engine?rev=ea05acde0e8b74ce24f6f2523170b1fd28601905#ea05acde0e8b74ce24f6f2523170b1fd28601905"
 dependencies = [
  "ash",
  "voxasr-core",
@@ -6252,7 +6261,7 @@ dependencies = [
 [[package]]
 name = "voxasr-x86"
 version = "0.1.0"
-source = "git+file:///home/pete/Work/voxasr-engine?rev=3d8eabe5b99384c3d8753b06ae44c9737bb0139d#3d8eabe5b99384c3d8753b06ae44c9737bb0139d"
+source = "git+file:///home/pete/Work/voxasr-engine?rev=ea05acde0e8b74ce24f6f2523170b1fd28601905#ea05acde0e8b74ce24f6f2523170b1fd28601905"
 dependencies = [
  "voxasr-core",
 ]
