@@ -262,6 +262,9 @@ struct Inner {
     /// SenseVoice's language query); `None` is automatic. Other models
     /// ignore it.
     language: Option<String>,
+    /// SenseVoice's text normalization; `false` matches the GGUF worker,
+    /// whose transcribe.cpp (0.2.3) runs it off. Other models ignore it.
+    text_normalization: bool,
     choice: Choice,
     threads: usize,
     release: GpuRelease,
@@ -325,6 +328,7 @@ impl NativeTranscriber {
             name: "Parakeet",
             path,
             language: None,
+            text_normalization: false,
             choice: device_choice(&config.gguf_backend, inference),
             threads,
             release: gpu_release(inference),
@@ -382,6 +386,7 @@ impl NativeTranscriber {
             },
             path,
             language,
+            text_normalization: false,
             choice: device_choice(&config.gguf_backend, inference),
             threads,
             release: gpu_release(inference),
@@ -458,6 +463,7 @@ impl Inner {
     fn new_session(&self, model: &Arc<voxasr::Model>) -> Result<voxasr::Session, voxasr::Error> {
         let mut session = model.session()?;
         session.set_language(self.language.as_deref())?;
+        session.set_text_normalization(self.text_normalization);
         Ok(session)
     }
 
