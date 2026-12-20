@@ -43,7 +43,14 @@ pub const DRIFT_SIM: f64 = 0.5;
 /// Two turn speakers merge at or above this.
 pub const MERGE_SIM: f64 = 0.7;
 pub const MERGE_MIN_N: u32 = 2;
-pub const BC_MIN_N: u32 = 1;
+/// v2: one pooled observation joined a quiet real speaker to someone else.
+pub const BC_MIN_N: u32 = 2;
+/// Turn merges (v2): a turn "sounds like" the other side at or above this...
+pub const AGREE_SIM: f64 = 0.4;
+/// ... and this share of each side's recent turns must.
+pub const AGREE_FRAC: f64 = 0.7;
+/// Recent turn vectors kept per speaker for that test.
+pub const AGREE_KEEP: usize = 16;
 /// A speaker whose pooled speech is at least this share of what it absorbed
 /// is a backchannel speaker.
 pub const BC_FRAC: f64 = 0.8;
@@ -112,12 +119,27 @@ struct Speaker {
     pool_ms: u64,
     parent: usize,
     first_ms: u64,
+    /// The last [`AGREE_KEEP`] turn vectors absorbed, by observation id.
+    #[serde(default)]
+    turns: VecDeque<(u64, Vec<f32>)>,
+}
+
+impl Speaker {
+    fn keep_turn(&mut self, turn: (u64, Vec<f32>)) {
+        self.turns.push_back(turn);
+        while self.turns.len() > AGREE_KEEP {
+            self.turns.pop_front();
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 struct RingObs {
     obs: Observation,
     absorbed_by: usize,
+    /// Which absorbed observation this is, for moving its turn vector.
+    #[serde(default)]
+    id: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
@@ -149,6 +171,9 @@ pub struct L2 {
     /// visit them in this order, as the reference does.
     order: Vec<u32>,
     pools: BTreeMap<u32, Pool>,
+    /// Observations absorbed so far: the next one's id.
+    #[serde(default)]
+    next_obs: u64,
 }
 
 fn dot(a: &[f64], b: &[f64]) -> f64 {
@@ -450,6 +475,7 @@ impl L2 {
                     pool_ms: 0,
                     parent: i,
                     first_ms: t0,
+                    turns: VecDeque::new(),
                 });
                 self.slots.insert(
                     slot,
@@ -488,6 +514,9 @@ impl L2 {
             k.n += d.n;
             k.turn_ms += d.turn_ms;
             k.pool_ms += d.pool_ms;
+            for t in d.turns {
+                k.keep_turn(t);
+            }
             self.speakers[drop].parent = keep;
             events.push(Event::Merge { drop, keep, sim });
         }
@@ -539,6 +568,8 @@ impl L2 {
                 }
             }
         }
+        let id = self.next_obs;
+        self.next_obs += 1;
         let sp = &mut self.speakers[x];
         if sp.sum.is_empty() {
             sp.sum = vec![0.0; v.len()];
@@ -546,7 +577,10 @@ impl L2 {
         add(&mut sp.sum, &v, 1.0);
         sp.n += 1;
         match o.kind {
-            ObsKind::Turn => sp.turn_ms += o.speech_ms,
+            ObsKind::Turn => {
+                sp.turn_ms += o.speech_ms;
+                sp.keep_turn((id, o.vec.clone()));
+            }
             ObsKind::Pool => sp.pool_ms += o.speech_ms,
         }
         let t0 = o.t0_ms;
@@ -554,6 +588,7 @@ impl L2 {
         s.ring.push_back(RingObs {
             obs: o,
             absorbed_by: x,
+            id,
         });
         while s.ring.len() > RING || s.ring.front().is_some_and(|f| f.obs.t0_ms + RING_MS < t0) {
             s.ring.pop_front();
@@ -616,6 +651,8 @@ impl L2 {
                 ObsKind::Turn => {
                     self.speakers[x].turn_ms -= speech;
                     self.speakers[y].turn_ms += speech;
+                    self.speakers[x].turns.retain(|(id, _)| *id != r.id);
+                    self.speakers[y].keep_turn((r.id, r.obs.vec.clone()));
                 }
                 ObsKind::Pool => {
                     self.speakers[x].pool_ms -= speech;
@@ -635,6 +672,21 @@ impl L2 {
         })
     }
 
+    /// v2 turn-merge guard: at least [`AGREE_FRAC`] of `p`'s recent turns
+    /// sound like `q`'s centroid. A slot holding two people fails this even
+    /// when its centroid resembles one of them. No turns: passes.
+    fn agrees(&self, p: usize, q: usize) -> bool {
+        let turns = &self.speakers[p].turns;
+        if turns.is_empty() {
+            return true;
+        }
+        let close = turns
+            .iter()
+            .filter(|(_, v)| cos(&widen(v), &self.speakers[q].sum) >= AGREE_SIM)
+            .count();
+        close as f64 >= AGREE_FRAC * turns.len() as f64
+    }
+
     /// The most similar pair of live speakers that may merge.
     fn best_merge(&self) -> Option<(f64, usize, usize)> {
         let roots = self.roots();
@@ -647,6 +699,9 @@ impl L2 {
                     continue;
                 }
                 let need = if bx != by { BC_JOIN_SIM } else { MERGE_SIM };
+                if bx == by && !(self.agrees(x, y) && self.agrees(y, x)) {
+                    continue;
+                }
                 let sim = cos(&self.speakers[x].sum, &self.speakers[y].sum);
                 if sim >= need && best.is_none_or(|b| sim > b.0) {
                     best = Some((sim, x, y));
@@ -810,10 +865,54 @@ mod tests {
             vec![
                 obs(0, 0, 10_000, ObsKind::Turn, axis(0)),
                 obs(0, 20_000, 28_000, ObsKind::Turn, axis(0)),
-                obs(1, 12_000, 14_000, ObsKind::Pool, hum),
+                obs(1, 12_000, 14_000, ObsKind::Pool, hum.clone()),
             ],
         );
+        // v2: one pooled observation is not enough to join.
+        assert_eq!(l2.resolve(1), 1);
+        l2.step(
+            30_000,
+            60_000,
+            &[(1, 42_000, 44_000)],
+            vec![obs(1, 42_000, 44_000, ObsKind::Pool, hum)],
+        );
         assert_eq!(l2.resolve(1), 0, "the hums are the talker's");
+    }
+
+    #[test]
+    fn a_slot_holding_two_people_does_not_merge_with_one_of_them() {
+        // Slot 0 holds voice A three times and voice B twice: its centroid
+        // leans to A. Slot 1 is A alone. The centroids are close enough to
+        // merge, but two of slot 0's five turns sound nothing like A.
+        let mut l2 = L2::default();
+        let mut a = axis(0);
+        a[1] = 0.3;
+        let a = unit(&widen(&a)).unwrap();
+        let b = axis(2);
+        let turns0 = [a.clone(), a.clone(), a.clone(), b.clone(), b];
+        let mut o: Vec<Observation> = turns0
+            .iter()
+            .enumerate()
+            .map(|(i, v)| {
+                obs(
+                    0,
+                    i as u64 * 5_000,
+                    i as u64 * 5_000 + 4_000,
+                    ObsKind::Turn,
+                    v.clone(),
+                )
+            })
+            .collect();
+        o.push(obs(1, 26_000, 28_000, ObsKind::Turn, a.clone()));
+        o.push(obs(1, 28_000, 29_900, ObsKind::Turn, a));
+        let ev = l2.step(0, 30_000, &[(0, 0, 25_000), (1, 26_000, 30_000)], o);
+        let sim = cos(&l2.speakers[0].sum, &l2.speakers[1].sum);
+        assert!(sim >= MERGE_SIM, "centroids close enough to merge: {sim}");
+        assert!(
+            !ev.iter().any(|e| matches!(e, Event::Merge { .. })),
+            "{ev:?}"
+        );
+        assert_eq!((l2.resolve(0), l2.resolve(1)), (0, 1));
     }
 
     #[test]
@@ -927,6 +1026,8 @@ mod tests {
         slots: Vec<String>,
         segs: Vec<(f64, f64, String)>,
         obs: Vec<(f64, f64, String, f64, u8, Vec<f32>)>,
+        #[serde(default)]
+        bounds: Option<Vec<f64>>,
         events: Vec<serde_json::Value>,
         flags: Vec<serde_json::Value>,
         labels: Vec<(f64, f64, String)>,
@@ -969,8 +1070,20 @@ mod tests {
         let mut l2 = L2::default();
         let (mut events, mut flags) = (Vec::new(), Vec::new());
         let mut next = 0;
-        for c in 0..end.div_ceil(30_000) {
-            let (c0, c1) = (c * 30_000, (c + 1) * 30_000);
+        // The stream's own commit times when the fixture has them (a live
+        // run), else every 30 s; as l2.py, the last ends at the last turn.
+        let mut ends: Vec<u64> = match &f.bounds {
+            Some(b) => b.iter().map(|&t| ms(t)).collect(),
+            None => (1..=end.div_ceil(30_000)).map(|c| c * 30_000).collect(),
+        };
+        if ends.last().is_some_and(|&e| e < end) {
+            ends.push(end);
+        }
+        let mut c0 = 0;
+        for &c1 in &ends {
+            let c0_here = c0;
+            c0 = c1;
+            let c0 = c0_here;
             let act: Vec<(u32, u64, u64)> = segs
                 .iter()
                 .copied()

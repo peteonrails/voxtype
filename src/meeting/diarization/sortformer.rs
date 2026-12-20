@@ -55,7 +55,7 @@ pub const FIFTH_VOICE_NOTICE: &str =
     "More than four remote voices: some speakers may share a label";
 
 /// Version of the [`Snapshot`] format.
-const SNAPSHOT_VERSION: u32 = 2;
+const SNAPSHOT_VERSION: u32 = 3;
 
 /// One speaker's activity, from the stream.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
