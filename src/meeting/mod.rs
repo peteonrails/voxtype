@@ -208,6 +208,10 @@ pub struct MeetingDaemon {
     diarization_notice: Option<String>,
     /// What the diarizer found mid-meeting for the user, not yet collected
     diarization_notes: Vec<String>,
+    /// The diarization backend status last showed
+    reported_backend: Option<String>,
+    /// A change to it not yet collected
+    backend_change: Option<String>,
     engine_name: String,
     event_tx: MeetingEventSender,
     post_processor: Option<PostProcessor>,
@@ -356,6 +360,8 @@ impl MeetingDaemon {
             diarizer,
             diarization_notice,
             diarization_notes: Vec::new(),
+            reported_backend: None,
+            backend_change: None,
             engine_name,
             event_tx,
             post_processor,
@@ -400,6 +406,8 @@ impl MeetingDaemon {
             diarizer,
             diarization_notice: None,
             diarization_notes: Vec::new(),
+            reported_backend: None,
+            backend_change: None,
             engine_name: "test".to_string(),
             event_tx,
             post_processor: None,
@@ -606,6 +614,7 @@ impl MeetingDaemon {
         let started = metadata.started_at;
         let diarization_enabled = self.config.diarization.as_ref().is_some_and(|c| c.enabled);
         let diarization_backend = self.diarization_backend();
+        self.reported_backend = diarization_backend.clone();
         self.current_meeting = Some(MeetingData {
             metadata,
             transcript,
@@ -641,12 +650,47 @@ impl MeetingDaemon {
     pub fn diarization_backend(&self) -> Option<String> {
         let configured = self.config.diarization.as_ref().map(|c| c.backend.clone());
         #[cfg(feature = "native-engine")]
-        if let Some(running) = self.diarizer.as_ref().map(|d| d.describe()) {
-            if running.contains("sortformer") {
+        if self
+            .config
+            .diarization
+            .as_ref()
+            .is_some_and(|c| c.native.sortformer)
+        {
+            if let Some(running) = self.diarizer.as_ref().map(|d| d.describe()) {
                 return Some(running);
             }
         }
         configured
+    }
+
+    /// The diarization backend once it differs from what was last
+    /// reported (a crowded meeting handing its labels to ECAPA), recorded
+    /// in meeting.json too. Collected once.
+    pub fn take_backend_change(&mut self) -> Option<String> {
+        self.backend_change.take()
+    }
+
+    fn note_backend_change(&mut self) {
+        let now = self.diarization_backend();
+        if now == self.reported_backend {
+            return;
+        }
+        self.reported_backend = now.clone();
+        if let (Some(id), Some(backend)) = (self.current_meeting_id(), now.clone()) {
+            let result = self.storage.get_context(&id).and_then(|context| {
+                self.storage.set_context(
+                    &id,
+                    &manifest::MeetingContext {
+                        diarization: Some(backend),
+                        ..context
+                    },
+                )
+            });
+            if let Err(e) = result {
+                tracing::warn!("Failed to record the meeting's diarization backend: {}", e);
+            }
+        }
+        self.backend_change = now;
     }
 
     /// What the diarizer found since the last call for the user to know.
@@ -692,6 +736,7 @@ impl MeetingDaemon {
         self.title_labels = self.labels_for_title(title.as_deref());
         let diarization_enabled = self.config.diarization.as_ref().is_some_and(|c| c.enabled);
         let diarization_backend = self.diarization_backend();
+        self.reported_backend = diarization_backend.clone();
 
         let context = manifest::MeetingContext {
             engine: Some(self.engine_name.clone()),
@@ -1573,6 +1618,7 @@ impl MeetingDaemon {
             if !relabels.is_empty() {
                 self.relabel_lines(relabels, &mut result.segments);
             }
+            self.note_backend_change();
         }
 
         self.label_from_title(&result.segments).await;
@@ -3356,6 +3402,84 @@ mod tests {
                 pair("Remote 1", "Remote 1"),
                 pair("Remote 2", "Remote 2")
             ]
+        );
+    }
+
+    /// Says it is Sortformer until its third chunk, then ECAPA.
+    #[cfg(feature = "native-engine")]
+    struct SwitchesAtThree(AtomicU32);
+
+    #[cfg(feature = "native-engine")]
+    impl diarization::Diarizer for SwitchesAtThree {
+        fn diarize(
+            &self,
+            _samples: &[f32],
+            _source: AudioSource,
+            _chunk_start_ms: u64,
+            segments: &[TranscriptSegment],
+        ) -> Vec<diarization::DiarizedSegment> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            segments
+                .iter()
+                .map(|seg| diarization::DiarizedSegment {
+                    speaker: diarization::SpeakerId::Auto(0),
+                    start_ms: seg.start_ms,
+                    end_ms: seg.end_ms,
+                    text: seg.text.clone(),
+                    confidence: 0.8,
+                })
+                .collect()
+        }
+
+        fn describe(&self) -> String {
+            if self.0.load(Ordering::SeqCst) >= 3 {
+                "ecapa after 5+ voices".to_string()
+            } else {
+                "sortformer".to_string()
+            }
+        }
+
+        fn name(&self) -> &'static str {
+            "switches-at-three"
+        }
+    }
+
+    /// Status and meeting.json follow the diarizer when a crowded meeting
+    /// hands its labels to ECAPA mid-meeting, reported once.
+    #[cfg(feature = "native-engine")]
+    #[tokio::test]
+    async fn a_mid_meeting_diarizer_switch_reaches_status_and_the_record() {
+        let mut h = harness_with(|c| {
+            c.diarization = Some(diarization::DiarizationConfig {
+                backend: "hybrid".to_string(),
+                native: diarization::NativeDiarization {
+                    sortformer: true,
+                    ..Default::default()
+                },
+                ..Default::default()
+            });
+        })
+        .await;
+        h.daemon.diarizer = Some(Box::new(SwitchesAtThree(AtomicU32::new(0))));
+        h.pair(&[], &[(5.0, 7.0)]).await;
+        // The harness started on another diarizer: this one's name is news.
+        assert_eq!(
+            h.daemon.take_backend_change().as_deref(),
+            Some("sortformer")
+        );
+        h.pair(&[], &[(5.0, 7.0)]).await;
+        assert_eq!(h.daemon.take_backend_change(), None);
+        h.pair(&[], &[(5.0, 7.0)]).await;
+        assert_eq!(
+            h.daemon.take_backend_change().as_deref(),
+            Some("ecapa after 5+ voices")
+        );
+        assert_eq!(h.daemon.take_backend_change(), None, "reported once");
+        let id = h.daemon.current_meeting_id().unwrap();
+        let context = h.daemon.storage.get_context(&id).unwrap();
+        assert_eq!(
+            context.diarization.as_deref(),
+            Some("ecapa after 5+ voices")
         );
     }
 

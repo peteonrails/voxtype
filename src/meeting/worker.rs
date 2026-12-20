@@ -65,6 +65,9 @@ pub struct PairOutcome {
     pub loopback_samples: usize,
     /// What the diarizer found for the user, such as a fifth remote voice
     pub diarization_notes: Vec<String>,
+    /// The diarization backend, when it changed (a crowded meeting
+    /// handing its labels to ECAPA)
+    pub diarization_backend: Option<String>,
 }
 
 /// What the event loop reads about the meeting every tick, without waiting
@@ -300,6 +303,7 @@ fn run(
                 mic_samples: 0,
                 loopback_samples: 0,
                 diarization_notes: Vec::new(),
+                diarization_backend: None,
             }
         });
         let mut outcome = outcome;
@@ -340,6 +344,7 @@ fn process(shared: &Shared, runtime: &tokio::runtime::Runtime, pair: Pair) -> Pa
             mic_samples: 0,
             loopback_samples: 0,
             diarization_notes: Vec::new(),
+            diarization_backend: None,
         };
     };
     let error = runtime.block_on(daemon.process_pair(mic, loopback));
@@ -352,6 +357,7 @@ fn process(shared: &Shared, runtime: &tokio::runtime::Runtime, pair: Pair) -> Pa
         mic_samples: 0,
         loopback_samples: 0,
         diarization_notes: daemon.take_diarization_notes(),
+        diarization_backend: daemon.take_backend_change(),
     };
     *lock_status(&shared.status) = Status::of(daemon);
     outcome
@@ -375,6 +381,7 @@ fn drain_unprocessed(
             mic_samples: pair.mic.len(),
             loopback_samples: pair.loopback.len(),
             diarization_notes: Vec::new(),
+            diarization_backend: None,
         }));
         shared.pending.send_modify(|n| *n = n.saturating_sub(1));
     }

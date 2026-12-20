@@ -9,6 +9,9 @@
 //! - **Hybrid**: the track splits you from them, ML clustering splits the
 //!   remote side into Remote 1, Remote 2, ...
 
+/// Crowded meetings: a fixed-ECAPA shadow that takes over from L2.
+#[cfg(feature = "native-engine")]
+pub mod crowd;
 pub mod embedder;
 pub mod hybrid;
 /// ECAPA slot identity over Sortformer's slots.
@@ -337,14 +340,30 @@ fn load_sortformer(
     // to the transcriber.
     let stream = sortformer::NativeStream::open(&path, voxasr::device::Choice::Cpu, 4)?;
     match speaker_embedder(config) {
-        Ok(embedder) => Ok((
-            Box::new(sortformer::SortformerDiarizer::with_identity(
+        Ok(embedder) => {
+            let l2 = Box::new(sortformer::SortformerDiarizer::with_identity(
                 Box::new(stream),
                 embedder,
                 config.native.retain_audio,
-            )),
-            None,
-        )),
+            ));
+            // Fixed ECAPA as a shadow, for meetings with more voices than
+            // Sortformer has slots.
+            match speaker_embedder(config) {
+                Ok(e) => Ok((
+                    Box::new(crowd::CrowdPolicy::new(
+                        l2,
+                        Box::new(ml::MlDiarizer::with_embedder(config, e)),
+                    )),
+                    None,
+                )),
+                Err(reason) => {
+                    tracing::warn!(
+                        "No ECAPA shadow for crowded meetings ({reason}); Sortformer labels them alone"
+                    );
+                    Ok((l2, None))
+                }
+            }
+        }
         Err(reason) => {
             let notice = format!(
                 "Sortformer runs without telling its speaker slots apart by voice: {}",

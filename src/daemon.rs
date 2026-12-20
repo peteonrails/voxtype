@@ -5554,6 +5554,13 @@ impl Daemon {
         if let Some(ref error) = outcome.error {
             self.notify_meeting_error(error).await;
         }
+        if let Some(ref backend) = outcome.diarization_backend {
+            tracing::info!("Meeting diarization is now {}", backend);
+            self.meeting_hud.diarization.backend = Some(backend.clone());
+            if let Some(ref hub) = self.meeting_event_hub {
+                hub.update_snapshot(&self.meeting_hud);
+            }
+        }
         for note in &outcome.diarization_notes {
             if self.meeting_notices_shown.insert(note.clone()) {
                 send_notification_with_lifetime(
