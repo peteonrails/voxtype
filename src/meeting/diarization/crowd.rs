@@ -742,8 +742,8 @@ mod tests {
     }
 
     /// diar-eval's v3 switch times (`out/l2/trigger/v3-table.md`) on the
-    /// live L2-plus-shadow dumps of the 31 public files; the rest never
-    /// switch.
+    /// live L2-plus-shadow dumps of the 31 public files and the eight
+    /// private calls (read in place, never copied); the rest never switch.
     const V3_SWITCHES: &[(&str, u64)] = &[
         ("wwzsk", 440),
         ("wwvcs", 758),
@@ -756,6 +756,8 @@ mod tests {
         ("xtzoq", 173),
         ("gtnjb", 202),
         ("qeejz", 217),
+        ("six1117", 229),
+        ("five1118", 571),
     ];
 
     /// `VOXTYPE_CROWD_REPLAY=<dir>`: the live dumps (one JSONL per file:
