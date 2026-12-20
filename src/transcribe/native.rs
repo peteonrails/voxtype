@@ -22,7 +22,7 @@
 
 use super::lines::{lines_from_words, TimedWord};
 use super::{RuntimeMetadata, TimedSegment, Transcriber};
-use crate::config::{Config, GpuRelease, InferenceConfig, ParakeetConfig};
+use crate::config::{Config, GgufConfig, GpuRelease, InferenceConfig, ParakeetConfig};
 use crate::error::TranscribeError;
 use std::collections::HashMap;
 use std::path::Path;
@@ -31,7 +31,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, Weak};
 use std::time::{Duration, Instant};
 use voxasr::device::{Choice, Selected};
 
-/// Parakeet models are fixed at 16 kHz mono.
+/// The models this engine runs are fixed at 16 kHz mono.
 const SAMPLE_RATE: usize = 16_000;
 /// What `prepare()` sizes a session's arenas for, while the user speaks.
 /// Longer clips re-plan once, then keep the larger arenas.
@@ -258,6 +258,10 @@ struct Inner {
     /// Display name, e.g. "Parakeet".
     name: &'static str,
     path: String,
+    /// The language of models conditioned on one (Nemotron ASR's prompt,
+    /// SenseVoice's language query); `None` is automatic. Other models
+    /// ignore it.
+    language: Option<String>,
     choice: Choice,
     threads: usize,
     release: GpuRelease,
@@ -320,6 +324,7 @@ impl NativeTranscriber {
         let inner = Inner {
             name: "Parakeet",
             path,
+            language: None,
             choice: device_choice(&config.gguf_backend, inference),
             threads,
             release: gpu_release(inference),
@@ -333,6 +338,75 @@ impl NativeTranscriber {
         // Load now, like the other engines: a bad file fails at startup
         // rather than mid-recording.
         this.inner.ensure_loaded(&mut lock(&this.inner.state))?;
+        Ok(this)
+    }
+
+    /// A `[gguf]` model of an architecture the engine has (see
+    /// [`transcribes`]): GigaAM RNN-T, Nemotron ASR or SenseVoice. The GGUF
+    /// worker takes every other file.
+    pub fn gguf(config: &GgufConfig, inference: &InferenceConfig) -> Result<Self, TranscribeError> {
+        if config.streaming {
+            return Err(TranscribeError::ConfigError(
+                "[gguf] streaming = true is not implemented; these checkpoints run offline only. \
+                 Set streaming = false or keep the existing engine. Config unchanged."
+                    .to_string(),
+            ));
+        }
+        let path = resolve_model(&config.model)?;
+        let info = voxasr::Runtime::inspect(&path).map_err(|e| {
+            TranscribeError::InitFailed(format!("Cannot read {path} as a GGUF model: {e}"))
+        })?;
+        if info.architecture != config.architecture {
+            return Err(TranscribeError::InitFailed(format!(
+                "{path} is a '{}' GGUF, not the configured '{}' architecture",
+                info.architecture, config.architecture
+            )));
+        }
+        if !info.transcribes() {
+            return Err(TranscribeError::InitFailed(format!(
+                "{path}: the native engine has no '{}' {} model",
+                info.architecture, info.head
+            )));
+        }
+        let language = match config.language.trim() {
+            "" | "auto" => None,
+            value => Some(value.to_string()),
+        };
+        let threads = inference.threads.or(config.threads).unwrap_or(0);
+        let inner = Inner {
+            name: match info.architecture.as_str() {
+                "gigaam" => "GigaAM",
+                "parakeet" => "Nemotron",
+                "sensevoice" => "SenseVoice",
+                _ => "GGUF",
+            },
+            path,
+            language,
+            choice: device_choice(&config.gguf_backend, inference),
+            threads,
+            release: gpu_release(inference),
+            idle: Duration::from_secs(inference.gpu_idle_secs.max(1)),
+            // The GGUF worker sends the whole clip through these models.
+            max_window: 0,
+            window_overlap: 0,
+            runtime: registry().runtime(threads)?,
+            state: Mutex::new(State::default()),
+        };
+        let this = Self::start(inner, true);
+        {
+            // Load now and try the language, so a bad file or an unknown
+            // language fails at startup rather than mid-recording.
+            let mut state = lock(&this.inner.state);
+            this.inner.ensure_loaded(&mut state)?;
+            let loaded = state.loaded.as_mut().expect("loaded above");
+            let session = this.inner.new_session(&loaded.model).map_err(|e| match e {
+                voxasr::Error::Model(m) => {
+                    TranscribeError::ConfigError(format!("[gguf] language: {m}"))
+                }
+                e => TranscribeError::InitFailed(format!("native engine session: {e}")),
+            })?;
+            loaded.sessions.push(session);
+        }
         Ok(this)
     }
 
@@ -380,6 +454,13 @@ fn spawn_reaper(inner: Weak<Inner>, stop: Arc<Stop>) {
 }
 
 impl Inner {
+    /// A new session on `model`, with this transcriber's language prompt.
+    fn new_session(&self, model: &Arc<voxasr::Model>) -> Result<voxasr::Session, voxasr::Error> {
+        let mut session = model.session()?;
+        session.set_language(self.language.as_deref())?;
+        Ok(session)
+    }
+
     /// Drop a CPU model loaded only because of a quarantine that has ended,
     /// so the next load goes back to the GPU. Checked at `prepare()` only:
     /// it reads the strike record.
@@ -524,7 +605,7 @@ impl Inner {
                 let _phase = gpu
                     .as_deref()
                     .map(|g| crate::gpu_quarantine::phase(ENGINE, g, "prepare"));
-                loaded.model.session().map_err(|e| {
+                self.new_session(&loaded.model).map_err(|e| {
                     TranscribeError::InferenceFailed(format!("native engine session: {e}"))
                 })?
             }
@@ -728,7 +809,7 @@ impl Transcriber for NativeTranscriber {
             .gpu
             .as_deref()
             .map(|g| crate::gpu_quarantine::phase(ENGINE, g, "prepare"));
-        let session = loaded.model.session().and_then(|mut s| {
+        let session = inner.new_session(&loaded.model).and_then(|mut s| {
             s.prepare(PREPARE_SECS)?;
             Ok(s)
         });
@@ -759,6 +840,16 @@ fn lines(text: &str, words: &[TimedWord], duration_secs: f32) -> Vec<TimedSegmen
         start_secs: 0.0,
         end_secs: duration_secs,
     }]
+}
+
+/// Whether the native engine transcribes `model` (a `[gguf]` model name or
+/// path): its architecture and head are ones voxasr has. An unreadable file
+/// is not, so it goes where it went before, the GGUF worker.
+pub(crate) fn transcribes(model: &str) -> bool {
+    resolve_model(model)
+        .ok()
+        .and_then(|path| voxasr::Runtime::inspect(&path).ok())
+        .is_some_and(|info| info.transcribes())
 }
 
 fn resolve_model(model: &str) -> Result<String, TranscribeError> {
@@ -874,6 +965,24 @@ mod tests {
         assert!(err
             .to_string()
             .contains("/nonexistent/voxtype/parakeet.gguf"));
+    }
+
+    #[test]
+    fn gguf_streaming_is_a_config_error() {
+        let cfg = GgufConfig {
+            model: "/nonexistent/x.gguf".into(),
+            streaming: true,
+            ..Default::default()
+        };
+        let err = NativeTranscriber::gguf(&cfg, &InferenceConfig::default())
+            .err()
+            .unwrap();
+        assert!(matches!(err, TranscribeError::ConfigError(_)), "{err}");
+    }
+
+    #[test]
+    fn unreadable_gguf_models_stay_with_the_worker() {
+        assert!(!transcribes("/nonexistent/voxtype/gigaam.gguf"));
     }
 
     #[test]

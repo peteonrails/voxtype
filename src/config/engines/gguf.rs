@@ -18,6 +18,17 @@ pub struct GgufConfig {
     pub on_demand_loading: bool,
     #[serde(default)]
     pub streaming: bool,
+    /// Hidden: which implementation runs the model, "native" (voxtype's own
+    /// engine, in process, for the architectures it has: GigaAM,
+    /// Nemotron ASR and SenseVoice) or "legacy" (the GGUF worker). Unset means legacy, and
+    /// other architectures always use the worker. `VOXTYPE_RUNTIME`
+    /// overrides it.
+    #[serde(
+        default,
+        deserialize_with = "crate::config::inference::lenient_runtime",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub runtime: Option<crate::config::EngineRuntime>,
 }
 
 fn default_language() -> String {
@@ -38,6 +49,7 @@ impl Default for GgufConfig {
             threads: None,
             on_demand_loading: false,
             streaming: false,
+            runtime: None,
         }
     }
 }
