@@ -238,6 +238,16 @@ pub struct WhisperConfig {
     /// Used when mode = "cli"
     #[serde(default)]
     pub whisper_cli_path: Option<String>,
+
+    /// Hidden: which implementation runs local Whisper models, "native"
+    /// (voxtype's own engine, in process) or "legacy" (whisper.cpp through
+    /// whisper-rs). Unset means legacy. `VOXTYPE_RUNTIME` overrides it.
+    #[serde(
+        default,
+        deserialize_with = "crate::config::inference::lenient_runtime",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub runtime: Option<crate::config::EngineRuntime>,
 }
 
 impl WhisperConfig {
@@ -306,6 +316,7 @@ impl Default for WhisperConfig {
             remote_timeout_secs: None,
             remote_send_auto_language: false,
             whisper_cli_path: None,
+            runtime: None,
         }
     }
 }

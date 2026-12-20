@@ -156,13 +156,10 @@ impl ModelManager {
         let mut config = self.config.clone();
         config.model = model.to_string();
 
-        let engine = transcribe::whisper::WhisperTranscriber::new(&config)?;
-        let transcriber =
-            transcribe::guarded::Guarded::new("Whisper", Box::new(engine), move || {
-                Ok(Box::new(transcribe::whisper::WhisperTranscriber::new(
-                    &config,
-                )?))
-            });
+        let engine = transcribe::local_whisper(&config, None)?;
+        let transcriber = transcribe::guarded::Guarded::new("Whisper", engine, move || {
+            transcribe::local_whisper(&config, None)
+        });
         let is_primary = model == self.config.model;
 
         self.loaded_models.insert(

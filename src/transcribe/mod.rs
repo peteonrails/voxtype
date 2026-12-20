@@ -271,7 +271,7 @@ fn create_engine(config: &Config) -> Result<Box<dyn Transcriber>, TranscribeErro
     crate::model_selection::validate_config_backend(config).map_err(TranscribeError::InitFailed)?;
     match config.engine {
         TranscriptionEngine::Whisper => {
-            let transcriber = create_whisper_transcriber(&config.whisper)?;
+            let transcriber = create_transcriber_with_inference(&config.whisper, None, Some(&config.inference))?;
             if config.whisper.streaming {
                 if config.whisper.effective_mode() != WhisperMode::Local {
                     tracing::warn!(
@@ -573,6 +573,43 @@ pub fn create_transcriber_with_config_path(
     config: &WhisperConfig,
     config_path: Option<std::path::PathBuf>,
 ) -> Result<Box<dyn Transcriber>, TranscribeError> {
+    create_transcriber_with_inference(config, config_path, None)
+}
+
+/// A local Whisper engine: voxtype's own (`[whisper] runtime = "native"` or
+/// `VOXTYPE_RUNTIME=native`) when it honours every setting in `config`,
+/// else whisper.cpp through whisper-rs. `inference` gives the native
+/// engine its device and GPU policy (defaults when `None`).
+pub(crate) fn local_whisper(
+    config: &WhisperConfig,
+    inference: Option<&crate::config::InferenceConfig>,
+) -> Result<Box<dyn Transcriber>, TranscribeError> {
+    #[cfg(feature = "native-engine")]
+    if crate::config::EngineRuntime::effective(config.runtime)
+        == crate::config::EngineRuntime::Native
+    {
+        match native::NativeWhisper::unsupported(config) {
+            None => {
+                let defaults = crate::config::InferenceConfig::default();
+                tracing::info!("Using the native engine for Whisper");
+                return Ok(Box::new(native::NativeWhisper::new(
+                    config,
+                    inference.unwrap_or(&defaults),
+                )?));
+            }
+            Some(why) => tracing::info!("Whisper stays on whisper.cpp: {why}"),
+        }
+    }
+    #[cfg(not(feature = "native-engine"))]
+    let _ = inference;
+    Ok(Box::new(whisper::WhisperTranscriber::new(config)?))
+}
+
+fn create_transcriber_with_inference(
+    config: &WhisperConfig,
+    config_path: Option<std::path::PathBuf>,
+    inference: Option<&crate::config::InferenceConfig>,
+) -> Result<Box<dyn Transcriber>, TranscribeError> {
     // Apply GPU selection from VOXTYPE_VULKAN_DEVICE environment variable
     // This sets VK_LOADER_DRIVERS_SELECT to filter Vulkan drivers
     if let Some(vendor) = gpu::apply_gpu_selection() {
@@ -612,7 +649,7 @@ pub fn create_transcriber_with_config_path(
                 )?))
             } else {
                 tracing::info!("Using local whisper transcription mode");
-                Ok(Box::new(whisper::WhisperTranscriber::new(config)?))
+                local_whisper(config, inference)
             }
         }
         WhisperMode::Remote => {

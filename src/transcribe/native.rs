@@ -22,8 +22,11 @@
 
 use super::cohere_chunking::CohereChunking;
 use super::lines::{lines_from_words, TimedWord};
+use super::whisper::{DecodeSpec, RawSegment, WhisperBackend, WhisperFlow};
 use super::{RuntimeMetadata, TimedSegment, Transcriber};
-use crate::config::{CohereConfig, Config, GpuRelease, InferenceConfig, ParakeetConfig};
+use crate::config::{
+    CohereConfig, Config, GpuRelease, InferenceConfig, ParakeetConfig, WhisperConfig,
+};
 use crate::error::TranscribeError;
 use std::collections::HashMap;
 use std::path::Path;
@@ -239,6 +242,9 @@ fn on_battery(power_supply: &Path) -> bool {
 struct Loaded {
     // Sessions first: they hold device buffers that must go before the model.
     sessions: Vec<voxasr::Session>,
+    /// Whisper models' sessions (whisper.cpp's state: buffers and decoding
+    /// state that carries over between calls).
+    whisper_sessions: Vec<voxasr::WhisperSession>,
     model: Arc<voxasr::Model>,
     /// For breadcrumbs: "vulkan:0 (AMD Radeon ...)", `None` on the CPU.
     gpu: Option<String>,
@@ -518,6 +524,7 @@ impl Inner {
         };
         state.loaded = Some(Loaded {
             sessions: Vec::new(),
+            whisper_sessions: Vec::new(),
             model,
             gpu,
         });
@@ -809,6 +816,317 @@ impl Transcriber for NativeTranscriber {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Whisper
+
+/// Whisper from whisper.cpp's ggml `.bin` files on the engine, decoded as
+/// whisper.cpp's `whisper_full` decodes (the engine translates it), with
+/// voxtype's Whisper settings applied by the same [`WhisperFlow`] the
+/// whisper-rs path uses.
+pub struct NativeWhisper {
+    flow: WhisperFlow,
+    inner: Arc<Inner>,
+    reaper: Option<Arc<Stop>>,
+}
+
+impl Drop for NativeWhisper {
+    fn drop(&mut self) {
+        if let Some(stop) = &self.reaper {
+            *lock(&stop.stopped) = true;
+            stop.wake.notify_all();
+        }
+    }
+}
+
+/// Weight types the engine reads from a ggml `.bin` (F32, F16, Q8_0);
+/// whisper.cpp's other quantizations stay on whisper.cpp.
+const NATIVE_WHISPER_FTYPES: [i32; 3] = [0, 1, 7];
+
+impl NativeWhisper {
+    /// Why this configuration has to stay on whisper.cpp, if it does: the
+    /// engine honours every setting voxtype's whisper-rs path does except
+    /// these.
+    pub fn unsupported(config: &WhisperConfig) -> Option<String> {
+        if config.flash_attention {
+            return Some("flash_attention = true is a whisper.cpp kernel option".into());
+        }
+        if config.gpu_device.is_some() {
+            return Some(
+                "gpu_device counts whisper.cpp's devices; set [inference] device = \"vulkan:N\" \
+                 for the native engine"
+                    .into(),
+            );
+        }
+        let path = match super::whisper::resolve_model_path_in(&Config::models_dir(), &config.model)
+        {
+            Ok(p) => p,
+            // Loading reports a missing model with the usual message.
+            Err(_) => return None,
+        };
+        let mut head = [0u8; 48];
+        let read = std::fs::File::open(&path)
+            .and_then(|mut f| std::io::Read::read_exact(&mut f, &mut head));
+        if read.is_err() || &head[..4] != b"lmgg" {
+            return Some(format!(
+                "{} is not a whisper.cpp ggml model",
+                path.display()
+            ));
+        }
+        let ftype = i32::from_le_bytes([head[44], head[45], head[46], head[47]]) % 1000;
+        if !NATIVE_WHISPER_FTYPES.contains(&ftype) {
+            return Some(format!(
+                "{} uses weight type {ftype}; the native engine reads F32, F16 and Q8_0",
+                path.display()
+            ));
+        }
+        None
+    }
+
+    pub fn new(
+        config: &WhisperConfig,
+        inference: &InferenceConfig,
+    ) -> Result<Self, TranscribeError> {
+        let path = super::whisper::resolve_model_path_in(&Config::models_dir(), &config.model)?;
+        let path = path.to_string_lossy().into_owned();
+        // whisper-rs's default: at most 4 threads.
+        let threads = inference
+            .threads
+            .or(config.threads)
+            .unwrap_or_else(|| num_cpus::get().min(4));
+        let inner = Arc::new(Inner {
+            name: "Whisper",
+            path,
+            choice: device_choice("auto", inference),
+            threads,
+            release: gpu_release(inference),
+            idle: Duration::from_secs(inference.gpu_idle_secs.max(1)),
+            max_window: 0,
+            window_overlap: 0,
+            chunking: None,
+            language: None,
+            runtime: registry().runtime(threads)?,
+            state: Mutex::new(State::default()),
+        });
+        let reaper = (inner.release == GpuRelease::Idle).then(|| {
+            let stop = Arc::new(Stop::default());
+            spawn_reaper(Arc::downgrade(&inner), stop.clone());
+            stop
+        });
+        let this = Self {
+            flow: WhisperFlow::new(config, threads),
+            inner,
+            reaper,
+        };
+        {
+            let mut state = lock(&this.inner.state);
+            this.inner.ensure_loaded(&mut state)?;
+            let loaded = state.loaded.as_ref().expect("loaded above");
+            if !loaded.model.is_whisper() {
+                return Err(TranscribeError::InitFailed(format!(
+                    "{} is not a Whisper model",
+                    this.inner.path
+                )));
+            }
+        }
+        Ok(this)
+    }
+
+    /// Run `f` on a session; on a lost GPU, record a strike, reload on the
+    /// CPU and run it once more there.
+    fn with_session<R>(
+        &self,
+        f: impl Fn(&mut voxasr::WhisperSession) -> Result<R, voxasr::Error>,
+    ) -> Result<R, TranscribeError> {
+        match self.with_session_once(&f) {
+            Err(Lost { device, error }) => {
+                self.inner.device_lost(&device, &error);
+                self.with_session_once(&f).map_err(|l| {
+                    TranscribeError::InferenceFailed(format!(
+                        "native engine: Whisper failed on the CPU after losing the GPU: {}",
+                        l.error
+                    ))
+                })?
+            }
+            Ok(r) => r,
+        }
+    }
+
+    fn with_session_once<R>(
+        &self,
+        f: &impl Fn(&mut voxasr::WhisperSession) -> Result<R, voxasr::Error>,
+    ) -> Result<Result<R, TranscribeError>, Lost> {
+        let (mut session, gpu) = match self.checkout() {
+            Ok(s) => s,
+            Err(e) => return Ok(Err(e)),
+        };
+        let result = {
+            let _phase = gpu
+                .as_deref()
+                .map(|g| crate::gpu_quarantine::phase(ENGINE, g, "transcribe"));
+            f(&mut session)
+        };
+        match result {
+            Ok(r) => {
+                self.checkin(session);
+                Ok(Ok(r))
+            }
+            Err(e) if e.device_lost() => {
+                drop(session);
+                Err(Lost {
+                    device: gpu.unwrap_or_else(|| "cpu".into()),
+                    error: e,
+                })
+            }
+            // The session's state is suspect after a failure: drop it.
+            Err(e) => Ok(Err(TranscribeError::InferenceFailed(format!(
+                "native engine: {e}"
+            )))),
+        }
+    }
+
+    fn checkout(&self) -> Result<(voxasr::WhisperSession, Option<String>), TranscribeError> {
+        let inner = &self.inner;
+        let mut state = lock(&inner.state);
+        inner.ensure_loaded(&mut state)?;
+        state.last_use = Some(Instant::now());
+        let loaded = state.loaded.as_mut().expect("loaded above");
+        let gpu = loaded.gpu.clone();
+        let session = match loaded.whisper_sessions.pop() {
+            Some(s) => s,
+            None => {
+                let _phase = gpu
+                    .as_deref()
+                    .map(|g| crate::gpu_quarantine::phase(ENGINE, g, "prepare"));
+                loaded.model.whisper_session().map_err(|e| {
+                    TranscribeError::InferenceFailed(format!("native engine session: {e}"))
+                })?
+            }
+        };
+        Ok((session, gpu))
+    }
+
+    fn checkin(&self, session: voxasr::WhisperSession) {
+        let mut state = lock(&self.inner.state);
+        state.last_use = Some(Instant::now());
+        if let Some(loaded) = state.loaded.as_mut() {
+            if Arc::ptr_eq(&loaded.model, session.model())
+                && loaded.whisper_sessions.len() < POOL_CAP
+            {
+                loaded.whisper_sessions.push(session);
+                return;
+            }
+        }
+        drop(state);
+        drop(session);
+    }
+}
+
+impl WhisperBackend for NativeWhisper {
+    fn full(&self, samples: &[f32], spec: &DecodeSpec) -> Result<Vec<RawSegment>, TranscribeError> {
+        use voxasr::whisper_decode::Params;
+        let mut p = if spec.beam {
+            Params::beam(5)
+        } else {
+            Params::greedy(1)
+        };
+        p.language = spec.language.clone();
+        p.translate = spec.translate;
+        p.suppress_blank = true;
+        p.suppress_nst = true;
+        p.no_context = true;
+        p.initial_prompt = spec.initial_prompt.as_ref().map(|s| s.as_bytes().to_vec());
+        p.single_segment = spec.single_segment;
+        if let Some(ctx) = spec.audio_ctx {
+            p.audio_ctx = ctx;
+        }
+        let out = self.with_session(|s| s.full(samples, &p))?;
+        let mut segments = Vec::with_capacity(out.segments.len());
+        for seg in out.segments {
+            // whisper-rs's `to_str` fails on bytes that are not UTF-8.
+            let text = String::from_utf8(seg.text).map_err(|e| {
+                TranscribeError::InferenceFailed(format!("Invalid UTF-8 in a segment: {e}"))
+            })?;
+            segments.push(RawSegment {
+                start_cs: seg.t0,
+                end_cs: seg.t1,
+                text,
+            });
+        }
+        Ok(segments)
+    }
+
+    fn lang_detect(
+        &self,
+        samples: &[f32],
+        _threads: usize,
+    ) -> Result<(i32, Vec<f32>), TranscribeError> {
+        let (id, probs) = self.with_session(|s| s.lang_detect(samples))?;
+        Ok((id as i32, probs))
+    }
+
+    fn lang_id(&self, code: &str) -> Option<i32> {
+        voxasr::whisper::lang_id(code).map(|i| i as i32)
+    }
+
+    fn lang_str(&self, id: i32) -> Option<&'static str> {
+        usize::try_from(id).ok().and_then(voxasr::whisper::lang_str)
+    }
+}
+
+impl Transcriber for NativeWhisper {
+    /// Reload a released or lost model and have a session's buffers
+    /// allocated while the user speaks.
+    fn prepare(&self) {
+        let inner = &self.inner;
+        let mut state = lock(&inner.state);
+        inner.end_quarantine(&mut state);
+        if let Err(e) = inner.ensure_loaded(&mut state) {
+            tracing::warn!("Whisper prepare: {e}");
+            return;
+        }
+        state.last_use = Some(Instant::now());
+        let loaded = state.loaded.as_mut().expect("loaded above");
+        if !loaded.whisper_sessions.is_empty() {
+            return;
+        }
+        let _phase = loaded
+            .gpu
+            .as_deref()
+            .map(|g| crate::gpu_quarantine::phase(ENGINE, g, "prepare"));
+        match loaded.model.whisper_session().and_then(|mut s| {
+            s.prepare()?;
+            Ok(s)
+        }) {
+            Ok(s) => loaded.whisper_sessions.push(s),
+            Err(e) => tracing::warn!("Whisper prepare: {e}"),
+        }
+    }
+
+    fn set_vocabulary(&self, terms: &[String]) {
+        self.flow.set_vocabulary(terms);
+    }
+
+    fn transcribe(&self, samples: &[f32]) -> Result<String, TranscribeError> {
+        let r = self.flow.transcribe(self, samples);
+        self.inner.after_call();
+        r
+    }
+
+    fn transcribe_timed(&self, samples: &[f32]) -> Result<Vec<TimedSegment>, TranscribeError> {
+        let r = self.flow.transcribe_timed(self, samples);
+        self.inner.after_call();
+        r
+    }
+
+    fn last_detected_language(&self) -> Option<String> {
+        self.flow.last_detected_language()
+    }
+
+    fn runtime_metadata(&self) -> RuntimeMetadata {
+        lock(&self.inner.state).metadata.clone()
+    }
+}
+
 /// Meeting lines: by the word rules when there are words, else the text as
 /// one line over the clip.
 fn lines(text: &str, words: &[TimedWord], duration_secs: f32) -> Vec<TimedSegment> {
@@ -961,6 +1279,39 @@ mod tests {
             .err()
             .unwrap();
         assert!(matches!(err, TranscribeError::ModelNotFound(_)), "{err}");
+    }
+
+    #[test]
+    fn whisper_settings_the_engine_lacks_stay_on_whisper_cpp() {
+        let flash = WhisperConfig {
+            flash_attention: true,
+            ..Default::default()
+        };
+        assert!(NativeWhisper::unsupported(&flash)
+            .unwrap()
+            .contains("flash_attention"));
+        let device = WhisperConfig {
+            gpu_device: Some(1),
+            ..Default::default()
+        };
+        assert!(NativeWhisper::unsupported(&device)
+            .unwrap()
+            .contains("gpu_device"));
+        // A quantization the engine does not read.
+        let t = tempfile::tempdir().unwrap();
+        let path = t.path().join("ggml-q5.bin");
+        let mut head = b"lmgg".to_vec();
+        for v in [51864i32, 1500, 384, 6, 4, 448, 384, 6, 4, 80, 1008] {
+            head.extend_from_slice(&v.to_le_bytes());
+        }
+        std::fs::write(&path, &head).unwrap();
+        let q5 = WhisperConfig {
+            model: path.to_string_lossy().into_owned(),
+            ..Default::default()
+        };
+        assert!(NativeWhisper::unsupported(&q5)
+            .unwrap()
+            .contains("weight type 8"));
     }
 
     #[test]
