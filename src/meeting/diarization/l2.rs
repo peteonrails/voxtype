@@ -62,11 +62,8 @@ pub const RETRO_MS: u64 = 120_000;
 
 const SAMPLES_PER_MS: u64 = 16;
 
-/// A speaker embedding model (ECAPA-TDNN): one vector for a clip of 16 kHz
-/// mono audio. Scale does not matter; L2 normalises.
-pub trait SpeakerEmbedder: Send {
-    fn embed(&mut self, pcm: &[f32]) -> Result<Vec<f32>, String>;
-}
+/// Embeddings come from here; scale does not matter, L2 normalises.
+pub use super::embedder::SpeakerEmbedder;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ObsKind {
@@ -250,6 +247,13 @@ impl L2 {
                     .collect()
             })
             .unwrap_or_default()
+    }
+
+    /// Drop pending pooled fragments: raw audio, kept out of a snapshot
+    /// when the meeting does not keep its audio. At most 2 s per slot is
+    /// lost if the meeting resumes from it.
+    pub fn forget_audio(&mut self) {
+        self.pools.clear();
     }
 
     /// Whether any slot has raised the fifth-voice flag.
@@ -934,7 +938,10 @@ mod tests {
 
     /// Run a fixture through `step` in 30 s chunks; return events, flags
     /// and the relabelled segments, as l2.py writes them.
-    fn replay(f: &Fixture) -> (Vec<String>, Vec<String>, Vec<(u64, u64, usize)>) {
+    /// Events, fifth-voice flags and relabelled segments.
+    type Replayed = (Vec<String>, Vec<String>, Vec<(u64, u64, usize)>);
+
+    fn replay(f: &Fixture) -> Replayed {
         let slot = |n: &str| f.slots.iter().position(|s| s == n).expect("slot") as u32;
         let segs: Vec<(u32, u64, u64)> = f
             .segs

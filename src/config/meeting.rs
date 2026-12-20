@@ -319,6 +319,31 @@ pub struct MeetingDiarizationConfig {
     /// RMS floor for treating a sub-window as silence
     #[serde(default = "default_vad_rms_floor")]
     pub vad_rms_floor: f32,
+
+    // Hidden while voxtype's own engine is private: read only by builds
+    // with the native-engine feature.
+    /// Hidden: "sortformer" segments the remote side with Sortformer, with
+    /// ECAPA deciding who each of its slots is. Unset: ECAPA clustering.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote: Option<String>,
+
+    /// Hidden: which implementation runs the ECAPA embedder, "native" or
+    /// "legacy" (ONNX Runtime). `VOXTYPE_RUNTIME` overrides it.
+    #[serde(
+        default,
+        deserialize_with = "super::inference::lenient_runtime",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub runtime: Option<super::EngineRuntime>,
+
+    /// Hidden: the Sortformer GGUF (default: in the models directory).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote_model: Option<String>,
+
+    /// Hidden: the ECAPA GGUF for the native embedder (default: in the
+    /// models directory).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub embedder_model: Option<String>,
 }
 
 fn default_diarization_backend() -> String {
@@ -384,6 +409,10 @@ impl Default for MeetingDiarizationConfig {
             vad_window_secs: default_vad_window_secs(),
             vad_hop_secs: default_vad_hop_secs(),
             vad_rms_floor: default_vad_rms_floor(),
+            remote: None,
+            runtime: None,
+            remote_model: None,
+            embedder_model: None,
         }
     }
 }

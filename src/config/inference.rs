@@ -28,12 +28,13 @@ impl GpuRelease {
 /// Which implementation runs a model family: voxtype's own engine or the one
 /// it used before. A hidden per-family setting (`[parakeet] runtime`), with
 /// `VOXTYPE_RUNTIME` over it; the family is still chosen by `engine`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum EngineRuntime {
     /// voxtype's own engine, in process.
     Native,
     /// The engine the family used before (ONNX Runtime or the GGUF worker).
+    #[default]
     Legacy,
 }
 

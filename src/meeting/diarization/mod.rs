@@ -9,6 +9,7 @@
 //! - **Hybrid**: the track splits you from them, ML clustering splits the
 //!   remote side into Remote 1, Remote 2, ...
 
+pub mod embedder;
 pub mod hybrid;
 /// ECAPA slot identity over Sortformer's slots.
 #[cfg(feature = "native-engine")]
@@ -155,6 +156,19 @@ pub trait Diarizer: Send + Sync {
         Vec::new()
     }
 
+    /// Lines already diarized whose speaker the backend now knows better,
+    /// as `(segment id, speaker)`, collected once. The meeting leaves lines
+    /// that were moved to a speaker by hand alone.
+    fn take_line_relabels(&self) -> Vec<(u32, SpeakerId)> {
+        Vec::new()
+    }
+
+    /// Something the user should know about the speaker labels, such as
+    /// more voices than the backend can tell apart, collected once.
+    fn take_notice(&self) -> Option<String> {
+        None
+    }
+
     /// The backend's speaker state (who it has heard, and the names it has
     /// given them) as an opaque blob, so a meeting interrupted by a crash
     /// can carry on with the same speaker labels. `None` when the backend
@@ -179,6 +193,12 @@ pub trait Diarizer: Send + Sync {
     /// across chunk boundaries should stop doing so over the gap.
     fn note_gap(&self, ms: u64) {
         let _ = ms;
+    }
+
+    /// What is actually running, for status and the meeting's record: the
+    /// name, or more when the backend wraps another.
+    fn describe(&self) -> String {
+        self.name().to_string()
     }
 
     /// Get the backend name
@@ -209,6 +229,36 @@ pub struct DiarizationConfig {
     pub vad_hop_secs: f32,
     /// RMS floor below which a sub-window is treated as silence
     pub vad_rms_floor: f32,
+    /// Settings for voxtype's own engine; ignored without it
+    pub native: NativeDiarization,
+}
+
+/// Diarization on voxtype's own engine (`native-engine` builds only).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct NativeDiarization {
+    /// Segment the remote side with Sortformer
+    pub sortformer: bool,
+    /// Which implementation runs the ECAPA embedder
+    pub runtime: crate::config::EngineRuntime,
+    /// The Sortformer GGUF, when not the default
+    pub sortformer_model: Option<String>,
+    /// The ECAPA GGUF for the native embedder, when not the default
+    pub embedder_model: Option<String>,
+    /// The meeting keeps its audio, so diarizer snapshots may too
+    pub retain_audio: bool,
+}
+
+impl NativeDiarization {
+    /// From `[meeting.diarization]`, with `VOXTYPE_RUNTIME` applied.
+    pub fn from_config(d: &crate::config::MeetingDiarizationConfig, retain_audio: bool) -> Self {
+        Self {
+            sortformer: d.remote.as_deref() == Some("sortformer"),
+            runtime: crate::config::EngineRuntime::effective(d.runtime),
+            sortformer_model: d.remote_model.clone(),
+            embedder_model: d.embedder_model.clone(),
+            retain_audio,
+        }
+    }
 }
 
 impl Default for DiarizationConfig {
@@ -223,6 +273,7 @@ impl Default for DiarizationConfig {
             vad_window_secs: 4.0,
             vad_hop_secs: 2.0,
             vad_rms_floor: 0.005,
+            native: NativeDiarization::default(),
         }
     }
 }
@@ -233,6 +284,125 @@ impl Default for DiarizationConfig {
 /// in for it, the second value says why and how to fix it, so the daemon can
 /// tell the user instead of quietly producing coarser speaker labels.
 pub fn create_diarizer(config: &DiarizationConfig) -> (Box<dyn Diarizer>, Option<String>) {
+    #[cfg(feature = "native-engine")]
+    let mut sortformer_notice = None;
+    #[cfg(feature = "native-engine")]
+    if config.native.sortformer && matches!(config.backend.as_str(), "ml" | "hybrid") {
+        match load_sortformer(config) {
+            Ok((diarizer, notice)) => {
+                let diarizer: Box<dyn Diarizer> = if config.backend == "hybrid" {
+                    Box::new(hybrid::HybridDiarizer::new(diarizer))
+                } else {
+                    diarizer
+                };
+                return (diarizer, notice);
+            }
+            Err(reason) => {
+                let notice = format!(
+                    "Sortformer diarization is unavailable ({}); using ECAPA clustering",
+                    reason
+                );
+                tracing::warn!("{}", notice);
+                sortformer_notice = Some(notice);
+            }
+        }
+    }
+    #[cfg(feature = "native-engine")]
+    if let Some(notice) = sortformer_notice {
+        let (diarizer, fallback) = create_clustering_diarizer(config);
+        return (
+            diarizer,
+            Some(fallback.map_or(notice.clone(), |f| format!("{notice}. {f}"))),
+        );
+    }
+    create_clustering_diarizer(config)
+}
+
+/// Sortformer on the remote side, with ECAPA slot identity when an embedder
+/// can load. The second value says what is missing when it cannot.
+#[cfg(feature = "native-engine")]
+fn load_sortformer(
+    config: &DiarizationConfig,
+) -> Result<(Box<dyn Diarizer>, Option<String>), String> {
+    let path = config.native.sortformer_model.clone().unwrap_or_else(|| {
+        crate::config::Config::models_dir()
+            .join(sortformer::DEFAULT_MODEL)
+            .to_string_lossy()
+            .into_owned()
+    });
+    if !std::path::Path::new(&path).exists() {
+        return Err(format!("the Sortformer model {path} is missing"));
+    }
+    // On the CPU: about 50x real time at 4 threads, and it leaves the GPU
+    // to the transcriber.
+    let stream = sortformer::NativeStream::open(&path, voxasr::device::Choice::Cpu, 4)?;
+    match speaker_embedder(config) {
+        Ok(embedder) => Ok((
+            Box::new(sortformer::SortformerDiarizer::with_identity(
+                Box::new(stream),
+                embedder,
+                config.native.retain_audio,
+            )),
+            None,
+        )),
+        Err(reason) => {
+            let notice = format!(
+                "Sortformer runs without telling its speaker slots apart by voice: {}",
+                reason
+            );
+            tracing::warn!("{}", notice);
+            Ok((
+                Box::new(sortformer::SortformerDiarizer::new(Box::new(stream))),
+                Some(notice),
+            ))
+        }
+    }
+}
+
+/// The ECAPA embedder `config` asks for.
+#[cfg(feature = "native-engine")]
+fn speaker_embedder(
+    config: &DiarizationConfig,
+) -> Result<Box<dyn embedder::SpeakerEmbedder>, String> {
+    if config.native.runtime == crate::config::EngineRuntime::Native {
+        let path = embedder::NativeEcapa::path(config.native.embedder_model.as_deref());
+        return Ok(Box::new(embedder::NativeEcapa::load(&path)?));
+    }
+    #[cfg(feature = "ml-diarization")]
+    {
+        if !ml::MlDiarizer::default_model_path().exists() && config.model_path.is_none() {
+            crate::setup::model::ensure_ecapa_model();
+        }
+        let path = config
+            .model_path
+            .as_ref()
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(ml::MlDiarizer::default_model_path);
+        Ok(Box::new(embedder::OnnxEcapa::load(&path)?))
+    }
+    #[cfg(not(feature = "ml-diarization"))]
+    {
+        let _ = config;
+        Err(
+            "this build has no ONNX ECAPA embedder; set [meeting.diarization] \
+             runtime = \"native\" for voxtype's own"
+                .to_string(),
+        )
+    }
+}
+
+/// What computes speaker embeddings, for the log.
+fn embedding_runtime(config: &DiarizationConfig) -> &'static str {
+    #[cfg(feature = "native-engine")]
+    if config.native.runtime == crate::config::EngineRuntime::Native {
+        return "voxtype's own engine";
+    }
+    let _ = config;
+    "ONNX Runtime"
+}
+
+/// The ECAPA clustering backends, or `simple` with the reason.
+fn create_clustering_diarizer(config: &DiarizationConfig) -> (Box<dyn Diarizer>, Option<String>) {
     let fallback = |notice: String| -> (Box<dyn Diarizer>, Option<String>) {
         tracing::warn!("{}", notice);
         (Box::new(simple::SimpleDiarizer::new()), Some(notice))
@@ -242,7 +412,7 @@ pub fn create_diarizer(config: &DiarizationConfig) -> (Box<dyn Diarizer>, Option
         "simple" => (Box::new(simple::SimpleDiarizer::new()), None),
         "ml" => match load_ml_diarizer(config) {
             Ok(diarizer) => {
-                tracing::info!("Using ML diarization with ONNX");
+                tracing::info!("Using ML diarization ({})", embedding_runtime(config));
                 (diarizer, None)
             }
             Err(reason) => fallback(format!(
@@ -253,7 +423,9 @@ pub fn create_diarizer(config: &DiarizationConfig) -> (Box<dyn Diarizer>, Option
         "hybrid" => match load_ml_diarizer(config) {
             Ok(remote) => {
                 tracing::info!(
-                    "Using hybrid diarization: mic is You, ONNX clustering splits the loopback"
+                    "Using hybrid diarization: mic is You, ECAPA clustering ({}) splits the \
+                     loopback",
+                    embedding_runtime(config)
                 );
                 (Box::new(hybrid::HybridDiarizer::new(remote)), None)
             }
@@ -284,6 +456,15 @@ pub fn create_diarizer(config: &DiarizationConfig) -> (Box<dyn Diarizer>, Option
 /// `ml-diarization` feature, or the model is missing or cannot be loaded),
 /// worded to follow "Speaker labels fall back to ...: " and name the fix.
 fn load_ml_diarizer(config: &DiarizationConfig) -> Result<Box<dyn Diarizer>, String> {
+    #[cfg(feature = "native-engine")]
+    if config.native.runtime == crate::config::EngineRuntime::Native {
+        let path = embedder::NativeEcapa::path(config.native.embedder_model.as_deref());
+        let embedder = embedder::NativeEcapa::load(&path)?;
+        return Ok(Box::new(ml::MlDiarizer::with_embedder(
+            config,
+            Box::new(embedder),
+        )));
+    }
     #[cfg(feature = "ml-diarization")]
     {
         // Auto-download model if missing

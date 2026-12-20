@@ -187,6 +187,39 @@ impl Diarizer for HybridDiarizer {
             .unwrap_or_default()
     }
 
+    /// The clusterer's relabels, named as remote speakers. A relabel to a
+    /// voice not seen before counts it, like a new voice in a chunk.
+    fn take_line_relabels(&self) -> Vec<(u32, SpeakerId)> {
+        let relabels = self.remote.take_line_relabels();
+        if relabels.is_empty() {
+            return relabels;
+        }
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let before = state.clusters;
+        for (_, speaker) in &relabels {
+            if let SpeakerId::Auto(n) = speaker {
+                state.clusters = state.clusters.max(n + 1);
+            }
+        }
+        let clusters = state.clusters;
+        if before <= 1 && clusters > 1 {
+            state
+                .pending_renames
+                .push((SINGLE_REMOTE.to_string(), Self::remote_name(0, clusters)));
+        }
+        relabels
+            .into_iter()
+            .filter_map(|(id, speaker)| match speaker {
+                SpeakerId::Auto(n) => Some((id, SpeakerId::Named(Self::remote_name(n, clusters)))),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn take_notice(&self) -> Option<String> {
+        self.remote.take_notice()
+    }
+
     fn merge_similar_speakers(&self) -> Vec<(SpeakerId, SpeakerId)> {
         let merged = self.remote.merge_similar_speakers();
         if merged.is_empty() {
@@ -272,6 +305,15 @@ impl Diarizer for HybridDiarizer {
                 .last_cluster = None;
         }
         self.remote.note_gap(ms);
+    }
+
+    /// "hybrid" over ECAPA clustering, as always; "hybrid+<backend>" over
+    /// anything else.
+    fn describe(&self) -> String {
+        match self.remote.describe().as_str() {
+            "ml" => "hybrid".to_string(),
+            other => format!("hybrid+{other}"),
+        }
     }
 
     fn name(&self) -> &'static str {

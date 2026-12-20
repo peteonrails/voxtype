@@ -94,7 +94,8 @@ whisper-rs = { version = "0.16.0", features = ["raw-api"] }
 # against OpenSSL 4, which Arch now ships, so take parakeet-rs without its
 # defaults and ask ort for the same features with rustls instead.
 # The native inference engine (private while unpublished; see native-engine).
-voxasr = { path = "../../../voxasr-engine/crates/voxasr", optional = true }
+# Pinned to a commit of the local engine repo, so its working tree can move.
+voxasr = { git = "file:///home/pete/Work/voxasr-engine", rev = "741f6da04bb9cba208074b2a51c4a55336e2356d", optional = true }
 base64 = { version = "0.22", optional = true }
 parakeet-rs = { version = "0.3.5", optional = true, default-features = false, features = ["cpu"] }
 

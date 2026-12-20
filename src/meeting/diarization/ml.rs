@@ -3,19 +3,17 @@
 //! Uses ECAPA-TDNN speaker embeddings for voice fingerprinting
 //! and clustering to identify individual speakers.
 //!
-//! This module is only available with the `ml-diarization` feature.
+//! Clustering is available with the `ml-diarization` feature (embeddings
+//! from ONNX Runtime) or `native-engine` (voxtype's own engine).
 
+#[cfg(any(feature = "ml-diarization", feature = "native-engine"))]
+use super::embedder::SpeakerEmbedder;
 use super::{DiarizationConfig, DiarizedSegment, Diarizer, SpeakerId};
 use crate::meeting::data::AudioSource;
 use crate::meeting::TranscriptSegment;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Mutex;
-
-#[cfg(feature = "ml-diarization")]
-use ort::session::Session;
-#[cfg(feature = "ml-diarization")]
-use ort::value::Tensor;
 
 /// Shortest segment, in ms, that may start a new speaker or move a
 /// centroid. Shorter clips embed too noisily to be trusted with either.
@@ -65,7 +63,7 @@ pub struct SpeakerEmbedding {
 
 impl SpeakerEmbedding {
     /// The `n` of an `Auto(n)` speaker, for stable ordering.
-    #[cfg(feature = "ml-diarization")]
+    #[cfg(any(feature = "ml-diarization", feature = "native-engine"))]
     fn speaker_id_num(&self) -> u32 {
         match self.speaker_id {
             SpeakerId::Auto(n) => n,
@@ -101,22 +99,22 @@ impl SpeakerEmbedding {
 /// This allows `Diarizer::diarize(&self, ...)` to update speaker state.
 struct MlDiarizerState {
     /// Known speaker embeddings
-    #[cfg(feature = "ml-diarization")]
+    #[cfg(any(feature = "ml-diarization", feature = "native-engine"))]
     speaker_embeddings: Vec<SpeakerEmbedding>,
     /// Speaker labels (auto ID -> human label)
     speaker_labels: HashMap<u32, String>,
     /// Next speaker ID
-    #[cfg(feature = "ml-diarization")]
+    #[cfg(any(feature = "ml-diarization", feature = "native-engine"))]
     next_speaker_id: u32,
 }
 
 impl MlDiarizerState {
     fn new() -> Self {
         Self {
-            #[cfg(feature = "ml-diarization")]
+            #[cfg(any(feature = "ml-diarization", feature = "native-engine"))]
             speaker_embeddings: Vec::new(),
             speaker_labels: HashMap::new(),
-            #[cfg(feature = "ml-diarization")]
+            #[cfg(any(feature = "ml-diarization", feature = "native-engine"))]
             next_speaker_id: 0,
         }
     }
@@ -125,7 +123,7 @@ impl MlDiarizerState {
         MlSnapshot {
             version: SNAPSHOT_VERSION,
             backend: "ml".to_string(),
-            #[cfg(feature = "ml-diarization")]
+            #[cfg(any(feature = "ml-diarization", feature = "native-engine"))]
             speakers: self
                 .speaker_embeddings
                 .iter()
@@ -135,11 +133,11 @@ impl MlDiarizerState {
                     vector: e.vector.clone(),
                 })
                 .collect(),
-            #[cfg(not(feature = "ml-diarization"))]
+            #[cfg(not(any(feature = "ml-diarization", feature = "native-engine")))]
             speakers: Vec::new(),
-            #[cfg(feature = "ml-diarization")]
+            #[cfg(any(feature = "ml-diarization", feature = "native-engine"))]
             next_speaker_id: self.next_speaker_id,
-            #[cfg(not(feature = "ml-diarization"))]
+            #[cfg(not(any(feature = "ml-diarization", feature = "native-engine")))]
             next_speaker_id: 0,
             labels: self.speaker_labels.clone(),
         }
@@ -176,7 +174,7 @@ impl MlDiarizerState {
             return Err("snapshot would reuse a speaker number".to_string());
         }
         Ok(Self {
-            #[cfg(feature = "ml-diarization")]
+            #[cfg(any(feature = "ml-diarization", feature = "native-engine"))]
             speaker_embeddings: snapshot
                 .speakers
                 .into_iter()
@@ -187,13 +185,13 @@ impl MlDiarizerState {
                 })
                 .collect(),
             speaker_labels: snapshot.labels,
-            #[cfg(feature = "ml-diarization")]
+            #[cfg(any(feature = "ml-diarization", feature = "native-engine"))]
             next_speaker_id: snapshot.next_speaker_id,
         })
     }
 
     /// The cluster an embedding is most similar to, with that similarity.
-    #[cfg(feature = "ml-diarization")]
+    #[cfg(any(feature = "ml-diarization", feature = "native-engine"))]
     fn nearest(&self, embedding: &[f32]) -> Option<(usize, f32)> {
         let probe = SpeakerEmbedding {
             vector: embedding.to_vec(),
@@ -209,7 +207,7 @@ impl MlDiarizerState {
 
     /// Fold an embedding into a centroid as an online mean. Cosine
     /// similarity is scale-invariant, so the vector is not renormalized.
-    #[cfg(feature = "ml-diarization")]
+    #[cfg(any(feature = "ml-diarization", feature = "native-engine"))]
     fn absorb(&mut self, idx: usize, embedding: &[f32]) {
         let existing = &mut self.speaker_embeddings[idx];
         let n = existing.count as f32;
@@ -220,7 +218,7 @@ impl MlDiarizerState {
     }
 
     /// The cluster that has absorbed the most speech.
-    #[cfg(feature = "ml-diarization")]
+    #[cfg(any(feature = "ml-diarization", feature = "native-engine"))]
     fn dominant(&self) -> Option<usize> {
         self.speaker_embeddings
             .iter()
@@ -245,7 +243,7 @@ impl MlDiarizerState {
     /// - Anything else (a short clip, no majority, the speaker cap reached)
     ///   joins the nearest speaker when it is at all similar, else the
     ///   dominant one, and changes no centroid.
-    #[cfg(feature = "ml-diarization")]
+    #[cfg(any(feature = "ml-diarization", feature = "native-engine"))]
     fn assign_segment(
         &mut self,
         embeddings: &[Vec<f32>],
@@ -329,7 +327,7 @@ impl MlDiarizerState {
 
     /// Merge speakers whose centroids have come to sound alike, folding the
     /// later one into the earlier. Returns `(merged, kept)` pairs in order.
-    #[cfg(feature = "ml-diarization")]
+    #[cfg(any(feature = "ml-diarization", feature = "native-engine"))]
     fn merge_similar(&mut self, merge_threshold: f32) -> Vec<(SpeakerId, SpeakerId)> {
         let mut merged = Vec::new();
         loop {
@@ -368,31 +366,31 @@ impl MlDiarizerState {
 pub struct MlDiarizer {
     /// Path to the ONNX model file
     model_path: Option<PathBuf>,
-    /// ONNX session (lazy loaded)
-    #[cfg(feature = "ml-diarization")]
-    session: Option<Mutex<Session>>,
+    /// The speaker embedding model (ONNX Runtime or voxtype's own engine)
+    #[cfg(any(feature = "ml-diarization", feature = "native-engine"))]
+    embedder: Option<Mutex<Box<dyn SpeakerEmbedder>>>,
     /// Mutable speaker state behind Mutex for interior mutability
     state: Mutex<MlDiarizerState>,
     /// Similarity threshold for matching speakers
-    #[cfg(feature = "ml-diarization")]
+    #[cfg(any(feature = "ml-diarization", feature = "native-engine"))]
     similarity_threshold: f32,
     /// Maximum number of speakers to detect
-    #[cfg(feature = "ml-diarization")]
+    #[cfg(any(feature = "ml-diarization", feature = "native-engine"))]
     max_speakers: u32,
     /// Minimum segment duration for embedding (ms)
-    #[cfg(feature = "ml-diarization")]
+    #[cfg(any(feature = "ml-diarization", feature = "native-engine"))]
     min_segment_ms: u64,
     /// VAD sub-window length in seconds for ECAPA feeding
-    #[cfg(feature = "ml-diarization")]
+    #[cfg(any(feature = "ml-diarization", feature = "native-engine"))]
     vad_window_secs: f32,
     /// VAD sub-window hop in seconds
-    #[cfg(feature = "ml-diarization")]
+    #[cfg(any(feature = "ml-diarization", feature = "native-engine"))]
     vad_hop_secs: f32,
     /// RMS floor below which a sub-window is treated as silence
-    #[cfg(feature = "ml-diarization")]
+    #[cfg(any(feature = "ml-diarization", feature = "native-engine"))]
     vad_rms_floor: f32,
     /// Sample rate for audio
-    #[cfg(feature = "ml-diarization")]
+    #[cfg(any(feature = "ml-diarization", feature = "native-engine"))]
     sample_rate: u32,
 }
 
@@ -401,22 +399,22 @@ impl MlDiarizer {
     pub fn new(config: &DiarizationConfig) -> Self {
         Self {
             model_path: config.model_path.as_ref().map(PathBuf::from),
-            #[cfg(feature = "ml-diarization")]
-            session: None,
+            #[cfg(any(feature = "ml-diarization", feature = "native-engine"))]
+            embedder: None,
             state: Mutex::new(MlDiarizerState::new()),
-            #[cfg(feature = "ml-diarization")]
+            #[cfg(any(feature = "ml-diarization", feature = "native-engine"))]
             similarity_threshold: config.similarity_threshold,
-            #[cfg(feature = "ml-diarization")]
+            #[cfg(any(feature = "ml-diarization", feature = "native-engine"))]
             max_speakers: config.max_speakers,
-            #[cfg(feature = "ml-diarization")]
+            #[cfg(any(feature = "ml-diarization", feature = "native-engine"))]
             min_segment_ms: config.min_segment_ms,
-            #[cfg(feature = "ml-diarization")]
+            #[cfg(any(feature = "ml-diarization", feature = "native-engine"))]
             vad_window_secs: config.vad_window_secs,
-            #[cfg(feature = "ml-diarization")]
+            #[cfg(any(feature = "ml-diarization", feature = "native-engine"))]
             vad_hop_secs: config.vad_hop_secs,
-            #[cfg(feature = "ml-diarization")]
+            #[cfg(any(feature = "ml-diarization", feature = "native-engine"))]
             vad_rms_floor: config.vad_rms_floor,
-            #[cfg(feature = "ml-diarization")]
+            #[cfg(any(feature = "ml-diarization", feature = "native-engine"))]
             sample_rate: 16000,
         }
     }
@@ -451,48 +449,29 @@ impl MlDiarizer {
                 path
             ));
         }
+        let embedder = super::embedder::OnnxEcapa::load(&path)?;
+        self.embedder = Some(Mutex::new(Box::new(embedder)));
+        tracing::info!("Loaded speaker embedding model: {:?}", path);
+        Ok(())
+    }
 
-        match Session::builder() {
-            Ok(mut builder) => match builder.commit_from_file(&path) {
-                Ok(session) => {
-                    self.session = Some(Mutex::new(session));
-                    tracing::info!("Loaded speaker embedding model: {:?}", path);
-                    Ok(())
-                }
-                Err(e) => Err(format!("Failed to load model: {}", e)),
-            },
-            Err(e) => Err(format!("Failed to create ONNX session: {}", e)),
-        }
+    /// A diarizer on `embedder` (ONNX Runtime or voxtype's own engine), ready
+    /// to use.
+    #[cfg(any(feature = "ml-diarization", feature = "native-engine"))]
+    pub fn with_embedder(config: &DiarizationConfig, embedder: Box<dyn SpeakerEmbedder>) -> Self {
+        let mut diarizer = Self::new(config);
+        diarizer.embedder = Some(Mutex::new(embedder));
+        diarizer
     }
 
     /// Extract embedding from audio samples
-    #[cfg(feature = "ml-diarization")]
+    #[cfg(any(feature = "ml-diarization", feature = "native-engine"))]
     pub fn extract_embedding(&self, samples: &[f32]) -> Result<Vec<f32>, String> {
-        let mutex = self.session.as_ref().ok_or("Model not loaded")?;
-        let mut session = mutex
+        let mutex = self.embedder.as_ref().ok_or("Model not loaded")?;
+        let mut embedder = mutex
             .lock()
-            .map_err(|e| format!("Session lock poisoned: {}", e))?;
-
-        // Prepare input tensor: [batch=1, samples]
-        let input_tensor = Tensor::<f32>::from_array(([1usize, samples.len()], samples.to_vec()))
-            .map_err(|e| format!("Failed to create input tensor: {}", e))?;
-
-        // Run inference
-        let outputs = session
-            .run(ort::inputs![input_tensor])
-            .map_err(|e| format!("Inference failed: {}", e))?;
-
-        // Extract embedding from output - try "embedding" key, then "output", then first output
-        let output = outputs
-            .get("embedding")
-            .or_else(|| outputs.get("output"))
-            .ok_or("No output from model")?;
-
-        let (_shape, embedding_data) = output
-            .try_extract_tensor::<f32>()
-            .map_err(|e| format!("Failed to extract tensor: {}", e))?;
-
-        Ok(embedding_data.to_vec())
+            .map_err(|e| format!("Embedder lock poisoned: {}", e))?;
+        embedder.embed(samples)
     }
 
     /// Label a speaker
@@ -511,7 +490,7 @@ impl MlDiarizer {
         }
     }
 
-    #[cfg(all(test, feature = "ml-diarization"))]
+    #[cfg(all(test, any(feature = "ml-diarization", feature = "native-engine")))]
     fn samples_to_ms(&self, samples: usize) -> u64 {
         (samples as u64 * 1000) / self.sample_rate as u64
     }
@@ -532,7 +511,7 @@ impl Diarizer for MlDiarizer {
         transcript_segments: &[TranscriptSegment],
     ) -> Vec<DiarizedSegment> {
         // If model is not loaded or feature is disabled, fall back to simple attribution
-        #[cfg(not(feature = "ml-diarization"))]
+        #[cfg(not(any(feature = "ml-diarization", feature = "native-engine")))]
         {
             let _ = (samples, chunk_start_ms);
             transcript_segments
@@ -547,9 +526,9 @@ impl Diarizer for MlDiarizer {
                 .collect()
         }
 
-        #[cfg(feature = "ml-diarization")]
+        #[cfg(any(feature = "ml-diarization", feature = "native-engine"))]
         {
-            if self.session.is_none() {
+            if self.embedder.is_none() {
                 tracing::warn!("ML diarizer model not loaded, using unknown speaker");
                 return transcript_segments
                     .iter()
@@ -662,14 +641,14 @@ impl Diarizer for MlDiarizer {
     }
 
     fn merge_similar_speakers(&self) -> Vec<(SpeakerId, SpeakerId)> {
-        #[cfg(feature = "ml-diarization")]
+        #[cfg(any(feature = "ml-diarization", feature = "native-engine"))]
         {
             self.state
                 .lock()
                 .map(|mut state| state.merge_similar(MERGE_SIMILARITY))
                 .unwrap_or_default()
         }
-        #[cfg(not(feature = "ml-diarization"))]
+        #[cfg(not(any(feature = "ml-diarization", feature = "native-engine")))]
         Vec::new()
     }
 
@@ -767,7 +746,7 @@ mod tests {
 
     /// Unit vectors standing in for ECAPA embeddings: `voice(a)` and
     /// `voice(b)` are the same speaker when a == b, and orthogonal otherwise.
-    #[cfg(feature = "ml-diarization")]
+    #[cfg(any(feature = "ml-diarization", feature = "native-engine"))]
     fn voice(n: usize) -> Vec<f32> {
         let mut v = vec![0.0; 8];
         v[n] = 1.0;
@@ -776,7 +755,7 @@ mod tests {
 
     /// Like `voice(n)` but noisier, as a sub-second clip embeds: it leans
     /// toward the speaker without clearing the 0.25 threshold.
-    #[cfg(feature = "ml-diarization")]
+    #[cfg(any(feature = "ml-diarization", feature = "native-engine"))]
     fn mumble(n: usize, other: usize) -> Vec<f32> {
         let mut v = vec![0.0; 8];
         v[n] = 0.2;
@@ -785,7 +764,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg(feature = "ml-diarization")]
+    #[cfg(any(feature = "ml-diarization", feature = "native-engine"))]
     fn long_unfamiliar_speech_starts_a_speaker_and_matching_speech_joins_it() {
         let mut s = MlDiarizerState::new();
         assert_eq!(
@@ -809,7 +788,7 @@ mod tests {
     /// The Chris meeting: one Zoom voice, whose "Yeah." and "Okay." embed
     /// far from his long turns. Short clips must join him, never mint.
     #[test]
-    #[cfg(feature = "ml-diarization")]
+    #[cfg(any(feature = "ml-diarization", feature = "native-engine"))]
     fn short_clips_never_start_a_speaker() {
         let mut s = MlDiarizerState::new();
         assert_eq!(
@@ -830,7 +809,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg(feature = "ml-diarization")]
+    #[cfg(any(feature = "ml-diarization", feature = "native-engine"))]
     fn a_short_clip_joins_the_nearest_speaker_or_else_the_dominant_one() {
         let mut s = MlDiarizerState::new();
         s.assign_segment(&[voice(0), voice(0), voice(0)], 9_000, 0.25, 10);
@@ -857,7 +836,7 @@ mod tests {
     /// One odd 4 s window in a long turn used to start a speaker that then
     /// lay in wait (Remote 5 in the Chris meeting).
     #[test]
-    #[cfg(feature = "ml-diarization")]
+    #[cfg(any(feature = "ml-diarization", feature = "native-engine"))]
     fn a_dissenting_sub_window_does_not_start_a_speaker() {
         let mut s = MlDiarizerState::new();
         s.assign_segment(&[voice(0), voice(0)], 8_000, 0.25, 10);
@@ -870,7 +849,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg(feature = "ml-diarization")]
+    #[cfg(any(feature = "ml-diarization", feature = "native-engine"))]
     fn the_speaker_cap_holds() {
         let mut s = MlDiarizerState::new();
         s.assign_segment(&[voice(0)], 5_000, 0.75, 2);
@@ -881,7 +860,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg(feature = "ml-diarization")]
+    #[cfg(any(feature = "ml-diarization", feature = "native-engine"))]
     fn centroids_are_online_means() {
         let mut s = MlDiarizerState::new();
         s.assign_segment(&[vec![1.0, 0.0, 0.0]], 5_000, 0.5, 10);
@@ -895,7 +874,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg(feature = "ml-diarization")]
+    #[cfg(any(feature = "ml-diarization", feature = "native-engine"))]
     fn speakers_that_converge_are_merged_into_the_earlier_one() {
         let mut s = MlDiarizerState::new();
         s.assign_segment(&[voice(0)], 5_000, 0.9, 10);
@@ -965,7 +944,7 @@ mod tests {
     /// A restored clusterer must label new speech exactly as the original
     /// would have, centroids, counts and the next speaker number included.
     #[test]
-    #[cfg(feature = "ml-diarization")]
+    #[cfg(any(feature = "ml-diarization", feature = "native-engine"))]
     fn a_restored_clusterer_continues_like_the_original() {
         let original = MlDiarizer::default();
         {
@@ -1012,7 +991,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg(feature = "ml-diarization")]
+    #[cfg(any(feature = "ml-diarization", feature = "native-engine"))]
     fn test_samples_to_ms() {
         let diarizer = MlDiarizer::default();
         assert_eq!(diarizer.samples_to_ms(16000), 1000);

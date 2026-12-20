@@ -136,6 +136,43 @@ fn resident_held() -> bool {
     RESIDENT_HOLDS.load(Ordering::SeqCst) > 0
 }
 
+/// A model on `choice`, shared with every other user of the same file on
+/// the same device: for the meeting's diarizer and embedder, which load on
+/// the CPU by default and so need no GPU breadcrumbs.
+pub(crate) fn shared_model(
+    path: &str,
+    choice: &Choice,
+    threads: usize,
+) -> Result<Arc<voxasr::Model>, String> {
+    let runtime = registry().runtime(threads).map_err(|e| e.to_string())?;
+    let selected = runtime.select(choice).map_err(|e| e.to_string())?;
+    let (device, pinned) = match &selected {
+        Selected::Cpu => ("cpu".to_string(), Choice::Cpu),
+        Selected::Vulkan(d) => (format!("vulkan:{}", d.index), Choice::Vulkan(Some(d.index))),
+    };
+    let key = ModelKey {
+        path: path.to_string(),
+        device,
+        threads,
+    };
+    if let Some(model) = registry().shared(&key) {
+        return Ok(model);
+    }
+    let _phase = match &selected {
+        Selected::Vulkan(d) => Some(crate::gpu_quarantine::phase(
+            ENGINE,
+            &format!("vulkan:{} ({})", d.index, d.name),
+            "load",
+        )),
+        Selected::Cpu => None,
+    };
+    let model = runtime
+        .load(path, &pinned)
+        .map_err(|e| format!("Cannot load {path}: {e}"))?;
+    registry().publish(key, &model);
+    Ok(model)
+}
+
 // ---------------------------------------------------------------------------
 // Settings
 

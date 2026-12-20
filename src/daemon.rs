@@ -4355,6 +4355,10 @@ impl Daemon {
                 vad_window_secs: self.config.meeting.diarization.vad_window_secs,
                 vad_hop_secs: self.config.meeting.diarization.vad_hop_secs,
                 vad_rms_floor: self.config.meeting.diarization.vad_rms_floor,
+                native: meeting::diarization::NativeDiarization::from_config(
+                    &self.config.meeting.diarization,
+                    self.config.meeting.retain_audio,
+                ),
             })
         } else {
             None
@@ -4461,7 +4465,7 @@ impl Daemon {
                             chunk_count: 0,
                             diarization: meeting::DiarizationInfo {
                                 enabled: diar_enabled_for_hud,
-                                backend: diar_backend_for_hud,
+                                backend: diar_backend_for_hud.and(daemon.diarization_backend()),
                             },
                             // Set once GTCRN has loaded or not, below.
                             echo_cancel: None,
@@ -5549,6 +5553,19 @@ impl Daemon {
         }
         if let Some(ref error) = outcome.error {
             self.notify_meeting_error(error).await;
+        }
+        for note in &outcome.diarization_notes {
+            if self.meeting_notices_shown.insert(note.clone()) {
+                send_notification_with_lifetime(
+                    "Meeting speakers",
+                    note,
+                    false,
+                    self.config.engine,
+                    "normal",
+                    Lifetime::Millis(15000),
+                )
+                .await;
+            }
         }
         if !outcome.track_changes.is_empty() {
             self.on_track_changes(outcome).await;

@@ -206,6 +206,8 @@ pub struct MeetingDaemon {
     diarizer: Option<Box<dyn diarization::Diarizer>>,
     /// Why the configured diarization backend was replaced, for the user
     diarization_notice: Option<String>,
+    /// What the diarizer found mid-meeting for the user, not yet collected
+    diarization_notes: Vec<String>,
     engine_name: String,
     event_tx: MeetingEventSender,
     post_processor: Option<PostProcessor>,
@@ -333,7 +335,7 @@ impl MeetingDaemon {
         let diarizer = config.diarization.as_ref().and_then(|diar_config| {
             if diar_config.enabled {
                 let (d, notice) = diarization::create_diarizer(diar_config);
-                tracing::info!("Meeting diarization enabled: {}", d.name());
+                tracing::info!("Meeting diarization enabled: {}", d.describe());
                 diarization_notice = notice;
                 Some(d)
             } else {
@@ -353,6 +355,7 @@ impl MeetingDaemon {
             _resident: crate::transcribe::native::ResidentHold::new(),
             diarizer,
             diarization_notice,
+            diarization_notes: Vec::new(),
             engine_name,
             event_tx,
             post_processor,
@@ -396,6 +399,7 @@ impl MeetingDaemon {
             _resident: crate::transcribe::native::ResidentHold::new(),
             diarizer,
             diarization_notice: None,
+            diarization_notes: Vec::new(),
             engine_name: "test".to_string(),
             event_tx,
             post_processor: None,
@@ -600,10 +604,8 @@ impl MeetingDaemon {
         }
         let title = metadata.title.clone();
         let started = metadata.started_at;
-        let (diarization_enabled, diarization_backend) = match &self.config.diarization {
-            Some(cfg) => (cfg.enabled, Some(cfg.backend.clone())),
-            None => (false, None),
-        };
+        let diarization_enabled = self.config.diarization.as_ref().is_some_and(|c| c.enabled);
+        let diarization_backend = self.diarization_backend();
         self.current_meeting = Some(MeetingData {
             metadata,
             transcript,
@@ -631,6 +633,25 @@ impl MeetingDaemon {
     /// could not. Speaker labels then come from the simple backend.
     pub fn diarization_notice(&self) -> Option<&str> {
         self.diarization_notice.as_deref()
+    }
+
+    /// The diarization backend, as status and the meeting's record name
+    /// it: the configured one, except that voxtype's own engine names what
+    /// actually runs (Sortformer under hybrid, say).
+    pub fn diarization_backend(&self) -> Option<String> {
+        let configured = self.config.diarization.as_ref().map(|c| c.backend.clone());
+        #[cfg(feature = "native-engine")]
+        if let Some(running) = self.diarizer.as_ref().map(|d| d.describe()) {
+            if running.contains("sortformer") {
+                return Some(running);
+            }
+        }
+        configured
+    }
+
+    /// What the diarizer found since the last call for the user to know.
+    pub fn take_diarization_notes(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.diarization_notes)
     }
 
     /// Start a new meeting
@@ -669,10 +690,8 @@ impl MeetingDaemon {
         let title = meeting.metadata.title.clone();
         let started_at = meeting.metadata.started_at;
         self.title_labels = self.labels_for_title(title.as_deref());
-        let (diarization_enabled, diarization_backend) = match &self.config.diarization {
-            Some(cfg) => (cfg.enabled, Some(cfg.backend.clone())),
-            None => (false, None),
-        };
+        let diarization_enabled = self.config.diarization.as_ref().is_some_and(|c| c.enabled);
+        let diarization_backend = self.diarization_backend();
 
         let context = manifest::MeetingContext {
             engine: Some(self.engine_name.clone()),
@@ -1211,6 +1230,52 @@ impl MeetingDaemon {
         }
     }
 
+    /// Give lines the speaker the diarizer now has for them: lines of the
+    /// chunk in hand directly, earlier ones unless moved by hand, which are
+    /// published again.
+    fn relabel_lines(
+        &mut self,
+        relabels: Vec<(u32, diarization::SpeakerId)>,
+        current: &mut [TranscriptSegment],
+    ) {
+        let mut updated = Vec::new();
+        for (id, speaker) in relabels {
+            let name = speaker.display_name();
+            if let Some(seg) = current.iter_mut().find(|s| s.id == id) {
+                seg.speaker_id = Some(name);
+                continue;
+            }
+            let Some(ref mut meeting) = self.current_meeting else {
+                continue;
+            };
+            let Some(seg) = meeting.transcript.segments.iter_mut().find(|s| s.id == id) else {
+                continue;
+            };
+            if seg.original_speaker.is_some()
+                || seg.deleted
+                || seg.speaker_id.as_deref() == Some(name.as_str())
+            {
+                continue;
+            }
+            seg.speaker_id = Some(name);
+            updated.push(seg.clone());
+        }
+        if updated.is_empty() {
+            return;
+        }
+        let labels = self
+            .current_meeting
+            .as_ref()
+            .and_then(|m| self.storage.get_speaker_labels(&m.metadata.id).ok())
+            .unwrap_or_default();
+        self.persist_transcript();
+        tracing::info!("Diarization relabelled {} earlier line(s)", updated.len());
+        for mut segment in updated {
+            segment.speaker_label = labels.get(&segment.speaker_key()).cloned();
+            self.emit(MeetingEvent::SegmentUpdated { segment });
+        }
+    }
+
     /// Re-read what the user changed line by line (`meeting reassign`,
     /// `annotate`, `edit`, `delete-line`), apply it to the running meeting,
     /// save, and publish each line that changed: `SegmentDeleted` for a line
@@ -1485,6 +1550,8 @@ impl MeetingDaemon {
             }
             let renames = diarizer.take_speaker_renames();
             let merges = diarizer.merge_similar_speakers();
+            let relabels = diarizer.take_line_relabels();
+            let note = diarizer.take_notice();
             for (from, to) in renames {
                 self.rename_speaker(&from, &to);
             }
@@ -1498,6 +1565,13 @@ impl MeetingDaemon {
                     }
                 }
                 self.rename_speaker(&from, &to);
+            }
+            if let Some(note) = note {
+                tracing::warn!("{}", note);
+                self.diarization_notes.push(note);
+            }
+            if !relabels.is_empty() {
+                self.relabel_lines(relabels, &mut result.segments);
             }
         }
 
@@ -3179,6 +3253,109 @@ mod tests {
         assert_eq!(
             speakers,
             vec![("Remote 1".to_string(), "Chris".to_string()); 3]
+        );
+    }
+
+    /// Voice 0 for the first loopback chunk, voice 1 after; after the third
+    /// chunk it decides the first two chunks' lines were voice 0.
+    #[derive(Default)]
+    struct RelabelsEarlier {
+        calls: AtomicU32,
+        seen: std::sync::Mutex<Vec<u32>>,
+    }
+
+    impl diarization::Diarizer for RelabelsEarlier {
+        fn diarize(
+            &self,
+            _samples: &[f32],
+            _source: AudioSource,
+            _chunk_start_ms: u64,
+            segments: &[TranscriptSegment],
+        ) -> Vec<diarization::DiarizedSegment> {
+            let call = self.calls.fetch_add(1, Ordering::SeqCst);
+            self.seen
+                .lock()
+                .unwrap()
+                .extend(segments.iter().map(|s| s.id));
+            segments
+                .iter()
+                .map(|seg| diarization::DiarizedSegment {
+                    speaker: diarization::SpeakerId::Auto(call.min(1)),
+                    start_ms: seg.start_ms,
+                    end_ms: seg.end_ms,
+                    text: seg.text.clone(),
+                    confidence: 0.8,
+                })
+                .collect()
+        }
+
+        fn take_line_relabels(&self) -> Vec<(u32, diarization::SpeakerId)> {
+            if self.calls.load(Ordering::SeqCst) != 3 {
+                return Vec::new();
+            }
+            let seen = self.seen.lock().unwrap();
+            seen[..2]
+                .iter()
+                .map(|&id| (id, diarization::SpeakerId::Auto(0)))
+                .collect()
+        }
+
+        fn take_notice(&self) -> Option<String> {
+            (self.calls.load(Ordering::SeqCst) == 3).then(|| "a fifth voice".to_string())
+        }
+
+        fn name(&self) -> &'static str {
+            "relabels-earlier"
+        }
+    }
+
+    /// A diarizer's relabel reaches lines already published, saved and
+    /// live, except a line the user moved by hand.
+    #[tokio::test]
+    async fn relabels_update_earlier_lines_but_never_hand_moved_ones() {
+        let mut h = harness().await;
+        h.daemon.diarizer = Some(Box::new(diarization::hybrid::HybridDiarizer::new(
+            Box::new(RelabelsEarlier::default()),
+        )));
+        h.pair(&[], &[(5.0, 7.0)]).await;
+        h.pair(&[], &[(5.0, 7.0)]).await;
+        let cli = MeetingStorage::open(h.config.storage.clone()).unwrap();
+        let id = cli.resolve_meeting_id("latest").unwrap();
+        let first = h.saved().transcript.segments[0].id;
+        cli.reassign_segment(&id, first, "Dana", false).unwrap();
+        h.daemon.apply_segment_edits().await;
+        while h.events.try_recv().is_ok() {}
+
+        h.pair(&[], &[(5.0, 7.0)]).await;
+        let mut updated = Vec::new();
+        while let Ok(event) = h.events.try_recv() {
+            if let MeetingEvent::SegmentUpdated { segment } = event {
+                updated.push((segment.id, segment.speaker_key()));
+            }
+        }
+        let second = h.saved().transcript.segments[1].id;
+        assert_eq!(updated, vec![(second, "Remote 1".to_string())]);
+        assert_eq!(
+            h.daemon.take_diarization_notes(),
+            vec!["a fifth voice".to_string()]
+        );
+
+        h.daemon.stop().await.unwrap();
+        let speakers: Vec<(String, String)> = h
+            .saved()
+            .transcript
+            .segments
+            .iter()
+            .map(|s| (s.speaker_key(), s.speaker_display()))
+            .collect();
+        let pair = |k: &str, d: &str| (k.to_string(), d.to_string());
+        assert_eq!(
+            speakers,
+            vec![
+                pair("Person 1", "Dana"),
+                pair("Remote 1", "Remote 1"),
+                pair("Remote 2", "Remote 2")
+            ]
         );
     }
 
