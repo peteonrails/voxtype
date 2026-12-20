@@ -724,11 +724,15 @@ pub async fn output_with_fallback_report(
         && chain_synthesizes_keystrokes(chain.iter().map(|o| o.name()))
     {
         let mut guard = modifier_guard::take_or_scan();
-        if guard
+        let waited = std::time::Instant::now();
+        let released = guard
             .wait_for_release(options.modifier_release_timeout)
-            .await
-            .is_err()
-        {
+            .await;
+        tracing::debug!(
+            elapsed_ms = waited.elapsed().as_millis() as u64,
+            "modifier_guard: waited for modifier release"
+        );
+        if released.is_err() {
             tracing::warn!(
                 timeout_ms = options.modifier_release_timeout.as_millis() as u64,
                 "Modifier keys still held after timeout; skipping \
