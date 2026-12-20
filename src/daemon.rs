@@ -6981,6 +6981,9 @@ impl Daemon {
         // from a previous daemon must not describe this one.
         let _ =
             std::fs::remove_file(Config::runtime_dir().join(crate::status_json::GGUF_STATUS_FILE));
+        let _ = std::fs::remove_file(
+            Config::runtime_dir().join(crate::status_json::NATIVE_STATUS_FILE),
+        );
 
         // Clean up any stale meeting command files
         cleanup_meeting_files();

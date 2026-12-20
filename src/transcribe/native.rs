@@ -511,6 +511,7 @@ impl Inner {
             model.device,
             load_ms as f32 / 1000.0
         );
+        crate::setup::accel::publish_native_engine(&self.path, &model.device);
         state.self_segments = model.self_segments().is_some();
         state.metadata = RuntimeMetadata {
             model: Path::new(&self.path)
