@@ -34,9 +34,10 @@ use voxasr::device::{Choice, Selected};
 
 /// Parakeet and Cohere models are fixed at 16 kHz mono.
 const SAMPLE_RATE: usize = 16_000;
-/// What `prepare()` sizes a session's arenas for, while the user speaks.
-/// Longer clips re-plan once, then keep the larger arenas.
-const PREPARE_SECS: f64 = 30.0;
+/// What `prepare()` sizes a session's arenas for, while the user speaks:
+/// a typical dictation. A longer clip re-plans its session once (the engine
+/// frees the smaller arenas first), then keeps the larger ones.
+const PREPARE_SECS: f64 = 12.0;
 /// Idle sessions kept per transcriber; more only while calls overlap.
 const POOL_CAP: usize = 2;
 /// The engine name in GPU breadcrumbs and strikes.
