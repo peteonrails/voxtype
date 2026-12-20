@@ -9,18 +9,23 @@
 //! The meeting switches to the shadow once, and never back, when either:
 //!
 //! - **crowd:** after [`CROWD_MIN_MS`] of remote speech, [`CROWD_N`] shadow
-//!   speakers each hold at least [`SHARE`] of it and [`CROWD_SPK_MS`];
-//! - **flag:** L2 raises its first fifth-voice flag while the shadow holds
-//!   [`FLAG_N`] speakers with [`SHARE`] each. A flag the shadow does not
-//!   back up changes nothing: a late extra voice in a 1:1 (a video playing)
-//!   must not hand the call to ECAPA.
+//!   speakers each hold at least [`SHARE`] of it and [`CROWD_SPK_MS`], at
+//!   the end of [`CROWD_PERSIST`] chunks in a row;
+//! - **flag:** from L2's first fifth-voice flag on, the shadow holds
+//!   [`FLAG_N`] speakers with [`SHARE`] each at the end of
+//!   [`FLAG_PERSIST`] chunks in a row. Until then the flag only shows its
+//!   note: a late extra voice in a 1:1 (a video playing) must not hand the
+//!   call to ECAPA.
+//!
+//! The persistence (v3) keeps a four-voice meeting that meets a rule for
+//! one chunk, or raises one spurious flag, on L2.
 //!
 //! On a switch every remote line, earlier ones included, takes its shadow
 //! label (the meeting skips lines moved by hand), each shadow speaker named
 //! after the L2 speaker it shares most lines with, one to one. L2 then
 //! stops, and the shadow labels the rest of the meeting.
 //!
-//! From diar-eval's `L2-SPEC.md` section 11 (v2) and `l2/policy.py`.
+//! From diar-eval's `L2-SPEC.md` section 11 (v3) and `l2/trigger_rules.py`.
 
 use super::{DiarizedSegment, Diarizer, SpeakerId};
 use crate::meeting::data::AudioSource;
@@ -37,11 +42,15 @@ pub const CROWD_N: usize = 5;
 pub const CROWD_SPK_MS: u64 = 15_000;
 /// ... and holds at least this share of the remote speech.
 pub const SHARE: f64 = 0.05;
-/// Shadow speakers that must back up L2's fifth-voice flag.
-pub const FLAG_N: usize = 3;
+/// Chunks in a row the crowd condition must hold.
+pub const CROWD_PERSIST: u32 = 3;
+/// Shadow speakers that must back up L2's fifth-voice flag...
+pub const FLAG_N: usize = 4;
+/// ... for this many chunks in a row.
+pub const FLAG_PERSIST: u32 = 2;
 
 /// Version of the [`Snapshot`] format.
-const SNAPSHOT_VERSION: u32 = 1;
+const SNAPSHOT_VERSION: u32 = 2;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Reason {
@@ -75,8 +84,8 @@ struct State {
     /// The next number for a shadow speaker with no L2 counterpart.
     next_number: u32,
     last_shadow: Option<u32>,
-    /// L2's first fifth-voice flag has been weighed.
-    flag_seen: bool,
+    #[serde(default)]
+    triggers: Triggers,
     #[serde(skip)]
     relabels: Vec<(u32, u32)>,
     #[serde(skip)]
@@ -86,30 +95,15 @@ struct State {
 }
 
 impl State {
-    /// Remote speech so far, and each shadow speaker's.
-    fn shadow_ms(&self) -> (u64, HashMap<u32, u64>) {
+    /// Each shadow speaker's line time so far, after its merges.
+    fn shadow_ms(&self) -> HashMap<u32, u64> {
         let mut per: HashMap<u32, u64> = HashMap::new();
-        let mut total = 0;
         for l in &self.lines {
-            total += l.ms;
             if let Some(s) = l.shadow {
                 *per.entry(s).or_default() += l.ms;
             }
         }
-        (total, per)
-    }
-
-    /// Shadow speakers holding at least `share` of the speech and `min_ms`.
-    fn holders(&self, min_ms: u64) -> usize {
-        let (total, per) = self.shadow_ms();
-        per.values()
-            .filter(|&&v| total > 0 && v as f64 >= SHARE * total as f64 && v >= min_ms)
-            .count()
-    }
-
-    fn crowded(&self) -> bool {
-        let (total, _) = self.shadow_ms();
-        total >= CROWD_MIN_MS && self.holders(CROWD_SPK_MS) >= CROWD_N
+        per
     }
 
     /// Name each shadow speaker after the L2 speaker it shares most lines
@@ -183,6 +177,47 @@ impl State {
                              which tells this many apart better"
                 .to_string(),
         });
+    }
+}
+
+/// The switch rules, stepped once per chunk.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Triggers {
+    crowd_run: u32,
+    /// L2 has raised a fifth-voice flag.
+    flag_armed: bool,
+    flag_run: u32,
+}
+
+impl Triggers {
+    /// One chunk: `per_ms` is each shadow speaker's line time so far,
+    /// `flagged` whether L2 raised a fifth-voice flag in it. Returns why to
+    /// switch, if it is time.
+    pub fn step(&mut self, per_ms: &[u64], flagged: bool) -> Option<Reason> {
+        let total: u64 = per_ms.iter().sum();
+        let holding = |floor: u64| {
+            per_ms
+                .iter()
+                .filter(|&&v| total > 0 && v as f64 >= SHARE * total as f64 && v >= floor)
+                .count()
+        };
+        let crowded = total >= CROWD_MIN_MS && holding(CROWD_SPK_MS) >= CROWD_N;
+        self.crowd_run = if crowded { self.crowd_run + 1 } else { 0 };
+        self.flag_armed |= flagged;
+        if self.flag_armed {
+            self.flag_run = if holding(0) >= FLAG_N {
+                self.flag_run + 1
+            } else {
+                0
+            };
+        }
+        if self.crowd_run >= CROWD_PERSIST {
+            Some(Reason::Crowd)
+        } else if self.flag_run >= FLAG_PERSIST {
+            Some(Reason::Flag)
+        } else {
+            None
+        }
     }
 }
 
@@ -351,18 +386,14 @@ impl Diarizer for CrowdPolicy {
             let at = transcript_segments
                 .last()
                 .map_or(chunk_start_ms, |s| s.end_ms);
-            if state.crowded() {
-                state.switch(at, Reason::Crowd);
-            } else if let Some(note) = flag {
-                if !state.flag_seen {
-                    state.flag_seen = true;
-                    if state.holders(0) >= FLAG_N {
-                        state.switch(at, Reason::Flag);
-                    } else {
-                        // Not backed by the shadow: only the notice.
-                        state.notice = Some(note);
-                    }
-                }
+            let flagged = flag.is_some();
+            // Until a switch, a flag only shows its note.
+            if let Some(note) = flag {
+                state.notice = Some(note);
+            }
+            let per: Vec<u64> = state.shadow_ms().into_values().collect();
+            if let Some(reason) = state.triggers.step(&per, flagged) {
+                state.switch(at, reason);
             }
             // This chunk's lines were labelled before the switch; give them
             // the shadow's labels too.
@@ -530,24 +561,38 @@ mod tests {
         out.iter().map(|d| auto(&d.speaker)).collect()
     }
 
-    /// Five chunks of six 5 s lines. L2 sees 4 speakers; the shadow sees
-    /// `voices` (line i is voice i % voices).
-    fn meeting(
-        voices: u32,
-        notice_after: Option<u32>,
-    ) -> (CrowdPolicy, Arc<AtomicU32>, Vec<Vec<TranscriptSegment>>) {
-        let chunks: Vec<Vec<TranscriptSegment>> = (0..5u32)
+    fn chunks_of(n: u32) -> Vec<Vec<TranscriptSegment>> {
+        (0..n)
             .map(|c| {
                 (0..6u32)
                     .map(|j| line(c * 6 + j, (c * 6 + j) as u64 * 5_000, 5_000))
                     .collect()
             })
-            .collect();
-        let l2: Vec<(u32, u32)> = (0..30).map(|i| (i, (i % voices).min(3))).collect();
-        let shadow: Vec<(u32, u32)> = (0..30).map(|i| (i, i % voices + 10)).collect();
+            .collect()
+    }
+
+    /// Eight chunks of six 5 s lines. L2 sees at most 4 speakers; the
+    /// shadow sees `voices` (line i is voice i % voices).
+    fn meeting(
+        voices: u32,
+        notice_after: Option<u32>,
+    ) -> (CrowdPolicy, Arc<AtomicU32>, Vec<Vec<TranscriptSegment>>) {
+        let l2: Vec<(u32, u32)> = (0..48).map(|i| (i, (i % voices).min(3))).collect();
+        let shadow: Vec<(u32, u32)> = (0..48).map(|i| (i, i % voices + 10)).collect();
         let (l2, calls) = scripted(&l2, notice_after);
         let (shadow, _) = scripted(&shadow, None);
-        (CrowdPolicy::new(l2, shadow), calls, chunks)
+        (CrowdPolicy::new(l2, shadow), calls, chunks_of(8))
+    }
+
+    fn run(p: &CrowdPolicy, chunks: &[Vec<TranscriptSegment>]) -> Option<usize> {
+        let mut at = None;
+        for (c, segs) in chunks.iter().enumerate() {
+            p.diarize(&[], AudioSource::Loopback, c as u64 * 30_000, segs);
+            if at.is_none() && p.switched().is_some() {
+                at = Some(c);
+            }
+        }
+        at
     }
 
     #[test]
@@ -568,7 +613,7 @@ mod tests {
     }
 
     #[test]
-    fn five_voices_switch_and_relabel_every_earlier_line() {
+    fn five_voices_switch_after_three_crowded_chunks_and_relabel_earlier_lines() {
         let (p, l2_calls, chunks) = meeting(5, None);
         let mut relabels = Vec::new();
         let mut switch_chunk = None;
@@ -577,17 +622,17 @@ mod tests {
             relabels.extend(p.take_line_relabels());
             if p.switched().is_some() && switch_chunk.is_none() {
                 switch_chunk = Some(c);
-                // The chunk that tipped it is labelled by the shadow too.
-                // Line 19 is voice 4.
-                assert_eq!(speakers(&out)[1], Some(4), "voice 4 gets a new number");
+                // The chunk that tipped it is labelled by the shadow too:
+                // line 34 is voice 4.
+                assert_eq!(speakers(&out)[4], Some(4), "voice 4 gets a new number");
             }
         }
-        // 120 s of remote speech is reached in the fourth chunk.
-        assert_eq!(switch_chunk, Some(3));
+        // Crowded from the fourth chunk (120 s), for three chunks in a row.
+        assert_eq!(switch_chunk, Some(5));
         assert_eq!(p.switched(), Some(Reason::Crowd));
         assert_eq!(
             l2_calls.load(Ordering::SeqCst),
-            4,
+            6,
             "L2 stops after the switch"
         );
         // Earlier lines of voice 4 had L2's 3; they move to the new number.
@@ -596,9 +641,8 @@ mod tests {
             .filter(|(_, s)| *s == SpeakerId::Auto(4))
             .map(|r| r.0)
             .collect();
-        assert_eq!(moved, vec![4, 9, 14]);
-        // Voices 0-3 keep their L2 names: the shadow's speaker 13 shares most
-        // lines with L2's 3.
+        assert_eq!(moved, vec![4, 9, 14, 19, 24, 29]);
+        // Voices 0-3 keep their L2 names.
         assert!(
             relabels.iter().all(|(_, s)| *s == SpeakerId::Auto(4)),
             "{relabels:?}"
@@ -610,49 +654,159 @@ mod tests {
     }
 
     #[test]
-    fn a_flag_switches_only_when_the_shadow_backs_it() {
-        // A 1:1 call whose L2 flags a fifth voice: the shadow holds only two.
-        let chunks: Vec<Vec<TranscriptSegment>> = (0..3u32)
-            .map(|c| {
-                (0..6u32)
-                    .map(|j| line(c * 6 + j, (c * 6 + j) as u64 * 5_000, 5_000))
-                    .collect()
-            })
-            .collect();
-        let two: Vec<(u32, u32)> = (0..18).map(|i| (i, i % 2)).collect();
+    fn a_flag_needs_four_shadow_voices_for_two_chunks() {
+        // A 1:1 call whose L2 flags a fifth voice: the shadow holds two.
+        let two: Vec<(u32, u32)> = (0..48).map(|i| (i, i % 2)).collect();
         let (l2, _) = scripted(&two, Some(2));
         let (shadow, _) = scripted(&two, None);
         let p = CrowdPolicy::new(l2, shadow);
-        for (c, segs) in chunks.iter().enumerate() {
-            p.diarize(&[], AudioSource::Loopback, c as u64 * 30_000, segs);
-        }
-        assert_eq!(p.switched(), None);
+        assert_eq!(run(&p, &chunks_of(8)), None);
         assert_eq!(
             p.take_notice().as_deref(),
             Some("fifth"),
             "the flag is still told"
         );
-
-        // Three voices behind the flag: it switches.
+        // Three shadow voices behind the flag (v2 switched): not enough.
         let (p, _, chunks) = meeting(3, Some(2));
-        for (c, segs) in chunks.iter().enumerate().take(2) {
-            p.diarize(&[], AudioSource::Loopback, c as u64 * 30_000, segs);
-        }
+        assert_eq!(run(&p, &chunks), None);
+        // Four, flagged in the second chunk: switch at the end of the third.
+        let (p, _, chunks) = meeting(4, Some(2));
+        assert_eq!(run(&p, &chunks), Some(2));
         assert_eq!(p.switched(), Some(Reason::Flag));
         assert_eq!(p.describe(), "ecapa after a fifth voice");
     }
 
     #[test]
+    fn an_unsupported_flag_stays_armed() {
+        // Three shadow voices until a fourth starts talking in the fifth
+        // chunk; the flag came in the second.
+        let shadow: Vec<(u32, u32)> = (0..48)
+            .map(|i| {
+                let v = if i >= 24 && i % 2 == 1 {
+                    13
+                } else {
+                    (i / 2) % 3 + 10
+                };
+                (i, v)
+            })
+            .collect();
+        let l2: Vec<(u32, u32)> = (0..48).map(|i| (i, i % 3)).collect();
+        let (l2, _) = scripted(&l2, Some(2));
+        let (shadow, _) = scripted(&shadow, None);
+        let p = CrowdPolicy::new(l2, shadow);
+        assert_eq!(run(&p, &chunks_of(8)), Some(5));
+        assert_eq!(p.switched(), Some(Reason::Flag));
+    }
+
+    #[test]
+    fn triggers_need_their_runs_unbroken() {
+        let five = [30_000u64; 5];
+        let four = [30_000u64; 4];
+        let mut t = Triggers::default();
+        assert_eq!(t.step(&five, false), None);
+        assert_eq!(t.step(&five, false), None);
+        // A miss resets the crowd run.
+        assert_eq!(t.step(&four, false), None);
+        assert_eq!(t.step(&five, false), None);
+        assert_eq!(t.step(&five, false), None);
+        assert_eq!(t.step(&five, false), Some(Reason::Crowd));
+
+        // Under 120 s of remote speech nothing is a crowd.
+        let mut t = Triggers::default();
+        for _ in 0..5 {
+            assert_eq!(t.step(&[20_000; 5], false), None);
+        }
+
+        // Four voices before any flag count for nothing; after it, two
+        // chunks in a row; a three-voice chunk resets the run.
+        let mut t = Triggers::default();
+        assert_eq!(t.step(&four, false), None);
+        assert_eq!(t.step(&four, false), None);
+        assert_eq!(t.step(&[30_000; 3], true), None);
+        assert_eq!(t.step(&four, false), None);
+        assert_eq!(t.step(&[30_000; 3], false), None);
+        assert_eq!(t.step(&four, false), None);
+        assert_eq!(t.step(&four, false), Some(Reason::Flag));
+    }
+
+    #[test]
     fn snapshot_carries_the_switch() {
         let (p, _, chunks) = meeting(5, None);
-        for (c, segs) in chunks.iter().enumerate().take(4) {
-            p.diarize(&[], AudioSource::Loopback, c as u64 * 30_000, segs);
-        }
+        assert_eq!(run(&p, &chunks[..6]), Some(5));
         let (q, _, _) = meeting(5, None);
         q.restore(&p.snapshot().unwrap()).unwrap();
         assert_eq!(q.switched(), Some(Reason::Crowd));
-        let out = q.diarize(&[], AudioSource::Loopback, 120_000, &chunks[4]);
-        // Line 24 is voice 4, on its post-switch number.
-        assert_eq!(speakers(&out)[0], Some(4));
+        let out = q.diarize(&[], AudioSource::Loopback, 180_000, &chunks[6]);
+        // Line 39 is voice 4, on its post-switch number.
+        assert_eq!(speakers(&out)[3], Some(4));
+    }
+
+    /// diar-eval's v3 switch times (`out/l2/trigger/v3-table.md`) on the
+    /// live L2-plus-shadow dumps of the 31 public files; the rest never
+    /// switch.
+    const V3_SWITCHES: &[(&str, u64)] = &[
+        ("wwzsk", 440),
+        ("wwvcs", 758),
+        ("dkabn", 977),
+        ("iiprr", 390),
+        ("ryken", 1014),
+        ("clfcg", 188),
+        ("pgtkk", 202),
+        ("nkqzr", 541),
+        ("xtzoq", 173),
+        ("gtnjb", 202),
+        ("qeejz", 217),
+    ];
+
+    /// `VOXTYPE_CROWD_REPLAY=<dir>`: the live dumps (one JSONL per file:
+    /// per-chunk shadow seconds and L2 events). Every file must switch, or
+    /// not, at the chunk the reference does.
+    #[test]
+    #[ignore = "needs VOXTYPE_CROWD_REPLAY live dumps"]
+    fn triggers_replay_the_live_dumps_like_the_reference() {
+        let dir = std::env::var("VOXTYPE_CROWD_REPLAY").expect("VOXTYPE_CROWD_REPLAY");
+        let mut files: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.extension().is_some_and(|e| e == "jsonl"))
+            .collect();
+        files.sort();
+        let mut checked = 0;
+        let mut failed = Vec::new();
+        for path in files {
+            let name = path.file_stem().unwrap().to_string_lossy().to_string();
+            let mut t = Triggers::default();
+            let mut at = None;
+            for l in std::fs::read_to_string(&path).unwrap().lines() {
+                let v: serde_json::Value = serde_json::from_str(l).unwrap();
+                let Some(c1) = v["c1_ms"].as_u64() else {
+                    continue;
+                };
+                let per: Vec<u64> = v["shadow"]
+                    .as_object()
+                    .unwrap()
+                    .values()
+                    .map(|s| (s.as_f64().unwrap() * 1000.0).round() as u64)
+                    .collect();
+                let flagged = v["l2_events"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|e| e.as_str().is_some_and(|e| e.contains("FifthVoice")));
+                if t.step(&per, flagged).is_some() {
+                    at = Some((c1 as f64 / 1000.0).round() as u64);
+                    break;
+                }
+            }
+            let want = V3_SWITCHES.iter().find(|w| w.0 == name).map(|w| w.1);
+            println!("{name:10} switch {at:?} want {want:?}");
+            if at != want {
+                failed.push(format!("{name}: {at:?} vs {want:?}"));
+            }
+            checked += 1;
+        }
+        assert!(checked > 0);
+        assert!(failed.is_empty(), "{failed:#?}");
     }
 }
