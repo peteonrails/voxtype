@@ -41,7 +41,7 @@ pub(crate) struct DecodeSpec {
 /// other defaults (temperature fallback, timestamps).
 pub(crate) trait WhisperBackend {
     /// One `whisper_full`, returning its segments.
-    fn full(&self, samples: &[f32], spec: &DecodeSpec) -> Result<Vec<RawSegment>, TranscribeError>;
+    fn full(&self, samples: &[f32], spec: &DecodeSpec) -> Result<Decoded, TranscribeError>;
     /// `pcm_to_mel` then `lang_detect(0)`: the detected language id and
     /// every language's probability, by id.
     fn lang_detect(
@@ -133,6 +133,8 @@ impl WhisperFlow {
         }
     }
 
+    /// One decode as text, and whether the no-speech rule dropped any of
+    /// its windows (see [`Decoded::no_speech`]).
     fn run_full(
         &self,
         backend: &dyn WhisperBackend,
@@ -140,8 +142,8 @@ impl WhisperFlow {
         selected_language: Option<&str>,
         duration_secs: f32,
         retry: bool,
-    ) -> Result<String, TranscribeError> {
-        let segments = self.run_full_segments(
+    ) -> Result<(String, bool), TranscribeError> {
+        let decoded = self.run_full_segments(
             backend,
             samples,
             selected_language,
@@ -149,8 +151,8 @@ impl WhisperFlow {
             retry,
             false,
         )?;
-        let text: String = segments.iter().map(|s| s.text.as_str()).collect();
-        Ok(text.trim().to_string())
+        let text: String = decoded.segments.iter().map(|s| s.text.as_str()).collect();
+        Ok((text.trim().to_string(), decoded.no_speech))
     }
 
     /// One decode, returning Whisper's segments with their timestamps.
@@ -164,7 +166,7 @@ impl WhisperFlow {
         duration_secs: f32,
         retry: bool,
         timed: bool,
-    ) -> Result<Vec<RawSegment>, TranscribeError> {
+    ) -> Result<Decoded, TranscribeError> {
         let vocabulary = self
             .active_vocabulary
             .lock()
@@ -307,7 +309,7 @@ impl WhisperFlow {
 
         let selected_language = self.select_language(backend, samples)?;
 
-        let mut result = self.run_full(
+        let (mut result, judged_silent) = self.run_full(
             backend,
             samples,
             selected_language.as_deref(),
@@ -330,7 +332,7 @@ impl WhisperFlow {
                 "Whisper looped on a phrase for {:.2}s audio; retrying with beam search",
                 duration_secs
             );
-            let retry_result = self.run_full(
+            let (retry_result, _) = self.run_full(
                 backend,
                 samples,
                 selected_language.as_deref(),
@@ -341,13 +343,21 @@ impl WhisperFlow {
                 result = retry_result;
             }
             result = collapse_repetition_loops(&result);
+        } else if duration_secs >= 1.0
+            && is_degenerate_transcript(&result)
+            && !retries_degenerate(&result, judged_silent)
+        {
+            tracing::info!(
+                "Whisper judged {:.2}s of audio to be no speech; not retrying with beam search",
+                duration_secs
+            );
         } else if duration_secs >= 1.0 && is_degenerate_transcript(&result) {
             tracing::warn!(
                 "Whisper returned degenerate transcript {:?} for {:.2}s audio; retrying with beam search",
                 result,
                 duration_secs
             );
-            let retry_result = self.run_full(
+            let (retry_result, _) = self.run_full(
                 backend,
                 samples,
                 selected_language.as_deref(),
@@ -394,28 +404,32 @@ impl WhisperFlow {
         let start = std::time::Instant::now();
         let language = self.select_language(backend, samples)?;
 
-        let raw = self.run_full_segments(
-            backend,
-            samples,
-            language.as_deref(),
-            duration_secs,
-            false,
-            true,
-        )?;
+        let raw = self
+            .run_full_segments(
+                backend,
+                samples,
+                language.as_deref(),
+                duration_secs,
+                false,
+                true,
+            )?
+            .segments;
         let mut segments = timed_segments(&raw, duration_secs);
         if segments.is_empty() && duration_secs >= 1.0 && !raw.is_empty() {
             tracing::warn!(
                 "Whisper returned only degenerate segments for {:.2}s audio; retrying with beam search",
                 duration_secs
             );
-            let raw = self.run_full_segments(
-                backend,
-                samples,
-                language.as_deref(),
-                duration_secs,
-                true,
-                true,
-            )?;
+            let raw = self
+                .run_full_segments(
+                    backend,
+                    samples,
+                    language.as_deref(),
+                    duration_secs,
+                    true,
+                    true,
+                )?
+                .segments;
             segments = timed_segments(&raw, duration_secs);
         }
 
@@ -614,7 +628,7 @@ impl WhisperTranscriber {
 }
 
 impl WhisperBackend for WhisperTranscriber {
-    fn full(&self, samples: &[f32], spec: &DecodeSpec) -> Result<Vec<RawSegment>, TranscribeError> {
+    fn full(&self, samples: &[f32], spec: &DecodeSpec) -> Result<Decoded, TranscribeError> {
         let params = Self::build_params(spec);
         self.with_state(|state| {
             state
@@ -633,7 +647,11 @@ impl WhisperBackend for WhisperTranscriber {
                         .to_string(),
                 });
             }
-            Ok(segments)
+            // whisper-rs does not say which windows it dropped as no speech.
+            Ok(Decoded {
+                segments,
+                no_speech: false,
+            })
         })
     }
 
@@ -714,6 +732,24 @@ impl Transcriber for WhisperTranscriber {
         }
         runtime
     }
+}
+
+/// One decode's segments, and whether the decoder's no-speech rule dropped
+/// any window of it. Only the native engine reports the rule (from the
+/// start-of-transcript token, OpenAI's rule); whisper-rs's backend always
+/// says `false`, so its path is unchanged.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Decoded {
+    pub(crate) segments: Vec<RawSegment>,
+    pub(crate) no_speech: bool,
+}
+
+/// Whether a degenerate first pass gets the beam-search retry. Not when it
+/// came back empty because the no-speech rule judged the audio silent: a
+/// beam search over silence or tones brings back the hallucinations the
+/// rule removed ("Thanks for watching!").
+fn retries_degenerate(result: &str, judged_silent: bool) -> bool {
+    !(judged_silent && result.trim().is_empty())
 }
 
 /// One segment as whisper.cpp reports it: times in centiseconds.
@@ -1527,6 +1563,19 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn no_speech_empties_skip_the_beam_retry() {
+        // Emptied by the no-speech rule: no retry.
+        assert!(!retries_degenerate("", true));
+        assert!(!retries_degenerate("  ", true));
+        // Empty without the rule (whisper-rs, or a failed decode): retry.
+        assert!(retries_degenerate("", false));
+        // Degenerate text from a window the rule kept: retry, even if
+        // another window was dropped.
+        assert!(retries_degenerate("...", true));
+        assert!(retries_degenerate("-", false));
     }
 
     #[test]

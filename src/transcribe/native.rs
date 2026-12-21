@@ -22,7 +22,7 @@
 
 use super::cohere_chunking::CohereChunking;
 use super::lines::{lines_from_words, TimedWord};
-use super::whisper::{DecodeSpec, RawSegment, WhisperBackend, WhisperFlow};
+use super::whisper::{DecodeSpec, Decoded, RawSegment, WhisperBackend, WhisperFlow};
 use super::{RuntimeMetadata, TimedSegment, Transcriber};
 use crate::config::{
     CohereConfig, Config, GgufConfig, GpuRelease, InferenceConfig, ParakeetConfig, WhisperConfig,
@@ -925,7 +925,9 @@ impl Transcriber for NativeTranscriber {
 /// takes it from the start-of-transcript token as OpenAI's reference
 /// does, and such input transcribes to nothing. Speech is unaffected on
 /// the engine's parity corpus; whisper.cpp's rule is kept only for parity
-/// runs (`VOXASR_WHISPER_CPP_NOSPEECH=1`).
+/// runs (`VOXASR_WHISPER_CPP_NOSPEECH=1`). An empty transcript the rule
+/// produced is final: [`WhisperFlow`] skips its beam-search retry, which
+/// would hallucinate on the silence again.
 pub struct NativeWhisper {
     flow: WhisperFlow,
     inner: Arc<Inner>,
@@ -1185,7 +1187,7 @@ impl NativeWhisper {
 }
 
 impl WhisperBackend for NativeWhisper {
-    fn full(&self, samples: &[f32], spec: &DecodeSpec) -> Result<Vec<RawSegment>, TranscribeError> {
+    fn full(&self, samples: &[f32], spec: &DecodeSpec) -> Result<Decoded, TranscribeError> {
         use voxasr::whisper_decode::Params;
         let mut p = if spec.beam {
             Params::beam(5)
@@ -1203,6 +1205,7 @@ impl WhisperBackend for NativeWhisper {
             p.audio_ctx = ctx;
         }
         let out = self.with_session(|s| s.full(samples, &p))?;
+        let no_speech = out.no_speech_windows > 0;
         let mut segments = Vec::with_capacity(out.segments.len());
         for seg in out.segments {
             // whisper-rs's `to_str` fails on bytes that are not UTF-8.
@@ -1215,7 +1218,10 @@ impl WhisperBackend for NativeWhisper {
                 text,
             });
         }
-        Ok(segments)
+        Ok(Decoded {
+            segments,
+            no_speech,
+        })
     }
 
     fn lang_detect(
