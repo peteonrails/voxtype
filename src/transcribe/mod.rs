@@ -448,6 +448,18 @@ fn create_engine(config: &Config) -> Result<Box<dyn Transcriber>, TranscribeErro
                     "GGUF engine selected but [gguf] config section is missing".to_string(),
                 )
             })?;
+            // voxtype's own engine, for the architectures it has; any other
+            // file keeps going to the GGUF worker.
+            #[cfg(feature = "native-engine")]
+            if crate::config::EngineRuntime::effective(cfg.runtime)
+                == crate::config::EngineRuntime::Native
+                && native::transcribes(&cfg.model)
+            {
+                return Ok(Box::new(native::NativeTranscriber::gguf(
+                    cfg,
+                    &config.inference,
+                )?));
+            }
             #[cfg(feature = "gguf")]
             {
                 Ok(Box::new(

@@ -3,9 +3,15 @@
 //!
 //!     native_bench <native|legacy> <model.gguf> <clip.wav> [reps] [backend] [threads]
 //!
+//! NB_ENGINE=gguf runs the model as a `[gguf]` model instead (GigaAM,
+//! Nemotron ASR, ...), with NB_ARCH its architecture (default: read from
+//! the file) and NB_LANGUAGE its language (default "auto").
+//!
 //! Prints one JSON line: load and per-call times, and the transcript.
 use std::time::Instant;
-use voxtype::config::{Config, EngineRuntime, GpuRelease, ParakeetConfig, TranscriptionEngine};
+use voxtype::config::{
+    Config, EngineRuntime, GgufConfig, GpuRelease, ParakeetConfig, TranscriptionEngine,
+};
 
 /// This process's open `/dev/dri` nodes and the VRAM their DRM fdinfo
 /// reports (`drm-memory-vram`, KiB), summed.
@@ -41,6 +47,24 @@ fn gpu_footprint() -> (usize, u64) {
     (fds, vram_kib)
 }
 
+/// `general.architecture` of a GGUF file, read from its header.
+fn voxasr_arch(path: &str) -> anyhow::Result<String> {
+    use std::io::Read;
+    let mut f = std::fs::File::open(path)?;
+    let mut head = vec![0u8; 1 << 16];
+    let n = f.read(&mut head)?;
+    let head = &head[..n];
+    let key = b"general.architecture";
+    let at = head
+        .windows(key.len())
+        .position(|w| w == key)
+        .ok_or_else(|| anyhow::anyhow!("{path}: no general.architecture"))?;
+    // key, then type (u32, 8 = string), then length (u64) and the bytes.
+    let p = at + key.len() + 4;
+    let len = u64::from_le_bytes(head[p..p + 8].try_into()?) as usize;
+    Ok(String::from_utf8_lossy(&head[p + 8..p + 8 + len]).into_owned())
+}
+
 fn main() -> anyhow::Result<()> {
     let args: Vec<String> = std::env::args().collect();
     if args.len() < 4 {
@@ -74,13 +98,31 @@ fn main() -> anyhow::Result<()> {
         engine: TranscriptionEngine::Parakeet,
         parakeet: Some(ParakeetConfig {
             model: args[2].clone(),
-            gguf_backend: backend,
+            gguf_backend: backend.clone(),
             runtime: Some(runtime),
             threads,
             ..Default::default()
         }),
         ..Default::default()
     };
+
+    if std::env::var("NB_ENGINE").as_deref() == Ok("gguf") {
+        let architecture = match std::env::var("NB_ARCH") {
+            Ok(a) => a,
+            Err(_) => voxasr_arch(&args[2])?,
+        };
+        config.engine = TranscriptionEngine::Gguf;
+        config.parakeet = None;
+        config.gguf = Some(GgufConfig {
+            model: args[2].clone(),
+            architecture,
+            language: std::env::var("NB_LANGUAGE").unwrap_or_else(|_| "auto".into()),
+            gguf_backend: backend.clone(),
+            threads,
+            runtime: Some(runtime),
+            ..Default::default()
+        });
+    }
 
     let release = std::env::var("NB_GPU_RELEASE").ok();
     if let Some(r) = &release {
