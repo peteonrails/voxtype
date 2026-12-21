@@ -752,6 +752,10 @@ pub async fn output_with_fallback_report(
             .await;
             skip_keystroke_methods = true;
         }
+    } else {
+        // Output did not need modifier release (e.g. clipboard/file mode or
+        // wait_for_modifier_release disabled); drop any prefetched scan.
+        modifier_guard::discard_prefetched();
     }
 
     // Run pre-output hook if configured (e.g., switch to modifier-suppressing submap)
