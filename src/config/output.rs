@@ -372,7 +372,7 @@ impl OutputConfig {
 
     /// Get the effective pre-paste delay for paste mode.
     ///
-    /// Paste mode defaults to 100ms when no delay is configured (needed for
+    /// Paste mode defaults to 20ms when no delay is configured (headroom for
     /// clipboard sync on XWayland/Electron), while honoring an explicit
     /// `pre_type_delay_ms = 0` verbatim.
     pub fn effective_paste_delay_ms(&self) -> u32 {
@@ -380,7 +380,7 @@ impl OutputConfig {
         if delay > 0 || self.pre_type_delay_ms_explicit {
             delay
         } else {
-            100
+            20
         }
     }
 }
@@ -961,7 +961,7 @@ mod tests {
     #[test]
     fn test_effective_paste_delay_distinguishes_omitted_from_explicit_zero() {
         let mut output = OutputConfig::default();
-        assert_eq!(output.effective_paste_delay_ms(), 100);
+        assert_eq!(output.effective_paste_delay_ms(), 20);
 
         output.pre_type_delay_ms = 0;
         output.pre_type_delay_ms_explicit = true;

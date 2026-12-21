@@ -757,7 +757,7 @@ impl TextOutput for PasteOutput {
 
         // Pre-paste delay to ensure clipboard is set before pasting.
         // Callers pass `OutputConfig::effective_paste_delay_ms()` (default
-        // 100ms when unset, 0ms when explicitly configured as 0).
+        // 20ms when unset, 0ms when explicitly configured as 0).
         let delay = self.pre_type_delay_ms;
         tracing::debug!(
             copy_ms = copy_started.elapsed().as_millis() as u64,

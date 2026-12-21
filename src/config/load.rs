@@ -700,7 +700,7 @@ mod tests {
         std::fs::write(&omitted_path, "[output]\nmode = \"paste\"\n").unwrap();
         let omitted = load_config(Some(&omitted_path)).unwrap();
         assert!(!omitted.output.pre_type_delay_ms_explicit);
-        assert_eq!(omitted.output.effective_paste_delay_ms(), 100);
+        assert_eq!(omitted.output.effective_paste_delay_ms(), 20);
 
         let explicit_path = dir.path().join("explicit-zero.toml");
         std::fs::write(
