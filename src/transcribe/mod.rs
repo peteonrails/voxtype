@@ -588,16 +588,27 @@ pub(crate) fn local_whisper(
     if crate::config::EngineRuntime::effective(config.runtime)
         == crate::config::EngineRuntime::Native
     {
-        match native::NativeWhisper::unsupported(config) {
+        let defaults = crate::config::InferenceConfig::default();
+        let inference = inference.unwrap_or(&defaults);
+        let decided = match native::NativeWhisper::unsupported(config) {
+            Some(why) => Err(why),
             None => {
-                let defaults = crate::config::InferenceConfig::default();
-                tracing::info!("Using the native engine for Whisper");
-                return Ok(Box::new(native::NativeWhisper::new(
-                    config,
-                    inference.unwrap_or(&defaults),
-                )?));
+                let runtime = native::NativeWhisper::runtime(native::NativeWhisper::threads(
+                    config, inference,
+                ))?;
+                // Listing the devices for gpu_device and loading share one
+                // Vulkan instance.
+                let _hold = config.gpu_device.map(|_| runtime.hold_instance());
+                native::NativeWhisper::device(config, inference, &runtime)
+                    .map(|choice| native::NativeWhisper::new(config, inference, choice))
             }
-            Some(why) => tracing::info!("Whisper stays on whisper.cpp: {why}"),
+        };
+        match decided {
+            Ok(transcriber) => {
+                tracing::info!("Using the native engine for Whisper");
+                return Ok(Box::new(transcriber?));
+            }
+            Err(why) => tracing::info!("Whisper stays on whisper.cpp: {why}"),
         }
     }
     #[cfg(not(feature = "native-engine"))]

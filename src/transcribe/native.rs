@@ -859,16 +859,6 @@ impl NativeWhisper {
     /// engine honours every setting voxtype's whisper-rs path does except
     /// these.
     pub fn unsupported(config: &WhisperConfig) -> Option<String> {
-        if config.flash_attention {
-            return Some("flash_attention = true is a whisper.cpp kernel option".into());
-        }
-        if config.gpu_device.is_some() {
-            return Some(
-                "gpu_device counts whisper.cpp's devices; set [inference] device = \"vulkan:N\" \
-                 for the native engine"
-                    .into(),
-            );
-        }
         let path = match super::whisper::resolve_model_path_in(&Config::models_dir(), &config.model)
         {
             Ok(p) => p,
@@ -894,21 +884,71 @@ impl NativeWhisper {
         None
     }
 
+    /// whisper-rs's default: at most 4 threads.
+    pub fn threads(config: &WhisperConfig, inference: &InferenceConfig) -> usize {
+        inference
+            .threads
+            .or(config.threads)
+            .unwrap_or_else(|| num_cpus::get().min(4))
+    }
+
+    /// The engine's runtime for `threads` (shared with every native model).
+    pub fn runtime(threads: usize) -> Result<Arc<voxasr::Runtime>, TranscribeError> {
+        registry().runtime(threads)
+    }
+
+    /// The device to load on: `[inference] device` when set; otherwise
+    /// `[whisper] gpu_device` translated from whisper.cpp's numbering (ggml's
+    /// Vulkan device list, GGML_VK_VISIBLE_DEVICES included) so both
+    /// runtimes use the same GPU; otherwise the best device. `Err` when
+    /// gpu_device cannot be matched exactly: Whisper then stays on whisper.cpp.
+    pub fn device(
+        config: &WhisperConfig,
+        inference: &InferenceConfig,
+        runtime: &voxasr::Runtime,
+    ) -> Result<Choice, String> {
+        let set = inference
+            .device
+            .as_deref()
+            .is_some_and(|d| !d.trim().is_empty());
+        let Some(n) = config.gpu_device.filter(|_| !set) else {
+            if set && config.gpu_device.is_some() {
+                tracing::info!("[inference] device is set, so [whisper] gpu_device is not used");
+            }
+            return Ok(device_choice("auto", inference));
+        };
+        let (choice, name) = runtime
+            .whisper_cpp_gpu(n)
+            .map_err(|e| format!("gpu_device = {n} cannot be matched to the same device: {e}"))?;
+        match (&choice, name) {
+            (Choice::Vulkan(Some(i)), Some(name)) => tracing::info!(
+                "gpu_device = {n} is whisper.cpp's {name}; the native engine uses it as vulkan:{i}"
+            ),
+            _ => tracing::info!(
+                "gpu_device = {n}: whisper.cpp lists no GPU there and runs on the CPU; so does \
+                 the native engine"
+            ),
+        }
+        Ok(choice)
+    }
+
     pub fn new(
         config: &WhisperConfig,
         inference: &InferenceConfig,
+        choice: Choice,
     ) -> Result<Self, TranscribeError> {
         let path = super::whisper::resolve_model_path_in(&Config::models_dir(), &config.model)?;
         let path = path.to_string_lossy().into_owned();
-        // whisper-rs's default: at most 4 threads.
-        let threads = inference
-            .threads
-            .or(config.threads)
-            .unwrap_or_else(|| num_cpus::get().min(4));
+        let threads = Self::threads(config, inference);
+        if config.flash_attention {
+            tracing::debug!(
+                "flash_attention = true: the native engine's attention is always fused"
+            );
+        }
         let inner = Arc::new(Inner {
             name: "Whisper",
             path,
-            choice: device_choice("auto", inference),
+            choice,
             threads,
             release: gpu_release(inference),
             idle: Duration::from_secs(inference.gpu_idle_secs.max(1)),
@@ -1293,37 +1333,67 @@ mod tests {
         assert!(matches!(err, TranscribeError::ModelNotFound(_)), "{err}");
     }
 
-    #[test]
-    fn whisper_settings_the_engine_lacks_stay_on_whisper_cpp() {
-        let flash = WhisperConfig {
-            flash_attention: true,
-            ..Default::default()
-        };
-        assert!(NativeWhisper::unsupported(&flash)
-            .unwrap()
-            .contains("flash_attention"));
-        let device = WhisperConfig {
-            gpu_device: Some(1),
-            ..Default::default()
-        };
-        assert!(NativeWhisper::unsupported(&device)
-            .unwrap()
-            .contains("gpu_device"));
-        // A quantization the engine does not read.
-        let t = tempfile::tempdir().unwrap();
-        let path = t.path().join("ggml-q5.bin");
+    /// A ggml header with weight type `ftype`, in a temporary directory.
+    fn ggml_header(t: &tempfile::TempDir, ftype: i32) -> String {
+        let path = t.path().join(format!("ggml-{ftype}.bin"));
         let mut head = b"lmgg".to_vec();
-        for v in [51864i32, 1500, 384, 6, 4, 448, 384, 6, 4, 80, 1008] {
+        for v in [51864i32, 1500, 384, 6, 4, 448, 384, 6, 4, 80, ftype] {
             head.extend_from_slice(&v.to_le_bytes());
         }
         std::fs::write(&path, &head).unwrap();
+        path.to_string_lossy().into_owned()
+    }
+
+    #[test]
+    fn whisper_settings_the_engine_lacks_stay_on_whisper_cpp() {
+        let t = tempfile::tempdir().unwrap();
+        // flash_attention is satisfied (the engine's attention is always
+        // fused) and gpu_device is translated, so neither keeps a config on
+        // whisper.cpp.
+        let f16 = ggml_header(&t, 1);
+        for cfg in [
+            WhisperConfig {
+                model: f16.clone(),
+                flash_attention: true,
+                ..Default::default()
+            },
+            WhisperConfig {
+                model: f16.clone(),
+                gpu_device: Some(1),
+                ..Default::default()
+            },
+        ] {
+            assert_eq!(NativeWhisper::unsupported(&cfg), None);
+        }
+        // A quantization the engine does not read.
         let q5 = WhisperConfig {
-            model: path.to_string_lossy().into_owned(),
+            model: ggml_header(&t, 1008),
             ..Default::default()
         };
         assert!(NativeWhisper::unsupported(&q5)
             .unwrap()
             .contains("weight type 8"));
+    }
+
+    #[test]
+    fn inference_device_wins_over_gpu_device() {
+        let runtime = voxasr::Runtime::new(voxasr::RuntimeOptions {
+            threads: 1,
+            ..Default::default()
+        })
+        .unwrap();
+        let config = WhisperConfig {
+            gpu_device: Some(7),
+            ..Default::default()
+        };
+        let inference = InferenceConfig {
+            device: Some("cpu".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            NativeWhisper::device(&config, &inference, &runtime),
+            Ok(Choice::Cpu)
+        );
     }
 
     /// voxtype's language menu and constrained detection use whisper-rs's

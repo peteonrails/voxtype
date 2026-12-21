@@ -1106,6 +1106,8 @@ gpu_device = 1  # Use discrete GPU (skip integrated GPU at index 0)
 
 **How to find your GPU index:** Run `voxtype setup gpu` to see detected GPUs, or `vulkaninfo --summary` for Vulkan device indices.
 
+**Note:** `gpu_device` counts devices the way whisper.cpp does, which is not always the `vulkaninfo` order: whisper.cpp skips software renderers such as llvmpipe, lists a GPU only once when two drivers expose it, and honours `GGML_VK_VISIBLE_DEVICES`. Prefer [`[inference] device`](#inference) where your engine reads it: `device = "vulkan:N"` uses the `vulkaninfo` index, means the same thing for every engine, and takes precedence over `gpu_device` when both are set. Voxtype's native engine reads both and picks the same GPU whisper.cpp would for a given `gpu_device`.
+
 ### gpu_wait_secs
 
 **Type:** Integer
