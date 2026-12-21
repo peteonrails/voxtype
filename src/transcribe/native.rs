@@ -825,6 +825,16 @@ impl Transcriber for NativeTranscriber {
 /// whisper.cpp's `whisper_full` decodes (the engine translates it), with
 /// voxtype's Whisper settings applied by the same [`WhisperFlow`] the
 /// whisper-rs path uses.
+///
+/// One deliberate difference from whisper.cpp: the no-speech probability.
+/// whisper.cpp reads it from a logits row that any prompt longer than one
+/// token leaves stale (an initial prompt or vocabulary, the text carried
+/// between 30 s windows, a multilingual model's task prompt), so silence
+/// and tones under a prompt come out as "you" or "Beeping.". The engine
+/// takes it from the start-of-transcript token as OpenAI's reference
+/// does, and such input transcribes to nothing. Speech is unaffected on
+/// the engine's parity corpus; whisper.cpp's rule is kept only for parity
+/// runs (`VOXASR_WHISPER_CPP_NOSPEECH=1`).
 pub struct NativeWhisper {
     flow: WhisperFlow,
     inner: Arc<Inner>,
