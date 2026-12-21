@@ -58,7 +58,8 @@ pub struct ParakeetConfig {
     /// margin under that without cutting ordinary dictation into pieces.
     ///
     /// Set to 0 to disable windowing and send the whole buffer, which is the
-    /// pre-#288 behavior.
+    /// pre-#288 behavior. Parakeet Ultra on the native engine ignores it: the
+    /// model cuts long audio at pauses into pieces of at most 30 seconds.
     #[serde(default = "default_parakeet_max_window_secs")]
     pub max_window_secs: f32,
 

@@ -35,6 +35,8 @@ use crate::setup;
 /// bound backend in, and that file's name in the runtime directory.
 pub const GGUF_STATUS_ENV: &str = "VOXTYPE_GGUF_STATUS_FILE";
 pub const GGUF_STATUS_FILE: &str = "gguf_backend.json";
+/// The file the daemon's native engine reports its loaded devices in.
+pub const NATIVE_STATUS_FILE: &str = "native_backend.json";
 
 /// Tooltip line shown while an offer is open (not declined).
 pub const MODEL_UPDATE_LINE: &str = "Model update available";
@@ -92,15 +94,15 @@ impl ExtendedStatusInfo {
         // whatever the main binary's variant is, so the variant label (for
         // example "ONNX GPU (MIGraphX)") would describe a runtime that is not
         // serving the model.
-        let backend = gguf_backend_label(
-            config,
-            inv.daemon_pid.is_some(),
-            &config::Config::runtime_dir(),
-        )
-        .unwrap_or_else(|| {
-            daemon_backend_label(inv.running_variant, daemon_exe.as_deref(), &inv.binary_path)
-                .unwrap_or_else(|| install_backend_label(&inv))
-        });
+        // voxtype's own engine runs GGUF models in the daemon itself when
+        // the family's runtime is native; it reports what it loaded on.
+        let runtime_dir = config::Config::runtime_dir();
+        let backend = native_backend_label(config, inv.daemon_pid, &runtime_dir)
+            .or_else(|| gguf_backend_label(config, inv.daemon_pid.is_some(), &runtime_dir))
+            .unwrap_or_else(|| {
+                daemon_backend_label(inv.running_variant, daemon_exe.as_deref(), &inv.binary_path)
+                    .unwrap_or_else(|| install_backend_label(&inv))
+            });
 
         Self {
             model: config.model_name().to_string(),
@@ -162,6 +164,80 @@ fn gguf_label(backend: &str) -> String {
         return "GGUF (transcribe.cpp)".to_string();
     };
     format!("GGUF {name} (transcribe.cpp)")
+}
+
+/// "Native Vulkan" or "Native CPU (AVX-512)" from the native engine's
+/// device string ("vulkan:0 (AMD ...)", "cpu (avx512)").
+fn native_label(device: &str) -> String {
+    let lower = device.trim().to_ascii_lowercase();
+    if lower.starts_with("vulkan") {
+        return "Native Vulkan".to_string();
+    }
+    if lower.starts_with("cpu") {
+        let kernels = lower
+            .split_once('(')
+            .and_then(|(_, rest)| rest.split_once(')'))
+            .map(|(k, _)| k.trim().to_string());
+        return match kernels.as_deref() {
+            Some("avx512") => "Native CPU (AVX-512)".to_string(),
+            Some("avx2") => "Native CPU (AVX2)".to_string(),
+            Some(k) if !k.is_empty() => format!("Native CPU ({k})"),
+            _ => "Native CPU".to_string(),
+        };
+    }
+    "Native".to_string()
+}
+
+/// Backend label when voxtype's own engine serves the active GGUF model, or
+/// `None` when it does not. A running daemon reports the device each model
+/// actually loaded on (a `VOXTYPE_RUNTIME` in its environment, or a GPU
+/// fallback, is invisible from here); that report wins. With no report, the
+/// config decides whether the runtime is native, and the device setting is
+/// the best answer.
+fn native_backend_label(
+    config: &config::Config,
+    daemon_pid: Option<i32>,
+    runtime_dir: &std::path::Path,
+) -> Option<String> {
+    let active = config.active_gguf()?;
+    if let Some(pid) = daemon_pid {
+        let path = runtime_dir.join(NATIVE_STATUS_FILE);
+        if let Some(report) = setup::accel::read_native_report_at(&path).filter(|r| r.pid == pid) {
+            let name = |p: &str| {
+                std::path::Path::new(p)
+                    .file_name()
+                    .map(|n| n.to_os_string())
+            };
+            let wanted = name(active.model);
+            if let Some((_, device)) = report.models.iter().find(|(m, _)| name(m) == wanted) {
+                return Some(native_label(device));
+            }
+        }
+    }
+    if !cfg!(feature = "native-engine") {
+        return None;
+    }
+    let runtime = match active.section {
+        "parakeet" => config.parakeet.as_ref().and_then(|p| p.runtime),
+        "cohere" => config.cohere.as_ref().and_then(|c| c.runtime),
+        _ => return None,
+    };
+    if config::EngineRuntime::effective(runtime) != config::EngineRuntime::Native {
+        return None;
+    }
+    let device = config
+        .inference
+        .device
+        .as_deref()
+        .filter(|d| !d.trim().is_empty())
+        .unwrap_or(active.backend)
+        .trim()
+        .to_ascii_lowercase();
+    Some(match device.as_str() {
+        "cpu" | "cpu_accel" => "Native CPU".to_string(),
+        d if d == "gpu" || d.starts_with("vulkan") => "Native Vulkan".to_string(),
+        _ => "Native".to_string(),
+    })
 }
 
 /// Backend label for a GGUF model, or `None` when the active model is not
@@ -779,5 +855,70 @@ mod tests {
         assert_eq!(gguf_backend_label(&onnx, true, runtime.path()), None);
         assert_eq!(gguf_label("cpu"), "GGUF CPU (transcribe.cpp)");
         assert_eq!(gguf_label("CUDA0"), "GGUF CUDA (transcribe.cpp)");
+    }
+
+    /// The native engine's own report names the runtime in use, whatever
+    /// the config says; a report from another daemon or about another model
+    /// is ignored.
+    #[test]
+    fn native_engine_reports_the_device_it_loaded_on() {
+        let runtime = tempfile::tempdir().unwrap();
+        let path = runtime.path().join(NATIVE_STATUS_FILE);
+        let config = gguf_config("parakeet", "parakeet-ultra-Q8_0.gguf", "auto");
+        // Legacy runtime in the config, no report: not native.
+        if std::env::var(config::EngineRuntime::ENV).is_err() {
+            assert_eq!(
+                native_backend_label(&config, Some(42), runtime.path()),
+                None
+            );
+        }
+        setup::accel::publish_native_engine_at(
+            &path,
+            42,
+            "/home/u/.local/share/voxtype/models/parakeet-ultra-Q8_0.gguf",
+            "vulkan:0 (AMD Radeon RX 7800 XT (RADV NAVI32))",
+        );
+        assert_eq!(
+            native_backend_label(&config, Some(42), runtime.path()).as_deref(),
+            Some("Native Vulkan")
+        );
+        // The same model on the CPU after a GPU fallback.
+        setup::accel::publish_native_engine_at(
+            &path,
+            42,
+            "/home/u/.local/share/voxtype/models/parakeet-ultra-Q8_0.gguf",
+            "cpu (avx512)",
+        );
+        assert_eq!(
+            native_backend_label(&config, Some(42), runtime.path()).as_deref(),
+            Some("Native CPU (AVX-512)")
+        );
+        if std::env::var(config::EngineRuntime::ENV).is_err() {
+            assert_eq!(native_backend_label(&config, Some(7), runtime.path()), None);
+            let other = gguf_config("parakeet", "parakeet-tdt-0.6b-v3-Q8_0.gguf", "auto");
+            assert_eq!(native_backend_label(&other, Some(42), runtime.path()), None);
+        }
+        assert_eq!(native_label("cpu (avx2)"), "Native CPU (AVX2)");
+        assert_eq!(native_label("cpu (portable)"), "Native CPU (portable)");
+    }
+
+    #[cfg(feature = "native-engine")]
+    #[test]
+    fn native_runtime_from_config_without_a_daemon() {
+        if std::env::var(config::EngineRuntime::ENV).is_ok() {
+            return;
+        }
+        let runtime = tempfile::tempdir().unwrap();
+        let mut config = gguf_config("parakeet", "parakeet-ultra-Q8_0.gguf", "vulkan");
+        config.parakeet.as_mut().unwrap().runtime = Some(config::EngineRuntime::Native);
+        assert_eq!(
+            native_backend_label(&config, None, runtime.path()).as_deref(),
+            Some("Native Vulkan")
+        );
+        config.inference.device = Some("cpu".to_string());
+        assert_eq!(
+            native_backend_label(&config, None, runtime.path()).as_deref(),
+            Some("Native CPU")
+        );
     }
 }

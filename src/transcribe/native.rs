@@ -37,9 +37,10 @@ use voxasr::device::{Choice, Selected};
 
 /// Parakeet and Cohere models are fixed at 16 kHz mono.
 const SAMPLE_RATE: usize = 16_000;
-/// What `prepare()` sizes a session's arenas for, while the user speaks.
-/// Longer clips re-plan once, then keep the larger arenas.
-const PREPARE_SECS: f64 = 30.0;
+/// What `prepare()` sizes a session's arenas for, while the user speaks:
+/// a typical dictation. A longer clip re-plans its session once (the engine
+/// frees the smaller arenas first), then keeps the larger ones.
+const PREPARE_SECS: f64 = 12.0;
 /// Idle sessions kept per transcriber; more only while calls overlap.
 const POOL_CAP: usize = 2;
 /// The engine name in GPU breadcrumbs and strikes.
@@ -259,6 +260,8 @@ struct State {
     last_use: Option<Instant>,
     /// What the last loaded model reported, kept across releases.
     metadata: RuntimeMetadata,
+    /// The last loaded model cuts long audio at pauses itself.
+    self_segments: bool,
 }
 
 struct Inner {
@@ -517,6 +520,8 @@ impl Inner {
             model.device,
             load_ms as f32 / 1000.0
         );
+        crate::setup::accel::publish_native_engine(&self.path, &model.device);
+        state.self_segments = model.self_segments().is_some();
         state.metadata = RuntimeMetadata {
             model: Path::new(&self.path)
                 .file_name()
@@ -596,7 +601,7 @@ impl Inner {
     fn new_session(&self, model: &Arc<voxasr::Model>) -> Result<voxasr::Session, voxasr::Error> {
         let mut s = model.session()?;
         if let Some(lang) = &self.language {
-            s.set_language(lang)?;
+            s.set_language(Some(lang))?;
         }
         Ok(s)
     }
@@ -703,6 +708,12 @@ impl Inner {
         }
     }
 
+    /// The loaded model cuts long audio at pauses itself (Parakeet Ultra),
+    /// so overlapping windows would only add seams it doesn't have.
+    fn self_segments(&self) -> bool {
+        lock(&self.state).self_segments
+    }
+
     /// The transcript and, from a single pass, its words: a windowed pass
     /// would need its words stitched across the overlap, so it is one line,
     /// as the GGUF worker does.
@@ -719,7 +730,7 @@ impl Inner {
             // as the decoder gives none.
             let text = chunking.transcribe(samples, |chunk| Ok(self.pass(chunk)?.0))?;
             (text, Vec::new())
-        } else if self.max_window > 0 && samples.len() > self.max_window {
+        } else if self.max_window > 0 && samples.len() > self.max_window && !self.self_segments() {
             let spans = super::window::windows(samples.len(), self.max_window, self.window_overlap);
             tracing::info!(
                 "{}: {:.1}s exceeds the {:.0}s window; transcribing in {} overlapping passes",

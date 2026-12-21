@@ -1335,7 +1335,7 @@ version = "0.5.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ab8ecd87370524b461f8557c119c405552c396ed91fc0a8eec68679eab26f94a"
 dependencies = [
- "libloading 0.8.9",
+ "libloading 0.7.4",
 ]
 
 [[package]]
@@ -6228,22 +6228,31 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 [[package]]
 name = "voxasr"
 version = "0.1.0"
-source = "git+file:///home/pete/Work/voxasr-engine?rev=f6def297e0e7ea2b9b2cfa53d32d00f7d60bf65a#f6def297e0e7ea2b9b2cfa53d32d00f7d60bf65a"
+source = "git+file:///home/pete/Work/voxasr-engine?rev=af5edefc65e683444200e6558a9fb06a80de6c00#af5edefc65e683444200e6558a9fb06a80de6c00"
 dependencies = [
+ "voxasr-arm",
  "voxasr-core",
  "voxasr-vk",
  "voxasr-x86",
 ]
 
 [[package]]
+name = "voxasr-arm"
+version = "0.1.0"
+source = "git+file:///home/pete/Work/voxasr-engine?rev=af5edefc65e683444200e6558a9fb06a80de6c00#af5edefc65e683444200e6558a9fb06a80de6c00"
+dependencies = [
+ "voxasr-core",
+]
+
+[[package]]
 name = "voxasr-core"
 version = "0.1.0"
-source = "git+file:///home/pete/Work/voxasr-engine?rev=f6def297e0e7ea2b9b2cfa53d32d00f7d60bf65a#f6def297e0e7ea2b9b2cfa53d32d00f7d60bf65a"
+source = "git+file:///home/pete/Work/voxasr-engine?rev=af5edefc65e683444200e6558a9fb06a80de6c00#af5edefc65e683444200e6558a9fb06a80de6c00"
 
 [[package]]
 name = "voxasr-vk"
 version = "0.1.0"
-source = "git+file:///home/pete/Work/voxasr-engine?rev=f6def297e0e7ea2b9b2cfa53d32d00f7d60bf65a#f6def297e0e7ea2b9b2cfa53d32d00f7d60bf65a"
+source = "git+file:///home/pete/Work/voxasr-engine?rev=af5edefc65e683444200e6558a9fb06a80de6c00#af5edefc65e683444200e6558a9fb06a80de6c00"
 dependencies = [
  "ash",
  "voxasr-core",
@@ -6252,7 +6261,7 @@ dependencies = [
 [[package]]
 name = "voxasr-x86"
 version = "0.1.0"
-source = "git+file:///home/pete/Work/voxasr-engine?rev=f6def297e0e7ea2b9b2cfa53d32d00f7d60bf65a#f6def297e0e7ea2b9b2cfa53d32d00f7d60bf65a"
+source = "git+file:///home/pete/Work/voxasr-engine?rev=af5edefc65e683444200e6558a9fb06a80de6c00#af5edefc65e683444200e6558a9fb06a80de6c00"
 dependencies = [
  "voxasr-core",
 ]

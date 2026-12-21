@@ -398,6 +398,61 @@ pub fn publish_gguf_worker(section: &str, model: &str, configured: &str, worker_
     )
 }
 
+/// What the daemon's native engine loaded, by model path, in
+/// `$XDG_RUNTIME_DIR/voxtype/native_backend.json`
+/// (see `status_json::NATIVE_STATUS_FILE`).
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+pub struct NativeEngineReport {
+    /// The daemon the loads happened in.
+    pub pid: i32,
+    /// Model path to the engine's device string, e.g. "cpu (avx512)" or
+    /// "vulkan:0 (AMD Radeon RX 7800 XT (RADV NAVI32))".
+    pub models: std::collections::BTreeMap<String, String>,
+}
+
+pub(crate) fn read_native_report_at(path: &Path) -> Option<NativeEngineReport> {
+    let raw = std::fs::read_to_string(path).ok()?;
+    serde_json::from_str(&raw).ok()
+}
+
+/// Record the device the native engine loaded `model` on, so `voxtype
+/// status` names the runtime actually serving it (a `VOXTYPE_RUNTIME` in
+/// the daemon's environment, or a GPU fallback, is invisible from the
+/// config). Writes nothing outside a daemon.
+pub fn publish_native_engine(model: &str, device: &str) {
+    let Some(pid) = owning_daemon_pid() else {
+        return;
+    };
+    publish_native_engine_at(
+        &Config::runtime_dir().join(crate::status_json::NATIVE_STATUS_FILE),
+        pid,
+        model,
+        device,
+    );
+}
+
+pub(crate) fn publish_native_engine_at(path: &Path, pid: i32, model: &str, device: &str) {
+    let mut report = read_native_report_at(path)
+        .filter(|r| r.pid == pid)
+        .unwrap_or_default();
+    report.pid = pid;
+    if report.models.get(model).map(String::as_str) == Some(device) {
+        return;
+    }
+    report.models.insert(model.to_string(), device.to_string());
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    match serde_json::to_string(&report) {
+        Ok(json) => {
+            if let Err(e) = std::fs::write(path, json) {
+                tracing::debug!("Could not write {}: {}", path.display(), e);
+            }
+        }
+        Err(e) => tracing::debug!("Could not serialize the native engine report: {}", e),
+    }
+}
+
 /// Remove the published state. The daemon calls this at startup and shutdown.
 pub fn clear() {
     let _ = std::fs::remove_file(state_file_path());

@@ -392,6 +392,16 @@ impl Diarizer for CrowdPolicy {
                 state.notice = Some(note);
             }
             let per: Vec<u64> = state.shadow_ms().into_values().collect();
+            if tracing::enabled!(tracing::Level::DEBUG) {
+                let mut sorted = per.clone();
+                sorted.sort_unstable_by(|a, b| b.cmp(a));
+                tracing::debug!(
+                    "crowd: chunk to {} ms, shadow speaker ms {:?}, fifth-voice flag {}",
+                    at,
+                    sorted,
+                    flagged
+                );
+            }
             if let Some(reason) = state.triggers.step(&per, flagged) {
                 state.switch(at, reason);
             }
