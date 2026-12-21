@@ -732,6 +732,9 @@ pub async fn output_with_fallback_report(
             elapsed_ms = waited.elapsed().as_millis() as u64,
             "modifier_guard: waited for modifier release"
         );
+        // Dropping the guard here would close every keyboard device inline,
+        // 65-140 ms before the paste on a desktop with nine of them.
+        modifier_guard::close_in_background(guard);
         if released.is_err() {
             tracing::warn!(
                 timeout_ms = options.modifier_release_timeout.as_millis() as u64,

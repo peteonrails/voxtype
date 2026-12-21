@@ -52,7 +52,13 @@ pub fn prefetch() {
         .name("modifier-guard-scan".into())
         .spawn(|| {
             let guard = ModifierGuard::new();
-            *PREFETCHED.lock().unwrap_or_else(|e| e.into_inner()) = Some((Instant::now(), guard));
+            let replaced = PREFETCHED
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .replace((Instant::now(), guard));
+            // Closing devices is slow (see `close_in_background`); do it
+            // after the lock is released so a take never waits on it.
+            drop(replaced);
         });
     if let Err(e) = spawned {
         tracing::debug!(error = %e, "modifier_guard: prefetch thread did not start");
@@ -72,7 +78,40 @@ pub fn take_or_scan() -> ModifierGuard {
             );
             guard
         }
-        _ => ModifierGuard::new(),
+        Some((_, stale)) => {
+            close_in_background(stale);
+            ModifierGuard::new()
+        }
+        None => ModifierGuard::new(),
+    }
+}
+
+/// Drop `guard` on a background thread.
+///
+/// Closing an event device is slow: the kernel's evdev release waits for an
+/// RCU grace period, 8-35 ms per device, one after another. Dropping a guard
+/// that tracks nine keyboards inline cost 65-140 ms between the modifier
+/// check and the paste on every dictation. Nothing waits for the close, so
+/// it runs off the output path. If the thread cannot start, the devices are
+/// closed here (the failed spawn drops them), which is only slower.
+pub fn close_in_background(guard: ModifierGuard) {
+    let ModifierGuard::Active { devices } = guard else {
+        return;
+    };
+    let spawned = std::thread::Builder::new()
+        .name("modifier-guard-close".into())
+        .spawn(move || {
+            let count = devices.len();
+            let start = Instant::now();
+            drop(devices);
+            tracing::debug!(
+                count,
+                elapsed_ms = start.elapsed().as_millis() as u64,
+                "modifier_guard: closed keyboard device(s) in the background"
+            );
+        });
+    if let Err(e) = spawned {
+        tracing::debug!(error = %e, "modifier_guard: close thread did not start");
     }
 }
 
@@ -223,6 +262,14 @@ mod tests {
             start.elapsed() < Duration::from_millis(50),
             "Disabled guard should not actually wait"
         );
+    }
+
+    #[test]
+    fn closing_a_disabled_guard_is_a_no_op() {
+        close_in_background(ModifierGuard::Disabled);
+        close_in_background(ModifierGuard::Active {
+            devices: Vec::new(),
+        });
     }
 
     #[tokio::test]
