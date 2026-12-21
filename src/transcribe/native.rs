@@ -989,10 +989,13 @@ impl NativeWhisper {
     }
 
     /// The device to load on: `[inference] device` when set; otherwise
-    /// `[whisper] gpu_device` translated from whisper.cpp's numbering (ggml's
-    /// Vulkan device list, GGML_VK_VISIBLE_DEVICES included) so both
-    /// runtimes use the same GPU; otherwise the best device. `Err` when
-    /// gpu_device cannot be matched exactly: Whisper then stays on whisper.cpp.
+    /// whisper.cpp's device, translated from its numbering (ggml's Vulkan
+    /// device list, GGML_VK_VISIBLE_DEVICES included) so both runtimes use
+    /// the same GPU: `[whisper] gpu_device`, or when that is unset the
+    /// device `VOXTYPE_VULKAN_DEVICE`'s vendor resolves to (whisper.cpp's
+    /// default device when it resolves to none); otherwise the best device.
+    /// `Err` when whisper.cpp's device cannot be matched exactly: Whisper
+    /// then stays on whisper.cpp.
     pub fn device(
         config: &WhisperConfig,
         inference: &InferenceConfig,
@@ -1002,22 +1005,38 @@ impl NativeWhisper {
             .device
             .as_deref()
             .is_some_and(|d| !d.trim().is_empty());
-        let Some(n) = config.gpu_device.filter(|_| !set) else {
-            if set && config.gpu_device.is_some() {
+        if set {
+            if config.gpu_device.is_some() {
                 tracing::info!("[inference] device is set, so [whisper] gpu_device is not used");
+            } else if crate::setup::gpu::get_selected_gpu_vendor().is_some() {
+                tracing::info!("[inference] device is set, so VOXTYPE_VULKAN_DEVICE is not used");
             }
             return Ok(device_choice("auto", inference));
+        }
+        let (n, what) = match config.gpu_device {
+            Some(n) => (n, format!("gpu_device = {n}")),
+            None => match crate::setup::gpu::vendor_gpu_device() {
+                Some((vendor, Some(n))) => {
+                    (n, format!("VOXTYPE_VULKAN_DEVICE={vendor:?} (device {n})"))
+                }
+                // whisper.cpp then runs on its default device, 0.
+                Some((vendor, None)) => (
+                    0,
+                    format!("VOXTYPE_VULKAN_DEVICE={vendor:?} (unmatched, device 0)"),
+                ),
+                None => return Ok(device_choice("auto", inference)),
+            },
         };
         let (choice, name) = runtime
             .whisper_cpp_gpu(n)
-            .map_err(|e| format!("gpu_device = {n} cannot be matched to the same device: {e}"))?;
+            .map_err(|e| format!("{what} cannot be matched to the same device: {e}"))?;
         match (&choice, name) {
             (Choice::Vulkan(Some(i)), Some(name)) => tracing::info!(
-                "gpu_device = {n} is whisper.cpp's {name}; the native engine uses it as vulkan:{i}"
+                "{what} is whisper.cpp's {name}; the native engine uses it as vulkan:{i}"
             ),
             _ => tracing::info!(
-                "gpu_device = {n}: whisper.cpp lists no GPU there and runs on the CPU; so does \
-                 the native engine"
+                "{what}: whisper.cpp lists no GPU there and runs on the CPU; so does the native \
+                 engine"
             ),
         }
         Ok(choice)

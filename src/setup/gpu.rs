@@ -618,6 +618,17 @@ pub fn resolve_vulkan_device_index(vendor: GpuVendor) -> Option<i32> {
     pick_vendor_index(&enumerate_vulkan_devices(), vendor)
 }
 
+/// The device index Whisper uses for `VOXTYPE_VULKAN_DEVICE` when
+/// `[whisper] gpu_device` is unset, as whisper.cpp's `gpu_device`: `None`
+/// when the variable names no vendor, otherwise the vendor and the index
+/// [`resolve_vulkan_device_index`] finds for it (`None` when it finds none,
+/// and whisper.cpp's own default device is used). Both runtimes resolve
+/// it here, so they pick the same GPU.
+pub fn vendor_gpu_device() -> Option<(GpuVendor, Option<i32>)> {
+    let vendor = get_selected_gpu_vendor()?;
+    Some((vendor, resolve_vulkan_device_index(vendor)))
+}
+
 /// Whether the kernel has published a DRM render node yet.
 ///
 /// This is the thing that is actually missing during the race in #611: the

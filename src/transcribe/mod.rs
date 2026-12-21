@@ -608,9 +608,11 @@ pub(crate) fn local_whisper(
                 let runtime = native::NativeWhisper::runtime(native::NativeWhisper::threads(
                     config, inference,
                 ))?;
-                // Listing the devices for gpu_device and loading share one
-                // Vulkan instance.
-                let _hold = config.gpu_device.map(|_| runtime.hold_instance());
+                // Listing the devices for gpu_device (or VOXTYPE_VULKAN_DEVICE)
+                // and loading share one Vulkan instance.
+                let lists = config.gpu_device.is_some()
+                    || crate::setup::gpu::get_selected_gpu_vendor().is_some();
+                let _hold = lists.then(|| runtime.hold_instance());
                 native::NativeWhisper::device(config, inference, &runtime)
                     .map(|choice| native::NativeWhisper::new(config, inference, choice))
             }

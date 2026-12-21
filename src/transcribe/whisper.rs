@@ -470,8 +470,8 @@ impl WhisperTranscriber {
         // leaving a hybrid machine on its iGPU while reporting otherwise
         // (#577).
         let device_index = config.gpu_device.or_else(|| {
-            let vendor = crate::setup::gpu::get_selected_gpu_vendor()?;
-            match crate::setup::gpu::resolve_vulkan_device_index(vendor) {
+            let (vendor, index) = crate::setup::gpu::vendor_gpu_device()?;
+            match index {
                 Some(idx) => {
                     tracing::info!(
                         "VOXTYPE_VULKAN_DEVICE={:?} resolved to Vulkan device index {}",
