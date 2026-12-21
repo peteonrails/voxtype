@@ -72,6 +72,15 @@ pub fn load_config(path: Option<&Path>) -> Result<Config, VoxtypeError> {
             let (parsed, rejected) = parse_config_salvaging(&contents)
                 .map_err(|e| VoxtypeError::Config(format!("Invalid config: {}", e)))?;
             config = parsed;
+            if let Ok(table) = contents.parse::<toml::Table>() {
+                if table
+                    .get("output")
+                    .and_then(|v| v.as_table())
+                    .is_some_and(|t| t.contains_key("pre_type_delay_ms"))
+                {
+                    config.output.pre_type_delay_ms_explicit = true;
+                }
+            }
 
             for key in &rejected {
                 // Names only. These sections hold API keys for the remote and
@@ -351,6 +360,7 @@ pub fn load_config(path: Option<&Path>) -> Result<Config, VoxtypeError> {
     if let Ok(val) = std::env::var("VOXTYPE_PRE_TYPE_DELAY") {
         if let Ok(n) = val.parse::<u32>() {
             config.output.pre_type_delay_ms = n;
+            config.output.pre_type_delay_ms_explicit = true;
         }
     }
     if let Ok(val) = std::env::var("VOXTYPE_TYPE_DELAY") {
@@ -681,5 +691,25 @@ mod tests {
             Config::default().audio.max_duration_secs,
             "the bad section falls back to its default"
         );
+    }
+
+    #[test]
+    fn load_config_tracks_explicit_zero_pre_type_delay_for_paste_mode() {
+        let dir = tempfile::tempdir().unwrap();
+        let omitted_path = dir.path().join("omitted.toml");
+        std::fs::write(&omitted_path, "[output]\nmode = \"paste\"\n").unwrap();
+        let omitted = load_config(Some(&omitted_path)).unwrap();
+        assert!(!omitted.output.pre_type_delay_ms_explicit);
+        assert_eq!(omitted.output.effective_paste_delay_ms(), 100);
+
+        let explicit_path = dir.path().join("explicit-zero.toml");
+        std::fs::write(
+            &explicit_path,
+            "[output]\nmode = \"paste\"\npre_type_delay_ms = 0\n",
+        )
+        .unwrap();
+        let explicit = load_config(Some(&explicit_path)).unwrap();
+        assert!(explicit.output.pre_type_delay_ms_explicit);
+        assert_eq!(explicit.output.effective_paste_delay_ms(), 0);
     }
 }

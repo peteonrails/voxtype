@@ -755,19 +755,20 @@ impl TextOutput for PasteOutput {
         let copy_started = std::time::Instant::now();
         self.copy_to_clipboard(&text_to_paste).await?;
 
-        // Pre-paste delay to ensure clipboard is set before pasting
-        // Default to 100ms if not configured (minimum needed for reliability)
-        let delay = if self.pre_type_delay_ms > 0 {
-            self.pre_type_delay_ms
-        } else {
-            100
-        };
+        // Pre-paste delay to ensure clipboard is set before pasting.
+        // Callers pass `OutputConfig::effective_paste_delay_ms()` (default
+        // 100ms when unset, 0ms when explicitly configured as 0).
+        let delay = self.pre_type_delay_ms;
         tracing::debug!(
             copy_ms = copy_started.elapsed().as_millis() as u64,
             delay_ms = delay,
             "paste: clipboard set, waiting before the keystroke"
         );
-        let pre_paste_delay = tokio::time::sleep(std::time::Duration::from_millis(delay as u64));
+        let pre_paste_delay = async move {
+            if delay > 0 {
+                tokio::time::sleep(std::time::Duration::from_millis(delay as u64)).await;
+            }
+        };
 
         // Step 2: Pick and simulate the paste keystroke. The focused-window
         // query runs during the pre-paste delay, so it costs no extra time.
