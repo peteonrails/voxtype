@@ -88,6 +88,11 @@ fn service_name(config: &Config) -> Option<&'static str> {
     use crate::config::TranscriptionEngine::*;
     match config.engine {
         Soniox => Some("Soniox"),
+        Deepgram => Some("Deepgram"),
+        Xai => Some("xAI"),
+        AssemblyAi => Some("AssemblyAI"),
+        ElevenLabs => Some("ElevenLabs"),
+        VoxtypeCloud => Some("Voxtype Cloud"),
         Whisper if config.whisper.effective_mode() == crate::config::WhisperMode::Remote => {
             Some("remote Whisper")
         }
