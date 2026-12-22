@@ -88,6 +88,22 @@ fn meet_in_chromium_prompts_titled_from_the_tab() {
 }
 
 #[test]
+fn meet_with_colon_title_in_chromium_prompts() {
+    let mut d = Detector::new(config());
+    let mut s = snap("pw-chromium-mic.json", Some("clients-meet-chromium.json"));
+    for w in s.windows.as_mut().unwrap() {
+        if w.title.contains("Meet - ") {
+            w.title = w.title.replace("Meet - ", "Meet: ");
+        }
+    }
+    let events = settle(&mut d, &s, IDLE);
+    let p = prompts(&events);
+    assert_eq!(p.len(), 1, "{events:?}");
+    assert_eq!(p[0].app, "Google Meet");
+    assert_eq!(p[0].title, "Google Meet call", "a bare meeting code");
+}
+
+#[test]
 fn meet_in_firefox_prompts_titled_from_the_tab() {
     let mut d = Detector::new(config());
     let events = settle(

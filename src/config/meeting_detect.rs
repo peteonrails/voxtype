@@ -155,7 +155,11 @@ pub fn default_apps() -> Vec<CallAppPattern> {
         // Zoom's capture stream is "ZOOM VoiceEngine" from the "zoom" binary.
         pattern("Zoom", &["zoom"], &[]),
         pattern("Microsoft Teams", &["teams-for-linux", "teams"], &[]),
-        pattern("Google Meet", BROWSERS, &["Meet - ", "Google Meet"]),
+        pattern(
+            "Google Meet",
+            BROWSERS,
+            &["Meet - ", "Meet: ", "Meet – ", "Google Meet"],
+        ),
         pattern("Microsoft Teams (web)", BROWSERS, &["| Microsoft Teams"]),
         CallAppPattern {
             classes: vec![ZOOM_WEB_CLIENT_CLASS.to_string()],
