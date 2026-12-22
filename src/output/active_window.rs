@@ -69,6 +69,7 @@ const TERMINAL_CLASSES: &[&str] = &[
     "tabby",
     "cool-retro-term",
     "zutty",
+    "herdr-app",
 ];
 
 /// Class prefixes that mark a terminal. Omarchy launches its TUIs and its own
@@ -333,6 +334,7 @@ mod tests {
     fn terminal_classes_match_case_insensitively_and_by_omarchy_prefix() {
         assert!(is_terminal_class("Alacritty"));
         assert!(is_terminal_class("org.codeberg.dnkl.foot"));
+        assert!(is_terminal_class("herdr-app"));
         assert!(is_terminal_class("org.omarchy.btop"));
         assert!(is_terminal_class("TUI.float"));
         assert!(!is_terminal_class("firefox"));
