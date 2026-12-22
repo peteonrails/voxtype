@@ -44,3 +44,10 @@ vulkan = ["transcribe-cpp/vulkan"]
 cuda = ["transcribe-cpp/cuda"]
 rocm = ["transcribe-cpp/rocm"]
 metal = ["transcribe-cpp/metal"]
+# Qualcomm Hexagon CDSP NPU (`ggml-hexagon`, `HTP0`).
+# `transcribe-cpp` does not yet expose a dedicated Cargo feature for Hexagon;
+# build with `TRANSCRIBE_CMAKE_ARGS` (`-DGGML_HEXAGON=ON -DHEXAGON_SDK_ROOT=...
+# -DHEXAGON_TOOLS_ROOT=... -DPREBUILT_LIB_DIR=linux_aarch64`) or set
+# `TRANSCRIBE_DIR` to a prebuilt `transcribe.cpp` install prefix built with
+# `GGML_HEXAGON=ON` (see `cmake/arm64-linux-hexagon-toolchain.cmake`).
+hexagon = []

@@ -261,6 +261,8 @@ fn gguf_backend_tag(name: &str) -> Option<&'static str> {
         Some("rocm")
     } else if name.contains("metal") {
         Some("metal")
+    } else if name.contains("hexagon") || name.contains("htp") {
+        Some("hexagon")
     } else if name.starts_with("cpu") || name == "accel" {
         Some("cpu")
     } else {
@@ -290,8 +292,12 @@ pub(crate) fn gguf_outcome(
     if file_name_of(&report.model) != file_name_of(active.model) {
         return None;
     }
+    // Unmodified transcribe.cpp classifies ggml-hexagon (`HTP0`) as
+    // `BackendKind::OtherGpu` ("gpu"); check `device` before falling back to
+    // generic names so Hexagon reports as `"hexagon"`.
     let backend = gguf_backend_tag(&report.backend)
-        .or_else(|| report.kind.as_deref().and_then(gguf_backend_tag))?;
+        .or_else(|| report.kind.as_deref().and_then(gguf_backend_tag))
+        .or_else(|| report.device.as_deref().and_then(gguf_backend_tag))?;
     let device = match (report.description.as_deref(), report.device.as_deref()) {
         (Some(desc), Some(name)) if !desc.is_empty() && desc != name => {
             Some(format!("{desc} [{name}]"))
@@ -851,6 +857,7 @@ pub(crate) fn report_for(pid: Option<i32>, gguf: Option<&ActiveGguf>) -> AccelRe
             Some("metal") => Some("metal"),
             Some("hip") => Some("hip"),
             Some("rocm") => Some("rocm"),
+            Some("hexagon") => Some("hexagon"),
             Some("openvino") => Some("openvino"),
             Some("cpu") => Some("cpu"),
             _ => variant_backend(variant),
@@ -1478,6 +1485,34 @@ PID    \tPROCESS NAME   \tGPU(s)\tVRAM USED\tSDMA USED\tCU OCCUPANCY\t
     }
 
     #[test]
+    fn gguf_worker_hexagon_report_maps_to_hexagon_backend() {
+        // Explicit "hexagon" backend normalized by voxtype-gguf-worker
+        let report = worker_report(
+            r#"{"model":"/m/parakeet-ultra-Q8_0.gguf","backend":"hexagon","device":"HTP0","description":"Qualcomm Hexagon v73","kind":"gpu","pid":1234}"#,
+        );
+        let active = ActiveGguf {
+            section: "parakeet",
+            model: "parakeet-ultra-Q8_0.gguf",
+            backend: "hexagon",
+        };
+        let outcome = gguf_outcome(&report, Some(1234), &active).expect("hexagon outcome");
+        assert_eq!(outcome.state, AccelState::Gpu);
+        assert_eq!(outcome.backend, "hexagon");
+        assert_eq!(
+            outcome.device.as_deref(),
+            Some("Qualcomm Hexagon v73 [HTP0]")
+        );
+
+        // Unmodified transcribe.cpp reports backend="gpu" with device="HTP0"
+        let raw_report = worker_report(
+            r#"{"model":"/m/parakeet-ultra-Q8_0.gguf","backend":"gpu","device":"HTP0","description":"Hexagon","kind":"gpu","pid":1234}"#,
+        );
+        let raw_outcome = gguf_outcome(&raw_report, Some(1234), &active).expect("raw htp outcome");
+        assert_eq!(raw_outcome.state, AccelState::Gpu);
+        assert_eq!(raw_outcome.backend, "hexagon");
+    }
+
+    #[test]
     fn transcribe_cpp_backend_names_map_to_tags() {
         for (name, tag) in [
             ("vulkan", Some("vulkan")),
@@ -1485,6 +1520,8 @@ PID    \tPROCESS NAME   \tGPU(s)\tVRAM USED\tSDMA USED\tCU OCCUPANCY\t
             ("cuda", Some("cuda")),
             ("ROCm", Some("rocm")),
             ("metal", Some("metal")),
+            ("hexagon", Some("hexagon")),
+            ("HTP0", Some("hexagon")),
             ("cpu", Some("cpu")),
             ("cpu_accel", Some("cpu")),
             ("accel", Some("cpu")),

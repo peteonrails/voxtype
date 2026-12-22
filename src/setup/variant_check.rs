@@ -154,9 +154,9 @@ pub fn detect_mismatch(config: &Config, inventory: &Inventory) -> Option<Variant
     })
 }
 
-/// `gguf_backend` values that need a GPU backend compiled into the worker.
+/// `gguf_backend` values that need an accelerator backend compiled into the worker.
 /// `auto`, `cpu` and `cpu_accel` run on any worker.
-const GGUF_GPU_BACKENDS: [&str; 4] = ["vulkan", "cuda", "rocm", "metal"];
+const GGUF_GPU_BACKENDS: [&str; 5] = ["vulkan", "cuda", "rocm", "metal", "hexagon"];
 
 /// GPU backends the packaged GGUF worker named `worker_name` was built with,
 /// or `None` for a worker this table does not know: a source build, a custom
@@ -206,6 +206,7 @@ impl GgufBackendMismatch {
             "cuda" => "CUDA",
             "rocm" => "ROCm",
             "metal" => "Metal",
+            "hexagon" => "Hexagon NPU",
             other => other,
         }
     }
@@ -247,6 +248,11 @@ impl GgufBackendMismatch {
             ("vulkan", _) => format!(
                 "To run it on the GPU, {vulkan_build} and restart voxtype. \
                  To stay on this build, run {stay}."
+            ),
+            ("hexagon", _) => format!(
+                "Packaged GGUF workers are built without Hexagon NPU support. \
+                 Build voxtype-gguf-worker with GGML_HEXAGON=ON (and point VOXTYPE_GGUF_WORKER at it), \
+                 or run {stay}."
             ),
             (_, true) => format!(
                 "Voxtype's GGUF workers use Vulkan for the GPU, not {}. \
@@ -570,6 +576,27 @@ mod tests {
             "{fix}"
         );
         assert!(!fix.contains("setup gpu --enable"), "{fix}");
+    }
+
+    #[test]
+    fn hexagon_backend_flags_packaged_worker_and_allows_custom_worker() {
+        let config = cohere_gguf("hexagon");
+        let packaged = std::path::Path::new("/usr/lib/voxtype/voxtype-gguf-worker-avx512");
+        let m = detect_gguf_backend_mismatch(&config, packaged).expect("mismatch");
+        assert!(
+            m.summary().contains("cohere.gguf_backend is \"hexagon\""),
+            "{}",
+            m.summary()
+        );
+        let fix = m.fix_with(&SWITCH);
+        assert!(fix.contains("GGML_HEXAGON=ON"), "{fix}");
+        assert!(
+            fix.contains("`voxtype config set cohere.gguf_backend auto`"),
+            "{fix}"
+        );
+
+        let custom = std::path::Path::new("/usr/local/bin/voxtype-gguf-worker");
+        assert_eq!(detect_gguf_backend_mismatch(&config, custom), None);
     }
 
     #[test]

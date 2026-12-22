@@ -468,6 +468,10 @@ fn print_variants_text(inv: &setup::binary::Inventory, config: &Config) {
         "  GPU:           NVIDIA={}, AMD={}",
         inv.gpus.nvidia, inv.gpus.amd
     );
+    let hexagon_npu = setup::npu::detect_hexagon_npu();
+    if hexagon_npu.detected() {
+        println!("  NPU:           {}", hexagon_npu.summary());
+    }
 
     println!();
     println!("Recommended for this hardware");

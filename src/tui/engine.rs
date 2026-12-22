@@ -293,6 +293,7 @@ const GGUF_BACKEND_CHOICES: &[&str] = &[
     "metal",
     "cuda",
     "rocm",
+    "hexagon",
 ];
 
 fn rows_for_engine_with_mode(engine: &str, whisper_mode: &str) -> Vec<FieldId> {
