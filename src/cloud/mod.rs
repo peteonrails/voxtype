@@ -93,6 +93,23 @@ pub const TRIAL_KEY_PREFIX: &str = "vxtrial1_";
 /// The longest Retry-After a recording waits out before trying once more.
 pub const SHORT_RETRY_SECS: u64 = 5;
 
+/// Model names used for long-recording and meeting steering on the free tier.
+/// GigaAM-v4 drops sentence breaks past roughly 30 seconds, so longer audio
+/// and meetings steer to Whisper large-v3-turbo.
+pub const GIGAAM_MODEL: &str = "gigaam-v4";
+pub const WHISPER_TURBO_MODEL: &str = "whisper-large-v3-turbo";
+pub const GIGAAM_MAX_STEER_SECS: usize = 30;
+const SAMPLE_RATE_HZ: usize = 16_000;
+
+/// Effective hosted model for a recording of `samples_len` 16 kHz samples.
+pub(crate) fn effective_model_for_samples(configured: &str, samples_len: usize) -> &str {
+    if configured == GIGAAM_MODEL && samples_len > GIGAAM_MAX_STEER_SECS * SAMPLE_RATE_HZ {
+        WHISPER_TURBO_MODEL
+    } else {
+        configured
+    }
+}
+
 /// One endpoint, device and set of credential paths.
 pub struct Session {
     client: CloudClient,
@@ -323,10 +340,20 @@ impl Session {
     pub fn transcribe(&self, samples: &[f32]) -> Result<String, CloudError> {
         let upload = self.encode(samples);
         let language = self.config.language_code();
+        let model = effective_model_for_samples(&self.config.model, samples.len());
+        if model != self.config.model {
+            tracing::info!(
+                "Recording is {:.1}s (> {}s); steering Voxtype Cloud request from {} to {} for sentence punctuation",
+                samples.len() as f64 / SAMPLE_RATE_HZ as f64,
+                GIGAAM_MAX_STEER_SECS,
+                self.config.model,
+                model
+            );
+        }
         let send = |force: bool| -> Result<String, CloudError> {
             let token = self.token(force)?;
             self.client
-                .transcribe(&token.token, &upload, &self.config.model, language)
+                .transcribe(&token.token, &upload, model, language)
         };
         let first = match send(false) {
             Err(CloudError::Unauthorized) => {

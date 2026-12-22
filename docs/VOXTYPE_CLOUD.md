@@ -40,11 +40,15 @@ Two models are available on the free tier:
 | Model | `model =` | Languages |
 |-------|-----------|-----------|
 | Whisper large-v3-turbo (the default) | `whisper-large-v3-turbo` | about 100, detected automatically |
-| GigaAM-v4 | `gigaam-v4` | English and Russian |
+| GigaAM-v4 | `gigaam-v4` | English and Russian (short dictation up to 30 s) |
 
 ```bash
 voxtype config set voxtype-cloud.model gigaam-v4
 ```
+
+GigaAM-v4 is tuned for short push-to-talk dictation. Recordings longer than
+30 seconds and meetings automatically steer to `whisper-large-v3-turbo` so
+sentence punctuation stays intact.
 
 `voxtype cloud status --online` shows the minutes used and left this month.
 
@@ -152,6 +156,8 @@ must use HTTPS; plain HTTP is accepted only on localhost.
 
 Meetings use Voxtype Cloud only when the meeting's engine is
 `voxtype-cloud`. The download bridge never sends meeting audio to the cloud.
+Meetings always use `whisper-large-v3-turbo`, even when dictation is set to
+`gigaam-v4`.
 
 A meeting transcribed through the cloud counts against the free tier's
 monthly minutes. Voxtype sends only the speech: before each chunk of a

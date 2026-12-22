@@ -16,7 +16,8 @@ pub fn meeting_transcription_config(
     config: &Config,
     options: &MeetingStartOptions,
 ) -> Result<Config, String> {
-    let meeting = config.with_meeting_mode_overrides(options)?;
+    let mut meeting = config.with_meeting_mode_overrides(options)?;
+    steer_meeting_cloud_model(&mut meeting);
     if options.engine.is_none() && options.model.is_none() {
         return Ok(meeting);
     }
@@ -45,6 +46,22 @@ pub fn meeting_transcription_config(
         }
     }
     Ok(meeting)
+}
+
+/// GigaAM-v4 loses sentence breaks on longer speech, so meetings running on
+/// Voxtype Cloud steer to Whisper large-v3-turbo automatically.
+fn steer_meeting_cloud_model(meeting: &mut Config) {
+    if meeting.engine == TranscriptionEngine::VoxtypeCloud {
+        let cloud = meeting.voxtype_cloud.get_or_insert_default();
+        if cloud.model == crate::cloud::GIGAAM_MODEL {
+            tracing::info!(
+                "Steering Voxtype Cloud meeting from {} to {} for sentence punctuation",
+                crate::cloud::GIGAAM_MODEL,
+                crate::cloud::WHISPER_TURBO_MODEL
+            );
+            cloud.model = crate::cloud::WHISPER_TURBO_MODEL.to_string();
+        }
+    }
 }
 
 /// Whether the meeting's engine reads a model from the models directory,
@@ -260,5 +277,22 @@ mod tests {
             ..Default::default()
         });
         assert!(!shares_dictation_transcriber(&bridged, &bridged.clone()));
+    }
+
+    #[test]
+    fn cloud_meeting_steers_gigaam_to_whisper_turbo() {
+        let mut config = Config {
+            engine: TranscriptionEngine::VoxtypeCloud,
+            ..Config::default()
+        };
+        config.voxtype_cloud = Some(crate::config::VoxtypeCloudConfig {
+            model: crate::cloud::GIGAAM_MODEL.into(),
+            ..Default::default()
+        });
+        let meeting = meeting_transcription_config(&config, &opts(None, None, None)).unwrap();
+        assert_eq!(
+            meeting.voxtype_cloud.unwrap().model,
+            crate::cloud::WHISPER_TURBO_MODEL
+        );
     }
 }

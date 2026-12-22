@@ -467,3 +467,42 @@ fn an_account_key_is_used_but_never_replaced_by_a_trial() {
         "the account key is left in place"
     );
 }
+
+#[test]
+fn gigaam_steers_long_recordings_to_whisper_turbo() {
+    assert_eq!(
+        effective_model_for_samples(GIGAAM_MODEL, 30 * 16_000),
+        GIGAAM_MODEL
+    );
+    assert_eq!(
+        effective_model_for_samples(GIGAAM_MODEL, 30 * 16_000 + 1),
+        WHISPER_TURBO_MODEL
+    );
+    assert_eq!(
+        effective_model_for_samples(WHISPER_TURBO_MODEL, 60 * 16_000),
+        WHISPER_TURBO_MODEL
+    );
+
+    let mut f = Fixture::new();
+    f.config.model = GIGAAM_MODEL.into();
+    f.trial().unwrap();
+    let session = f.session();
+
+    // Short clip stays on gigaam-v4.
+    session.transcribe(&speech()).unwrap();
+    // Clip longer than 30 s steers to whisper-large-v3-turbo.
+    let long_clip = vec![0.01_f32; 31 * 16_000];
+    session.transcribe(&long_clip).unwrap();
+
+    let models: Vec<String> = f
+        .cloud
+        .state()
+        .uploads
+        .iter()
+        .map(|u| u.model.clone())
+        .collect();
+    assert_eq!(
+        models,
+        vec![GIGAAM_MODEL.to_string(), WHISPER_TURBO_MODEL.to_string()]
+    );
+}
