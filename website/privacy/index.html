@@ -4,8 +4,6 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <meta name="description" content="How Voxtype Cloud handles your data: audio and transcripts are processed in memory and never stored. What is kept, for how long, and who processes it.">
-    <!-- DRAFT: remove this robots tag and the draft banner when the policy is approved. -->
-    <meta name="robots" content="noindex">
 
     <meta property="og:type" content="website">
     <meta property="og:url" content="https://voxtype.io/privacy/">
@@ -59,18 +57,13 @@
             <p class="hero-subtitle">
                 What Voxtype Cloud receives, what it keeps, and what it never keeps.
             </p>
-            <p class="legal-updated">Last updated: <span class="placeholder">[EFFECTIVE DATE]</span></p>
+            <p class="legal-updated">Last updated: December 22, 2026</p>
             <p class="legal-switch">See also the <a href="../terms/">Terms of Service</a>.</p>
         </div>
     </header>
 
     <main class="news-content">
         <div class="container">
-
-            <div class="legal-draft">
-                <strong>Draft for review.</strong> This page has not been published and is not legal advice.
-                Highlighted text marks a placeholder or a point to confirm before it goes live.
-            </div>
 
             <article class="news-article legal-section" id="summary">
                 <h2>The short version</h2>
@@ -110,9 +103,8 @@
             <article class="news-article legal-section" id="who">
                 <h2>1. Who runs Voxtype Cloud</h2>
                 <div class="article-body">
-                    <p>Voxtype Cloud is run by <span class="placeholder">[LEGAL ENTITY NAME]</span>, <span class="placeholder">[POSTAL ADDRESS]</span> ("we", "us"). For data protection law, we are the controller of the personal data described here.</p>
-                    <p>You can reach us about privacy at <span class="placeholder">[PRIVACY CONTACT EMAIL]</span>.</p>
-                    <p><span class="placeholder">[If required: name and contact details of an EU and/or UK representative under GDPR Article 27.]</span></p>
+                    <p>Voxtype Cloud is run by Narrowband Games LLC, a New Hampshire limited liability company, New Hampshire, USA ("we", "us"). For data protection law, we are the controller of the personal data described here.</p>
+                    <p>You can reach us about privacy at <a href="mailto:pete@narrowbandgames.com">pete@narrowbandgames.com</a>.</p>
                 </div>
             </article>
 
@@ -155,11 +147,11 @@
                     <p>The free tier needs no name, email address, phone number, payment details or account password. Voxtype does not send your hostname, user name, hardware serial numbers, file names, the text around your cursor, or anything from your clipboard.</p>
 
                     <h3>Paid plans</h3>
-                    <p>Paid plans are not available yet. When they are, a payment provider will handle payment details and we will need contact information for billing. <span class="placeholder">[Update this section and the provider list in section 8 when the billing provider is chosen.]</span></p>
+                    <p>Paid plans are not available yet. When they launch, a merchant-of-record payment provider will handle payment details and tax collection, and we will update this section and the provider list in section 8 before anyone is charged.</p>
 
                     <h3>This website and model downloads</h3>
                     <p>voxtype.io is a static site hosted on GitHub Pages. It sets no cookies and runs no analytics or tracking scripts. GitHub, as the host, receives your IP address and browser details when you load a page, under <a href="https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement">GitHub's privacy statement</a>.</p>
-                    <p>Models that voxtype downloads come from <code>models.voxtype.io</code>, which Cloudflare serves. A download sends your IP address and the voxtype version to Cloudflare, and nothing about your audio. <span class="placeholder">[Confirm what download logs or analytics, if any, are kept for models.voxtype.io.]</span></p>
+                    <p>Models that voxtype downloads come from <code>models.voxtype.io</code>, which Cloudflare serves. A download sends your IP address and the voxtype version to Cloudflare, and nothing about your audio. Cloudflare keeps standard security and traffic analytics logs for up to 31 days on our plan, the same as for <code>api.voxtype.io</code>.</p>
                 </div>
             </article>
 
@@ -206,7 +198,7 @@
                                 <tr>
                                     <td data-label="What">Free-tier account: an identifier made from a one-way hash of the device ID, its status (active, suspended or revoked) and its limits</td>
                                     <td data-label="Why">To give each computer one free tier and apply its limits</td>
-                                    <td data-label="How long">Until you ask us to delete the account (see <a href="#rights">section 11</a>). <span class="placeholder">[Set a deletion period for inactive accounts.]</span></td>
+                                    <td data-label="How long">Until you ask us to delete the account (see <a href="#rights">section 11</a>). Inactive free-tier accounts are not currently deleted automatically.</td>
                                 </tr>
                                 <tr>
                                     <td data-label="What">License key digests (a SHA-256 hash of each key, never the key itself), with a label and creation time</td>
@@ -236,7 +228,7 @@
                                 <tr>
                                     <td data-label="What">Operational logs: event type, model name, audio size and length, processing time, and error categories</td>
                                     <td data-label="Why">To keep the service running and find faults</td>
-                                    <td data-label="How long"><span class="placeholder">[Cloudflare Workers Logs retention for our plan, to confirm.]</span> These logs do not include request URLs, audio, transcripts, keys, device IDs or IP addresses.</td>
+                                    <td data-label="How long">Up to 7 days on our Cloudflare Workers plan. These logs do not include request URLs, audio, transcripts, keys, device IDs or IP addresses.</td>
                                 </tr>
                                 <tr>
                                     <td data-label="What">Service-wide daily cost totals: spend, requests and refusals per day, each total shared by many accounts</td>
@@ -284,7 +276,7 @@
                                 <tr><th>Provider</th><th>Service</th><th>What it does for us</th></tr>
                             </thead>
                             <tbody>
-                                <tr><td rowspan="6" data-label="Provider">Cloudflare, Inc. <span class="placeholder">[confirm contracting entity]</span></td><td data-label="Service">Network</td><td data-label="What it does for us">Carries all traffic to <code>api.voxtype.io</code>, protects it against attacks, and keeps the security logs described in <a href="#retention">section 6</a></td></tr>
+                                <tr><td rowspan="6" data-label="Provider">Cloudflare, Inc.</td><td data-label="Service">Network</td><td data-label="What it does for us">Carries all traffic to <code>api.voxtype.io</code>, protects it against attacks, and keeps the security logs described in <a href="#retention">section 6</a></td></tr>
                                 <tr><td data-label="Service">Workers</td><td data-label="What it does for us">Runs our API: checks credentials and limits, and passes audio to the model</td></tr>
                                 <tr><td data-label="Service">Durable Objects</td><td data-label="What it does for us">Stores the account, key digest, counter and rate-limit data in section 6</td></tr>
                                 <tr><td data-label="Service">Workers AI</td><td data-label="What it does for us">Runs the Whisper large-v3-turbo model, with zero data retention (see <a href="#zero-retention">section 5</a>)</td></tr>
@@ -292,18 +284,17 @@
                                 <tr><td data-label="Service">Workers Logs</td><td data-label="What it does for us">Holds the operational logs in section 6</td></tr>
                                 <tr><td data-label="Provider">Cloudflare, Inc.</td><td data-label="Service">R2</td><td data-label="What it does for us">Serves model downloads from <code>models.voxtype.io</code> (not part of Voxtype Cloud)</td></tr>
                                 <tr><td data-label="Provider">GitHub, Inc.</td><td data-label="Service">GitHub Pages and Releases</td><td data-label="What it does for us">Hosts this website and voxtype's downloads (not part of Voxtype Cloud)</td></tr>
-                                <tr><td data-label="Provider"><span class="placeholder">[Billing provider]</span></td><td data-label="Service"><span class="placeholder">[TBD]</span></td><td data-label="What it does for us">Payments, when paid plans launch</td></tr>
                             </tbody>
                         </table>
                     </div>
-                    <p>Cloudflare processes this data on our behalf under <span class="placeholder">[Cloudflare's Data Processing Addendum, to confirm it is in place for our account]</span>. We will update this list before adding a provider that handles your data.</p>
+                    <p>Cloudflare processes this data on our behalf under <a href="https://www.cloudflare.com/cloudflare-customer-dpa/">Cloudflare's Customer Data Processing Addendum</a>. We will update this list before adding a provider that handles your data.</p>
                 </div>
             </article>
 
             <article class="news-article legal-section" id="transfers">
                 <h2>9. Where data is processed</h2>
                 <div class="article-body">
-                    <p>Cloudflare runs a global network. Your requests are usually handled in a data center near you, and the stored data in section 6 may be held in another country, including the United States. <span class="placeholder">[Describe the transfer mechanism for EEA, UK and Swiss users, for example the Standard Contractual Clauses in Cloudflare's DPA and/or the EU-US Data Privacy Framework, and our own location if it is outside the EEA.]</span></p>
+                    <p>Narrowband Games LLC is based in the United States, and Cloudflare runs a global network. Your requests are usually handled in a data center near you, and the stored data in section 6 may be held in another country, including the United States. For EEA, UK and Swiss users, transfers rely on the Standard Contractual Clauses in Cloudflare's Data Processing Addendum and Cloudflare's participation in the EU-US Data Privacy Framework.</p>
                 </div>
             </article>
 
@@ -315,7 +306,6 @@
                         <li><strong>To prevent abuse and keep the service secure</strong> (one free tier per device, including the deletion record kept after an account is deleted, rate limits, operational logs, spending caps): our legitimate interest in running a free service that cannot be exhausted by a few users or attackers.</li>
                         <li><strong>To meet legal obligations</strong>, such as tax records once paid plans exist.</li>
                     </ul>
-                    <p><span class="placeholder">[Counsel to confirm the bases, and whether reading /etc/machine-id to derive the device ID needs further analysis under ePrivacy rules on accessing information stored on a user's device.]</span></p>
                 </div>
             </article>
 
@@ -332,7 +322,7 @@
                     </ul>
 
                     <h3>How to make a request</h3>
-                    <p>We do not know who you are, because the free tier holds no name or email. To find your data we need your device ID. Run <code>voxtype cloud device-id</code> and email the result to <span class="placeholder">[PRIVACY CONTACT EMAIL]</span> with what you would like us to do. We will reply within <span class="placeholder">[30 days / one month]</span>.</p>
+                    <p>We do not know who you are, because the free tier holds no name or email. To find your data we need your device ID. Run <code>voxtype cloud device-id</code> and email the result to <a href="mailto:pete@narrowbandgames.com">pete@narrowbandgames.com</a> with what you would like us to do. We will reply within 30 days (or one month where local law sets that period).</p>
                     <ul>
                         <li><strong>Access:</strong> we will send you the account status and the usage counters and daily summaries held for your device.</li>
                         <li><strong>Deletion:</strong> we delete the account for you. There is no way to do this yourself yet. We first block the account so that every token stops working, then erase its limits and status, every license key digest, its usage counters, its signed daily summaries and its request records.</li>
@@ -367,7 +357,7 @@
             <article class="news-article legal-section" id="children">
                 <h2>13. Children</h2>
                 <div class="article-body">
-                    <p>Voxtype Cloud is not directed at children under 13, or under 16 where local law sets a higher age, and we do not knowingly collect data from them. If you believe a child has used the service, contact us and we will delete the related data. <span class="placeholder">[Counsel to confirm the age threshold.]</span></p>
+                    <p>Voxtype Cloud is not directed at children under 13, or under 16 where local law sets a higher age, and we do not knowingly collect data from them. If you believe a child has used the service, contact us and we will delete the related data.</p>
                 </div>
             </article>
 
@@ -381,9 +371,9 @@
             <article class="news-article legal-section" id="contact">
                 <h2>15. Contact</h2>
                 <div class="article-body">
-                    <p><span class="placeholder">[LEGAL ENTITY NAME]</span><br>
-                    <span class="placeholder">[POSTAL ADDRESS]</span><br>
-                    <span class="placeholder">[PRIVACY CONTACT EMAIL]</span></p>
+                    <p>Narrowband Games LLC<br>
+                    New Hampshire, USA<br>
+                    <a href="mailto:pete@narrowbandgames.com">pete@narrowbandgames.com</a></p>
                     <p>For bugs and questions that are not about your personal data, use <a href="https://github.com/peteonrails/voxtype/issues">GitHub Issues</a>. Please do not post your device ID or license key there.</p>
                 </div>
             </article>
