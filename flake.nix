@@ -44,6 +44,11 @@
             "openvino-genai-0.11.0" = "sha256-nQWeHNdLlRk+owh3B6VpArAG2dr66HeBI2RHfDhyvvU=";
             "openvino-genai-sys-0.11.0" = "sha256-nQWeHNdLlRk+owh3B6VpArAG2dr66HeBI2RHfDhyvvU=";
             "openvino-sys-0.11.0" = "sha256-nQWeHNdLlRk+owh3B6VpArAG2dr66HeBI2RHfDhyvvU=";
+            "voxasr-0.1.0" = "sha256-3T7+EptvMlX5/xK6HzvGmLF96sxs7/PdGNeRMR5c5EI=";
+            "voxasr-arm-0.1.0" = "sha256-3T7+EptvMlX5/xK6HzvGmLF96sxs7/PdGNeRMR5c5EI=";
+            "voxasr-core-0.1.0" = "sha256-3T7+EptvMlX5/xK6HzvGmLF96sxs7/PdGNeRMR5c5EI=";
+            "voxasr-vk-0.1.0" = "sha256-3T7+EptvMlX5/xK6HzvGmLF96sxs7/PdGNeRMR5c5EI=";
+            "voxasr-x86-0.1.0" = "sha256-3T7+EptvMlX5/xK6HzvGmLF96sxs7/PdGNeRMR5c5EI=";
           };
         };
 
