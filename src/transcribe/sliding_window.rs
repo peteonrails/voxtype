@@ -268,6 +268,10 @@ impl Transcriber for SlidingWindowStreamingTranscriber {
         self.base.set_vocabulary(terms);
     }
 
+    fn prepare(&self) {
+        self.base.prepare();
+    }
+
     fn transcribe(&self, samples: &[f32]) -> Result<String, TranscribeError> {
         self.clear_stream_measurements();
         self.base.transcribe(samples)
@@ -950,6 +954,22 @@ fn format_typed(words: &[String], from_idx: usize, has_prefix: bool) -> String {
 /// across the transition.
 fn dedupe_against_emitted(already_emitted_full: &str, candidate: &str) -> String {
     let tail = last_n_words(already_emitted_full, SLIDING_DIFF_LOOKBACK_WORDS);
+    // Do not strip a legitimate single-word repeat that starts a new sentence
+    // after sentence-terminal punctuation ("...question is." + "Is there...", #1202).
+    let trimmed_prev = already_emitted_full.trim_end();
+    if trimmed_prev.ends_with(['.', '?', '!']) {
+        let prev_words: Vec<&str> = tail.split_whitespace().collect();
+        let cand_words: Vec<&str> = candidate.split_whitespace().collect();
+        if let (Some(last_prev), Some(first_cand)) = (prev_words.last(), cand_words.first()) {
+            if word_eq(last_prev, first_cand)
+                && (prev_words.len() < 2
+                    || cand_words.len() < 2
+                    || !words_match(&prev_words[prev_words.len() - 2..], &cand_words[..2]))
+            {
+                return candidate.to_string();
+            }
+        }
+    }
     extract_new_text_confident(&tail, candidate).unwrap_or_else(|| candidate.to_string())
 }
 
@@ -1016,6 +1036,36 @@ fn extract_new_text_confident(prev: &str, curr: &str) -> Option<String> {
     }
     if pi as f32 >= prev_words.len() as f32 * 0.5 {
         return Some(curr_words[best_ci..].join(" "));
+    }
+
+    // 4. Unique committed-suffix anchor for rolled sliding windows (#1202):
+    // when the oldest words of `prev` have scrolled off the left edge of the
+    // rolled audio buffer, `curr` starts mid-way through `prev`. Find the
+    // longest suffix of `prev` (>= 2 words) occurring uniquely anywhere in
+    // `curr` where most preceding words in `curr` also belong to `prev`.
+    let max_suffix = prev_words.len().min(curr_words.len());
+    for len in (2..=max_suffix).rev() {
+        let suffix = &prev_words[prev_words.len() - len..];
+        let mut match_pos: Option<usize> = None;
+        let mut unique = true;
+        for pos in 0..=curr_words.len() - len {
+            if words_match(suffix, &curr_words[pos..pos + len]) {
+                if match_pos.is_some() {
+                    unique = false;
+                    break;
+                }
+                match_pos = Some(pos);
+            }
+        }
+        if let (true, Some(pos)) = (unique, match_pos) {
+            let prefix_in_prev = curr_words[..pos]
+                .iter()
+                .filter(|cw| prev_words.iter().any(|pw| word_eq(pw, cw)))
+                .count();
+            if pos == 0 || prefix_in_prev * 2 >= pos {
+                return Some(curr_words[pos + len..].join(" "));
+            }
+        }
     }
 
     None
@@ -1756,5 +1806,23 @@ mod tests {
             "silence should not transcribe"
         );
         handle.task.await.unwrap().unwrap();
+    }
+
+    #[test]
+    fn extract_new_text_confident_anchors_after_sliding_window_wraps() {
+        let prev = "Okay, so if we run this locally, the big question is. Is there a way we can";
+        let curr = "Big question is. Is there a way we can already start transmitting live, or does this have to be done";
+        assert_eq!(
+            extract_new_text_confident(prev, curr).as_deref(),
+            Some("already start transmitting live, or does this have to be done")
+        );
+    }
+
+    #[test]
+    fn dedupe_preserves_single_word_sentence_start_repeat() {
+        assert_eq!(
+            dedupe_against_emitted("The big question is.", "Is there a way we can"),
+            "Is there a way we can"
+        );
     }
 }
