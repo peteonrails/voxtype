@@ -21,27 +21,38 @@ use tokio::process::Command;
 /// ydotool-based text output
 /// Smallest delay that keeps KWin from dropping modifier key-up events.
 const KDE_MIN_TYPE_DELAY_MS: u32 = 1;
+/// Smallest delay that keeps GNOME/mutter from dropping Shift key-up events (#720).
+const GNOME_MIN_TYPE_DELAY_MS: u32 = 10;
 
-/// KDE pacing rule, matching the one eitype uses (#552).
+/// Compositor pacing rules for uinput key injection (#538, #552, #720).
 ///
 /// With `type_delay_ms = 0`, ydotool blasts press/release pairs through
-/// uinput and KWin coalesces or drops the KEY_UP for modifiers. A stuck
-/// Shift or Super then combines with every physical keypress until ydotoold
-/// is restarted — the desktop becomes unusable, which is a far worse outcome
-/// than one millisecond per key (#538).
+/// uinput and KWin or mutter can coalesce or drop the KEY_UP for modifiers.
+/// A stuck Shift or Super then combines with every physical keypress (on
+/// GNOME, every character after the first capital comes out in ALL CAPS).
 ///
 /// An explicit non-zero delay is the user's choice and is left alone.
 fn effective_type_delay_ms(configured_delay_ms: u32, current_desktop: Option<&str>) -> u32 {
-    let is_kde = current_desktop.is_some_and(|desktop| {
-        desktop
-            .split(':')
-            .any(|component| component.eq_ignore_ascii_case("kde"))
-    });
+    if configured_delay_ms != 0 {
+        return configured_delay_ms;
+    }
 
-    if is_kde && configured_delay_ms == 0 {
+    let Some(desktop) = current_desktop else {
+        return 0;
+    };
+
+    if desktop
+        .split(':')
+        .any(|component| component.eq_ignore_ascii_case("kde"))
+    {
         KDE_MIN_TYPE_DELAY_MS
+    } else if desktop
+        .split(':')
+        .any(|component| component.eq_ignore_ascii_case("gnome"))
+    {
+        GNOME_MIN_TYPE_DELAY_MS
     } else {
-        configured_delay_ms
+        0
     }
 }
 
@@ -132,17 +143,16 @@ impl TextOutput for YdotoolOutput {
         cmd.arg("type");
 
         // Always set delay explicitly (ydotool defaults to 12ms if not specified).
-        // On KDE a configured zero is raised to 1ms so KWin does not drop
-        // modifier key-up events and leave Shift or Super stuck (#538).
-        let delay = effective_type_delay_ms(
-            self.type_delay_ms,
-            std::env::var("XDG_CURRENT_DESKTOP").ok().as_deref(),
-        );
+        // On KDE/GNOME a configured zero is raised so KWin/mutter do not drop
+        // modifier key-up events and leave Shift or Super stuck (#538, #720).
+        let desktop = std::env::var("XDG_CURRENT_DESKTOP").ok();
+        let delay = effective_type_delay_ms(self.type_delay_ms, desktop.as_deref());
         if delay != self.type_delay_ms {
             tracing::debug!(
-                "ydotool: raising key delay from {}ms to {}ms on KDE to avoid stuck modifiers",
+                "ydotool: raising key delay from {}ms to {}ms on {} to avoid stuck modifiers",
                 self.type_delay_ms,
-                delay
+                delay,
+                desktop.as_deref().unwrap_or("desktop")
             );
         }
         cmd.arg("--key-delay").arg(delay.to_string());
@@ -157,9 +167,9 @@ impl TextOutput for YdotoolOutput {
 
         tracing::debug!(
             "Running: ydotool type --key-delay {} {} -- \"{}\"",
-            self.type_delay_ms,
+            delay,
             if self.supports_key_hold {
-                format!("--key-hold {}", self.type_delay_ms)
+                format!("--key-hold {}", delay)
             } else {
                 String::new()
             },
@@ -196,13 +206,9 @@ impl TextOutput for YdotoolOutput {
             let mut append_cmd = Command::new("ydotool");
             self.apply_socket_env(&mut append_cmd);
             append_cmd.arg("type");
-            append_cmd
-                .arg("--key-delay")
-                .arg(self.type_delay_ms.to_string());
+            append_cmd.arg("--key-delay").arg(delay.to_string());
             if self.supports_key_hold {
-                append_cmd
-                    .arg("--key-hold")
-                    .arg(self.type_delay_ms.to_string());
+                append_cmd.arg("--key-hold").arg(delay.to_string());
             }
             append_cmd.arg("--").arg(append);
 
@@ -282,18 +288,28 @@ mod tests {
         assert_eq!(effective_type_delay_ms(0, Some("kde")), 1);
     }
 
-    /// An explicit delay is the user's choice, including on KDE.
+    /// #720: a configured zero on GNOME/mutter drops Shift key-up, causing
+    /// all text after the first capital letter to arrive in uppercase.
+    #[test]
+    fn gnome_zero_delay_is_raised() {
+        assert_eq!(effective_type_delay_ms(0, Some("GNOME")), 10);
+        assert_eq!(effective_type_delay_ms(0, Some("ubuntu:GNOME")), 10);
+        assert_eq!(effective_type_delay_ms(0, Some("pop:GNOME")), 10);
+    }
+
+    /// An explicit delay is the user's choice, including on KDE and GNOME.
     #[test]
     fn explicit_delay_is_never_overridden() {
         assert_eq!(effective_type_delay_ms(5, Some("KDE")), 5);
         assert_eq!(effective_type_delay_ms(12, Some("KDE")), 12);
+        assert_eq!(effective_type_delay_ms(5, Some("GNOME")), 5);
     }
 
     /// Everywhere else keeps zero, which is faster and causes no trouble.
     #[test]
     fn other_desktops_keep_zero() {
         assert_eq!(effective_type_delay_ms(0, Some("Hyprland")), 0);
-        assert_eq!(effective_type_delay_ms(0, Some("GNOME")), 0);
+        assert_eq!(effective_type_delay_ms(0, Some("sway")), 0);
         assert_eq!(effective_type_delay_ms(0, None), 0);
     }
     use super::*;
