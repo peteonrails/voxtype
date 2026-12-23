@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
-use tokio::io::AsyncBufReadExt;
+use tokio::io::AsyncReadExt;
 use tokio::sync::mpsc;
 
 use super::notify::{self, Notice, Notifier, Response};
@@ -434,16 +434,40 @@ fn watch_pipewire() -> Option<mpsc::Receiver<()>> {
     let (tx, rx) = mpsc::channel(1);
     tokio::spawn(async move {
         let _child = child;
-        let mut lines = tokio::io::BufReader::new(stdout).lines();
-        while let Ok(Some(_)) = lines.next_line().await {
-            // A full channel already means "changed"; drop the rest.
-            let _ = tx.try_send(());
-            if tx.is_closed() {
-                break;
-            }
-        }
+        forward_changes(stdout, tx, WATCH_COALESCE).await;
     });
     Some(rx)
+}
+
+/// How long the monitor's output is left to pile up after each read.
+/// `pw-dump` writes its JSON a line at a time, and an idle desktop's graph
+/// can change several times a second (clients connecting, links pausing), so
+/// reading each line as it came woke the daemon hundreds of times a second.
+/// The loop waits [`SETTLE`] after a change anyway, so this delays nothing.
+const WATCH_COALESCE: Duration = Duration::from_millis(250);
+
+/// Signal `tx` whenever `output` has something to read, until it ends, fails
+/// or `tx` closes. Each read takes all that is waiting and is followed by a
+/// `coalesce` pause, so a burst of writes costs one wake-up, not one per
+/// write. Returns the number of reads, for the tests.
+async fn forward_changes<R>(mut output: R, tx: mpsc::Sender<()>, coalesce: Duration) -> usize
+where
+    R: tokio::io::AsyncRead + Unpin,
+{
+    let mut buf = vec![0u8; 64 * 1024];
+    let mut reads = 0;
+    loop {
+        match output.read(&mut buf).await {
+            Ok(0) | Err(_) => return reads,
+            Ok(_) => reads += 1,
+        }
+        // A full channel already means "changed"; drop the rest.
+        let _ = tx.try_send(());
+        if tx.is_closed() {
+            return reads;
+        }
+        tokio::time::sleep(coalesce).await;
+    }
 }
 
 /// How the loop reports and acts.
@@ -793,6 +817,37 @@ mod tests {
             },
             FakeControl(log.clone()),
         )
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn pipewire_watch_reads_a_burst_of_lines_once() {
+        use tokio::io::AsyncWriteExt;
+
+        let (mut monitor, output) = tokio::io::duplex(64 * 1024);
+        let (tx, mut rx) = mpsc::channel(1);
+        let watch = tokio::spawn(forward_changes(output, tx, WATCH_COALESCE));
+        // pw-dump writes a change a line at a time: 200 lines over 200 ms.
+        for i in 0..200 {
+            monitor
+                .write_all(format!("    \"id\": {},\n", i).as_bytes())
+                .await
+                .unwrap();
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        drop(monitor);
+        let reads = watch.await.unwrap();
+        assert!(reads <= 2, "{} reads for one burst of 200 lines", reads);
+        assert!(rx.try_recv().is_ok(), "the burst was signalled");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn pipewire_watch_ends_when_the_monitor_exits() {
+        let (monitor, output) = tokio::io::duplex(1024);
+        let (tx, mut rx) = mpsc::channel(1);
+        drop(monitor);
+        assert_eq!(forward_changes(output, tx, WATCH_COALESCE).await, 0);
+        // The sender is gone, so the loop falls back to polling.
+        assert!(rx.recv().await.is_none());
     }
 
     #[tokio::test]
