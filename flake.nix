@@ -32,6 +32,7 @@
         commonBuildInputs = with pkgs; [
           alsa-lib
           openssl
+          sqlite
         ];
 
         # Cargo.lock contains four crates from the same pinned openvino-rs Git
@@ -105,6 +106,7 @@
           "dolphin"
           "omnilingual"
           "cohere"
+          "ml-diarization"
         ];
 
         onnxCudaFeatures = [
@@ -116,6 +118,7 @@
           "dolphin-cuda"
           "omnilingual-cuda"
           "cohere-cuda"
+          "ml-diarization"
         ];
 
         # Only Parakeet has AMD GPU support (via MIGraphX); other engines run on CPU
