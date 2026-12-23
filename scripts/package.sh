@@ -278,12 +278,21 @@ else
             exit 1
         fi
     else
-        if [[ ! -f "${RELEASE_DIR}/voxtype-${VERSION}-linux-aarch64" ]]; then
-            echo "Error: Binary not found: ${RELEASE_DIR}/voxtype-${VERSION}-linux-aarch64"
+        # Accept the published -cpu asset pair (Dockerfile.aarch64-cpu) as well
+        # as the legacy suffixless pair written by local builds (#1204).
+        if [[ -f "${RELEASE_DIR}/voxtype-${VERSION}-linux-aarch64-cpu" ]]; then
+            AARCH64_BIN="${RELEASE_DIR}/voxtype-${VERSION}-linux-aarch64-cpu"
+            AARCH64_WORKER="${RELEASE_DIR}/voxtype-${VERSION}-linux-aarch64-cpu.gguf-worker"
+        else
+            AARCH64_BIN="${RELEASE_DIR}/voxtype-${VERSION}-linux-aarch64"
+            AARCH64_WORKER="${RELEASE_DIR}/voxtype-${VERSION}-linux-aarch64.gguf-worker"
+        fi
+        if [[ ! -f "$AARCH64_BIN" ]]; then
+            echo "Error: Binary not found: $AARCH64_BIN"
             exit 1
         fi
-        if [[ ! -f "${RELEASE_DIR}/voxtype-${VERSION}-linux-aarch64.gguf-worker" ]]; then
-            echo "Error: GGUF worker not found: ${RELEASE_DIR}/voxtype-${VERSION}-linux-aarch64.gguf-worker"
+        if [[ ! -f "$AARCH64_WORKER" ]]; then
+            echo "Error: GGUF worker not found: $AARCH64_WORKER"
             exit 1
         fi
     fi
@@ -569,12 +578,18 @@ if [[ "$TARGET_ARCH" == "x86_64" ]]; then
     cp "${SCRIPT_DIR}/voxtype-wrapper.sh" "$STAGING/usr/bin/voxtype"
     chmod 755 "$STAGING/usr/bin/voxtype"
 else
-    # aarch64: Single binary
-    cp "${RELEASE_DIR}/voxtype-${VERSION}-linux-aarch64" "$STAGING/usr/lib/voxtype/voxtype"
+    # aarch64: Single binary (prefer published -cpu pair if present, #1204)
+    AARCH64_BIN="${AARCH64_BIN:-${RELEASE_DIR}/voxtype-${VERSION}-linux-aarch64}"
+    AARCH64_WORKER="${AARCH64_WORKER:-${RELEASE_DIR}/voxtype-${VERSION}-linux-aarch64.gguf-worker}"
+    if [[ ! -f "$AARCH64_BIN" && -f "${RELEASE_DIR}/voxtype-${VERSION}-linux-aarch64-cpu" ]]; then
+        AARCH64_BIN="${RELEASE_DIR}/voxtype-${VERSION}-linux-aarch64-cpu"
+        AARCH64_WORKER="${RELEASE_DIR}/voxtype-${VERSION}-linux-aarch64-cpu.gguf-worker"
+    fi
+    cp "$AARCH64_BIN" "$STAGING/usr/lib/voxtype/voxtype"
     chmod 755 "$STAGING/usr/lib/voxtype/voxtype"
 
     install -Dm755 \
-        "${RELEASE_DIR}/voxtype-${VERSION}-linux-aarch64.gguf-worker" \
+        "$AARCH64_WORKER" \
         "$STAGING/usr/lib/voxtype/voxtype-gguf-worker"
 
     # Install wrapper script as /usr/bin/voxtype
