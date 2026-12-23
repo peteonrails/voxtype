@@ -91,9 +91,8 @@
 
         version = (builtins.fromTOML (builtins.readFile ./Cargo.toml)).package.version;
 
-        # Every release binary compiles the GGUF client. The features gate
-        # client code only; transcribe.cpp itself lives in voxtype-gguf-worker.
-        ggufClientFeatures = [ "gguf" "cohere-gguf" "parakeet-gguf" ];
+        # Every release binary compiles the native engine and GGUF client.
+        ggufClientFeatures = [ "native-engine" "gguf" "cohere-gguf" "parakeet-gguf" ];
 
         # ONNX engine feature sets
         # All ONNX engines: Parakeet, Moonshine, SenseVoice, Paraformer, Dolphin, Omnilingual
@@ -133,6 +132,11 @@
           --prefix PATH : ${pkgs.lib.makeBinPath runtimeDeps} \
           --suffix PATH : ${pkgs.lib.makeBinPath (meetingRuntimeDeps ++ baseRuntimeDeps)}'';
 
+        # voxasr-vk dlopens libvulkan.so.1 at runtime; suffixing vulkan-loader
+        # keeps /run/opengl-driver/lib ahead of it for host GPU ICDs on NixOS.
+        vulkanLoaderArgs = pkgs.lib.optionalString pkgs.stdenv.isLinux ''
+          --suffix LD_LIBRARY_PATH : "${pkgs.vulkan-loader}/lib"'';
+
         # Wrap a package with runtime dependencies
         wrapVoxtype = pkg: pkgs.symlinkJoin {
           name = "${pkg.pname or "voxtype"}-wrapped-${pkg.version}";
@@ -140,7 +144,8 @@
           buildInputs = [ pkgs.makeWrapper ];
           postBuild = ''
             wrapProgram $out/bin/voxtype \
-              ${runtimePathArgs}
+              ${runtimePathArgs} \
+              ${vulkanLoaderArgs}
           '';
           inherit (pkg) meta;
         };
@@ -155,6 +160,7 @@
           postBuild = ''
             wrapProgram $out/bin/voxtype \
               ${runtimePathArgs} \
+              ${vulkanLoaderArgs} \
               --set ORT_DYLIB_PATH "${onnxruntime}/lib/libonnxruntime.${libExt}" \
               --prefix LD_LIBRARY_PATH : "${onnxruntime}/lib" \
               ${extraWrapperArgs}
