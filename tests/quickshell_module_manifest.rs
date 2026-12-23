@@ -24,6 +24,14 @@ fn shared_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("quickshell/voxtype-shared")
 }
 
+#[test]
+fn standalone_overlay_disables_config_watching() {
+    let shell = include_str!("../quickshell/shell.qml");
+    assert!(shell
+        .lines()
+        .any(|line| line.trim() == "Quickshell.watchFiles = false;"));
+}
+
 /// Component names declared in `qmldir`, from lines of the form
 /// `[singleton] <Name> <version> <File>.qml`.
 fn declared_components(qmldir: &str) -> BTreeSet<String> {
