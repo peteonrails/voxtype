@@ -74,7 +74,7 @@ pub struct TextProcessor {
 fn filler_collisions(language: Option<&str>) -> &'static [&'static str] {
     match language.map(|l| l.split(['-', '_']).next().unwrap_or(l)) {
         Some("pt") => &["um"],
-        Some("de") => &["um"],
+        Some("de") => &["um", "er", "eh"],
         _ => &[],
     }
 }
