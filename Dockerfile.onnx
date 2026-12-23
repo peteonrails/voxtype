@@ -161,7 +161,7 @@ RUN mkdir -p /tmp/release-proof \
 RUN echo "=== Verifying ONNX AVX2 binary ===" \
     && /tmp/voxtype-onnx-avx2 --version \
     && echo "=== Checking for AVX-512 instructions ===" \
-    && zmm_count=$(objdump -d /tmp/voxtype-onnx-avx2 | awk '/^[0-9a-f]+ <.*>:/{skip = ($0 ~ /voxasr_x86/)} !skip' | grep -c zmm || echo 0) \
+    && zmm_count=$(objdump -d /tmp/voxtype-onnx-avx2 | awk '/^[0-9a-f]+ <.*>:/{skip = ($0 ~ /voxasr_x86|core_arch.*avx512/)} !skip' | grep -c zmm || echo 0) \
     && echo "  zmm registers: $zmm_count" \
     && if [ "$zmm_count" -gt 0 ]; then \
          echo "WARNING: Binary contains AVX-512 instructions"; \

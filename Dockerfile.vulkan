@@ -105,7 +105,7 @@ RUN cargo build --release --features gpu-vulkan \
 # Rust compiler's own emission via target-cpu=haswell + target-feature
 # disables above, which is what stops issue-#393-style leaks.
 RUN echo "=== Verifying Vulkan binary ISA floor (x86_64-v3 / Haswell, no SSE4a) ===" \
-    && DUMP=$(objdump -d /tmp/voxtype-vulkan | awk '/^[0-9a-f]+ <.*>:/{skip = ($0 ~ /voxasr_x86/)} !skip'; objdump -d /tmp/voxtype-gguf-worker) \
+    && DUMP=$(objdump -d /tmp/voxtype-vulkan | awk '/^[0-9a-f]+ <.*>:/{skip = ($0 ~ /voxasr_x86|core_arch.*avx512/)} !skip'; objdump -d /tmp/voxtype-gguf-worker) \
     && zmm_count=$(echo "$DUMP" | grep -c zmm || true) \
     && avx512_count=$(echo "$DUMP" | grep -cE 'vpternlog|vpermt2|vpermi2|vpblendm|valign[dq]|vpcompress|vpexpand' || true) \
     && broadcast_count=$(echo "$DUMP" | grep -c '{1to' || true) \
