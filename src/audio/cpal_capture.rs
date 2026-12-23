@@ -397,13 +397,26 @@ impl AudioCapture for CpalCapture {
             let (response_tx, response_rx) = oneshot::channel();
 
             if cmd_tx.send(CaptureCommand::Stop(response_tx)).is_ok() {
-                // Wait for response (with timeout)
-                match tokio::time::timeout(std::time::Duration::from_secs(2), response_rx).await {
+                // Wait for response (with generous timeout so load-induced
+                // audio-thread teardown delays do not discard recordings, #914)
+                const STOP_TIMEOUT_SECS: u32 = 10;
+                match tokio::time::timeout(
+                    std::time::Duration::from_secs(u64::from(STOP_TIMEOUT_SECS)),
+                    response_rx,
+                )
+                .await
+                {
                     Ok(Ok(samples)) => samples,
                     Ok(Err(_)) => {
                         return Err(AudioError::StreamError("Channel closed".to_string()))
                     }
-                    Err(_) => return Err(AudioError::Timeout(2)),
+                    Err(_) => {
+                        tracing::warn!(
+                            "Timed out after {}s waiting for audio capture thread to stop",
+                            STOP_TIMEOUT_SECS
+                        );
+                        return Err(AudioError::Timeout(STOP_TIMEOUT_SECS));
+                    }
                 }
             } else {
                 Vec::new()
