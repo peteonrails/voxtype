@@ -217,6 +217,17 @@ if command -v objdump &> /dev/null; then
             continue
         fi
 
+        if [[ "${binary}" != *.gguf-worker ]]; then
+            GFNI_COUNT=$(objdump -d "${RELEASE_DIR}/${binary}" 2>/dev/null | grep -cE 'vgf2p8|gf2p8' || true)
+            if [[ "$GFNI_COUNT" -gt 0 ]]; then
+                echo "  ✗ ${binary}: ${GFNI_COUNT} GFNI instructions (CONTAMINATED)"
+                FAILED=true
+            else
+                echo "  ✓ ${binary}: clean (no GFNI; AVX-512 verified unstripped in Docker)"
+            fi
+            continue
+        fi
+
         ZMM_COUNT=$(objdump -d "${RELEASE_DIR}/${binary}" 2>/dev/null | grep -c zmm || true)
 
         if [[ "$ZMM_COUNT" -gt 0 ]]; then
