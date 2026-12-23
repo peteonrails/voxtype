@@ -163,6 +163,7 @@ impl WhisperFlow {
     /// One decode, returning Whisper's segments with their timestamps.
     /// `timed` keeps Whisper's own segmentation instead of asking for one
     /// merged segment.
+    #[allow(clippy::too_many_arguments)]
     fn run_full_segments(
         &self,
         backend: &dyn WhisperBackend,
@@ -1522,7 +1523,11 @@ mod tests {
         assert!(retry.beam && !retry.single_segment && retry.audio_ctx.is_none());
         // Timed decodes and long clips keep Whisper's segments.
         assert!(!flow.spec(None, 5.0, false, true, None, None).single_segment);
-        assert!(!flow.spec(None, 31.0, false, false, None, None).single_segment);
+        assert!(
+            !flow
+                .spec(None, 31.0, false, false, None, None)
+                .single_segment
+        );
     }
 
     #[test]

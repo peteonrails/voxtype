@@ -228,6 +228,7 @@ gpu-vulkan = [
     "cohere-gguf",
     "parakeet-gguf",
     "gguf",
+    "native-engine",
 ]
 gpu-cuda = ["whisper-rs/cuda"]
 gpu-metal = ["whisper-rs/metal"]

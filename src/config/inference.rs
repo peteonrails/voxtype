@@ -51,8 +51,17 @@ impl EngineRuntime {
         }
     }
 
+    pub const fn default_for_build() -> Self {
+        if cfg!(feature = "native-engine") {
+            Self::Native
+        } else {
+            Self::Legacy
+        }
+    }
+
     /// The runtime for a family: `VOXTYPE_RUNTIME` when set to a known
-    /// value, else the family's setting, else legacy.
+    /// value, else the family's setting, else the build default (`native`
+    /// when compiled with `native-engine`, otherwise `legacy`).
     pub fn effective(configured: Option<Self>) -> Self {
         Self::effective_from(std::env::var(Self::ENV).ok().as_deref(), configured)
     }
@@ -69,7 +78,7 @@ impl EngineRuntime {
                 ),
             }
         }
-        configured.unwrap_or(Self::Legacy)
+        configured.unwrap_or_else(Self::default_for_build)
     }
 }
 
@@ -214,10 +223,14 @@ mod tests {
     }
 
     #[test]
-    fn runtime_defaults_to_legacy_and_the_environment_wins() {
+    fn runtime_follows_build_default_and_the_environment_wins() {
         use EngineRuntime::*;
-        assert_eq!(EngineRuntime::effective_from(None, None), Legacy);
+        assert_eq!(
+            EngineRuntime::effective_from(None, None),
+            EngineRuntime::default_for_build()
+        );
         assert_eq!(EngineRuntime::effective_from(None, Some(Native)), Native);
+        assert_eq!(EngineRuntime::effective_from(None, Some(Legacy)), Legacy);
         assert_eq!(
             EngineRuntime::effective_from(Some("legacy"), Some(Native)),
             Legacy

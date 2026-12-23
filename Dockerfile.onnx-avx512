@@ -89,7 +89,7 @@ ENV ORT_STRATEGY=download
 # would SIGILL on a non-AVX-512 builder while generating shaders. The worker's
 # AVX-512 CPU kernels come from TRANSCRIBE_CMAKE_ARGS, and its Rust code from
 # the per-target RUSTFLAGS, so neither depends on CFLAGS.
-RUN cargo build --release --target x86_64-unknown-linux-gnu --features parakeet,moonshine,sensevoice,paraformer,dolphin,omnilingual,cohere,openvino-whisper,ml-diarization,gguf,cohere-gguf,parakeet-gguf \
+RUN cargo build --release --target x86_64-unknown-linux-gnu --features parakeet,moonshine,sensevoice,paraformer,dolphin,omnilingual,cohere,openvino-whisper,ml-diarization,native-engine,gguf,cohere-gguf,parakeet-gguf \
     --config 'profile.release.lto=false' \
     --config 'profile.release.codegen-units=8' \
     && cp target/x86_64-unknown-linux-gnu/release/voxtype /tmp/voxtype-onnx-avx512 \

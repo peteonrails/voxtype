@@ -111,7 +111,7 @@ ENV ORT_STRATEGY=download
 # user gets GPU GGUF whichever binary they run. `gguf_backend = "auto"` falls
 # back to the CPU when no Vulkan device exists; the worker only needs the
 # libvulkan.so.1 loader to start.
-RUN cargo build --release --features parakeet,moonshine,sensevoice,paraformer,dolphin,omnilingual,cohere,openvino-whisper,ml-diarization,gguf,cohere-gguf,parakeet-gguf \
+RUN cargo build --release --features parakeet,moonshine,sensevoice,paraformer,dolphin,omnilingual,cohere,openvino-whisper,ml-diarization,native-engine,gguf,cohere-gguf,parakeet-gguf \
     --config 'profile.release.lto=false' \
     --config 'profile.release.codegen-units=8' \
     && cp target/release/voxtype /tmp/voxtype-onnx-avx2 \

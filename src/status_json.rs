@@ -427,6 +427,9 @@ fn native_label(device: &str) -> String {
     if lower.starts_with("vulkan") {
         return "Native Vulkan".to_string();
     }
+    if lower.starts_with("metal") {
+        return "Native Metal".to_string();
+    }
     if lower.starts_with("cpu") {
         let kernels = lower
             .split_once('(')
@@ -435,6 +438,9 @@ fn native_label(device: &str) -> String {
         return match kernels.as_deref() {
             Some("avx512") => "Native CPU (AVX-512)".to_string(),
             Some("avx2") => "Native CPU (AVX2)".to_string(),
+            Some("neon-i8mm") => "Native CPU (NEON i8mm)".to_string(),
+            Some("neon-dotprod") => "Native CPU (NEON dotprod)".to_string(),
+            Some("neon") => "Native CPU (NEON)".to_string(),
             Some(k) if !k.is_empty() => format!("Native CPU ({k})"),
             _ => "Native CPU".to_string(),
         };
@@ -1497,7 +1503,8 @@ mod tests {
     fn native_engine_reports_the_device_it_loaded_on() {
         let runtime = tempfile::tempdir().unwrap();
         let path = runtime.path().join(NATIVE_STATUS_FILE);
-        let config = gguf_config("parakeet", "parakeet-ultra-Q8_0.gguf", "auto");
+        let mut config = gguf_config("parakeet", "parakeet-ultra-Q8_0.gguf", "auto");
+        config.parakeet.as_mut().unwrap().runtime = Some(config::EngineRuntime::Legacy);
         // Legacy runtime in the config, no report: not native.
         if std::env::var(config::EngineRuntime::ENV).is_err() {
             assert_eq!(
@@ -1528,10 +1535,12 @@ mod tests {
         );
         if std::env::var(config::EngineRuntime::ENV).is_err() {
             assert_eq!(native_backend_label(&config, Some(7), runtime.path()), None);
-            let other = gguf_config("parakeet", "parakeet-tdt-0.6b-v3-Q8_0.gguf", "auto");
+            let mut other = gguf_config("parakeet", "parakeet-tdt-0.6b-v3-Q8_0.gguf", "auto");
+            other.parakeet.as_mut().unwrap().runtime = Some(config::EngineRuntime::Legacy);
             assert_eq!(native_backend_label(&other, Some(42), runtime.path()), None);
         }
         assert_eq!(native_label("cpu (avx2)"), "Native CPU (AVX2)");
+        assert_eq!(native_label("cpu (neon-i8mm)"), "Native CPU (NEON i8mm)");
         assert_eq!(native_label("cpu (portable)"), "Native CPU (portable)");
     }
 

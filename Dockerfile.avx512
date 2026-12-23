@@ -81,7 +81,7 @@ ENV TRANSCRIBE_CMAKE_ARGS="-DTRANSCRIBE_USE_SYSTEM_BLAS=OFF -DTRANSCRIBE_X86_CON
 # Every release binary carries the GGUF client (gguf, cohere-gguf,
 # parakeet-gguf) so `.gguf` catalog models route to the worker. This variant
 # ships a CPU worker; GPU GGUF on Whisper builds comes from the vulkan variant.
-RUN cargo build --release --target x86_64-unknown-linux-gnu --features gguf,cohere-gguf,parakeet-gguf \
+RUN cargo build --release --target x86_64-unknown-linux-gnu --features native-engine,gguf,cohere-gguf,parakeet-gguf \
     && cp target/x86_64-unknown-linux-gnu/release/voxtype /tmp/voxtype-avx512 \
     && cargo build --release --target x86_64-unknown-linux-gnu -p voxtype-gguf-worker \
     && cp target/x86_64-unknown-linux-gnu/release/voxtype-gguf-worker /tmp/voxtype-gguf-worker

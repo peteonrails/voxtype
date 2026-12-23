@@ -107,6 +107,9 @@ jobs:
           --features parakeet,moonshine,sensevoice,paraformer,dolphin,omnilingual,cohere,ml-diarization
           -- -D warnings
 
+      - name: cargo clippy (native-engine)
+        run: cargo clippy --all-targets --no-deps --features native-engine,gguf,cohere-gguf,parakeet-gguf -- -D warnings
+
       - name: cargo clippy (native OSD)
         run: cargo clippy --all-targets --no-deps --features osd-native -- -D warnings
 
@@ -139,7 +142,7 @@ jobs:
 
       - name: cargo test
         # The GGUF client every release binary ships, not transcribe.cpp itself.
-        run: cargo test --features gguf,cohere-gguf,parakeet-gguf
+        run: cargo test --features native-engine,gguf,cohere-gguf,parakeet-gguf
 
       # The worker is its own workspace crate, so `cargo test` above never
       # runs its tests. They build transcribe.cpp (CPU only) and must not link

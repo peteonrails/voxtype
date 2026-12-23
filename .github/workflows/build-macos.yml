@@ -114,11 +114,11 @@ jobs:
 
       - name: Build for x86_64
         run: |
-          cargo build --release --target x86_64-apple-darwin --features gpu-metal
+          cargo build --release --target x86_64-apple-darwin --features gpu-metal,native-engine
 
       - name: Build for aarch64
         run: |
-          cargo build --release --target aarch64-apple-darwin --features gpu-metal
+          cargo build --release --target aarch64-apple-darwin --features gpu-metal,native-engine
 
       - name: Create universal binary
         run: |

@@ -86,7 +86,7 @@ ENV VOXTYPE_VARIANT=baseline
 # Every release binary carries the GGUF client (gguf, cohere-gguf,
 # parakeet-gguf) so `.gguf` catalog models route to the worker. This variant
 # ships a CPU worker; GPU GGUF on Whisper builds comes from the vulkan variant.
-RUN cargo build --release --features gguf,cohere-gguf,parakeet-gguf \
+RUN cargo build --release --features native-engine,gguf,cohere-gguf,parakeet-gguf \
     && cp target/release/voxtype /tmp/voxtype-baseline \
     && cargo build --release -p voxtype-gguf-worker \
     && cp target/release/voxtype-gguf-worker /tmp/voxtype-gguf-worker

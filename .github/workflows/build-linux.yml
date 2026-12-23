@@ -322,7 +322,10 @@ jobs:
           # SHA-NI, VAES (ymm), and VPCLMULQDQ (ymm) are NOT checked because
           # the sha2/aes crates emit them behind cpufeatures-dispatched
           # runtime CPUID guards; they show up in every working binary.
-          DUMP=$(objdump -d "${BIN}" "${WORKER}")
+          # voxasr_x86 compiles AVX-512 kernels behind runtime CPUID guards
+          # (`is_x86_feature_detected!`), so skip its symbol blocks when
+          # checking static ISA floor on the main binary.
+          DUMP=$(objdump -d "${BIN}" | awk '/^[0-9a-f]+ <.*>:/{skip = ($0 ~ /voxasr_x86/)} !skip'; objdump -d "${WORKER}")
           ZMM=$(echo "$DUMP" | grep -c zmm || true)
           EVEX=$(echo "$DUMP" | grep -cE 'vpternlog|vpermt2|vpermi2|vpblendm|valign[dq]|vpcompress|vpexpand' || true)
           BCAST=$(echo "$DUMP" | grep -c '{1to' || true)
@@ -361,7 +364,10 @@ jobs:
           # contamination added only ~60 BMI2 on top - inside the noise. The
           # counts below are a drift alarm, not a gate; the decisive check is
           # the QEMU inference step that follows.
-          DUMP=$(objdump -d "${BIN}" "${WORKER}")
+          # voxasr_x86 compiles AVX-512 kernels behind runtime CPUID guards
+          # (`is_x86_feature_detected!`), so skip its symbol blocks when
+          # checking static ISA floor on the main binary.
+          DUMP=$(objdump -d "${BIN}" | awk '/^[0-9a-f]+ <.*>:/{skip = ($0 ~ /voxasr_x86/)} !skip'; objdump -d "${WORKER}")
           BMI2=$(echo "$DUMP" | grep -cP '\t(shrx|sarx|shlx|mulx|pdep|pext|bzhi|rorx)[ \t]' || true)
           FMA=$(echo "$DUMP" | grep -cP '\t(vfmadd|vfmsub|vfnmadd|vfnmsub)' || true)
           YMM=$(echo "$DUMP" | grep -c ymm || true)
