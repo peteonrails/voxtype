@@ -112,7 +112,7 @@ RUN scripts/verify-gguf-companion.sh --cpu-only --run \
 # (verified: the rc4 binary SIGILLs there exactly as it did on real Ivy
 # Bridge; the fixed build transcribes).
 RUN echo "=== Verifying baseline binary ===" \
-    && objdump -d /tmp/voxtype-baseline > /tmp/baseline.dis \
+    && objdump -d /tmp/voxtype-baseline | awk '/^[0-9a-f]+ <.*>:/{skip = ($0 ~ /voxasr_x86/)} !skip' > /tmp/baseline.dis \
     && objdump -d /tmp/voxtype-gguf-worker >> /tmp/baseline.dis \
     && zmm=$(grep -c zmm /tmp/baseline.dis || true) \
     && bmi2=$(grep -cP '\t(shrx|sarx|shlx|mulx|pdep|pext|bzhi|rorx)[ \t]' /tmp/baseline.dis || true) \

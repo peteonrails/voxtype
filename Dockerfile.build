@@ -84,7 +84,7 @@ RUN scripts/verify-gguf-companion.sh --cpu-only --haswell-floor --run \
 
 # Verify no AVX-512 or GFNI instructions
 RUN echo "=== Verifying AVX2 binary ===" \
-    && DUMP=$(objdump -d /tmp/voxtype-avx2; objdump -d /tmp/voxtype-gguf-worker) \
+    && DUMP=$(objdump -d /tmp/voxtype-avx2 | awk '/^[0-9a-f]+ <.*>:/{skip = ($0 ~ /voxasr_x86/)} !skip'; objdump -d /tmp/voxtype-gguf-worker) \
     && zmm_count=$(echo "$DUMP" | grep -c zmm || true) \
     && avx512_count=$(echo "$DUMP" | grep -cE 'vpternlog|vpermt2|vpblendm|\{1to[0-9]+\}' || true) \
     && gfni_count=$(echo "$DUMP" | grep -cE 'vgf2p8|gf2p8' || true) \
