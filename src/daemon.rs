@@ -2066,6 +2066,8 @@ impl Daemon {
                 set_osd_suppressed(suppressed);
             }
             "idle" | "stopped" => {
+                #[cfg(target_os = "linux")]
+                crate::output::modifier_guard::discard_prefetched();
                 self.history_commit();
                 set_osd_suppressed(false);
                 if self.state_file_path.is_some() {
@@ -8186,6 +8188,10 @@ impl Daemon {
                                 }
 
                                 tracing::info!("Recording started");
+                                #[cfg(target_os = "linux")]
+                                if self.config.output.wait_for_modifier_release {
+                                    crate::output::modifier_guard::prefetch();
+                                }
 
                                 // Send notification if enabled
                                 if self.config.output.notification.on_recording_start {
@@ -8254,6 +8260,8 @@ impl Daemon {
                                         }
                                         Err(()) => {
                                             // Helper already logged and played the error sound.
+                                            #[cfg(target_os = "linux")]
+                                            crate::output::modifier_guard::discard_prefetched();
                                             self.restore_recording_media();
                                             self.discard_recording_profile();
                                         }
@@ -8350,6 +8358,10 @@ impl Daemon {
 
                                 // Start recording
                                 tracing::info!("Recording started (toggle mode)");
+                                #[cfg(target_os = "linux")]
+                                if self.config.output.wait_for_modifier_release {
+                                    crate::output::modifier_guard::prefetch();
+                                }
 
                                 if self.config.output.notification.on_recording_start {
                                     send_notification_with_lifetime("Recording Started", "Press hotkey again to stop", self.config.output.notification.show_engine_icon, self.config.engine, &self.config.output.notification.urgency, Lifetime::UntilClosed).await;
@@ -8410,6 +8422,8 @@ impl Daemon {
                                         }
                                         Err(()) => {
                                             // Helper already logged and played the error sound.
+                                            #[cfg(target_os = "linux")]
+                                            crate::output::modifier_guard::discard_prefetched();
                                             self.restore_recording_media();
                                             self.discard_recording_profile();
                                         }
@@ -8778,6 +8792,10 @@ impl Daemon {
                             continue;
                         }
                         tracing::info!("Recording started (external trigger), model_override = {:?}", model_override);
+                        #[cfg(target_os = "linux")]
+                        if self.config.output.wait_for_modifier_release {
+                            crate::output::modifier_guard::prefetch();
+                        }
 
                         if self.config.output.notification.on_recording_start {
                             send_notification_with_lifetime("Recording Started", "External trigger", self.config.output.notification.show_engine_icon, self.config.engine, &self.config.output.notification.urgency, Lifetime::UntilClosed).await;
@@ -8841,6 +8859,8 @@ impl Daemon {
                                 }
                                 Err(()) => {
                                     // Helper already logged and played the error sound.
+                                    #[cfg(target_os = "linux")]
+                                    crate::output::modifier_guard::discard_prefetched();
                                     self.restore_recording_media();
                                 }
                             }
@@ -13123,5 +13143,41 @@ while True:
 
         // A bare SIGUSR1 carries no stamp and keeps working.
         assert!(!daemon.start_request_predates_idle(None));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn returning_to_idle_discards_prefetched_modifier_guard() {
+        let _lock = crate::output::modifier_guard::PREFETCH_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        crate::output::modifier_guard::discard_prefetched();
+
+        let config = Config {
+            state_file: None,
+            ..Default::default()
+        };
+        let mut daemon = Daemon::new(config, None);
+        let mut state = State::Recording {
+            started_at: std::time::Instant::now(),
+            model_override: None,
+        };
+
+        // Simulate an active prefetched keyboard scan when a recording ends
+        // without output (cancel, empty/degenerate transcript, error).
+        crate::output::modifier_guard::seed_prefetched_for_test(Duration::from_secs(60));
+        assert!(crate::output::modifier_guard::has_prefetched());
+
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(daemon.reset_to_idle(&mut state));
+
+        assert!(state.is_idle());
+        assert!(
+            !crate::output::modifier_guard::has_prefetched(),
+            "no prefetched keyboard guard may remain open once the daemon is idle"
+        );
     }
 }

@@ -63,6 +63,12 @@ use std::path::PathBuf;
 use std::process::Stdio;
 use tokio::process::Command;
 
+/// Whether `name` is an executable on `PATH`. Looked up in-process: forking
+/// `which` for each tool cost tens of milliseconds on every dictation.
+pub(crate) fn on_path(name: &str) -> bool {
+    which::which(name).is_ok()
+}
+
 /// Find the ydotool daemon socket by checking known locations.
 ///
 /// Fedora places the socket at `/tmp/.ydotool_socket`, while the ydotool CLI
@@ -513,7 +519,7 @@ pub fn create_output_chain_with_override(
                 config.paste_keys_terminal.clone(),
                 config.driver_order.clone(),
                 config.type_delay_ms,
-                pre_type_delay_ms,
+                config.effective_paste_delay_ms(),
                 config.restore_clipboard,
                 config.restore_clipboard_delay_ms,
             )));
@@ -737,12 +743,19 @@ pub async fn output_with_fallback_report(
     if options.wait_for_modifier_release
         && chain_synthesizes_keystrokes(chain.iter().map(|o| o.name()))
     {
-        let mut guard = modifier_guard::ModifierGuard::new();
-        if guard
+        let mut guard = modifier_guard::take_or_scan();
+        let waited = std::time::Instant::now();
+        let released = guard
             .wait_for_release(options.modifier_release_timeout)
-            .await
-            .is_err()
-        {
+            .await;
+        tracing::debug!(
+            elapsed_ms = waited.elapsed().as_millis() as u64,
+            "modifier_guard: waited for modifier release"
+        );
+        // Dropping the guard here would close every keyboard device inline,
+        // 65-140 ms before the paste on a desktop with nine of them.
+        modifier_guard::close_in_background(guard);
+        if released.is_err() {
             tracing::warn!(
                 timeout_ms = options.modifier_release_timeout.as_millis() as u64,
                 "Modifier keys still held after timeout; skipping \
@@ -759,6 +772,10 @@ pub async fn output_with_fallback_report(
             .await;
             skip_keystroke_methods = true;
         }
+    } else {
+        // Output did not need modifier release (e.g. clipboard/file mode or
+        // wait_for_modifier_release disabled); drop any prefetched scan.
+        modifier_guard::discard_prefetched();
     }
 
     // Run pre-output hook if configured (e.g., switch to modifier-suppressing submap)

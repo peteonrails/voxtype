@@ -295,10 +295,12 @@ pub(crate) fn apply_cli_overrides(config: &mut config::Config, cli: &Cli) -> Opt
     // Whisper overrides
     if let Some(delay) = cli.pre_type_delay {
         config.output.pre_type_delay_ms = delay;
+        config.output.pre_type_delay_ms_explicit = true;
     }
     if let Some(delay) = cli.wtype_delay {
         tracing::warn!("--wtype-delay is deprecated, use --pre-type-delay instead");
         config.output.pre_type_delay_ms = delay;
+        config.output.pre_type_delay_ms_explicit = true;
     }
     if cli.no_whisper_context_optimization {
         config.whisper.context_window_optimization = false;

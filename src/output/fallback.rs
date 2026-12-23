@@ -522,7 +522,14 @@ pub(super) async fn run_chain(
             continue;
         }
 
-        if !output.is_available().await {
+        let probed = std::time::Instant::now();
+        let available = output.is_available().await;
+        tracing::debug!(
+            elapsed_ms = probed.elapsed().as_millis() as u64,
+            "{} availability checked",
+            output.name()
+        );
+        if !available {
             tracing::debug!("{} not available, trying next", output.name());
             report.skipped.push(SkippedMethod {
                 name: output.name(),

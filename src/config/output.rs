@@ -73,6 +73,11 @@ pub struct OutputConfig {
     #[serde(default)]
     pub pre_type_delay_ms: u32,
 
+    /// Whether `pre_type_delay_ms` was set explicitly (in config, env, or CLI)
+    /// so paste mode can distinguish an explicit `0` from an omitted default.
+    #[serde(skip)]
+    pub pre_type_delay_ms_explicit: bool,
+
     /// DEPRECATED: Use pre_type_delay_ms instead. Kept for backwards compatibility.
     #[serde(default)]
     pub wtype_delay_ms: u32,
@@ -253,6 +258,7 @@ impl Default for OutputConfig {
             notification: NotificationConfig::default(),
             type_delay_ms: 0,
             pre_type_delay_ms: 0,
+            pre_type_delay_ms_explicit: false,
             wtype_delay_ms: 0,
             auto_submit: false,
             append_text: None,
@@ -402,6 +408,20 @@ impl OutputConfig {
             }
         } else {
             self.pre_type_delay_ms
+        }
+    }
+
+    /// Get the effective pre-paste delay for paste mode.
+    ///
+    /// Paste mode defaults to 20ms when no delay is configured (headroom for
+    /// clipboard sync on XWayland/Electron), while honoring an explicit
+    /// `pre_type_delay_ms = 0` verbatim.
+    pub fn effective_paste_delay_ms(&self) -> u32 {
+        let delay = self.effective_pre_type_delay_ms();
+        if delay > 0 || self.pre_type_delay_ms_explicit {
+            delay
+        } else {
+            20
         }
     }
 }
@@ -1068,5 +1088,25 @@ mod tests {
             output.dotool_xkb_variant,
             Some("explicit-dotool".to_string())
         );
+    }
+
+    #[test]
+    fn test_effective_paste_delay_distinguishes_omitted_from_explicit_zero() {
+        let mut output = OutputConfig::default();
+        assert_eq!(output.effective_paste_delay_ms(), 20);
+
+        output.pre_type_delay_ms = 0;
+        output.pre_type_delay_ms_explicit = true;
+        assert_eq!(output.effective_paste_delay_ms(), 0);
+
+        output.pre_type_delay_ms = 50;
+        output.pre_type_delay_ms_explicit = true;
+        assert_eq!(output.effective_paste_delay_ms(), 50);
+
+        let legacy = OutputConfig {
+            wtype_delay_ms: 75,
+            ..Default::default()
+        };
+        assert_eq!(legacy.effective_paste_delay_ms(), 75);
     }
 }

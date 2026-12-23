@@ -439,14 +439,7 @@ impl PasteOutput {
     /// Check if wtype is available
     async fn is_wtype_available(&self) -> bool {
         // Check if wtype exists
-        let wtype_installed = Command::new("which")
-            .arg("wtype")
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .await
-            .map(|s| s.success())
-            .unwrap_or(false);
+        let wtype_installed = super::on_path("wtype");
 
         if !wtype_installed {
             return false;
@@ -458,27 +451,13 @@ impl PasteOutput {
 
     /// Check if eitype is available
     async fn is_eitype_available(&self) -> bool {
-        Command::new("which")
-            .arg("eitype")
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .await
-            .map(|s| s.success())
-            .unwrap_or(false)
+        super::on_path("eitype")
     }
 
     /// Check if ydotool is available (installed and daemon running)
     async fn is_ydotool_available(&self) -> bool {
         // Check if ydotool exists
-        let ydotool_installed = Command::new("which")
-            .arg("ydotool")
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .await
-            .map(|s| s.success())
-            .unwrap_or(false);
+        let ydotool_installed = super::on_path("ydotool");
 
         if !ydotool_installed {
             return false;
@@ -773,16 +752,23 @@ impl TextOutput for PasteOutput {
         };
 
         // Step 1: Copy to clipboard
+        let copy_started = std::time::Instant::now();
         self.copy_to_clipboard(&text_to_paste).await?;
 
-        // Pre-paste delay to ensure clipboard is set before pasting
-        // Default to 100ms if not configured (minimum needed for reliability)
-        let delay = if self.pre_type_delay_ms > 0 {
-            self.pre_type_delay_ms
-        } else {
-            100
+        // Pre-paste delay to ensure clipboard is set before pasting.
+        // Callers pass `OutputConfig::effective_paste_delay_ms()` (default
+        // 20ms when unset, 0ms when explicitly configured as 0).
+        let delay = self.pre_type_delay_ms;
+        tracing::debug!(
+            copy_ms = copy_started.elapsed().as_millis() as u64,
+            delay_ms = delay,
+            "paste: clipboard set, waiting before the keystroke"
+        );
+        let pre_paste_delay = async move {
+            if delay > 0 {
+                tokio::time::sleep(std::time::Duration::from_millis(delay as u64)).await;
+            }
         };
-        let pre_paste_delay = tokio::time::sleep(std::time::Duration::from_millis(delay as u64));
 
         // Step 2: Pick and simulate the paste keystroke. The focused-window
         // query runs during the pre-paste delay, so it costs no extra time.
@@ -830,31 +816,10 @@ impl TextOutput for PasteOutput {
         // Wayland needs wl-copy; X11 needs xclip or xsel.
         let session = detect();
         let clipboard_available = match session {
-            DisplaySession::Wayland => Command::new("which")
-                .arg("wl-copy")
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status()
-                .await
-                .map(|s| s.success())
-                .unwrap_or(false),
+            DisplaySession::Wayland => super::on_path("wl-copy"),
             DisplaySession::X11 => {
-                let xclip_ok = Command::new("which")
-                    .arg("xclip")
-                    .stdout(Stdio::null())
-                    .stderr(Stdio::null())
-                    .status()
-                    .await
-                    .map(|s| s.success())
-                    .unwrap_or(false);
-                let xsel_ok = Command::new("which")
-                    .arg("xsel")
-                    .stdout(Stdio::null())
-                    .stderr(Stdio::null())
-                    .status()
-                    .await
-                    .map(|s| s.success())
-                    .unwrap_or(false);
+                let xclip_ok = super::on_path("xclip");
+                let xsel_ok = super::on_path("xsel");
                 xclip_ok || xsel_ok
             }
         };
@@ -867,28 +832,27 @@ impl TextOutput for PasteOutput {
             return false;
         }
 
-        // Check if wtype, eitype, or ydotool is available for keystroke simulation
-        let wtype_available = self.is_wtype_available().await;
-        let eitype_available = self.is_eitype_available().await;
-        let ydotool_available = self.is_ydotool_available().await;
-        let hyprland_available =
-            self.driver_order.contains(&OutputDriver::Hyprland) && self.hyprland.is_available();
-
-        if !wtype_available && !eitype_available && !ydotool_available && !hyprland_available {
+        // One keystroke tool is enough. Stop at the first that works, and
+        // try ydotool last: its probe runs the binary against its daemon.
+        let tool = if self.is_wtype_available().await {
+            "wtype"
+        } else if self.is_eitype_available().await {
+            "eitype"
+        } else if self.driver_order.contains(&OutputDriver::Hyprland)
+            && self.hyprland.is_available()
+        {
+            "hyprland"
+        } else if self.is_ydotool_available().await {
+            "ydotool"
+        } else {
             tracing::debug!(
                 "paste mode unavailable: no keystroke tool available \
                 (wtype needs WAYLAND_DISPLAY, eitype needs libei, ydotool needs daemon running)"
             );
             return false;
-        }
+        };
 
-        tracing::debug!(
-            "paste mode available (wtype: {}, eitype: {}, ydotool: {}, hyprland: {})",
-            wtype_available,
-            eitype_available,
-            ydotool_available,
-            hyprland_available
-        );
+        tracing::debug!("paste mode available (keystrokes via {})", tool);
         true
     }
 
