@@ -362,7 +362,14 @@ impl EngineSection for WhisperConfig {
         Ok(())
     }
     fn model(&self) -> &str {
-        &self.model
+        if self.effective_mode() == crate::config::WhisperMode::Remote {
+            self.remote_model
+                .as_deref()
+                .filter(|m| !m.is_empty())
+                .unwrap_or("whisper-1")
+        } else {
+            &self.model
+        }
     }
     fn set_model(&mut self, model: &str) {
         self.model = model.to_string();
