@@ -5118,7 +5118,11 @@ mod tests {
             ed.save()
                 .unwrap_or_else(|e| panic!("save failed after setting {}: {}", s.key, e));
 
-            let cfg = load_config(Some(&path))
+            // Parse the saved file directly rather than going through
+            // `load_config`, which applies process env overrides (such as
+            // VOXTYPE_WHISPER_API_KEY from a developer's shell, #719).
+            let contents = std::fs::read_to_string(&path).unwrap();
+            let cfg = crate::config::parse::parse_config_with_defaults(&contents)
                 .unwrap_or_else(|e| panic!("reload failed after setting {}: {}", s.key, e));
             let got = resolve(s.key, &cfg).unwrap();
             assert_eq!(
