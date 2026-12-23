@@ -1531,6 +1531,37 @@ mod tests {
         assert_eq!(latch.release(ms(9_000)), TapAction::Pass);
     }
 
+    #[test]
+    fn test_tap_latch_cancel_key_clears_latch_before_daemon_updates() {
+        let t0 = Instant::now();
+        let ms = |n| t0 + Duration::from_millis(n);
+        let mut latch = test_latch(250, 300);
+        latch.press(t0, false);
+        latch.release(ms(100));
+        assert_eq!(latch.press(ms(200), true), TapAction::Swallow);
+        latch.release(ms(250));
+        latch.cancel();
+
+        // The listener can see the next press before the daemon handles Cancel.
+        assert_eq!(latch.press(ms(300), true), TapAction::Pass);
+        assert_eq!(latch.release(ms(800)), TapAction::Pass);
+    }
+
+    #[test]
+    fn test_tap_latch_cancel_while_held_does_not_arm_second_tap() {
+        let t0 = Instant::now();
+        let ms = |n| t0 + Duration::from_millis(n);
+        let mut latch = test_latch(250, 300);
+        latch.press(t0, false);
+        latch.cancel();
+        latch.release(ms(100));
+
+        // Releasing the cancelled press must not open a new double-tap window.
+        assert_eq!(latch.time_left(ms(150)), None);
+        assert_eq!(latch.press(ms(200), false), TapAction::Pass);
+        assert_eq!(latch.release(ms(700)), TapAction::Pass);
+    }
+
     /// #556: a device change while the hotkey is held must synthesize a
     /// release. Without it the real key-up is dropped by the `0 if is_pressed`
     /// guard and the recording runs to max_duration_secs — the reporter
