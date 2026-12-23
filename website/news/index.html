@@ -9,16 +9,16 @@
     <!-- Open Graph / Social Media -->
     <meta property="og:type" content="website">
     <meta property="og:url" content="https://voxtype.io/news/">
-    <meta property="og:title" content="Voxtype v1.3.1: Dictation History, Paste Last, and Fixes">
-    <meta property="og:description" content="A private, searchable record of every dictation, including failed ones, with copy, paste again and corrections. A paste-last key, text.language for cleanup, meeting playback that follows the audio, and contributor fixes.">
+    <meta property="og:title" content="Voxtype v1.4.0-rc1: Native Engine, Local and Cloud Dictation, Voxtype Cloud">
+    <meta property="og:description" content="Plain-Rust native speech inference (voxasr) enabled by default across Linux x86_64 and ARM64, Local and Cloud dictation setups, Voxtype Cloud free tier, faster paste defaults, four new providers, and a local OpenAI-compatible STT API.">
     <meta property="og:image" content="https://voxtype.io/images/gpu-isolation.png">
     <meta property="og:image:width" content="1200">
     <meta property="og:image:height" content="630">
 
     <!-- Twitter Card -->
     <meta name="twitter:card" content="summary_large_image">
-    <meta name="twitter:title" content="Voxtype v1.3.1: Dictation History, Paste Last, and Fixes">
-    <meta name="twitter:description" content="A private, searchable record of every dictation, including failed ones, with copy, paste again and corrections. A paste-last key, text.language for cleanup, meeting playback that follows the audio, and contributor fixes.">
+    <meta name="twitter:title" content="Voxtype v1.4.0-rc1: Native Engine, Local and Cloud Dictation, Voxtype Cloud">
+    <meta name="twitter:description" content="Plain-Rust native speech inference (voxasr) enabled by default across Linux x86_64 and ARM64, Local and Cloud dictation setups, Voxtype Cloud free tier, faster paste defaults, four new providers, and a local OpenAI-compatible STT API.">
     <meta name="twitter:image" content="https://voxtype.io/images/gpu-isolation.png">
 
     <title>News & Updates | Voxtype</title>
@@ -74,6 +74,88 @@
     <!-- News Articles -->
     <main class="news-content">
         <div class="container">
+
+            <article class="news-article" id="v140rc1">
+                <div class="article-meta">
+                    <time datetime="2026-12-23">December 23, 2026</time>
+                    <span class="article-tag">Pre-release</span>
+                </div>
+                <h2>v1.4.0-rc1: Native Engine, Local and Cloud Dictation, Voxtype Cloud</h2>
+                <div class="article-body">
+                    <p>Voxtype 1.4.0-rc1 is out for testing. It ships our own plain-Rust speech inference engine (<a href="https://github.com/peteonrails/voxasr">voxasr</a>) enabled by default, redesigned Local and Cloud dictation setups, the Voxtype Cloud free tier, faster paste defaults, four new speech providers, browser speaker names for meetings, and a local OpenAI-compatible speech-to-text API.</p>
+                    <p>This is a release candidate. Linux x86_64 and aarch64 binaries, DEB/RPM packages, and GPG-signed checksums are attached on <a href="https://github.com/peteonrails/voxtype/releases/tag/v1.4.0-rc1">GitHub Releases</a>. The signed macOS universal DMG will follow once Apple notarization secrets are configured.</p>
+
+                    <h3>Native speech engine (voxasr)</h3>
+                    <p>Local Whisper, Parakeet (TDT and Ultra), Cohere Transcribe, GigaAM, Nemotron ASR, and SenseVoice GGUF models now run in-process on <a href="https://github.com/peteonrails/voxasr">voxasr</a> by default. No separate GGUF worker process is needed.</p>
+                    <ul>
+                        <li><strong>Vulkan GPU acceleration</strong> via runtime-loaded <code>libvulkan</code>, with automatic GPU crash quarantine and CPU fallback.</li>
+                        <li><strong>Runtime-dispatched SIMD kernels</strong> on x86_64 (AVX-512, AVX2) and ARM64 (NEON, FEAT_DotProd, FEAT_I8MM). On Snapdragon X laptops, Cohere Transcribe runs at 14-15x real-time on Oryon CPU out of the box.</li>
+                        <li><strong>Hardware acceleration badge</strong> in the settings panel (<code>GPU · Vulkan</code>, <code>CPU · NEON i8mm</code>, <code>CPU · AVX-512</code>, <code>CPU · AVX2</code>, or <code>CPU fallback</code>) backed by <code>voxtype info accel --json</code>.</li>
+                        <li>Set <code>VOXTYPE_RUNTIME=legacy</code> if you need to compare against the previous runtime during the RC soak.</li>
+                    </ul>
+
+                    <h3>Faster paste defaults</h3>
+                    <p>Default unset paste delay drops from 100 ms to 20 ms, and explicit <code>pre_type_delay_ms = 0</code> is now honored verbatim. Default <code>paste_keys</code> is now <code>"auto"</code>: it sends <code>Ctrl+V</code> to GUI apps and <code>Ctrl+Shift+V</code> to terminals, Omarchy TUIs, and Herdr Desktop. Keyboard device probing and closing also moved off the dictation hot path.</p>
+
+                    <h3>Local and Cloud setups</h3>
+                    <p>Voxtype now keeps a local and a cloud dictation setup on the same machine. Switch between them from the tray, the Omarchy settings panel, the GTK settings window, or <code>voxtype configure</code>. Installing Voxtype leaves model downloads up to you: starting with an empty model directory offers a recommended download with its size or takes you to cloud setup.</p>
+                    <div class="code-block">
+                        <div class="code-header"><span>shell</span></div>
+                        <pre><code>voxtype setup first-run
+voxtype setup first-run --download
+voxtype settings
+voxtype configure</code></pre>
+                    </div>
+                    <p>Install <code>voxtype-meetings-gtk4</code> for the GTK settings window on Linux desktops without the Omarchy panel. The OSD settings can also show a live sample.</p>
+
+                    <h3>Voxtype Cloud free tier</h3>
+                    <p>Start the free tier from the Hosted card or with <code>voxtype cloud trial</code>. Each machine gets 160 minutes of audio a month (up to 60 minutes per day) with no account or API key. Choose Whisper large-v3-turbo or GigaAM-v4 for English and Russian (long recordings and meetings steer to Whisper automatically). Audio is transcribed and discarded.</p>
+                    <div class="code-block">
+                        <div class="code-header"><span>shell</span></div>
+                        <pre><code>voxtype cloud trial
+voxtype cloud status --online</code></pre>
+                    </div>
+
+                    <h3>Bring your own provider</h3>
+                    <p>Deepgram and ElevenLabs Scribe support finished recordings and live streaming. xAI Grok and AssemblyAI Dictation support finished recordings. Remote Whisper adds presets for Groq, OpenAI, Together, and Mistral, plus custom OpenAI-compatible endpoints and remote fallback to a local Whisper model.</p>
+                    <div class="code-block">
+                        <div class="code-header"><span>shell</span></div>
+                        <pre><code>voxtype info presets
+voxtype keys set groq
+voxtype keys check groq
+voxtype keys status</code></pre>
+                    </div>
+
+                    <h3>Hold streamed text, meetings, and local STT API</h3>
+                    <p>Set <code>streaming_commit = "on_stop"</code> under <code>[output]</code> to hold streamed text until you stop speaking so post-processing runs on the full take as one block.</p>
+                    <p>The browser speaker extension names speakers from Zoom Web and Google Meet (<code>voxtype setup browser-extension</code>). Meetings now run inference on a dedicated worker thread and auto-resume across daemon restarts.</p>
+                    <p>Enable <code>[api]</code> to expose an opt-in OpenAI-compatible <code>/v1/audio/transcriptions</code> endpoint on the daemon backed by your local model.</p>
+
+                    <h3>More fixes</h3>
+                    <ul>
+                        <li>Return focus to the window where you started dictating, plus an opt-in <code>kwtype</code> driver for KDE Wayland.</li>
+                        <li>Comma-separated <code>whisper.language</code> in <code>config.toml</code> parses as a language list.</li>
+                        <li>Google Meet tab detection recognizes <code>Meet: </code> and <code>Meet – </code> titles.</li>
+                        <li>Restores ducked media volume when a player replaces its audio stream during dictation.</li>
+                        <li>Profile post-processing honors the main trim and edit-list settings. Filler-only takes skip post-processing.</li>
+                        <li>Whisper retries decodes that loop on a phrase. ElevenLabs keeps the last phrase on VAD stop.</li>
+                        <li><code>voxtype doctor</code> suggests install commands for your distro's package manager.</li>
+                    </ul>
+
+                    <h3>Contributors</h3>
+                    <p>Thank you to Andrew Denta, Carmine Paolino, Casey Link, Daniel Ince, deaiafdeling, Emanuel André Medina Araujo, Erik Balfe, Gericault, Hugo Sales, Jay Popat, Manash Pratim Bhuyan, Mate Remias, Michal Przadka, musingfox, Osman Büyükçerçi, Pete Jackson, qubiqx, Reverb, Sami Jawhar, Simon Sun, Vilem Jelen, and yusuke8h.</p>
+
+                    <h3>Downloads</h3>
+                    <ul>
+                        <li><a href="https://github.com/peteonrails/voxtype/releases/tag/v1.4.0-rc1">v1.4.0-rc1 release page (all 95 signed Linux assets)</a></li>
+                        <li><a href="https://github.com/peteonrails/voxtype/releases/download/v1.4.0-rc1/voxtype_1.4.0-rc1-1_amd64.deb">Debian / Ubuntu (.deb, amd64)</a></li>
+                        <li><a href="https://github.com/peteonrails/voxtype/releases/download/v1.4.0-rc1/voxtype-1.4.0-rc1-1.x86_64.rpm">Fedora / RHEL (.rpm, x86_64)</a></li>
+                        <li><a href="https://github.com/peteonrails/voxtype/releases/download/v1.4.0-rc1/voxtype-1.4.0-rc1-linux-x86_64-vulkan">Linux x86_64 (Vulkan + native engine)</a></li>
+                        <li><a href="https://github.com/peteonrails/voxtype/releases/download/v1.4.0-rc1/voxtype-1.4.0-rc1-linux-aarch64-cpu">Linux aarch64 (ARM64 / Snapdragon X native engine)</a></li>
+                        <li><a href="https://github.com/peteonrails/voxtype/releases/download/v1.4.0-rc1/SHA256SUMS.txt">SHA256SUMS.txt</a> (<a href="https://github.com/peteonrails/voxtype/releases/download/v1.4.0-rc1/SHA256SUMS.txt.asc">GPG signature</a>)</li>
+                    </ul>
+                </div>
+            </article>
 
             <article class="news-article" id="v132">
                 <div class="article-meta">
