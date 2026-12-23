@@ -23,6 +23,7 @@ pub struct ParakeetConfig {
     /// For TDT: encoder-model.onnx, decoder_joint-model.onnx, vocab.txt
     /// For CTC: model.onnx, tokenizer.json
     /// A name ending in `.gguf` runs through transcribe.cpp instead.
+    #[serde(default = "default_parakeet_model")]
     pub model: String,
 
     /// transcribe.cpp compute backend for GGUF models (auto, cpu, vulkan, etc.).
@@ -150,10 +151,26 @@ impl Default for ParakeetConfig {
     }
 }
 
+fn default_parakeet_model() -> String {
+    "parakeet-tdt-0.6b-v3".to_string()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::config::Config;
+
+    #[test]
+    fn test_parse_parakeet_without_model_uses_default() {
+        let toml_str = r#"
+            [parakeet]
+            streaming = false
+        "#;
+        let config: Config = toml::from_str(toml_str).unwrap();
+        let parakeet = config.parakeet.unwrap();
+        assert_eq!(parakeet.model, "parakeet-tdt-0.6b-v3");
+        assert!(!parakeet.streaming);
+    }
 
     #[test]
     fn test_parse_parakeet_model_type_tdt() {
