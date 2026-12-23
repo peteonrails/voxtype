@@ -258,15 +258,17 @@ impl StreamingTranscriber for ParakeetStreamingTranscriber {
             }
 
             // Drain any buffered audio with flush() on close.
+            // Preserve leading SentencePiece whitespace so the flushed tail
+            // does not fuse onto the preceding partial word (#1187).
             let final_text = match unified.flush() {
-                Ok(t) => t.trim().to_string(),
+                Ok(t) => t.trim_end().to_string(),
                 Err(e) => {
                     tracing::warn!("ParakeetUnified::flush failed: {}", e);
-                    last_text.trim().to_string()
+                    last_text.trim_end().to_string()
                 }
             };
 
-            if !final_text.is_empty() {
+            if !final_text.trim().is_empty() {
                 let _ = runtime.block_on(events_tx.send(StreamingEvent::Final {
                     text: final_text,
                     segment_id,
