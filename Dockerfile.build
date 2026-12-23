@@ -75,6 +75,7 @@ ENV CMAKE_CXX_FLAGS="-mno-avx512f -mno-avx512vl -mno-avx512bw -mno-avx512dq -mno
 # parakeet-gguf) so `.gguf` catalog models route to the worker. This variant
 # ships a CPU worker; GPU GGUF on Whisper builds comes from the vulkan variant.
 RUN cargo build --release --features native-engine,gguf,cohere-gguf,parakeet-gguf \
+        --config 'profile.release.strip=false' \
     && cp target/release/voxtype /tmp/voxtype-avx2 \
     && cargo build --release -p voxtype-gguf-worker \
     && cp target/release/voxtype-gguf-worker /tmp/voxtype-gguf-worker
@@ -94,7 +95,8 @@ RUN echo "=== Verifying AVX2 binary ===" \
     && if [ "$zmm_count" -gt 0 ] || [ "$avx512_count" -gt 0 ] || [ "$gfni_count" -gt 0 ]; then \
          echo "ERROR: AVX2 binary contains forbidden instructions!" && exit 1; \
        fi \
-    && echo "✓ AVX2 binary is clean"
+    && echo "✓ AVX2 binary is clean" \
+    && strip /tmp/voxtype-avx2
 
 # Output stage - copy binary to /output volume
 CMD mkdir -p /output \

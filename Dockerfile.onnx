@@ -114,6 +114,7 @@ ENV ORT_STRATEGY=download
 RUN cargo build --release --features parakeet,moonshine,sensevoice,paraformer,dolphin,omnilingual,cohere,openvino-whisper,ml-diarization,native-engine,gguf,cohere-gguf,parakeet-gguf \
     --config 'profile.release.lto=false' \
     --config 'profile.release.codegen-units=8' \
+    --config 'profile.release.strip=false' \
     && cp target/release/voxtype /tmp/voxtype-onnx-avx2 \
     && cargo build --release -p voxtype-gguf-worker --features vulkan \
         --config 'profile.release.lto=false' \
@@ -170,6 +171,7 @@ RUN echo "=== Verifying ONNX AVX2 binary ===" \
     && echo "=== Verifying GGUF client and Vulkan worker ===" \
     && scripts/verify-gguf-companion.sh --vulkan --haswell-floor --run \
         /tmp/voxtype-onnx-avx2 /tmp/voxtype-gguf-worker \
+    && strip /tmp/voxtype-onnx-avx2 \
     && echo "=== Binary size ===" \
     && ls -lh /tmp/voxtype-onnx-avx2 /tmp/voxtype-gguf-worker
 

@@ -322,16 +322,19 @@ jobs:
           # SHA-NI, VAES (ymm), and VPCLMULQDQ (ymm) are NOT checked because
           # the sha2/aes crates emit them behind cpufeatures-dispatched
           # runtime CPUID guards; they show up in every working binary.
-          # voxasr_x86 compiles AVX-512 kernels behind runtime CPUID guards
-          # (`is_x86_feature_detected!`), so skip its symbol blocks when
-          # checking static ISA floor on the main binary.
-          DUMP=$(objdump -d "${BIN}" | awk '/^[0-9a-f]+ <.*>:/{skip = ($0 ~ /voxasr_x86/)} !skip'; objdump -d "${WORKER}")
-          ZMM=$(echo "$DUMP" | grep -c zmm || true)
-          EVEX=$(echo "$DUMP" | grep -cE 'vpternlog|vpermt2|vpermi2|vpblendm|valign[dq]|vpcompress|vpexpand' || true)
-          BCAST=$(echo "$DUMP" | grep -c '{1to' || true)
-          GFNI=$(echo "$DUMP" | grep -cE '\b(vgf2p8|gf2p8)' || true)
-          SSE4A=$(echo "$DUMP" | grep -cE '\b(insertq|extrq)\b' || true)
-          AVXVNNI=$(echo "$DUMP" | grep -cE '\bvpdpbus(d|ds)|vpdpwss(d|ds)' || true)
+          # The shipped main binary is stripped after its unstripped Dockerfile
+          # ISA gate (which skips runtime-CPUID-guarded voxasr_x86 AVX-512/VNNI
+          # symbols). Check the worker for all out-of-floor classes, and check
+          # the stripped main binary for GFNI and SSE4a (which voxasr_x86 never
+          # emits).
+          BIN_DUMP=$(objdump -d "${BIN}")
+          WORKER_DUMP=$(objdump -d "${WORKER}")
+          ZMM=$(echo "$WORKER_DUMP" | grep -c zmm || true)
+          EVEX=$(echo "$WORKER_DUMP" | grep -cE 'vpternlog|vpermt2|vpermi2|vpblendm|valign[dq]|vpcompress|vpexpand' || true)
+          BCAST=$(echo "$WORKER_DUMP" | grep -c '{1to' || true)
+          GFNI=$(printf '%s\n%s\n' "$BIN_DUMP" "$WORKER_DUMP" | grep -cE '\b(vgf2p8|gf2p8)' || true)
+          SSE4A=$(printf '%s\n%s\n' "$BIN_DUMP" "$WORKER_DUMP" | grep -cE '\b(insertq|extrq)\b' || true)
+          AVXVNNI=$(echo "$WORKER_DUMP" | grep -cE '\bvpdpbus(d|ds)|vpdpwss(d|ds)' || true)
           printf '  zmm registers:     %s\n' "$ZMM"
           printf '  AVX-512 EVEX:      %s\n' "$EVEX"
           printf '  AVX-512 broadcast: %s\n' "$BCAST"

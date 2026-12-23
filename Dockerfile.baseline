@@ -87,6 +87,7 @@ ENV VOXTYPE_VARIANT=baseline
 # parakeet-gguf) so `.gguf` catalog models route to the worker. This variant
 # ships a CPU worker; GPU GGUF on Whisper builds comes from the vulkan variant.
 RUN cargo build --release --features native-engine,gguf,cohere-gguf,parakeet-gguf \
+        --config 'profile.release.strip=false' \
     && cp target/release/voxtype /tmp/voxtype-baseline \
     && cargo build --release -p voxtype-gguf-worker \
     && cp target/release/voxtype-gguf-worker /tmp/voxtype-gguf-worker
@@ -126,7 +127,8 @@ RUN echo "=== Verifying baseline binary ===" \
     && if [ "$zmm" -gt 0 ]; then \
          echo "ERROR: AVX-512 present; the toolchain constraints did not take effect" && exit 1; \
        fi \
-    && echo "✓ no AVX-512. Behavioral floor check follows."
+    && echo "✓ no AVX-512. Behavioral floor check follows." \
+    && strip /tmp/voxtype-baseline
 
 # Behavioral floor check: execute the binary on a QEMU-modeled Nehalem
 # (x86-64-v2: SSE4.2 + POPCNT, no AVX). TCG software emulation genuinely

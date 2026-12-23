@@ -87,6 +87,7 @@ ENV CMAKE_CXX_FLAGS="-mno-avx512f -mno-avx512vl -mno-avx512bw -mno-avx512dq -mno
 RUN cargo build --release --features gpu-vulkan \
     --config 'profile.release.lto=false' \
     --config 'profile.release.codegen-units=8' \
+    --config 'profile.release.strip=false' \
     -vv 2>&1 | tee /tmp/build.log \
     && cp target/release/voxtype /tmp/voxtype-vulkan \
     && cargo build --release -p voxtype-gguf-worker --features vulkan \
@@ -123,7 +124,8 @@ RUN echo "=== Verifying Vulkan binary ISA floor (x86_64-v3 / Haswell, no SSE4a) 
          echo "ERROR: Vulkan binary contains out-of-floor instructions — will SIGILL on Intel Kaby Lake, Zen 1, etc." \
          && exit 1; \
        fi \
-    && echo "✓ Vulkan binary is clean"
+    && echo "✓ Vulkan binary is clean" \
+    && strip /tmp/voxtype-vulkan
 
 # gpu-vulkan implies the GGUF client features; prove the shipped pair agrees.
 RUN scripts/verify-gguf-companion.sh --vulkan --haswell-floor --run \
