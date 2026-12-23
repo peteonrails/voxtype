@@ -1021,6 +1021,32 @@ pub fn compiled_features() -> Vec<&'static str> {
     f
 }
 
+/// Lightweight binary/daemon snapshot for `voxtype status --extended`.
+///
+/// Unlike [`inventory`], this never calls `detect_gpus()` (`nvidia-smi` /
+/// `lspci`), so periodic status polling on hybrid laptops does not wake a
+/// runtime-suspended discrete GPU (#748).
+#[derive(Debug, Clone)]
+pub struct StatusBinaryInfo {
+    pub binary_path: PathBuf,
+    pub active_variant: Option<Variant>,
+    pub daemon_pid: Option<i32>,
+    pub running_variant: Option<Variant>,
+}
+
+pub fn status_binary_info() -> StatusBinaryInfo {
+    let binary_path = current_binary_path();
+    let active_variant = active_variant();
+    let daemon_pid = crate::daemon_status::read_pid_if_alive();
+    let running_variant = daemon_pid.and_then(running_variant);
+    StatusBinaryInfo {
+        binary_path,
+        active_variant,
+        daemon_pid,
+        running_variant,
+    }
+}
+
 pub fn inventory() -> Inventory {
     let cpu = detect_cpu();
     let gpus = detect_gpus();

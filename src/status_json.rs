@@ -323,8 +323,8 @@ impl ExtendedStatusInfo {
     /// wrappers classify correctly), then the legacy Whisper-focused
     /// detection, then Parakeet.
     pub fn from_config(config: &config::Config) -> Self {
-        let inv = setup::binary::inventory();
-        let daemon_exe = inv.daemon_pid.and_then(setup::binary::running_binary_path);
+        let info = setup::binary::status_binary_info();
+        let daemon_exe = info.daemon_pid.and_then(setup::binary::running_binary_path);
         // A GGUF model runs in voxtype-gguf-worker through transcribe.cpp
         // whatever the main binary's variant is, so the variant label (for
         // example "ONNX GPU (MIGraphX)") would describe a runtime that is not
@@ -332,11 +332,15 @@ impl ExtendedStatusInfo {
         // voxtype's own engine runs GGUF models in the daemon itself when
         // the family's runtime is native; it reports what it loaded on.
         let runtime_dir = config::Config::runtime_dir();
-        let backend = native_backend_label(config, inv.daemon_pid, &runtime_dir)
-            .or_else(|| gguf_backend_label(config, inv.daemon_pid.is_some(), &runtime_dir))
+        let backend = native_backend_label(config, info.daemon_pid, &runtime_dir)
+            .or_else(|| gguf_backend_label(config, info.daemon_pid.is_some(), &runtime_dir))
             .unwrap_or_else(|| {
-                daemon_backend_label(inv.running_variant, daemon_exe.as_deref(), &inv.binary_path)
-                    .unwrap_or_else(|| install_backend_label(&inv))
+                daemon_backend_label(
+                    info.running_variant,
+                    daemon_exe.as_deref(),
+                    &info.binary_path,
+                )
+                .unwrap_or_else(|| install_backend_label(info.active_variant))
             });
 
         Self {
@@ -344,11 +348,11 @@ impl ExtendedStatusInfo {
             device: config.audio.device.clone(),
             backend,
             model_upgrade: model_upgrade_for(config),
-            osd_frontend_active: osd_frontend_active(config, inv.daemon_pid.is_some()),
+            osd_frontend_active: osd_frontend_active(config, info.daemon_pid.is_some()),
             dictation: Some(DictationStatus::current(
                 config,
                 &config::Config::runtime_dir(),
-                inv.daemon_pid.is_some(),
+                info.daemon_pid.is_some(),
             )),
             gpu_quarantine: crate::gpu_quarantine::cpu_reason(),
         }
@@ -558,8 +562,8 @@ fn daemon_backend_label(
 
 /// Backend label describing the install rather than a live process: what a
 /// daemon started now would run.
-fn install_backend_label(inv: &setup::binary::Inventory) -> String {
-    if let Some(v) = inv.active_variant {
+fn install_backend_label(active_variant: Option<setup::binary::Variant>) -> String {
+    if let Some(v) = active_variant {
         backend_display_for_variant(v).to_string()
     } else if let Some(b) = setup::gpu::detect_current_backend() {
         match b {
