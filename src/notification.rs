@@ -208,6 +208,11 @@ mod linux {
         /// in the freedesktop specification, and every conforming server
         /// honours it.
         last_id: AtomicU32,
+        /// Epoch milliseconds at which a timed notification is expected to
+        /// expire, or 0 for `Lifetime::UntilClosed`. Once expired, we stop
+        /// passing `--replace-id` because KDE Plasma keeps expired IDs in an
+        /// expired state and silently suppresses replacements (#850).
+        expires_at_ms: std::sync::atomic::AtomicU64,
         /// Whether the notification currently occupying the slot was posted
         /// with `Lifetime::UntilClosed`. Only such a notification is closed by
         /// `close_persistent`; a timed one is already on its way out, and
@@ -231,6 +236,7 @@ mod linux {
         pub(super) const fn new() -> Self {
             Self {
                 last_id: AtomicU32::new(0),
+                expires_at_ms: std::sync::atomic::AtomicU64::new(0),
                 persistent_active: AtomicBool::new(false),
                 replace_unsupported: AtomicBool::new(false),
                 notify_send_missing: AtomicBool::new(false),
@@ -238,24 +244,40 @@ mod linux {
             }
         }
 
+        fn now_ms() -> u64 {
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis() as u64)
+                .unwrap_or(0)
+        }
+
         /// Remember the ID the server assigned so the next notification can
         /// replace this one, and whether that notification needs closing to
         /// go away.
         fn remember(&self, id: u32, lifetime: Lifetime) {
             self.last_id.store(id, Ordering::Relaxed);
+            let expires_at = match lifetime {
+                Lifetime::Millis(ms) => Self::now_ms().saturating_add(u64::from(ms)),
+                Lifetime::UntilClosed => 0,
+            };
+            self.expires_at_ms.store(expires_at, Ordering::Relaxed);
             self.persistent_active
                 .store(lifetime == Lifetime::UntilClosed, Ordering::Relaxed);
         }
 
         /// `--replace-id <n>` for the notification we last posted, or nothing
-        /// if we have not posted one yet. A stale ID is harmless: the
-        /// specification has the server create a new notification when the ID
-        /// is unknown.
+        /// if we have not posted one yet or the last timed notification has
+        /// already expired (#850).
         fn replace_args(&self) -> Vec<String> {
-            match self.last_id.load(Ordering::Relaxed) {
-                0 => Vec::new(),
-                id => vec!["--replace-id".to_string(), id.to_string()],
+            let id = self.last_id.load(Ordering::Relaxed);
+            if id == 0 {
+                return Vec::new();
             }
+            let expires_at = self.expires_at_ms.load(Ordering::Relaxed);
+            if expires_at > 0 && Self::now_ms() >= expires_at {
+                return Vec::new();
+            }
+            vec!["--replace-id".to_string(), id.to_string()]
         }
 
         /// Log, once per process, that a notification could not be delivered
