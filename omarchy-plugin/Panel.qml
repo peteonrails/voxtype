@@ -376,6 +376,7 @@ Item {
   property bool showPostCloudNotice: false
   readonly property bool fellBack: (root.liveDictation !== null && root.liveDictation.fell_back === true)
     || (root.dictationSource === "cloud" && root.cloudEngine === "")
+  readonly property string effectiveDictationSource: (root.dictationSource === "cloud" && !root.fellBack) ? "cloud" : "local"
   property string sourceNotice: ""
   property var keyCheckResults: ({})
   property var cloudTrialStatus: null
@@ -2060,7 +2061,7 @@ Item {
                   id: dictationSwitch
                   objectName: "dictationSwitch"
                   Layout.fillWidth: true
-                  source: root.dictationSource
+                  source: root.effectiveDictationSource
                   localLabel: root.engineLabel(root.localSetupEngine)
                   cloudLabel: root.configuredCloudProvider ? root.configuredCloudProvider.label : ""
                   localReady: root.localModelInstalled
@@ -2075,6 +2076,10 @@ Item {
                   objectName: "basicsFollowRow"
                   Layout.fillWidth: true
                   implicitHeight: followRow.implicitHeight + contentTopInset + contentBottomInset
+                  color: Util.alpha(ShellTheme.Color.foreground, 0.04)
+                  radius: Style.cornerRadius
+                  borderSpec: Border.flat(Util.alpha(ShellTheme.Color.foreground, 0.10), 1)
+                  padding: Style.spacing.rowPaddingX
 
                   RowLayout {
                     id: followRow
@@ -2091,7 +2096,7 @@ Item {
                       spacing: 2
 
                       Text {
-                        text: root.dictationSource === "cloud" ? "Provider" : "Model"
+                        text: root.effectiveDictationSource === "cloud" ? "Provider" : "Model"
                         color: ShellTheme.Color.foreground
                         font.family: Style.font.family
                         font.pixelSize: Style.font.body
@@ -2100,7 +2105,7 @@ Item {
 
                       Text {
                         objectName: "basicsFollowValue"
-                        text: root.dictationSource === "cloud"
+                        text: root.effectiveDictationSource === "cloud"
                           ? (root.configuredCloudProvider ? root.configuredCloudProvider.label : "Not set up")
                           : (root.modelValue !== "" ? root.modelValue : root.engineLabel(root.localSetupEngine))
                         color: Qt.darker(ShellTheme.Color.foreground, 1.5)
@@ -2111,11 +2116,11 @@ Item {
 
                     Button {
                       objectName: "basicsFollowAction"
-                      text: root.dictationSource === "cloud"
+                      text: root.effectiveDictationSource === "cloud"
                         ? (root.configuredCloudProvider ? "Change ›" : "Choose ›")
                         : "Change ›"
                       bordered: true
-                      onClicked: root.activeSection = root.dictationSource === "cloud"
+                      onClicked: root.activeSection = root.effectiveDictationSource === "cloud"
                         ? root.cloudSectionName : root.localSectionName
                     }
                   }
@@ -2124,10 +2129,14 @@ Item {
                 // Inline problem row on Basics when the selected side cannot dictate.
                 BorderSurface {
                   objectName: "basicsProblemCard"
-                  visible: (root.dictationSource === "cloud" && root.configuredCloudProvider !== null && !root.configuredCloudProvider.ready)
-                    || (root.dictationSource === "local" && !root.localModelInstalled)
+                  visible: (root.effectiveDictationSource === "cloud" && root.configuredCloudProvider !== null && !root.configuredCloudProvider.ready)
+                    || (root.effectiveDictationSource === "local" && !root.localModelInstalled)
                   Layout.fillWidth: true
                   implicitHeight: problemCol.implicitHeight + contentTopInset + contentBottomInset
+                  color: Util.alpha(ShellTheme.Color.foreground, 0.04)
+                  radius: Style.cornerRadius
+                  borderSpec: Border.flat(Util.alpha(ShellTheme.Color.foreground, 0.10), 1)
+                  padding: Style.spacing.rowPaddingX
 
                   ColumnLayout {
                     id: problemCol
@@ -2188,6 +2197,10 @@ Item {
                 && root.dictationSource === "cloud" && !root.fellBack
                 && root.searchText.trim() === ""
               implicitHeight: localStatusRow.implicitHeight + contentTopInset + contentBottomInset
+              color: Util.alpha(ShellTheme.Color.foreground, 0.04)
+              radius: Style.cornerRadius
+              borderSpec: Border.flat(Util.alpha(ShellTheme.Color.foreground, 0.10), 1)
+              padding: Style.spacing.rowPaddingX
 
               RowLayout {
                 id: localStatusRow

@@ -25,6 +25,10 @@ BorderSurface {
   readonly property string cloudText: root.cloudLabel !== "" ? ("Cloud · " + root.cloudLabel) : "Cloud"
 
   implicitHeight: content.implicitHeight + contentTopInset + contentBottomInset
+  color: Util.alpha(ShellTheme.Color.foreground, 0.04)
+  radius: Style.cornerRadius
+  borderSpec: Border.flat(Util.alpha(ShellTheme.Color.foreground, 0.10), 1)
+  padding: Style.spacing.rowPaddingX
 
   ColumnLayout {
     id: content
@@ -58,6 +62,7 @@ BorderSurface {
           objectName: "dictationSwitchLocal"
           text: root.localText
           bordered: true
+          selected: root.source === "local"
           enabled: !root.busy
           onClicked: {
             if (root.source !== "local") root.sourceRequested("local")
@@ -69,6 +74,7 @@ BorderSurface {
           objectName: "dictationSwitchCloud"
           text: root.cloudText
           bordered: true
+          selected: root.source === "cloud"
           enabled: !root.busy
           onClicked: {
             if (root.source !== "cloud") root.sourceRequested("cloud")

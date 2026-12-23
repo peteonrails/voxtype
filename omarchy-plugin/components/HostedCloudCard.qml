@@ -76,6 +76,10 @@ ColumnLayout {
     objectName: "hostedCloudCard"
     Layout.fillWidth: true
     implicitHeight: cardCol.implicitHeight + contentTopInset + contentBottomInset
+    color: Util.alpha(ShellTheme.Color.foreground, 0.04)
+    radius: Style.cornerRadius
+    borderSpec: Border.flat(Util.alpha(ShellTheme.Color.foreground, 0.10), 1)
+    padding: Style.spacing.rowPaddingX
 
     ColumnLayout {
       id: cardCol
@@ -184,6 +188,10 @@ ColumnLayout {
         visible: !root.started && root.consentOpen
         Layout.fillWidth: true
         implicitHeight: consentCol.implicitHeight + contentTopInset + contentBottomInset
+        color: Util.alpha(ShellTheme.Color.foreground, 0.04)
+        radius: Style.cornerRadius
+        borderSpec: Border.flat(Util.alpha(ShellTheme.Color.foreground, 0.10), 1)
+        padding: Style.spacing.rowPaddingX
 
         ColumnLayout {
           id: consentCol

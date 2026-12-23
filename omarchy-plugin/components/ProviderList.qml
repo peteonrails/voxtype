@@ -113,6 +113,10 @@ ColumnLayout {
     visible: root.showPostCloudNotice
     Layout.fillWidth: true
     implicitHeight: postNoticeRow.implicitHeight + contentTopInset + contentBottomInset
+    color: Util.alpha(ShellTheme.Color.foreground, 0.04)
+    radius: Style.cornerRadius
+    borderSpec: Border.flat(Util.alpha(ShellTheme.Color.foreground, 0.10), 1)
+    padding: Style.spacing.rowPaddingX
 
     RowLayout {
       id: postNoticeRow
@@ -154,6 +158,10 @@ ColumnLayout {
     objectName: "cloudPageStatus"
     Layout.fillWidth: true
     implicitHeight: statusRow.implicitHeight + contentTopInset + contentBottomInset
+    color: Util.alpha(ShellTheme.Color.foreground, 0.04)
+    radius: Style.cornerRadius
+    borderSpec: Border.flat(Util.alpha(ShellTheme.Color.foreground, 0.10), 1)
+    padding: Style.spacing.rowPaddingX
 
     RowLayout {
       id: statusRow
@@ -282,6 +290,10 @@ ColumnLayout {
       objectName: "providerRow_" + provider.id
       Layout.fillWidth: true
       implicitHeight: rowCol.implicitHeight + contentTopInset + contentBottomInset
+      color: Util.alpha(ShellTheme.Color.foreground, 0.04)
+      radius: Style.cornerRadius
+      borderSpec: Border.flat(Util.alpha(ShellTheme.Color.foreground, 0.10), 1)
+      padding: Style.spacing.rowPaddingX
 
       ColumnLayout {
         id: rowCol
