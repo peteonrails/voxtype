@@ -16,10 +16,61 @@ use crate::error::HotkeyError;
 use evdev::{Device, EventType, KeyCode as Key};
 use inotify::{Inotify, WatchMask};
 use std::collections::{HashMap, HashSet};
+use std::os::fd::{FromRawFd, OwnedFd};
 use std::os::unix::io::{AsRawFd, RawFd};
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::mpsc;
+
+/// How often the listener checks that its devices are still there (#445).
+const VALIDATION_INTERVAL: Duration = Duration::from_secs(30);
+
+/// Wakes the listener thread to stop it: an eventfd that `wait_for_input`
+/// polls along with the devices, so the thread can sleep until there is
+/// input instead of waking every 100 ms to check for a stop.
+struct StopSignal(OwnedFd);
+
+impl StopSignal {
+    fn new() -> std::io::Result<Self> {
+        // SAFETY: eventfd takes no pointers.
+        let fd = unsafe { libc::eventfd(0, libc::EFD_CLOEXEC | libc::EFD_NONBLOCK) };
+        if fd < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        // SAFETY: fd is a new descriptor that nothing else owns.
+        Ok(Self(unsafe { OwnedFd::from_raw_fd(fd) }))
+    }
+
+    fn raise(&self) {
+        let one: u64 = 1;
+        // SAFETY: writes the 8 bytes of a live u64 to an eventfd we own. It
+        // can only fail if the counter is full, which still reads as raised.
+        unsafe {
+            libc::write(
+                self.0.as_raw_fd(),
+                (&one as *const u64).cast(),
+                std::mem::size_of::<u64>(),
+            )
+        };
+    }
+
+    /// Whether `raise` was called. Never blocks, and leaves the signal raised.
+    fn is_raised(&self) -> bool {
+        let mut fd = libc::pollfd {
+            fd: self.0.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        // SAFETY: one valid pollfd and a zero timeout.
+        let rc = unsafe { libc::poll(&mut fd, 1, 0) };
+        rc > 0 && fd.revents & libc::POLLIN != 0
+    }
+
+    fn as_raw_fd(&self) -> RawFd {
+        self.0.as_raw_fd()
+    }
+}
 
 /// evdev-based hotkey listener
 pub struct EvdevListener {
@@ -37,7 +88,14 @@ pub struct EvdevListener {
     /// Modifier keys that activate named profiles for post-processing
     profile_modifiers: HashMap<Key, String>,
     /// Signal to stop the listener task
-    stop_signal: Option<oneshot::Sender<()>>,
+    stop_signal: Option<Arc<StopSignal>>,
+}
+
+impl Drop for EvdevListener {
+    /// Stops the listener thread, as dropping its stop channel used to.
+    fn drop(&mut self) {
+        let _ = self.stop();
+    }
 }
 
 impl EvdevListener {
@@ -124,8 +182,13 @@ impl EvdevListener {
 impl HotkeyListener for EvdevListener {
     fn start(&mut self) -> Result<mpsc::Receiver<HotkeyEvent>, HotkeyError> {
         let (tx, rx) = mpsc::channel(32);
-        let (stop_tx, stop_rx) = oneshot::channel();
-        self.stop_signal = Some(stop_tx);
+        let stop = Arc::new(StopSignal::new().map_err(|e| {
+            HotkeyError::DeviceAccess(format!("Failed to create the stop eventfd: {}", e))
+        })?);
+        // A second start replaces the first listener, which stops.
+        if let Some(previous) = self.stop_signal.replace(Arc::clone(&stop)) {
+            previous.raise();
+        }
 
         let target_key = self.target_key;
         let modifier_keys = self.modifier_keys.clone();
@@ -166,7 +229,7 @@ impl HotkeyListener for EvdevListener {
                 secondary_model,
                 profile_modifiers,
                 tx,
-                stop_rx,
+                stop,
             ) {
                 tracing::error!("Hotkey listener error: {}", e);
             }
@@ -177,7 +240,7 @@ impl HotkeyListener for EvdevListener {
 
     fn stop(&mut self) -> Result<(), HotkeyError> {
         if let Some(stop) = self.stop_signal.take() {
-            let _ = stop.send(());
+            stop.raise();
         }
         Ok(())
     }
@@ -478,10 +541,12 @@ impl DeviceManager {
         events
     }
 
-    /// Block until a device or the inotify watch has something to read, or
-    /// until `timeout`. A hung-up fd also wakes it, so `poll_events` can drop it.
-    fn wait_for_input(&self, timeout: Duration) {
+    /// Block until a device or the inotify watch has something to read, `stop`
+    /// is raised, or `timeout` passes. A hung-up fd also wakes it, so
+    /// `poll_events` can drop it.
+    fn wait_for_input(&self, stop: &StopSignal, timeout: Duration) {
         let mut fds: Vec<libc::pollfd> = std::iter::once(self.inotify.as_raw_fd())
+            .chain(std::iter::once(stop.as_raw_fd()))
             .chain(self.devices.values().map(|d| d.as_raw_fd()))
             .map(|fd| libc::pollfd {
                 fd,
@@ -489,7 +554,8 @@ impl DeviceManager {
                 revents: 0,
             })
             .collect();
-        let timeout_ms = timeout.as_millis().min(i32::MAX as u128) as i32;
+        // Rounded up: a wait cut to 0 ms would spin until the deadline.
+        let timeout_ms = timeout.as_nanos().div_ceil(1_000_000).min(i32::MAX as u128) as i32;
         // SAFETY: fds is a valid pollfd slice for the duration of the call,
         // and every descriptor in it is owned by self.
         let rc = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, timeout_ms) };
@@ -571,7 +637,7 @@ fn evdev_listener_loop(
     secondary_model: Option<String>,
     profile_modifiers: HashMap<Key, String>,
     tx: mpsc::Sender<HotkeyEvent>,
-    mut stop_rx: oneshot::Receiver<()>,
+    stop: Arc<StopSignal>,
 ) -> Result<(), HotkeyError> {
     // Modifiers of the paste-last combination that are down right now.
     let mut paste_last_held: HashSet<Key> = HashSet::new();
@@ -618,12 +684,9 @@ fn evdev_listener_loop(
 
     loop {
         // Check for stop signal (non-blocking)
-        match stop_rx.try_recv() {
-            Ok(_) | Err(oneshot::error::TryRecvError::Closed) => {
-                tracing::debug!("Hotkey listener stopping");
-                return Ok(());
-            }
-            Err(oneshot::error::TryRecvError::Empty) => {}
+        if stop.is_raised() {
+            tracing::debug!("Hotkey listener stopping");
+            return Ok(());
         }
 
         // Check inotify for device changes
@@ -647,7 +710,7 @@ fn evdev_listener_loop(
         }
 
         // Periodic validation (every 30 seconds)
-        if manager.last_validation.elapsed() > Duration::from_secs(30) {
+        if manager.last_validation.elapsed() > VALIDATION_INTERVAL {
             if manager.validate_devices() {
                 // Devices were removed, clear state
                 active_modifiers.clear();
@@ -798,9 +861,10 @@ fn evdev_listener_loop(
             }
         }
 
-        // Sleep until a key event or a device change. The timeout bounds how
-        // late the stop signal and the periodic validation are noticed.
-        manager.wait_for_input(Duration::from_millis(100));
+        // Sleep until a key event, a device change or a stop; at the latest,
+        // until the next periodic validation is due.
+        let validation_due = VALIDATION_INTERVAL.saturating_sub(manager.last_validation.elapsed());
+        manager.wait_for_input(&stop, validation_due);
     }
 }
 
@@ -1371,6 +1435,41 @@ mod tests {
         assert!(!is_injection_keyboard("Apple Inc. Magic Keyboard"));
         assert!(!is_injection_keyboard("Keychron K2"));
         assert!(!is_injection_keyboard("Power Button"));
+    }
+
+    // --- stop signal --------------------------------------------------------
+
+    #[test]
+    fn stop_signal_stays_raised_once_raised() {
+        let stop = StopSignal::new().unwrap();
+        assert!(!stop.is_raised());
+        stop.raise();
+        assert!(stop.is_raised());
+        assert!(stop.is_raised(), "checking must not clear it");
+        stop.raise();
+        assert!(stop.is_raised());
+    }
+
+    #[test]
+    fn stop_signal_wakes_a_thread_waiting_in_poll() {
+        // The listener sleeps in poll() with the stop fd among its fds and a
+        // timeout of up to 30 s; a stop must end that wait at once.
+        let stop = Arc::new(StopSignal::new().unwrap());
+        let raiser = Arc::clone(&stop);
+        let waited = Instant::now();
+        let thread = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(50));
+            raiser.raise();
+        });
+        let mut fd = libc::pollfd {
+            fd: stop.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        let rc = unsafe { libc::poll(&mut fd, 1, 30_000) };
+        thread.join().unwrap();
+        assert_eq!(rc, 1, "poll must return for the stop");
+        assert!(waited.elapsed() < Duration::from_secs(5));
     }
 
     // --- poll-guard (anti-spin) coverage for issue #445 --------------------
