@@ -787,8 +787,10 @@ impl TextOutput for PasteOutput {
         };
         self.simulate_paste_keystroke(keystroke).await?;
 
-        // Send Enter key if configured
+        // Send Enter key if configured. Wait briefly so the target app finishes
+        // reading the clipboard selection asynchronously before Return arrives (#862).
         if self.auto_submit {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
             self.send_enter().await?;
         }
 
