@@ -48,16 +48,26 @@ const FUNCTION_WORDS: &[&str] = &[
 /// Adjacent repeats that are ordinary English rather than a stutter.
 const LEGITIMATE_DOUBLES: &[&str] = &["had", "that", "very", "no", "yes", "ha", "so"];
 
-/// Editing phrases that explicitly mark the preceding clause as retracted.
-/// Ordered longest-first so "i am sorry" wins over "sorry".
-const EDITING_PHRASES: &[&str] = &[
-    "scratch that",
+/// Phrases that can only be an instruction when spoken on their own, between
+/// two pauses. Inside a clause they are ordinary words: "he told me to
+/// scratch that lottery ticket".
+const COMMAND_PHRASES: &[&str] = &["scratch that", "strike that"];
+
+/// Phrases that introduce a correction, but more often do not: "I'm sorry,
+/// but I can't make it", "it's fine, I mean, it could be better". These only
+/// retract a clause that the words after them start again.
+const CORRECTION_PHRASES: &[&str] = &[
     "i am sorry",
     "i'm sorry",
-    "strike that",
     "i meant to say",
     "or rather",
     "i mean",
+];
+
+/// Verbs that open unrelated clauses the same way: "I was late. I'm sorry, I
+/// was stuck in traffic."
+const AUXILIARIES: &[&str] = &[
+    "am", "are", "is", "was", "were", "have", "has", "had", "do", "did", "will", "can",
 ];
 
 /// Connectives kept at the head of a clause when its body is retracted, so
@@ -186,9 +196,42 @@ fn find_restart(text: &str, toks: &[Tok]) -> Option<(usize, usize, Option<String
     None
 }
 
+/// Whether the sentence in `repair` starts the clause `retracted` again: the
+/// same first word, ignoring a contraction ("it is not" / "it's not"), and
+/// then the same second word or a content word in common.
+fn restates(text: &str, retracted: &[Tok], repair: &[Tok]) -> bool {
+    let opening = |toks: &[Tok]| {
+        toks.first()
+            .and_then(|t| t.lower.split(['\'', '\u{2019}']).next())
+            .map(str::to_owned)
+    };
+    if opening(retracted).is_none() || opening(retracted) != opening(repair) {
+        return false;
+    }
+    if let (Some(a), Some(b)) = (retracted.get(1), repair.get(1)) {
+        if a.lower == b.lower && !AUXILIARIES.contains(&a.lower.as_str()) {
+            return true;
+        }
+    }
+    let sentence_len = repair
+        .windows(2)
+        .position(|w| text[w[0].end..w[1].start].contains(['.', '!', '?']))
+        .map_or(repair.len(), |i| i + 1);
+    repair[..sentence_len]
+        .iter()
+        .skip(1)
+        .take(MAX_REPARANDUM_TOKENS)
+        .filter(|t| {
+            t.lower == "not"
+                || (t.lower.len() >= MIN_SINGLE_ANCHOR_LEN
+                    && !FUNCTION_WORDS.contains(&t.lower.as_str()))
+        })
+        .any(|t| retracted[1..].iter().any(|r| r.stem == t.stem))
+}
+
 /// Find an explicit editing phrase and the retracted clause before it.
 fn find_editing_phrase(text: &str, toks: &[Tok]) -> Option<(usize, usize)> {
-    for phrase in EDITING_PHRASES {
+    for phrase in COMMAND_PHRASES.iter().chain(CORRECTION_PHRASES) {
         let words: Vec<&str> = phrase.split(' ').collect();
         for start in 0..toks.len() {
             if start + words.len() > toks.len() {
@@ -198,7 +241,8 @@ fn find_editing_phrase(text: &str, toks: &[Tok]) -> Option<(usize, usize)> {
                 continue;
             }
             // The phrase only retracts something if a clause precedes it.
-            if start == 0 {
+            // Someone retracting it pauses first.
+            if start == 0 || !gap_is_clause_break(text, &toks[start - 1], &toks[start]) {
                 continue;
             }
             // The retracted clause ends just before the phrase, so start the
@@ -209,16 +253,30 @@ fn find_editing_phrase(text: &str, toks: &[Tok]) -> Option<(usize, usize)> {
             {
                 clause_start -= 1;
             }
+            let end_tok = start + words.len() - 1;
+            let repair = &toks[end_tok + 1..];
             // Keep a leading connective: "..., so X. I'm sorry, Y" -> "..., so Y".
-            if KEPT_CONNECTIVES.contains(&toks[clause_start].lower.as_str())
+            // One that is said again goes with its clause.
+            let connective = &toks[clause_start].lower;
+            if KEPT_CONNECTIVES.contains(&connective.as_str())
                 && clause_start + 1 < start
+                && repair.first().is_none_or(|t| t.lower != *connective)
             {
                 clause_start += 1;
             }
             if start - clause_start > MAX_REPARANDUM_TOKENS {
                 continue;
             }
-            let end_tok = start + words.len() - 1;
+            let retracts = if COMMAND_PHRASES.contains(phrase) {
+                repair
+                    .first()
+                    .is_none_or(|next| gap_is_clause_break(text, &toks[end_tok], next))
+            } else {
+                restates(text, &toks[clause_start..start], repair)
+            };
+            if !retracts {
+                continue;
+            }
             // Swallow the phrase's trailing comma and spacing.
             let mut cut_to = toks[end_tok].end;
             let tail: &str = &text[cut_to..];
@@ -486,7 +544,7 @@ mod tests {
     fn recapitalization_only_touches_all_lowercase_words() {
         // "iPhone" must not become "IPhone".
         assert_eq!(
-            collapse_restarts("It ships on Android. I'm sorry, iPhone users get it first."),
+            collapse_restarts("It ships on Android. Scratch that. iPhone users get it first."),
             "iPhone users get it first."
         );
     }
@@ -496,6 +554,60 @@ mod tests {
         assert_eq!(
             collapse_restarts("we need the independent tool. the independent booking tool"),
             "we need the independent booking tool"
+        );
+    }
+
+    #[test]
+    fn editing_phrases_in_ordinary_speech_are_left_alone() {
+        for s in [
+            "Tell him to scratch that lottery ticket.",
+            "When it itches, scratch that spot.",
+            "The cat wanted to scratch that.",
+            "He was late, I mean really late.",
+            "It's fine. I mean, it could be better.",
+            "I told her I was running behind. I'm sorry, but I can't make it.",
+            "I'm late. I'm sorry.",
+            "The dinner was great. I meant to say thank you.",
+            "Meet me on Tuesday, I mean, Wednesday.",
+            "I want to go. I'm sorry, I have to stay.",
+            "I like the idea. I mean, I see the problem too.",
+            "I was late. I'm sorry, I was stuck in traffic.",
+            "He broke the glass. I'm sorry, he's fine. Clean up the glass.",
+        ] {
+            assert_eq!(collapse_restarts(s), s, "must not delete: {s}");
+        }
+    }
+
+    #[test]
+    fn a_restated_clause_replaces_the_one_before_it() {
+        for (said, meant) in [
+            (
+                "We ship on Tuesday, I mean, we ship on Wednesday.",
+                "We ship on Wednesday.",
+            ),
+            (
+                "Send it Tuesday, or rather send it Wednesday.",
+                "Send it Wednesday.",
+            ),
+            (
+                "The plan is ready. He was late, I mean he was really late.",
+                "The plan is ready. He was really late.",
+            ),
+            (
+                "So we ship on Tuesday. I'm sorry, so we ship on Wednesday.",
+                "So we ship on Wednesday.",
+            ),
+        ] {
+            assert_eq!(collapse_restarts(said), meant);
+        }
+    }
+
+    #[test]
+    fn a_final_scratch_that_drops_the_clause_before_it() {
+        assert_eq!(collapse_restarts("Book the red car, scratch that."), "");
+        assert_eq!(
+            collapse_restarts("The van is booked. Book the red car. Scratch that."),
+            "The van is booked. "
         );
     }
 }
