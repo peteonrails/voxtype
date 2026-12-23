@@ -58,6 +58,11 @@ To run directly from a repo checkout during development:
 qs -p quickshell
 ```
 
+The overlay and the history window turn off Quickshell's file watching, so
+a package upgrade can't hot-reload a half-replaced module. Restart them to
+pick up QML edits, or set `Quickshell.watchFiles = true` locally while
+developing.
+
 Press your voxtype hotkey and watch the screen edge: the OSD card animates
 in with the recording tint and a live waveform during `recording`, the
 streaming tint during `streaming`, and the transcribing tint with a slow

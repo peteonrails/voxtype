@@ -24,12 +24,35 @@ fn shared_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("quickshell/voxtype-shared")
 }
 
+/// Every long-lived Quickshell entrypoint (a top-level `ShellRoot`) turns
+/// off file watching. Packages replace the QML in place during an upgrade,
+/// and a hot reload mid-upgrade loads a half-replaced module (#1124).
 #[test]
-fn standalone_overlay_disables_config_watching() {
-    let shell = include_str!("../quickshell/shell.qml");
-    assert!(shell
-        .lines()
-        .any(|line| line.trim() == "Quickshell.watchFiles = false;"));
+fn every_shell_root_disables_config_watching() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("quickshell");
+    let mut roots = Vec::new();
+    for entry in std::fs::read_dir(&dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().is_none_or(|ext| ext != "qml") {
+            continue;
+        }
+        let text = std::fs::read_to_string(&path).unwrap();
+        if !text
+            .lines()
+            .any(|line| line.trim_start().starts_with("ShellRoot {"))
+        {
+            continue;
+        }
+        assert!(
+            text.lines()
+                .any(|line| line.trim() == "Quickshell.watchFiles = false;"),
+            "{} is a ShellRoot entrypoint but keeps file watching on",
+            path.display()
+        );
+        roots.push(path.file_name().unwrap().to_string_lossy().into_owned());
+    }
+    roots.sort();
+    assert_eq!(roots, ["history.qml", "shell.qml"], "entrypoints found");
 }
 
 /// Component names declared in `qmldir`, from lines of the form
