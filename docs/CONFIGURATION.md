@@ -4064,7 +4064,7 @@ It handles three shapes:
 
 - **Repeat-anchored restarts.** "both the admin tool and the independent tool. the independent booking migration tool" becomes "both the admin tool and the independent booking migration tool".
 - **Stutters.** "so the the the point is" becomes "so the point is".
-- **Explicit retractions.** "it is not just a glitch. I'm sorry, it's not by design" becomes "it's not by design". Recognised phrases are "scratch that", "strike that", "I'm sorry", "I mean", "I meant to say" and "or rather".
+- **Explicit retractions.** "it is not just a glitch. I'm sorry, it's not by design" becomes "it's not by design". "Scratch that" and "strike that" retract the clause before them when there is a pause on both sides. "I'm sorry", "I mean", "I meant to say" and "or rather" retract it only when the next clause starts the same way, so "it's fine, I mean, it could be better" is left alone.
 
 Singular/plural restarts are matched too, and the repaired word inherits the capitalisation of the word it replaced, so "consent line. Lines, so" becomes "consent lines, so" rather than leaving a stray capital mid-sentence.
 

@@ -2761,7 +2761,7 @@ I think we should ship it on Tuesday. Scratch that. We should ship it on Wednesd
   -> We should ship it on Wednesday.
 ```
 
-The recognised retractions are "scratch that", "strike that", "I'm sorry", "I mean", "I meant to say" and "or rather".
+"Scratch that" and "strike that" count when you say them on their own, with a pause on both sides, so "tell him to scratch that lottery ticket" is typed as you said it. "I'm sorry", "I mean", "I meant to say" and "or rather" are usually ordinary speech, so they only drop a clause that you then start again: "we ship on Tuesday, I mean, we ship on Wednesday".
 
 **Sentence breaks** (`repair_sentence_breaks`). Some engines, mostly Whisper, sometimes end a sentence and then carry on in lower case. A period followed by a lower-case word is the engine contradicting itself, so voxtype rejoins the fragment. A sentence that opens with a question word and inverts its subject gets its question mark back:
 
