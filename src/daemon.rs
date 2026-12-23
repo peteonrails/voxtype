@@ -9374,6 +9374,7 @@ while True:
             let status = std::process::Command::new(std::env::current_exe().unwrap())
                 .args(["--exact", "daemon::tests::tray_language_next_backend_receives_hint_resident_and_on_demand", "--nocapture"])
                 .env("VOXTYPE_LANGUAGE_BACKEND_CHILD", "1")
+                .env("VOXTYPE_RUNTIME", "legacy")
                 .env("VOXTYPE_GGUF_WORKER", &worker).status().unwrap();
             assert!(status.success());
             return;
@@ -9597,6 +9598,7 @@ while True:
                     "--nocapture",
                 ])
                 .env("VOXTYPE_PRELOAD_RECOVERY_CHILD", "1")
+                .env("VOXTYPE_RUNTIME", "legacy")
                 .env("VOXTYPE_GGUF_WORKER", &worker)
                 .env("XDG_RUNTIME_DIR", &runtime)
                 .status()
