@@ -1010,7 +1010,8 @@ gguf_backend = "cpu"
             }
             let source = format!("# Keep my legacy setup\nengine = \"{engine}\"\n\n[{engine}]\nmodel = \"{model}\" # pinned\nthreads = 6\non_demand_loading = true\n");
             let (_dir, path) = temp_config(&source);
-            let result = set_engine(path.clone(), engine);
+            let models = _dir.path().join("models");
+            let result = set_engine_with_models(path.clone(), engine, &models);
             if let Err(error) = result {
                 assert!(matches!(error, ConfigSetError::IncompatibleModel(_)));
             }

@@ -172,9 +172,17 @@ pub fn validate_ready(engine: &str, model: &str) -> Result<(), String> {
     validate_worker(engine, model)
 }
 
-/// A GGUF checkpoint runs in the companion worker, so selecting one without
-/// the worker installed would leave the daemon unable to load it.
+/// A GGUF checkpoint runs in the companion worker unless the native engine
+/// handles it in-process, so selecting one without the worker installed would
+/// leave the daemon unable to load it.
 pub fn validate_worker(engine: &str, model: &str) -> Result<(), String> {
+    #[cfg(feature = "native-engine")]
+    if matches!(engine, "parakeet" | "cohere" | "gguf")
+        && is_gguf(model)
+        && crate::config::EngineRuntime::effective(None) == crate::config::EngineRuntime::Native
+    {
+        return Ok(());
+    }
     #[cfg(any(feature = "parakeet-gguf", feature = "cohere-gguf", feature = "gguf"))]
     if matches!(engine, "parakeet" | "cohere" | "gguf") && is_gguf(model) {
         let worker = crate::transcribe::gguf_subprocess::worker_path();
