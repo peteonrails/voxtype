@@ -1181,9 +1181,12 @@ Item {
       return root.requestOpen(JSON.stringify({ view: "history", config: path }))
     }
 
-    // The live meeting view, or a no-op if it is already up.
+    // The live meeting view, or a no-op if its surface is already up (#1229).
     function meetings(): string {
-      if (root.opened && root.view === "meetings") return "ok"
+      if (root.opened && root.view === "meetings") {
+        if (meetings.surfaceVisible) return "ok"
+        root.dismiss()
+      }
       return root.requestOpen(JSON.stringify({ view: "meetings" }))
     }
 

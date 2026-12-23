@@ -82,6 +82,13 @@ Item {
   readonly property alias cli: meetingCli
   readonly property alias assistant: assistant
   readonly property var window: windowLoader.item
+  // True only when the view is open AND its Wayland layer surface is loaded
+  // and visible (#1229). Guards against stale `shown: true` after a dropped
+  // surface or failed loader.
+  readonly property bool surfaceVisible: root.shown
+    && windowLoader.status === Loader.Ready
+    && windowLoader.item !== null
+    && windowLoader.item.visible === true
 
   property string actionError: ""
   // The tab to show when the view next opens, from a request.
@@ -842,7 +849,13 @@ Item {
     if (req.open !== false) {
       // Opening a minimized view means wanting to see it.
       placement.minimized = false
-      if (!root.shown) root.openRequested()
+      if (!root.shown) {
+        root.openRequested()
+      } else if (!root.surfaceVisible) {
+        // Stale `shown` flag with no live surface: close and re-summon (#1229).
+        root.closeRequested()
+        Qt.callLater(function() { root.openRequested() })
+      }
     }
   }
 
@@ -893,11 +906,12 @@ Item {
     // A host that has not been on screen leaves another host's visible view
     // alone: a standing-by shell starting up must not tell the daemon the
     // owner's view is gone.
-    if (!root.shown && !root.wroteVisible && root.otherHostVisible()) return
-    var state = { visible: root.shown, minimized: root.shown && placement.minimized, host: root.host,
+    var live = root.surfaceVisible
+    if (!live && !root.wroteVisible && root.otherHostVisible()) return
+    var state = { visible: live, minimized: live && placement.minimized, host: root.host,
                   pid: root.shellPid, updated_at: Math.floor(Date.now() / 1000) }
     stateFile.setText(JSON.stringify(state) + "\n")
-    root.wroteVisible = root.shown
+    root.wroteVisible = live
   }
 
   function otherHostVisible() {
@@ -1129,6 +1143,13 @@ Item {
     active: root.shown
     onActiveChanged: if (windowLoader.active) windowLoader.load()
     Component.onCompleted: if (windowLoader.active) windowLoader.load()
+    onStatusChanged: {
+      if (windowLoader.status === Loader.Error) {
+        console.warn("voxtype-meetings: failed to load MeetingWindow.qml")
+        if (root.shown) root.closeRequested()
+      }
+      root.writeViewState()
+    }
     function load() {
       var props = { theme: root.theme, placement: placement }
       if (root.screen) props.screen = root.screen
@@ -1176,6 +1197,17 @@ Item {
       if (root.pendingTab !== "") view.selectTab(root.pendingTab)
       root.pendingTab = ""
       w.visible = true
+      root.writeViewState()
+    }
+  }
+
+  Connections {
+    target: windowLoader.item
+    function onVisibleChanged() {
+      if (windowLoader.item && !windowLoader.item.visible && root.shown) {
+        root.closeRequested()
+      }
+      root.writeViewState()
     }
   }
 
