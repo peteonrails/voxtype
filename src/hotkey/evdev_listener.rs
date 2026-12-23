@@ -211,10 +211,14 @@ impl DeviceManager {
             HotkeyError::DeviceAccess(format!("Failed to initialize inotify: {}", e))
         })?;
 
-        // Watch /dev/input for device creation and deletion
+        // Watch /dev/input for device creation, deletion, and permission
+        // updates (udev applies root:input 0660 via IN_ATTRIB, #842).
         inotify
             .watches()
-            .add("/dev/input", WatchMask::CREATE | WatchMask::DELETE)
+            .add(
+                "/dev/input",
+                WatchMask::CREATE | WatchMask::DELETE | WatchMask::ATTRIB,
+            )
             .map_err(|e| HotkeyError::DeviceAccess(format!("Failed to watch /dev/input: {}", e)))?;
 
         let mut manager = Self {
@@ -375,6 +379,11 @@ impl DeviceManager {
                     } else if event.mask.contains(inotify::EventMask::DELETE) {
                         tracing::debug!("Device removed: {:?}", path);
                         self.devices.remove(&path);
+                        changed = true;
+                    } else if event.mask.contains(inotify::EventMask::ATTRIB)
+                        && !self.devices.contains_key(&path)
+                    {
+                        tracing::debug!("Device attributes changed (retrying open): {:?}", path);
                         changed = true;
                     }
                 }
