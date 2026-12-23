@@ -108,11 +108,11 @@ mod imp {
             }
         };
 
-        let mut resumed = 0usize;
+        let mut resumed = Vec::new();
         for bus_name in &players {
             debug!(player = %bus_name, "Resuming media player");
             match call_player(&conn, bus_name, "Play").await {
-                Ok(()) => resumed += 1,
+                Ok(()) => resumed.push(bus_name.as_str()),
                 Err(e) => warn!(
                     player = %bus_name,
                     "Resume failed (player may have exited during dictation): {e}"
@@ -120,7 +120,38 @@ mod imp {
             }
         }
 
-        debug!("Resumed {}/{} media player(s)", resumed, players.len());
+        debug!("Resumed {}/{} media player(s)", resumed.len(), players.len());
+
+        // Bluetooth headsets take ~1-2s to switch back from HFP to A2DP after
+        // mic capture closes; an immediate Play can hit a transport error and
+        // bounce the player back to Paused (#1133). Retry once when a bluez
+        // output sink is active.
+        if !resumed.is_empty() && default_sink_is_bluetooth().await {
+            tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+            for bus_name in resumed {
+                if player_status(&conn, bus_name).await.ok().as_deref() == Some("Paused") {
+                    debug!(
+                        player = %bus_name,
+                        "Retrying Play after Bluetooth A2DP profile switch (#1133)"
+                    );
+                    let _ = call_player(&conn, bus_name, "Play").await;
+                }
+            }
+        }
+    }
+
+    async fn default_sink_is_bluetooth() -> bool {
+        tokio::process::Command::new("pactl")
+            .arg("get-default-sink")
+            .output()
+            .await
+            .ok()
+            .filter(|o| o.status.success())
+            .is_some_and(|o| {
+                String::from_utf8_lossy(&o.stdout)
+                    .trim()
+                    .starts_with("bluez_output.")
+            })
     }
 
     /// Interval between ramp steps. Short enough to sound continuous, long
