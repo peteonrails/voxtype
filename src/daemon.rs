@@ -7277,10 +7277,23 @@ impl Daemon {
 
     /// Whether a start request stamped `issued_at` was issued while the
     /// daemon was still busy with the previous dictation. Requests with no
-    /// stamp (a bare SIGUSR1) are taken as current.
+    /// stamp (a bare SIGUSR1) are taken as current. So is every request
+    /// while `idle_since` is ahead of the wall clock: the clock stepped back
+    /// after the daemon went idle (an NTP correction, say), and stamps taken
+    /// since then cannot be ordered against it (#1200).
     fn start_request_predates_idle(&self, issued_at: Option<u128>) -> bool {
-        let idle_since = self.idle_since.load(std::sync::atomic::Ordering::Relaxed);
-        matches!(issued_at, Some(issued) if idle_since > 0 && issued < u128::from(idle_since))
+        let idle_since = u128::from(self.idle_since.load(std::sync::atomic::Ordering::Relaxed));
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        if idle_since > now {
+            tracing::debug!(
+                "The clock went back since the daemon went idle; taking the start request as current"
+            );
+            return false;
+        }
+        matches!(issued_at, Some(issued) if idle_since > 0 && issued < idle_since)
     }
 
     /// Forget the Whisper bridge decision, for a new setup.
