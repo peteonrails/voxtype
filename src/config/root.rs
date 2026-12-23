@@ -120,6 +120,11 @@ pub struct Config {
     /// (optional, only used when engine = "deepgram")
     #[serde(default)]
     pub deepgram: Option<DeepgramConfig>,
+    /// Device, threads and GPU memory policy shared by every engine.
+    /// Parsed for forward compatibility; engines still read their own
+    /// per-engine settings.
+    #[serde(default, skip_serializing_if = "super::InferenceConfig::is_default")]
+    pub inference: super::InferenceConfig,
 
     /// Text processing configuration (replacements, spoken punctuation)
     #[serde(default)]
@@ -253,6 +258,7 @@ impl Default for Config {
             streaming: None,
             streaming_recovery: None,
             deepgram: None,
+            inference: super::InferenceConfig::default(),
             text: TextConfig::default(),
             vad: VadConfig::default(),
             status: StatusConfig::default(),

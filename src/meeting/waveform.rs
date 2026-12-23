@@ -78,7 +78,7 @@ pub fn tracks(dir: &Path) -> Result<Tracks, WaveformError> {
         files
             .iter()
             .find(|(s, _)| *s == stem)
-            .map(|(_, name)| dir.join(name))
+            .map(|(s, name)| retained_audio::playable(dir, s, name))
     };
     let (mic, mic_track) = match (find(retained_audio::MIC), find(retained_audio::MIXED)) {
         (Some(mic), _) => (mic, retained_audio::MIC),

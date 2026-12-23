@@ -12,6 +12,7 @@ use crate::error::Result;
 use crate::hotkey::{self, HotkeyEvent};
 #[cfg(target_os = "macos")]
 use crate::hotkey_macos::{self as hotkey, HotkeyEvent};
+use crate::meeting::worker::{MeetingWorker, Pair as MeetingPair};
 use crate::meeting::{self, MeetingDaemon, MeetingEvent, StorageConfig};
 use crate::model_catalog;
 use crate::model_catalog::override_config;
@@ -952,9 +953,9 @@ fn meeting_storage_config(config: &Config) -> StorageConfig {
 /// Mark meetings still active or paused as interrupted on daemon startup:
 /// the daemon that recorded them crashed or was killed, so none of them
 /// finished. `voxtype meeting recover` finishes or discards them.
-fn cleanup_stale_meetings(config: &Config) {
+fn cleanup_stale_meetings(config: &Config, resuming: Option<&meeting::MeetingId>) {
     match meeting::MeetingStorage::open(meeting_storage_config(config)) {
-        Ok(storage) => match storage.interrupt_stale_meetings() {
+        Ok(storage) => match storage.interrupt_stale_meetings_except(resuming) {
             Ok(count) if count > 0 => {
                 tracing::warn!(
                     "{} meeting(s) never finished (the daemon stopped while recording); see voxtype meeting recover",
@@ -1367,6 +1368,9 @@ pub struct Daemon {
     // The startup preload failed and no recording has loaded the model since.
     // The tray shows its error state while this holds.
     model_failed_at_startup: bool,
+    /// The GPU was quarantined when this daemon started, so its models may
+    /// be on the CPU; they are reloaded once the quarantine ends.
+    gpu_quarantined_at_start: bool,
     // Background task for loading model on-demand
     model_load_task: Option<
         tokio::task::JoinHandle<
@@ -1429,7 +1433,14 @@ pub struct Daemon {
     // Voice Activity Detection (filters silence-only recordings)
     vad: Option<Arc<dyn crate::vad::VoiceActivityDetector>>,
     // Meeting mode daemon (optional, created when meeting starts)
-    meeting_daemon: Option<MeetingDaemon>,
+    /// The running meeting, its chunks processed on the worker's thread
+    meeting_daemon: Option<MeetingWorker>,
+    /// A meeting the previous daemon crashed during, to carry on once the
+    /// event loop is ready; taken by `start_meeting`
+    meeting_resume: Option<meeting::live::ResumePlan>,
+    /// The running meeting's untranscribed audio, mirrored for a restart:
+    /// what is buffered here and what the worker has not finished yet
+    meeting_spool: Option<meeting::spool::Spool>,
     // Meeting state file path
     meeting_state_file_path: Option<PathBuf>,
     // Audio capture for meeting mode (dual: mic + loopback)
@@ -1719,6 +1730,7 @@ impl Daemon {
             capture_notices: Default::default(),
             model_notices: Default::default(),
             model_failed_at_startup: false,
+            gpu_quarantined_at_start: false,
             model_load_task: None,
             override_cache: None,
             override_load_task: None,
@@ -1744,6 +1756,8 @@ impl Daemon {
             eager_decoded: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             vad,
             meeting_daemon: None,
+            meeting_resume: None,
+            meeting_spool: None,
             meeting_state_file_path,
             meeting_audio_capture: None,
             meeting_levels: None,
@@ -4537,13 +4551,20 @@ impl Daemon {
             .and_then(|d| d.current_meeting_id())
             .is_some_and(|id| id.to_string() == retitle.meeting_id);
         if live {
-            if let Some(ref mut daemon) = self.meeting_daemon {
-                daemon.retitle(&retitle.title, retitle.url.as_deref()).await;
+            if let Some(worker) = self.meeting_daemon.clone() {
+                worker
+                    .lock()
+                    .await
+                    .retitle(&retitle.title, retitle.url.as_deref())
+                    .await;
             }
         } else {
             // Stopped since: its last save may have kept the old title.
-            let storage = match self.meeting_daemon.as_ref() {
-                Some(d) => d.storage().config().clone(),
+            let storage = match self.meeting_daemon.clone() {
+                Some(worker) => {
+                    let daemon = worker.lock().await;
+                    daemon.storage().config().clone()
+                }
                 None => StorageConfig {
                     storage_path: if self.config.meeting.storage_path == "auto" {
                         Config::data_dir().join("meetings")
@@ -4652,8 +4673,7 @@ impl Daemon {
         // transcript does; a display label only, never saved.
         let mut shown = meeting::Transcript {
             segments: segments.to_vec(),
-            total_chunks: 0,
-            audio_ms: 0,
+            ..Default::default()
         };
         if let Some(name) = self.config.meeting.my_name.as_deref() {
             shown.apply_my_name(name);
@@ -4710,6 +4730,67 @@ impl Daemon {
     }
 
     /// Start a new meeting
+    /// The meeting to carry on after a crash, if there is one ([`meeting::live`]).
+    fn find_meeting_to_resume(&self) -> Option<meeting::live::ResumePlan> {
+        if !self.config.meeting.enabled {
+            return None;
+        }
+        let storage = meeting::MeetingStorage::open(meeting_storage_config(&self.config)).ok()?;
+        meeting::live::find_resumable(
+            &storage,
+            &meeting::spool::default_dir(),
+            meeting::live::unix_ms(),
+        )
+    }
+
+    /// Start recording the meeting a crash interrupted again, with the
+    /// engine, model and diarization it was recorded with. If that fails it
+    /// is left for `voxtype meeting recover`.
+    async fn resume_crashed_meeting(&mut self, plan: meeting::live::ResumePlan) {
+        let storage = meeting::MeetingStorage::open(meeting_storage_config(&self.config));
+        let context = storage
+            .as_ref()
+            .ok()
+            .and_then(|s| s.get_context(&plan.meeting_id).ok())
+            .unwrap_or_default();
+        let options = crate::config::MeetingStartOptions {
+            engine: context.engine.clone(),
+            model: context.model.clone(),
+            ..Default::default()
+        };
+        let id = plan.meeting_id;
+        let title = plan.title.clone();
+        tracing::warn!(
+            "The previous voxtype stopped during meeting {}; carrying it on",
+            id
+        );
+        self.meeting_resume = Some(plan);
+        let result = self
+            .start_meeting(title, context.diarization, options)
+            .await;
+        self.meeting_resume = None;
+        if let Err(e) = result {
+            tracing::error!("Could not carry on meeting {}: {}", id, e);
+            if let Ok(storage) = storage {
+                let _ = storage.interrupt_stale_meetings_except(None);
+            }
+            meeting::spool::discard(&meeting::spool::default_dir());
+            send_notification(
+                "Meeting interrupted",
+                &format!(
+                    "Voxtype restarted during a meeting and could not carry it on: {}. \
+                     Its transcript so far is saved; finish it with: voxtype meeting recover",
+                    e
+                ),
+                false,
+                self.config.engine,
+                "critical",
+            )
+            .await;
+            self.announce_recoverable_meetings();
+        }
+    }
+
     async fn start_meeting(
         &mut self,
         title: Option<String>,
@@ -4732,7 +4813,10 @@ impl Daemon {
                     crate::error::VoxtypeError::Config(e)
                 },
             )?;
+        // A meeting carried on after a crash was announced when it began.
+        let resuming = self.meeting_resume.is_some();
         let announce_clip = meeting::announce::Clip::for_meeting(&self.config.meeting, &options)
+            .filter(|_| !resuming)
             .map(|clip| {
                 let volume = meeting::announce::volume_for_meeting(&self.config.meeting, &options);
                 (clip, volume)
@@ -4762,6 +4846,10 @@ impl Daemon {
                 vad_window_secs: self.config.meeting.diarization.vad_window_secs,
                 vad_hop_secs: self.config.meeting.diarization.vad_hop_secs,
                 vad_rms_floor: self.config.meeting.diarization.vad_rms_floor,
+                native: meeting::diarization::NativeDiarization::from_config(
+                    &self.config.meeting.diarization,
+                    self.config.meeting.retain_audio,
+                ),
             })
         } else {
             None
@@ -4777,8 +4865,8 @@ impl Daemon {
 
         // A title from the call window, a detection placeholder or none at
         // all gives way to the calendar's; one the user typed never does.
-        let calendar_title_wanted =
-            options.title_from_window || meeting::calendar::is_replaceable(title.as_deref());
+        let calendar_title_wanted = !resuming
+            && (options.title_from_window || meeting::calendar::is_replaceable(title.as_deref()));
         let started_title = title.clone();
         let meeting_config = meeting::MeetingConfig {
             enabled: self.config.meeting.enabled,
@@ -4836,6 +4924,7 @@ impl Daemon {
         let resident = self.resident_transcriber_for(&meeting_app_config);
         match MeetingDaemon::new(meeting_config, &meeting_app_config, tx, resident) {
             Ok(mut daemon) => {
+                daemon.enable_checkpoints();
                 // What this meeting will be missing, told to the user in one
                 // notification once it is recording.
                 let mut notices: Vec<String> = Vec::new();
@@ -4858,18 +4947,26 @@ impl Daemon {
                         .map(|d| d.as_secs_f64() * 1000.0)
                         .unwrap_or_default(),
                 );
-                match daemon.start(title, options.url).await {
-                    Ok(meeting_id) => {
+                let started = match self.meeting_resume.take() {
+                    Some(plan) => daemon.resume_from(&plan).await.map(|id| (id, Some(plan))),
+                    None => daemon.start(title, options.url).await.map(|id| (id, None)),
+                };
+                match started {
+                    Ok((meeting_id, resumed)) => {
                         let id_str = meeting_id.to_string();
                         self.meeting_hud = meeting::MeetingHudState {
                             status: "recording".to_string(),
                             meeting_id: Some(id_str.clone()),
                             title: title_for_hud,
-                            started_at: Some(chrono::Utc::now()),
+                            started_at: Some(
+                                resumed
+                                    .as_ref()
+                                    .map_or_else(chrono::Utc::now, |plan| plan.started_at),
+                            ),
                             chunk_count: 0,
                             diarization: meeting::DiarizationInfo {
                                 enabled: diar_enabled_for_hud,
-                                backend: diar_backend_for_hud,
+                                backend: diar_backend_for_hud.and(daemon.diarization_backend()),
                             },
                             // Set once GTCRN has loaded or not, below.
                             echo_cancel: None,
@@ -4905,18 +5002,74 @@ impl Daemon {
                             hub.update_snapshot(&self.meeting_hud);
                         }
 
-                        self.meeting_daemon = Some(daemon);
+                        match MeetingWorker::spawn(daemon) {
+                            Ok(worker) => self.meeting_daemon = Some(worker),
+                            Err(failed) => {
+                                let (e, mut daemon) = *failed;
+                                tracing::error!("Cannot start the meeting worker thread: {}", e);
+                                if let Some(mut capture) = self.meeting_audio_capture.take() {
+                                    let _ = capture.stop().await;
+                                }
+                                if let Some(mut canceller) = self.meeting_echo_canceller.take() {
+                                    canceller.stop();
+                                }
+                                self.stop_meeting_levels();
+                                let _ = daemon.stop().await;
+                                self.meeting_event_rx = None;
+                                self.update_meeting_state("idle", None);
+                                return Err(crate::error::VoxtypeError::Config(format!(
+                                    "the meeting could not start its processing thread: {}",
+                                    e
+                                )));
+                            }
+                        }
                         self.meeting_mic_buffer.clear();
                         self.meeting_loopback_buffer.clear();
+                        // What the crashed daemon had not transcribed goes first.
+                        if let Some(ref plan) = resumed {
+                            let (mic, loopback) = plan.spooled_audio();
+                            self.meeting_mic_buffer = mic;
+                            self.meeting_loopback_buffer = loopback;
+                        }
+                        // A resumed meeting's spool starts where its checkpoint
+                        // left off.
+                        let (mic_base, loopback_base) = resumed.as_ref().map_or((0, 0), |plan| {
+                            (
+                                plan.checkpoint.consumed_mic_samples,
+                                plan.checkpoint.consumed_loopback_samples,
+                            )
+                        });
+                        self.meeting_spool = match meeting::spool::Spool::create_at(
+                            &meeting::spool::default_dir(),
+                            &meeting_id,
+                            mic_base,
+                            loopback_base,
+                        ) {
+                            Ok(mut spool) => {
+                                spool.rewrite(
+                                    &self.meeting_mic_buffer,
+                                    &self.meeting_loopback_buffer,
+                                );
+                                Some(spool)
+                            }
+                            Err(e) => {
+                                tracing::warn!(
+                                    "Cannot spool meeting audio ({}); a crash would lose up to a chunk",
+                                    e
+                                );
+                                None
+                            }
+                        };
                         self.meeting_error_notified = false;
                         // One a crashed daemon left behind is not this meeting's.
                         meeting::silent_track::write_status(&Config::runtime_dir(), &[]);
+                        let names_status = match self.meeting_daemon.clone() {
+                            Some(worker) => worker.lock().await.speaker_names_status(),
+                            None => None,
+                        };
                         meeting::speaker_names::live::write_status(
                             &Config::runtime_dir(),
-                            self.meeting_daemon
-                                .as_ref()
-                                .and_then(|d| d.speaker_names_status())
-                                .as_ref(),
+                            names_status.as_ref(),
                         );
 
                         // Play feedback
@@ -4933,7 +5086,26 @@ impl Daemon {
                         // and are shown whatever on_recording_start or a
                         // visible meeting view says: the user has to act on
                         // them.
-                        if !notices.is_empty() {
+                        if let Some(ref plan) = resumed {
+                            let mut body = format!(
+                                "Voxtype stopped unexpectedly and picked the meeting back up. \
+                                 About {} s of audio is missing; the transcript marks where.",
+                                plan.gap_ms.div_ceil(1000).max(1)
+                            );
+                            for notice in &notices {
+                                body.push_str("\n\n");
+                                body.push_str(notice);
+                            }
+                            send_notification_with_lifetime(
+                                "Meeting carried on after a restart",
+                                &body,
+                                false,
+                                self.config.engine,
+                                "normal",
+                                Lifetime::Millis(15000),
+                            )
+                            .await;
+                        } else if !notices.is_empty() {
                             send_notification_with_lifetime(
                                 "Meeting started with limitations",
                                 &notices.join("\n\n"),
@@ -5131,7 +5303,7 @@ impl Daemon {
 
     /// The announcement's progress: keep it out of the transcript once it
     /// plays, and tell `meeting status` and the views where it got to.
-    fn on_announcement_update(&mut self, update: meeting::announce::Update) {
+    async fn on_announcement_update(&mut self, update: meeting::announce::Update) {
         use meeting::announce::{Update, Window};
         let on_timeline = |at: std::time::Instant, started: Option<std::time::Instant>| {
             started
@@ -5146,8 +5318,8 @@ impl Daemon {
                 phrase,
             } => {
                 let start_ms = on_timeline(at, self.meeting_capture_started);
-                if let Some(ref mut daemon) = self.meeting_daemon {
-                    daemon.set_announcement(Window {
+                if let Some(worker) = self.meeting_daemon.clone() {
+                    worker.lock().await.set_announcement(Window {
                         start_ms,
                         end_ms: start_ms + expected.as_millis() as u64,
                         phrase,
@@ -5157,7 +5329,8 @@ impl Daemon {
             }
             Update::Finished { status, ended_at } => {
                 let end_ms = on_timeline(ended_at, self.meeting_capture_started);
-                if let Some(ref mut daemon) = self.meeting_daemon {
+                if let Some(worker) = self.meeting_daemon.clone() {
+                    let mut daemon = worker.lock().await;
                     if let Some(mut window) = daemon.announcement().cloned() {
                         window.end_ms = window.end_ms.max(end_ms);
                         daemon.set_announcement(window);
@@ -5183,6 +5356,14 @@ impl Daemon {
     async fn stop_meeting(&mut self) -> Result<()> {
         self.stop_meeting_levels();
         if self.meeting_daemon.is_some() {
+            // Ending on purpose: a crash from here on leaves the meeting for
+            // `meeting recover`, never starts it up again.
+            if let Some(worker) = self.meeting_daemon.clone() {
+                worker.lock().await.end_checkpoints();
+            }
+            if let Some(spool) = self.meeting_spool.take() {
+                spool.remove();
+            }
             self.end_announcement();
             // Stop audio capture and keep any samples that arrived since the last poll.
             if let Some(mut capture) = self.meeting_audio_capture.take() {
@@ -5215,8 +5396,12 @@ impl Daemon {
                 .map(|id| id.to_string());
             self.update_meeting_state("finalizing", meeting_id.as_deref());
 
-            // Flush the final partial chunk so speech near stop is not dropped.
+            // Flush the final partial chunk so speech near stop is not dropped,
+            // and wait for the worker to finish every pair handed to it.
             self.process_buffered_meeting_audio(true).await;
+            if let Some(ref worker) = self.meeting_daemon {
+                worker.quiesce().await;
+            }
 
             // The event channel is dropped below, so publish the tail chunk's
             // segments now or meeting.sock never sees them.
@@ -5243,6 +5428,9 @@ impl Daemon {
                             hub.publish_summary_updated(&meeting_id.to_string());
                         }
                     }
+                    MeetingEvent::PairProcessed(outcome) => {
+                        self.on_pair_processed(outcome).await;
+                    }
                     _ => {}
                 }
             }
@@ -5258,9 +5446,15 @@ impl Daemon {
                 .and_then(|t| (chrono::Utc::now() - t).to_std().ok())
                 .unwrap_or_default();
 
-            let mut daemon = self.meeting_daemon.take().expect("checked above");
-            match daemon.stop().await {
-                Ok(meeting_id) => {
+            let worker = self.meeting_daemon.take().expect("checked above");
+            let stopped = match worker.shutdown().await {
+                Some(mut daemon) => daemon.stop().await.map(|id| (id, daemon)),
+                None => Err(crate::error::VoxtypeError::Config(
+                    "the meeting was already shut down".to_string(),
+                )),
+            };
+            match stopped {
+                Ok((meeting_id, daemon)) => {
                     self.update_meeting_state("idle", None);
                     tracing::info!("Meeting stopped: {}", meeting_id);
 
@@ -5341,9 +5535,12 @@ impl Daemon {
 
     /// Pause the current meeting
     async fn pause_meeting(&mut self) -> Result<()> {
-        if let Some(ref mut daemon) = self.meeting_daemon {
-            daemon.pause().await?;
-            let meeting_id = daemon.current_meeting_id().map(|id| id.to_string());
+        if let Some(worker) = self.meeting_daemon.clone() {
+            let meeting_id = {
+                let mut daemon = worker.lock().await;
+                daemon.pause().await?;
+                daemon.current_meeting_id().map(|id| id.to_string())
+            };
             self.set_meeting_levels_active(false);
             self.update_meeting_state("paused", meeting_id.as_deref());
             tracing::info!("Meeting paused");
@@ -5363,9 +5560,12 @@ impl Daemon {
 
     /// Resume the current meeting
     async fn resume_meeting(&mut self) -> Result<()> {
-        if let Some(ref mut daemon) = self.meeting_daemon {
-            daemon.resume().await?;
-            let meeting_id = daemon.current_meeting_id().map(|id| id.to_string());
+        if let Some(worker) = self.meeting_daemon.clone() {
+            let meeting_id = {
+                let mut daemon = worker.lock().await;
+                daemon.resume().await?;
+                daemon.current_meeting_id().map(|id| id.to_string())
+            };
             self.set_meeting_levels_active(true);
             self.update_meeting_state("recording", meeting_id.as_deref());
             tracing::info!("Meeting resumed");
@@ -5579,10 +5779,15 @@ impl Daemon {
         }
 
         if check_meeting_notes() {
-            let notes = self.meeting_daemon.as_ref().and_then(|daemon| {
-                let id = daemon.current_meeting_id()?;
-                daemon.storage().load_notes(&id).ok()
-            });
+            let notes = match self.meeting_daemon.clone() {
+                Some(worker) => {
+                    let daemon = worker.lock().await;
+                    daemon
+                        .current_meeting_id()
+                        .and_then(|id| daemon.storage().load_notes(&id).ok())
+                }
+                None => None,
+            };
             if let (Some(notes), Some(ref hub)) = (notes, &self.meeting_event_hub) {
                 hub.publish_notes_updated(&notes);
             }
@@ -5626,8 +5831,8 @@ impl Daemon {
     /// `delete-line`). The changed lines reach the views as meeting events,
     /// once the event loop is back to reading them.
     async fn apply_meeting_edits(&mut self) {
-        if let Some(ref mut daemon) = self.meeting_daemon {
-            daemon.apply_segment_edits().await;
+        if let Some(worker) = self.meeting_daemon.clone() {
+            worker.lock().await.apply_segment_edits().await;
         }
     }
 
@@ -5721,14 +5926,15 @@ impl Daemon {
     /// back. `meeting status` always follows it. The first time a track
     /// goes missing in a meeting, the meeting views get it as an error and
     /// the user a notification, once per track however long it lasts.
-    async fn on_track_changes(&mut self, changes: Vec<meeting::silent_track::Change>) {
+    async fn on_track_changes(&mut self, outcome: meeting::worker::PairOutcome) {
         use meeting::silent_track::{self, Change};
-        let Some(daemon) = self.meeting_daemon.as_ref() else {
+        if self.meeting_daemon.is_none() {
             return;
-        };
-        silent_track::write_status(&Config::runtime_dir(), &daemon.silent_tracks());
-        let audio_kept = daemon.keeps_audio();
-        let meeting_id = daemon.current_meeting_id().map(|id| id.to_string());
+        }
+        silent_track::write_status(&Config::runtime_dir(), &outcome.silent_tracks);
+        let audio_kept = outcome.keeps_audio;
+        let meeting_id = outcome.meeting_id.map(|id| id.to_string());
+        let changes = outcome.track_changes;
         // Both sides raised by the same pair go out together: voxtype's
         // notifications share a slot, and the views' banner holds one error.
         let announced: Vec<silent_track::SilentTrack> = changes
@@ -5787,8 +5993,7 @@ impl Daemon {
         else {
             return;
         };
-        self.meeting_mic_buffer.extend(rest.mic);
-        self.meeting_loopback_buffer.extend(rest.loopback);
+        self.meeting_samples_arrived(rest.mic, rest.loopback);
         let (used, echo_notice) =
             self.meeting_echo_path_in_use(audio::echo_cancel::EchoPath::Gtcrn);
         if let Some(notice) = echo_notice {
@@ -5804,13 +6009,23 @@ impl Daemon {
         }
         self.meeting_gtcrn = used == audio::echo_cancel::EchoPath::Gtcrn;
         tracing::info!("Meeting echo handling: {}", used.as_str());
-        if let Some(ref mut daemon) = self.meeting_daemon {
-            daemon.record_echo_cancel(used.as_str());
+        if let Some(worker) = self.meeting_daemon.clone() {
+            worker.lock().await.record_echo_cancel(used.as_str());
         }
         self.meeting_hud.echo_cancel = Some(used.as_str().to_string());
         if let Some(ref hub) = self.meeting_event_hub {
             hub.update_snapshot(&self.meeting_hud);
         }
+    }
+
+    /// Meeting audio the capture delivered: buffer it until a chunk is
+    /// whole, and spool it until the worker has transcribed it.
+    fn meeting_samples_arrived(&mut self, mic: Vec<f32>, loopback: Vec<f32>) {
+        if let Some(ref mut spool) = self.meeting_spool {
+            spool.append(&mic, &loopback);
+        }
+        self.meeting_mic_buffer.extend(mic);
+        self.meeting_loopback_buffer.extend(loopback);
     }
 
     /// Get the chunk duration for meeting mode
@@ -5819,55 +6034,81 @@ impl Daemon {
         16000 * self.config.meeting.chunk_duration_secs as usize
     }
 
-    async fn process_meeting_audio_pair(&mut self, mic_chunk: Vec<f32>, loopback_chunk: Vec<f32>) {
-        #[cfg_attr(not(feature = "onnx-common"), allow(unused_mut))]
-        let mut mic_chunk = mic_chunk;
-
-        // Enhance mic audio with GTCRN if available (removes echo/noise)
+    /// A pair of chunks for the meeting worker, with the mic cleanup the
+    /// meeting uses as the pair is cut.
+    fn meeting_pair(&self, mic: Vec<f32>, loopback: Vec<f32>) -> MeetingPair {
         #[cfg(feature = "onnx-common")]
-        {
-            if !mic_chunk.is_empty() {
-                if let Some(enhancer) = self.speech_enhancer.as_ref().filter(|_| self.meeting_gtcrn)
-                {
-                    match enhancer.enhance(&mic_chunk) {
-                        Ok(enhanced) => {
-                            tracing::debug!(
-                                "GTCRN enhanced mic chunk ({} samples)",
-                                enhanced.len()
-                            );
-                            mic_chunk = enhanced;
-                        }
-                        Err(e) => {
-                            tracing::warn!("GTCRN enhancement failed, using raw mic: {}", e);
-                        }
-                    }
-                }
-            }
-        }
-
-        let (chunk_error, track_changes) = match self.meeting_daemon {
-            Some(ref mut daemon) => {
-                let error = daemon.process_pair(mic_chunk, loopback_chunk).await;
-                meeting::speaker_names::live::write_status(
-                    &Config::runtime_dir(),
-                    daemon.speaker_names_status().as_ref(),
-                );
-                (error, daemon.take_track_changes())
-            }
-            None => (None, Vec::new()),
-        };
-        if let Some(error) = chunk_error {
-            self.notify_meeting_error(&error).await;
-        }
-        if !track_changes.is_empty() {
-            self.on_track_changes(track_changes).await;
+        let enhancer = self
+            .speech_enhancer
+            .clone()
+            .filter(|_| self.meeting_gtcrn)
+            .map(|enhancer| -> meeting::worker::Enhancer {
+                Arc::new(move |samples: &[f32]| enhancer.enhance(samples))
+            });
+        #[cfg(not(feature = "onnx-common"))]
+        let enhancer = None;
+        MeetingPair {
+            mic,
+            loopback,
+            enhancer,
         }
     }
 
+    /// The worker finished a pair: tell the user what it lost.
+    async fn on_pair_processed(&mut self, outcome: meeting::worker::PairOutcome) {
+        // Transcribed and checkpointed: the spool no longer needs it.
+        if let Some(ref mut spool) = self.meeting_spool {
+            spool.drop_front(outcome.mic_samples, outcome.loopback_samples);
+        }
+        if let Some(ref names) = outcome.speaker_names_status {
+            meeting::speaker_names::live::write_status(&Config::runtime_dir(), names.as_ref());
+        }
+        if let Some(ref error) = outcome.error {
+            self.notify_meeting_error(error).await;
+        }
+        if let Some(ref backend) = outcome.diarization_backend {
+            tracing::info!("Meeting diarization is now {}", backend);
+            self.meeting_hud.diarization.backend = Some(backend.clone());
+            if let Some(ref hub) = self.meeting_event_hub {
+                hub.update_snapshot(&self.meeting_hud);
+            }
+        }
+        for note in &outcome.diarization_notes {
+            if self.meeting_notices_shown.insert(note.clone()) {
+                send_notification_with_lifetime(
+                    "Meeting speakers",
+                    note,
+                    false,
+                    self.config.engine,
+                    "normal",
+                    Lifetime::Millis(15000),
+                )
+                .await;
+            }
+        }
+        if !outcome.track_changes.is_empty() {
+            self.on_track_changes(outcome).await;
+        }
+    }
+
+    /// Cut whole chunks off the meeting buffers and hand them to the
+    /// worker. While it has [`meeting::worker::MAX_PENDING_PAIRS`] pending,
+    /// the audio stays buffered for a later tick. `include_tail` hands over
+    /// whatever is left too, waiting for room, as a stopping meeting must.
     async fn process_buffered_meeting_audio(&mut self, include_tail: bool) {
+        let Some(worker) = self.meeting_daemon.clone() else {
+            return;
+        };
         let chunk_samples = self.meeting_chunk_samples();
 
         while self.meeting_mic_buffer.len() >= chunk_samples {
+            if !include_tail && worker.pending() >= meeting::worker::MAX_PENDING_PAIRS {
+                tracing::debug!(
+                    buffered_samples = self.meeting_mic_buffer.len(),
+                    "Meeting worker is behind; keeping audio buffered"
+                );
+                return;
+            }
             let cut = meeting::chunk::chunk_cut_point(
                 &self.meeting_mic_buffer,
                 &self.meeting_loopback_buffer,
@@ -5879,8 +6120,14 @@ impl Daemon {
             let loopback_len = self.meeting_loopback_buffer.len().min(cut);
             let loopback_chunk: Vec<f32> =
                 self.meeting_loopback_buffer.drain(..loopback_len).collect();
-            self.process_meeting_audio_pair(mic_chunk, loopback_chunk)
-                .await;
+            // The spool keeps the pair until the worker has transcribed and
+            // checkpointed it: see `on_pair_processed`.
+            let pair = self.meeting_pair(mic_chunk, loopback_chunk);
+            if include_tail {
+                worker.submit(pair).await;
+            } else if worker.try_submit(pair).is_err() {
+                tracing::error!("Meeting worker has stopped; a chunk of audio was not transcribed");
+            }
         }
 
         if include_tail {
@@ -5892,8 +6139,8 @@ impl Daemon {
                     loopback_samples = loopback_tail.len(),
                     "Processing final meeting audio tail"
                 );
-                self.process_meeting_audio_pair(mic_tail, loopback_tail)
-                    .await;
+                let pair = self.meeting_pair(mic_tail, loopback_tail);
+                worker.submit(pair).await;
             }
         }
     }
@@ -7062,6 +7309,37 @@ impl Daemon {
         }
     }
 
+    /// Record a GPU crash the previous daemon left a breadcrumb for, tell the
+    /// user when the GPU is off because of one, and start leaving
+    /// breadcrumbs for this run.
+    async fn check_gpu_quarantine(&mut self) {
+        let crashed = crate::gpu_quarantine::check_previous_run();
+        crate::gpu_quarantine::enable_breadcrumbs();
+        let crate::gpu_quarantine::Verdict::Cpu(quarantine) = crate::gpu_quarantine::verdict()
+        else {
+            return;
+        };
+        self.gpu_quarantined_at_start = true;
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let summary = quarantine.summary(now);
+        tracing::warn!("{}", summary);
+        // Once per crash, not on every restart while the GPU stays off.
+        if crashed.is_some() {
+            send_notification_with_lifetime(
+                "Voxtype restarted after a GPU crash",
+                &summary,
+                false,
+                self.config.engine,
+                "normal",
+                Lifetime::Millis(15000),
+            )
+            .await;
+        }
+    }
+
     /// Load the transcription model at startup (on_demand_loading off).
     fn preload_transcriber(
         &mut self,
@@ -7427,6 +7705,9 @@ impl Daemon {
         // next start.
         let _instance_lock = acquire_instance_lock(&Config::runtime_dir())?;
 
+        // Before any model load: did the previous daemon die on the GPU?
+        self.check_gpu_quarantine().await;
+
         // Engine-vs-binary mismatch check at startup so users see a desktop
         // notification before the first transcription attempt would fail.
         // create_transcriber() below will surface the same error in logs,
@@ -7485,12 +7766,24 @@ impl Daemon {
         // from a previous daemon must not describe this one.
         let _ =
             std::fs::remove_file(Config::runtime_dir().join(crate::status_json::GGUF_STATUS_FILE));
+        let _ = std::fs::remove_file(
+            Config::runtime_dir().join(crate::status_json::NATIVE_STATUS_FILE),
+        );
 
         // Clean up any stale meeting command files
         cleanup_meeting_files();
 
         // Mark any orphaned active meetings as completed
-        cleanup_stale_meetings(&self.config);
+        // A meeting the previous daemon died in the middle of is carried on,
+        // not marked interrupted.
+        self.meeting_resume = self.find_meeting_to_resume();
+        cleanup_stale_meetings(
+            &self.config,
+            self.meeting_resume.as_ref().map(|plan| &plan.meeting_id),
+        );
+        if self.meeting_resume.is_none() {
+            meeting::spool::discard(&meeting::spool::default_dir());
+        }
 
         // A predecessor's acceleration state describes a model this daemon
         // has not loaded yet.
@@ -7828,6 +8121,10 @@ impl Daemon {
         let mut cap_warned = false;
         let mut transcribing_poll = tokio::time::interval(Duration::from_millis(100));
         transcribing_poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+
+        if let Some(plan) = self.meeting_resume.take() {
+            self.resume_crashed_meeting(plan).await;
+        }
 
         loop {
             self.apply_pending_language(state.is_idle());
@@ -8686,6 +8983,20 @@ impl Daemon {
                         if let Some(ref mut mm) = self.model_manager {
                             mm.evict_idle_models();
                         }
+                        // A short GPU quarantine has run out: models loaded on
+                        // the CPU because of it load again on the GPU.
+                        if self.gpu_quarantined_at_start
+                            && crate::gpu_quarantine::verdict().allows_gpu()
+                        {
+                            self.gpu_quarantined_at_start = false;
+                            if let Some(ref mut mm) = self.model_manager {
+                                let dropped = mm.drop_loaded_models();
+                                tracing::info!(
+                                    "GPU quarantine is over; {} model(s) reload on the GPU",
+                                    dropped
+                                );
+                            }
+                        }
                     }
 
                     self.handle_meeting_triggers().await;
@@ -8709,8 +9020,7 @@ impl Daemon {
                             .meeting_aec_liveness
                             .as_mut()
                             .map(|check| check.feed(&dual_samples.mic));
-                        self.meeting_mic_buffer.extend(dual_samples.mic);
-                        self.meeting_loopback_buffer.extend(dual_samples.loopback);
+                        self.meeting_samples_arrived(dual_samples.mic, dual_samples.loopback);
                         match liveness {
                             Some(audio::echo_cancel::Liveness::Alive) => {
                                 self.meeting_aec_liveness = None;
@@ -8801,6 +9111,9 @@ impl Daemon {
                             // transition via `update_meeting_state`.
                             tracing::info!("Meeting event: stopped {}", meeting_id);
                         }
+                        Some(MeetingEvent::PairProcessed(outcome)) => {
+                            self.on_pair_processed(outcome).await;
+                        }
                         Some(MeetingEvent::Error(msg)) => {
                             tracing::error!("Meeting error: {}", msg);
                             if let Some(ref hub) = self.meeting_event_hub {
@@ -8824,7 +9137,7 @@ impl Daemon {
                     }
                 }, if self.meeting_announce_rx.is_some() => {
                     match update {
-                        Some(update) => self.on_announcement_update(update),
+                        Some(update) => self.on_announcement_update(update).await,
                         None => self.meeting_announce_rx = None,
                     }
                 }
@@ -8899,6 +9212,9 @@ impl Daemon {
             tracing::info!("Stopping active meeting on shutdown");
             let _ = self.stop_meeting().await;
         }
+
+        // A clean exit, whatever GPU work is still on another thread.
+        crate::gpu_quarantine::clean_exit();
 
         // Remove override files on shutdown
         cleanup_profile_override();
@@ -10642,6 +10958,310 @@ while True:
         }
     }
 
+    /// A transcriber that holds each call until the test lets it through,
+    /// standing in for an engine busy with a long meeting chunk.
+    struct HeldTranscriber(std::sync::Mutex<std::sync::mpsc::Receiver<()>>);
+
+    impl Transcriber for HeldTranscriber {
+        fn transcribe(&self, _samples: &[f32]) -> TranscriptionResult {
+            self.0
+                .lock()
+                .unwrap()
+                .recv_timeout(Duration::from_secs(20))
+                .expect("the test releases every call");
+            Ok("line".to_string())
+        }
+    }
+
+    const WORKER_CRASH_ENV: &str = "VOXTYPE_TEST_WORKER_CRASH_DIR";
+
+    /// Names each utterance by its pitch, to the nearest 100 Hz ("p300"),
+    /// so a transcript shows exactly which audio was transcribed, and how
+    /// often. From `hang_from` Hz up it never returns, like an engine stuck
+    /// in a GPU driver.
+    struct PitchNamer {
+        hang_from: f32,
+    }
+
+    impl Transcriber for PitchNamer {
+        fn short_clips_are_cheap(&self) -> bool {
+            true
+        }
+
+        fn transcribe(&self, samples: &[f32]) -> TranscriptionResult {
+            let first = samples.iter().position(|s| s.abs() > 0.05);
+            let last = samples.iter().rposition(|s| s.abs() > 0.05);
+            let (Some(first), Some(last)) = (first, last) else {
+                return Ok(String::new());
+            };
+            let voiced = &samples[first..=last];
+            let crossings = voiced
+                .windows(2)
+                .filter(|w| (w[0] < 0.0) != (w[1] < 0.0))
+                .count();
+            let pitch = crossings as f32 * 16_000.0 / voiced.len() as f32 / 2.0;
+            let pitch = (pitch / 100.0).round() * 100.0;
+            if pitch >= self.hang_from {
+                loop {
+                    std::thread::sleep(Duration::from_secs(60));
+                }
+            }
+            Ok(format!("p{pitch}"))
+        }
+    }
+
+    /// `secs` of microphone audio with one utterance at `pitch` Hz, from
+    /// half a second in to a second before the end.
+    fn utterance(secs: f32, pitch: f32) -> Vec<f32> {
+        (0..(secs * 16_000.0) as usize)
+            .map(|i| {
+                let t = i as f32 / 16_000.0;
+                if t >= 0.5 && t < secs - 1.0 {
+                    0.5 * (2.0 * std::f32::consts::PI * pitch * t).sin()
+                } else {
+                    0.0
+                }
+            })
+            .collect()
+    }
+
+    fn crash_meeting_config(root: &std::path::Path) -> meeting::MeetingConfig {
+        meeting::MeetingConfig {
+            enabled: true,
+            chunk_duration_secs: 5,
+            storage: StorageConfig {
+                storage_path: root.join("meetings"),
+                retain_audio: false,
+                max_meetings: 0,
+                my_name: None,
+            },
+            ..Default::default()
+        }
+    }
+
+    /// The daemon that gets killed. Two chunks are transcribed and dropped
+    /// from the spool; two more are on the worker, one stuck in the engine
+    /// and one queued behind it; a partial chunk is still buffered.
+    #[test]
+    #[ignore = "the crashing daemon of a_meeting_killed_with_pairs_on_the_worker_loses_and_repeats_nothing"]
+    fn worker_crash_child() {
+        let Some(root) = std::env::var_os(WORKER_CRASH_ENV).map(PathBuf::from) else {
+            return;
+        };
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let mut config = Config::default();
+            config.audio.feedback.enabled = false;
+            config.state_file = None;
+            config.meeting.status_notifications = "never".to_string();
+            config.meeting.chunk_duration_secs = 5;
+            let mut daemon = Daemon::new(config, None);
+
+            let (tx, rx) = meeting::event_channel();
+            let mut running = MeetingDaemon::for_test(
+                crash_meeting_config(&root),
+                Arc::new(PitchNamer { hang_from: 700.0 }),
+                None,
+                tx,
+            );
+            running.enable_checkpoints();
+            let id = running.start(Some("Call".to_string()), None).await.unwrap();
+            let worker = MeetingWorker::spawn(running).map_err(|f| f.0).unwrap();
+            daemon.meeting_daemon = Some(worker.clone());
+            daemon.meeting_event_rx = Some(rx);
+            daemon.meeting_spool =
+                Some(meeting::spool::Spool::create(&meeting::spool::default_dir(), &id).unwrap());
+
+            daemon.meeting_samples_arrived(utterance(5.0, 300.0), Vec::new());
+            daemon.meeting_samples_arrived(utterance(5.0, 500.0), Vec::new());
+            daemon.process_buffered_meeting_audio(false).await;
+            worker.quiesce().await;
+            let rx = daemon.meeting_event_rx.as_mut().unwrap();
+            let events: Vec<MeetingEvent> = std::iter::from_fn(|| rx.try_recv().ok()).collect();
+            for event in events {
+                if let MeetingEvent::PairProcessed(outcome) = event {
+                    daemon.on_pair_processed(outcome).await;
+                }
+            }
+
+            daemon.meeting_samples_arrived(utterance(5.0, 700.0), Vec::new());
+            daemon.meeting_samples_arrived(utterance(5.0, 900.0), Vec::new());
+            daemon.meeting_samples_arrived(utterance(2.5, 1100.0), Vec::new());
+            daemon.process_buffered_meeting_audio(false).await;
+            assert_eq!(worker.pending(), meeting::worker::MAX_PENDING_PAIRS);
+            std::fs::write(root.join("ready"), id.to_string()).unwrap();
+            loop {
+                std::thread::sleep(Duration::from_secs(1));
+            }
+        });
+    }
+
+    /// kill -9 while the worker holds two pairs (one in the engine, one
+    /// queued) and a partial chunk is buffered: the restarted daemon finds
+    /// all three in the spool, and the two the worker had finished are
+    /// neither lost nor transcribed again.
+    #[tokio::test]
+    async fn a_meeting_killed_with_pairs_on_the_worker_loses_and_repeats_nothing() {
+        let root = TempDir::new().unwrap();
+        let run = root.path().join("run");
+        std::fs::create_dir_all(&run).unwrap();
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "daemon::tests::worker_crash_child", "--ignored"])
+            .env(WORKER_CRASH_ENV, root.path())
+            .env("XDG_RUNTIME_DIR", &run)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(60);
+        while !root.path().join("ready").exists() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the recording daemon never got going"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        child.kill().unwrap();
+        child.wait().unwrap();
+
+        let config = crash_meeting_config(root.path());
+        let storage = meeting::MeetingStorage::open(config.storage.clone()).unwrap();
+        let spool_dir = run.join("voxtype").join(meeting::spool::SPOOL_DIR);
+        let plan = meeting::live::find_resumable(&storage, &spool_dir, meeting::live::unix_ms())
+            .expect("a meeting killed moments ago is carried on");
+        assert_eq!(plan.checkpoint.chunks_processed, 2);
+
+        let (tx, _rx) = meeting::event_channel();
+        let mut resumed = MeetingDaemon::for_test(
+            config.clone(),
+            Arc::new(PitchNamer {
+                hang_from: f32::INFINITY,
+            }),
+            None,
+            tx,
+        );
+        resumed.enable_checkpoints();
+        resumed.resume_from(&plan).await.unwrap();
+        // As the daemon does: the spooled audio first, in chunks.
+        let (mut mic, _) = plan.spooled_audio();
+        let chunk = 5 * 16_000;
+        while mic.len() >= chunk {
+            let cut =
+                meeting::chunk::chunk_cut_point(&mic, &[], chunk, 16_000, config.vad_threshold);
+            let pair: Vec<f32> = mic.drain(..cut).collect();
+            resumed.process_pair(pair, Vec::new()).await;
+        }
+        resumed.process_pair(mic, Vec::new()).await;
+        resumed.stop().await.unwrap();
+
+        let transcript = storage.load_transcript(&plan.meeting_id).unwrap();
+        let lines: Vec<&str> = transcript
+            .segments
+            .iter()
+            .map(|s| s.text.as_str())
+            .collect();
+        assert_eq!(lines, ["p300", "p500", "p700", "p900", "p1100"]);
+        assert_eq!(transcript.gaps.len(), 1);
+    }
+
+    /// Cutting meeting chunks used to transcribe them on the spot, inside
+    /// the event loop, so a dictation hotkey pressed meanwhile waited for
+    /// the chunk. Now the loop hands chunks to the meeting worker and gets
+    /// back to work; past two pending pairs it keeps the audio buffered.
+    #[tokio::test]
+    async fn meeting_chunks_do_not_hold_up_the_event_loop() {
+        let dir = TempDir::new().unwrap();
+        let mut config = Config::default();
+        config.audio.feedback.enabled = false;
+        config.state_file = None;
+        config.meeting.status_notifications = "never".to_string();
+        config.meeting.chunk_duration_secs = 5;
+        let mut daemon = Daemon::new(config, None);
+
+        let meeting_config = meeting::MeetingConfig {
+            enabled: true,
+            chunk_duration_secs: 5,
+            storage: StorageConfig {
+                storage_path: dir.path().to_path_buf(),
+                retain_audio: false,
+                max_meetings: 0,
+                my_name: None,
+            },
+            ..Default::default()
+        };
+        let (release, held) = std::sync::mpsc::channel();
+        let (tx, rx) = meeting::event_channel();
+        let mut running = MeetingDaemon::for_test(
+            meeting_config,
+            Arc::new(HeldTranscriber(std::sync::Mutex::new(held))),
+            None,
+            tx,
+        );
+        running.start(Some("Call".to_string()), None).await.unwrap();
+        let worker = MeetingWorker::spawn(running).map_err(|f| f.0).unwrap();
+        daemon.meeting_daemon = Some(worker.clone());
+        daemon.meeting_event_rx = Some(rx);
+
+        // Three chunks of continuous speech.
+        let chunk = daemon.meeting_chunk_samples();
+        daemon.meeting_mic_buffer = (0..3 * chunk)
+            .map(|i| 0.5 * (i as f32 * 0.17).sin())
+            .collect();
+
+        tokio::time::timeout(
+            Duration::from_secs(2),
+            daemon.process_buffered_meeting_audio(false),
+        )
+        .await
+        .expect("handing chunks over must not wait for them to be transcribed");
+        assert_eq!(worker.pending(), meeting::worker::MAX_PENDING_PAIRS);
+        let kept = daemon.meeting_mic_buffer.len();
+        assert!(kept >= chunk, "the third chunk stays buffered ({kept})");
+
+        // The worker catches up, and the next tick hands the rest over.
+        release.send(()).unwrap();
+        release.send(()).unwrap();
+        tokio::time::timeout(Duration::from_secs(10), worker.quiesce())
+            .await
+            .unwrap();
+        daemon.process_buffered_meeting_audio(false).await;
+        assert!(daemon.meeting_mic_buffer.len() < chunk);
+        assert_eq!(worker.pending(), 1);
+        release.send(()).unwrap();
+        tokio::time::timeout(Duration::from_secs(10), worker.quiesce())
+            .await
+            .unwrap();
+
+        // Stop transcribes the tail too before the meeting is saved.
+        let tail = daemon.meeting_mic_buffer.len();
+        if tail > 0 {
+            release.send(()).unwrap();
+        }
+        tokio::time::timeout(Duration::from_secs(10), daemon.stop_meeting())
+            .await
+            .expect("stop finishes")
+            .unwrap();
+        assert!(daemon.meeting_daemon.is_none());
+        let saved = meeting::get_meeting(
+            &meeting::MeetingConfig {
+                storage: StorageConfig {
+                    storage_path: dir.path().to_path_buf(),
+                    retain_audio: false,
+                    max_meetings: 0,
+                    my_name: None,
+                },
+                ..Default::default()
+            },
+            "latest",
+        )
+        .unwrap();
+        let expected = 3 + usize::from(tail > 0);
+        assert_eq!(saved.transcript.segments.len(), expected);
+    }
+
     /// The event loop is the only reader of a meeting's events, and it runs
     /// the meeting's work inline, so nothing the meeting publishes may wait
     /// for a reader. Naming a speaker who had 52 lines published 52 events
@@ -10694,7 +11314,7 @@ while True:
             .storage()
             .set_speaker_label(&id, "Remote 2", "Chris")
             .unwrap();
-        daemon.meeting_daemon = Some(running);
+        daemon.meeting_daemon = Some(MeetingWorker::spawn(running).map_err(|f| f.0).unwrap());
         daemon.meeting_event_rx = Some(rx);
 
         let wait = Duration::from_secs(5);

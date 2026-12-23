@@ -549,6 +549,8 @@ pub fn meeting_config_for(config: &Config, diarization: Option<&str>) -> Meeting
                 vad_window_secs: d.vad_window_secs,
                 vad_hop_secs: d.vad_hop_secs,
                 vad_rms_floor: d.vad_rms_floor,
+                // Import writes its audio files itself.
+                native: crate::meeting::diarization::NativeDiarization::from_config(d, false),
             }),
         echo_rules: (&config.meeting.audio).into(),
         auto_label_from_title: config.meeting.auto_label_from_title,

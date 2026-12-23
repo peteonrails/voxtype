@@ -92,11 +92,20 @@ pub(crate) fn retained_source(ff: &Ffmpeg, dir: &std::path::Path) -> Result<Sour
         files.get(retained_audio::MIXED),
     ) {
         (Some(mic), Some(loopback), _) => (
-            vec![dir.join(mic), dir.join(loopback)],
+            vec![
+                retained_audio::playable(dir, retained_audio::MIC, mic),
+                retained_audio::playable(dir, retained_audio::LOOPBACK, loopback),
+            ],
             Channels::Mapped(vec![Side::Mic, Side::Loopback]),
         ),
-        (Some(mic), None, _) => (vec![dir.join(mic)], Channels::Mapped(vec![Side::Mic])),
-        (None, _, Some(mixed)) => (vec![dir.join(mixed)], Channels::Mono),
+        (Some(mic), None, _) => (
+            vec![retained_audio::playable(dir, retained_audio::MIC, mic)],
+            Channels::Mapped(vec![Side::Mic]),
+        ),
+        (None, _, Some(mixed)) => (
+            vec![retained_audio::playable(dir, retained_audio::MIXED, mixed)],
+            Channels::Mono,
+        ),
         _ => return Err(ImportError::NoAudio),
     };
     let duration_ms = import::probe(ff, &inputs[0])?.duration_ms;

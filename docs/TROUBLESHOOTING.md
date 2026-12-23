@@ -2000,6 +2000,46 @@ systemctl --user restart voxtype
 voxtype info accel
 ```
 
+### Voxtype switched to the CPU after a GPU crash
+
+**Cause:** Voxtype crashed inside the GPU driver: a segfault or abort while
+loading a model onto the GPU, transcribing on it or freeing it, or the GGUF
+worker dying of one on Vulkan. Nothing in the process can catch that kind of
+crash, so before each GPU step the daemon writes a note to
+`$XDG_RUNTIME_DIR/voxtype/gpu-inflight` and removes it afterwards. A daemon
+that starts and finds the note left by a process that is gone records the
+crash in `~/.local/state/voxtype/gpu-quarantine.json` and keeps off the GPU,
+so it does not crash again in a loop:
+
+- after one crash, it uses the CPU for 10 minutes, then loads the model on the
+  GPU again;
+- after two crashes within 24 hours on the same driver, it uses the CPU until
+  the driver changes (a kernel, Mesa, NVIDIA or other Vulkan driver update).
+
+Transcription keeps working throughout, at CPU speed. A meeting interrupted
+by the crash loses about the second it takes systemd to restart the daemon.
+
+**Check:**
+```bash
+voxtype setup gpu                                  # first line says why
+voxtype status --format json --extended | jq .gpu_quarantine
+journalctl --user -u voxtype | grep -i "gpu strike\|died during GPU"
+```
+
+**Solutions:**
+
+1. Update the graphics driver. A changed driver lifts the quarantine by itself
+   at the next daemon start.
+2. If the crash had another cause (you killed the daemon with `kill -9` while
+   it was transcribing, or the machine ran out of memory), turn the GPU back on:
+```bash
+voxtype setup gpu --retry
+systemctl --user restart voxtype
+```
+3. If the GPU keeps crashing, pin the engine to the CPU instead
+   (`voxtype setup gpu --disable`, or `<engine>.gguf_backend = "cpu"` for a
+   GGUF model) and report the crash with the output of `voxtype info accel`.
+
 ### `setup gpu --enable` says Vulkan is not available on this machine
 
 **Cause:** `voxtype setup gpu --enable` checks that the Vulkan build can run before switching to it, because a build that cannot run crashes on every start and systemd restarts it in a loop. It refuses in two cases:
@@ -3008,6 +3048,16 @@ The command runs in the meeting folder with `VOXTYPE_MEETING_ID`,
 `VOXTYPE_MEETING_DIR` and `VOXTYPE_MEETING_MANIFEST` set, and without a
 terminal: anything that prompts for input fails.
 
+### A meeting was carried on after a restart
+
+The "Meeting carried on after a restart" notification means the daemon died
+during a meeting (see the log for why) and the new one picked the meeting
+back up. The transcript says where audio is missing, usually a second or
+two. Nothing needs doing. If the same meeting keeps restarting, the cause
+is in the log: `journalctl --user -u voxtype -b`. A meeting is carried on only
+within two minutes of the crash and only when it was not paused; otherwise
+it shows as interrupted, below.
+
 ### A meeting shows as interrupted, with no summary
 
 This is what the "A meeting didn't finish" notification is about. The
@@ -3280,6 +3330,34 @@ exec systemctl --user import-environment WAYLAND_DISPLAY DISPLAY
 ```
 
 `voxtype setup systemd` also checks the user manager's environment and prints this fix when the variables are missing.
+
+### Restart settings: "Unknown key name 'RestartSteps'" in the log
+
+The voxtype unit restarts the daemon within a second of a crash, so a
+meeting it was recording loses as little audio as possible, then waits
+longer after each further failure, up to 30 seconds, and never gives up:
+
+```ini
+[Unit]
+StartLimitIntervalSec=0
+
+[Service]
+Restart=on-failure
+RestartSec=1
+RestartSteps=5
+RestartMaxDelaySec=30
+```
+
+`RestartSteps` and `RestartMaxDelaySec` need systemd 254 or later. Older
+versions (Ubuntu 22.04 ships 249, Debian 12 ships 252) log `Unknown key
+name 'RestartSteps' in section 'Service', ignoring` and the same for
+`RestartMaxDelaySec`. The warning is harmless: the daemon still restarts
+after a second, just every second rather than backing off. Check the version
+with `systemctl --version`.
+
+A unit written by an older `voxtype setup systemd` keeps `RestartSec=5`.
+Run `voxtype setup systemd` again to rewrite it with the new settings; it
+reloads systemd itself.
 
 ### Service doesn't start on login
 

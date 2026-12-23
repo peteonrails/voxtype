@@ -43,6 +43,16 @@ pub struct CohereConfig {
     /// Load model on-demand when recording starts (true) or keep loaded (false)
     #[serde(default = "default_on_demand_loading")]
     pub on_demand_loading: bool,
+
+    /// Hidden: which implementation runs Cohere GGUF models, "native"
+    /// (voxtype's own engine, in process) or "legacy" (the GGUF worker).
+    /// Unset means legacy. `VOXTYPE_RUNTIME` overrides it.
+    #[serde(
+        default,
+        deserialize_with = "crate::config::inference::lenient_runtime",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub runtime: Option<crate::config::EngineRuntime>,
 }
 
 fn default_cohere_language() -> String {
@@ -71,6 +81,7 @@ impl Default for CohereConfig {
             language: default_cohere_language(),
             threads: None,
             on_demand_loading: false,
+            runtime: None,
         }
     }
 }

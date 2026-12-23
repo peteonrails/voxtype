@@ -1341,7 +1341,7 @@ version = "0.5.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ab8ecd87370524b461f8557c119c405552c396ed91fc0a8eec68679eab26f94a"
 dependencies = [
- "libloading 0.8.9",
+ "libloading 0.7.4",
 ]
 
 [[package]]
@@ -6335,6 +6335,47 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
+name = "voxasr"
+version = "0.1.0"
+source = "git+https://github.com/peteonrails/voxasr?rev=84dddf115c77892ee77e0c29d1f5f0f70899272d#84dddf115c77892ee77e0c29d1f5f0f70899272d"
+dependencies = [
+ "voxasr-arm",
+ "voxasr-core",
+ "voxasr-vk",
+ "voxasr-x86",
+]
+
+[[package]]
+name = "voxasr-arm"
+version = "0.1.0"
+source = "git+https://github.com/peteonrails/voxasr?rev=84dddf115c77892ee77e0c29d1f5f0f70899272d#84dddf115c77892ee77e0c29d1f5f0f70899272d"
+dependencies = [
+ "voxasr-core",
+]
+
+[[package]]
+name = "voxasr-core"
+version = "0.1.0"
+source = "git+https://github.com/peteonrails/voxasr?rev=84dddf115c77892ee77e0c29d1f5f0f70899272d#84dddf115c77892ee77e0c29d1f5f0f70899272d"
+
+[[package]]
+name = "voxasr-vk"
+version = "0.1.0"
+source = "git+https://github.com/peteonrails/voxasr?rev=84dddf115c77892ee77e0c29d1f5f0f70899272d#84dddf115c77892ee77e0c29d1f5f0f70899272d"
+dependencies = [
+ "ash",
+ "voxasr-core",
+]
+
+[[package]]
+name = "voxasr-x86"
+version = "0.1.0"
+source = "git+https://github.com/peteonrails/voxasr?rev=84dddf115c77892ee77e0c29d1f5f0f70899272d#84dddf115c77892ee77e0c29d1f5f0f70899272d"
+dependencies = [
+ "voxasr-core",
+]
+
+[[package]]
 name = "voxtype"
 version = "1.4.0-rc1"
 dependencies = [
@@ -6418,6 +6459,7 @@ dependencies = [
  "tray-icon",
  "ureq 2.12.1",
  "uuid",
+ "voxasr",
  "wayland-backend",
  "wayland-client",
  "wayland-protocols",

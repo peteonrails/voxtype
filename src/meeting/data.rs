@@ -192,6 +192,30 @@ pub struct Transcript {
     /// transcripts written before 1.3.1.
     #[serde(default, skip_serializing_if = "is_zero_ms")]
     pub audio_ms: u64,
+    /// Places where audio is missing, as when the daemon restarted in the
+    /// middle of the meeting and carried on with it
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub gaps: Vec<TranscriptGap>,
+}
+
+/// Audio a meeting lost, on the transcript's timeline. The timeline itself
+/// runs on across it: the audio and lines after a gap follow on directly.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TranscriptGap {
+    /// Where the audio before the gap ends and the audio after it begins
+    pub at_ms: u64,
+    /// About how much audio went unrecorded
+    pub missing_ms: u64,
+}
+
+impl TranscriptGap {
+    /// The line transcripts show for it.
+    pub fn describe(&self) -> String {
+        format!(
+            "Recording interrupted: voxtype restarted and about {} s of audio is missing here.",
+            self.missing_ms.div_ceil(1000).max(1)
+        )
+    }
 }
 
 fn is_zero_ms(ms: &u64) -> bool {

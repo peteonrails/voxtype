@@ -271,6 +271,16 @@ pub struct WhisperConfig {
     /// Used when mode = "cli"
     #[serde(default)]
     pub whisper_cli_path: Option<String>,
+
+    /// Hidden: which implementation runs local Whisper models, "native"
+    /// (voxtype's own engine, in process) or "legacy" (whisper.cpp through
+    /// whisper-rs). Unset means legacy. `VOXTYPE_RUNTIME` overrides it.
+    #[serde(
+        default,
+        deserialize_with = "crate::config::inference::lenient_runtime",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub runtime: Option<crate::config::EngineRuntime>,
 }
 
 /// Written out so the key never reaches a log line or a test failure.
@@ -315,6 +325,7 @@ impl std::fmt::Debug for WhisperConfig {
             remote_timeout_secs,
             remote_send_auto_language,
             whisper_cli_path,
+            runtime,
         } = self;
         f.debug_struct("WhisperConfig")
             .field("mode", mode)
@@ -358,6 +369,7 @@ impl std::fmt::Debug for WhisperConfig {
             .field("remote_timeout_secs", remote_timeout_secs)
             .field("remote_send_auto_language", remote_send_auto_language)
             .field("whisper_cli_path", whisper_cli_path)
+            .field("runtime", runtime)
             .finish()
     }
 }
@@ -431,6 +443,7 @@ impl Default for WhisperConfig {
             remote_api_key_file: None,
             remote_fallback: false,
             whisper_cli_path: None,
+            runtime: None,
         }
     }
 }

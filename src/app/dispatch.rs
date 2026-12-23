@@ -312,8 +312,11 @@ pub(crate) async fn dispatch(
                     enable,
                     disable,
                     status,
+                    retry,
                 }) => {
-                    if status {
+                    if retry {
+                        setup::gpu::retry()?;
+                    } else if status {
                         setup::gpu::show_status(&config);
                     } else if enable {
                         setup::gpu::enable()?;

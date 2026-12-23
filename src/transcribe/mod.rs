@@ -95,8 +95,18 @@ pub mod cohere;
 /// whisper-rs's.
 #[cfg(any(feature = "cohere-gguf", feature = "parakeet-gguf", feature = "gguf"))]
 pub mod gguf_subprocess;
+pub mod guarded;
 
-#[cfg(any(feature = "cohere", feature = "cohere-gguf", feature = "gguf"))]
+/// voxtype's own inference engine, in process (Parakeet GGUF today).
+#[cfg(feature = "native-engine")]
+pub mod native;
+
+#[cfg(any(
+    feature = "cohere",
+    feature = "cohere-gguf",
+    feature = "parakeet-gguf",
+    feature = "gguf"
+))]
 // Without the ONNX engine, voxtype only validates the settings; the chunker
 // itself runs in voxtype-gguf-worker, which compiles this same file.
 #[cfg_attr(not(feature = "cohere"), allow(dead_code))]
@@ -304,6 +314,9 @@ pub(crate) fn prompt_with_vocabulary(configured: Option<&str>, terms: &[String])
 /// With `[voxtype-cloud] bridge = true` and the engine's local model not on
 /// disk yet, this is a [`bridge::BridgeTranscriber`] that dictates through
 /// Voxtype Cloud until the model arrives.
+///
+/// Non-streaming engines sit behind a panic boundary ([`guarded::Guarded`])
+/// that drops and reloads the engine after a panic.
 pub fn create_transcriber(config: &Config) -> Result<Box<dyn Transcriber>, TranscribeError> {
     if bridge::should_bridge(config) {
         let cloud_config = config.voxtype_cloud.clone().unwrap_or_default();
@@ -317,7 +330,16 @@ pub fn create_transcriber(config: &Config) -> Result<Box<dyn Transcriber>, Trans
             Box::new(cloud),
         )));
     }
-    create_engine_transcriber(config)
+    let engine = create_engine_transcriber(config)?;
+    if engine.as_streaming().is_some() {
+        return Ok(engine);
+    }
+    let rebuild_config = config.clone();
+    Ok(Box::new(guarded::Guarded::new(
+        format!("{:?}", config.engine),
+        engine,
+        move || create_engine_transcriber(&rebuild_config),
+    )))
 }
 
 /// The configured engine's own transcriber, never the bridge.
@@ -325,7 +347,8 @@ pub fn create_engine_transcriber(config: &Config) -> Result<Box<dyn Transcriber>
     crate::model_selection::validate_config_backend(config).map_err(TranscribeError::InitFailed)?;
     match config.engine {
         TranscriptionEngine::Whisper => {
-            let transcriber = create_whisper_transcriber(&config.whisper)?;
+            let transcriber =
+                create_transcriber_with_inference(&config.whisper, None, Some(&config.inference))?;
             if config.streaming_enabled() {
                 Ok(Box::new(SlidingWindowStreamingTranscriber::new(
                     Arc::from(transcriber),
@@ -349,6 +372,15 @@ pub fn create_engine_transcriber(config: &Config) -> Result<Box<dyn Transcriber>
                 )
             })?;
             if is_gguf_model(&parakeet_config.model) {
+                #[cfg(feature = "native-engine")]
+                if crate::config::EngineRuntime::effective(parakeet_config.runtime)
+                    == crate::config::EngineRuntime::Native
+                {
+                    return Ok(Box::new(native::NativeTranscriber::parakeet(
+                        parakeet_config,
+                        &config.inference,
+                    )?));
+                }
                 #[cfg(feature = "parakeet-gguf")]
                 {
                     return Ok(Box::new(
@@ -468,6 +500,15 @@ pub fn create_engine_transcriber(config: &Config) -> Result<Box<dyn Transcriber>
                 )
             })?;
             if is_gguf_model(&cfg.model) {
+                #[cfg(feature = "native-engine")]
+                if crate::config::EngineRuntime::effective(cfg.runtime)
+                    == crate::config::EngineRuntime::Native
+                {
+                    return Ok(Box::new(native::NativeTranscriber::cohere(
+                        cfg,
+                        &config.inference,
+                    )?));
+                }
                 #[cfg(feature = "cohere-gguf")]
                 { return Ok(Box::new(gguf_subprocess::GgufSubprocessTranscriber::cohere(cfg)?)); }
                 #[cfg(not(feature = "cohere-gguf"))]
@@ -484,6 +525,18 @@ pub fn create_engine_transcriber(config: &Config) -> Result<Box<dyn Transcriber>
                     "GGUF engine selected but [gguf] config section is missing".to_string(),
                 )
             })?;
+            // voxtype's own engine, for the architectures it has; any other
+            // file keeps going to the GGUF worker.
+            #[cfg(feature = "native-engine")]
+            if crate::config::EngineRuntime::effective(cfg.runtime)
+                == crate::config::EngineRuntime::Native
+                && native::transcribes(&cfg.model)
+            {
+                return Ok(Box::new(native::NativeTranscriber::gguf(
+                    cfg,
+                    &config.inference,
+                )?));
+            }
             #[cfg(feature = "gguf")]
             {
                 Ok(Box::new(
@@ -635,6 +688,56 @@ pub fn create_transcriber_with_config_path(
     config: &WhisperConfig,
     config_path: Option<std::path::PathBuf>,
 ) -> Result<Box<dyn Transcriber>, TranscribeError> {
+    create_transcriber_with_inference(config, config_path, None)
+}
+
+/// A local Whisper engine: voxtype's own (`[whisper] runtime = "native"` or
+/// `VOXTYPE_RUNTIME=native`) when it honours every setting in `config`,
+/// else whisper.cpp through whisper-rs. `inference` gives the native
+/// engine its device and GPU policy (defaults when `None`).
+pub(crate) fn local_whisper(
+    config: &WhisperConfig,
+    inference: Option<&crate::config::InferenceConfig>,
+) -> Result<Box<dyn Transcriber>, TranscribeError> {
+    #[cfg(feature = "native-engine")]
+    if crate::config::EngineRuntime::effective(config.runtime)
+        == crate::config::EngineRuntime::Native
+    {
+        let defaults = crate::config::InferenceConfig::default();
+        let inference = inference.unwrap_or(&defaults);
+        let decided = match native::NativeWhisper::unsupported(config) {
+            Some(why) => Err(why),
+            None => {
+                let runtime = native::NativeWhisper::runtime(native::NativeWhisper::threads(
+                    config, inference,
+                ))?;
+                // Listing the devices for gpu_device (or VOXTYPE_VULKAN_DEVICE)
+                // and loading share one Vulkan instance.
+                let lists = config.gpu_device.is_some()
+                    || crate::setup::gpu::get_selected_gpu_vendor().is_some();
+                let _hold = lists.then(|| runtime.hold_instance());
+                native::NativeWhisper::device(config, inference, &runtime)
+                    .map(|choice| native::NativeWhisper::new(config, inference, choice))
+            }
+        };
+        match decided {
+            Ok(transcriber) => {
+                tracing::info!("Using the native engine for Whisper");
+                return Ok(Box::new(transcriber?));
+            }
+            Err(why) => tracing::info!("Whisper stays on whisper.cpp: {why}"),
+        }
+    }
+    #[cfg(not(feature = "native-engine"))]
+    let _ = inference;
+    Ok(Box::new(whisper::WhisperTranscriber::new(config)?))
+}
+
+fn create_transcriber_with_inference(
+    config: &WhisperConfig,
+    config_path: Option<std::path::PathBuf>,
+    inference: Option<&crate::config::InferenceConfig>,
+) -> Result<Box<dyn Transcriber>, TranscribeError> {
     // Apply GPU selection from VOXTYPE_VULKAN_DEVICE environment variable
     // This sets VK_LOADER_DRIVERS_SELECT to filter Vulkan drivers
     if let Some(vendor) = gpu::apply_gpu_selection() {
@@ -674,7 +777,7 @@ pub fn create_transcriber_with_config_path(
                 )?))
             } else {
                 tracing::info!("Using local whisper transcription mode");
-                Ok(Box::new(whisper::WhisperTranscriber::new(config)?))
+                local_whisper(config, inference)
             }
         }
         WhisperMode::Remote if config.remote_fallback => {

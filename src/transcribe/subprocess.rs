@@ -259,7 +259,10 @@ impl SubprocessTranscriber {
         let duration_secs = samples.len() as f32 / 16000.0;
 
         // Try to use prepared worker, or spawn a new one
-        let mut prepared = self.prepared_worker.lock().unwrap();
+        let mut prepared = self
+            .prepared_worker
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let mut worker = match prepared.take() {
             Some(w) => {
                 tracing::debug!(
@@ -347,7 +350,10 @@ impl Transcriber for SubprocessTranscriber {
 
         match self.spawn_and_wait_ready() {
             Ok(worker) => {
-                let mut guard = self.prepared_worker.lock().unwrap();
+                let mut guard = self
+                    .prepared_worker
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
                 *guard = Some(worker);
                 tracing::info!(
                     "Worker prepared in {:.2}s (model loaded while recording)",

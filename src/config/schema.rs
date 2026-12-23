@@ -5823,6 +5823,12 @@ mod tests {
         "openvino.streaming_partial_min_words",
         "openvino.streaming_revision_mode",
         "openvino.streaming_type_partials",
+        // [inference] is parsed ahead of any engine reading it. A settings
+        // row would offer a choice that changes nothing.
+        "inference.device",
+        "inference.threads",
+        "inference.gpu_release",
+        "inference.gpu_idle_secs",
         // Lists, which need a hand edit.
         "output.driver_order",
         "soniox.terms",
@@ -5871,7 +5877,8 @@ mod tests {
         .map(|t| format!("[{t}]\nmodel = \"m\"\n"))
         .collect();
         src.push_str(
-            "[elevenlabs]\n[streaming]\n[streaming_recovery]\n[output.post_process]\ncommand = \"cat\"\n",
+            "[elevenlabs]\n[streaming]\n[streaming_recovery]\n[output.post_process]\ncommand = \"cat\"\n\
+             [inference]\ndevice = \"cpu\"\nthreads = 1\ngpu_release = \"idle\"\n",
         );
         let cfg: Config = toml::from_str(&src).expect("materialized config parses");
 

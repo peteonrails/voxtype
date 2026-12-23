@@ -81,6 +81,7 @@ pub mod error;
 pub mod failed_recording;
 pub mod failure_notice;
 pub mod first_run;
+pub mod gpu_quarantine;
 pub mod history;
 #[cfg(target_os = "linux")]
 pub mod hotkey;
@@ -100,6 +101,7 @@ pub mod model_upgrade;
 pub mod notification;
 pub mod osd;
 pub mod output;
+pub mod process_identity;
 pub mod settings_view;
 pub mod setup;
 pub mod state;
