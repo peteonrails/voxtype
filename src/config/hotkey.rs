@@ -71,6 +71,16 @@ pub struct HotkeyConfig {
     /// A single short tap is discarded instead of transcribed.
     #[serde(default)]
     pub double_tap_latch: bool,
+
+    /// Longest press, in milliseconds, that counts as a tap for the
+    /// double-tap latch
+    #[serde(default = "default_double_tap_max_tap_ms")]
+    pub double_tap_max_tap_ms: u32,
+
+    /// How long after a tap, in milliseconds, a second press latches the
+    /// recording on
+    #[serde(default = "default_double_tap_window_ms")]
+    pub double_tap_window_ms: u32,
 }
 
 impl Default for HotkeyConfig {
@@ -85,8 +95,18 @@ impl Default for HotkeyConfig {
             model_modifier: None,
             profile_modifiers: HashMap::new(),
             double_tap_latch: false,
+            double_tap_max_tap_ms: default_double_tap_max_tap_ms(),
+            double_tap_window_ms: default_double_tap_window_ms(),
         }
     }
+}
+
+fn default_double_tap_max_tap_ms() -> u32 {
+    250
+}
+
+fn default_double_tap_window_ms() -> u32 {
+    300
 }
 
 pub(super) fn default_hotkey_key() -> String {

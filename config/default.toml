@@ -55,6 +55,10 @@ modifiers = []
 # Double-tap the hotkey to keep recording hands-free until the next press
 # (push_to_talk only). A single short tap is then discarded.
 # double_tap_latch = false
+# A press shorter than this (ms) counts as a tap
+# double_tap_max_tap_ms = 250
+# A second press within this (ms) of a tap latches the recording
+# double_tap_window_ms = 300
 
 # Modifier key for secondary model selection (evdev only)
 # Hold this key while pressing the hotkey to use secondary_model

@@ -38,8 +38,8 @@ pub struct EvdevListener {
     secondary_model: Option<String>,
     /// Modifier keys that activate named profiles for post-processing
     profile_modifiers: HashMap<Key, String>,
-    /// Double-tap latch enabled (push_to_talk only)
-    double_tap_latch: bool,
+    /// Double-tap latch (push_to_talk only), with its tap length and window
+    double_tap_latch: Option<(Duration, Duration)>,
     /// Whether the daemon is recording, set through `set_recording`
     recording: Arc<AtomicBool>,
     /// Signal to stop the listener task
@@ -117,7 +117,14 @@ impl EvdevListener {
             model_modifier,
             secondary_model: None, // Set later via set_secondary_model
             profile_modifiers,
-            double_tap_latch: config.double_tap_latch && config.mode == ActivationMode::PushToTalk,
+            double_tap_latch: (config.double_tap_latch
+                && config.mode == ActivationMode::PushToTalk)
+                .then(|| {
+                    (
+                        Duration::from_millis(config.double_tap_max_tap_ms.into()),
+                        Duration::from_millis(config.double_tap_window_ms.into()),
+                    )
+                }),
             recording: Arc::new(AtomicBool::new(false)),
             stop_signal: None,
         })
@@ -142,7 +149,9 @@ impl HotkeyListener for EvdevListener {
         let model_modifier = self.model_modifier;
         let secondary_model = self.secondary_model.clone();
         let profile_modifiers = self.profile_modifiers.clone();
-        let tap_latch = self.double_tap_latch.then(TapLatch::default);
+        let tap_latch = self
+            .double_tap_latch
+            .map(|(tap_max, window)| TapLatch::new(tap_max, window));
         let recording = Arc::clone(&self.recording);
 
         // Open the keyboards here rather than in the task, so a daemon with
@@ -580,7 +589,7 @@ enum TapAction {
 /// Double-tap latch for push-to-talk (`hotkey.double_tap_latch`).
 ///
 /// A short tap doesn't stop the recording straight away: it leaves it running
-/// for `WINDOW`. A second press within the window latches the recording on
+/// for `window`. A second press within the window latches the recording on
 /// until the next press. No second press means it was a single tap, and the
 /// recording is cancelled.
 ///
@@ -588,8 +597,12 @@ enum TapAction {
 /// `voxtype record cancel` or `stop`, `max_duration_secs`. So the press after
 /// a latch stops the recording only if the daemon is still recording, and
 /// otherwise starts a new one like any press.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 struct TapLatch {
+    /// Longest press that still counts as a tap.
+    tap_max: Duration,
+    /// How long after a tap a second press latches.
+    window: Duration,
     pressed_at: Option<Instant>,
     tap_deadline: Option<Instant>,
     latched: bool,
@@ -597,10 +610,16 @@ struct TapLatch {
 }
 
 impl TapLatch {
-    /// Longest press that still counts as a tap.
-    const TAP_MAX: Duration = Duration::from_millis(250);
-    /// How long after a tap a second press latches.
-    const WINDOW: Duration = Duration::from_millis(300);
+    fn new(tap_max: Duration, window: Duration) -> Self {
+        Self {
+            tap_max,
+            window,
+            pressed_at: None,
+            tap_deadline: None,
+            latched: false,
+            swallow_release: false,
+        }
+    }
 
     fn press(&mut self, now: Instant, recording: bool) -> TapAction {
         if self.tap_deadline.take().is_some() {
@@ -619,7 +638,7 @@ impl TapLatch {
     /// Something other than the hotkey cancelled the recording. Forgets the
     /// press in progress too, since its release may never get here.
     fn cancel(&mut self) {
-        *self = Self::default();
+        *self = Self::new(self.tap_max, self.window);
     }
 
     fn release(&mut self, now: Instant) -> TapAction {
@@ -629,9 +648,9 @@ impl TapLatch {
         if self
             .pressed_at
             .take()
-            .is_some_and(|t| now.duration_since(t) < Self::TAP_MAX)
+            .is_some_and(|t| now.duration_since(t) < self.tap_max)
         {
-            self.tap_deadline = Some(now + Self::WINDOW);
+            self.tap_deadline = Some(now + self.window);
             return TapAction::Swallow;
         }
         TapAction::Pass
@@ -1410,11 +1429,18 @@ mod tests {
     }
     use super::*;
 
+    fn test_latch(tap_max_ms: u64, window_ms: u64) -> TapLatch {
+        TapLatch::new(
+            Duration::from_millis(tap_max_ms),
+            Duration::from_millis(window_ms),
+        )
+    }
+
     #[test]
     fn test_tap_latch_double_tap_latches_until_next_press() {
         let t0 = Instant::now();
         let ms = |n| t0 + Duration::from_millis(n);
-        let mut latch = TapLatch::default();
+        let mut latch = test_latch(250, 300);
         assert_eq!(latch.press(t0, true), TapAction::Pass);
         assert_eq!(latch.release(ms(100)), TapAction::Swallow);
         assert_eq!(latch.press(ms(250), true), TapAction::Swallow);
@@ -1430,7 +1456,7 @@ mod tests {
     #[test]
     fn test_tap_latch_single_tap_expires() {
         let t0 = Instant::now();
-        let mut latch = TapLatch::default();
+        let mut latch = test_latch(250, 300);
         latch.press(t0, true);
         assert_eq!(
             latch.release(t0 + Duration::from_millis(100)),
@@ -1452,17 +1478,29 @@ mod tests {
     #[test]
     fn test_tap_latch_long_press_is_plain_push_to_talk() {
         let t0 = Instant::now();
-        let mut latch = TapLatch::default();
+        let mut latch = test_latch(250, 300);
         assert_eq!(latch.press(t0, true), TapAction::Pass);
         assert_eq!(latch.release(t0 + Duration::from_secs(3)), TapAction::Pass);
         assert!(!latch.single_tap_expired(t0 + Duration::from_secs(10)));
     }
 
     #[test]
+    fn test_tap_latch_uses_configured_timings() {
+        let t0 = Instant::now();
+        let ms = |n| t0 + Duration::from_millis(n);
+        let mut latch = test_latch(180, 400);
+        latch.press(t0, true);
+        assert_eq!(latch.release(ms(200)), TapAction::Pass);
+        latch.press(ms(1_000), true);
+        assert_eq!(latch.release(ms(1_100)), TapAction::Swallow);
+        assert_eq!(latch.press(ms(1_450), true), TapAction::Swallow);
+    }
+
+    #[test]
     fn test_tap_latch_press_after_recording_ended_starts_a_new_one() {
         let t0 = Instant::now();
         let ms = |n| t0 + Duration::from_millis(n);
-        let mut latch = TapLatch::default();
+        let mut latch = test_latch(250, 300);
         latch.press(t0, true);
         latch.release(ms(100));
         assert_eq!(latch.press(ms(250), true), TapAction::Swallow);
@@ -1477,7 +1515,7 @@ mod tests {
     fn test_tap_latch_cancel_key_ends_the_window() {
         let t0 = Instant::now();
         let ms = |n| t0 + Duration::from_millis(n);
-        let mut latch = TapLatch::default();
+        let mut latch = test_latch(250, 300);
         latch.press(t0, true);
         latch.release(ms(100));
         latch.cancel();
