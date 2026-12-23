@@ -472,12 +472,16 @@ Item {
     if (!root.setupMode) return []
     var out = []
     var names = root.cloudEngineNames
+    var trialReady = root.cloudTrialStatus && (root.cloudTrialStatus.state === "ready" || root.cloudTrialStatus.state === "active")
     for (var i = 0; i < names.length; i++) {
       var name = names[i]
       var key = root.keyStatus(name)
-      out.push({ id: name, kind: "engine", engine: name, preset: "", label: root.engineLabel(name),
+      var isReady = key.state === "ok" || (name === "voxtype-cloud" && !!trialReady)
+      out.push({ id: name, keyId: name, kind: "engine", engine: name, preset: "", label: root.engineLabel(name),
                  compiled: true, model: root.providerModel(name), streaming: root.providerStreaming(name),
-                 keyText: key.text, keyState: key.state, configured: root.cloudEngine === name,
+                 keyText: key.text, keyState: isReady ? "ok" : key.state,
+                 keyFrom: isReady ? key.text : "", ready: isReady,
+                 configured: root.cloudEngine === name,
                  settingsKeys: root.providerSettingsKeys(name) })
     }
     if (root.choicesOf("dictation.cloud_engine").indexOf("remote") === -1) return out
@@ -488,11 +492,11 @@ Item {
     for (var j = 0; j < presets.length; j++) {
       var id = presets[j]
       var info = root.presetInfo[id]
-      var row = { id: "remote:" + id, kind: "preset", engine: "remote", preset: id,
+      var row = { id: "remote:" + id, keyId: id, kind: "preset", engine: "remote", preset: id,
                   label: (root.presetLabels[id] || root.engineLabel(id)) + " (Whisper API)",
                   compiled: true, model: preset === id ? remoteModel : "", streaming: null,
                   keyText: "Key from VOXTYPE_" + id.toUpperCase() + "_API_KEY or ~/.config/voxtype/keys/" + id,
-                  keyState: "", keyFile: "", envVar: "",
+                  keyState: "", keyFrom: "", ready: false, keyFile: "", envVar: "",
                   configured: root.cloudEngine === "remote" && preset === id, settingsKeys: remoteKeys }
       // With #1178's preset data the row says what the CLI says.
       if (info) {
@@ -502,17 +506,22 @@ Item {
         if (info.credentials) row.keyText = String(info.credentials)
         if (info.ready === true || info.ready === false) row.keyState = info.ready ? "ok" : "missing"
         else if (info.credentials) row.keyState = /^no\b/i.test(row.keyText) ? "missing" : "ok"
+        row.ready = row.keyState === "ok"
+        if (row.ready) row.keyFrom = row.keyText
         if (info.key_file) row.keyFile = String(info.key_file)
         if (info.env_vars && info.env_vars.length > 0) row.envVar = String(info.env_vars[0])
       }
       out.push(row)
     }
     var custom = root.cloudEngine === "remote" && (preset === "" || presets.indexOf(preset) === -1)
-    out.push({ id: "remote", kind: "custom", engine: "remote", preset: "",
+    var customEndpoint = root.valueOf("whisper.remote_endpoint")
+    var customReady = customEndpoint !== "" && !(root.liveDictation && root.liveDictation.dictation && root.liveDictation.dictation.cloud && root.liveDictation.dictation.cloud.ready === false)
+    out.push({ id: "remote", keyId: "custom", kind: "custom", engine: "remote", preset: "",
                label: presets.length > 0 ? "Another OpenAI-compatible server" : "OpenAI-compatible server",
                compiled: true, model: custom ? remoteModel : "", streaming: null,
                keyText: "Your own server: its address and key go in its settings",
-               keyState: "", configured: custom, settingsKeys: remoteKeys })
+               keyState: customReady ? "ok" : "", keyFrom: "", ready: customReady,
+               configured: custom, settingsKeys: remoteKeys })
     return out
   }
 
