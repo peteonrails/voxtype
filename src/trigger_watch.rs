@@ -18,6 +18,9 @@
 //! Where the directory cannot be watched (inotify limits reached, a
 //! filesystem without change notification), it falls back to the old
 //! 100 ms poll.
+//!
+//! The tray uses it too, on the config file's directory, to know when to
+//! re-read `[history]`; its fallback is the 1 s poll it had before.
 
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -48,16 +51,22 @@ impl TriggerWatch {
     /// [`Self::changed`] returns at once either way, so a trigger written
     /// before the watch began is not missed.
     pub fn new(dir: &Path) -> Self {
+        Self::watch_or_poll(dir, FALLBACK_POLL)
+    }
+
+    /// Watch `dir`, or look every `fallback` if it cannot be watched. As
+    /// with [`Self::new`], the first [`Self::changed`] returns at once.
+    pub fn watch_or_poll(dir: &Path, fallback: Duration) -> Self {
         match watch(dir) {
             Ok(inner) => Self { inner },
             Err(e) => {
                 tracing::warn!(
-                    "Cannot watch {:?} for triggers ({}); checking it every {} ms instead",
+                    "Cannot watch {:?} for changes ({}); checking it every {} ms instead",
                     dir,
                     e,
-                    FALLBACK_POLL.as_millis()
+                    fallback.as_millis()
                 );
-                Self::polling(FALLBACK_POLL)
+                Self::polling(fallback)
             }
         }
     }
@@ -217,6 +226,31 @@ mod tests {
 
         std::fs::remove_file(&trigger).unwrap();
         assert!(!wakes(&mut watch, QUIET).await);
+    }
+
+    #[tokio::test]
+    async fn a_file_replaced_by_rename_wakes_it() {
+        // How editors and `config set` save: write aside, rename over.
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("config.toml"), "a").unwrap();
+        let mut watch = TriggerWatch::new(dir.path());
+        watch.changed().await;
+
+        let aside = dir.path().join(".config.toml.tmp");
+        std::fs::write(&aside, "b").unwrap();
+        std::fs::rename(&aside, dir.path().join("config.toml")).unwrap();
+        assert!(wakes(&mut watch, WAKE).await);
+    }
+
+    #[tokio::test]
+    async fn an_unwatchable_directory_is_polled_at_the_given_period() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut watch =
+            TriggerWatch::watch_or_poll(&dir.path().join("missing"), Duration::from_secs(1));
+        assert!(watch.is_polling());
+        assert!(wakes(&mut watch, QUIET).await);
+        assert!(!wakes(&mut watch, QUIET).await);
+        assert!(wakes(&mut watch, WAKE).await);
     }
 
     #[tokio::test]

@@ -1107,6 +1107,9 @@ const SETTINGS_PLUGIN_TIMEOUT: Duration = Duration::from_secs(3);
 const MIGRATE_STATUS_TIMEOUT: Duration = Duration::from_secs(30);
 /// Read the offer after startup has settled, never in its way.
 const MIGRATE_STATUS_DELAY: Duration = Duration::from_secs(3);
+/// How often the history entries re-read `[history]` where the config
+/// file's directory cannot be watched.
+const HISTORY_POLL: Duration = Duration::from_secs(1);
 
 fn graphical_session() -> bool {
     ["WAYLAND_DISPLAY", "DISPLAY"]
@@ -1413,8 +1416,22 @@ impl TrayRuntime {
         let history_tx = runtime.history_tx.clone();
         let mut history_reader =
             crate::history::recorder::Recorder::new(config, config_path.clone());
+        // The entries show `[history]` from the config file, so look again
+        // when the file's directory changes rather than every second, which
+        // woke the idle daemon three times a second for nothing.
+        let history_dir = config_path
+            .clone()
+            .or_else(crate::config::Config::resolve_existing_path)
+            .and_then(|path| std::fs::canonicalize(path).ok())
+            .and_then(|path| path.parent().map(std::path::Path::to_path_buf));
         runtime.history_refresh = Some(tokio::spawn(async move {
+            use crate::trigger_watch::TriggerWatch;
+            let mut changes = match history_dir {
+                Some(dir) => TriggerWatch::watch_or_poll(&dir, HISTORY_POLL),
+                None => TriggerWatch::polling(HISTORY_POLL),
+            };
             loop {
+                changes.changed().await;
                 let refreshed = tokio::task::spawn_blocking(move || {
                     let menu = HistoryMenu::from(history_reader.refresh());
                     (history_reader, menu)
@@ -1432,7 +1449,6 @@ impl TrayRuntime {
                         true
                     }
                 });
-                tokio::time::sleep(Duration::from_secs(1)).await;
             }
         }));
         let initial = runtime.upgrade_tx.clone();
