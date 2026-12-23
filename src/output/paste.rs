@@ -463,7 +463,9 @@ impl PasteOutput {
             return false;
         }
 
-        // Check if ydotoold is running by trying a no-op
+        // Check if ydotoold is running by trying a no-op, bounded by a short
+        // timeout so a stuck ydotoold socket cannot wedge the daemon in
+        // transcribing forever (#760).
         let mut cmd = Command::new("ydotool");
         if let Some(socket) = find_ydotool_socket() {
             cmd.env("YDOTOOL_SOCKET", socket);
@@ -471,10 +473,15 @@ impl PasteOutput {
         cmd.args(["type", ""])
             .stdout(Stdio::null())
             .stderr(Stdio::null())
-            .status()
-            .await
-            .map(|s| s.success())
-            .unwrap_or(false)
+            .kill_on_drop(true);
+        match tokio::time::timeout(std::time::Duration::from_secs(1), cmd.status()).await {
+            Ok(Ok(status)) => status.success(),
+            Ok(Err(_)) => false,
+            Err(_) => {
+                tracing::warn!("ydotool availability probe timed out after 1s");
+                false
+            }
+        }
     }
 
     /// Simulate paste keystroke using wtype
