@@ -393,11 +393,37 @@ impl DualCapture {
             .filter(|o| o.status.success())
             .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
             .filter(|s| !s.is_empty());
+
+        // Prefer the sink an active call app is actually playing to (e.g. a
+        // Bluetooth headset picked in Teams/Meet while speakers stay default, #1208).
+        let call_sink = Self::find_active_call_sink(default_sink.as_deref());
+        let preferred_sink = call_sink.as_deref().or(default_sink.as_deref());
         pick_monitor_source(
-            default_sink.as_deref(),
+            preferred_sink,
             &String::from_utf8_lossy(&sources.stdout),
         )
         .ok_or(LoopbackIssue::NoMonitorSource)
+    }
+
+    /// Ask pactl whether an active (uncorked) call stream is playing to a
+    /// specific sink so we record that sink's monitor rather than the default
+    /// output (#1208).
+    fn find_active_call_sink(default_sink: Option<&str>) -> Option<String> {
+        let sinks = std::process::Command::new("pactl")
+            .args(["list", "short", "sinks"])
+            .output()
+            .ok()
+            .filter(|o| o.status.success())?;
+        let sink_inputs = std::process::Command::new("pactl")
+            .args(["list", "sink-inputs"])
+            .output()
+            .ok()
+            .filter(|o| o.status.success())?;
+        pick_call_sink(
+            default_sink,
+            &String::from_utf8_lossy(&sink_inputs.stdout),
+            &String::from_utf8_lossy(&sinks.stdout),
+        )
     }
 
     /// Why loopback was requested but is not recording. `None` when loopback
@@ -562,6 +588,86 @@ impl DualSamples {
 
         merged
     }
+}
+
+/// Identify the sink an active (uncorked) call stream is playing to from
+/// `pactl list sink-inputs` and `pactl list short sinks` (#1208).
+///
+/// When a call app plays to a dedicated output (such as a Bluetooth headset)
+/// while system speakers remain the default sink, prefer that non-default sink.
+fn pick_call_sink(default_sink: Option<&str>, sink_inputs: &str, sinks: &str) -> Option<String> {
+    let sink_names: std::collections::HashMap<&str, &str> = sinks
+        .lines()
+        .filter_map(|line| {
+            let mut fields = line.split('\t');
+            let id = fields.next()?.trim();
+            let name = fields.next()?.trim();
+            (!id.is_empty() && !name.is_empty()).then_some((id, name))
+        })
+        .collect();
+
+    const CALL_APP_HINTS: &[&str] = &[
+        "teams",
+        "zoom",
+        "slack",
+        "discord",
+        "vesktop",
+        "meet",
+        "webex",
+        "signal",
+        "telegram",
+        "chromium",
+        "chrome",
+        "brave",
+        "firefox",
+        "vivaldi",
+        "edge",
+    ];
+
+    let mut non_default_match: Option<String> = None;
+    let mut default_match: Option<String> = None;
+
+    for block in sink_inputs.split("Sink Input #").skip(1) {
+        let mut sink_id: Option<&str> = None;
+        let mut corked = false;
+        let mut is_call_stream = false;
+
+        for line in block.lines() {
+            let trimmed = line.trim();
+            if let Some(rest) = trimmed.strip_prefix("Sink:") {
+                sink_id = Some(rest.trim());
+            } else if let Some(rest) = trimmed.strip_prefix("Corked:") {
+                corked = rest.trim().eq_ignore_ascii_case("yes");
+            } else if trimmed.starts_with("media.role =") {
+                let lower = trimmed.to_ascii_lowercase();
+                if lower.contains("phone") || lower.contains("communication") {
+                    is_call_stream = true;
+                }
+            } else if trimmed.starts_with("application.name =")
+                || trimmed.starts_with("application.process.binary =")
+            {
+                let lower = trimmed.to_ascii_lowercase();
+                if CALL_APP_HINTS.iter().any(|hint| lower.contains(hint)) {
+                    is_call_stream = true;
+                }
+            }
+        }
+
+        if corked || !is_call_stream {
+            continue;
+        }
+        let Some(sink_name) = sink_id.and_then(|id| sink_names.get(id)).copied() else {
+            continue;
+        };
+        if default_sink != Some(sink_name) {
+            non_default_match = Some(sink_name.to_string());
+            break;
+        } else if default_match.is_none() {
+            default_match = Some(sink_name.to_string());
+        }
+    }
+
+    non_default_match.or(default_match)
 }
 
 /// Choose the monitor to record the far side of a call from.
@@ -729,5 +835,61 @@ mod tests {
             loopback: vec![],
         };
         assert!(!with_mic.is_empty());
+    }
+
+    #[test]
+    fn pick_call_sink_prefers_active_headset_over_default_speakers() {
+        let sinks = "\
+42\talsa_output.pci-0000_00_1f.3.Speaker__sink\tPipeWire\ts32le 2ch 48000Hz\tIDLE
+58\tbluez_output.AA_BB_CC.1\tPipeWire\ts16le 1ch 16000Hz\tRUNNING
+";
+        let sink_inputs = "\
+Sink Input #101
+\tSink: 42
+\tCorked: no
+\tProperties:
+\t\tapplication.name = \"Spotify\"
+\t\tapplication.process.binary = \"spotify\"
+
+Sink Input #102
+\tSink: 58
+\tCorked: no
+\tProperties:
+\t\tapplication.name = \"Chromium\"
+\t\tapplication.process.binary = \"chromium\"
+";
+        assert_eq!(
+            pick_call_sink(
+                Some("alsa_output.pci-0000_00_1f.3.Speaker__sink"),
+                sink_inputs,
+                sinks
+            ),
+            Some("bluez_output.AA_BB_CC.1".to_string())
+        );
+    }
+
+    #[test]
+    fn pick_call_sink_ignores_corked_and_non_call_streams() {
+        let sinks = "\
+42\talsa_output.Speaker__sink\tPipeWire\ts32le 2ch 48000Hz\tRUNNING
+58\tbluez_output.Headset.1\tPipeWire\ts16le 1ch 16000Hz\tIDLE
+";
+        let sink_inputs = "\
+Sink Input #101
+\tSink: 58
+\tCorked: yes
+\tProperties:
+\t\tapplication.name = \"Chromium\"
+
+Sink Input #102
+\tSink: 58
+\tCorked: no
+\tProperties:
+\t\tapplication.name = \"Spotify\"
+";
+        assert_eq!(
+            pick_call_sink(Some("alsa_output.Speaker__sink"), sink_inputs, sinks),
+            None
+        );
     }
 }
