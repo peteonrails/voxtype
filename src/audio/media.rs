@@ -532,6 +532,16 @@ mod imp {
                 }
                 !own
             })
+            .filter(|stream| {
+                let virtual_or_filter = is_virtual_or_filter_stream(stream);
+                if virtual_or_filter {
+                    debug!(
+                        stream = ?stream.get("index"),
+                        "Leaving virtual/filter-chain audio stream out of media ducking"
+                    );
+                }
+                !virtual_or_filter
+            })
             .filter_map(|stream| {
                 let index = value_as_u32(stream.get("index")?)?;
                 let prop = |k: &str| {
@@ -559,6 +569,32 @@ mod imp {
                 })
             })
             .collect()
+    }
+
+    /// Whether a sink input is a PipeWire virtual, monitor, or filter-chain /
+    /// loopback stream rather than a user application's playback (#1125).
+    ///
+    /// Ducking a filter-chain sink (e.g. speaker calibration) lowers every
+    /// stream routed through it and WirePlumber's stream-restore can leave
+    /// that filter stream quiet even after app volumes return to 100%.
+    fn is_virtual_or_filter_stream(stream: &Value) -> bool {
+        let Some(props) = stream.get("properties") else {
+            return false;
+        };
+        let is_truthy = |key: &str| match props.get(key) {
+            Some(Value::Bool(b)) => *b,
+            Some(Value::String(s)) => s.eq_ignore_ascii_case("true") || s == "1",
+            _ => false,
+        };
+        let has_non_empty = |key: &str| {
+            props
+                .get(key)
+                .and_then(Value::as_str)
+                .is_some_and(|s| !s.trim().is_empty())
+        };
+        is_truthy("node.virtual")
+            || is_truthy("stream.monitor")
+            || has_non_empty("node.link-group")
     }
 
     /// Whether a sink input is played by voxtype itself.
@@ -932,6 +968,37 @@ mod imp {
             }]);
 
             assert_eq!(ducked_indexes(&streams, &Value::Null, 1), vec![3]);
+        }
+
+        #[test]
+        fn virtual_monitor_and_filter_chain_streams_are_not_ducked() {
+            let streams = serde_json::json!([
+                {
+                    "index": 10, "mute": false, "corked": false,
+                    "properties": {
+                        "node.virtual": "true",
+                        "node.link-group": "filter-chain-1234-5"
+                    },
+                    "volume": { "front-left": { "value_percent": "100%" } }
+                },
+                {
+                    "index": 11, "mute": false, "corked": false,
+                    "properties": { "stream.monitor": "true" },
+                    "volume": { "mono": { "value_percent": "100%" } }
+                },
+                {
+                    "index": 12, "mute": false, "corked": false,
+                    "properties": { "node.link-group": "loopback-42" },
+                    "volume": { "mono": { "value_percent": "100%" } }
+                },
+                {
+                    "index": 13, "mute": false, "corked": false,
+                    "properties": { "application.process.binary": "spotify" },
+                    "volume": { "mono": { "value_percent": "100%" } }
+                }
+            ]);
+
+            assert_eq!(ducked_indexes(&streams, &Value::Null, 1), vec![13]);
         }
 
         #[test]
