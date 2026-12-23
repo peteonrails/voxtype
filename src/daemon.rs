@@ -8142,6 +8142,19 @@ impl Daemon {
         let mut transcribing_poll = tokio::time::interval(Duration::from_millis(100));
         transcribing_poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 
+        // File triggers from the CLI (`meeting start`, `meeting stop`, sound
+        // check, ...) wake the loop when they land in the runtime dir. They
+        // used to be polled every 100ms, which woke an idle daemon ten times
+        // a second (#1255).
+        let mut triggers = crate::trigger_watch::TriggerWatch::new(&Config::runtime_dir());
+        // A running sound check samples its capture and watches its deadline
+        // on this tick, the cadence it had on the old 100ms poll.
+        let mut soundcheck_poll = tokio::time::interval(Duration::from_millis(100));
+        soundcheck_poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        // Idle model eviction (#644) and GPU quarantine expiry, once a minute.
+        let mut eviction_poll = tokio::time::interval(Duration::from_secs(60));
+        eviction_poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+
         if let Some(plan) = self.meeting_resume.take() {
             self.resume_crashed_meeting(plan).await;
         }
@@ -8984,57 +8997,38 @@ impl Daemon {
                     }
                 }
 
-                // Clean up stale cancel file when idle and evict idle models
-                _ = tokio::time::sleep(Duration::from_millis(500)), if matches!(state, State::Idle) => {
-                    // Silently consume any stale cancel request, unless it
-                    // may belong to a start signal that has not landed yet.
-                    if !Config::runtime_dir().join(START_REQUEST_FILE).exists() {
-                        let _ = check_cancel_requested();
+                // Evict idle models and check GPU quarantine expiry, only while
+                // idle: unloading a model out from under a recording would be
+                // worse than holding it (#644, #1255).
+                _ = eviction_poll.tick(), if matches!(state, State::Idle) && (self.model_manager.is_some() || self.gpu_quarantined_at_start) => {
+                    if let Some(ref mut mm) = self.model_manager {
+                        mm.evict_idle_models();
                     }
-
+                    // A short GPU quarantine has run out: models loaded on
+                    // the CPU because of it load again on the GPU.
+                    if self.gpu_quarantined_at_start
+                        && crate::gpu_quarantine::verdict().allows_gpu()
+                    {
+                        self.gpu_quarantined_at_start = false;
+                        if let Some(ref mut mm) = self.model_manager {
+                            let dropped = mm.drop_loaded_models();
+                            tracing::info!(
+                                "GPU quarantine is over; {} model(s) reload on the GPU",
+                                dropped
+                            );
+                        }
+                    }
                 }
 
                 // === MEETING MODE HANDLERS ===
 
-                // Poll for meeting commands (file-based IPC), and carry the
-                // idle model eviction that used to live on the 500ms idle arm.
-                //
-                // That arm never ran: select! drops and recreates its
-                // un-completed timer futures each iteration, so this
-                // unconditional 100ms sleep restarted the 500ms sleep before
-                // it could fire. #606 fixed the cancel-trigger half of that
-                // starvation; eviction was the other half, and it meant a
-                // daemon that loaded a model on demand never released it
-                // (#644).
-                _ = tokio::time::sleep(Duration::from_millis(100)) => {
-                    // Evict roughly every 60s, and only while idle — unloading
-                    // a model out from under a recording would be worse than
-                    // holding it.
-                    static EVICTION_COUNTER: std::sync::atomic::AtomicU32 =
-                        std::sync::atomic::AtomicU32::new(0);
-                    let count =
-                        EVICTION_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    if count.is_multiple_of(600) && matches!(state, State::Idle) {
-                        if let Some(ref mut mm) = self.model_manager {
-                            mm.evict_idle_models();
-                        }
-                        // A short GPU quarantine has run out: models loaded on
-                        // the CPU because of it load again on the GPU.
-                        if self.gpu_quarantined_at_start
-                            && crate::gpu_quarantine::verdict().allows_gpu()
-                        {
-                            self.gpu_quarantined_at_start = false;
-                            if let Some(ref mut mm) = self.model_manager {
-                                let dropped = mm.drop_loaded_models();
-                                tracing::info!(
-                                    "GPU quarantine is over; {} model(s) reload on the GPU",
-                                    dropped
-                                );
-                            }
-                        }
-                    }
-
+                // A meeting command (file-based IPC) may have landed.
+                _ = triggers.changed() => {
                     self.handle_meeting_triggers().await;
+                }
+
+                _ = soundcheck_poll.tick(), if self.meeting_soundcheck.is_some() => {
+                    self.tick_soundcheck().await;
                 }
 
                 // Process meeting audio chunks

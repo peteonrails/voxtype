@@ -113,6 +113,7 @@ pub mod text;
 pub mod transcribe;
 #[cfg(target_os = "linux")]
 pub mod tray;
+pub mod trigger_watch;
 pub mod tui;
 pub mod vad;
 
