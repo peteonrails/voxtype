@@ -4666,7 +4666,9 @@ pub fn resolve(key: &str, cfg: &Config) -> Option<Json> {
         "meeting.detect.debounce_secs" => json!(cfg.meeting.detect.debounce_secs),
         "meeting.detect.on_call_end" => json!(cfg.meeting.detect.on_call_end),
         "meeting.detect.stop_grace_secs" => json!(cfg.meeting.detect.stop_grace_secs),
-        "meeting.summary.auto" => json!(cfg.meeting.summary.auto),
+        "meeting.summary.auto" => {
+            json!(crate::meeting::assistant::AssistantSettings::from_config(cfg).auto_summary())
+        }
         "meeting.assistant.local_only" => json!(cfg.meeting.assistant.local_only),
         "meeting.assistant.agent" => opt_str(cfg.meeting.assistant.agent.as_ref()),
         "meeting.assistant.timeout_secs" => json!(cfg.meeting.assistant.timeout_secs),
