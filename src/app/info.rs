@@ -64,7 +64,7 @@ fn run_accel(json: bool, config: &Config) -> anyhow::Result<()> {
         println!("  Daemon:   pid {}", pid);
     }
     println!();
-    println!("{}", report.state.explanation());
+    println!("{}", report.explanation());
 
     if !report.evidence.is_empty() {
         println!();

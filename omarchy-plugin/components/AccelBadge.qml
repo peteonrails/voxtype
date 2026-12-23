@@ -28,16 +28,19 @@ Item {
   readonly property bool isGpu: accelState === "gpu"
   readonly property bool isFallback: accelState === "cpu-fallback"
   readonly property bool isCpuOnly: accelState === "cpu-only"
+  readonly property bool isSimdCpu: isCpuOnly && (
+    backend === "neon-i8mm" ||
+    backend === "neon-dotprod" ||
+    backend === "neon" ||
+    backend === "avx512" ||
+    backend === "avx2"
+  )
   readonly property bool known: isGpu || isFallback || isCpuOnly
 
-  // A chip for the two states worth drawing attention to; plain muted text for
-  // the ordinary one.
-  readonly property bool chipped: isGpu || isFallback
+  readonly property bool chipped: isGpu || isFallback || isSimdCpu
 
   readonly property color tint: isFallback ? ShellTheme.Color.urgent : ShellTheme.Color.accent
 
-  // The contract's backend names are lowercase; these are how they are written.
-  // Anything unrecognised is shown as reported rather than dropped.
   function backendLabel(name) {
     var raw = String(name || "")
     if (raw === "") return ""
@@ -45,6 +48,11 @@ Item {
     if (raw === "cuda") return "CUDA"
     if (raw === "migraphx") return "MIGraphX"
     if (raw === "metal") return "Metal"
+    if (raw === "neon-i8mm") return "NEON i8mm"
+    if (raw === "neon-dotprod") return "NEON dotprod"
+    if (raw === "neon") return "NEON"
+    if (raw === "avx512") return "AVX-512"
+    if (raw === "avx2") return "AVX2"
     return raw
   }
 
@@ -54,6 +62,7 @@ Item {
       return backendText === "" ? "GPU" : "GPU · " + backendText
     }
     if (root.isFallback) return "CPU fallback"
+    if (root.isSimdCpu) return "CPU · " + root.backendLabel(root.backend)
     if (root.isCpuOnly) return "CPU"
     return ""
   }
@@ -90,7 +99,7 @@ Item {
     text: root.label
     color: root.isFallback
       ? ShellTheme.Color.urgent
-      : (root.isGpu ? ShellTheme.Color.foreground : Qt.darker(ShellTheme.Color.foreground, 1.5))
+      : ((root.isGpu || root.isSimdCpu) ? ShellTheme.Color.foreground : Qt.darker(ShellTheme.Color.foreground, 1.5))
     font.family: Style.font.family
     font.pixelSize: Style.font.caption
     font.bold: root.isFallback
