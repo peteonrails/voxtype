@@ -1,0 +1,149 @@
+/* Privacy Policy and Terms of Service. Builds on news.css. */
+
+.legal-updated {
+    margin-top: var(--space-md);
+    font-size: 0.875rem;
+    color: var(--color-text-muted);
+}
+
+.legal-switch {
+    margin-top: var(--space-sm);
+    font-size: 0.9375rem;
+}
+
+.legal-switch a {
+    color: var(--color-primary);
+}
+
+.legal-draft {
+    border: 1px solid var(--color-warning);
+    border-radius: var(--radius-md);
+    background: rgba(210, 153, 34, 0.08);
+    padding: var(--space-md) var(--space-lg);
+    margin-bottom: var(--space-xl);
+    color: var(--color-text);
+    font-size: 0.9375rem;
+    line-height: 1.6;
+}
+
+.placeholder {
+    background: rgba(210, 153, 34, 0.18);
+    color: var(--color-warning);
+    border-radius: var(--radius-sm);
+    padding: 0 0.25rem;
+    font-weight: 600;
+}
+
+.legal-toc ol {
+    margin: var(--space-sm) 0 0;
+    padding-left: var(--space-xl);
+    columns: 2;
+    column-gap: var(--space-xl);
+}
+
+.legal-toc li {
+    margin-bottom: var(--space-xs);
+    break-inside: avoid;
+}
+
+.legal-toc a {
+    color: var(--color-primary);
+    text-decoration: none;
+}
+
+.legal-toc a:hover {
+    text-decoration: underline;
+}
+
+.legal-section {
+    scroll-margin-top: 5rem;
+}
+
+.legal-section h2 {
+    margin-bottom: var(--space-md);
+}
+
+.legal-section .article-body h3 {
+    font-size: 1.0625rem;
+    font-weight: 600;
+    color: var(--color-text);
+    margin: var(--space-lg) 0 var(--space-sm);
+}
+
+.legal-section .article-body h3:first-child {
+    margin-top: 0;
+}
+
+.legal-table-wrap {
+    overflow-x: auto;
+    margin: var(--space-md) 0;
+}
+
+.legal-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 0.9375rem;
+}
+
+.legal-table th,
+.legal-table td {
+    text-align: left;
+    vertical-align: top;
+    padding: var(--space-sm) var(--space-md) var(--space-sm) 0;
+    border-bottom: 1px solid var(--color-border);
+}
+
+.legal-table th {
+    color: var(--color-text);
+    font-weight: 600;
+    white-space: nowrap;
+}
+
+.legal-summary li strong {
+    color: var(--color-text);
+}
+
+@media (max-width: 768px) {
+    .legal-toc ol {
+        columns: 1;
+    }
+
+    .legal-table {
+        font-size: 0.875rem;
+    }
+}
+
+/* On phones, each row becomes a block with its column names as labels. */
+@media (max-width: 600px) {
+    .legal-table thead {
+        display: none;
+    }
+
+    .legal-table,
+    .legal-table tbody,
+    .legal-table tr,
+    .legal-table td {
+        display: block;
+        width: 100%;
+    }
+
+    .legal-table tr {
+        padding: var(--space-sm) 0;
+        border-bottom: 1px solid var(--color-border);
+    }
+
+    .legal-table td {
+        border-bottom: none;
+        padding: var(--space-xs) 0;
+    }
+
+    .legal-table td::before {
+        content: attr(data-label);
+        display: block;
+        font-size: 0.75rem;
+        font-weight: 600;
+        text-transform: uppercase;
+        letter-spacing: 0.05em;
+        color: var(--color-text-muted);
+    }
+}
