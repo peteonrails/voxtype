@@ -218,6 +218,7 @@ pub fn feature_compiled(feature: &str) -> bool {
 const ENGINE_CHOICES: &[&str] = crate::config_set::ENGINE_NAMES;
 
 const WHISPER_MODE_CHOICES: &[&str] = &["local", "remote", "cli"];
+const REMOTE_AUDIO_FORMAT_CHOICES: &[&str] = &["wav", "opus"];
 const WHISPER_LANG_CHOICES: &[&str] = &[
     "auto", "en", "fr", "de", "it", "es", "pt", "nl", "pl", "zh", "ja", "ko", "ru", "ar",
 ];
@@ -449,6 +450,26 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         "Engine",
         "Remote model",
         "Model name to request from the remote endpoint (e.g. whisper-1).",
+    )
+    .for_engine("whisper"),
+    spec(
+        "whisper.remote_audio_format",
+        "whisper",
+        "remote_audio_format",
+        closed(REMOTE_AUDIO_FORMAT_CHOICES),
+        "Engine",
+        "Remote audio format",
+        "Audio format uploaded to remote endpoints: wav (default) or opus.",
+    )
+    .for_engine("whisper"),
+    spec(
+        "whisper.remote_opus_bitrate_kbps",
+        "whisper",
+        "remote_opus_bitrate_kbps",
+        KeyType::Int { min: 6, max: 300 },
+        "Engine",
+        "Remote Opus bitrate",
+        "Ogg Opus upload bitrate in kbps when remote_audio_format = opus (default: 32).",
     )
     .for_engine("whisper"),
     // parakeet
@@ -3367,6 +3388,8 @@ pub fn resolve(key: &str, cfg: &Config) -> Option<Json> {
         "whisper.remote_endpoint" => opt_str(cfg.whisper.remote_endpoint.as_ref()),
         "whisper.remote_api_key" => opt_str(cfg.whisper.remote_api_key.as_ref()),
         "whisper.remote_model" => opt_str(cfg.whisper.remote_model.as_ref()),
+        "whisper.remote_audio_format" => json!(cfg.whisper.remote_audio_format),
+        "whisper.remote_opus_bitrate_kbps" => json!(cfg.whisper.remote_opus_bitrate_kbps),
         "whisper.gpu_isolation" => json!(cfg.whisper.gpu_isolation),
         "whisper.on_demand_loading" => json!(cfg.whisper.on_demand_loading),
         "whisper.flash_attention" => json!(cfg.whisper.flash_attention),

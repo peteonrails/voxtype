@@ -1976,9 +1976,15 @@ remote_model = "whisper-1"
 # Request timeout in seconds (increase for large files or slow networks)
 remote_timeout_secs = 30
 
+# Optional: compress uploads as Ogg Opus (only for servers that decode it)
+# remote_audio_format = "opus"
+# remote_opus_bitrate_kbps = 32
+
 # Optional: API key (not needed for whisper.cpp, required for OpenAI)
 # remote_api_key = "your-api-key"
 ```
+
+If your server decodes Ogg Opus, setting `remote_audio_format = "opus"` shrinks 16 kHz mono speech by roughly 8–10x compared with WAV, which is useful on high-latency or low-bandwidth links. Leave it at the default `"wav"` for servers that accept WAV only. The same options are available as `--remote-audio-format` and `--remote-opus-bitrate-kbps`, or as the `VOXTYPE_REMOTE_AUDIO_FORMAT` and `VOXTYPE_REMOTE_OPUS_BITRATE_KBPS` environment variables.
 
 ### Using with Cloud Services (OpenAI, etc.)
 

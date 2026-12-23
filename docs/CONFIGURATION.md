@@ -1462,6 +1462,47 @@ remote_endpoint = "https://api.openai.com"
 remote_api_key = "sk-..."
 ```
 
+### remote_audio_format
+
+**Type:** String
+**Default:** `"wav"`
+**Required:** No
+
+The audio format Voxtype uploads to a remote transcription endpoint. `"wav"` sends uncompressed 16 kHz mono 16-bit PCM WAV, which every OpenAI-compatible endpoint accepts. `"opus"` sends Ogg Opus, which is typically 8–10x smaller for speech, making long recordings much faster over slow or high-latency links.
+
+Only enable `"opus"` for servers that decode Ogg Opus. Some hosted APIs accept WAV only.
+
+Also configurable with `--remote-audio-format <wav|opus>` or `VOXTYPE_REMOTE_AUDIO_FORMAT`.
+
+**Example:**
+```toml
+[whisper]
+mode = "remote"
+remote_endpoint = "http://192.168.1.100:8080"
+remote_audio_format = "opus"
+```
+
+### remote_opus_bitrate_kbps
+
+**Type:** Integer
+**Default:** `32`
+**Required:** No
+
+Ogg Opus bitrate in kilobits per second when `remote_audio_format = "opus"`. Valid values are 6–300. For mono speech, 24–32 kbps is a good size/quality balance; raise it for noisy audio or important names and numbers.
+
+Only used when `remote_audio_format = "opus"`.
+
+Also configurable with `--remote-opus-bitrate-kbps <KBPS>` or `VOXTYPE_REMOTE_OPUS_BITRATE_KBPS`.
+
+**Example:**
+```toml
+[whisper]
+mode = "remote"
+remote_endpoint = "http://192.168.1.100:8080"
+remote_audio_format = "opus"
+remote_opus_bitrate_kbps = 48
+```
+
 ### remote_timeout_secs
 
 **Type:** Integer
@@ -5407,6 +5448,8 @@ Any config file setting can be overridden via environment variable. These are ap
 | `VOXTYPE_ON_DEMAND_LOADING` | bool | `whisper.on_demand_loading` |
 | `VOXTYPE_REMOTE_ENDPOINT` | string | `whisper.remote_endpoint` |
 | `VOXTYPE_WHISPER_API_KEY` | string | `whisper.remote_api_key` |
+| `VOXTYPE_REMOTE_AUDIO_FORMAT` | string (`wav` or `opus`) | `whisper.remote_audio_format` |
+| `VOXTYPE_REMOTE_OPUS_BITRATE_KBPS` | integer (6-300) | `whisper.remote_opus_bitrate_kbps` |
 
 **Streaming recovery:**
 

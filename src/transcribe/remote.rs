@@ -14,8 +14,9 @@
 //! `json` from then on and one segment per chunk, as before.
 
 use super::{TimedSegment, Transcriber};
-use crate::config::{LanguageConfig, WhisperConfig};
+use crate::config::{LanguageConfig, RemoteAudioFormat, WhisperConfig};
 use crate::error::TranscribeError;
+use opus_pure::{Application, OggOpusWriter, OpusEncoder, OpusHead, MAX_PACKET_BYTES};
 use std::io::Cursor;
 use std::sync::Mutex;
 use std::time::Duration;
@@ -40,6 +41,10 @@ pub struct RemoteTranscriber {
     active_vocabulary: Mutex<Vec<String>>,
     /// Send an explicit `language=auto` field instead of omitting it
     send_auto_language: bool,
+    /// Audio format uploaded to the remote endpoint.
+    remote_audio_format: RemoteAudioFormat,
+    /// Ogg Opus bitrate in kbps when remote_audio_format is Opus.
+    remote_opus_bitrate_kbps: u32,
     /// Request timeout
     timeout: Duration,
     /// Whether the server returns segments for `verbose_json`: unknown
@@ -110,10 +115,14 @@ impl RemoteTranscriber {
         }
 
         tracing::info!(
-            "Configured remote transcriber: endpoint={}, model={}, timeout={}s",
+            "Configured remote transcriber: endpoint={}, model={}, timeout={}s, audio_format={}",
             endpoint,
             model,
-            timeout.as_secs()
+            timeout.as_secs(),
+            match config.remote_audio_format {
+                RemoteAudioFormat::Wav => "wav",
+                RemoteAudioFormat::Opus => "opus",
+            }
         );
 
         let initial_prompt = config
@@ -131,6 +140,8 @@ impl RemoteTranscriber {
             initial_prompt,
             active_vocabulary: Mutex::new(Vec::new()),
             send_auto_language: config.remote_send_auto_language,
+            remote_audio_format: config.remote_audio_format,
+            remote_opus_bitrate_kbps: config.remote_opus_bitrate_kbps.clamp(6, 300),
             timeout,
             verbose_json: Mutex::new(None),
         })
@@ -191,14 +202,73 @@ impl RemoteTranscriber {
         Ok(buffer.into_inner())
     }
 
-    /// Build the multipart form body for the API request
-    #[cfg(test)]
-    fn build_multipart_body(&self, wav_data: &[u8]) -> (String, Vec<u8>) {
-        self.build_multipart_body_as(wav_data, "json")
+    /// Encode f32 samples to an Ogg Opus file for servers that decode it.
+    fn encode_opus(&self, samples: &[f32], bitrate_kbps: u32) -> Result<Vec<u8>, TranscribeError> {
+        if samples.is_empty() {
+            return Err(TranscribeError::AudioFormat("Empty audio buffer".into()));
+        }
+
+        let mut encoder =
+            OpusEncoder::new(16_000, 1, Application::Voip).map_err(opus_encode_error)?;
+        encoder.bitrate_bps = (bitrate_kbps as i32) * 1000;
+        let frame_samples = 320; // 20 ms at 16 kHz
+        let head = OpusHead::for_encoder(&encoder, 16_000);
+
+        // Strip the encoder delay and end padding so the container reports the
+        // input audio exactly (RFC 7845 §4.2 and §4.4).
+        let ticks = 48_000 / 16_000;
+        let total = samples.len();
+        let lookahead = (head.pre_skip as usize).div_ceil(ticks);
+        let frames = (total + lookahead).div_ceil(frame_samples);
+        let final_granule = u64::from(head.pre_skip) + (total * ticks) as u64;
+
+        let pcm: Vec<i16> = samples
+            .iter()
+            .map(|&sample| (sample.clamp(-1.0, 1.0) * i16::MAX as f32) as i16)
+            .collect();
+        let mut output = Cursor::new(Vec::new());
+        let mut writer = OggOpusWriter::new(&mut output, head).map_err(opus_encode_error)?;
+        let mut packet = vec![0u8; MAX_PACKET_BYTES];
+        let mut block = vec![0i16; frame_samples];
+
+        for index in 0..frames {
+            let start = (index * frame_samples).min(total);
+            let end = (start + frame_samples).min(total);
+            block[..end - start].copy_from_slice(&pcm[start..end]);
+            block[end - start..].fill(0);
+
+            let size = encoder
+                .encode_s16(&block, frame_samples, &mut packet)
+                .map_err(opus_encode_error)?;
+            if index + 1 == frames {
+                let duration = final_granule - writer.granule() as u64;
+                writer
+                    .write_packet_with_duration(&packet[..size], duration as u32)
+                    .map_err(opus_encode_error)?;
+            } else {
+                writer
+                    .write_packet(&packet[..size])
+                    .map_err(opus_encode_error)?;
+            }
+        }
+        writer.finish().map_err(opus_encode_error)?;
+        Ok(output.into_inner())
     }
 
-    /// The multipart body with the given `response_format`.
-    fn build_multipart_body_as(&self, wav_data: &[u8], format: &str) -> (String, Vec<u8>) {
+    /// Build the multipart form body for the API request
+    #[cfg(test)]
+    fn build_multipart_body(&self, audio_data: &[u8]) -> (String, Vec<u8>) {
+        self.build_multipart_body_as(audio_data, "json", "audio.wav", "audio/wav")
+    }
+
+    /// The multipart body with the given `response_format` and upload metadata.
+    fn build_multipart_body_as(
+        &self,
+        audio_data: &[u8],
+        format: &str,
+        filename: &str,
+        content_type: &str,
+    ) -> (String, Vec<u8>) {
         let boundary = format!(
             "----VoxtypeBoundary{}",
             std::time::SystemTime::now()
@@ -212,10 +282,14 @@ impl RemoteTranscriber {
         // Add file field
         body.extend_from_slice(format!("--{}\r\n", boundary).as_bytes());
         body.extend_from_slice(
-            b"Content-Disposition: form-data; name=\"file\"; filename=\"audio.wav\"\r\n",
+            format!(
+                "Content-Disposition: form-data; name=\"file\"; filename=\"{}\"\r\n",
+                filename
+            )
+            .as_bytes(),
         );
-        body.extend_from_slice(b"Content-Type: audio/wav\r\n\r\n");
-        body.extend_from_slice(wav_data);
+        body.extend_from_slice(format!("Content-Type: {}\r\n\r\n", content_type).as_bytes());
+        body.extend_from_slice(audio_data);
         body.extend_from_slice(b"\r\n");
 
         // Add model field
@@ -267,9 +341,18 @@ impl RemoteTranscriber {
     /// answers are errors; a 4xx answer or a non-JSON body is
     /// [`Reply::Rejected`].
     fn request(&self, samples: &[f32], format: &str) -> Result<Reply, TranscribeError> {
-        let wav_data = self.encode_wav(samples)?;
-        tracing::debug!("Encoded WAV: {} bytes", wav_data.len());
-        let (boundary, body) = self.build_multipart_body_as(&wav_data, format);
+        let (audio_data, filename, content_type, format_name) = match self.remote_audio_format {
+            RemoteAudioFormat::Wav => (self.encode_wav(samples)?, "audio.wav", "audio/wav", "WAV"),
+            RemoteAudioFormat::Opus => (
+                self.encode_opus(samples, self.remote_opus_bitrate_kbps)?,
+                "audio.opus",
+                "audio/ogg",
+                "Ogg Opus",
+            ),
+        };
+        tracing::debug!("Encoded {}: {} bytes", format_name, audio_data.len());
+        let (boundary, body) =
+            self.build_multipart_body_as(&audio_data, format, filename, content_type);
         let url = self.request_url();
 
         let mut request = ureq::post(&url).timeout(self.timeout).set(
@@ -346,6 +429,10 @@ impl RemoteTranscriber {
             *g = Some(supported);
         }
     }
+}
+
+fn opus_encode_error(error: opus_pure::Error) -> TranscribeError {
+    TranscribeError::AudioFormat(format!("Failed to encode Ogg Opus audio: {}", error))
 }
 
 /// The text of a whole chunk as one segment spanning it, the way engines
@@ -544,6 +631,14 @@ mod tests {
     // The listener is loopback-only; release verification runs these tests in
     // the private no-egress NAS container, never against a provider or desktop.
     fn capture_request(endpoint_suffix: &str, translate: bool) -> String {
+        capture_request_with_format(endpoint_suffix, translate, RemoteAudioFormat::Wav)
+    }
+
+    fn capture_request_with_format(
+        endpoint_suffix: &str,
+        translate: bool,
+        audio_format: RemoteAudioFormat,
+    ) -> String {
         use std::io::Write;
         use std::net::TcpListener;
 
@@ -575,6 +670,7 @@ mod tests {
             remote_api_key: Some("fixture-not-a-secret".into()),
             language: LanguageConfig::Single("fr".into()),
             initial_prompt: Some("Technical discussion.".into()),
+            remote_audio_format: audio_format,
             remote_timeout_secs: Some(FIXTURE_TIMEOUT.as_secs()),
             translate,
             ..Default::default()
@@ -596,10 +692,21 @@ mod tests {
             "name=\"language\"\r\n\r\nfr\r\n",
             "Technical discussion.\nVocabulary: Voxtype, PipeWire",
             "name=\"response_format\"\r\n\r\njson\r\n",
-            "filename=\"audio.wav\"",
-            "RIFF",
         ] {
             assert!(request.contains(field), "missing multipart field: {field}");
+        }
+        match audio_format {
+            RemoteAudioFormat::Wav => {
+                assert!(request.contains("filename=\"audio.wav\""));
+                assert!(request.contains("Content-Type: audio/wav"));
+                assert!(request.contains("RIFF"));
+            }
+            RemoteAudioFormat::Opus => {
+                assert!(request.contains("filename=\"audio.opus\""));
+                assert!(request.contains("Content-Type: audio/ogg"));
+                assert!(request.contains("OggS"));
+                assert!(request.contains("OpusHead"));
+            }
         }
         request.lines().next().unwrap().to_string()
     }
@@ -803,6 +910,14 @@ mod tests {
     }
 
     #[test]
+    fn remote_upload_uses_ogg_opus_when_configured() {
+        assert_eq!(
+            capture_request_with_format("", false, RemoteAudioFormat::Opus),
+            "POST /v1/audio/transcriptions HTTP/1.1"
+        );
+    }
+
+    #[test]
     fn endpoint_compatibility_query_stays_after_request_path() {
         assert_eq!(
             capture_request("/api/v1?route=/v1", false),
@@ -922,6 +1037,66 @@ mod tests {
         // Check WAV magic
         assert_eq!(&wav[0..4], b"RIFF");
         assert_eq!(&wav[8..12], b"WAVE");
+    }
+
+    #[test]
+    fn test_encode_opus_basic_and_roundtrips() {
+        let config = WhisperConfig {
+            mode: Some(crate::config::WhisperMode::Remote),
+            remote_endpoint: Some("http://localhost:8080".to_string()),
+            ..Default::default()
+        };
+
+        let transcriber = RemoteTranscriber::new(&config).unwrap();
+        let samples: Vec<f32> = (0..16000)
+            .map(|i| (i as f32 * 440.0 * 2.0 * std::f32::consts::PI / 16000.0).sin() * 0.5)
+            .collect();
+
+        let opus = transcriber.encode_opus(&samples, 32).unwrap();
+        let wav = transcriber.encode_wav(&samples).unwrap();
+        assert_eq!(&opus[..4], b"OggS");
+        assert!(opus.windows(8).any(|window| window == b"OpusHead"));
+        assert!(
+            opus.len() < wav.len() / 2,
+            "expected compressed Opus ({} bytes) to be much smaller than WAV ({} bytes)",
+            opus.len(),
+            wav.len()
+        );
+
+        let mut reader = opus_pure::OggOpusReader::new(std::io::Cursor::new(opus)).unwrap();
+        let head = reader.head().clone();
+        assert_eq!(head.channel_count, 1);
+        assert_eq!(head.input_sample_rate, 16000);
+        let mut decoder = head.decoder(16000).unwrap();
+        let mut trim = opus_pure::Trim::new(&head, 16000, 1).unwrap();
+        let mut block = vec![0.0f32; opus_pure::MAX_PACKET_SAMPLES];
+        let mut decoded = Vec::new();
+        for packet in reader.packets() {
+            let packet = packet.unwrap();
+            let n = decoder
+                .decode(&packet.data, opus_pure::MAX_PACKET_SAMPLES, &mut block)
+                .unwrap();
+            decoded.extend_from_slice(trim.keep(&packet, &block[..n]));
+        }
+        assert_eq!(decoded.len(), samples.len());
+    }
+
+    #[test]
+    fn test_multipart_body_uses_opus_upload_metadata() {
+        let config = WhisperConfig {
+            mode: Some(crate::config::WhisperMode::Remote),
+            remote_endpoint: Some("http://localhost:8080".to_string()),
+            remote_audio_format: RemoteAudioFormat::Opus,
+            ..Default::default()
+        };
+
+        let transcriber = RemoteTranscriber::new(&config).unwrap();
+        let (_, body) =
+            transcriber.build_multipart_body_as(b"oggdata", "json", "audio.opus", "audio/ogg");
+        let body_str = String::from_utf8_lossy(&body);
+        assert!(body_str.contains("filename=\"audio.opus\""));
+        assert!(body_str.contains("Content-Type: audio/ogg\r\n\r\n"));
+        assert!(body_str.contains("oggdata"));
     }
 
     #[test]

@@ -309,6 +309,22 @@ pub(crate) fn apply_cli_overrides(config: &mut config::Config, cli: &Cli) -> Opt
     if let Some(ref key) = cli.remote_api_key {
         config.whisper.remote_api_key = Some(key.clone());
     }
+    if let Some(ref format) = cli.remote_audio_format {
+        config.whisper.remote_audio_format = match format.to_lowercase().as_str() {
+            "wav" => config::RemoteAudioFormat::Wav,
+            "opus" => config::RemoteAudioFormat::Opus,
+            _ => {
+                eprintln!(
+                    "Error: Invalid remote audio format '{}'. Valid options: wav, opus",
+                    format
+                );
+                std::process::exit(1);
+            }
+        };
+    }
+    if let Some(kbps) = cli.remote_opus_bitrate_kbps {
+        config.whisper.remote_opus_bitrate_kbps = kbps.clamp(6, 300);
+    }
 
     // Soniox overrides
     if let Some(ref key) = cli.soniox_api_key {
@@ -580,5 +596,43 @@ fn apply_llm_overrides(config: &mut config::Config, cli: &Cli) {
     }
     if let Some(file) = &cli.summary_openai_api_key_file {
         summary.openai_api_key_file = Some(file.clone());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::Parser;
+
+    #[test]
+    fn remote_upload_flags_override_the_whisper_config() {
+        let cli = Cli::parse_from([
+            "voxtype",
+            "--remote-audio-format",
+            "opus",
+            "--remote-opus-bitrate-kbps",
+            "24",
+        ]);
+        let mut config = config::Config::default();
+        apply_cli_overrides(&mut config, &cli);
+        assert_eq!(
+            config.whisper.remote_audio_format,
+            config::RemoteAudioFormat::Opus
+        );
+        assert_eq!(config.whisper.remote_opus_bitrate_kbps, 24);
+    }
+
+    #[test]
+    fn absent_remote_upload_flags_leave_the_config_alone() {
+        let cli = Cli::parse_from(["voxtype"]);
+        let mut config = config::Config::default();
+        config.whisper.remote_audio_format = config::RemoteAudioFormat::Opus;
+        config.whisper.remote_opus_bitrate_kbps = 48;
+        apply_cli_overrides(&mut config, &cli);
+        assert_eq!(
+            config.whisper.remote_audio_format,
+            config::RemoteAudioFormat::Opus
+        );
+        assert_eq!(config.whisper.remote_opus_bitrate_kbps, 48);
     }
 }

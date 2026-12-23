@@ -53,6 +53,7 @@ libc = "0.2"
 # Audio capture
 cpal = "0.15"
 hound = "3"  # WAV file reading/writing
+opus-pure = "0.2"  # Pure-Rust Ogg Opus encoding for compressed remote uploads
 
 # HTTP client for remote transcription
 ureq = { version = "2", features = ["json"] }
