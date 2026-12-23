@@ -211,6 +211,7 @@ impl StreamingTranscriber for ParakeetStreamingTranscriber {
 
         let task = tokio::task::spawn_blocking(move || -> Result<(), TranscribeError> {
             let mut last_text = String::new();
+            let mut emitted = String::new();
             let segment_id: u64 = 0;
             let runtime = tokio::runtime::Handle::current();
 
@@ -250,8 +251,10 @@ impl StreamingTranscriber for ParakeetStreamingTranscriber {
                     }
                 };
 
-                if text != last_text {
+                if !text.is_empty() && text != last_text {
                     last_text = text.clone();
+                    let text = join_delta_boundary(&emitted, &text);
+                    emitted.push_str(&text);
                     let _ = runtime
                         .block_on(events_tx.send(StreamingEvent::Partial { text, segment_id }));
                 }
@@ -259,12 +262,14 @@ impl StreamingTranscriber for ParakeetStreamingTranscriber {
 
             // Drain any buffered audio with flush() on close.
             // Preserve leading SentencePiece whitespace so the flushed tail
-            // does not fuse onto the preceding partial word (#1187).
+            // does not fuse onto the preceding partial word (#1187), and
+            // insert a space when a chunk/flush boundary meets two ASCII word
+            // characters without whitespace (#905).
             let final_text = match unified.flush() {
-                Ok(t) => t.trim_end().to_string(),
+                Ok(t) => join_delta_boundary(&emitted, t.trim_end()),
                 Err(e) => {
                     tracing::warn!("ParakeetUnified::flush failed: {}", e);
-                    last_text.trim_end().to_string()
+                    String::new()
                 }
             };
 
@@ -295,6 +300,25 @@ impl StreamingTranscriber for ParakeetStreamingTranscriber {
             cancel: cancel_tx,
             task,
         })
+    }
+}
+
+/// Prepend a space when two consecutive streaming deltas meet on ASCII word
+/// characters without intervening whitespace (#905). Uses ASCII-only checks so
+/// CJK ideographs are not split with spaces.
+fn join_delta_boundary(emitted: &str, delta: &str) -> String {
+    if emitted
+        .chars()
+        .last()
+        .is_some_and(|c| c.is_ascii_alphanumeric())
+        && delta
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_alphanumeric())
+    {
+        format!(" {delta}")
+    } else {
+        delta.to_string()
     }
 }
 
@@ -352,5 +376,13 @@ mod tests {
             msg.contains("streaming = false") || msg.contains("voxtype setup model"),
             "error must offer at least one concrete fix: {msg}"
         );
+    }
+
+    #[test]
+    fn join_delta_boundary_separates_adjacent_ascii_words() {
+        assert_eq!(join_delta_boundary("do for", "your country"), " your country");
+        assert_eq!(join_delta_boundary("do for", " your country"), " your country");
+        assert_eq!(join_delta_boundary("", "hello"), "hello");
+        assert_eq!(join_delta_boundary("你好", "世界"), "世界");
     }
 }
