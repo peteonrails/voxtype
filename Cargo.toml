@@ -103,7 +103,7 @@ whisper-rs = { version = "0.16.0", features = ["raw-api"] }
 # Runtime at build time over native-tls (OpenSSL). openssl-sys does not build
 # against OpenSSL 4, which Arch now ships, so take parakeet-rs without its
 # defaults and ask ort for the same features with rustls instead.
-voxasr = { git = "https://github.com/peteonrails/voxasr", rev = "84dddf115c77892ee77e0c29d1f5f0f70899272d", optional = true }
+voxasr = { git = "https://github.com/peteonrails/voxasr", rev = "f8a0ecf7d9df401fac177251d306908f7667e93b", optional = true }
 parakeet-rs = { version = "0.3.5", optional = true, default-features = false, features = ["cpu"] }
 
 # ONNX-based ASR engines (Moonshine, SenseVoice, Paraformer, Dolphin, Omnilingual)
