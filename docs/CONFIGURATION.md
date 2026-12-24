@@ -693,6 +693,21 @@ With `double_tap_latch`, a press shorter than this counts as a tap. Hold the hot
 
 With `double_tap_latch`, how long after a tap a second press latches the recording. A longer window makes the double tap easier to hit, and a single tap takes that long to be discarded.
 
+### cancel_on_other_key
+
+**Type:** Boolean
+**Default:** `false`
+**Required:** No
+
+Cancels the recording when another key goes down within 500 ms of pressing the hotkey. A key pressed later, during a dictation, leaves the recording alone. Useful when the hotkey is a key you also use in shortcuts: with `key = "RIGHTCTRL"`, pressing Right Ctrl+C copies without leaving a recording of whatever you were saying behind.
+
+Modifier keys (Ctrl, Shift, Alt, Super), mouse buttons, `model_modifier` and the `profile_modifiers` keys don't cancel, so they keep working with the hotkey held.
+
+```toml
+[hotkey]
+key = "RIGHTCTRL"
+cancel_on_other_key = true
+```
 ### [hotkey.profile_modifiers]
 
 **Type:** Table (key = modifier name, value = profile name)

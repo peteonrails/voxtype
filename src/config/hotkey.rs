@@ -81,6 +81,11 @@ pub struct HotkeyConfig {
     /// recording on
     #[serde(default = "default_double_tap_window_ms")]
     pub double_tap_window_ms: u32,
+    /// Cancel the recording when another key is pressed while the hotkey is
+    /// held, so a shortcut that shares the hotkey (Right Ctrl+C with
+    /// key = "RIGHTCTRL") doesn't start a dictation. Modifier keys don't count.
+    #[serde(default)]
+    pub cancel_on_other_key: bool,
 }
 
 impl Default for HotkeyConfig {
@@ -97,6 +102,7 @@ impl Default for HotkeyConfig {
             double_tap_latch: false,
             double_tap_max_tap_ms: default_double_tap_max_tap_ms(),
             double_tap_window_ms: default_double_tap_window_ms(),
+            cancel_on_other_key: false,
         }
     }
 }

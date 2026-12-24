@@ -1641,6 +1641,15 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         "Double-tap window",
         "Milliseconds after a tap in which a second press latches the recording.",
     ),
+    spec(
+        "hotkey.cancel_on_other_key",
+        "hotkey",
+        "cancel_on_other_key",
+        KeyType::Bool,
+        "Hotkey",
+        "Cancel on other key",
+        "Cancel the recording when a non-modifier key is pressed while the hotkey is held, so a shortcut like Right Ctrl+C doesn't dictate.",
+    ),
     // -- Audio --------------------------------------------------------------
     spec(
         "audio.device",
@@ -4481,6 +4490,7 @@ pub fn resolve(key: &str, cfg: &Config) -> Option<Json> {
         "hotkey.double_tap_latch" => json!(cfg.hotkey.double_tap_latch),
         "hotkey.double_tap_max_tap_ms" => json!(cfg.hotkey.double_tap_max_tap_ms),
         "hotkey.double_tap_window_ms" => json!(cfg.hotkey.double_tap_window_ms),
+        "hotkey.cancel_on_other_key" => json!(cfg.hotkey.cancel_on_other_key),
 
         "audio.device" => json!(cfg.audio.device),
         "audio.max_duration_secs" => json!(cfg.audio.max_duration_secs),
