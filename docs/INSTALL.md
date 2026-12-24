@@ -427,7 +427,7 @@ A default `cargo build --release` includes the full native `voxasr` GGUF engine 
 | Feature | What it adds |
 |---------|--------------|
 | `osd-gtk4` | GTK4 on-screen visualizer |
-| `osd-native` | wgpu + egui on-screen visualizer |
+| `osd-native` | Lightweight software-rendered Wayland OSD with the Quickshell look (no GPU) |
 | `meetings-gtk4` | GTK4 meetings window (`voxtype-meetings-gtk4`) |
 
 #### Pre-Haswell CPUs

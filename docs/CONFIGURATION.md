@@ -7297,7 +7297,7 @@ the `voxtype-osd` wrapper launches via `[osd] frontend`.
 [osd]
 frontend = "auto"           # Default. Picks the best frontend this system can run.
 # frontend = "gtk4"         # GTK4 + layer-shell (voxtype-osd-gtk4).
-# frontend = "native"       # wgpu/egui-based (voxtype-osd-native).
+# frontend = "native"       # Software-rendered, Quickshell look (voxtype-osd-native).
 # frontend = "quickshell"   # QML/Quickshell launcher (voxtype-osd-quickshell).
 ```
 
@@ -7333,8 +7333,11 @@ symlink is what puts the sidecar on PATH where the QML expects it. Pass
 ### OSD placement and waveform
 
 The placement keys apply to every frontend. The waveform keys and the
-decibel scale below describe the GTK4 and native frontends; Quickshell
-styles draw their own visuals and set their own gain per recipe.
+decibel scale below describe the GTK4 frontend; Quickshell styles draw their
+own visuals and set their own gain per recipe. The native frontend draws the
+Quickshell card, so it uses the recipe scale (see
+[Native OSD](#native-osd)); `waveform_gain` and `peak_decay_db_per_sec` still
+apply to it.
 
 ```toml
 [osd]
@@ -7345,7 +7348,7 @@ top_margin = 0.85            # centered positions: top edge as a fraction
                              # of the output's height (like swayosd)
 waveform_gain = 10.0         # waveform sensitivity, 10 = neutral
 peak_decay_db_per_sec = 6.0  # how fast the level meter's held-peak tick falls
-opacity = 0.95               # GTK4/native card opacity, constant while shown
+opacity = 0.95               # GTK4 card opacity, constant while shown
 ```
 
 The OSD appears on the focused output and is placed using only that output's
@@ -7363,7 +7366,7 @@ or offsets each get the same relative placement.
 - With any position, `margin_px` is the minimum gap to the top and bottom
   edges, so `top_margin` can never push the card off the screen.
 
-The GTK4 and native waveform shows the absolute input level on a fixed decibel scale: the
+The GTK4 waveform shows the absolute input level on a fixed decibel scale: the
 centerline is -48 dBFS (a typical mic's noise floor sits below it, so
 silence is flat) and the card's edge is 0 dBFS, the loudest input the mic
 can produce. Normal speech lands around mid-height, louder speech draws
@@ -7388,8 +7391,40 @@ it rises within about 15 ms of a louder sound and falls back over about
 300 ms. Its held-peak tick marks the loudest recent peak and falls at
 `peak_decay_db_per_sec`.
 
-In the GTK4 and native frontends, `opacity` sets the card's opacity, which
-stays the same for as long as the card is shown.
+In the GTK4 frontend, `opacity` sets the card's opacity, which stays the
+same for as long as the card is shown. The native frontend, like Quickshell,
+ignores it and dims the card slightly between words instead.
+
+### Native OSD
+
+`voxtype-osd-native` draws the Quickshell OSD's card in software into Wayland
+shared memory. It needs no GPU driver, Quickshell or GTK, uses a few percent
+of one CPU core while the card is shown and none at all while it is hidden.
+It reads the same style settings as the Quickshell frontend, within these
+limits:
+
+- It draws the compact card: the microphone, spinner or result icon, the
+  waveform, the level meter with its held-peak tick, the recording clock and
+  countdown, the state-coloured border, glow and halo, the result text, and
+  the `engine · model` chip at the start of a recording.
+- From a style it takes the palette, the frame (`background`, `border`,
+  `glow`, `halo`), the position and margins, and the style's first
+  `waveform` and `meter` layers. Other layouts and layer types are drawn as
+  the default card. Custom QML is never run; a style that has some is drawn
+  with its colours only.
+- Omarchy theme switches apply live, as with Quickshell.
+- Sessions started with `--no-osd` stay hidden.
+
+It needs a compositor with `wlr-layer-shell` (Hyprland, Sway, KDE Plasma,
+niri and most others). It renders at the output's exact scale through
+`wp_fractional_scale_v1` and `wp_viewporter`, so it stays sharp on outputs
+scaled by 1.25, 1.333 or 1.6, and leaves fades to the compositor through
+`wp_alpha_modifier_v1`. Without those protocols it falls back to the nearest
+integer scale and fades in software. Text uses the `sans-serif` font
+fontconfig picks.
+
+`--fps` (or `VOXTYPE_OSD_FPS`) caps the animation rate; the default is 30,
+and `0` follows the display's refresh rate.
 
 ### Quickshell OSD customization
 
@@ -7479,11 +7514,6 @@ without a restart. The GTK4 frontend reads the theme at startup, so it picks
 up a new theme the next time the OSD starts. The meter's green, yellow and
 red zones come from the theme's ANSI colors, read from `color2`, `color3` and
 `color1` or, in current Omarchy themes, from `green`, `yellow` and `red`.
-
-The native frontend renders at the output's exact scale through
-`wp_fractional_scale_v1` and `wp_viewporter`, so it stays sharp on outputs
-scaled by 1.25, 1.333 or 1.6. On compositors without those protocols it falls
-back to the nearest integer scale.
 
 Recipe layer `type` can be `shadow`, `background`, `waveform`, `line`,
 `bars`, `dots`, `pulse`, `ring`, `meter`, `icon`, or `label`. Layer `source` can be `peak`,

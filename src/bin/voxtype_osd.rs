@@ -92,7 +92,7 @@ fn main() -> ExitCode {
              \n\
              If you built from source, enable at least one OSD feature:\n\
                cargo build --release --features osd-gtk4       # GTK4 frontend\n\
-               cargo build --release --features osd-native     # SCTK + wgpu + egui\n\
+               cargo build --release --features osd-native     # software-rendered Wayland\n\
                cargo build --release --bin voxtype-osd-quickshell  # Quickshell launcher\n\
              \n\
              If you installed a package, the OSD binaries may be a separate\n\
