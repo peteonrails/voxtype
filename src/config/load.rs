@@ -264,6 +264,7 @@ pub fn load_config(path: Option<&Path>) -> Result<Config, VoxtypeError> {
     }
     if let Ok(path) = std::env::var("VOXTYPE_STREAMING_PREVIEW_FILE") {
         config.output.streaming_preview_file = Some(path);
+    }
     if let Ok(value) = std::env::var("VOXTYPE_STREAMING_FINAL_PASS") {
         config.output.streaming_final_pass = parse_bool_env(&value);
     }

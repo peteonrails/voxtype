@@ -496,6 +496,8 @@ impl std::fmt::Debug for RemoteTranscriber {
             active_vocabulary,
             send_auto_language,
             path,
+            remote_audio_format,
+            remote_opus_bitrate_kbps,
             timeout,
             verbose_json,
         } = self;
@@ -510,6 +512,8 @@ impl std::fmt::Debug for RemoteTranscriber {
             .field("active_vocabulary", active_vocabulary)
             .field("send_auto_language", send_auto_language)
             .field("path", path)
+            .field("remote_audio_format", remote_audio_format)
+            .field("remote_opus_bitrate_kbps", remote_opus_bitrate_kbps)
             .field("timeout", timeout)
             .field("verbose_json", verbose_json)
             .finish()
@@ -1624,14 +1628,14 @@ mod tests {
             ..Default::default()
         };
 
-        let transcriber = RemoteTranscriber::new(&config).unwrap();
+        let _transcriber = RemoteTranscriber::new(&config).unwrap();
 
         // Create a simple sine wave
         let samples: Vec<f32> = (0..16000)
             .map(|i| (i as f32 * 440.0 * 2.0 * std::f32::consts::PI / 16000.0).sin() * 0.5)
             .collect();
 
-        let wav = transcriber.encode_wav(&samples).unwrap();
+        let wav = encode_wav_s16le(&samples).unwrap();
 
         // WAV header is 44 bytes, then 16000 samples * 2 bytes = 32000 bytes
         assert_eq!(wav.len(), 44 + 32000);
@@ -1655,7 +1659,7 @@ mod tests {
             .collect();
 
         let opus = transcriber.encode_opus(&samples, 32).unwrap();
-        let wav = transcriber.encode_wav(&samples).unwrap();
+        let wav = encode_wav_s16le(&samples).unwrap();
         assert_eq!(&opus[..4], b"OggS");
         assert!(opus.windows(8).any(|window| window == b"OpusHead"));
         assert!(

@@ -341,6 +341,8 @@ impl std::fmt::Debug for WhisperConfig {
             remote_path,
             remote_provider,
             remote_fallback,
+            remote_audio_format,
+            remote_opus_bitrate_kbps,
             remote_timeout_secs,
             remote_send_auto_language,
             whisper_cli_path,
@@ -385,6 +387,8 @@ impl std::fmt::Debug for WhisperConfig {
             .field("remote_path", remote_path)
             .field("remote_provider", remote_provider)
             .field("remote_fallback", remote_fallback)
+            .field("remote_audio_format", remote_audio_format)
+            .field("remote_opus_bitrate_kbps", remote_opus_bitrate_kbps)
             .field("remote_timeout_secs", remote_timeout_secs)
             .field("remote_send_auto_language", remote_send_auto_language)
             .field("whisper_cli_path", whisper_cli_path)

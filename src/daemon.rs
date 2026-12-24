@@ -13827,6 +13827,8 @@ while True:
             assert!(s.state.is_idle());
             assert_eq!(fs::read_to_string(&path).unwrap(), "");
             assert!(daemon.streaming_preview.is_none());
+        }
+
         /// A streaming engine whose batch path fails.
         struct FailingBatch(FakeStreamingTranscriber);
 
