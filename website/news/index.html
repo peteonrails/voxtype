@@ -9,7 +9,7 @@
     <!-- Open Graph / Social Media -->
     <meta property="og:type" content="website">
     <meta property="og:url" content="https://voxtype.io/news/">
-    <meta property="og:title" content="Voxtype v1.4.0-rc1: Native Engine, Local and Cloud Dictation, Voxtype Cloud">
+    <meta property="og:title" content="Voxtype v1.4.0: Native Engine, Local and Cloud Dictation, Voxtype Cloud">
     <meta property="og:description" content="Plain-Rust native speech inference (voxasr) enabled by default across Linux x86_64 and ARM64, Local and Cloud dictation setups, Voxtype Cloud free tier, faster paste defaults, four new providers, and a local OpenAI-compatible STT API.">
     <meta property="og:image" content="https://voxtype.io/images/gpu-isolation.png">
     <meta property="og:image:width" content="1200">
@@ -17,7 +17,7 @@
 
     <!-- Twitter Card -->
     <meta name="twitter:card" content="summary_large_image">
-    <meta name="twitter:title" content="Voxtype v1.4.0-rc1: Native Engine, Local and Cloud Dictation, Voxtype Cloud">
+    <meta name="twitter:title" content="Voxtype v1.4.0: Native Engine, Local and Cloud Dictation, Voxtype Cloud">
     <meta name="twitter:description" content="Plain-Rust native speech inference (voxasr) enabled by default across Linux x86_64 and ARM64, Local and Cloud dictation setups, Voxtype Cloud free tier, faster paste defaults, four new providers, and a local OpenAI-compatible STT API.">
     <meta name="twitter:image" content="https://voxtype.io/images/gpu-isolation.png">
 
@@ -75,15 +75,15 @@
     <main class="news-content">
         <div class="container">
 
-            <article class="news-article" id="v140rc1">
+            <article class="news-article" id="v140">
                 <div class="article-meta">
                     <time datetime="2026-12-23">December 23, 2026</time>
-                    <span class="article-tag">Pre-release</span>
+                    <span class="article-tag">Release</span>
                 </div>
-                <h2>v1.4.0-rc1: Native Engine, Local and Cloud Dictation, Voxtype Cloud</h2>
+                <h2>v1.4.0: Native Engine, Local and Cloud Dictation, Voxtype Cloud</h2>
                 <div class="article-body">
-                    <p>Voxtype 1.4.0-rc1 is out for testing. It ships our own plain-Rust speech inference engine (<a href="https://github.com/peteonrails/voxasr">voxasr</a>) enabled by default, redesigned Local and Cloud dictation setups, the Voxtype Cloud free tier, faster paste defaults, four new speech providers, browser speaker names for meetings, and a local OpenAI-compatible speech-to-text API.</p>
-                    <p>This is a release candidate. Linux x86_64 and aarch64 binaries, DEB/RPM packages, and GPG-signed checksums are attached on <a href="https://github.com/peteonrails/voxtype/releases/tag/v1.4.0-rc1">GitHub Releases</a>. The signed macOS universal DMG will follow once Apple notarization secrets are configured.</p>
+                    <p>Voxtype 1.4.0 is out. It ships our own plain-Rust speech inference engine (<a href="https://github.com/peteonrails/voxasr">voxasr</a>) enabled by default, redesigned Local and Cloud dictation setups, the Voxtype Cloud free tier, faster paste defaults, four new speech providers, browser speaker names for meetings, and a local OpenAI-compatible speech-to-text API.</p>
+                    <p>Linux x86_64 and aarch64 binaries, DEB/RPM packages, and GPG-signed checksums are attached on <a href="https://github.com/peteonrails/voxtype/releases/tag/v1.4.0">GitHub Releases</a>.</p>
 
                     <h3>Native speech engine (voxasr)</h3>
                     <p>Local Whisper, Parakeet (TDT and Ultra), Cohere Transcribe, GigaAM, Nemotron ASR, and SenseVoice GGUF models now run in-process on <a href="https://github.com/peteonrails/voxasr">voxasr</a> by default. No separate GGUF worker process is needed.</p>
@@ -91,7 +91,7 @@
                         <li><strong>Vulkan GPU acceleration</strong> via runtime-loaded <code>libvulkan</code>, with automatic GPU crash quarantine and CPU fallback.</li>
                         <li><strong>Runtime-dispatched SIMD kernels</strong> on x86_64 (AVX-512, AVX2) and ARM64 (NEON, FEAT_DotProd, FEAT_I8MM). On Snapdragon X laptops, Cohere Transcribe runs at 14-15x real-time on Oryon CPU out of the box.</li>
                         <li><strong>Hardware acceleration badge</strong> in the settings panel (<code>GPU · Vulkan</code>, <code>CPU · NEON i8mm</code>, <code>CPU · AVX-512</code>, <code>CPU · AVX2</code>, or <code>CPU fallback</code>) backed by <code>voxtype info accel --json</code>.</li>
-                        <li>Set <code>VOXTYPE_RUNTIME=legacy</code> if you need to compare against the previous runtime during the RC soak.</li>
+                        <li>Set <code>VOXTYPE_RUNTIME=legacy</code> if you need to compare against the previous runtime.</li>
                     </ul>
 
                     <h3>Faster paste defaults</h3>
@@ -147,12 +147,12 @@ voxtype keys status</code></pre>
 
                     <h3>Downloads</h3>
                     <ul>
-                        <li><a href="https://github.com/peteonrails/voxtype/releases/tag/v1.4.0-rc1">v1.4.0-rc1 release page (all 95 signed Linux assets)</a></li>
-                        <li><a href="https://github.com/peteonrails/voxtype/releases/download/v1.4.0-rc1/voxtype_1.4.0-rc1-1_amd64.deb">Debian / Ubuntu (.deb, amd64)</a></li>
-                        <li><a href="https://github.com/peteonrails/voxtype/releases/download/v1.4.0-rc1/voxtype-1.4.0-rc1-1.x86_64.rpm">Fedora / RHEL (.rpm, x86_64)</a></li>
-                        <li><a href="https://github.com/peteonrails/voxtype/releases/download/v1.4.0-rc1/voxtype-1.4.0-rc1-linux-x86_64-vulkan">Linux x86_64 (Vulkan + native engine)</a></li>
-                        <li><a href="https://github.com/peteonrails/voxtype/releases/download/v1.4.0-rc1/voxtype-1.4.0-rc1-linux-aarch64-cpu">Linux aarch64 (ARM64 / Snapdragon X native engine)</a></li>
-                        <li><a href="https://github.com/peteonrails/voxtype/releases/download/v1.4.0-rc1/SHA256SUMS.txt">SHA256SUMS.txt</a> (<a href="https://github.com/peteonrails/voxtype/releases/download/v1.4.0-rc1/SHA256SUMS.txt.asc">GPG signature</a>)</li>
+                        <li><a href="https://github.com/peteonrails/voxtype/releases/tag/v1.4.0">v1.4.0 release page (all signed Linux assets)</a></li>
+                        <li><a href="https://github.com/peteonrails/voxtype/releases/download/v1.4.0/voxtype_1.4.0-1_amd64.deb">Debian / Ubuntu (.deb, amd64)</a></li>
+                        <li><a href="https://github.com/peteonrails/voxtype/releases/download/v1.4.0/voxtype-1.4.0-1.x86_64.rpm">Fedora / RHEL (.rpm, x86_64)</a></li>
+                        <li><a href="https://github.com/peteonrails/voxtype/releases/download/v1.4.0/voxtype-1.4.0-linux-x86_64-vulkan">Linux x86_64 (Vulkan + native engine)</a></li>
+                        <li><a href="https://github.com/peteonrails/voxtype/releases/download/v1.4.0/voxtype-1.4.0-linux-aarch64-cpu">Linux aarch64 (ARM64 / Snapdragon X native engine)</a></li>
+                        <li><a href="https://github.com/peteonrails/voxtype/releases/download/v1.4.0/SHA256SUMS.txt">SHA256SUMS.txt</a> (<a href="https://github.com/peteonrails/voxtype/releases/download/v1.4.0/SHA256SUMS.txt.asc">GPG signature</a>)</li>
                     </ul>
                 </div>
             </article>
