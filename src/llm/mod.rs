@@ -263,6 +263,9 @@ pub struct ChatRequest<'a> {
     pub timeout: Duration,
     /// Stream the answer to `on_text` as it arrives.
     pub stream: bool,
+    /// Sent as `reasoning_effort` when set (OpenAI's reasoning models take
+    /// "none", "minimal", "low", "medium", "high"). Unset sends nothing.
+    pub reasoning_effort: Option<&'a str>,
 }
 
 /// Read a key file. The content never appears in the error.
@@ -336,6 +339,13 @@ pub fn chat(
     let thinking_off = endpoint.provider == Provider::Omarchy;
     if thinking_off {
         body["chat_template_kwargs"] = json!({"enable_thinking": false});
+    }
+    if let Some(effort) = request
+        .reasoning_effort
+        .map(str::trim)
+        .filter(|e| !e.is_empty())
+    {
+        body["reasoning_effort"] = json!(effort);
     }
     match send(endpoint, key.as_deref(), &body, request, on_text) {
         // A runtime that rejects the extra field: once more without it.
@@ -636,6 +646,7 @@ mod tests {
             user: "hello",
             timeout: Duration::from_secs(5),
             stream,
+            reasoning_effort: None,
         }
     }
 
@@ -662,6 +673,32 @@ mod tests {
         assert_eq!(body["messages"][1]["content"], "hello");
         // Only Omarchy gets the thinking switch.
         assert!(body.get("chat_template_kwargs").is_none());
+    }
+
+    #[test]
+    fn reasoning_effort_is_sent_only_when_set() {
+        let server = FakeServer::start(vec![
+            Reply::completion("one"),
+            Reply::completion("two"),
+            Reply::completion("three"),
+        ]);
+        let ep = endpoint(&server, Provider::OpenAi, None);
+        chat(&ep, &request(false), &mut |_| {}).unwrap();
+        let low = ChatRequest {
+            reasoning_effort: Some(" low "),
+            ..request(false)
+        };
+        chat(&ep, &low, &mut |_| {}).unwrap();
+        let blank = ChatRequest {
+            reasoning_effort: Some("  "),
+            ..request(false)
+        };
+        chat(&ep, &blank, &mut |_| {}).unwrap();
+        let reqs = server.requests();
+        let body = |i: usize| -> Value { serde_json::from_str(&reqs[i].body).unwrap() };
+        assert!(body(0).get("reasoning_effort").is_none());
+        assert_eq!(body(1)["reasoning_effort"], "low");
+        assert!(body(2).get("reasoning_effort").is_none());
     }
 
     #[test]
