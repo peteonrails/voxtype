@@ -18,6 +18,17 @@ pub enum WhisperMode {
     Cli,
 }
 
+/// Audio format uploaded to a remote transcription endpoint.
+#[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum RemoteAudioFormat {
+    /// Uncompressed 16 kHz mono 16-bit PCM WAV (default, broadest compatibility).
+    #[default]
+    Wav,
+    /// Compressed Ogg Opus, much smaller over slow links when the server decodes it.
+    Opus,
+}
+
 /// Whisper speech-to-text configuration
 #[derive(Clone, Deserialize, Serialize)]
 pub struct WhisperConfig {
@@ -219,6 +230,14 @@ pub struct WhisperConfig {
     /// API key for remote server (optional, can also use VOXTYPE_WHISPER_API_KEY env var)
     #[serde(default)]
     pub remote_api_key: Option<String>,
+
+    /// Format uploaded to a remote endpoint (default: "wav")
+    #[serde(default)]
+    pub remote_audio_format: RemoteAudioFormat,
+
+    /// Ogg Opus bitrate in kbps when remote_audio_format = "opus" (default: 32)
+    #[serde(default = "default_remote_opus_bitrate_kbps")]
+    pub remote_opus_bitrate_kbps: u32,
 
     /// Timeout for remote requests in seconds (default: 30)
     #[serde(default)]
@@ -436,6 +455,8 @@ impl Default for WhisperConfig {
             remote_endpoint: None,
             remote_model: None,
             remote_api_key: None,
+            remote_audio_format: RemoteAudioFormat::Wav,
+            remote_opus_bitrate_kbps: default_remote_opus_bitrate_kbps(),
             remote_timeout_secs: None,
             remote_send_auto_language: false,
             remote_path: None,
@@ -461,6 +482,10 @@ fn default_context_window_optimization() -> bool {
 
 fn default_max_loaded_models() -> usize {
     2 // Primary model + one secondary
+}
+
+fn default_remote_opus_bitrate_kbps() -> u32 {
+    32
 }
 
 fn default_cold_model_timeout() -> u64 {
@@ -764,5 +789,68 @@ mod tests {
     fn test_config_model_name_whisper() {
         let config = Config::default();
         assert_eq!(config.model_name(), "base.en");
+    }
+
+    #[test]
+    fn remote_audio_format_defaults_to_wav_and_32_kbps() {
+        let config = Config::default();
+        assert_eq!(config.whisper.remote_audio_format, RemoteAudioFormat::Wav);
+        assert_eq!(config.whisper.remote_opus_bitrate_kbps, 32);
+
+        let toml_str = r#"
+            [hotkey]
+            key = "SCROLLLOCK"
+
+            [audio]
+            device = "default"
+            sample_rate = 16000
+            max_duration_secs = 60
+
+            [whisper]
+            mode = "remote"
+            remote_endpoint = "http://localhost:8080"
+
+            [output]
+            mode = "type"
+        "#;
+        let config: Config = toml::from_str(toml_str).unwrap();
+        assert_eq!(config.whisper.remote_audio_format, RemoteAudioFormat::Wav);
+        assert_eq!(config.whisper.remote_opus_bitrate_kbps, 32);
+    }
+
+    #[test]
+    fn remote_audio_format_accepts_opus_and_bitrate() {
+        let toml_str = r#"
+            [hotkey]
+            key = "SCROLLLOCK"
+
+            [audio]
+            device = "default"
+            sample_rate = 16000
+            max_duration_secs = 60
+
+            [whisper]
+            mode = "remote"
+            remote_endpoint = "http://localhost:8080"
+            remote_audio_format = "opus"
+            remote_opus_bitrate_kbps = 24
+
+            [output]
+            mode = "type"
+        "#;
+        let config: Config = toml::from_str(toml_str).unwrap();
+        assert_eq!(config.whisper.remote_audio_format, RemoteAudioFormat::Opus);
+        assert_eq!(config.whisper.remote_opus_bitrate_kbps, 24);
+    }
+
+    #[test]
+    fn remote_audio_format_rejects_unknown_values() {
+        let result: Result<Config, _> = toml::from_str(
+            r#"
+            [whisper]
+            remote_audio_format = "mp3"
+            "#,
+        );
+        assert!(result.is_err());
     }
 }

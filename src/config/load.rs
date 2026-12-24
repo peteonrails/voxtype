@@ -1,7 +1,7 @@
 use super::parse::parse_config_salvaging;
 use super::{
     AssemblyAiConfig, Config, DeepgramConfig, ElevenLabsCommitStrategy, ElevenLabsConfig,
-    ElevenLabsMode, ElevenLabsRegion, OpenVinoConfig, OutputMode, SonioxConfig,
+    ElevenLabsMode, ElevenLabsRegion, OpenVinoConfig, OutputMode, RemoteAudioFormat, SonioxConfig,
     TranscriptionEngine, VoxtypeCloudConfig, XaiConfig,
 };
 use crate::error::VoxtypeError;
@@ -28,6 +28,22 @@ fn parse_driver_order_env(value: &str) -> Result<Vec<super::OutputDriver>, Strin
 /// Only "1" and "true" (case-insensitive) are truthy; everything else is falsy.
 fn parse_bool_env(val: &str) -> bool {
     val == "1" || val.eq_ignore_ascii_case("true")
+}
+
+fn parse_remote_audio_format_env(value: &str) -> Option<RemoteAudioFormat> {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "wav" => Some(RemoteAudioFormat::Wav),
+        "opus" => Some(RemoteAudioFormat::Opus),
+        _ => None,
+    }
+}
+
+fn parse_remote_opus_bitrate_env(value: &str) -> Option<u32> {
+    value
+        .trim()
+        .parse::<u32>()
+        .ok()
+        .map(|kbps| kbps.clamp(6, 300))
 }
 
 /// Top-level tables that voxtype only reads nested elsewhere, as
@@ -578,6 +594,24 @@ pub fn load_config(path: Option<&Path>) -> Result<Config, VoxtypeError> {
     if let Ok(key) = std::env::var("VOXTYPE_WHISPER_API_KEY") {
         config.whisper.remote_api_key = Some(key);
     }
+    if let Ok(format) = std::env::var("VOXTYPE_REMOTE_AUDIO_FORMAT") {
+        match parse_remote_audio_format_env(&format) {
+            Some(format) => config.whisper.remote_audio_format = format,
+            None => tracing::warn!(
+                "VOXTYPE_REMOTE_AUDIO_FORMAT must be wav or opus, ignoring {:?}",
+                format
+            ),
+        }
+    }
+    if let Ok(bitrate) = std::env::var("VOXTYPE_REMOTE_OPUS_BITRATE_KBPS") {
+        match parse_remote_opus_bitrate_env(&bitrate) {
+            Some(kbps) => config.whisper.remote_opus_bitrate_kbps = kbps,
+            None => tracing::warn!(
+                "VOXTYPE_REMOTE_OPUS_BITRATE_KBPS must be a whole number from 6 to 300, ignoring {:?}",
+                bitrate
+            ),
+        }
+    }
 
     // Soniox
     if let Ok(key) = std::env::var("SONIOX_API_KEY") {
@@ -944,6 +978,23 @@ mod tests {
             super::super::schema::misplaced_section_home("whisper"),
             None
         );
+    }
+
+    #[test]
+    fn remote_audio_env_parsers_accept_known_values() {
+        assert_eq!(
+            parse_remote_audio_format_env(" WAV "),
+            Some(RemoteAudioFormat::Wav)
+        );
+        assert_eq!(
+            parse_remote_audio_format_env("Opus"),
+            Some(RemoteAudioFormat::Opus)
+        );
+        assert_eq!(parse_remote_audio_format_env("mp3"), None);
+        assert_eq!(parse_remote_opus_bitrate_env("24"), Some(24));
+        assert_eq!(parse_remote_opus_bitrate_env("2"), Some(6));
+        assert_eq!(parse_remote_opus_bitrate_env("999"), Some(300));
+        assert_eq!(parse_remote_opus_bitrate_env("fast"), None);
     }
 
     #[test]

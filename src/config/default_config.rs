@@ -229,6 +229,13 @@ translate = false
 #
 # File holding only the API key, to keep it out of this file
 # remote_api_key_file = "~/.config/voxtype/keys/my-server"
+# Audio format uploaded to the remote endpoint: "wav" (default) or "opus"
+# Ogg Opus compresses 16 kHz mono speech about 8-10x for slow links, but only
+# enable it for servers that decode Ogg Opus.
+# remote_audio_format = "wav"
+#
+# Ogg Opus bitrate in kbps when remote_audio_format = "opus" (default: 32)
+# remote_opus_bitrate_kbps = 32
 #
 # Timeout for remote requests in seconds (default: 30)
 # remote_timeout_secs = 30

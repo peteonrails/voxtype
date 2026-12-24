@@ -1837,6 +1837,17 @@ remote_api_key = "sk-..."
 A file that holds only the API key, so the key stays out of config.toml. A leading `~/` is expanded and surrounding whitespace is ignored. A missing or empty file is a configuration error.
 
 Without `remote_provider`, the order is `remote_api_key`, then `VOXTYPE_WHISPER_API_KEY`, then this file. With a preset, the provider's environment variables come before this file; see [remote_provider](#remote_provider).
+### remote_audio_format
+
+**Type:** String
+**Default:** `"wav"`
+**Required:** No
+
+The audio format Voxtype uploads to a remote transcription endpoint. `"wav"` sends uncompressed 16 kHz mono 16-bit PCM WAV, which every OpenAI-compatible endpoint accepts. `"opus"` sends Ogg Opus, which is typically 8–10x smaller for speech, making long recordings much faster over slow or high-latency links.
+
+Only enable `"opus"` for servers that decode Ogg Opus. Some hosted APIs accept WAV only.
+
+Also configurable with `--remote-audio-format <wav|opus>` or `VOXTYPE_REMOTE_AUDIO_FORMAT`.
 
 **Example:**
 ```toml
@@ -1852,6 +1863,30 @@ voxtype --remote-api-key-file ~/.config/voxtype/keys/my-server daemon
 ```
 
 **Environment variable:** `VOXTYPE_REMOTE_API_KEY_FILE`
+remote_endpoint = "http://192.168.1.100:8080"
+remote_audio_format = "opus"
+```
+
+### remote_opus_bitrate_kbps
+
+**Type:** Integer
+**Default:** `32`
+**Required:** No
+
+Ogg Opus bitrate in kilobits per second when `remote_audio_format = "opus"`. Valid values are 6–300. For mono speech, 24–32 kbps is a good size/quality balance; raise it for noisy audio or important names and numbers.
+
+Only used when `remote_audio_format = "opus"`.
+
+Also configurable with `--remote-opus-bitrate-kbps <KBPS>` or `VOXTYPE_REMOTE_OPUS_BITRATE_KBPS`.
+
+**Example:**
+```toml
+[whisper]
+mode = "remote"
+remote_endpoint = "http://192.168.1.100:8080"
+remote_audio_format = "opus"
+remote_opus_bitrate_kbps = 48
+```
 
 ### remote_timeout_secs
 
@@ -6667,6 +6702,8 @@ Any config file setting can be overridden via environment variable. These are ap
 | `VOXTYPE_ASSEMBLYAI_STT_PROMPT` | string | `assemblyai.stt_prompt` |
 | `VOXTYPE_ASSEMBLYAI_LLM_INSTRUCTION` | string | `assemblyai.llm_instruction` |
 | `VOXTYPE_ASSEMBLYAI_REWRITE_MODE` | string | `assemblyai.rewrite_mode` |
+| `VOXTYPE_REMOTE_AUDIO_FORMAT` | string (`wav` or `opus`) | `whisper.remote_audio_format` |
+| `VOXTYPE_REMOTE_OPUS_BITRATE_KBPS` | integer (6-300) | `whisper.remote_opus_bitrate_kbps` |
 
 **Streaming recovery:**
 
