@@ -439,12 +439,16 @@ impl TextProcessor {
         let mut result = text.to_string();
 
         // Order matters: longer phrases first to avoid partial matches
-        // Using word boundaries to avoid replacing parts of words
+        // Using word boundaries to avoid replacing parts of words.
+        // Spoken clause/terminal punctuation carries a private-use sentinel
+        // so we can strip surrounding commas/periods Whisper added around
+        // the spoken word ("Hello, period, period, period, lol." ->
+        // "Hello... lol.") without touching ordinary engine punctuation (#1138).
         let punctuation_map: &[(&str, &str)] = &[
             // Multi-word phrases first
-            ("question mark", "?"),
-            ("exclamation mark", "!"),
-            ("exclamation point", "!"),
+            ("question mark", "\u{e009}?"),
+            ("exclamation mark", "\u{e009}!"),
+            ("exclamation point", "\u{e009}!"),
             ("open parenthesis", ATTACH_OPEN_PAREN),
             ("close parenthesis", ATTACH_CLOSE_PAREN),
             ("open paren", ATTACH_OPEN_PAREN),
@@ -465,10 +469,10 @@ impl TextProcessor {
             ("new paragraph", "\n\n"),
             ("new line", "\n"),
             // Single words
-            ("period", "."),
-            ("comma", ","),
-            ("colon", ":"),
-            ("semicolon", ";"),
+            ("period", "\u{e009}."),
+            ("comma", "\u{e009},"),
+            ("colon", "\u{e009}:"),
+            ("semicolon", "\u{e009};"),
             ("dash", "-"),
             ("hyphen", "-"),
             ("underscore", "_"),
@@ -490,6 +494,9 @@ impl TextProcessor {
         for (phrase, symbol) in punctuation_map {
             result = replace_phrase_case_insensitive(&result, phrase, symbol);
         }
+
+        // Strip Whisper-inserted commas/periods wrapped around spoken punctuation (#1138).
+        result = clean_spoken_punctuation_surroundings(&result, self.tight_punctuation);
 
         // Clean up spacing around punctuation
         result = clean_punctuation_spacing(&result, self.tight_punctuation);
@@ -896,6 +903,56 @@ fn glue_attached_symbols(text: &str) -> String {
         result = result.replace(&s, "");
     }
     result
+}
+
+/// Remove Whisper-inserted commas and trailing periods around spoken
+/// punctuation marks tagged with `\u{e009}` (#1138).
+fn clean_spoken_punctuation_surroundings(text: &str, tight: &[char]) -> String {
+    const SPOKEN_MARK: char = '\u{e009}';
+    if !text.contains(SPOKEN_MARK) {
+        return text.to_string();
+    }
+
+    let chars: Vec<char> = text.chars().collect();
+    let mut out: Vec<char> = Vec::with_capacity(chars.len());
+    let mut i = 0;
+
+    while i < chars.len() {
+        if chars[i] == SPOKEN_MARK && i + 1 < chars.len() {
+            let punct = chars[i + 1];
+            // Trim Whisper-inserted spaces and commas immediately before a
+            // spoken punctuation mark (e.g. "Hello, period" -> "Hello.").
+            if tight.contains(&punct) {
+                while let Some(&last) = out.last() {
+                    if last == ' ' || last == ',' || last == ';' || last == ':' {
+                        out.pop();
+                    } else {
+                        break;
+                    }
+                }
+            }
+            out.push(punct);
+            i += 2;
+
+            // Drop a Whisper-inserted trailing comma right after spoken
+            // punctuation (e.g. "period, lol" -> ". lol"), and drop a
+            // redundant Whisper trailing period right after spoken terminal
+            // punctuation (e.g. "question mark." -> "?", "period." -> ".").
+            // Adjacent spoken punctuation starts with SPOKEN_MARK so it is
+            // preserved ("period, period, period" -> "...").
+            if i < chars.len() {
+                let next = chars[i];
+                if next == ',' || (matches!(punct, '.' | '?' | '!') && next == '.') {
+                    i += 1;
+                }
+            }
+        } else {
+            out.push(chars[i]);
+            i += 1;
+        }
+    }
+
+    out.into_iter().collect()
 }
 
 /// Clean up spacing around punctuation marks
@@ -2129,5 +2186,26 @@ mod tests {
         ] {
             assert_eq!(processor.process(s), s);
         }
+    }
+
+    #[test]
+    fn spoken_punctuation_drops_whisper_commas_and_duplicate_periods() {
+        let config = make_config(true, &[]);
+        let processor = TextProcessor::new(&config);
+
+        assert_eq!(
+            processor.process("Hello, period, period, period, lol."),
+            "Hello... lol."
+        );
+        assert_eq!(
+            processor.process("Hello, comma, world, period."),
+            "Hello, world."
+        );
+        assert_eq!(
+            processor.process("Are you coming, question mark."),
+            "Are you coming?"
+        );
+        // Ordinary punctuation without spoken words stays intact.
+        assert_eq!(processor.process("Wait... really?"), "Wait... really?");
     }
 }
