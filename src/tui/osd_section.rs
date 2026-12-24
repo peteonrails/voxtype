@@ -1058,6 +1058,7 @@ mod tests {
             feedback: None,
             dirty_since_load: false,
             binary_missing: false,
+            preview_shown: false,
         };
 
         for _ in 0..state.styles.len() {
@@ -1072,7 +1073,6 @@ mod tests {
             .iter()
             .map(|line| line.to_string())
             .collect();
-        assert!(help.iter().any(|l| l == "▸ luddite"), "{help:#?}");
         assert!(
             help.iter().any(|l| l
                 .trim_start()

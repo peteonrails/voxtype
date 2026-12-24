@@ -3169,7 +3169,7 @@ impl Daemon {
             let recover = self.streaming_recovery_enabled()
                 && !samples.is_empty()
                 && (failure.is_some()
-                    || (buffered.trim().is_empty() && self.empty_stream_has_speech(&samples)));
+                    || (held.trim().is_empty() && self.empty_stream_has_speech(&samples)));
             if recover {
                 *streaming_session = None;
                 *streaming_chain = None;
