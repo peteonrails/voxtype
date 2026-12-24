@@ -2315,7 +2315,7 @@ leave `remote_path` unset. For one run, `--remote-path /inference` or
 don't put the path in both. Without `remote_path`, an endpoint that already
 ends in `/v1` is fine: voxtype doesn't add a second `/v1`.
 
-### "<Provider> needs an API key" with `remote_provider` set
+### "`<Provider>` needs an API key" with `remote_provider` set
 
 A provider preset found no key in any of the places it looks. Put the key
 in `~/.config/voxtype/keys/<provider>` (for example
@@ -2347,7 +2347,7 @@ name explicitly must exist.
 `mistral`. To use any other service, unset `remote_provider` and set
 `remote_endpoint` and `remote_model` instead.
 
-### "<Provider> has no translation endpoint"
+### "`<Provider>` has no translation endpoint"
 
 `translate = true` with the `openai` or `mistral` preset. OpenAI retires
 its translation endpoint on 2027-02-26 and `gpt-transcribe` can't
