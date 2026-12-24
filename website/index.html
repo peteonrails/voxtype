@@ -320,6 +320,16 @@
             <p class="section-subtitle">Recent releases and what they bring</p>
 
             <div class="news-preview-grid">
+                <a href="news/#v140" class="news-preview-card">
+                    <div class="news-preview-meta">
+                        <time datetime="2026-12-23">December 23, 2026</time>
+                        <span class="news-preview-tag">Release</span>
+                    </div>
+                    <h3>v1.4.0: Native Engine, Snapdragon X Acceleration, Voxtype Cloud</h3>
+                    <p>Plain-Rust speech inference (voxasr) runs in-process by default with Vulkan GPU, AVX-512/AVX2, and Snapdragon X NEON i8mm acceleration out of the box. Adds Local and Cloud setups, the Voxtype Cloud free tier (160 min/month), 20ms paste defaults, four new providers, and a local STT API.</p>
+                    <span class="news-preview-link">Read more &rarr;</span>
+                </a>
+
                 <a href="news/#v132" class="news-preview-card">
                     <div class="news-preview-meta">
                         <time datetime="2026-11-27">November 27, 2026</time>
@@ -347,16 +357,6 @@
                     </div>
                     <h3>v1.3.0: Meetings, Failure Notifications and voxtype doctor</h3>
                     <p>A meeting streams its transcript to a live view as it records, keeps speaker echo out of your lines, and ends with a summary, action items and notes you can share. Failures that only reached the log now show a notification that names the fix, and voxtype doctor checks the whole setup.</p>
-                    <span class="news-preview-link">Read more &rarr;</span>
-                </a>
-
-                <a href="news/#v122" class="news-preview-card">
-                    <div class="news-preview-meta">
-                        <time datetime="2026-11-14">November 14, 2026</time>
-                        <span class="news-preview-tag">Release</span>
-                    </div>
-                    <h3>v1.2.2: OSD Selection, Settings, and Output Fixes</h3>
-                    <p>The OSD chooses an available frontend, Settings validates engine and model changes together, and a closed output-helper pipe no longer terminates the daemon. This release also fixes text cleanup, adds a setup skill for coding agents, and updates Debian and RPM source packaging.</p>
                     <span class="news-preview-link">Read more &rarr;</span>
                 </a>
 
@@ -1021,11 +1021,11 @@ sudo pacman -S wtype wl-clipboard libnotify gtk4-layer-shell</code></pre>
                     <div class="code-block">
                         <div class="code-header">
                             <span>Install .deb package</span>
-                            <button class="copy-btn" data-copy="sudo apt install ./voxtype_1.3.2-1_amd64.deb">Copy</button>
+                            <button class="copy-btn" data-copy="sudo apt install ./voxtype_1.4.0-1_amd64.deb">Copy</button>
                         </div>
                         <pre><code><span class="comment"># Download and install</span>
-wget https://github.com/peteonrails/voxtype/releases/download/v1.3.2/voxtype_1.3.2-1_amd64.deb
-sudo apt install ./voxtype_1.3.2-1_amd64.deb
+wget https://github.com/peteonrails/voxtype/releases/download/v1.4.0/voxtype_1.4.0-1_amd64.deb
+sudo apt install ./voxtype_1.4.0-1_amd64.deb
 
 <span class="comment"># Recommended optional dependencies</span>
 sudo apt install wtype wl-clipboard libnotify-bin pipewire-alsa playerctl</code></pre>
@@ -1038,11 +1038,11 @@ sudo apt install wtype wl-clipboard libnotify-bin pipewire-alsa playerctl</code>
                     <div class="code-block">
                         <div class="code-header">
                             <span>Install RPM package</span>
-                            <button class="copy-btn" data-copy="sudo dnf install ./voxtype-1.3.2-1.x86_64.rpm">Copy</button>
+                            <button class="copy-btn" data-copy="sudo dnf install ./voxtype-1.4.0-1.x86_64.rpm">Copy</button>
                         </div>
                         <pre><code><span class="comment"># Download and install</span>
-wget https://github.com/peteonrails/voxtype/releases/download/v1.3.2/voxtype-1.3.2-1.x86_64.rpm
-sudo dnf install ./voxtype-1.3.2-1.x86_64.rpm
+wget https://github.com/peteonrails/voxtype/releases/download/v1.4.0/voxtype-1.4.0-1.x86_64.rpm
+sudo dnf install ./voxtype-1.4.0-1.x86_64.rpm
 
 <span class="comment"># Recommended optional dependencies</span>
 sudo dnf install wtype wl-clipboard libnotify pipewire-alsa playerctl</code></pre>
@@ -1067,27 +1067,27 @@ voxtype configure</code></pre>
                 </div>
 
                 <div id="nixos" class="tab-content">
-                    <p class="install-note">NixOS users get a flake with packages for every binary variant. Pulls prebuilt ONNX Runtime; CPU-only variant builds entirely from source.</p>
+                    <p class="install-note">NixOS users get a flake with the native voxasr engine and Vulkan runtime loading built in. CPU-only and Vulkan variants build from source.</p>
                     <div class="code-block">
                         <div class="code-header">
                             <span>Install via flake</span>
-                            <button class="copy-btn" data-copy="nix profile install github:peteonrails/voxtype/v1.3.2#vulkan">Copy</button>
+                            <button class="copy-btn" data-copy="nix profile install github:peteonrails/voxtype/v1.4.0#vulkan">Copy</button>
                         </div>
                         <pre><code><span class="comment"># Imperative install</span>
-nix profile install github:peteonrails/voxtype/v1.3.2#vulkan
+nix profile install github:peteonrails/voxtype/v1.4.0#vulkan
 
-<span class="comment"># Available outputs: default, vulkan, cuda, rocm, osdGtk4, osdNative</span>
-nix build github:peteonrails/voxtype/v1.3.2#osdGtk4
+<span class="comment"># Available outputs: default, vulkan, rocm, onnx, onnx-cuda, onnx-migraphx, osd-gtk4, meetings-gtk4</span>
+nix build github:peteonrails/voxtype/v1.4.0#meetings-gtk4
 
 <span class="comment"># Or pin in your flake inputs</span>
-inputs.voxtype.url = "github:peteonrails/voxtype/v1.3.2";</code></pre>
+inputs.voxtype.url = "github:peteonrails/voxtype/v1.4.0";</code></pre>
                     </div>
                     <p class="install-note" style="margin-top: 1rem;"><strong>Next:</strong> <a href="#quick-start">First-run setup</a> below.</p>
                 </div>
 
                 <div id="appimage" class="tab-content">
-                    <p class="install-note">AppImages are not published for v1.3.2. Choose a Linux binary for your architecture and acceleration variant from the <a href="https://github.com/peteonrails/voxtype/releases/tag/v1.3.2">v1.3.2 release assets</a>, or use a package above.</p>
-                    <p class="install-note">A manual installation needs the matching GGUF worker and any provider libraries alongside the selected binary. Use a package above if you do not want to assemble that layout manually. Do not install the daemon binary alone.</p>
+                    <p class="install-note">AppImages are not published for v1.4.0. Choose a Linux binary for your architecture and acceleration variant from the <a href="https://github.com/peteonrails/voxtype/releases/tag/v1.4.0">v1.4.0 release assets</a> (including <code>aarch64-cpu</code> for Snapdragon X and ARM64), or use a package above.</p>
+                    <p class="install-note">Local GGUF models run in-process via <code>voxasr</code> by default; no separate GGUF worker is needed unless you opt into <code>VOXTYPE_RUNTIME=legacy</code>.</p>
                     <p class="install-note" style="margin-top: 1rem;"><strong>Next:</strong> <a href="#quick-start">First-run setup</a> below.</p>
                 </div>
 
@@ -1342,6 +1342,8 @@ systemctl --user status voxtype</code></pre>
                     <div class="footer-column">
                         <h4>Legal</h4>
                         <a href="https://github.com/peteonrails/voxtype/blob/main/LICENSE">MIT License</a>
+                        <a href="privacy/">Privacy Policy</a>
+                        <a href="terms/">Terms of Service</a>
                     </div>
                 </div>
             </div>

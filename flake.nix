@@ -50,11 +50,11 @@
             "openvino-genai-0.11.0" = "sha256-nQWeHNdLlRk+owh3B6VpArAG2dr66HeBI2RHfDhyvvU=";
             "openvino-genai-sys-0.11.0" = "sha256-nQWeHNdLlRk+owh3B6VpArAG2dr66HeBI2RHfDhyvvU=";
             "openvino-sys-0.11.0" = "sha256-nQWeHNdLlRk+owh3B6VpArAG2dr66HeBI2RHfDhyvvU=";
-            "voxasr-0.1.0" = "sha256-3T7+EptvMlX5/xK6HzvGmLF96sxs7/PdGNeRMR5c5EI=";
-            "voxasr-arm-0.1.0" = "sha256-3T7+EptvMlX5/xK6HzvGmLF96sxs7/PdGNeRMR5c5EI=";
-            "voxasr-core-0.1.0" = "sha256-3T7+EptvMlX5/xK6HzvGmLF96sxs7/PdGNeRMR5c5EI=";
-            "voxasr-vk-0.1.0" = "sha256-3T7+EptvMlX5/xK6HzvGmLF96sxs7/PdGNeRMR5c5EI=";
-            "voxasr-x86-0.1.0" = "sha256-3T7+EptvMlX5/xK6HzvGmLF96sxs7/PdGNeRMR5c5EI=";
+            "voxasr-0.1.0" = "sha256-VChLGmi/wwT/PnarfQJ6PdevWJpxW4d1I50O4QVY/HI=";
+            "voxasr-arm-0.1.0" = "sha256-VChLGmi/wwT/PnarfQJ6PdevWJpxW4d1I50O4QVY/HI=";
+            "voxasr-core-0.1.0" = "sha256-VChLGmi/wwT/PnarfQJ6PdevWJpxW4d1I50O4QVY/HI=";
+            "voxasr-vk-0.1.0" = "sha256-VChLGmi/wwT/PnarfQJ6PdevWJpxW4d1I50O4QVY/HI=";
+            "voxasr-x86-0.1.0" = "sha256-VChLGmi/wwT/PnarfQJ6PdevWJpxW4d1I50O4QVY/HI=";
           };
         };
 
@@ -97,9 +97,8 @@
 
         version = (builtins.fromTOML (builtins.readFile ./Cargo.toml)).package.version;
 
-        # Every release binary compiles the GGUF client. The features gate
-        # client code only; transcribe.cpp itself lives in voxtype-gguf-worker.
-        ggufClientFeatures = [ "gguf" "cohere-gguf" "parakeet-gguf" ];
+        # Every release binary compiles the native engine and GGUF client.
+        ggufClientFeatures = [ "native-engine" "gguf" "cohere-gguf" "parakeet-gguf" ];
 
         # ONNX engine feature sets
         # All ONNX engines: Parakeet, Moonshine, SenseVoice, Paraformer, Dolphin, Omnilingual
@@ -141,6 +140,11 @@
           --prefix PATH : ${pkgs.lib.makeBinPath runtimeDeps} \
           --suffix PATH : ${pkgs.lib.makeBinPath (meetingRuntimeDeps ++ baseRuntimeDeps)}'';
 
+        # voxasr-vk dlopens libvulkan.so.1 at runtime; suffixing vulkan-loader
+        # keeps /run/opengl-driver/lib ahead of it for host GPU ICDs on NixOS.
+        vulkanLoaderArgs = pkgs.lib.optionalString pkgs.stdenv.isLinux ''
+          --suffix LD_LIBRARY_PATH : "${pkgs.vulkan-loader}/lib"'';
+
         # Wrap a package with runtime dependencies
         wrapVoxtype = pkg: pkgs.symlinkJoin {
           name = "${pkg.pname or "voxtype"}-wrapped-${pkg.version}";
@@ -148,7 +152,8 @@
           buildInputs = [ pkgs.makeWrapper ];
           postBuild = ''
             wrapProgram $out/bin/voxtype \
-              ${runtimePathArgs}
+              ${runtimePathArgs} \
+              ${vulkanLoaderArgs}
           '';
           inherit (pkg) meta;
         };
@@ -163,6 +168,7 @@
           postBuild = ''
             wrapProgram $out/bin/voxtype \
               ${runtimePathArgs} \
+              ${vulkanLoaderArgs} \
               --set ORT_DYLIB_PATH "${onnxruntime}/lib/libonnxruntime.${libExt}" \
               --prefix LD_LIBRARY_PATH : "${onnxruntime}/lib" \
               ${extraWrapperArgs}

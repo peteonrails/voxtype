@@ -3108,8 +3108,8 @@ tied to, and troubleshooting.
 | `upload_format` | String | `opus` | `opus` (Ogg-Opus through ffmpeg, about a tenth the size; WAV is sent when ffmpeg is missing) or `wav`. |
 | `timeout_secs` | Integer | `180` | Seconds to wait for one request (5 to 600). The default is longer than the service takes to finish or refuse a request. Also `VOXTYPE_CLOUD_TIMEOUT_SECS` and `--voxtype-cloud-timeout-secs`. |
 
-Every option can be set with `voxtype config set voxtype-cloud.<option>
-<value>`. `VOXTYPE_CLOUD_ENDPOINT`, `VOXTYPE_CLOUD_MODEL` and
+Every option can be set with `voxtype config set voxtype-cloud.<option> <value>`.
+`VOXTYPE_CLOUD_ENDPOINT`, `VOXTYPE_CLOUD_MODEL` and
 `VOXTYPE_CLOUD_LANGUAGE` override `endpoint`, `model` and `language` for
 one run, for example `VOXTYPE_CLOUD_MODEL=gigaam-v4 voxtype transcribe
 note.wav`. The license key can also come from `VOXTYPE_CLOUD_LICENSE_KEY` or
@@ -6386,8 +6386,8 @@ request at once. Also `VOXTYPE_API_MAX_QUEUED_REQUESTS` and
 **Type:** String (a path; `~/` is expanded)
 **Default:** unset
 
-File holding the bearer key clients must send as `Authorization: Bearer
-<key>` on every request except `GET /healthz`. Also `VOXTYPE_API_KEY_FILE`
+File holding the bearer key clients must send as `Authorization: Bearer <key>`
+on every request except `GET /healthz`. Also `VOXTYPE_API_KEY_FILE`
 and `--api-key-file`.
 
 The key comes from the first of these that is set, and with none of them

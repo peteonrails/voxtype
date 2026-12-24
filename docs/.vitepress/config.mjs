@@ -26,7 +26,7 @@ export default defineConfig({
     search: { provider: "local" },
 
     editLink: {
-      pattern: "https://github.com/peteonrails/voxtype/edit/master/docs/:path",
+      pattern: "https://github.com/peteonrails/voxtype/edit/main/docs/:path",
     },
 
     footer: {
@@ -59,11 +59,24 @@ export default defineConfig({
           ],
         },
         {
+          text: "Cloud & Providers",
+          items: [
+            { text: "Voxtype Cloud", link: "/VOXTYPE_CLOUD" },
+            { text: "Soniox", link: "/SONIOX" },
+            { text: "Deepgram", link: "/DEEPGRAM" },
+            { text: "xAI", link: "/XAI" },
+          ],
+        },
+        {
           text: "Guides",
           items: [
             { text: "Model Selection", link: "/MODEL_SELECTION_GUIDE" },
+            { text: "Meeting Mode", link: "/MEETING_MODE" },
+            { text: "Integrations", link: "/INTEGRATIONS" },
             { text: "Waybar Integration", link: "/WAYBAR" },
             { text: "Parakeet ASR", link: "/PARAKEET" },
+            { text: "Moonshine ASR", link: "/MOONSHINE" },
+            { text: "macOS Install", link: "/INSTALL_MACOS" },
             { text: "CI Setup", link: "/CI-SETUP" },
           ],
         },

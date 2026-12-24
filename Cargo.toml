@@ -3,7 +3,7 @@ members = ["xtask", "crates/gguf-worker"]
 
 [package]
 name = "voxtype"
-version = "1.4.0-rc1"
+version = "1.4.0"
 edition = "2021"
 authors = ["Peter Jackson", "Jean-Paul van Tillo", "Máté Rémiás", "Rob Zolkos", "Dan Heuckeroth", "Igor Warzocha", "Julian Kaiser", "Kevin Miller", "konnsim", "reisset", "Zubair", "Loki Coyote", "Umesh", "Barrett Ruth", "André Silva", "Chmouel Boudjnah", "Christopher Albert", "Phuoc Thinh Vu", "Alexander Bosu-Kellett", "ayoahha", "Toizi", "kakapt", "Rinor Maloku", "Sami Jawhar", "jan Lemata", "Kai Stark", "graysky"]
 description = "Push-to-talk voice-to-text for Wayland"
@@ -104,7 +104,7 @@ whisper-rs = { version = "0.16.0", features = ["raw-api"] }
 # Runtime at build time over native-tls (OpenSSL). openssl-sys does not build
 # against OpenSSL 4, which Arch now ships, so take parakeet-rs without its
 # defaults and ask ort for the same features with rustls instead.
-voxasr = { git = "https://github.com/peteonrails/voxasr", rev = "84dddf115c77892ee77e0c29d1f5f0f70899272d", optional = true }
+voxasr = { git = "https://github.com/peteonrails/voxasr", rev = "f8a0ecf7d9df401fac177251d306908f7667e93b", optional = true }
 parakeet-rs = { version = "0.3.5", optional = true, default-features = false, features = ["cpu"] }
 
 # ONNX-based ASR engines (Moonshine, SenseVoice, Paraformer, Dolphin, Omnilingual)

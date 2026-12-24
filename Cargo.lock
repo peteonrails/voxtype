@@ -6343,7 +6343,7 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 [[package]]
 name = "voxasr"
 version = "0.1.0"
-source = "git+https://github.com/peteonrails/voxasr?rev=84dddf115c77892ee77e0c29d1f5f0f70899272d#84dddf115c77892ee77e0c29d1f5f0f70899272d"
+source = "git+https://github.com/peteonrails/voxasr?rev=f8a0ecf7d9df401fac177251d306908f7667e93b#f8a0ecf7d9df401fac177251d306908f7667e93b"
 dependencies = [
  "voxasr-arm",
  "voxasr-core",
@@ -6354,7 +6354,7 @@ dependencies = [
 [[package]]
 name = "voxasr-arm"
 version = "0.1.0"
-source = "git+https://github.com/peteonrails/voxasr?rev=84dddf115c77892ee77e0c29d1f5f0f70899272d#84dddf115c77892ee77e0c29d1f5f0f70899272d"
+source = "git+https://github.com/peteonrails/voxasr?rev=f8a0ecf7d9df401fac177251d306908f7667e93b#f8a0ecf7d9df401fac177251d306908f7667e93b"
 dependencies = [
  "voxasr-core",
 ]
@@ -6362,12 +6362,12 @@ dependencies = [
 [[package]]
 name = "voxasr-core"
 version = "0.1.0"
-source = "git+https://github.com/peteonrails/voxasr?rev=84dddf115c77892ee77e0c29d1f5f0f70899272d#84dddf115c77892ee77e0c29d1f5f0f70899272d"
+source = "git+https://github.com/peteonrails/voxasr?rev=f8a0ecf7d9df401fac177251d306908f7667e93b#f8a0ecf7d9df401fac177251d306908f7667e93b"
 
 [[package]]
 name = "voxasr-vk"
 version = "0.1.0"
-source = "git+https://github.com/peteonrails/voxasr?rev=84dddf115c77892ee77e0c29d1f5f0f70899272d#84dddf115c77892ee77e0c29d1f5f0f70899272d"
+source = "git+https://github.com/peteonrails/voxasr?rev=f8a0ecf7d9df401fac177251d306908f7667e93b#f8a0ecf7d9df401fac177251d306908f7667e93b"
 dependencies = [
  "ash",
  "voxasr-core",
@@ -6376,14 +6376,14 @@ dependencies = [
 [[package]]
 name = "voxasr-x86"
 version = "0.1.0"
-source = "git+https://github.com/peteonrails/voxasr?rev=84dddf115c77892ee77e0c29d1f5f0f70899272d#84dddf115c77892ee77e0c29d1f5f0f70899272d"
+source = "git+https://github.com/peteonrails/voxasr?rev=f8a0ecf7d9df401fac177251d306908f7667e93b#f8a0ecf7d9df401fac177251d306908f7667e93b"
 dependencies = [
  "voxasr-core",
 ]
 
 [[package]]
 name = "voxtype"
-version = "1.4.0-rc1"
+version = "1.4.0"
 dependencies = [
  "anyhow",
  "async-trait",
