@@ -6309,6 +6309,11 @@ impl Daemon {
     async fn reset_to_idle(&mut self, state: &mut State) {
         self.disarm_dead_input_guard();
 
+        // Drop any on-demand model load started for this cycle that was never
+        // taken for transcription (too short, no speech, capture error), so
+        // its finished JoinHandle does not keep the model resident while idle (#796).
+        self.model_load_task = None;
+
         self.discard_recording_overrides();
         // The recording is over and no output will be delivered; drop the
         // pinned start window without re-focusing it.
