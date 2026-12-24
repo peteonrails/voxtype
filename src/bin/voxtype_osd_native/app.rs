@@ -1,34 +1,29 @@
-//! Wayland + wgpu + egui-wgpu glue for `voxtype-osd-native`.
+//! Wayland side of `voxtype-osd-native`: surfaces, frame pacing and the
+//! event loop.
 //!
-//! The whole rendering stack is collapsed into one file because the borrow
-//! relationships between SCTK state, the wgpu device/queue, the surface
-//! configuration, and the egui-wgpu renderer are awkward to split without
-//! introducing references with non-trivial lifetimes. Each piece is small,
-//! and keeping them together makes the lifecycle (`create_surface_if_needed`
-//! / `tear_down_surface`) easy to follow.
+//! While the OSD is on screen it is one transparent layer surface spanning
+//! the focused output (so the card can be placed with `osd::placement`,
+//! like every frontend) carrying three subsurfaces: the glow, the card and
+//! the model chip. Only the card's pixels change from frame to frame. The
+//! fades, the voice-driven glow and the enter/exit zoom are left to the
+//! compositor through `wp_alpha_modifier_v1` and `wp_viewporter`, so they
+//! cost no drawing. Without those protocols the OSD still works: faded
+//! pixels are drawn instead, and the zoom is skipped.
+//!
+//! While hidden there is no surface, no timer and no audio connection: the
+//! process sleeps in poll() until the daemon's runtime files change.
 
-use std::ptr::NonNull;
-use std::sync::{Arc, Mutex};
+use std::io::{Read, Write};
+use std::os::fd::AsRawFd;
+use std::os::unix::net::UnixStream;
 use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, Context as _};
-use raw_window_handle::{
-    RawDisplayHandle, RawWindowHandle, WaylandDisplayHandle, WaylandWindowHandle,
-};
-use smithay_client_toolkit::reexports::client::{delegate_noop, Dispatch};
 use smithay_client_toolkit::{
     compositor::{CompositorHandler, CompositorState, Region},
-    delegate_compositor, delegate_layer, delegate_output, delegate_registry,
+    delegate_compositor, delegate_layer, delegate_output, delegate_registry, delegate_shm,
+    delegate_subcompositor,
     output::{OutputHandler, OutputState},
-    reexports::{
-        calloop::{self, EventLoop},
-        calloop_wayland_source::WaylandSource,
-        client::{
-            globals::registry_queue_init,
-            protocol::{wl_output, wl_surface::WlSurface},
-            Connection, Proxy, QueueHandle,
-        },
-    },
     registry::{ProvidesRegistryState, RegistryState},
     registry_handlers,
     shell::{
@@ -38,960 +33,1308 @@ use smithay_client_toolkit::{
         },
         WaylandSurface,
     },
+    shm::{
+        slot::{Buffer, SlotPool},
+        Shm, ShmHandler,
+    },
+    subcompositor::SubcompositorState,
 };
-use wayland_protocols::wp::fractional_scale::v1::client::{
-    wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1,
-    wp_fractional_scale_v1::{self, WpFractionalScaleV1},
+use voxtype::osd::config::OsdPosition;
+use voxtype::osd::placement;
+use voxtype::osd::session::now_unix_ms;
+use wayland_client::{
+    globals::registry_queue_init,
+    protocol::{wl_output, wl_shm, wl_subsurface::WlSubsurface, wl_surface::WlSurface},
+    Connection, Dispatch, Proxy, QueueHandle,
 };
-use wayland_protocols::wp::viewporter::client::{
-    wp_viewport::WpViewport, wp_viewporter::WpViewporter,
+use wayland_protocols::wp::{
+    alpha_modifier::v1::client::{
+        wp_alpha_modifier_surface_v1::WpAlphaModifierSurfaceV1,
+        wp_alpha_modifier_v1::WpAlphaModifierV1,
+    },
+    fractional_scale::v1::client::{
+        wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1,
+        wp_fractional_scale_v1::{self, WpFractionalScaleV1},
+    },
+    viewporter::client::{wp_viewport::WpViewport, wp_viewporter::WpViewporter},
 };
 
-use voxtype::audio::levels::AudioFrame;
-use voxtype::osd::config::{OsdConfig, OsdPosition};
-use voxtype::osd::ipc::FrameRing;
-use voxtype::osd::placement::card_top;
-use voxtype::osd::visual::{
-    level_dbfs, project_envelope, waveform_gain_db, waveform_level, EnvelopeColumn, LevelMeter,
-    MeterZone, Palette,
+use crate::card::{
+    build_chip, build_glow, icon_color, render, Bitmap, Halo, Statics, View, CARD_H, CARD_SURFACE,
+    CARD_W, GLOW_SCALE,
 };
+use crate::daemon::{Daemon, Session, Snapshot, Ui};
+use crate::levels::Levels;
+use crate::look::{Border, Look, Rgba};
+use crate::paint::{cov256, fade, Icon};
 
-/// State shared between the IPC thread and the render thread.
-#[derive(Clone)]
-pub struct SharedState {
-    pub ring: Arc<Mutex<FrameRing>>,
-    pub meter: Arc<Mutex<LevelMeter>>,
-    /// Wall-clock timestamp of the most recent frame. Used to drive idle
-    /// teardown when no frames have arrived for a while.
-    pub last_frame_at: Arc<Mutex<Option<Instant>>>,
-    /// Current theme palette; swapped in place when the Omarchy theme
-    /// changes.
-    pub palette: Arc<Mutex<Palette>>,
-    pub config: OsdConfig,
+/// How the event loop is driven.
+pub struct Options {
+    /// Frames per second while animating; 0 draws on every frame callback.
+    pub fps: f32,
+    /// Play a scripted session of this many seconds instead of following
+    /// the daemon, then exit.
+    pub demo: Option<f32>,
 }
 
-impl SharedState {
-    fn palette(&self) -> Palette {
-        self.palette
-            .lock()
-            .map(|p| *p)
-            .unwrap_or_else(|_| Palette::fallback())
-    }
+/// Everything the loop needs from main.
+pub struct Inputs {
+    pub look: Look,
+    pub fonts: Option<(fontdue::Font, fontdue::Font)>,
+    pub peak_decay_db_per_sec: f32,
+    pub daemon: Option<Daemon>,
+    /// Readable when the theme changed; carries no data.
+    pub theme_changed: Option<UnixStream>,
+    /// Re-resolves the style after a theme change.
+    pub reload_look: Box<dyn FnMut() -> Option<Look>>,
 }
 
-/// How long to keep the surface alive after the last frame arrived, before
-/// destroying it. The daemon stops emitting between recordings; this value
-/// controls how quickly the OSD disappears after that.
-/// Idle threshold for tearing down the layer-shell + wgpu surface. Set
-/// short enough that the OSD disappears immediately when the user releases
-/// the hotkey, but long enough that the destroy+recreate cost on the next
-/// recording isn't visible. 0.5s is the sweet spot: humans perceive sub-
-/// second as "instant," and 0.5s is well above the recording boundary
-/// gaps the daemon naturally produces.
-const IDLE_TEARDOWN_SECS: f32 = 0.5;
-/// Idle/recovery checks only; animation is paced by Wayland frame callbacks.
-const IDLE_CHECK_INTERVAL_MS: u64 = 50;
+// ----- animation -----
 
-/// Outer state owned by the calloop event loop. Implements the SCTK delegate
-/// traits via `delegate_*` macros.
-pub struct App {
-    registry_state: RegistryState,
-    output_state: OutputState,
-    compositor_state: CompositorState,
-    layer_shell: LayerShell,
-    /// `wp_fractional_scale_v1` and `wp_viewporter`. With both, the surface
-    /// renders at the output's exact fractional scale; without them it falls
-    /// back to integer `wl_surface.set_buffer_scale`.
-    fractional_scale_manager: Option<WpFractionalScaleManagerV1>,
-    viewporter: Option<WpViewporter>,
-
-    qh: QueueHandle<App>,
-    conn: Connection,
-
-    shared: SharedState,
-    surface: Option<RenderSurface>,
+#[derive(Clone, Copy)]
+enum Ease {
+    OutCubic,
+    InCubic,
 }
 
-/// All state tied to the live layer-shell surface. Dropped (via
-/// `Option::take`) when we tear down for idle.
-struct RenderSurface {
-    layer: LayerSurface,
-    wl_surface: WlSurface,
-
-    /// Last accepted size from the compositor's configure, in logical
-    /// pixels (egui points).
-    width: u32,
-    height: u32,
-    /// Physical pixels per logical pixel on the output the surface is on.
-    /// The wgpu surface is `width x height` times this, so nothing is
-    /// upscaled by the compositor.
-    scale: f64,
-    fractional_scale: Option<WpFractionalScaleV1>,
-    viewport: Option<WpViewport>,
-    /// Whether we've received the first configure (and thus may render).
-    configured: bool,
-    frame_pending: bool,
-    /// When the previous frame was drawn; paces the level meter.
-    last_render: Option<Instant>,
-
-    // wgpu plumbing.
-    _instance: wgpu::Instance,
-    surface: wgpu::Surface<'static>,
-    device: wgpu::Device,
-    queue: wgpu::Queue,
-    surface_format: wgpu::TextureFormat,
-
-    // egui plumbing.
-    egui_ctx: egui::Context,
-    egui_renderer: egui_wgpu::Renderer,
+/// A value animated toward a target over a fixed time.
+struct Tween {
+    value: f32,
+    from: f32,
+    to: f32,
+    start: Instant,
+    secs: f32,
+    ease: Ease,
+    running: bool,
 }
 
-impl RenderSurface {
-    /// Size of the wgpu buffer in physical pixels.
-    fn buffer_size(&self) -> [u32; 2] {
-        [
-            buffer_extent(self.width, self.scale),
-            buffer_extent(self.height, self.scale),
-        ]
-    }
-
-    /// Apply a new output scale; returns whether it changed.
-    fn set_scale(&mut self, scale: f64) -> bool {
-        if scale <= 0.0 || (scale - self.scale).abs() < f64::EPSILON {
-            return false;
+impl Tween {
+    fn new(value: f32) -> Tween {
+        Tween {
+            value,
+            from: value,
+            to: value,
+            start: Instant::now(),
+            secs: 0.0,
+            ease: Ease::OutCubic,
+            running: false,
         }
-        tracing::debug!(scale, "OSD surface scale changed");
-        self.scale = scale;
-        true
+    }
+
+    fn target(&self) -> f32 {
+        if self.running {
+            self.to
+        } else {
+            self.value
+        }
+    }
+
+    fn set(&mut self, to: f32, secs: f32, ease: Ease, now: Instant) {
+        if self.target() == to {
+            return;
+        }
+        *self = Tween {
+            value: self.value,
+            from: self.value,
+            to,
+            start: now,
+            secs,
+            ease,
+            running: true,
+        };
+    }
+
+    fn step(&mut self, now: Instant) {
+        if !self.running {
+            return;
+        }
+        let u = (now.duration_since(self.start).as_secs_f32() / self.secs.max(1e-3)).min(1.0);
+        let e = match self.ease {
+            Ease::OutCubic => 1.0 - (1.0 - u).powi(3),
+            Ease::InCubic => u * u * u,
+        };
+        self.value = self.from + (self.to - self.from) * e;
+        if u >= 1.0 {
+            self.value = self.to;
+            self.running = false;
+        }
     }
 }
 
-/// Physical buffer extent for a logical extent at `scale`, rounded half away
-/// from zero as the fractional-scale protocol specifies. The viewport maps
-/// it back onto the logical size, so the compositor samples it 1:1.
-fn buffer_extent(logical: u32, scale: f64) -> u32 {
-    ((f64::from(logical) * scale).round() as u32).max(1)
+// ----- surfaces -----
+
+/// One subsurface of the overlay.
+struct Part {
+    surface: WlSurface,
+    sub: WlSubsurface,
+    viewport: Option<WpViewport>,
+    alpha: Option<WpAlphaModifierSurfaceV1>,
+    buffers: Vec<Buffer>,
+    /// Fixed content (glow, chip); `None` for the card.
+    bitmap: Option<Bitmap>,
+    /// What this part shows; the chip's text.
+    key: String,
+    /// Alpha baked into the attached pixels when there is no alpha modifier.
+    baked: Option<u32>,
+    sent_alpha: Option<u32>,
+    sent_dest: Option<(i32, i32)>,
+    pos: Option<(i32, i32)>,
 }
 
-/// Run the event loop. Returns when the user closes the surface or the
-/// loop exits via signal.
-pub fn run(
-    shared: SharedState,
-    frame_ping_source: calloop::ping::PingSource,
-) -> anyhow::Result<()> {
-    let conn =
-        Connection::connect_to_env().context("connect to Wayland; is WAYLAND_DISPLAY set?")?;
-    let (globals, event_queue) = registry_queue_init::<App>(&conn).context("init registry")?;
-    let qh = event_queue.handle();
+impl Drop for Part {
+    fn drop(&mut self) {
+        if let Some(v) = self.viewport.take() {
+            v.destroy();
+        }
+        if let Some(a) = self.alpha.take() {
+            a.destroy();
+        }
+        self.sub.destroy();
+        self.surface.destroy();
+    }
+}
 
-    let mut event_loop: EventLoop<'static, App> =
-        EventLoop::try_new().context("create calloop event loop")?;
-    let loop_handle = event_loop.handle();
+impl Part {
+    /// Logical size at rest.
+    fn logical(&self) -> (i32, i32) {
+        match &self.bitmap {
+            Some(b) => b.logical,
+            None => CARD_SURFACE,
+        }
+    }
 
-    let compositor_state =
-        CompositorState::bind(&globals, &qh).context("compositor protocol unavailable")?;
+    /// Set this part's opacity and its size on screen (logical), as part
+    /// of its next commit.
+    fn set_alpha_and_size(&mut self, alpha: f32, dest: (i32, i32)) {
+        if let Some(modifier) = &self.alpha {
+            let mult = (alpha.clamp(0.0, 1.0) as f64 * u32::MAX as f64) as u32;
+            if self.sent_alpha != Some(mult) {
+                modifier.set_multiplier(mult);
+                self.sent_alpha = Some(mult);
+            }
+        }
+        if let Some(viewport) = &self.viewport {
+            if self.sent_dest != Some(dest) {
+                viewport.set_destination(dest.0.max(1), dest.1.max(1));
+                self.sent_dest = Some(dest);
+            }
+        }
+    }
+
+    /// Show the fixed bitmap at `alpha`: attach it once, or re-attach a
+    /// faded copy when the compositor can't fade it.
+    fn show_bitmap(&mut self, pool: &mut SlotPool, alpha: f32, dest: (i32, i32)) {
+        let Some(bitmap) = &self.bitmap else {
+            return;
+        };
+        let want = if self.alpha.is_some() {
+            256
+        } else {
+            // 64 steps are smooth enough and spare most redraws.
+            (cov256(alpha) + 2) / 4 * 4
+        };
+        let attach = self.baked != Some(want);
+        if attach {
+            let free = self.buffers.iter().position(|b| b.canvas(pool).is_some());
+            let index = match free {
+                Some(i) => i,
+                None => match pool.create_buffer(
+                    bitmap.w,
+                    bitmap.h,
+                    bitmap.w * 4,
+                    wl_shm::Format::Argb8888,
+                ) {
+                    Ok((b, _)) => {
+                        self.buffers.push(b);
+                        self.buffers.len() - 1
+                    }
+                    Err(e) => {
+                        tracing::warn!("OSD buffer: {e}");
+                        return;
+                    }
+                },
+            };
+            let Some(bytes) = self.buffers[index].canvas(pool) else {
+                return;
+            };
+            let out = as_pixels(bytes);
+            if want >= 256 {
+                out.copy_from_slice(&bitmap.px);
+            } else {
+                for (o, &p) in out.iter_mut().zip(&bitmap.px) {
+                    *o = fade(p, want);
+                }
+            }
+            self.surface.damage_buffer(0, 0, bitmap.w, bitmap.h);
+            if self.buffers[index].attach_to(&self.surface).is_err() {
+                return;
+            }
+            self.baked = Some(want);
+        }
+        self.set_alpha_and_size(alpha, dest);
+        self.surface.commit();
+    }
+}
+
+/// The overlay while it is on screen.
+struct Overlay {
+    // Declared before `layer` so the subsurfaces go first.
+    glow: Option<Part>,
+    card: Option<Part>,
+    chip: Option<Part>,
+    viewport: Option<WpViewport>,
+    fractional: Option<WpFractionalScaleV1>,
+    base: Option<Buffer>,
+    layer: LayerSurface,
+    /// Logical size of the output area, from the configure.
+    size: Option<(u32, u32)>,
+    frame_ready: bool,
+    parent_dirty: bool,
+}
+
+impl Drop for Overlay {
+    fn drop(&mut self) {
+        self.glow = None;
+        self.card = None;
+        self.chip = None;
+        if let Some(v) = self.viewport.take() {
+            v.destroy();
+        }
+        if let Some(f) = self.fractional.take() {
+            f.destroy();
+        }
+    }
+}
+
+/// The scripted session of `--demo`.
+struct Demo {
+    start: Instant,
+    record_secs: f32,
+    next_seq: u64,
+    stage: u8,
+}
+
+pub struct App {
+    registry: RegistryState,
+    outputs: OutputState,
+    shm: Shm,
+    pool: SlotPool,
+    compositor: CompositorState,
+    subcompositor: SubcompositorState,
+    layer_shell: LayerShell,
+    viewporter: Option<WpViewporter>,
+    fractional_mgr: Option<WpFractionalScaleManagerV1>,
+    alpha_mgr: Option<WpAlphaModifierV1>,
+    overlay: Option<Overlay>,
+    scale: f32,
+    look: Look,
+    fonts: Option<(fontdue::Font, fontdue::Font)>,
+    statics: Option<Statics>,
+    halo: Option<Halo>,
+    levels: Levels,
+    ui: Ui,
+    daemon: Option<Daemon>,
+    demo: Option<Demo>,
+    presence: Tween,
+    rec: Tween,
+    chip: Tween,
+    /// Something changed that the next frame must show.
+    dirty: bool,
+    last_draw: Instant,
+}
+
+/// Run the OSD until the connection drops (or a demo ends).
+pub fn run(inputs: Inputs, opts: Options) -> anyhow::Result<()> {
+    let conn = Connection::connect_to_env().context("connect to the Wayland display")?;
+    let (globals, mut queue) = registry_queue_init(&conn).context("read Wayland globals")?;
+    let qh = queue.handle();
+    let shm = Shm::bind(&globals, &qh).context("wl_shm")?;
+    let compositor = CompositorState::bind(&globals, &qh).context("wl_compositor")?;
+    let subcompositor = SubcompositorState::bind(compositor.wl_compositor().clone(), &globals, &qh)
+        .context("wl_subcompositor")?;
     let layer_shell = LayerShell::bind(&globals, &qh).context(
         "OSD disabled: compositor does not support wlr-layer-shell (e.g. GNOME/Mutter). \
          Set [osd] enabled = false to silence this.",
     )?;
-    let output_state = OutputState::new(&globals, &qh);
-    let registry_state = RegistryState::new(&globals);
-    let fractional_scale_manager = globals.bind(&qh, 1..=1, ()).ok();
-    let viewporter = globals.bind(&qh, 1..=1, ()).ok();
-    if fractional_scale_manager.is_none() || viewporter.is_none() {
-        tracing::info!(
-            "Compositor lacks wp_fractional_scale_v1 or wp_viewporter; rendering at integer scale"
-        );
-    }
-
-    WaylandSource::new(conn.clone(), event_queue)
-        .insert(loop_handle.clone())
-        .map_err(|e| anyhow!("insert WaylandSource: {}", e))?;
-
+    let Inputs {
+        look,
+        fonts,
+        peak_decay_db_per_sec,
+        daemon,
+        theme_changed,
+        mut reload_look,
+    } = inputs;
     let mut app = App {
-        registry_state,
-        output_state,
-        compositor_state,
+        registry: RegistryState::new(&globals),
+        outputs: OutputState::new(&globals, &qh),
+        pool: SlotPool::new(1 << 20, &shm).context("shared memory pool")?,
+        shm,
+        compositor,
+        subcompositor,
         layer_shell,
-        fractional_scale_manager,
-        viewporter,
-        qh: qh.clone(),
-        conn: conn.clone(),
-        shared,
-        surface: None,
+        viewporter: globals.bind::<WpViewporter, _, _>(&qh, 1..=1, ()).ok(),
+        fractional_mgr: globals
+            .bind::<WpFractionalScaleManagerV1, _, _>(&qh, 1..=1, ())
+            .ok(),
+        alpha_mgr: globals.bind::<WpAlphaModifierV1, _, _>(&qh, 1..=1, ()).ok(),
+        overlay: None,
+        scale: 1.0,
+        look,
+        fonts,
+        statics: None,
+        halo: None,
+        levels: Levels::new(peak_decay_db_per_sec),
+        ui: Ui::new(),
+        daemon,
+        demo: None,
+        presence: Tween::new(0.0),
+        rec: Tween::new(0.0),
+        chip: Tween::new(0.0),
+        dirty: true,
+        last_draw: Instant::now(),
     };
+    if app.viewporter.is_none() {
+        tracing::info!("no wp_viewporter: integer scaling, no zoom animation");
+    }
+    if app.alpha_mgr.is_none() {
+        tracing::info!("no wp_alpha_modifier_v1: fades are drawn in software");
+    }
+    queue.roundtrip(&mut app).context("Wayland roundtrip")?;
 
-    // Wake on each incoming audio frame: create the surface if needed,
-    // request a redraw.
-    loop_handle
-        .insert_source(frame_ping_source, move |_, _, app: &mut App| {
-            app.on_frame_ping();
-        })
-        .map_err(|e| anyhow!("insert ping source: {}", e))?;
-
-    // Periodic idle teardown and recovery after a skipped surface acquisition.
-    let timer = calloop::timer::Timer::from_duration(Duration::from_millis(IDLE_CHECK_INTERVAL_MS));
-    loop_handle
-        .insert_source(timer, |_deadline, _, app: &mut App| {
-            app.tick();
-            calloop::timer::TimeoutAction::ToDuration(Duration::from_millis(IDLE_CHECK_INTERVAL_MS))
-        })
-        .map_err(|e| anyhow!("insert redraw timer: {}", e))?;
-
-    tracing::info!("entering event loop");
-    loop {
-        if let Err(e) = event_loop.dispatch(Some(Duration::from_secs(1)), &mut app) {
-            tracing::error!("event loop dispatch failed: {}", e);
-            break;
+    match opts.demo {
+        Some(secs) => {
+            app.demo = Some(Demo {
+                start: Instant::now(),
+                record_secs: secs.max(1.0),
+                next_seq: 0,
+                stage: 0,
+            });
+            let session = Session {
+                started_at_ms: now_unix_ms(),
+                max_secs: 0,
+                engine: "whisper".into(),
+                model: "base.en".into(),
+            };
+            app.apply(Snapshot {
+                state: "recording".into(),
+                suppressed: false,
+                session: Some(session),
+                outcome: None,
+            });
+        }
+        None => {
+            if let Some(d) = &app.daemon {
+                // Results that ended before this process started are old news.
+                app.ui.skip_outcome(d.latest_outcome().as_ref());
+                let snap = d.snapshot();
+                app.apply(snap);
+            }
         }
     }
 
-    drop(app);
-    drop(conn);
+    let slot = if opts.fps > 0.0 {
+        Duration::from_secs_f32(1.0 / opts.fps)
+    } else {
+        Duration::ZERO
+    };
+    let mut next = Instant::now();
+    loop {
+        let now = Instant::now();
+        if app.step_demo(now) {
+            break;
+        }
+        if app.ui.flash.as_ref().is_some_and(|f| now >= f.until) {
+            app.ui.flash = None;
+            app.dirty = true;
+        }
+        app.update_targets(now);
+        app.step(now);
+        if !app.ui.shown()
+            && !app.presence.running
+            && app.presence.value == 0.0
+            && app.overlay.is_some()
+        {
+            app.hide();
+        }
+        if app.ui.shown() && app.overlay.is_none() {
+            app.show(&qh);
+            next = now;
+        }
+
+        let wants = app.animating() || app.dirty;
+        let ready = app
+            .overlay
+            .as_ref()
+            .is_some_and(|o| o.size.is_some() && o.frame_ready);
+        if ready && wants && now >= next {
+            app.draw(&qh);
+            app.dirty = false;
+            next = if slot.is_zero() {
+                now
+            } else {
+                (next + slot).max(now)
+            };
+        }
+        conn.flush().context("Wayland flush")?;
+
+        // Sleep until the compositor, the daemon or the theme says
+        // something, or the next deadline.
+        let mut deadline: Option<Instant> = None;
+        let mut bump = |t: Instant| deadline = Some(deadline.map_or(t, |d: Instant| d.min(t)));
+        if ready && (app.animating() || app.dirty) {
+            bump(next);
+        }
+        if let Some(f) = &app.ui.flash {
+            bump(f.until);
+        }
+        if let Some(t) = app.ui.chip_until.filter(|t| *t > now) {
+            bump(t);
+        }
+        if app.demo.is_some() {
+            bump(now + Duration::from_millis(100));
+        }
+        let timeout = deadline.map_or(-1, |d| {
+            d.saturating_duration_since(Instant::now())
+                .as_millis()
+                .clamp(1, i32::MAX as u128) as i32
+        });
+
+        let Some(guard) = queue.prepare_read() else {
+            queue
+                .dispatch_pending(&mut app)
+                .context("Wayland dispatch")?;
+            continue;
+        };
+        let mut fds = [
+            libc::pollfd {
+                fd: guard.connection_fd().as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            },
+            libc::pollfd {
+                fd: app.daemon.as_ref().map_or(-1, |d| d.fd()),
+                events: libc::POLLIN,
+                revents: 0,
+            },
+            libc::pollfd {
+                fd: theme_changed.as_ref().map_or(-1, |s| s.as_raw_fd()),
+                events: libc::POLLIN,
+                revents: 0,
+            },
+        ];
+        // SAFETY: three valid pollfds; poll ignores negative fds.
+        let ready_fds = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, timeout) };
+        if ready_fds > 0 && fds[0].revents != 0 {
+            if let Err(e) = guard.read() {
+                return Err(anyhow!("Wayland connection lost: {e}"));
+            }
+        } else {
+            drop(guard);
+        }
+        queue
+            .dispatch_pending(&mut app)
+            .context("Wayland dispatch")?;
+        if fds[1].revents != 0 && app.demo.is_none() {
+            let changed = app.daemon.as_mut().is_some_and(|d| d.drain());
+            if changed {
+                if let Some(snap) = app.daemon.as_ref().map(|d| d.snapshot()) {
+                    app.apply(snap);
+                }
+            }
+        }
+        if fds[2].revents != 0 {
+            if let Some(mut s) = theme_changed.as_ref() {
+                let mut sink = [0u8; 64];
+                while matches!(s.read(&mut sink), Ok(n) if n > 0) {}
+            }
+            if let Some(look) = reload_look() {
+                if look != app.look {
+                    tracing::info!("theme changed; reloading OSD colours");
+                    app.look = look;
+                    app.invalidate();
+                }
+            }
+        }
+    }
     Ok(())
 }
 
+/// A writer that wakes the loop's theme pipe; used by main.
+pub fn notify(stream: &UnixStream) {
+    let mut s = stream;
+    let _ = s.write(&[1]);
+}
+
+fn as_pixels(bytes: &mut [u8]) -> &mut [u32] {
+    let (head, body, _) = unsafe {
+        // SAFETY: u32 has no invalid bit patterns; align_to only yields the
+        // aligned middle part.
+        bytes.align_to_mut::<u32>()
+    };
+    debug_assert!(head.is_empty(), "shm buffers are page aligned");
+    body
+}
+
+/// (synthetic min, max) for frame `seq`: the looping sample voice of
+/// `voxtype osd preview` (src/osd/preview.rs).
+fn synthetic_frame(seq: u64) -> (f32, f32) {
+    use std::f32::consts::{FRAC_PI_2, TAU};
+    let smoothstep = |e0: f32, e1: f32, x: f32| {
+        let t = ((x - e0) / (e1 - e0)).clamp(0.0, 1.0);
+        t * t * (3.0 - 2.0 * t)
+    };
+    let phase = (seq % 400) as f32 / 400.0;
+    let gate = smoothstep(0.02, 0.25, 0.5 - 0.5 * (TAU * phase).cos());
+    let syllable = (0.5 + 0.5 * (TAU * 14.0 * phase - FRAC_PI_2).sin()).powf(1.5);
+    let phrase = 0.65 + 0.35 * (TAU * 2.0 * phase + 1.0).sin();
+    let amplitude = 0.002 + 0.4 * gate * syllable * phrase;
+    let min = -amplitude * (0.85 + 0.15 * (TAU * 37.0 * phase).sin());
+    let max = amplitude * (0.85 + 0.15 * (TAU * 29.0 * phase).cos());
+    (min, max)
+}
+
 impl App {
-    fn on_frame_ping(&mut self) {
-        if self.surface.is_none() {
-            if let Err(e) = self.create_surface() {
-                tracing::warn!("Failed to create OSD surface: {:#}", e);
-            }
+    fn apply(&mut self, snap: Snapshot) {
+        if self.ui.apply(snap, Instant::now()) {
+            self.levels.reset();
         }
+        self.dirty = true;
     }
 
-    fn tick(&mut self) {
-        let last_frame = self.shared.last_frame_at.lock().ok().and_then(|g| *g);
-        let idle = match last_frame {
-            Some(t) => t.elapsed().as_secs_f32() >= IDLE_TEARDOWN_SECS,
-            None => true,
+    /// Advance the demo script; true when it has finished.
+    fn step_demo(&mut self, now: Instant) -> bool {
+        let Some(demo) = &mut self.demo else {
+            return false;
         };
-
-        if idle && self.surface.is_some() {
-            tracing::info!("Idle for {}s, tearing down surface", IDLE_TEARDOWN_SECS);
-            self.tear_down_surface();
-            return;
+        let t = now.duration_since(demo.start).as_secs_f32();
+        let upto = (t.min(demo.record_secs) * 100.0) as u64;
+        while demo.next_seq < upto {
+            let (min, max) = synthetic_frame(demo.next_seq);
+            let peak = min.abs().max(max.abs());
+            let dbfs = if peak <= 1e-6 {
+                -120.0
+            } else {
+                (20.0 * peak.log10()).max(-120.0)
+            };
+            self.levels.push(min, max, dbfs);
+            demo.next_seq += 1;
         }
-
-        if self.surface.is_some() && !idle {
-            if let Err(e) = self.render_frame() {
-                tracing::warn!("render failed: {:#}", e);
+        let (stage, record) = (demo.stage, demo.record_secs);
+        if stage == 0 && t >= record {
+            demo_stage(self, 1);
+            self.apply(Snapshot {
+                state: "transcribing".into(),
+                suppressed: false,
+                session: None,
+                outcome: None,
+            });
+        } else if stage == 1 && t >= record + 1.2 {
+            demo_stage(self, 2);
+            let outcome = crate::daemon::Outcome {
+                kind: "ok".into(),
+                at_ms: now_unix_ms(),
+                session_started_at_ms: self.ui.chip_session,
+                suppressed: Some(false),
+                chars: 36,
+                limit: false,
+            };
+            self.apply(Snapshot {
+                state: "idle".into(),
+                suppressed: false,
+                session: None,
+                outcome: Some(outcome),
+            });
+        } else if stage == 2 && !self.ui.shown() && self.overlay.is_none() {
+            return true;
+        }
+        fn demo_stage(app: &mut App, stage: u8) {
+            if let Some(d) = &mut app.demo {
+                d.stage = stage;
             }
         }
+        false
     }
 
-    fn create_surface(&mut self) -> anyhow::Result<()> {
-        tracing::info!("Creating OSD layer surface");
+    /// Point the animations at what the UI state asks for.
+    fn update_targets(&mut self, now: Instant) {
+        if self.ui.shown() {
+            if self.presence.value == 0.0 && !self.presence.running {
+                // Whatever the levels held is stale (OsdSurface onVisibleChanged).
+                self.levels.reset();
+            }
+            self.presence.set(1.0, 0.22, Ease::OutCubic, now);
+        } else {
+            self.presence.set(0.0, 0.16, Ease::InCubic, now);
+        }
+        let recording = if self.ui.shown_state == "recording" {
+            1.0
+        } else {
+            0.0
+        };
+        self.rec.set(recording, 0.13, Ease::OutCubic, now);
+        let chip = if self.ui.chip_on(now) && !self.ui.chip_text().is_empty() {
+            1.0
+        } else {
+            0.0
+        };
+        self.chip.set(chip, 0.18, Ease::OutCubic, now);
+    }
 
-        let wl_surface = self.compositor_state.create_surface(&self.qh);
+    fn step(&mut self, now: Instant) {
+        self.presence.step(now);
+        self.rec.step(now);
+        self.chip.step(now);
+    }
+
+    /// Whether frames should keep coming: the waveform moves while the
+    /// daemon is busy; a result card is still unless something animates.
+    fn animating(&self) -> bool {
+        self.presence.running || self.rec.running || self.chip.running || self.ui.busy()
+    }
+
+    fn invalidate(&mut self) {
+        self.statics = None;
+        if let Some(o) = &mut self.overlay {
+            o.glow = None;
+            o.chip = None;
+            if let Some(card) = &mut o.card {
+                card.buffers.clear();
+            }
+        }
+        self.dirty = true;
+    }
+
+    fn show(&mut self, qh: &QueueHandle<Self>) {
+        let surface = self.compositor.create_surface(qh);
         let layer = self.layer_shell.create_layer_surface(
-            &self.qh,
-            wl_surface.clone(),
+            qh,
+            surface,
             Layer::Overlay,
             Some("voxtype-osd"),
             None,
         );
-
-        let cfg = &self.shared.config;
-        // Span the full height of whichever output the compositor picks
-        // (the focused one: no output is requested) and place the card
-        // inside it once the configure reports that output's height.
-        let (anchor, margin_left, margin_right) =
-            position_to_anchor_and_margins(cfg.position, cfg.margin_px as i32);
-        layer.set_anchor(anchor);
-        layer.set_margin(0, margin_right, 0, margin_left);
-        layer.set_size(cfg.width_px, 0);
+        // The whole output, under panels too, like the Quickshell OSD; the
+        // card is placed inside it.
+        layer.set_anchor(Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT);
+        layer.set_size(0, 0);
+        layer.set_exclusive_zone(-1);
         layer.set_keyboard_interactivity(KeyboardInteractivity::None);
-        layer.set_exclusive_zone(0);
-
-        // Empty input region — clicks pass through. SCTK's Region helper
-        // owns the wl_region and destroys it on drop. The wl_region must
-        // outlive the commit that activates it; we let it drop after.
-        let region = Region::new(&self.compositor_state)
-            .map_err(|e| anyhow!("create input region: {}", e))?;
-        wl_surface.set_input_region(Some(region.wl_region()));
-
-        // Ask for the output's exact scale before the first commit, so the
-        // compositor can send it along with the first configure.
-        let (fractional_scale, viewport) = match (&self.fractional_scale_manager, &self.viewporter)
-        {
-            (Some(manager), Some(viewporter)) => (
-                Some(manager.get_fractional_scale(&wl_surface, &self.qh, ())),
-                Some(viewporter.get_viewport(&wl_surface, &self.qh, ())),
-            ),
-            _ => (None, None),
+        if let Ok(region) = Region::new(&self.compositor) {
+            layer
+                .wl_surface()
+                .set_input_region(Some(region.wl_region()));
+        }
+        let viewport = self
+            .viewporter
+            .as_ref()
+            .map(|vp| vp.get_viewport(layer.wl_surface(), qh, ()));
+        let fractional = match (&self.fractional_mgr, &viewport) {
+            (Some(m), Some(_)) => Some(m.get_fractional_scale(layer.wl_surface(), qh, ())),
+            _ => None,
         };
-
         layer.commit();
-        drop(region);
-
-        // wgpu instance + surface.
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
-            backends: wgpu::Backends::VULKAN | wgpu::Backends::GL,
-            flags: wgpu::InstanceFlags::default(),
-            memory_budget_thresholds: wgpu::MemoryBudgetThresholds::default(),
-            backend_options: wgpu::BackendOptions::default(),
-            display: None,
-        });
-
-        // Raw handles. With wayland-client's `system` feature + wayland-backend
-        // `client_system`, ObjectId/Backend expose libwayland pointers.
-        let display_ptr = NonNull::new(self.conn.backend().display_ptr() as *mut std::ffi::c_void)
-            .ok_or_else(|| anyhow!("null wl_display ptr"))?;
-        let surface_ptr = NonNull::new(wl_surface.id().as_ptr() as *mut std::ffi::c_void)
-            .ok_or_else(|| anyhow!("null wl_surface ptr"))?;
-
-        let raw_display = RawDisplayHandle::Wayland(WaylandDisplayHandle::new(display_ptr));
-        let raw_window = RawWindowHandle::Wayland(WaylandWindowHandle::new(surface_ptr));
-
-        // SAFETY: the `wl_display` and `wl_surface` outlive the wgpu surface
-        // because `RenderSurface` keeps them alive (Connection is held in
-        // `App`; wl_surface is held in RenderSurface).
-        let surface = unsafe {
-            instance.create_surface_unsafe(wgpu::SurfaceTargetUnsafe::RawHandle {
-                raw_display_handle: Some(raw_display),
-                raw_window_handle: raw_window,
-            })
-        }
-        .context("create wgpu surface")?;
-
-        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-            power_preference: wgpu::PowerPreference::LowPower,
-            compatible_surface: Some(&surface),
-            force_fallback_adapter: false,
-        }))
-        .context("request wgpu adapter")?;
-
-        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-            label: Some("voxtype-osd-device"),
-            required_features: wgpu::Features::empty(),
-            // The buffer is in physical pixels now; the downlevel 2048px
-            // texture cap is too small for a surface spanning a scaled
-            // 4K output, so allow whatever the adapter supports.
-            required_limits: wgpu::Limits::downlevel_defaults().using_resolution(adapter.limits()),
-            experimental_features: wgpu::ExperimentalFeatures::default(),
-            memory_hints: wgpu::MemoryHints::Performance,
-            trace: wgpu::Trace::Off,
-        }))
-        .context("request wgpu device")?;
-
-        let surface_caps = surface.get_capabilities(&adapter);
-        // A non-sRGB target, as egui expects. Theme colors are sRGB values:
-        // written to an *Srgb surface they were encoded a second time (the
-        // clear color came out as a washed-out grey) and alpha blended in
-        // linear light, unlike the GTK4 and Quickshell frontends.
-        let surface_format = egui_wgpu::preferred_framebuffer_format(&surface_caps.formats)
-            .map_err(|e| anyhow!("no usable surface format: {}", e))?;
-
-        let egui_ctx = egui::Context::default();
-        let egui_renderer = egui_wgpu::Renderer::new(
-            &device,
-            surface_format,
-            egui_wgpu::RendererOptions {
-                msaa_samples: 1,
-                depth_stencil_format: None,
-                dithering: false,
-                predictable_texture_filtering: false,
-            },
-        );
-
-        self.surface = Some(RenderSurface {
-            layer,
-            wl_surface,
-            width: cfg.width_px,
-            height: cfg.height_px,
-            scale: 1.0,
-            fractional_scale,
+        self.overlay = Some(Overlay {
+            glow: None,
+            card: None,
+            chip: None,
             viewport,
-            configured: false,
-            frame_pending: false,
-            last_render: None,
-            _instance: instance,
+            fractional,
+            base: None,
+            layer,
+            size: None,
+            frame_ready: false,
+            parent_dirty: true,
+        });
+        self.dirty = true;
+    }
+
+    fn hide(&mut self) {
+        self.overlay = None;
+        if let Some(d) = &mut self.daemon {
+            // Reconnect on the next show: frames queued while hidden are stale.
+            d.close_audio();
+        }
+    }
+
+    fn new_part(
+        &self,
+        qh: &QueueHandle<Self>,
+        parent: &WlSurface,
+        bitmap: Option<Bitmap>,
+        key: String,
+    ) -> Part {
+        let (sub, surface) = self.subcompositor.create_subsurface(parent.clone(), qh);
+        sub.set_desync();
+        if let Ok(region) = Region::new(&self.compositor) {
+            surface.set_input_region(Some(region.wl_region()));
+        }
+        let viewport = self
+            .viewporter
+            .as_ref()
+            .map(|vp| vp.get_viewport(&surface, qh, ()));
+        if viewport.is_none() {
+            surface.set_buffer_scale(self.scale.round().max(1.0) as i32);
+        }
+        let alpha = self
+            .alpha_mgr
+            .as_ref()
+            .map(|m| m.get_surface(&surface, qh, ()));
+        Part {
             surface,
-            device,
-            queue,
-            surface_format,
-            egui_ctx,
-            egui_renderer,
-        });
-
-        Ok(())
-    }
-
-    fn tear_down_surface(&mut self) {
-        if let Some(rs) = self.surface.take() {
-            let RenderSurface {
-                layer,
-                wl_surface,
-                surface,
-                device,
-                queue,
-                egui_renderer,
-                _instance,
-                fractional_scale,
-                viewport,
-                ..
-            } = rs;
-            // Drop wgpu state first, then the wl_surface. LayerSurface drops
-            // the role on drop; we then explicitly destroy the wl_surface.
-            drop(egui_renderer);
-            drop(queue);
-            drop(device);
-            drop(surface);
-            drop(_instance);
-            if let Some(viewport) = viewport {
-                viewport.destroy();
-            }
-            if let Some(fractional_scale) = fractional_scale {
-                fractional_scale.destroy();
-            }
-            drop(layer);
-            wl_surface.destroy();
+            sub,
+            viewport,
+            alpha,
+            buffers: Vec::new(),
+            bitmap,
+            key,
+            baked: None,
+            sent_alpha: None,
+            sent_dest: None,
+            pos: None,
         }
     }
 
-    /// Re-render at a new output scale (first preferred scale, or the
-    /// surface moving to an output with a different one).
-    fn apply_scale(&mut self, scale: f64) {
-        let Some(rs) = self.surface.as_mut() else {
-            return;
-        };
-        if !rs.set_scale(scale) || !rs.configured {
-            return;
-        }
-        reconfigure_surface(rs);
-        if let Err(e) = self.render_frame() {
-            tracing::warn!("render after scale change failed: {:#}", e);
+    /// The card border's colour for this frame, `None` for no border.
+    fn border(&self) -> Option<Rgba> {
+        match self.look.border {
+            Border::None => None,
+            Border::Fixed(c) => Some(c),
+            Border::State => Some(match &self.ui.flash {
+                Some(f) => self.flash_color(&f.kind),
+                None => self.look.state_color(&self.ui.shown_state),
+            }),
         }
     }
 
-    fn render_frame(&mut self) -> anyhow::Result<()> {
-        let rs = match self.surface.as_mut() {
-            Some(s) if s.configured && !s.frame_pending => s,
-            _ => return Ok(()),
-        };
+    fn flash_color(&self, kind: &str) -> Rgba {
+        match kind {
+            "ok" => self.look.success,
+            "no_speech" | "empty" => self.look.warning,
+            _ => self.look.error,
+        }
+    }
 
-        let cst = rs.surface.get_current_texture();
-        let surface_texture: wgpu::SurfaceTexture = match cst {
-            wgpu::CurrentSurfaceTexture::Success(t)
-            | wgpu::CurrentSurfaceTexture::Suboptimal(t) => t,
-            wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
-                reconfigure_surface(rs);
-                return Ok(());
-            }
-            other => {
-                tracing::debug!("acquire frame skipped: {:?}", other);
-                return Ok(());
-            }
-        };
-
-        let view = surface_texture
-            .texture
-            .create_view(&wgpu::TextureViewDescriptor::default());
-
-        let raw_input = egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(
-                egui::Pos2::ZERO,
-                egui::vec2(rs.width as f32, rs.height as f32),
-            )),
-            viewports: std::iter::once((
-                egui::ViewportId::ROOT,
-                egui::ViewportInfo {
-                    native_pixels_per_point: Some(rs.scale as f32),
-                    ..Default::default()
-                },
-            ))
-            .collect(),
-            ..Default::default()
-        };
-
-        let palette = self.shared.palette();
-        let cfg = &self.shared.config;
-        let waveform_window_secs = cfg.waveform_window_secs;
-        let meter_w = ((rs.width as f32) * 0.05).max(8.0);
-        let waveform_w = (rs.width as f32) - meter_w - 4.0;
-        let n_columns = waveform_w.max(32.0) as usize;
-
-        let envelope_cols = {
-            let ring = self.shared.ring.lock().expect("ring poisoned");
-            let buf: Vec<AudioFrame> = ring.iter().collect();
-            project_envelope(
-                &buf,
-                n_columns,
-                waveform_window_secs as f64 * voxtype::audio::levels::FRAME_HZ as f64,
-                ring.scroll_offset(Instant::now()),
-            )
-        };
-
-        let gain_db = waveform_gain_db(cfg.waveform_gain);
-        // Advance the meter by the time since the previous drawn frame; a
-        // fresh surface (new recording) starts it from the floor.
-        let now = Instant::now();
-        let meter = {
-            let mut m = self.shared.meter.lock().expect("meter poisoned");
-            if rs.last_render.is_none() {
-                m.reset();
-            }
-            let dt = rs
-                .last_render
-                .map_or(0.0, |t| now.duration_since(t).as_secs_f32());
-            m.advance(dt, gain_db)
-        };
-        rs.last_render = Some(now);
-
-        let card = egui::Rect::from_min_size(
-            egui::pos2(
-                0.0,
-                card_top(
-                    cfg.position,
-                    rs.height as f32,
-                    cfg.height_px as f32,
-                    cfg.margin_px as f32,
-                    cfg.top_margin,
+    fn view(&self, card_alpha: f32) -> View {
+        let look = &self.look;
+        let (icon, icon_col) = match &self.ui.flash {
+            Some(f) => {
+                let icon = match f.kind.as_str() {
+                    "ok" => Icon::Done,
+                    "no_speech" | "empty" => Icon::NoSpeech,
+                    _ => Icon::Error,
+                };
+                (
+                    icon,
+                    icon_color(self.flash_color(&f.kind), look.foreground, true),
                 )
-                .round(),
-            ),
-            egui::vec2(rs.width as f32, cfg.height_px as f32),
-        );
-        let opacity = cfg.opacity.clamp(0.0, 1.0);
-        let full_output = rs.egui_ctx.run_ui(raw_input, |ui| {
-            draw_ui(ui, card, &palette, &envelope_cols, meter, gain_db, opacity);
-        });
-
-        let primitives = rs
-            .egui_ctx
-            .tessellate(full_output.shapes, full_output.pixels_per_point);
-
-        let screen_descriptor = egui_wgpu::ScreenDescriptor {
-            size_in_pixels: rs.buffer_size(),
-            pixels_per_point: full_output.pixels_per_point,
+            }
+            None => {
+                let icon = match self.ui.shown_state.as_str() {
+                    "transcribing" => Icon::Spinner,
+                    "streaming" => Icon::Lines,
+                    _ => Icon::Mic,
+                };
+                let state = look.state_color(&self.ui.shown_state);
+                (icon, icon_color(state, look.foreground, false))
+            }
         };
 
-        for (id, image_delta) in &full_output.textures_delta.set {
-            rs.egui_renderer
-                .update_texture(&rs.device, &rs.queue, *id, image_delta);
+        let mut clock = None;
+        let mut clock_bold = false;
+        let mut countdown = None;
+        if let (Some(s), true, None) = (&self.ui.session, self.ui.session_live(), &self.ui.flash) {
+            let elapsed = now_unix_ms().saturating_sub(s.started_at_ms) as f32 / 1000.0;
+            let limit = s.max_secs as f32;
+            let remaining = (limit - elapsed).max(0.0);
+            let fmt = |secs: f32| {
+                let s = secs.max(0.0).floor() as u32;
+                format!("{}:{:02}", s / 60, s % 60)
+            };
+            let window = 15f32.min(limit / 2.0);
+            if limit > 0.0 && remaining <= window {
+                let col = if remaining <= 5.0 {
+                    look.error
+                } else {
+                    look.warning
+                };
+                clock = Some((fmt(remaining.ceil()), col));
+                clock_bold = true;
+                countdown = Some(((remaining / window.max(1.0)).min(1.0), col));
+            } else {
+                clock = Some((fmt(elapsed), look.muted));
+            }
         }
 
-        let mut encoder = rs
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("voxtype-osd-encoder"),
-            });
+        let halo = (look.halo && self.rec.value > 0.0).then(|| {
+            let e = self.levels.voice_energy;
+            // The halo sits outside the card and does not dim with it.
+            let alpha = (0.12 + 0.28 * e) * self.rec.value / card_alpha.max(0.05);
+            (1.0 + 1.4 * e, look.accent.fade(alpha.min(1.0)))
+        });
 
-        rs.egui_renderer.update_buffers(
-            &rs.device,
-            &rs.queue,
-            &mut encoder,
-            &primitives,
-            &screen_descriptor,
+        View {
+            icon,
+            icon_color: icon_col,
+            renderer: self.ui.flash.is_none(),
+            clock,
+            clock_bold,
+            flash: self.ui.flash.as_ref().map(Ui::flash_text),
+            text_color: look.foreground,
+            countdown,
+            halo,
+        }
+    }
+
+    fn draw(&mut self, qh: &QueueHandle<Self>) {
+        let now = Instant::now();
+        let dt = now.duration_since(self.last_draw).as_secs_f32();
+        self.last_draw = now;
+
+        let audio = match &mut self.daemon {
+            Some(d) if self.demo.is_none() => {
+                d.pump(&mut self.levels);
+                d.audio_connected()
+            }
+            _ => true,
+        };
+        if self.ui.busy() {
+            self.levels
+                .tick(dt, self.ui.live(), self.ui.state == "transcribing");
+        }
+
+        let border = self.border();
+        let with_clock = self.ui.session.is_some();
+        let s = self.scale;
+        let stale = self
+            .statics
+            .as_ref()
+            .is_none_or(|st| st.scale != s || st.border != border || st.with_clock != with_clock);
+        if stale {
+            tracing::debug!("rebuilding the card template");
+            self.statics = Some(Statics::build(
+                s,
+                &self.look,
+                self.fonts.as_ref(),
+                border,
+                with_clock,
+            ));
+            if let Some(card) = self.overlay.as_mut().and_then(|o| o.card.as_mut()) {
+                card.buffers.clear();
+            }
+        }
+
+        let Some((area_w, area_h)) = self.overlay.as_ref().and_then(|o| o.size) else {
+            return;
+        };
+        let (area_w, area_h) = (area_w as f32, area_h as f32);
+        let look = &self.look;
+        let card_x = placement::card_left(look.position, area_w, CARD_W, look.margin_px);
+        let card_y = placement::card_top(
+            look.position,
+            area_h,
+            CARD_H,
+            look.margin_px,
+            look.top_margin,
         );
-
-        {
-            let mut rpass = encoder
-                .begin_render_pass(&wgpu::RenderPassDescriptor {
-                    label: Some("voxtype-osd-pass"),
-                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                        view: &view,
-                        resolve_target: None,
-                        ops: wgpu::Operations {
-                            // Outside the card the full-height surface is
-                            // transparent; draw_ui paints the card itself.
-                            load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                            store: wgpu::StoreOp::Store,
-                        },
-                        depth_slice: None,
-                    })],
-                    depth_stencil_attachment: None,
-                    timestamp_writes: None,
-                    occlusion_query_set: None,
-                    multiview_mask: None,
-                })
-                .forget_lifetime();
-
-            rs.egui_renderer
-                .render(&mut rpass, &primitives, &screen_descriptor);
-        }
-
-        for id in &full_output.textures_delta.free {
-            rs.egui_renderer.free_texture(id);
-        }
-
-        rs.queue.submit(Some(encoder.finish()));
-        rs.wl_surface.frame(&self.qh, rs.wl_surface.clone());
-        rs.frame_pending = true;
-        surface_texture.present();
-        Ok(())
-    }
-}
-
-fn reconfigure_surface(rs: &mut RenderSurface) {
-    // Map the physical-size buffer back onto the logical surface size. The
-    // new state applies with the next commit, which the next present does.
-    match rs.viewport.as_ref() {
-        Some(viewport) => viewport.set_destination(rs.width as i32, rs.height as i32),
-        None => rs
-            .wl_surface
-            .set_buffer_scale(rs.scale.round().max(1.0) as i32),
-    }
-    let [width, height] = rs.buffer_size();
-    let surface_config = wgpu::SurfaceConfiguration {
-        usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
-        format: rs.surface_format,
-        width,
-        height,
-        present_mode: wgpu::PresentMode::Fifo,
-        alpha_mode: wgpu::CompositeAlphaMode::PreMultiplied,
-        view_formats: vec![],
-        desired_maximum_frame_latency: 2,
-    };
-    rs.surface.configure(&rs.device, &surface_config);
-}
-
-/// Anchors and horizontal margins `(anchor, left, right)`. Vertically the
-/// surface always spans the output; `card_top` places the card.
-fn position_to_anchor_and_margins(pos: OsdPosition, margin: i32) -> (Anchor, i32, i32) {
-    let vertical = Anchor::TOP | Anchor::BOTTOM;
-    match pos {
-        OsdPosition::BottomCenter | OsdPosition::TopCenter => (vertical, 0, 0),
-        OsdPosition::BottomLeft | OsdPosition::TopLeft => (vertical | Anchor::LEFT, margin, 0),
-        OsdPosition::BottomRight | OsdPosition::TopRight => (vertical | Anchor::RIGHT, 0, margin),
-    }
-}
-
-/// Render the egui UI: scrolling waveform on the left, segmented vertical
-/// peak meter on the right.
-fn draw_ui(
-    ui: &mut egui::Ui,
-    card: egui::Rect,
-    palette: &Palette,
-    envelope: &[EnvelopeColumn],
-    meter: (f32, f32),
-    gain_db: f32,
-    opacity: f32,
-) {
-    use egui::{Pos2, Rect};
-    let mut painter = ui.painter().clone();
-    // `[osd] opacity`, fixed for as long as the card is shown.
-    painter.set_opacity(opacity);
-    painter.rect_filled(card, 0.0, color_to_egui(palette.background));
-    let w = card.width();
-    let h = card.height();
-    let meter_w = (w * 0.05).max(8.0);
-    let waveform_w = w - meter_w - 4.0;
-    let waveform_rect = Rect::from_min_size(card.min, egui::vec2(waveform_w, h));
-    let meter_rect = Rect::from_min_size(
-        Pos2::new(card.min.x + w - meter_w, card.min.y),
-        egui::vec2(meter_w, h),
-    );
-
-    draw_waveform(&painter, waveform_rect, palette, envelope, gain_db);
-    draw_meter(&painter, meter_rect, palette, meter, gain_db);
-}
-
-fn draw_waveform(
-    painter: &egui::Painter,
-    rect: egui::Rect,
-    palette: &Palette,
-    envelope: &[EnvelopeColumn],
-    gain_db: f32,
-) {
-    use egui::{pos2, Shape};
-    if envelope.is_empty() {
-        return;
-    }
-    let n = envelope.len();
-    let col_w = rect.width() / n as f32;
-    let mid_y = rect.center().y;
-    let half_h = rect.height() * 0.45;
-
-    // A waveform is concave. Triangulate each strip explicitly instead of
-    // passing the whole outline to egui's convex-polygon tessellator.
-    let mut mesh = egui::Mesh::default();
-    let fill = color_to_egui(palette.accent);
-    let mut top_edge = Vec::with_capacity(n);
-    let mut bottom_edge = Vec::with_capacity(n);
-    for (i, col) in envelope.iter().enumerate() {
-        let x = rect.left() + (i as f32 + 0.5) * col_w;
-        let top = mid_y - waveform_level(col.max, gain_db) * half_h;
-        let bot = mid_y - waveform_level(col.min, gain_db) * half_h;
-        mesh.colored_vertex(pos2(x, top), fill);
-        mesh.colored_vertex(pos2(x, bot), fill);
-        top_edge.push(pos2(x, top));
-        bottom_edge.push(pos2(x, bot));
-        if i > 0 {
-            let v = (i * 2) as u32;
-            mesh.add_triangle(v - 2, v - 1, v);
-            mesh.add_triangle(v, v - 1, v + 1);
-        }
-    }
-    painter.add(Shape::mesh(mesh));
-    // Mesh edges are not antialiased by egui. Its stroked paths keep the
-    // silhouette smooth as it moves through fractional pixel positions.
-    painter.add(Shape::line(top_edge, egui::Stroke::new(1.0_f32, fill)));
-    painter.add(Shape::line(bottom_edge, egui::Stroke::new(1.0_f32, fill)));
-
-    // Centerline tick for visual reference at low levels.
-    let line_color = color_to_egui(palette.foreground.with_alpha(0.25));
-    painter.line_segment(
-        [pos2(rect.left(), mid_y), pos2(rect.right(), mid_y)],
-        egui::Stroke::new(1.0_f32, line_color),
-    );
-}
-
-fn draw_meter(
-    painter: &egui::Painter,
-    rect: egui::Rect,
-    palette: &Palette,
-    (lit_fraction, held_fraction): (f32, f32),
-    gain_db: f32,
-) {
-    use egui::{pos2, Rect};
-    const SEGMENTS: usize = 10;
-
-    let segment_h = rect.height() / SEGMENTS as f32;
-    let segment_gap = (segment_h * 0.15).clamp(1.0, 3.0);
-    let inner_w = rect.width() - 4.0;
-
-    for i in 0..SEGMENTS {
-        // Segment 0 is the BOTTOM of the bar (low dB == bottom).
-        let y_top = rect.bottom() - (i as f32 + 1.0) * segment_h + segment_gap * 0.5;
-        let y_bot = rect.bottom() - i as f32 * segment_h - segment_gap * 0.5;
-        let seg_rect = Rect::from_min_max(
-            pos2(rect.left() + 2.0, y_top),
-            pos2(rect.left() + 2.0 + inner_w, y_bot),
+        let from_top = matches!(
+            look.position,
+            OsdPosition::TopCenter | OsdPosition::TopLeft | OsdPosition::TopRight
         );
+        let p = self.presence.value;
+        let zoom = if self.viewporter.is_some() {
+            0.94 + 0.06 * p
+        } else {
+            1.0
+        };
+        let slide = (1.0 - p) * if from_top { -12.0 } else { 12.0 };
+        let (cx, cy) = (card_x + CARD_W / 2.0, card_y + CARD_H / 2.0 + slide);
+        // Text outside the card goes below it, unless the card is near the
+        // bottom edge; the chip takes the other side.
+        let outside_below = card_y + CARD_H + 60.0 < area_h;
 
-        let frac_bottom = i as f32 / SEGMENTS as f32;
-        let frac_top = (i as f32 + 1.0) / SEGMENTS as f32;
-        let zone = MeterZone::from_dbfs(level_dbfs(frac_top, gain_db));
-        let base = zone.color(palette);
-        painter.rect_filled(seg_rect, 1.0, color_to_egui(base.with_alpha(0.18)));
-        // Light the segment as far as the level reaches into it, so the
-        // meter moves smoothly instead of in tenths.
-        let lit = ((lit_fraction - frac_bottom) * SEGMENTS as f32).clamp(0.0, 1.0);
-        if lit > 0.0 {
-            let lit_rect = Rect::from_min_max(
-                pos2(seg_rect.left(), y_bot - (y_bot - y_top) * lit),
-                seg_rect.max,
+        let card_opacity = if self.ui.shown_state == "recording" && audio {
+            0.78 + 0.22 * self.levels.voice_activity
+        } else {
+            1.0
+        };
+        let view = self.view(card_opacity);
+        let glow_alpha = p * self.rec.value * (0.18 + 0.34 * self.levels.voice_energy);
+        let glow_zoom = zoom * (1.02 + 0.055 * self.levels.voice_energy) / GLOW_SCALE;
+        let chip_text = self.ui.chip_text();
+
+        // Build the parts this frame needs.
+        let want_glow = self.look.glow;
+        let glow_color = self.look.accent;
+        let want_chip = !chip_text.is_empty()
+            && self.fonts.is_some()
+            && (self.chip.value > 0.0 || self.chip.running);
+        let parent = match &self.overlay {
+            Some(o) => o.layer.wl_surface().clone(),
+            None => return,
+        };
+        let need_glow = want_glow && self.overlay.as_ref().is_some_and(|o| o.glow.is_none());
+        let glow_part = need_glow
+            .then(|| self.new_part(qh, &parent, Some(build_glow(s, glow_color)), String::new()));
+        let need_card = self.overlay.as_ref().is_some_and(|o| o.card.is_none());
+        let card_part = need_card.then(|| self.new_part(qh, &parent, None, String::new()));
+        let need_chip = want_chip
+            && self
+                .overlay
+                .as_ref()
+                .is_some_and(|o| o.chip.as_ref().is_none_or(|c| c.key != chip_text));
+        let chip_part = if need_chip {
+            let font = &self.fonts.as_ref().expect("checked above").0;
+            Some(self.new_part(
+                qh,
+                &parent,
+                Some(build_chip(s, &self.look, font, &chip_text)),
+                chip_text.clone(),
+            ))
+        } else {
+            None
+        };
+
+        let Some(overlay) = self.overlay.as_mut() else {
+            return;
+        };
+        let pool = &mut self.pool;
+        if glow_part.is_some() {
+            overlay.glow = glow_part;
+        }
+        if !want_glow {
+            overlay.glow = None;
+        }
+        if card_part.is_some() {
+            overlay.card = card_part;
+            overlay.parent_dirty = true;
+        }
+        if chip_part.is_some() {
+            overlay.chip = chip_part;
+            overlay.parent_dirty = true;
+        }
+        if !want_chip {
+            overlay.chip = None;
+        }
+
+        let place = |part: &mut Part, center: (f32, f32), z: f32| -> (i32, i32) {
+            let (lw, lh) = part.logical();
+            let dest = (
+                (lw as f32 * z).round() as i32,
+                (lh as f32 * z).round() as i32,
             );
-            painter.rect_filled(lit_rect, 1.0, color_to_egui(base));
+            let pos = (
+                (center.0 - dest.0 as f32 / 2.0).round() as i32,
+                (center.1 - dest.1 as f32 / 2.0).round() as i32,
+            );
+            if part.pos != Some(pos) {
+                part.sub.set_position(pos.0, pos.1);
+                part.pos = Some(pos);
+            }
+            dest
+        };
+
+        let mut parent_dirty = overlay.parent_dirty;
+        if let Some(glow) = &mut overlay.glow {
+            let before = glow.pos;
+            let dest = place(glow, (cx, cy), glow_zoom);
+            parent_dirty |= before != glow.pos;
+            glow.show_bitmap(pool, glow_alpha, dest);
+        }
+
+        if let (Some(card), Some(st)) = (&mut overlay.card, self.statics.as_mut()) {
+            let before = card.pos;
+            let dest = place(card, (cx, cy), zoom);
+            parent_dirty |= before != card.pos;
+            let alpha = (card_opacity * p).clamp(0.0, 1.0);
+            let free = card.buffers.iter().position(|b| b.canvas(pool).is_some());
+            let index = match free {
+                Some(i) => Some(i),
+                None => match pool.create_buffer(st.w, st.h, st.w * 4, wl_shm::Format::Argb8888) {
+                    Ok((b, _)) => {
+                        card.buffers.push(b);
+                        Some(card.buffers.len() - 1)
+                    }
+                    Err(e) => {
+                        tracing::warn!("OSD buffer: {e}");
+                        None
+                    }
+                },
+            };
+            if let Some(i) = index {
+                if let Some(bytes) = card.buffers[i].canvas(pool) {
+                    let out = as_pixels(bytes);
+                    out.copy_from_slice(&st.template);
+                    let halo = if view.halo.is_some() {
+                        if self.halo.as_ref().is_none_or(|h| h.scale != s) {
+                            self.halo = Some(Halo::new(s));
+                        }
+                        self.halo.as_mut()
+                    } else {
+                        None
+                    };
+                    render(out, st, halo, &self.levels, &view);
+                    if card.alpha.is_none() && alpha < 1.0 {
+                        let a = cov256(alpha);
+                        for px in out.iter_mut() {
+                            *px = fade(*px, a);
+                        }
+                    }
+                    card.surface.damage_buffer(0, 0, st.w, st.h);
+                    if card.buffers[i].attach_to(&card.surface).is_ok() {
+                        card.set_alpha_and_size(alpha, dest);
+                        card.surface.frame(qh, card.surface.clone());
+                        card.surface.commit();
+                        overlay.frame_ready = false;
+                    }
+                }
+            }
+        }
+
+        if let Some(chip) = &mut overlay.chip {
+            let (_, lh) = chip.logical();
+            let rest_y = if outside_below {
+                card_y - lh as f32 / 2.0 - 10.0
+            } else {
+                card_y + CARD_H + 10.0 + lh as f32 / 2.0
+            };
+            let center_y = cy + (rest_y + slide - cy) * zoom;
+            let before = chip.pos;
+            let dest = place(chip, (cx, center_y), zoom);
+            parent_dirty |= before != chip.pos;
+            chip.show_bitmap(pool, p * self.chip.value, dest);
+        }
+
+        if parent_dirty {
+            overlay.layer.wl_surface().commit();
+            overlay.parent_dirty = false;
         }
     }
 
-    // Held-peak tick, drawn as a thin foreground bar.
-    if held_fraction > 0.0 {
-        let y = rect.bottom() - held_fraction * rect.height();
-        let tick_rect = Rect::from_min_max(
-            pos2(rect.left() + 2.0, y - 1.0),
-            pos2(rect.left() + 2.0 + inner_w, y + 1.0),
-        );
-        painter.rect_filled(tick_rect, 0.0, color_to_egui(palette.foreground));
+    /// The first configure: give the full-output surface its (invisible)
+    /// content so it maps.
+    fn map_overlay(&mut self, size: (u32, u32)) {
+        let Some(overlay) = self.overlay.as_mut() else {
+            return;
+        };
+        let first = overlay.size.is_none();
+        overlay.size = Some(size);
+        let (w, h) = (size.0.max(1) as i32, size.1.max(1) as i32);
+        let surface = overlay.layer.wl_surface().clone();
+        if let Some(viewport) = &overlay.viewport {
+            viewport.set_destination(w, h);
+        }
+        if first || overlay.viewport.is_none() {
+            // One transparent pixel, stretched over the output; without a
+            // viewporter a full transparent buffer at scale 1.
+            let (bw, bh) = if overlay.viewport.is_some() {
+                (1, 1)
+            } else {
+                (w, h)
+            };
+            match self
+                .pool
+                .create_buffer(bw, bh, bw * 4, wl_shm::Format::Argb8888)
+            {
+                Ok((buffer, canvas)) => {
+                    canvas.fill(0);
+                    let _ = buffer.attach_to(&surface);
+                    surface.damage_buffer(0, 0, bw, bh);
+                    overlay.base = Some(buffer);
+                }
+                Err(e) => tracing::warn!("OSD buffer: {e}"),
+            }
+        }
+        if first {
+            overlay.frame_ready = true;
+        }
+        overlay.parent_dirty = false;
+        overlay.layer.commit();
+        self.dirty = true;
     }
 }
 
-fn color_to_egui(c: voxtype::osd::visual::Color) -> egui::Color32 {
-    egui::Color32::from_rgba_unmultiplied(
-        (c.r.clamp(0.0, 1.0) * 255.0) as u8,
-        (c.g.clamp(0.0, 1.0) * 255.0) as u8,
-        (c.b.clamp(0.0, 1.0) * 255.0) as u8,
-        (c.a.clamp(0.0, 1.0) * 255.0) as u8,
-    )
+// ----- protocol plumbing -----
+
+impl Dispatch<WpFractionalScaleV1, ()> for App {
+    fn event(
+        state: &mut Self,
+        _: &WpFractionalScaleV1,
+        event: wp_fractional_scale_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let wp_fractional_scale_v1::Event::PreferredScale { scale } = event {
+            let scale = scale as f32 / 120.0;
+            if scale != state.scale {
+                state.scale = scale;
+                state.invalidate();
+            }
+        }
+    }
 }
 
-// ---------------------------------------------------------------------------
-// SCTK delegate trait impls
-// ---------------------------------------------------------------------------
+macro_rules! no_events {
+    ($($t:ty),*) => {$(
+        impl Dispatch<$t, ()> for App {
+            fn event(
+                _: &mut Self,
+                _: &$t,
+                _: <$t as Proxy>::Event,
+                _: &(),
+                _: &Connection,
+                _: &QueueHandle<Self>,
+            ) {
+            }
+        }
+    )*};
+}
+no_events!(
+    WpFractionalScaleManagerV1,
+    WpViewporter,
+    WpViewport,
+    WpAlphaModifierV1,
+    WpAlphaModifierSurfaceV1
+);
 
 impl CompositorHandler for App {
     fn scale_factor_changed(
         &mut self,
-        _conn: &Connection,
-        _qh: &QueueHandle<Self>,
+        _: &Connection,
+        _: &QueueHandle<Self>,
         surface: &WlSurface,
-        new_factor: i32,
+        factor: i32,
     ) {
-        // Integer fallback only; wp_fractional_scale_v1 is exact when bound.
-        let integer_fallback = self
-            .surface
+        let is_parent = self
+            .overlay
             .as_ref()
-            .is_some_and(|rs| rs.wl_surface == *surface && rs.fractional_scale.is_none());
-        if integer_fallback {
-            self.apply_scale(f64::from(new_factor));
+            .is_some_and(|o| o.layer.wl_surface() == surface);
+        if is_parent && self.viewporter.is_none() && factor as f32 != self.scale {
+            self.scale = factor as f32;
+            self.invalidate();
+            if let Some(o) = &mut self.overlay {
+                // Parts are rebuilt with the new buffer scale.
+                o.card = None;
+            }
         }
     }
 
     fn transform_changed(
         &mut self,
-        _conn: &Connection,
-        _qh: &QueueHandle<Self>,
-        _surface: &WlSurface,
-        _new_transform: wl_output::Transform,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &WlSurface,
+        _: wl_output::Transform,
     ) {
     }
 
-    fn frame(
-        &mut self,
-        _conn: &Connection,
-        _qh: &QueueHandle<Self>,
-        surface: &WlSurface,
-        _time: u32,
-    ) {
-        if let Some(rs) = self.surface.as_mut() {
-            if rs.wl_surface != *surface {
-                return;
+    fn frame(&mut self, _: &Connection, _: &QueueHandle<Self>, surface: &WlSurface, _: u32) {
+        if let Some(o) = &mut self.overlay {
+            if o.card.as_ref().is_some_and(|c| &c.surface == surface) {
+                o.frame_ready = true;
             }
-            rs.frame_pending = false;
-            self.tick();
         }
     }
 
     fn surface_enter(
         &mut self,
-        _conn: &Connection,
-        _qh: &QueueHandle<Self>,
-        _surface: &WlSurface,
-        _output: &wl_output::WlOutput,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &WlSurface,
+        _: &wl_output::WlOutput,
     ) {
     }
 
     fn surface_leave(
         &mut self,
-        _conn: &Connection,
-        _qh: &QueueHandle<Self>,
-        _surface: &WlSurface,
-        _output: &wl_output::WlOutput,
-    ) {
-    }
-}
-
-impl OutputHandler for App {
-    fn output_state(&mut self) -> &mut OutputState {
-        &mut self.output_state
-    }
-
-    fn new_output(
-        &mut self,
-        _conn: &Connection,
-        _qh: &QueueHandle<Self>,
-        _output: wl_output::WlOutput,
-    ) {
-    }
-
-    fn update_output(
-        &mut self,
-        _conn: &Connection,
-        _qh: &QueueHandle<Self>,
-        _output: wl_output::WlOutput,
-    ) {
-    }
-
-    fn output_destroyed(
-        &mut self,
-        _conn: &Connection,
-        _qh: &QueueHandle<Self>,
-        _output: wl_output::WlOutput,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &WlSurface,
+        _: &wl_output::WlOutput,
     ) {
     }
 }
 
 impl LayerShellHandler for App {
-    fn closed(&mut self, _conn: &Connection, _qh: &QueueHandle<Self>, layer: &LayerSurface) {
-        if let Some(rs) = self.surface.as_ref() {
-            if rs.layer.wl_surface().id() == layer.wl_surface().id() {
-                tracing::info!("Compositor closed the layer surface");
-                self.tear_down_surface();
-            }
+    fn closed(&mut self, _: &Connection, _: &QueueHandle<Self>, layer: &LayerSurface) {
+        if self.overlay.as_ref().is_some_and(|o| &o.layer == layer) {
+            // The compositor took it away (output gone); a new one is made
+            // if the OSD is still wanted.
+            self.overlay = None;
         }
     }
 
     fn configure(
         &mut self,
-        _conn: &Connection,
-        _qh: &QueueHandle<Self>,
+        _: &Connection,
+        _: &QueueHandle<Self>,
         layer: &LayerSurface,
         configure: LayerSurfaceConfigure,
-        _serial: u32,
+        _: u32,
     ) {
-        let rs = match self.surface.as_mut() {
-            Some(s) => s,
-            None => return,
-        };
-        if rs.layer.wl_surface().id() != layer.wl_surface().id() {
-            return;
-        }
-        let (mut w, mut h) = configure.new_size;
-        if w == 0 {
-            w = self.shared.config.width_px;
-        }
-        if h == 0 {
-            h = self.shared.config.height_px;
-        }
-        rs.width = w;
-        rs.height = h;
-        rs.configured = true;
-        reconfigure_surface(rs);
-        if let Err(e) = self.render_frame() {
-            tracing::warn!("initial render after configure failed: {:#}", e);
+        if self.overlay.as_ref().is_some_and(|o| &o.layer == layer) {
+            let (w, h) = configure.new_size;
+            self.map_overlay((w, h));
         }
     }
 }
 
-delegate_compositor!(App);
-delegate_output!(App);
-delegate_layer!(App);
+impl OutputHandler for App {
+    fn output_state(&mut self) -> &mut OutputState {
+        &mut self.outputs
+    }
+    fn new_output(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {}
+    fn update_output(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {}
+    fn output_destroyed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {}
+}
 
-delegate_noop!(App: ignore WpFractionalScaleManagerV1);
-delegate_noop!(App: ignore WpViewporter);
-delegate_noop!(App: ignore WpViewport);
-
-impl Dispatch<WpFractionalScaleV1, ()> for App {
-    fn event(
-        app: &mut Self,
-        proxy: &WpFractionalScaleV1,
-        event: wp_fractional_scale_v1::Event,
-        _data: &(),
-        _conn: &Connection,
-        _qh: &QueueHandle<Self>,
-    ) {
-        let wp_fractional_scale_v1::Event::PreferredScale { scale } = event else {
-            return;
-        };
-        let ours = app
-            .surface
-            .as_ref()
-            .is_some_and(|rs| rs.fractional_scale.as_ref() == Some(proxy));
-        if ours {
-            // The protocol sends the scale as a fraction of 120.
-            app.apply_scale(f64::from(scale) / 120.0);
-        }
+impl ShmHandler for App {
+    fn shm_state(&mut self) -> &mut Shm {
+        &mut self.shm
     }
 }
 
 impl ProvidesRegistryState for App {
     fn registry(&mut self) -> &mut RegistryState {
-        &mut self.registry_state
+        &mut self.registry
     }
     registry_handlers![OutputState];
 }
 
+delegate_compositor!(App);
+delegate_subcompositor!(App);
+delegate_output!(App);
+delegate_shm!(App);
+delegate_layer!(App);
 delegate_registry!(App);
 
 #[cfg(test)]
 mod tests {
-    use super::buffer_extent;
+    use super::*;
+    use crate::card::{px_len, CARD_PAD};
 
     #[test]
-    fn buffer_matches_fractional_output_scales() {
-        // wp_fractional_scale_v1 reports scale * 120.
-        let dp2 = 160.0 / 120.0; // 1.333, a 3840x2160 output at 4K/1.333
-        let dp1 = 192.0 / 120.0; // 1.6
-        assert_eq!([buffer_extent(400, dp2), buffer_extent(48, dp2)], [533, 64]);
-        assert_eq!([buffer_extent(400, dp1), buffer_extent(48, dp1)], [640, 77]);
-        assert_eq!([buffer_extent(400, 2.0), buffer_extent(48, 1.0)], [800, 48]);
+    fn tween_reaches_its_target_with_the_chosen_easing() {
+        let t0 = Instant::now();
+        let mut t = Tween::new(0.0);
+        t.set(1.0, 0.2, Ease::OutCubic, t0);
+        t.step(t0 + Duration::from_millis(100));
+        assert!(t.value > 0.8 && t.running, "{}", t.value);
+        t.step(t0 + Duration::from_millis(250));
+        assert_eq!((t.value, t.running), (1.0, false));
+        t.set(1.0, 0.2, Ease::OutCubic, t0);
+        assert!(!t.running, "same target is a no-op");
     }
 
     #[test]
-    fn buffer_is_never_empty() {
-        assert_eq!(buffer_extent(0, 1.6), 1);
+    fn card_surface_has_room_for_the_halo() {
+        assert_eq!(
+            CARD_SURFACE,
+            (
+                (CARD_W + 2.0 * CARD_PAD) as i32,
+                (CARD_H + 2.0 * CARD_PAD) as i32
+            )
+        );
+        assert!(px_len(CARD_SURFACE.0 as f32, 1.8) >= 734);
     }
 }
