@@ -1084,6 +1084,23 @@ impl TranscriptOutcome {
     }
 }
 
+/// Timing captured when recording stops, held on the daemon until the
+/// transcription result arrives so `handle_transcription_result` can log
+/// dictation stats (word count and WPM of the final text) (#777).
+#[derive(Debug, Clone, Copy)]
+struct DictationTiming {
+    /// Total captured audio, from sample count.
+    audio_secs: f32,
+    /// Speech-only duration from voice-activity detection, if VAD ran.
+    speech_secs: Option<f32>,
+}
+
+/// Word count of `text` for the dictation stats log: whitespace-separated
+/// non-empty chunks.
+fn count_words(text: &str) -> usize {
+    text.split_whitespace().count()
+}
+
 /// Path of the completion sidecar for a transcript.
 pub fn result_sidecar_path(transcript: &std::path::Path) -> std::path::PathBuf {
     let mut sidecar = transcript.as_os_str().to_os_string();
@@ -1491,6 +1508,9 @@ pub struct Daemon {
     // instance (#643) — get_transcriber_for_recording re-creates it on the
     // next recording when it finds this empty.
     transcriber_preloaded: Option<Arc<dyn Transcriber>>,
+    // Timing for the dictation in flight (see DictationTiming). Set when
+    // recording stops, consumed by handle_transcription_result (#777).
+    dictation_timing: Option<DictationTiming>,
     // Whether in-process Whisper is bridged to the cloud while its model
     // downloads (0 not decided yet, 1 yes, 2 no). Decided once, at the first
     // dispatch, so the bridge that switches to local stays in charge.
@@ -1827,6 +1847,7 @@ impl Daemon {
             history_test_completion_observer: None,
             recording_engine,
             transcriber_preloaded: None,
+            dictation_timing: None,
             whisper_bridge: std::sync::atomic::AtomicU8::new(0),
             eager_chunk_tasks: Vec::new(),
             eager_decoded: Arc::new(std::sync::atomic::AtomicBool::new(false)),
@@ -6404,6 +6425,7 @@ impl Daemon {
         // taken for transcription (too short, no speech, capture error), so
         // its finished JoinHandle does not keep the model resident while idle (#796).
         self.model_load_task = None;
+        self.dictation_timing = None;
 
         self.discard_recording_overrides();
         // The recording is over and no output will be delivered; drop the
@@ -6607,6 +6629,10 @@ impl Daemon {
         };
 
         let audio_duration = accumulated_audio.len() as f32 / 16000.0;
+        self.dictation_timing = Some(DictationTiming {
+            audio_secs: audio_duration,
+            speech_secs: None,
+        });
         self.active_transcriber = Some(transcriber.clone());
         self.history_note(|p| p.transcribing(accumulated_audio.len()));
         tracing::info!(
@@ -6667,7 +6693,11 @@ impl Daemon {
                     self.publish_empty_outcome();
                     return None;
                 }
-                Ok(Ok(_)) => {}
+                Ok(Ok(result)) => {
+                    if let Some(timing) = self.dictation_timing.as_mut() {
+                        timing.speech_secs = Some(result.speech_duration_secs);
+                    }
+                }
                 Ok(Err(e)) => tracing::warn!("VAD failed, proceeding anyway: {}", e),
                 Err(e) => tracing::warn!("VAD task failed, proceeding anyway: {}", e),
             }
@@ -6903,6 +6933,7 @@ impl Daemon {
                     }
 
                     // Voice Activity Detection: skip if no speech detected
+                    let mut speech_secs: Option<f32> = None;
                     if let Some(ref vad) = self.vad {
                         match vad.detect(&samples) {
                             Ok(result) if !result.has_speech => {
@@ -6912,6 +6943,7 @@ impl Daemon {
                                 return false;
                             }
                             Ok(result) => {
+                                speech_secs = Some(result.speech_duration_secs);
                                 tracing::debug!(
                                     "Speech detected: {:.2}s ({:.1}%)",
                                     result.speech_duration_secs,
@@ -6926,6 +6958,10 @@ impl Daemon {
                     }
 
                     tracing::info!("Transcribing {:.1}s of audio...", audio_duration);
+                    self.dictation_timing = Some(DictationTiming {
+                        audio_secs: audio_duration,
+                        speech_secs,
+                    });
                     *state = State::Transcribing {
                         audio: samples.clone(),
                     };
@@ -7060,6 +7096,9 @@ impl Daemon {
         // task error). The Ok(Ok(_)) branch consults it for the language
         // layout hint before letting it drop.
         let active_transcriber = self.active_transcriber.take();
+        // Consumed regardless of outcome so it never leaks into the next
+        // recording if we bail out early (#777).
+        let timing = self.dictation_timing.take();
         if let Some(engine) = active_transcriber.as_ref() {
             self.history_transcriber_metadata(engine.as_ref());
         }
@@ -7231,6 +7270,32 @@ impl Daemon {
 
                     // Track last dictation for context in subsequent post-processing
                     self.last_dictation = Some((final_text.clone(), Instant::now()));
+
+                    // Dictation stats: word count of the final (post-processed)
+                    // text over speech time when VAD ran, else total audio time (#777).
+                    if let Some(timing) = timing {
+                        let words = count_words(&final_text);
+                        let wpm = if let Some(s) = timing.speech_secs.filter(|s| *s > 0.1) {
+                            Some(words as f32 / s * 60.0)
+                        } else {
+                            (timing.audio_secs > 0.1)
+                                .then(|| words as f32 / timing.audio_secs * 60.0)
+                        };
+                        let speech_str = match timing.speech_secs {
+                            Some(s) => format!("{:.2}s", s),
+                            None => "none".to_string(),
+                        };
+                        let wpm_str = wpm
+                            .map(|w| format!("{:.0}", w))
+                            .unwrap_or_else(|| "none".to_string());
+                        tracing::info!(
+                            "DictationStats: words={} audio={:.2}s speech={} wpm={}",
+                            words,
+                            timing.audio_secs,
+                            speech_str,
+                            wpm_str
+                        );
+                    }
 
                     if smart_submit {
                         tracing::debug!(
@@ -13800,5 +13865,14 @@ while True:
             &daemon.model_load_error,
             Some(crate::error::TranscribeError::InitFailed(msg)) if msg.contains("panicked")
         ));
+    }
+
+    #[test]
+    fn count_words_counts_whitespace_separated_words() {
+        assert_eq!(count_words("hello world"), 2);
+        assert_eq!(count_words("  hello   world  "), 2);
+        assert_eq!(count_words("don't stop, keep going"), 4);
+        assert_eq!(count_words(""), 0);
+        assert_eq!(count_words("   "), 0);
     }
 }
