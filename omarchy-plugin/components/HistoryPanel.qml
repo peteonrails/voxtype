@@ -15,6 +15,9 @@ Rectangle {
   property string stateText: "Loading history"
   readonly property int entryCount: rows.count
   property string errorText: ""
+  // The errorText a failed state change (enable, pause, retention) set. While
+  // errorText still holds it, the next successful state read clears it.
+  property string stateErrorText: ""
   property string listErrorText: ""
   property string noticeText: ""
   property int sequence: 0
@@ -209,6 +212,11 @@ Rectangle {
       retentionDays = Number(value.retention_days)
     stateKnown = true
     stateText = !historyEnabled ? "History off" : historyPaused ? "History paused" : "History on"
+    // The CLI answers now, so a state error from before (an older binary
+    // that had no `history`, say) is no longer true. Errors from other
+    // actions stay until the user moves on.
+    if (stateErrorText !== "" && errorText === stateErrorText) errorText = ""
+    stateErrorText = ""
   }
 
   function changeState(action) {
@@ -217,6 +225,15 @@ Rectangle {
 
   function retentionLabel(days) {
     return days === 0 ? "forever" : days === 365 ? "1 year" : days === 1 ? "1 day" : days + " days"
+  }
+
+  // Opening the window again starts from what the CLI says now: errors from
+  // the last time it was up are dropped, then the list and state are read.
+  function reopen() {
+    if (pending === "") errorText = ""
+    stateErrorText = ""
+    listErrorText = ""
+    refresh()
   }
 
   function refresh() {
@@ -348,6 +365,7 @@ Rectangle {
         if (!ok || !value || value.enabled === undefined) {
           root.stateText = "History state unavailable"
           root.errorText = (value && value.error) || message || "History change did not complete"
+          root.stateErrorText = root.errorText
           return
         }
         root.applyState(value)
@@ -529,6 +547,7 @@ Rectangle {
       }
     }
     Label {
+      objectName: "historyErrorLine"
       Layout.fillWidth: true
       visible: (root.errorText !== "" && root.correctionId === "") || root.listErrorText !== ""
       text: root.errorText || root.listErrorText

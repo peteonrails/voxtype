@@ -118,6 +118,13 @@ pub struct AccelReport {
 }
 
 impl AccelReport {
+    pub fn explanation(&self) -> &'static str {
+        if self.state == AccelState::CpuOnly && is_simd_backend(self.backend) {
+            return "The daemon is running on accelerated CPU SIMD kernels.";
+        }
+        self.state.explanation()
+    }
+
     pub fn to_json(&self) -> serde_json::Value {
         serde_json::json!({
             "state": self.state.tag(),
@@ -396,6 +403,148 @@ pub fn publish_gguf_worker(section: &str, model: &str, configured: &str, worker_
         outcome.device,
         Some(outcome.detail),
     )
+}
+
+/// What the daemon's native engine loaded, by model path, in
+/// `$XDG_RUNTIME_DIR/voxtype/native_backend.json`
+/// (see `status_json::NATIVE_STATUS_FILE`).
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+pub struct NativeEngineReport {
+    /// The daemon the loads happened in.
+    pub pid: i32,
+    /// Model path to the engine's device string, e.g. "cpu (avx512)" or
+    /// "vulkan:0 (AMD Radeon RX 7800 XT (RADV NAVI32))".
+    pub models: std::collections::BTreeMap<String, String>,
+}
+
+pub(crate) fn read_native_report_at(path: &Path) -> Option<NativeEngineReport> {
+    let raw = std::fs::read_to_string(path).ok()?;
+    serde_json::from_str(&raw).ok()
+}
+
+/// Record the device the native engine loaded `model` on, so `voxtype
+/// status` names the runtime actually serving it (a `VOXTYPE_RUNTIME` in
+/// the daemon's environment, or a GPU fallback, is invisible from the
+/// config). Writes nothing outside a daemon.
+pub fn publish_native_engine(model: &str, device: &str) {
+    let Some(pid) = owning_daemon_pid() else {
+        return;
+    };
+    publish_native_engine_at(
+        &Config::runtime_dir().join(crate::status_json::NATIVE_STATUS_FILE),
+        pid,
+        model,
+        device,
+    );
+}
+
+fn is_simd_backend(backend: Option<&str>) -> bool {
+    matches!(
+        backend,
+        Some("neon-i8mm" | "neon-dotprod" | "neon" | "avx512" | "avx2")
+    )
+}
+
+fn parenthesized(text: &str) -> Option<&str> {
+    let start = text.find('(')? + 1;
+    let end = text.rfind(')')?;
+    (end > start).then(|| text[start..end].trim())
+}
+
+pub(crate) fn native_accel_outcome(
+    model_name: &str,
+    device: &str,
+    quarantined: bool,
+    requested_gpu: bool,
+) -> (AccelState, Option<&'static str>, Option<String>, String) {
+    let lower = device.to_ascii_lowercase();
+    let gpu_backend = if lower.starts_with("vulkan") {
+        Some("vulkan")
+    } else if lower.starts_with("metal") {
+        Some("metal")
+    } else if lower.starts_with("cuda") {
+        Some("cuda")
+    } else if lower.starts_with("rocm") {
+        Some("rocm")
+    } else if lower.starts_with("hip") {
+        Some("hip")
+    } else {
+        None
+    };
+
+    if let Some(backend) = gpu_backend {
+        let dev = parenthesized(device).unwrap_or(device).to_string();
+        let detail = format!("{model_name} (native) on {device}");
+        return (AccelState::Gpu, Some(backend), Some(dev), detail);
+    }
+
+    let simd_backend = match parenthesized(&lower) {
+        Some("neon-i8mm") => Some("neon-i8mm"),
+        Some("neon-dotprod") => Some("neon-dotprod"),
+        Some("neon") => Some("neon"),
+        Some("avx512") => Some("avx512"),
+        Some("avx2") => Some("avx2"),
+        _ => Some("cpu"),
+    };
+
+    if quarantined {
+        return (
+            AccelState::CpuFallback,
+            Some("vulkan"),
+            Some(device.to_string()),
+            format!("{model_name} (native) on {device} (GPU quarantined)"),
+        );
+    }
+    if requested_gpu {
+        return (
+            AccelState::CpuFallback,
+            Some("vulkan"),
+            Some(device.to_string()),
+            format!("{model_name} (native) on {device}; GPU requested but unavailable"),
+        );
+    }
+    (
+        AccelState::CpuOnly,
+        simd_backend,
+        Some(device.to_string()),
+        format!("{model_name} (native) on {device}"),
+    )
+}
+
+pub fn publish_native_accel(
+    model_name: &str,
+    device: &str,
+    quarantined: bool,
+    requested_gpu: bool,
+) -> bool {
+    let Some(pid) = owning_daemon_pid() else {
+        return false;
+    };
+    let (state, backend, dev, detail) =
+        native_accel_outcome(model_name, device, quarantined, requested_gpu);
+    publish_at(&state_file_path(), pid, state, backend, dev, Some(detail))
+}
+
+pub(crate) fn publish_native_engine_at(path: &Path, pid: i32, model: &str, device: &str) {
+    let mut report = read_native_report_at(path)
+        .filter(|r| r.pid == pid)
+        .unwrap_or_default();
+    report.pid = pid;
+    if report.models.get(model).map(String::as_str) == Some(device) {
+        return;
+    }
+    report.models.insert(model.to_string(), device.to_string());
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    match serde_json::to_string(&report) {
+        Ok(json) => {
+            if let Err(e) = std::fs::write(path, json) {
+                tracing::debug!("Could not write {}: {}", path.display(), e);
+            }
+        }
+        Err(e) => tracing::debug!("Could not serialize the native engine report: {}", e),
+    }
 }
 
 /// Remove the published state. The daemon calls this at startup and shutdown.
@@ -852,6 +1001,11 @@ pub(crate) fn report_for(pid: Option<i32>, gguf: Option<&ActiveGguf>) -> AccelRe
             Some("hip") => Some("hip"),
             Some("rocm") => Some("rocm"),
             Some("openvino") => Some("openvino"),
+            Some("neon-i8mm") => Some("neon-i8mm"),
+            Some("neon-dotprod") => Some("neon-dotprod"),
+            Some("neon") => Some("neon"),
+            Some("avx512") => Some("avx512"),
+            Some("avx2") => Some("avx2"),
             Some("cpu") => Some("cpu"),
             _ => variant_backend(variant),
         };
@@ -1685,5 +1839,61 @@ PID    \tPROCESS NAME   \tGPU(s)\tVRAM USED\tSDMA USED\tCU OCCUPANCY\t
 
         let whisper = parse("engine = \"whisper\"\n");
         assert_eq!(whisper.active_gguf(), None);
+    }
+
+    #[test]
+    fn native_accel_outcome_maps_gpu_simd_and_fallback() {
+        let (state, backend, dev, detail) = native_accel_outcome(
+            "Cohere",
+            "vulkan:0 (AMD Radeon RX 7800 XT (RADV NAVI32))",
+            false,
+            false,
+        );
+        assert_eq!(state, AccelState::Gpu);
+        assert_eq!(backend, Some("vulkan"));
+        assert_eq!(dev.as_deref(), Some("AMD Radeon RX 7800 XT (RADV NAVI32)"));
+        assert!(detail.contains("vulkan:0"));
+
+        let (state, backend, dev, _) =
+            native_accel_outcome("Cohere", "metal (Apple M3 Max)", false, false);
+        assert_eq!(state, AccelState::Gpu);
+        assert_eq!(backend, Some("metal"));
+        assert_eq!(dev.as_deref(), Some("Apple M3 Max"));
+
+        let (state, backend, dev, detail) =
+            native_accel_outcome("Cohere", "cpu (neon-i8mm)", false, false);
+        assert_eq!(state, AccelState::CpuOnly);
+        assert_eq!(backend, Some("neon-i8mm"));
+        assert_eq!(dev.as_deref(), Some("cpu (neon-i8mm)"));
+        assert!(detail.contains("neon-i8mm"));
+
+        let (state, backend, _, _) = native_accel_outcome("Parakeet", "cpu (avx512)", false, false);
+        assert_eq!(state, AccelState::CpuOnly);
+        assert_eq!(backend, Some("avx512"));
+
+        let (state, backend, _, detail) =
+            native_accel_outcome("Cohere", "cpu (neon-i8mm)", true, false);
+        assert_eq!(state, AccelState::CpuFallback);
+        assert_eq!(backend, Some("vulkan"));
+        assert!(detail.contains("quarantined"));
+
+        let (state, backend, _, detail) =
+            native_accel_outcome("Cohere", "cpu (neon-i8mm)", false, true);
+        assert_eq!(state, AccelState::CpuFallback);
+        assert_eq!(backend, Some("vulkan"));
+        assert!(detail.contains("unavailable"));
+    }
+
+    #[test]
+    fn simd_cpu_report_has_accurate_explanation() {
+        let report = AccelReport {
+            state: AccelState::CpuOnly,
+            backend: Some("neon-i8mm"),
+            device: Some("cpu (neon-i8mm)".into()),
+            evidence: Vec::new(),
+            variant: None,
+            pid: Some(1),
+        };
+        assert!(report.explanation().contains("SIMD"));
     }
 }

@@ -196,14 +196,7 @@ impl TextOutput for WtypeOutput {
         // Just check if wtype exists in PATH
         // Don't check WAYLAND_DISPLAY - systemd services may not have it
         // wtype will fail naturally if Wayland isn't available
-        Command::new("which")
-            .arg("wtype")
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .await
-            .map(|s| s.success())
-            .unwrap_or(false)
+        super::on_path("wtype")
     }
 
     fn name(&self) -> &'static str {

@@ -253,7 +253,7 @@ pub fn track_file(
     files
         .iter()
         .find(|(stem, _)| *stem == track.stem())
-        .map(|(_, name)| dir.join(name))
+        .map(|(stem, name)| retained_audio::playable(&dir, stem, name))
         .ok_or_else(|| PlaybackError::NoTrack {
             track,
             available: files.iter().map(|(stem, _)| stem.to_string()).collect(),

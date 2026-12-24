@@ -1,5 +1,5 @@
 Name:           voxtype
-Version:        1.3.2
+Version:        1.4.0
 Release:        1%{?dist}
 Summary:        Push-to-talk voice-to-text for Linux
 
@@ -180,6 +180,8 @@ install_tree() {
 install_tree quickshell %{buildroot}%{_datadir}/voxtype/quickshell
 install_tree examples/osd-packages %{buildroot}%{_datadir}/voxtype/osd
 install_tree examples/osd-recipes %{buildroot}%{_datadir}/voxtype/osd-recipes
+# Meeting speaker browser extension, unpacked, for Chrome's "Load unpacked"
+install_tree browser-extension/extension %{buildroot}%{_datadir}/voxtype/browser-extension
 
 # Omarchy Settings plugin, staged by the same script as the deb and AUR
 scripts/stage-omarchy-plugin.sh omarchy-plugin %{buildroot}%{_datadir}/voxtype/omarchy-plugin
@@ -216,6 +218,11 @@ install -D -m 644 packaging/voxtype-configure.desktop \
     %{buildroot}%{_datadir}/applications/voxtype-configure.desktop
 install -D -m 755 packaging/scripts/voxtype-configure-launcher \
     %{buildroot}%{_bindir}/voxtype-configure-launcher
+
+# Native messaging host for the browser extension: a host manifest cannot
+# pass arguments, so this wrapper adds them
+install -D -m 755 packaging/scripts/meeting-speaker-host \
+    %{buildroot}%{vt_libdir}/meeting-speaker-host
 
 # Voxtype Meetings launcher entry, and the icon both entries use
 install -D -m 644 packaging/voxtype-meetings.desktop \
@@ -286,11 +293,11 @@ if [ "$1" -eq 1 ]; then
     echo "     lets every program read every keystroke:"
     echo "       sudo usermod -aG input \$USER   (then log out and back in)"
     echo ""
-    echo "  2. Download a whisper model:"
-    echo "     voxtype setup --download"
-    echo ""
-    echo "  3. Start voxtype:"
+    echo "  2. Start voxtype:"
     echo "     systemctl --user enable --now voxtype"
+    echo ""
+    echo "     With no model yet, voxtype offers to download one for this machine or to use the cloud."
+    echo "     To download the recommended model now: voxtype setup first-run --download"
     echo ""
 fi
 echo "Using a coding agent (Claude Code, Codex, Gemini CLI, ...)? Run"
@@ -338,6 +345,7 @@ fi
 %{vt_libdir}/voxtype-gguf-worker-vulkan
 %{vt_libdir}/voxtype-osd
 %{vt_libdir}/voxtype-osd-quickshell
+%{vt_libdir}/meeting-speaker-host
 # The symlink is created by %%posttrans, mark as ghost so rpm -V doesn't complain
 %ghost %{_bindir}/voxtype
 %{_bindir}/voxtype-osd
@@ -362,6 +370,11 @@ fi
 %{vt_libdir}/voxtype-meetings-gtk4
 
 %changelog
+* Mon Nov 30 2026 Peter Jackson <pete@peteonrails.com> - 1.4.0-1
+- First-run setup, local and cloud dictation, and graphical settings.
+- New transcription providers, remote presets, and provider key management.
+- Add the Voxtype Cloud client and update the GGUF model worker.
+
 * Fri Nov 27 2026 Peter Jackson <pete@peteonrails.com> - 1.3.2-1
 - Soniox sends the API key in the WebSocket handshake, ahead of Soniox's
   2027-01-15 cutoff, and [soniox] region selects US, EU, Japan or India

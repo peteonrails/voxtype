@@ -213,6 +213,45 @@ pub enum SetupAction {
         /// Show current backend status
         #[arg(long)]
         status: bool,
+
+        /// Use the GPU again after voxtype turned it off because it crashed
+        /// there. Voxtype keeps a GPU that crashed it twice in a day off until
+        /// the graphics driver changes; run this after fixing the cause, then
+        /// restart the daemon: systemctl --user restart voxtype
+        #[arg(long)]
+        retry: bool,
+    },
+
+    /// Use a hosted speech-to-text provider with your own API key
+    ///
+    /// Switches Whisper to remote mode with a provider preset, which fills in
+    /// the endpoint, model and API key variable. Nothing is sent anywhere
+    /// until you dictate. Examples:
+    ///   voxtype setup remote --list
+    ///   voxtype setup remote --provider groq
+    ///   voxtype setup remote --status
+    ///   voxtype setup remote --disable
+    #[command(verbatim_doc_comment)]
+    Remote {
+        /// Provider preset to switch to
+        #[arg(
+            long,
+            value_name = "PROVIDER",
+            value_parser = ["groq", "openai", "together", "mistral"]
+        )]
+        provider: Option<String>,
+
+        /// List the provider presets
+        #[arg(long)]
+        list: bool,
+
+        /// Show the remote configuration and where the API key comes from
+        #[arg(long)]
+        status: bool,
+
+        /// Switch Whisper back to local transcription (keeps the preset)
+        #[arg(long)]
+        disable: bool,
     },
 
     /// Manage Intel NPU acceleration through OpenVINO
@@ -272,6 +311,44 @@ pub enum SetupAction {
         compositor_type: CompositorType,
     },
 
+    /// Choose how to transcribe on a machine with no model: download one or use the cloud
+    #[command(long_about = "\
+        Choose how to transcribe on a machine with no model.\n\n\
+        Installing voxtype downloads no model. Until there is a local model or \
+        a cloud engine, the daemon offers the same choice in a notification: \
+        download the recommended model for this machine, or use the cloud.\n\n\
+        With no option, prints that state: whether a choice is needed, and \
+        the recommended model with its size and the reason for it. Parakeet \
+        Ultra when this build runs Parakeet GGUF models and your dictation \
+        language is one of its 25, otherwise a Whisper model sized to this \
+        CPU or GPU.\n\n\
+        --download downloads the recommended model and makes it the local \
+        setup ([dictation] local_engine and its model), with dictation on \
+        Local. The running daemon picks it up for the next dictation.\n\n\
+        Examples:\n  \
+        voxtype setup first-run\n  \
+        voxtype setup first-run --json\n  \
+        voxtype setup first-run --download\n  \
+        voxtype setup first-run --download --progress-format json")]
+    FirstRun {
+        /// Print the state as JSON: needs_choice, local_model_ready,
+        /// cloud_configured, recommended {engine, model, download_bytes, reason}
+        #[arg(long, conflicts_with = "download")]
+        json: bool,
+
+        /// Download the recommended model and make it the local setup
+        #[arg(long)]
+        download: bool,
+
+        /// Download progress: human, or json for NDJSON events on stdout
+        /// (the same events as `voxtype setup --download --progress-format json`)
+        #[arg(
+            long,
+            value_name = "FORMAT",
+            value_parser = clap::builder::PossibleValuesParser::new(super::PROGRESS_FORMATS),
+        )]
+        progress_format: Option<String>,
+    },
     /// Show, accept or decline model upgrade offers (ONNX to GGUF, Parakeet Ultra)
     #[command(long_about = "\
         Show, accept or decline model upgrade offers\n\n\
@@ -396,6 +473,47 @@ pub enum SetupAction {
             value_parser = clap::builder::PossibleValuesParser::new(["claude", "agents", "all"]),
         )]
         target: Option<String>,
+    },
+
+    /// Connect the voxtype browser extension, which names meeting speakers
+    ///
+    /// The extension reports who the Zoom or Google Meet web client shows
+    /// as talking, and a running meeting names its remote speakers from
+    /// that. This writes the native messaging host manifest each
+    /// Chromium-family browser needs to reach voxtype (Chrome, Chromium,
+    /// Brave, Edge, Vivaldi), per user, and says where to get the
+    /// extension. Without --browser it sets up every browser with a profile.
+    #[command(after_help = "Examples:\n  \
+        voxtype setup browser-extension\n  \
+        voxtype setup browser-extension --browser chrome\n  \
+        voxtype setup browser-extension --status\n  \
+        voxtype setup browser-extension --status --json\n  \
+        voxtype setup browser-extension --uninstall")]
+    BrowserExtension {
+        /// Write the host manifests (the default)
+        #[arg(long, conflicts_with_all = ["status", "uninstall"])]
+        install: bool,
+
+        /// Show which browsers are set up and whether events have arrived
+        #[arg(long, conflicts_with = "uninstall")]
+        status: bool,
+
+        /// With --status, print the state as JSON
+        #[arg(long, requires = "status")]
+        json: bool,
+
+        /// Remove the host manifests voxtype wrote
+        #[arg(long)]
+        uninstall: bool,
+
+        /// Only this browser; `all` writes one for every supported browser
+        /// whether or not it has a profile yet
+        #[arg(
+            long,
+            value_name = "BROWSER",
+            value_parser = clap::builder::PossibleValuesParser::new(["chrome", "chromium", "brave", "edge", "vivaldi", "all"]),
+        )]
+        browser: Option<String>,
     },
 
     /// Download the Silero VAD model for speech detection
@@ -616,6 +734,40 @@ mod tests {
             }) => assert!(status),
             _ => panic!("Expected setup punctuation --status"),
         }
+    }
+
+    #[test]
+    fn browser_extension_setup_parses() {
+        let parse = |args: &[&str]| {
+            let mut argv = vec!["voxtype", "setup", "browser-extension"];
+            argv.extend_from_slice(args);
+            Cli::try_parse_from(argv).map(|cli| match cli.command {
+                Some(Commands::Setup {
+                    action:
+                        Some(SetupAction::BrowserExtension {
+                            status,
+                            json,
+                            uninstall,
+                            browser,
+                            ..
+                        }),
+                    ..
+                }) => (status, json, uninstall, browser),
+                _ => panic!("Expected setup browser-extension"),
+            })
+        };
+        assert_eq!(parse(&[]).unwrap(), (false, false, false, None));
+        assert_eq!(
+            parse(&["--status", "--json"]).unwrap(),
+            (true, true, false, None)
+        );
+        assert_eq!(
+            parse(&["--uninstall", "--browser", "brave"]).unwrap(),
+            (false, false, true, Some("brave".into()))
+        );
+        assert!(parse(&["--browser", "firefox"]).is_err());
+        assert!(parse(&["--json"]).is_err(), "--json needs --status");
+        assert!(parse(&["--status", "--uninstall"]).is_err());
     }
 
     #[test]

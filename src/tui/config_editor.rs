@@ -115,7 +115,26 @@ pub fn set_tui_config_path(path: Option<PathBuf>) {
 /// rather than calling `Config::default_path()` directly, or it will disagree
 /// with what the sections actually read and write.
 pub fn tui_config_path() -> Option<PathBuf> {
+    #[cfg(test)]
+    if let Some(path) = TEST_CONFIG_PATH.with(|p| p.borrow().clone()) {
+        return Some(path);
+    }
     resolve_tui_config_path(TUI_CONFIG_PATH.get())
+}
+
+#[cfg(test)]
+thread_local! {
+    static TEST_CONFIG_PATH: std::cell::RefCell<Option<PathBuf>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Point this test thread's `ConfigEditor::load()` at `path`, so a test
+/// can drive whole pages (and the app) without reading or writing the
+/// real config. Each test runs on its own thread, so tests can't see each
+/// other's file.
+#[cfg(test)]
+pub fn set_test_config_path(path: Option<PathBuf>) {
+    TEST_CONFIG_PATH.with(|p| *p.borrow_mut() = path);
 }
 
 /// Pure form of `tui_config_path`, taking the override explicitly so the
@@ -192,7 +211,31 @@ impl ConfigEditor {
 
     pub fn candidate_config(&self) -> Result<config::Config, EditorError> {
         toml::from_str(&self.document.to_string())
+            .map(|mut config: config::Config| {
+                config.resolve_dictation();
+                config
+            })
             .map_err(|error| EditorError::Validate(error.to_string()))
+    }
+
+    /// The config the daemon would build from this file, for questions about
+    /// what the daemon will do. Sections are parsed one by one, as
+    /// `load_config` does, so one broken section does not hide the rest, and
+    /// nothing is logged: the Hotkey section asks on every frame.
+    ///
+    /// The Soniox engine with no `[soniox]` table gets the table's defaults:
+    /// the transcriber factory refuses Soniox without the table
+    /// (`transcribe::create_transcriber`), and `SONIOX_API_KEY` or
+    /// `--soniox-api-key` inserts one with defaults, so every Soniox daemon
+    /// that starts has one. Other environment variables and CLI flags are not
+    /// visible here.
+    pub fn daemon_config(&self) -> Option<config::Config> {
+        let (mut config, _rejected) =
+            config::parse_config_salvaging(&self.document.to_string()).ok()?;
+        if config.engine == config::TranscriptionEngine::Soniox && config.soniox.is_none() {
+            config.soniox = Some(config::SonioxConfig::default());
+        }
+        Some(config)
     }
 
     pub fn set_string(&mut self, table: &str, key: &str, value: &str) {
@@ -220,6 +263,23 @@ impl ConfigEditor {
             unchanged,
         });
         self.dirty = true;
+    }
+
+    /// Write a TOML array of strings, such as `language_codes`.
+    pub fn set_string_list(&mut self, table: &str, key: &str, values: &[String]) {
+        let array: toml_edit::Array = values.iter().map(String::as_str).collect();
+        self.record_set(table, key, Value::Array(array), false);
+    }
+
+    /// A TOML array of strings; non-string items are skipped.
+    pub fn get_string_list(&self, table: &str, key: &str) -> Option<Vec<String>> {
+        let array = self.value(table, key)?.as_array()?;
+        Some(
+            array
+                .iter()
+                .filter_map(|v| v.as_str().map(str::to_string))
+                .collect(),
+        )
     }
 
     pub fn set_int(&mut self, table: &str, key: &str, value: i64) {
@@ -470,6 +530,15 @@ impl ConfigEditor {
         let previous = fs::read_to_string(&self.path)
             .ok()
             .and_then(|text| toml::from_str::<config::Config>(&text).ok());
+        if let Some(assemblyai) = &next.assemblyai {
+            let old_assemblyai = previous
+                .as_ref()
+                .and_then(|old| old.assemblyai.as_ref())
+                .unwrap_or(config::AssemblyAiConfig::defaults());
+            assemblyai
+                .check_edited_fields(old_assemblyai)
+                .map_err(EditorError::Validate)?;
+        }
         let changed = previous
             .as_ref()
             .is_none_or(|old| old.engine != next.engine || old.model_name() != next.model_name());

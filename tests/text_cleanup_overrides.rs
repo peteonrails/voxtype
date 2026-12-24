@@ -4,6 +4,8 @@ use std::process::Command;
 
 fn get(path: &Path, key: &str, env: (&str, &str), flags: &[&str]) -> String {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_voxtype"));
+    // Never a real display: a build with the GTK windows would open them.
+    cmd.env_remove("DISPLAY").env_remove("WAYLAND_DISPLAY");
     for (name, _) in std::env::vars_os() {
         if name.to_string_lossy().starts_with("VOXTYPE_") {
             cmd.env_remove(name);
@@ -156,6 +158,8 @@ fn dictation_language_has_file_env_and_cli_layers() {
     // hide it: Nix's buildRustPackage runs these tests with RUST_LOG="".
     for rust_log in [None, Some("")] {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_voxtype"));
+        // Never a real display: a build with the GTK windows would open them.
+        cmd.env_remove("DISPLAY").env_remove("WAYLAND_DISPLAY");
         match rust_log {
             Some(value) => cmd.env("RUST_LOG", value),
             None => cmd.env_remove("RUST_LOG"),
@@ -180,6 +184,9 @@ fn dictation_language_has_file_env_and_cli_layers() {
         );
     }
     let refused = Command::new(env!("CARGO_BIN_EXE_voxtype"))
+        // Never a real display: a build with the GTK windows would open them.
+        .env_remove("DISPLAY")
+        .env_remove("WAYLAND_DISPLAY")
         .env_remove("VOXTYPE_TEXT_LANGUAGE")
         .arg("--config")
         .arg(&path)

@@ -104,7 +104,7 @@ pub fn summary_to_markdown(summary: &MeetingSummary) -> String {
 }
 
 /// Summarization configuration
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct SummaryConfig {
     /// Backend to use: "local", "remote", or "disabled"
     pub backend: String,
@@ -123,6 +123,31 @@ pub struct SummaryConfig {
 
     /// Request timeout in seconds
     pub timeout_secs: u64,
+}
+
+/// Written out so the key never reaches a log line or a test failure.
+impl std::fmt::Debug for SummaryConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let Self {
+            backend,
+            ollama_url,
+            ollama_model,
+            remote_endpoint,
+            remote_api_key: _,
+            timeout_secs,
+        } = self;
+        f.debug_struct("SummaryConfig")
+            .field("backend", backend)
+            .field("ollama_url", ollama_url)
+            .field("ollama_model", ollama_model)
+            .field("remote_endpoint", remote_endpoint)
+            .field(
+                "remote_api_key",
+                &self.remote_api_key.as_ref().map(|_| "<redacted>"),
+            )
+            .field("timeout_secs", timeout_secs)
+            .finish()
+    }
 }
 
 impl Default for SummaryConfig {
@@ -440,5 +465,17 @@ mod tests {
         let old: crate::meeting::data::ActionItem =
             serde_json::from_str(r#"{"description": "Tag", "completed": false}"#).unwrap();
         assert_eq!((old.due_on, old.source_ms), (None, None));
+    }
+
+    /// Debug never prints the remote summarizer's API key.
+    #[test]
+    fn debug_never_contains_the_key() {
+        let config = SummaryConfig {
+            remote_api_key: Some("summary-debug-secret".into()),
+            ..SummaryConfig::default()
+        };
+        let debug = format!("{config:?}");
+        assert!(!debug.contains("summary-debug-secret"), "{debug}");
+        assert!(debug.contains("<redacted>"), "{debug}");
     }
 }

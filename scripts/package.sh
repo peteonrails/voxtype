@@ -298,11 +298,26 @@ if [[ "$TARGET_ARCH" == "x86_64" ]]; then
     verify_no_forbidden_instructions() {
         local binary="$1"
         local name="$2"
+        local mode="${3:-full}"
         if ! command -v objdump &> /dev/null; then
             echo "  Warning: objdump not found, skipping instruction verification"
             return 0
         fi
         local zmm_count avx512_count gfni_count
+        # Check for GFNI instructions
+        gfni_count=$(objdump -d "$binary" 2>/dev/null | grep -cE 'vgf2p8|gf2p8') || gfni_count=0
+        if [[ "$mode" == "gfni-only" ]]; then
+            # Main binaries carry runtime-CPUID-dispatched voxasr_x86 AVX-512/VNNI
+            # kernels and were already symbol-filtered unstripped inside their
+            # Dockerfiles; after strip, gate GFNI (which voxasr_x86 never emits).
+            if [[ "$gfni_count" -gt 0 ]]; then
+                echo "  ERROR: $name has $gfni_count GFNI instructions!"
+                echo "         This binary will crash on CPUs without GFNI (e.g., Zen 3)."
+                return 1
+            fi
+            echo "  ✓ $name: no GFNI instructions (AVX-512 verified unstripped in Docker)"
+            return 0
+        fi
         # Check for 512-bit zmm registers
         zmm_count=$(objdump -d "$binary" 2>/dev/null | grep -c zmm) || zmm_count=0
         # Check for AVX-512 specific instructions (can use xmm/ymm with EVEX encoding)
@@ -311,8 +326,6 @@ if [[ "$TARGET_ARCH" == "x86_64" ]]; then
         # vpcmp (AVX-512 form), vpmull, vpmadd52, vpdp, vpopcnt, vpshld, vpshrd
         # Also check for EVEX broadcast syntax {1to4}, {1to8}, {1to16}, {z}, {k
         avx512_count=$(objdump -d "$binary" 2>/dev/null | grep -cE 'vpternlog|vpermt2|vpblendm|vptestm|vpcompres|vpexpand|vrangep|vreduce|vrndscale|vscalef|vfixup|vgetexp|vgetmant|vfpclass|vpmadd52|vpdp|vpopcnt|vpshld|vpshrd|\{1to[0-9]+\}|\{z\}|\{k[0-7]\}') || avx512_count=0
-        # Check for GFNI instructions
-        gfni_count=$(objdump -d "$binary" 2>/dev/null | grep -cE 'vgf2p8|gf2p8') || gfni_count=0
         local failed=false
         if [[ "$zmm_count" -gt 0 ]]; then
             echo "  ERROR: $name has $zmm_count AVX-512 (zmm) instructions!"
@@ -361,13 +374,13 @@ if [[ "$TARGET_ARCH" == "x86_64" ]]; then
     # Baseline gets the same static gate as avx2: AVX-512 must be zero. Per
     # the Dockerfile.baseline notes, ymm/FMA counts cannot be gated statically
     # (runtime-dispatched kernels); only execution on a pre-AVX2 CPU proves it.
-    if ! verify_no_forbidden_instructions "${RELEASE_DIR}/voxtype-${VERSION}-linux-x86_64-baseline" "voxtype-baseline"; then
+    if ! verify_no_forbidden_instructions "${RELEASE_DIR}/voxtype-${VERSION}-linux-x86_64-baseline" "voxtype-baseline" "gfni-only"; then
         VERIFY_FAILED=true
     fi
     if ! verify_no_forbidden_instructions "${RELEASE_DIR}/voxtype-${VERSION}-linux-x86_64-baseline.gguf-worker" "voxtype-baseline GGUF worker"; then
         VERIFY_FAILED=true
     fi
-    if ! verify_no_forbidden_instructions "${RELEASE_DIR}/voxtype-${VERSION}-linux-x86_64-avx2" "voxtype-avx2"; then
+    if ! verify_no_forbidden_instructions "${RELEASE_DIR}/voxtype-${VERSION}-linux-x86_64-avx2" "voxtype-avx2" "gfni-only"; then
         VERIFY_FAILED=true
     fi
     if ! verify_no_forbidden_instructions "${RELEASE_DIR}/voxtype-${VERSION}-linux-x86_64-avx2.gguf-worker" "voxtype-avx2 GGUF worker"; then
@@ -377,7 +390,7 @@ if [[ "$TARGET_ARCH" == "x86_64" ]]; then
     # Vulkan binary MUST NOT have AVX-512 or GFNI instructions (strict)
     # Since we now build Vulkan in Docker on TrueNAS (i9-9900KF), it should be clean
     echo ""
-    if ! verify_no_forbidden_instructions "${RELEASE_DIR}/voxtype-${VERSION}-linux-x86_64-vulkan" "voxtype-vulkan"; then
+    if ! verify_no_forbidden_instructions "${RELEASE_DIR}/voxtype-${VERSION}-linux-x86_64-vulkan" "voxtype-vulkan" "gfni-only"; then
         VERIFY_FAILED=true
     fi
     if ! verify_no_forbidden_instructions "${RELEASE_DIR}/voxtype-${VERSION}-linux-x86_64-vulkan.gguf-worker" "voxtype-vulkan GGUF worker"; then
@@ -598,6 +611,11 @@ install_companion_binary osd-quickshell "$STAGING/usr/lib/voxtype/voxtype-osd-qu
 if [[ -f "$STAGING/usr/lib/voxtype/voxtype-osd" ]]; then
     ln -sf /usr/lib/voxtype/voxtype-osd "$STAGING/usr/bin/voxtype-osd"
 fi
+# Native messaging host for the meeting speaker browser extension: a host
+# manifest cannot pass arguments, so this wrapper runs `voxtype meeting
+# speaker-host`.
+install -Dm755 packaging/scripts/meeting-speaker-host \
+    "$STAGING/usr/lib/voxtype/meeting-speaker-host"
 
 # voxtype-audio-bridge: NDJSON sidecar that streams audio levels over a
 # UNIX socket to the Quickshell OSD. Lives in /usr/bin because the
@@ -690,6 +708,21 @@ if [[ -d examples/osd-recipes ]]; then
         -C examples/osd-recipes . | tar -xf - -C "$STAGING/usr/share/voxtype/osd-recipes"
     find "$STAGING/usr/share/voxtype/osd-recipes" -type f -exec chmod 644 {} \;
     find "$STAGING/usr/share/voxtype/osd-recipes" -type d -exec chmod 755 {} \;
+fi
+# Meeting speaker browser extension, unpacked. `voxtype setup
+# browser-extension` points Chrome's "Load unpacked" here; the manifest's
+# key gives this copy the ID the native host manifest allows.
+if [[ -d browser-extension/extension ]]; then
+    mkdir -p "$STAGING/usr/share/voxtype/browser-extension"
+    tar -cf - \
+        --exclude='.git' \
+        --exclude='.gitignore' \
+        --exclude='.*.swp' \
+        --exclude='*~' \
+        --exclude='.DS_Store' \
+        -C browser-extension/extension . | tar -xf - -C "$STAGING/usr/share/voxtype/browser-extension"
+    find "$STAGING/usr/share/voxtype/browser-extension" -type f -exec chmod 644 {} \;
+    find "$STAGING/usr/share/voxtype/browser-extension" -type d -exec chmod 755 {} \;
 fi
 
 # Shell completions (must be world-readable for non-root users)
@@ -858,11 +891,11 @@ echo "     read the keyboard instead if you join the 'input' group, but that"
 echo "     lets every program read every keystroke:"
 echo "       sudo usermod -aG input \$USER   (then log out and back in)"
 echo ""
-echo "  2. Download a whisper model:"
-echo "     voxtype setup --download"
-echo ""
-echo "  3. Start voxtype:"
+echo "  2. Start voxtype:"
 echo "     systemctl --user enable --now voxtype"
+echo ""
+echo "     With no model yet, voxtype offers to download one for this machine or to use the cloud."
+echo "     To download the recommended model now: voxtype setup first-run --download"
 echo ""
 echo "Using a coding agent (Claude Code, Codex, Gemini CLI, ...)? Run"
 echo "  voxtype setup skill"

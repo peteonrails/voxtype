@@ -36,7 +36,7 @@ The minimum for every prebuilt x86_64 binary is **x86-64-v2**: SSE4.2, POPCNT, S
 
 | Binaries | Built for | Runs on |
 |----------|-----------|---------|
-| `baseline` daemon, OSD (`voxtype-osd*`), meetings window, audio bridge | x86-64-v2 | Nehalem / Bulldozer and newer |
+| `baseline` daemon, OSD (`voxtype-osd*`), GTK4 settings & meetings window, audio bridge | x86-64-v2 | Nehalem / Bulldozer and newer |
 | `avx2`, `vulkan`, `onnx-avx2` and the GPU ONNX variants | Haswell (AVX2, FMA, BMI1/2) | Intel Haswell (2013) and newer, AMD Excavator (2015), any Ryzen or EPYC |
 | `avx512`, `onnx-avx512` | AVX-512 | CPUs with AVX-512F |
 
@@ -88,8 +88,8 @@ For the GTK4 OSD frontend, additionally install `gtk4` + `gtk4-layer-shell`.
 Pick your distro from the list below. The fastest path on each:
 
 - **Arch:** `paru -S voxtype-bin`
-- **Debian/Ubuntu:** `sudo apt install ./voxtype_1.0.1-1_amd64.deb`
-- **Fedora:** `sudo dnf install ./voxtype-1.0.1-1.x86_64.rpm`
+- **Debian/Ubuntu:** `sudo apt install ./voxtype_1.3.1-1_amd64.deb`
+- **Fedora:** `sudo dnf install ./voxtype-1.3.1-1.x86_64.rpm`
 - **macOS:** `brew install --cask peteonrails/voxtype/voxtype`
 - **NixOS:** `nix profile install github:peteonrails/voxtype#vulkan`
 - **AppImage:** not currently published; see [available alternatives](#appimage).
@@ -193,8 +193,8 @@ tuning, and rebuild instructions.
 Requires Ubuntu 24.04+ or Debian Trixie+ (glibc 2.39+). Older versions: [build from source](#build-from-source).
 
 ```bash
-wget https://github.com/peteonrails/voxtype/releases/download/v1.0.1/voxtype_1.0.1-1_amd64.deb
-sudo apt install ./voxtype_1.0.1-1_amd64.deb
+wget https://github.com/peteonrails/voxtype/releases/download/v1.3.1/voxtype_1.3.1-1_amd64.deb
+sudo apt install ./voxtype_1.3.1-1_amd64.deb
 ```
 
 Recommended optional packages:
@@ -210,8 +210,8 @@ The .deb ships every Linux binary variant (baseline for pre-AVX2 CPUs, avx2, avx
 Requires Fedora 40+ (glibc 2.39+).
 
 ```bash
-wget https://github.com/peteonrails/voxtype/releases/download/v1.0.1/voxtype-1.0.1-1.x86_64.rpm
-sudo dnf install ./voxtype-1.0.1-1.x86_64.rpm
+wget https://github.com/peteonrails/voxtype/releases/download/v1.3.1/voxtype-1.3.1-1.x86_64.rpm
+sudo dnf install ./voxtype-1.3.1-1.x86_64.rpm
 ```
 
 Recommended optional packages:
@@ -228,10 +228,14 @@ Universal binary: Apple Silicon and Intel. Uses Microsoft ONNX Runtime so every 
 
 ```bash
 brew install --cask peteonrails/voxtype/voxtype
+voxtype setup first-run --download   # download the recommended model for this Mac
+# or, to dictate with a cloud engine instead:
 voxtype configure
 ```
 
-Or download `voxtype-1.0.1-macos-universal.dmg` from the [latest release](https://github.com/peteonrails/voxtype/releases/latest). First launch opens a setup wizard that walks you through accessibility permissions, model download, and the FN-key hotkey.
+Installing downloads no speech model. Until there is a model or a cloud engine, Voxtype asks how to transcribe in a dialog: **Download a model** (the recommended one for this Mac, with progress notifications), **Use the cloud** (opens `voxtype configure` in Terminal) or **Later**, which leaves a notification naming the two commands above. `voxtype setup first-run` on its own shows the recommended model and why.
+
+Or download the universal macOS disk image (`voxtype-<version>-macos-universal.dmg`) from the [latest release](https://github.com/peteonrails/voxtype/releases/latest). First launch opens a setup wizard that walks you through accessibility permissions and the FN-key hotkey; run `voxtype setup first-run --download` (or `voxtype configure` for the cloud) to choose how to transcribe.
 
 ### NixOS
 
@@ -239,17 +243,17 @@ A flake ships every variant:
 
 ```bash
 # Imperative install
-nix profile install github:peteonrails/voxtype/v1.0.1#vulkan
+nix profile install github:peteonrails/voxtype/v1.3.1#vulkan
 
 # Available outputs: default, vulkan, rocm, onnx, onnx-cuda, onnx-migraphx,
 # osd-gtk4, osd-native, meetings-gtk4
-nix build github:peteonrails/voxtype/v1.0.1#osd-gtk4
+nix build github:peteonrails/voxtype/v1.3.1#osd-gtk4
 
 # Or pin in your flake inputs
-inputs.voxtype.url = "github:peteonrails/voxtype/v1.0.1";
+inputs.voxtype.url = "github:peteonrails/voxtype/v1.3.1";
 ```
 
-Each voxtype package includes the GGUF worker, the Quickshell QML tree (the OSD and the Voxtype Meetings view), the Voxtype Configuration and Voxtype Meetings desktop entries, and the `voxtype` icon. The GTK4 meetings window, which `voxtype meeting view` opens on desktops without Quickshell, is its own output, `meetings-gtk4`; install it beside the voxtype package so the daemon finds it on `PATH`. The wrapper puts the typing and clipboard tools on `PATH`, and appends ffmpeg, the PulseAudio client tools (`parec`, `pactl`, `paplay`), xdg-utils and bubblewrap for the meeting features, plus curl for model downloads and `which` for the output driver probes, so the system's own copies take precedence when present.
+Each voxtype package includes the GGUF worker, the Quickshell QML tree (the OSD and the Voxtype Meetings view), the Voxtype Configuration and Voxtype Meetings desktop entries, and the `voxtype` icon. The GTK4 companion (`voxtype-meetings-gtk4`), which provides both `voxtype settings` on desktops without the Omarchy panel and `voxtype meeting view` on desktops without Quickshell, is its own output, `meetings-gtk4`; install it beside the voxtype package so the daemon finds it on `PATH`. The wrapper puts the typing and clipboard tools on `PATH`, and appends ffmpeg, the PulseAudio client tools (`parec`, `pactl`, `paplay`), xdg-utils and bubblewrap for the meeting features, plus curl for model downloads and `which` for the output driver probes, so the system's own copies take precedence when present.
 
 Two things the meeting features use are not included:
 
@@ -258,28 +262,28 @@ Two things the meeting features use are not included:
 
 ### Linux arm64 (aarch64) — manual install
 
-The 0.7.2 release ships two experimental arm64 Linux binaries for
+Each release ships two experimental arm64 Linux binaries for
 Raspberry Pi 4/5, Ampere servers, Snapdragon X laptops, and AWS
 Graviton instances. They are not yet wired into the .deb / .rpm / AUR
 packages, so install is manual:
 
 ```bash
 # Whisper engine, CPU-only
-curl -L https://github.com/peteonrails/voxtype/releases/download/v0.7.2/voxtype-0.7.2-linux-aarch64-cpu \
+curl -L https://github.com/peteonrails/voxtype/releases/download/v1.3.1/voxtype-1.3.1-linux-aarch64-cpu \
   -o /tmp/voxtype
 chmod 755 /tmp/voxtype
 sudo mv /tmp/voxtype /usr/local/bin/voxtype
 voxtype --version
 
 # Or, for the ONNX engines (Parakeet, Moonshine, SenseVoice, Paraformer, etc.)
-curl -L https://github.com/peteonrails/voxtype/releases/download/v0.7.2/voxtype-0.7.2-linux-aarch64-onnx \
+curl -L https://github.com/peteonrails/voxtype/releases/download/v1.3.1/voxtype-1.3.1-linux-aarch64-onnx \
   -o /tmp/voxtype
 chmod 755 /tmp/voxtype
 sudo mv /tmp/voxtype /usr/local/bin/voxtype
 ```
 
 These binaries are CPU-only. No CUDA, MIGraphX, or Vulkan support on
-arm64 in 0.7.2 because the Jetson CUDA toolchain is awkward and there
+arm64 because the Jetson CUDA toolchain is awkward and there
 is no mainstream consumer arm64 hardware with Vulkan GPUs yet.
 
 Once installed, the rest of the setup (models, keybinding)
@@ -358,7 +362,7 @@ RUSTFLAGS="-C target-cpu=native" cargo build --release
 
 ## Post-Install Setup
 
-> Most settings can be configured interactively with `voxtype configure` (or by searching for "Voxtype Configuration" in Walker, fuzzel, rofi, KRunner, or GNOME Activities). The steps below set up the system-level pieces the TUI can't change for you.
+> Most settings can be configured interactively with `voxtype settings` (opens the Omarchy panel on Omarchy, or the GTK4 settings window when `voxtype-meetings-gtk4` is installed) or `voxtype configure` in a terminal (also available as "Voxtype Configuration" in Walker, fuzzel, rofi, KRunner, or GNOME Activities). The steps below cover first-run transcription setup and the system-level pieces the settings UI does not change for you.
 
 ### 1. Bind a key to `voxtype record`
 
@@ -366,16 +370,25 @@ Bind `voxtype record start` and `voxtype record stop` (push-to-talk) or `voxtype
 
 The built-in evdev hotkey is a fallback for desktops where nothing can run `voxtype record`. It needs `input` group membership, which lets every program you run read every keystroke. Don't add it on Hyprland or Omarchy, which removes users from the group on purpose; see [The `input` group trade-off](USER_MANUAL.md#the-input-group-trade-off).
 
-### 2. Download a Whisper model
+### 2. Choose how to transcribe (first run)
+
+Installing Voxtype does not automatically download a speech model. On first run with no model downloaded and no cloud provider configured, `voxtype settings` and `voxtype setup first-run` offer two choices:
+
+- **Download a local model** (recommended for this machine, with its size shown): `voxtype setup first-run --download`
+- **Use the cloud** (no download): start the **Voxtype Cloud** free tier with `voxtype cloud trial` or pick a provider in `voxtype settings` / `voxtype configure` under **Cloud**.
 
 ```bash
-# Interactive: checks the install and offers to download
-voxtype setup
+# Inspect the recommended local model for this machine
+voxtype setup first-run
 
-# Or directly download the default (base.en, 142 MB)
-voxtype setup --download
+# Download the recommended model
+voxtype setup first-run --download
 
-# Or pick another model interactively
+# Or open the settings window (Omarchy panel or GTK4 companion) / TUI
+voxtype settings
+voxtype configure
+
+# Or pick any model manually
 voxtype setup model
 ```
 

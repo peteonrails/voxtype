@@ -86,7 +86,8 @@ ENV VOXTYPE_VARIANT=baseline
 # Every release binary carries the GGUF client (gguf, cohere-gguf,
 # parakeet-gguf) so `.gguf` catalog models route to the worker. This variant
 # ships a CPU worker; GPU GGUF on Whisper builds comes from the vulkan variant.
-RUN cargo build --release --features gguf,cohere-gguf,parakeet-gguf \
+RUN cargo build --release --features native-engine,gguf,cohere-gguf,parakeet-gguf \
+        --config 'profile.release.strip=false' \
     && cp target/release/voxtype /tmp/voxtype-baseline \
     && cargo build --release -p voxtype-gguf-worker \
     && cp target/release/voxtype-gguf-worker /tmp/voxtype-gguf-worker
@@ -112,7 +113,7 @@ RUN scripts/verify-gguf-companion.sh --cpu-only --run \
 # (verified: the rc4 binary SIGILLs there exactly as it did on real Ivy
 # Bridge; the fixed build transcribes).
 RUN echo "=== Verifying baseline binary ===" \
-    && objdump -d /tmp/voxtype-baseline > /tmp/baseline.dis \
+    && objdump -d /tmp/voxtype-baseline | awk '/^[0-9a-f]+ <.*>:/{skip = ($0 ~ /voxasr_x86|core_arch.*avx512/)} !skip' > /tmp/baseline.dis \
     && objdump -d /tmp/voxtype-gguf-worker >> /tmp/baseline.dis \
     && zmm=$(grep -c zmm /tmp/baseline.dis || true) \
     && bmi2=$(grep -cP '\t(shrx|sarx|shlx|mulx|pdep|pext|bzhi|rorx)[ \t]' /tmp/baseline.dis || true) \
@@ -126,7 +127,8 @@ RUN echo "=== Verifying baseline binary ===" \
     && if [ "$zmm" -gt 0 ]; then \
          echo "ERROR: AVX-512 present; the toolchain constraints did not take effect" && exit 1; \
        fi \
-    && echo "✓ no AVX-512. Behavioral floor check follows."
+    && echo "✓ no AVX-512. Behavioral floor check follows." \
+    && strip /tmp/voxtype-baseline
 
 # Behavioral floor check: execute the binary on a QEMU-modeled Nehalem
 # (x86-64-v2: SSE4.2 + POPCNT, no AVX). TCG software emulation genuinely

@@ -70,6 +70,9 @@ pub struct FixEnv {
     /// Whether the `ydotool` binary is on PATH (an unavailable ydotool with
     /// the binary present means ydotoold is not running).
     pub ydotool_installed: bool,
+    /// Whether this is a KDE Plasma Wayland session, the only place kwtype
+    /// can type.
+    pub kde_wayland: bool,
 }
 
 impl FixEnv {
@@ -78,6 +81,7 @@ impl FixEnv {
             session: super::session::detect(),
             os_release: std::fs::read_to_string("/etc/os-release").ok(),
             ydotool_installed: which::which("ydotool").is_ok(),
+            kde_wayland: super::kwtype::is_kde_wayland(),
         }
     }
 }
@@ -93,30 +97,11 @@ pub struct Notice {
 
 /// The package manager command that installs `pkg`, from /etc/os-release.
 fn install_command(os_release: Option<&str>, pkg: &str) -> String {
-    let ids: Vec<String> = os_release
-        .unwrap_or("")
-        .lines()
-        .filter_map(|l| {
-            l.strip_prefix("ID=")
-                .or_else(|| l.strip_prefix("ID_LIKE="))
-                .map(|v| v.trim_matches('"').to_lowercase())
-        })
-        .flat_map(|v| v.split_whitespace().map(str::to_string).collect::<Vec<_>>())
-        .collect();
-    let has = |id: &str| ids.iter().any(|i| i == id);
-    if has("arch") {
-        format!("sudo pacman -S {pkg}")
-    } else if has("debian") || has("ubuntu") {
-        format!("sudo apt install {pkg}")
-    } else if has("fedora") || has("rhel") {
-        format!("sudo dnf install {pkg}")
-    } else if has("suse") || has("opensuse") {
-        format!("sudo zypper install {pkg}")
-    } else if has("nixos") {
-        format!("add {pkg} to environment.systemPackages")
-    } else {
-        format!("install the {pkg} package")
-    }
+    use crate::setup::distro::{self, Distro, Package};
+    distro::install_command(
+        os_release.and_then(Distro::from_os_release),
+        &Package::same(pkg),
+    )
 }
 
 /// First line of an error, shortened for a notification body.
@@ -163,6 +148,12 @@ fn method_line(skip: &SkippedMethod, env: &FixEnv) -> Option<String> {
                     "xdotool: not installed. Fix: {}",
                     install_command(os, "xdotool")
                 ),
+                "kwtype" if !env.kde_wayland => {
+                    "kwtype: needs a KDE Plasma Wayland session".to_string()
+                }
+                "kwtype" => "kwtype: not installed. Fix: install it from \
+                     https://github.com/Sporif/KWtype (Arch: kwtype-git from the AUR)"
+                    .to_string(),
                 "ydotool" if env.ydotool_installed => {
                     "ydotool: ydotoold is not running. Fix: systemctl --user enable --now ydotool"
                         .to_string()
@@ -531,7 +522,14 @@ pub(super) async fn run_chain(
             continue;
         }
 
-        if !output.is_available().await {
+        let probed = std::time::Instant::now();
+        let available = output.is_available().await;
+        tracing::debug!(
+            elapsed_ms = probed.elapsed().as_millis() as u64,
+            "{} availability checked",
+            output.name()
+        );
+        if !available {
             tracing::debug!("{} not available, trying next", output.name());
             report.skipped.push(SkippedMethod {
                 name: output.name(),
@@ -583,6 +581,7 @@ mod tests {
             session,
             os_release: Some(ARCH.to_string()),
             ydotool_installed,
+            kde_wayland: false,
         }
     }
 
@@ -607,6 +606,17 @@ mod tests {
     }
 
     #[test]
+    fn kwtype_line_names_the_session_or_the_install() {
+        let mut e = env(DisplaySession::Wayland, false);
+        let line = method_line(&unavailable("kwtype"), &e).unwrap();
+        assert_eq!(line, "kwtype: needs a KDE Plasma Wayland session");
+        e.kde_wayland = true;
+        let line = method_line(&unavailable("kwtype"), &e).unwrap();
+        assert!(line.starts_with("kwtype: not installed."), "{line}");
+        assert!(line.contains("github.com/Sporif/KWtype"), "{line}");
+    }
+
+    #[test]
     fn install_command_follows_the_distro() {
         assert_eq!(install_command(Some(ARCH), "wtype"), "sudo pacman -S wtype");
         assert_eq!(
@@ -621,7 +631,10 @@ mod tests {
             install_command(Some("ID=fedora\n"), "wtype"),
             "sudo dnf install wtype"
         );
-        assert_eq!(install_command(None, "wtype"), "install the wtype package");
+        assert_eq!(
+            install_command(None, "wtype"),
+            "install wtype with your package manager"
+        );
     }
 
     #[test]

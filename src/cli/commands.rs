@@ -3,7 +3,10 @@
 use clap::builder::PossibleValuesParser;
 use clap::Subcommand;
 
-use super::{ConfigAction, HistoryAction, InfoAction, MeetingAction, RecordAction, SetupAction};
+use super::{
+    CloudAction, ConfigAction, HistoryAction, InfoAction, MeetingAction, OsdAction, RecordAction,
+    SetupAction,
+};
 
 #[derive(Subcommand)]
 pub enum Commands {
@@ -164,6 +167,18 @@ EXAMPLES:
         action: InfoAction,
     },
 
+    /// Save, remove or check cloud engines' API keys
+    Keys {
+        #[command(subcommand)]
+        action: super::KeysAction,
+    },
+
+    /// On-screen display utilities
+    Osd {
+        #[command(subcommand)]
+        action: OsdAction,
+    },
+
     /// Open the interactive configuration TUI
     Configure {
         /// Render as if installed from a package (for testing source builds).
@@ -175,6 +190,27 @@ EXAMPLES:
         /// an ALSA hang or crash during probing can't take the TUI with it.
         #[arg(long, hide = true)]
         probe_audio_devices: bool,
+    },
+
+    /// Open the graphical settings
+    ///
+    /// On Omarchy this opens the Settings panel. On other desktops (GNOME,
+    /// KDE, Sway and others) it opens the settings window, which needs the
+    /// GTK4 window package (voxtype-meetings-gtk4). With neither, or with no
+    /// display, it runs `voxtype configure` in this terminal instead.
+    ///
+    /// Examples:
+    ///   voxtype settings
+    ///   voxtype settings --section Audio
+    ///   voxtype settings --setup cloud
+    Settings {
+        /// Open on this section, such as Audio, Output or Profiles
+        #[arg(long, value_name = "NAME")]
+        section: Option<String>,
+
+        /// Open the Engine section on the local or the cloud setup
+        #[arg(long, value_name = "SETUP", value_parser = ["local", "cloud"])]
+        setup: Option<String>,
     },
 
     /// Show daemon status (for Waybar/polybar integration)
@@ -226,6 +262,13 @@ EXAMPLES:
         /// Wait this long before typing, so the binding's keys are released
         #[arg(long, value_name = "MS", default_value_t = 150)]
         delay_ms: u64,
+    },
+
+    /// Voxtype Cloud: start the free tier, check credentials and usage
+    #[command(after_help = super::CLOUD_AFTER_HELP)]
+    Cloud {
+        #[command(subcommand)]
+        action: CloudAction,
     },
 
     /// Recover, search and manage dictation history

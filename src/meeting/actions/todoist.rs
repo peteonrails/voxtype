@@ -51,7 +51,7 @@ pub trait TodoistClient {
 }
 
 /// What `todoist.json` holds.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Tokens {
     /// Empty while voxtype is registered with Todoist but not connected
     #[serde(default)]
@@ -69,6 +69,31 @@ pub struct Tokens {
     /// The loopback addresses `client_id` was registered with
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub redirect_uris: Vec<String>,
+}
+
+/// Written out so the key never reaches a log line or a test failure.
+impl std::fmt::Debug for Tokens {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let Self {
+            access_token: _,
+            refresh_token: _,
+            expires_at,
+            client_id,
+            scope,
+            redirect_uris,
+        } = self;
+        f.debug_struct("Tokens")
+            .field("access_token", &"<redacted>")
+            .field(
+                "refresh_token",
+                &self.refresh_token.as_ref().map(|_| "<redacted>"),
+            )
+            .field("expires_at", expires_at)
+            .field("client_id", client_id)
+            .field("scope", scope)
+            .field("redirect_uris", redirect_uris)
+            .finish()
+    }
 }
 
 impl Tokens {
@@ -518,5 +543,18 @@ mod tests {
         assert_eq!(saved.refresh_token.as_deref(), Some("r2"));
         assert!(saved.expires_at.unwrap() > chrono::Utc::now().timestamp());
         assert_eq!(saved.scope.as_deref(), Some("task:add"));
+    }
+
+    /// Debug never prints the OAuth tokens.
+    #[test]
+    fn token_debug_never_contains_the_tokens() {
+        let tokens = Tokens {
+            access_token: "access-debug-secret".into(),
+            refresh_token: Some("refresh-debug-secret".into()),
+            ..Tokens::default()
+        };
+        let debug = format!("{tokens:?}");
+        assert!(!debug.contains("debug-secret"), "{debug}");
+        assert!(debug.contains("<redacted>"), "{debug}");
     }
 }

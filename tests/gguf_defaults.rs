@@ -29,6 +29,8 @@ fn invoke_with_worker(dir: &Path, worker: &str, args: &[&str]) -> std::process::
     let worker = dir.join(worker);
     common::write_script(&worker, "#!/bin/sh\nexit 99\n");
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_voxtype"));
+    // Never a real display: a build with the GTK windows would open them.
+    cmd.env_remove("DISPLAY").env_remove("WAYLAND_DISPLAY");
     for (key, _) in std::env::vars_os() {
         if key.to_string_lossy().starts_with("VOXTYPE_") {
             cmd.env_remove(key);
@@ -38,6 +40,7 @@ fn invoke_with_worker(dir: &Path, worker: &str, args: &[&str]) -> std::process::
         .env("XDG_CONFIG_HOME", dir.join("config"))
         .env("XDG_DATA_HOME", dir.join("data"))
         .env("XDG_RUNTIME_DIR", dir.join("runtime"))
+        .env("VOXTYPE_RUNTIME", "legacy")
         .env("VOXTYPE_GGUF_WORKER", worker)
         .arg("--config")
         .arg(dir.join("config.toml"))
@@ -245,6 +248,7 @@ model = "base.en"
         .env("XDG_CONFIG_HOME", dir.path().join("config"))
         .env("XDG_DATA_HOME", dir.path().join("data"))
         .env("XDG_RUNTIME_DIR", dir.path().join("runtime"))
+        .env("VOXTYPE_RUNTIME", "legacy")
         .env("VOXTYPE_GGUF_WORKER", dir.path().join("missing-worker"))
         .arg("--config")
         .arg(&path)

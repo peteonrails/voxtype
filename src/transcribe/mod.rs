@@ -5,6 +5,7 @@
 //! - Remote OpenAI-compatible Whisper API (whisper.cpp server, OpenAI, etc.)
 //! - CLI subprocess using whisper-cli (fallback for glibc 2.42+ compatibility)
 //! - Subprocess isolation for GPU memory release
+//! - ElevenLabs Scribe cloud transcription, batch or realtime streaming
 //! - Optionally NVIDIA Parakeet via ONNX Runtime (when `parakeet` feature is enabled)
 //!   or transcribe.cpp GGUF in voxtype-gguf-worker (when `parakeet-gguf` is enabled)
 //! - Optionally Moonshine via ONNX Runtime (when `moonshine` feature is enabled)
@@ -13,23 +14,32 @@
 //! - Optionally Dolphin via ONNX Runtime (when `dolphin` feature is enabled)
 //! - Optionally Omnilingual via ONNX Runtime (when `omnilingual` feature is enabled)
 //! - Optionally OpenVINO Whisper for Intel NPU/CPU/GPU (when `openvino-whisper` feature is enabled)
+//! - Deepgram cloud transcription, streamed over WebSocket or sent whole over HTTPS (available in every binary)
 
+pub mod audio;
+pub mod bridge;
 pub mod cli;
+pub mod deepgram;
+pub mod elevenlabs;
 pub mod lines;
 mod metadata;
 pub use metadata::RuntimeMetadata;
+pub mod assemblyai;
 #[cfg(feature = "parakeet")]
 pub mod parakeet_streaming;
 pub mod remote;
+pub mod remote_fallback;
 pub mod sliding_window;
 pub mod soniox;
 pub mod streaming;
 pub mod subprocess;
+pub mod voxtype_cloud;
 pub mod whisper;
 /// Long-audio windowing shared by the engines with a bounded input length.
 /// Deliberately not feature-gated: see the module docs.
 pub mod window;
 pub mod worker;
+pub mod xai;
 
 pub use sliding_window::{SlidingWindowConfig, SlidingWindowStreamingTranscriber};
 pub use streaming::{SegmentId, StreamHandle, StreamingEvent, StreamingTranscriber};
@@ -85,8 +95,18 @@ pub mod cohere;
 /// whisper-rs's.
 #[cfg(any(feature = "cohere-gguf", feature = "parakeet-gguf", feature = "gguf"))]
 pub mod gguf_subprocess;
+pub mod guarded;
 
-#[cfg(any(feature = "cohere", feature = "cohere-gguf", feature = "gguf"))]
+/// voxtype's own inference engine, in process (Parakeet GGUF today).
+#[cfg(feature = "native-engine")]
+pub mod native;
+
+#[cfg(any(
+    feature = "cohere",
+    feature = "cohere-gguf",
+    feature = "parakeet-gguf",
+    feature = "gguf"
+))]
 // Without the ONNX engine, voxtype only validates the settings; the chunker
 // itself runs in voxtype-gguf-worker, which compiles this same file.
 #[cfg_attr(not(feature = "cohere"), allow(dead_code))]
@@ -115,6 +135,24 @@ pub struct TimedSegment {
     pub start_secs: f32,
     /// End time in seconds relative to the audio input
     pub end_secs: f32,
+}
+
+/// Per-request options from the local speech-to-text API (`[api]`). Each is
+/// a hint: an engine that cannot act on one transcribes as configured.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct RequestHints {
+    /// ISO-639-1 code the caller says the audio is in.
+    pub language: Option<String>,
+    /// Text to condition the decoder on, replacing the configured prompt.
+    pub prompt: Option<String>,
+    /// Sampling temperature, 0 to 1.
+    pub temperature: Option<f32>,
+}
+
+impl RequestHints {
+    pub fn is_empty(&self) -> bool {
+        self.language.is_none() && self.prompt.is_none() && self.temperature.is_none()
+    }
 }
 
 /// Log a finished transcription: how long `what` took and how long the text
@@ -158,12 +196,44 @@ pub trait Transcriber: Send + Sync {
         }
     }
 
+    /// Transcribe one local API request. Engines that can honor the
+    /// request's language, prompt or temperature override this; the default
+    /// ignores them and transcribes as configured.
+    fn transcribe_with_hints(
+        &self,
+        samples: &[f32],
+        _hints: &RequestHints,
+    ) -> Result<String, TranscribeError> {
+        self.transcribe(samples)
+    }
+
+    /// [`Self::transcribe_timed`] for one local API request. See
+    /// [`Self::transcribe_with_hints`].
+    fn transcribe_timed_with_hints(
+        &self,
+        samples: &[f32],
+        _hints: &RequestHints,
+    ) -> Result<Vec<TimedSegment>, TranscribeError> {
+        self.transcribe_timed(samples)
+    }
+
     /// Whether transcribing a short clip costs proportionally less than a
     /// long one. Meeting mode transcribes each utterance on its own, to give
     /// it a timestamp, only for engines where that is so. Whisper pads every
     /// call to a 30 s window, and a process or HTTP request per call has a
     /// fixed cost, so the default is no.
     fn short_clips_are_cheap(&self) -> bool {
+        false
+    }
+
+    /// Whether a meeting sends this engine only the speech of each chunk.
+    /// A hosted service that counts the audio it receives against an
+    /// allowance wants the silence between utterances left out, so a
+    /// meeting costs close to its spoken time. The chunk processor joins
+    /// the utterances with short pauses into one call and maps the
+    /// timestamps back to the chunk. Local engines lose nothing to silence,
+    /// so the default is no.
+    fn send_speech_only(&self) -> bool {
         false
     }
 
@@ -239,25 +309,59 @@ pub(crate) fn prompt_with_vocabulary(configured: Option<&str>, terms: &[String])
     })
 }
 
-/// Factory function to create transcriber based on configured engine
+/// Factory function to create transcriber based on configured engine.
+///
+/// With `[voxtype-cloud] bridge = true` and the engine's local model not on
+/// disk yet, this is a [`bridge::BridgeTranscriber`] that dictates through
+/// Voxtype Cloud until the model arrives.
+///
+/// Non-streaming engines sit behind a panic boundary ([`guarded::Guarded`])
+/// that drops and reloads the engine after a panic.
 pub fn create_transcriber(config: &Config) -> Result<Box<dyn Transcriber>, TranscribeError> {
+    if bridge::should_bridge(config) {
+        let cloud_config = config.voxtype_cloud.clone().unwrap_or_default();
+        let cloud = voxtype_cloud::VoxtypeCloudTranscriber::new(&cloud_config)?;
+        tracing::info!(
+            "Local model '{}' is not on disk yet; dictating through Voxtype Cloud until it is",
+            config.model_name()
+        );
+        return Ok(Box::new(bridge::BridgeTranscriber::for_config(
+            config,
+            Box::new(cloud),
+        )));
+    }
+    let engine = create_engine_transcriber(config)?;
+    if engine.as_streaming().is_some() {
+        return Ok(engine);
+    }
+    let rebuild_config = config.clone();
+    Ok(Box::new(guarded::Guarded::new(
+        format!("{:?}", config.engine),
+        engine,
+        move || create_engine_transcriber(&rebuild_config),
+    )))
+}
+
+/// The configured engine's own transcriber, never the bridge.
+pub fn create_engine_transcriber(config: &Config) -> Result<Box<dyn Transcriber>, TranscribeError> {
     crate::model_selection::validate_config_backend(config).map_err(TranscribeError::InitFailed)?;
     match config.engine {
         TranscriptionEngine::Whisper => {
-            let transcriber = create_whisper_transcriber(&config.whisper)?;
-            if config.whisper.streaming {
-                if config.whisper.effective_mode() != WhisperMode::Local {
+            let transcriber =
+                create_transcriber_with_inference(&config.whisper, None, Some(&config.inference))?;
+            if config.streaming_enabled() {
+                Ok(Box::new(SlidingWindowStreamingTranscriber::new(
+                    Arc::from(transcriber),
+                    sliding_window_config_from_whisper(config),
+                )))
+            } else {
+                // With on-demand loading streaming is off too, but nothing is
+                // wrong with the mode, so only a non-local mode is reported.
+                if config.whisper.streaming && !config.streaming_requested() {
                     tracing::warn!(
                         "[whisper] streaming requires mode = \"local\"; ignoring streaming"
                     );
-                    Ok(transcriber)
-                } else {
-                    Ok(Box::new(SlidingWindowStreamingTranscriber::new(
-                        Arc::from(transcriber),
-                        sliding_window_config_from_whisper(config),
-                    )))
                 }
-            } else {
                 Ok(transcriber)
             }
         }
@@ -268,6 +372,15 @@ pub fn create_transcriber(config: &Config) -> Result<Box<dyn Transcriber>, Trans
                 )
             })?;
             if is_gguf_model(&parakeet_config.model) {
+                #[cfg(feature = "native-engine")]
+                if crate::config::EngineRuntime::effective(parakeet_config.runtime)
+                    == crate::config::EngineRuntime::Native
+                {
+                    return Ok(Box::new(native::NativeTranscriber::parakeet(
+                        parakeet_config,
+                        &config.inference,
+                    )?));
+                }
                 #[cfg(feature = "parakeet-gguf")]
                 {
                     return Ok(Box::new(
@@ -387,6 +500,15 @@ pub fn create_transcriber(config: &Config) -> Result<Box<dyn Transcriber>, Trans
                 )
             })?;
             if is_gguf_model(&cfg.model) {
+                #[cfg(feature = "native-engine")]
+                if crate::config::EngineRuntime::effective(cfg.runtime)
+                    == crate::config::EngineRuntime::Native
+                {
+                    return Ok(Box::new(native::NativeTranscriber::cohere(
+                        cfg,
+                        &config.inference,
+                    )?));
+                }
                 #[cfg(feature = "cohere-gguf")]
                 { return Ok(Box::new(gguf_subprocess::GgufSubprocessTranscriber::cohere(cfg)?)); }
                 #[cfg(not(feature = "cohere-gguf"))]
@@ -403,6 +525,18 @@ pub fn create_transcriber(config: &Config) -> Result<Box<dyn Transcriber>, Trans
                     "GGUF engine selected but [gguf] config section is missing".to_string(),
                 )
             })?;
+            // voxtype's own engine, for the architectures it has; any other
+            // file keeps going to the GGUF worker.
+            #[cfg(feature = "native-engine")]
+            if crate::config::EngineRuntime::effective(cfg.runtime)
+                == crate::config::EngineRuntime::Native
+                && native::transcribes(&cfg.model)
+            {
+                return Ok(Box::new(native::NativeTranscriber::gguf(
+                    cfg,
+                    &config.inference,
+                )?));
+            }
             #[cfg(feature = "gguf")]
             {
                 Ok(Box::new(
@@ -425,6 +559,14 @@ pub fn create_transcriber(config: &Config) -> Result<Box<dyn Transcriber>, Trans
             })?;
             Ok(Box::new(soniox::SonioxTranscriber::new(cfg.clone())?))
         }
+        TranscriptionEngine::Xai => {
+            let cfg = config.xai.clone().unwrap_or_default();
+            Ok(Box::new(xai::XaiTranscriber::new(&cfg)?))
+        }
+        TranscriptionEngine::AssemblyAi => {
+            let cfg = config.assemblyai.clone().unwrap_or_default();
+            Ok(Box::new(assemblyai::AssemblyAiTranscriber::new(&cfg)?))
+        }
         #[cfg(feature = "openvino-whisper")]
         TranscriptionEngine::OpenVino => {
             let default_config = crate::config::OpenVinoConfig::default();
@@ -443,6 +585,24 @@ pub fn create_transcriber(config: &Config) -> Result<Box<dyn Transcriber>, Trans
         TranscriptionEngine::OpenVino => Err(TranscribeError::InitFailed(
             "OpenVINO engine requested but voxtype was not compiled with --features openvino-whisper"
                 .to_string(),
+        )),
+        // Every [elevenlabs] field has a default and the key can come from
+        // the environment, so a missing table means the defaults.
+        TranscriptionEngine::ElevenLabs => Ok(Box::new(elevenlabs::ElevenLabsTranscriber::new(
+            &config.elevenlabs.clone().unwrap_or_default(),
+        )?)),
+        // Every [deepgram] field has a default and the key can come from
+        // the environment, so a missing table means the defaults.
+        TranscriptionEngine::Deepgram => Ok(Box::new(deepgram::DeepgramTranscriber::new(
+            config.deepgram.clone().unwrap_or_default(),
+        )?)),
+        TranscriptionEngine::VoxtypeCloud => Ok(Box::new(
+            voxtype_cloud::VoxtypeCloudTranscriber::new(
+                config
+                    .voxtype_cloud
+                    .as_ref()
+                    .unwrap_or_else(|| crate::config::VoxtypeCloudConfig::defaults()),
+            )?,
         )),
     }
 }
@@ -528,6 +688,56 @@ pub fn create_transcriber_with_config_path(
     config: &WhisperConfig,
     config_path: Option<std::path::PathBuf>,
 ) -> Result<Box<dyn Transcriber>, TranscribeError> {
+    create_transcriber_with_inference(config, config_path, None)
+}
+
+/// A local Whisper engine: voxtype's own (`[whisper] runtime = "native"` or
+/// `VOXTYPE_RUNTIME=native`) when it honours every setting in `config`,
+/// else whisper.cpp through whisper-rs. `inference` gives the native
+/// engine its device and GPU policy (defaults when `None`).
+pub(crate) fn local_whisper(
+    config: &WhisperConfig,
+    inference: Option<&crate::config::InferenceConfig>,
+) -> Result<Box<dyn Transcriber>, TranscribeError> {
+    #[cfg(feature = "native-engine")]
+    if crate::config::EngineRuntime::effective(config.runtime)
+        == crate::config::EngineRuntime::Native
+    {
+        let defaults = crate::config::InferenceConfig::default();
+        let inference = inference.unwrap_or(&defaults);
+        let decided = match native::NativeWhisper::unsupported(config) {
+            Some(why) => Err(why),
+            None => {
+                let runtime = native::NativeWhisper::runtime(native::NativeWhisper::threads(
+                    config, inference,
+                ))?;
+                // Listing the devices for gpu_device (or VOXTYPE_VULKAN_DEVICE)
+                // and loading share one Vulkan instance.
+                let lists = config.gpu_device.is_some()
+                    || crate::setup::gpu::get_selected_gpu_vendor().is_some();
+                let _hold = lists.then(|| runtime.hold_instance());
+                native::NativeWhisper::device(config, inference, &runtime)
+                    .map(|choice| native::NativeWhisper::new(config, inference, choice))
+            }
+        };
+        match decided {
+            Ok(transcriber) => {
+                tracing::info!("Using the native engine for Whisper");
+                return Ok(Box::new(transcriber?));
+            }
+            Err(why) => tracing::info!("Whisper stays on whisper.cpp: {why}"),
+        }
+    }
+    #[cfg(not(feature = "native-engine"))]
+    let _ = inference;
+    Ok(Box::new(whisper::WhisperTranscriber::new(config)?))
+}
+
+fn create_transcriber_with_inference(
+    config: &WhisperConfig,
+    config_path: Option<std::path::PathBuf>,
+    inference: Option<&crate::config::InferenceConfig>,
+) -> Result<Box<dyn Transcriber>, TranscribeError> {
     // Apply GPU selection from VOXTYPE_VULKAN_DEVICE environment variable
     // This sets VK_LOADER_DRIVERS_SELECT to filter Vulkan drivers
     if let Some(vendor) = gpu::apply_gpu_selection() {
@@ -567,8 +777,15 @@ pub fn create_transcriber_with_config_path(
                 )?))
             } else {
                 tracing::info!("Using local whisper transcription mode");
-                Ok(Box::new(whisper::WhisperTranscriber::new(config)?))
+                local_whisper(config, inference)
             }
+        }
+        WhisperMode::Remote if config.remote_fallback => {
+            tracing::info!("Using remote whisper transcription mode with local fallback");
+            Ok(Box::new(remote_fallback::RemoteFallbackTranscriber::new(
+                config,
+                config_path,
+            )?))
         }
         WhisperMode::Remote => {
             tracing::info!("Using remote whisper transcription mode");
@@ -789,5 +1006,121 @@ mod tests {
         // StreamingConfig::default(), not from [whisper]'s legacy fields.
         assert_eq!(resolved.interval_s, 1.5_f32 as f64);
         assert_eq!(resolved.partial_min_words, 1); // shared default, not legacy
+    }
+
+    fn factory_error(config: &Config) -> TranscribeError {
+        match create_transcriber(config) {
+            Ok(_) => panic!("expected transcriber construction to fail"),
+            Err(error) => error,
+        }
+    }
+
+    mod elevenlabs {
+        use super::*;
+        use crate::config::{ElevenLabsConfig, ElevenLabsMode};
+
+        /// A config whose key comes from a key file. A key in the test
+        /// runner's environment would win, and would do as well.
+        fn config(mode: ElevenLabsMode) -> Config {
+            let file = tempfile::NamedTempFile::new().unwrap();
+            std::fs::write(file.path(), "test-elevenlabs-key\n").unwrap();
+            let (_, path) = file.keep().unwrap();
+            Config {
+                engine: TranscriptionEngine::ElevenLabs,
+                elevenlabs: Some(ElevenLabsConfig {
+                    api_key_file: Some(path.display().to_string()),
+                    mode,
+                    ..ElevenLabsConfig::default()
+                }),
+                ..Config::default()
+            }
+        }
+
+        /// Run the test with no key from the machine running it.
+        fn without_a_key(test: &str, config_home: &std::path::Path) -> bool {
+            crate::test_support::own_process(test, |command| {
+                for var in crate::config::ELEVENLABS_API_KEY_ENV_VARS {
+                    command.env_remove(var);
+                }
+                command
+                    .env_remove("CREDENTIALS_DIRECTORY")
+                    .env("XDG_CONFIG_HOME", config_home);
+            })
+        }
+
+        #[test]
+        fn factory_runs_on_the_defaults_and_names_the_key_sources() {
+            let config_home = tempfile::tempdir().unwrap();
+            if !without_a_key(
+                "transcribe::tests::elevenlabs::factory_runs_on_the_defaults_and_names_the_key_sources",
+                config_home.path(),
+            ) {
+                return;
+            }
+            let config = Config {
+                engine: TranscriptionEngine::ElevenLabs,
+                elevenlabs: None,
+                ..Config::default()
+            };
+
+            let error = factory_error(&config).to_string();
+
+            assert!(error.contains("ELEVENLABS_API_KEY"), "{error}");
+            assert!(error.contains("api_key_file"), "{error}");
+            assert!(!error.contains("config section is missing"), "{error}");
+        }
+
+        #[test]
+        fn factory_refuses_a_key_that_cannot_go_in_a_header() {
+            let config_home = tempfile::tempdir().unwrap();
+            if !without_a_key(
+                "transcribe::tests::elevenlabs::factory_refuses_a_key_that_cannot_go_in_a_header",
+                config_home.path(),
+            ) {
+                return;
+            }
+            let config = config(ElevenLabsMode::Realtime);
+            let path = config
+                .elevenlabs
+                .as_ref()
+                .unwrap()
+                .api_key_file
+                .clone()
+                .unwrap();
+            std::fs::write(&path, "secret key").unwrap();
+
+            let error = factory_error(&config).to_string();
+
+            assert!(!error.contains("secret key"), "{error}");
+        }
+
+        #[test]
+        fn factory_exposes_streaming_for_realtime_and_partials_modes() {
+            let realtime = create_transcriber(&config(ElevenLabsMode::Realtime))
+                .expect("realtime factory construction");
+            let partials = create_transcriber(&config(ElevenLabsMode::Partials))
+                .expect("partials factory construction");
+            let batch = create_transcriber(&config(ElevenLabsMode::Batch))
+                .expect("batch factory construction");
+
+            assert!(realtime.as_streaming().is_some());
+            assert!(partials.as_streaming().is_some());
+            assert!(batch.as_streaming().is_none());
+        }
+
+        #[test]
+        fn factory_rejects_invalid_vad_silence_threshold() {
+            let mut config = config(ElevenLabsMode::Realtime);
+            config
+                .elevenlabs
+                .as_mut()
+                .unwrap()
+                .vad_silence_threshold_secs = f32::NAN;
+
+            let error = factory_error(&config).to_string();
+
+            assert!(error.contains("vad_silence_threshold_secs"));
+            assert!(error.contains("positive finite number"));
+        }
     }
 }

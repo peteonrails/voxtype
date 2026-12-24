@@ -6,7 +6,10 @@
 use voxtype::{
     config,
     daemon_status::is_daemon_running,
-    status_json::{format_state_json, ExtendedStatusInfo, MeetingStatusInfo},
+    status_json::{
+        format_state_json, format_state_json_with_source, DictationStatus, ExtendedStatusInfo,
+        MeetingStatusInfo,
+    },
 };
 
 /// Read `$XDG_RUNTIME_DIR/voxtype/meeting_state` (two lines: status,
@@ -86,9 +89,16 @@ pub(crate) async fn run_status(
 
         if format == "json" {
             let meeting_info = ext_info.as_ref().map(|_| read_meeting_status_info());
+            let cloud = plain_idle_note(ext_info.is_some());
             println!(
                 "{}",
-                format_state_json(state, &icons, ext_info.as_ref(), meeting_info.as_ref())
+                format_state_json_with_source(
+                    state,
+                    &icons,
+                    ext_info.as_ref(),
+                    meeting_info.as_ref(),
+                    cloud.as_ref()
+                )
             );
         } else {
             println!("{}", state);
@@ -110,9 +120,16 @@ pub(crate) async fn run_status(
     let state = state.trim();
     if format == "json" {
         let meeting_info = ext_info.as_ref().map(|_| read_meeting_status_info());
+        let cloud = plain_idle_note(ext_info.is_some());
         println!(
             "{}",
-            format_state_json(state, &icons, ext_info.as_ref(), meeting_info.as_ref())
+            format_state_json_with_source(
+                state,
+                &icons,
+                ext_info.as_ref(),
+                meeting_info.as_ref(),
+                cloud.as_ref()
+            )
         );
     } else {
         println!("{}", state);
@@ -139,6 +156,7 @@ pub(crate) async fn run_status(
     }
 
     let mut last_state = state.to_string();
+    let mut last_cloud = plain_idle_note(ext_info.is_some());
 
     loop {
         match rx.recv_timeout(Duration::from_millis(500)) {
@@ -146,7 +164,30 @@ pub(crate) async fn run_status(
                 // File changed, read new state
                 if let Ok(new_state) = std::fs::read_to_string(&state_path) {
                     let new_state = new_state.trim().to_string();
-                    if new_state != last_state {
+                    // A Local/Cloud flip changes no state, but the daemon
+                    // publishes it in the same directory.
+                    let dictation_changed = match ext_info.as_mut() {
+                        Some(info) => {
+                            let alive = is_daemon_running();
+                            let loaded;
+                            let file_config = if alive {
+                                config
+                            } else {
+                                loaded =
+                                    config::load_config(None).unwrap_or_else(|_| config.clone());
+                                &loaded
+                            };
+                            info.refresh_dictation(file_config, alive)
+                        }
+                        // Without --extended, only the idle text's label.
+                        None => {
+                            let cloud = plain_idle_note(false);
+                            let changed = cloud != last_cloud;
+                            last_cloud = cloud;
+                            changed
+                        }
+                    };
+                    if new_state != last_state || (dictation_changed && format == "json") {
                         // An offer accepted, declined or cleaned up since
                         // the follower started shows up on the next change.
                         if let Some(info) = ext_info.as_mut() {
@@ -159,11 +200,12 @@ pub(crate) async fn run_status(
                                 ext_info.as_ref().map(|_| read_meeting_status_info());
                             println!(
                                 "{}",
-                                format_state_json(
+                                format_state_json_with_source(
                                     &new_state,
                                     &icons,
                                     ext_info.as_ref(),
-                                    meeting_info.as_ref()
+                                    meeting_info.as_ref(),
+                                    last_cloud.as_ref()
                                 )
                             );
                         } else {
@@ -198,4 +240,15 @@ pub(crate) async fn run_status(
     }
 
     Ok(())
+}
+
+/// The live daemon's idle note (a cloud source, or why dictation cannot
+/// run) for the idle text, when the output has no `--extended` object to
+/// carry it (Waybar's default exec). With `--extended`, the note comes from
+/// that object instead.
+fn plain_idle_note(extended: bool) -> Option<voxtype::status_json::IdleNote> {
+    if extended {
+        return None;
+    }
+    DictationStatus::live_idle_note(is_daemon_running())
 }

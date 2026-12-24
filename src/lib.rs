@@ -70,6 +70,7 @@
 
 pub mod audio;
 pub mod cli;
+pub mod cloud;
 pub mod config;
 pub mod config_set;
 pub mod cpu;
@@ -79,6 +80,8 @@ pub mod eager;
 pub mod error;
 pub mod failed_recording;
 pub mod failure_notice;
+pub mod first_run;
+pub mod gpu_quarantine;
 pub mod history;
 #[cfg(target_os = "linux")]
 pub mod hotkey;
@@ -98,9 +101,12 @@ pub mod model_upgrade;
 pub mod notification;
 pub mod osd;
 pub mod output;
+pub mod process_identity;
+pub mod settings_view;
 pub mod setup;
 pub mod state;
 pub mod status_json;
+pub mod stt_api;
 #[cfg(all(test, unix))]
 pub(crate) mod test_support;
 pub mod text;
@@ -111,8 +117,9 @@ pub mod tui;
 pub mod vad;
 
 pub use cli::{
-    AssistantAction, CalendarAction, Cli, Commands, CompositorType, ConfigAction, HistoryAction,
-    InfoAction, MeetingAction, OutputModeOverride, RecordAction, SetupAction, TodoistAction,
+    AssistantAction, CalendarAction, Cli, CloudAction, Commands, CompositorType, ConfigAction,
+    HistoryAction, InfoAction, MeetingAction, OsdAction, OutputModeOverride, RecordAction,
+    SetupAction, TodoistAction,
 };
 pub use config::Config;
 pub use daemon::Daemon;

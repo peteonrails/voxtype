@@ -8,10 +8,8 @@ echo ""
 # Install from AUR
 yay -S --noconfirm voxtype
 
-# Download default whisper model
-echo ""
-echo "Downloading Whisper model (this may take a few minutes)..."
-voxtype setup --download
+# No model is downloaded here: on first start, voxtype offers to download
+# the recommended model for this machine or to use the cloud.
 
 # Create config directory
 mkdir -p ~/.config/voxtype

@@ -1,0 +1,16 @@
+{
+  "default": {
+    "gguf_backend": "auto",
+    "language": "auto",
+    "threads": null,
+    "streaming": false
+  },
+  "sample": {
+    "model": "/models/Qwen3-ASR-0.6B-Q8_0.gguf",
+    "architecture": "qwen3_asr",
+    "gguf_backend": "vulkan",
+    "language": "de",
+    "threads": 8,
+    "streaming": false
+  }
+}

@@ -10,6 +10,17 @@ use clap::Parser;
 use super::Commands;
 use super::ENGINE_NAMES_CSV;
 
+fn parse_positive_f32(value: &str) -> Result<f32, String> {
+    let parsed = value
+        .parse::<f32>()
+        .map_err(|_| format!("'{value}' is not a number"))?;
+    if parsed.is_finite() && parsed > 0.0 {
+        Ok(parsed)
+    } else {
+        Err("value must be a positive finite number".to_string())
+    }
+}
+
 #[derive(Parser)]
 #[command(name = "voxtype")]
 #[command(author, version = super::VERSION, about = "Push-to-talk voice-to-text for Linux")]
@@ -102,6 +113,42 @@ pub struct Cli {
     )]
     pub engine: Option<String>,
 
+    /// Dictate with the local or the cloud setup
+    #[arg(
+        long,
+        value_name = "SOURCE",
+        help_heading = "Transcription",
+        value_parser = ["local", "cloud"],
+        long_help = "Dictate with the local or the cloud setup, overriding [dictation] source.\n\
+        local runs [dictation] local_engine, a model on this machine; cloud runs\n\
+        [dictation] cloud_engine, which sends audio to a provider. A source with no\n\
+        engine never falls back to the other one.\n\
+        Example: voxtype --source cloud daemon"
+    )]
+    pub source: Option<String>,
+
+    /// Engine of the local setup
+    #[arg(
+        long,
+        value_name = "ENGINE",
+        help_heading = "Transcription",
+        long_help = "Engine of the local setup, overriding [dictation] local_engine. Any engine\n\
+        that runs on this machine: whisper, parakeet, moonshine, sensevoice, paraformer,\n\
+        dolphin, omnilingual, cohere, gguf, openvino. Its settings stay in its own table."
+    )]
+    pub local_engine: Option<String>,
+
+    /// Engine of the cloud setup
+    #[arg(
+        long,
+        value_name = "ENGINE",
+        help_heading = "Transcription",
+        long_help = "Engine of the cloud setup, overriding [dictation] cloud_engine. A cloud\n\
+        engine (soniox, ...), or remote for Whisper's OpenAI-compatible remote mode\n\
+        ([whisper] remote_endpoint). `voxtype info engines` lists what this build has."
+    )]
+    pub cloud_engine: Option<String>,
+
     /// Recover lost streaming dictation with the configured batch backend
     /// (enabled by default). Use --streaming-recovery=false to disable.
     #[arg(
@@ -124,6 +171,18 @@ pub struct Cli {
         value_parser = clap::value_parser!(u64).range(1..=120)
     )]
     pub streaming_stop_timeout_secs: Option<u64>,
+
+    /// When streamed text is output: live types each segment as you speak
+    /// (no post-processing); on_stop transcribes live but types nothing
+    /// until you stop, then processes, post-processes and outputs the whole
+    /// transcript once (or use VOXTYPE_STREAMING_COMMIT env var)
+    #[arg(
+        long,
+        value_name = "WHEN",
+        value_parser = ["live", "on_stop"],
+        help_heading = "Streaming"
+    )]
+    pub streaming_commit: Option<String>,
 
     /// GGUF checkpoint path for the shared native engine
     #[arg(
@@ -165,8 +224,27 @@ pub struct Cli {
     #[arg(long, help_heading = "GGUF", hide_short_help = true)]
     pub gguf_streaming: bool,
 
-    /// Language for transcription (e.g., en, fr, auto, or comma-separated: en,fr,de)
-    #[arg(long, value_name = "LANG", help_heading = "Transcription")]
+    /// Language for the active engine (e.g., en, fr, auto, or for Whisper: en,fr,de)
+    #[arg(
+        long,
+        value_name = "LANG",
+        help_heading = "Transcription",
+        long_help = "Language for the active transcription engine. Sets that engine's own\n\
+        language setting, overriding VOXTYPE_LANGUAGE and the config file:\n\
+        \n  whisper     whisper.language: a code, auto, or a set such as en,fr,de\n  \
+        cohere      cohere.language: one of ar de el en es fr it ja ko nl pl pt vi zh\n  \
+        gguf        gguf.language (--gguf-language is more specific and wins)\n  \
+        sensevoice  sensevoice.language: auto, zh, en, ja, ko or yue\n  \
+        openvino    openvino.language: a code or auto\n  \
+        soniox      soniox.language_hints: a code or a set; auto clears the hints\n\
+        \n\
+        Parakeet, Moonshine, Paraformer, Dolphin and Omnilingual have no language\n\
+        setting: their model decides, and the flag is ignored with a warning. A value\n\
+        the engine cannot take (auto for Cohere, a set for a one-language engine) is\n\
+        also ignored with a warning, keeping the configured language.\n\
+        \n\
+        Example: voxtype --engine cohere --language de daemon"
+    )]
     pub language: Option<String>,
 
     /// Translate non-English speech to English
@@ -245,6 +323,27 @@ pub struct Cli {
     )]
     pub remote_endpoint: Option<String>,
 
+    /// Hosted provider preset for remote mode: fills in the endpoint, model
+    /// and API key variable (e.g. GROQ_API_KEY). Explicit --remote-* flags win
+    #[arg(
+        long,
+        value_name = "PROVIDER",
+        value_parser = ["groq", "openai", "together", "mistral"],
+        help_heading = "Whisper",
+        hide_short_help = true
+    )]
+    pub remote_provider: Option<String>,
+
+    /// Request path appended to the remote endpoint, for servers that don't
+    /// use the OpenAI paths (e.g. /inference for a stock whisper.cpp server)
+    #[arg(
+        long,
+        value_name = "PATH",
+        help_heading = "Whisper",
+        hide_short_help = true
+    )]
+    pub remote_path: Option<String>,
+
     /// Model name to send to remote server
     #[arg(
         long,
@@ -262,6 +361,44 @@ pub struct Cli {
         hide_short_help = true
     )]
     pub remote_api_key: Option<String>,
+
+    /// File holding the remote API key, so it stays out of config.toml and
+    /// shell history
+    #[arg(
+        long,
+        value_name = "FILE",
+        help_heading = "Whisper",
+        hide_short_help = true
+    )]
+    pub remote_api_key_file: Option<String>,
+
+    /// Timeout in seconds for remote transcription requests (default: 30)
+    #[arg(
+        long,
+        value_name = "SECS",
+        help_heading = "Whisper",
+        hide_short_help = true
+    )]
+    pub remote_timeout_secs: Option<u64>,
+
+    /// Send language=auto explicitly when language is "auto" (needed by
+    /// whisper.cpp's server, rejected by OpenAI). Use
+    /// --remote-send-auto-language=false to override a config or env setting.
+    #[arg(
+        long,
+        value_name = "BOOL",
+        num_args = 0..=1,
+        default_missing_value = "true",
+        require_equals = true,
+        help_heading = "Whisper",
+        hide_short_help = true
+    )]
+    pub remote_send_auto_language: Option<bool>,
+
+    /// Transcribe locally with [whisper] model when the remote server is
+    /// unreachable (connection, timeout, 5xx, 408, 429), instead of failing
+    #[arg(long, help_heading = "Whisper", hide_short_help = true)]
+    pub remote_fallback: bool,
 
     // -- Soniox --
     /// API key for Soniox (or use SONIOX_API_KEY env var)
@@ -283,6 +420,242 @@ pub struct Cli {
         hide_short_help = true
     )]
     pub soniox_region: Option<String>,
+
+    // -- Deepgram --
+    /// File holding the Deepgram API key (or use VOXTYPE_DEEPGRAM_API_KEY_FILE).
+    /// DEEPGRAM_API_KEY or VOXTYPE_DEEPGRAM_API_KEY, when set, take precedence
+    #[arg(
+        long,
+        value_name = "PATH",
+        help_heading = "Deepgram",
+        hide_short_help = true
+    )]
+    pub deepgram_api_key_file: Option<String>,
+    // -- xAI --
+    /// File holding the xAI API key (or use VOXTYPE_XAI_API_KEY_FILE).
+    /// XAI_API_KEY or VOXTYPE_XAI_API_KEY, when set, take precedence
+    #[arg(
+        long,
+        value_name = "PATH",
+        help_heading = "xAI",
+        hide_short_help = true
+    )]
+    pub xai_api_key_file: Option<String>,
+
+    /// xAI speech-to-text endpoint (or use VOXTYPE_XAI_ENDPOINT).
+    /// Default: https://api.x.ai/v1/stt
+    #[arg(long, value_name = "URL", help_heading = "xAI", hide_short_help = true)]
+    pub xai_endpoint: Option<String>,
+
+    /// Enable xAI inverse text normalization / formatting (or use
+    /// VOXTYPE_XAI_FORMAT). Use --xai-format=false to disable.
+    #[arg(
+        long,
+        value_name = "BOOL",
+        num_args = 0..=1,
+        default_missing_value = "true",
+        require_equals = true,
+        help_heading = "xAI",
+        hide_short_help = true
+    )]
+    pub xai_format: Option<bool>,
+
+    /// Timeout in seconds for xAI speech-to-text requests (or use
+    /// VOXTYPE_XAI_TIMEOUT_SECS)
+    #[arg(
+        long,
+        value_name = "SECS",
+        help_heading = "xAI",
+        hide_short_help = true
+    )]
+    pub xai_timeout_secs: Option<u64>,
+
+    // -- AssemblyAI --
+    /// File holding the AssemblyAI API key (or use VOXTYPE_ASSEMBLYAI_API_KEY_FILE).
+    /// ASSEMBLYAI_API_KEY or VOXTYPE_ASSEMBLYAI_API_KEY, when set, take precedence
+    #[arg(
+        long,
+        value_name = "PATH",
+        help_heading = "AssemblyAI",
+        hide_short_help = true
+    )]
+    pub assemblyai_api_key_file: Option<String>,
+
+    /// Type AssemblyAI's cleaned-up transcript (true, the default) or the
+    /// words as spoken (false) (or use VOXTYPE_ASSEMBLYAI_CLEANUP)
+    #[arg(
+        long,
+        value_name = "BOOL",
+        help_heading = "AssemblyAI",
+        hide_short_help = true
+    )]
+    pub assemblyai_cleanup: Option<bool>,
+
+    /// AssemblyAI Dictation API endpoint (or use VOXTYPE_ASSEMBLYAI_ENDPOINT).
+    /// Default: https://dictation.assemblyai.com/v1/transcribe
+    #[arg(
+        long,
+        value_name = "URL",
+        help_heading = "AssemblyAI",
+        hide_short_help = true
+    )]
+    pub assemblyai_endpoint: Option<String>,
+
+    /// Timeout in seconds for AssemblyAI requests (or use
+    /// VOXTYPE_ASSEMBLYAI_TIMEOUT_SECS)
+    #[arg(
+        long,
+        value_name = "SECS",
+        help_heading = "AssemblyAI",
+        hide_short_help = true
+    )]
+    pub assemblyai_timeout_secs: Option<u64>,
+
+    /// Context for AssemblyAI's transcription, such as the topic or how
+    /// names are spelled, up to 6000 characters (or use
+    /// VOXTYPE_ASSEMBLYAI_STT_PROMPT)
+    #[arg(
+        long,
+        value_name = "TEXT",
+        help_heading = "AssemblyAI",
+        hide_short_help = true
+    )]
+    pub assemblyai_stt_prompt: Option<String>,
+
+    /// Replace AssemblyAI's default cleanup task, e.g. "Rewrite as a bulleted
+    /// list" (or use VOXTYPE_ASSEMBLYAI_LLM_INSTRUCTION)
+    #[arg(
+        long,
+        value_name = "TEXT",
+        help_heading = "AssemblyAI",
+        hide_short_help = true
+    )]
+    pub assemblyai_llm_instruction: Option<String>,
+
+    /// How AssemblyAI cleans up the transcript: smart (its default) or fast
+    /// (or use VOXTYPE_ASSEMBLYAI_REWRITE_MODE)
+    #[arg(
+        long,
+        value_name = "MODE",
+        value_parser = ["smart", "fast"],
+        help_heading = "AssemblyAI",
+        hide_short_help = true
+    )]
+    pub assemblyai_rewrite_mode: Option<String>,
+    // -- ElevenLabs --
+    /// File holding the ElevenLabs API key (or use VOXTYPE_ELEVENLABS_API_KEY_FILE).
+    /// ELEVENLABS_API_KEY or VOXTYPE_ELEVENLABS_API_KEY, when set, take precedence
+    #[arg(
+        long,
+        value_name = "PATH",
+        help_heading = "ElevenLabs",
+        hide_short_help = true
+    )]
+    pub elevenlabs_api_key_file: Option<String>,
+
+    /// ElevenLabs API region
+    #[arg(
+        long,
+        value_name = "REGION",
+        value_parser = ["global", "us", "eu", "india", "singapore"],
+        help_heading = "ElevenLabs",
+        hide_short_help = true
+    )]
+    pub elevenlabs_region: Option<String>,
+
+    /// Language hint for ElevenLabs (ISO 639-1 or ISO 639-3)
+    #[arg(
+        long,
+        value_name = "LANG",
+        help_heading = "ElevenLabs",
+        hide_short_help = true
+    )]
+    pub elevenlabs_language: Option<String>,
+
+    /// ElevenLabs dictation mode: batch, realtime, or partials
+    #[arg(
+        long,
+        value_name = "MODE",
+        value_parser = ["batch", "realtime", "partials"],
+        help_heading = "ElevenLabs",
+        hide_short_help = true
+    )]
+    pub elevenlabs_mode: Option<String>,
+
+    /// ElevenLabs model for batch transcription (e.g., scribe_v3)
+    #[arg(
+        long,
+        value_name = "MODEL",
+        help_heading = "ElevenLabs",
+        hide_short_help = true
+    )]
+    pub elevenlabs_model: Option<String>,
+
+    /// ElevenLabs model for realtime and partials modes (e.g., scribe_v3_live)
+    #[arg(
+        long,
+        value_name = "MODEL",
+        help_heading = "ElevenLabs",
+        hide_short_help = true
+    )]
+    pub elevenlabs_realtime_model: Option<String>,
+
+    /// When ElevenLabs commits realtime segments: vad or manual
+    #[arg(
+        long,
+        value_name = "STRATEGY",
+        value_parser = ["vad", "manual"],
+        help_heading = "ElevenLabs",
+        hide_short_help = true
+    )]
+    pub elevenlabs_commit_strategy: Option<String>,
+
+    /// Remove provider-detected filler words, false starts, and disfluencies
+    #[arg(
+        long,
+        help_heading = "ElevenLabs",
+        hide_short_help = true,
+        conflicts_with = "elevenlabs_verbatim"
+    )]
+    pub elevenlabs_no_verbatim: bool,
+
+    /// Preserve filler words, false starts, and disfluencies
+    #[arg(
+        long,
+        help_heading = "ElevenLabs",
+        hide_short_help = true,
+        conflicts_with = "elevenlabs_no_verbatim"
+    )]
+    pub elevenlabs_verbatim: bool,
+
+    /// Seconds of silence before ElevenLabs commits a realtime segment
+    #[arg(
+        long,
+        value_name = "SECS",
+        value_parser = parse_positive_f32,
+        help_heading = "ElevenLabs",
+        hide_short_help = true
+    )]
+    pub elevenlabs_vad_silence_threshold_secs: Option<f32>,
+
+    // -- Voxtype Cloud --
+    /// Let Voxtype Cloud use a [voxtype-cloud] endpoint other than
+    /// https://api.voxtype.io. That server receives your license key, so
+    /// only use this for one you trust (or use
+    /// VOXTYPE_CLOUD_ALLOW_CUSTOM_ENDPOINT=1)
+    #[arg(long, help_heading = "Voxtype Cloud", hide_short_help = true)]
+    pub voxtype_cloud_allow_custom_endpoint: bool,
+
+    /// Seconds Voxtype Cloud waits for one request (default 180, or use
+    /// VOXTYPE_CLOUD_TIMEOUT_SECS)
+    #[arg(
+        long,
+        value_name = "SECS",
+        value_parser = clap::value_parser!(u64).range(5..=600),
+        help_heading = "Voxtype Cloud",
+        hide_short_help = true
+    )]
+    pub voxtype_cloud_timeout_secs: Option<u64>,
 
     // -- Hotkey --
     /// Override hotkey (e.g., SCROLLLOCK, PAUSE, F13, MEDIA, WEV_234, EVTEST_226)
@@ -449,7 +822,7 @@ pub struct Cli {
         value_name = "DRIVERS",
         help_heading = "Output",
         long_help = "Output driver order (comma-separated).\n\
-        Available: wtype, eitype, dotool, xdotool, ydotool, clipboard, xclip, hyprland.\n\
+        Available: wtype, eitype, dotool, xdotool, kwtype, ydotool, clipboard, xclip, hyprland.\n\
         Paste mode uses the keystroke drivers in this order (wtype, eitype,\n\
         ydotool, hyprland). hyprland sends the paste keystroke through\n\
         Hyprland's own dispatcher; it is paste-only and opt-in.\n\
@@ -1039,6 +1412,94 @@ pub struct Cli {
     )]
     pub history_record_window_title: Option<bool>,
 
+    // -- Local API --
+    /// Serve the OpenAI-compatible speech-to-text API from the daemon. Use
+    /// --api=false to turn it off for this run.
+    #[arg(
+        long,
+        value_name = "BOOL",
+        num_args = 0..=1,
+        default_missing_value = "true",
+        require_equals = true,
+        help_heading = "Local API",
+        long_help = "Serve an OpenAI-compatible speech-to-text API from the daemon\n\
+        ([api] enabled): POST /v1/audio/transcriptions and GET /v1/models,\n\
+        using the model the daemon already has loaded. Listens on\n\
+        http://127.0.0.1:8573 unless --api-host/--api-port say otherwise.\n\
+        Example: voxtype --api daemon\n\
+        Then: curl http://127.0.0.1:8573/v1/audio/transcriptions -F file=@a.wav -F model=whisper-1"
+    )]
+    pub api: Option<bool>,
+
+    /// Address the local API listens on (default 127.0.0.1)
+    #[arg(
+        long,
+        value_name = "ADDR",
+        help_heading = "Local API",
+        hide_short_help = true,
+        long_help = "IP address the local API listens on ([api] host). The default,\n\
+        127.0.0.1, accepts connections from this machine only. Any other\n\
+        address exposes an API with no authentication to the network.\n\
+        Example: --api-host ::1"
+    )]
+    pub api_host: Option<String>,
+
+    /// TCP port the local API listens on (default 8573)
+    #[arg(
+        long,
+        value_name = "PORT",
+        help_heading = "Local API",
+        hide_short_help = true
+    )]
+    pub api_port: Option<u16>,
+
+    /// Largest upload the local API accepts, in MB (default 25)
+    #[arg(
+        long,
+        value_name = "MB",
+        value_parser = clap::value_parser!(u32).range(1..=2048),
+        help_heading = "Local API",
+        hide_short_help = true
+    )]
+    pub api_max_upload_mb: Option<u32>,
+
+    /// Longest audio the local API transcribes, in seconds (default 600)
+    #[arg(
+        long,
+        value_name = "SECS",
+        value_parser = clap::value_parser!(u32).range(1..=86_400),
+        help_heading = "Local API",
+        hide_short_help = true
+    )]
+    pub api_max_audio_secs: Option<u32>,
+
+    /// Local API requests that may wait for a busy model (default 4)
+    #[arg(
+        long,
+        value_name = "N",
+        help_heading = "Local API",
+        hide_short_help = true,
+        long_help = "How many local API requests may wait while another API request is\n\
+        transcribing ([api] max_queued_requests). Requests past this get\n\
+        HTTP 429. 0 turns waiting off: a second request is refused at once."
+    )]
+    pub api_max_queued_requests: Option<u32>,
+
+    /// File holding the bearer key local API clients must send
+    #[arg(
+        long,
+        value_name = "FILE",
+        help_heading = "Local API",
+        hide_short_help = true,
+        long_help = "File holding the bearer key local API clients must send ([api]\n\
+        api_key_file). With a key set, every request except /healthz needs\n\
+        `Authorization: Bearer <key>`. Without one the API needs no key. The\n\
+        key can also come from VOXTYPE_LOCAL_API_KEY, the systemd credential\n\
+        voxtype-local-api-key, or ~/.config/voxtype/keys/local-api.\n\
+        Example: --api-key-file ~/.config/voxtype/keys/local-api"
+    )]
+    pub api_key_file: Option<String>,
+
     #[command(subcommand)]
     pub command: Option<Commands>,
 }
@@ -1119,6 +1580,68 @@ mod tests {
     }
 
     #[test]
+    fn profile_config_commands_parse() {
+        use crate::cli::ConfigAction;
+        let cli = Cli::parse_from([
+            "voxtype",
+            "config",
+            "set",
+            "profiles.cs.engine",
+            "whisper",
+            "--json",
+        ]);
+        match cli.command {
+            Some(Commands::Config {
+                action:
+                    Some(ConfigAction::Set {
+                        key,
+                        value,
+                        stdin,
+                        json,
+                    }),
+            }) => {
+                assert_eq!(
+                    (key.as_str(), value.as_deref(), stdin, json),
+                    ("profiles.cs.engine", Some("whisper"), false, true)
+                );
+            }
+            _ => panic!("expected config set"),
+        }
+        let cli = Cli::parse_from(["voxtype", "config", "rename-profile", "cs", "czech"]);
+        assert!(matches!(
+            cli.command,
+            Some(Commands::Config {
+                action: Some(ConfigAction::RenameProfile { json: false, .. })
+            })
+        ));
+        let cli = Cli::parse_from(["voxtype", "config", "unset", "profiles.cs", "--json"]);
+        assert!(matches!(
+            cli.command,
+            Some(Commands::Config {
+                action: Some(ConfigAction::Unset { json: true, .. })
+            })
+        ));
+    }
+
+    #[test]
+    fn dictation_flags_parse() {
+        let cli = Cli::parse_from([
+            "voxtype",
+            "--source",
+            "cloud",
+            "--local-engine",
+            "parakeet",
+            "--cloud-engine",
+            "remote",
+            "daemon",
+        ]);
+        assert_eq!(cli.source.as_deref(), Some("cloud"));
+        assert_eq!(cli.local_engine.as_deref(), Some("parakeet"));
+        assert_eq!(cli.cloud_engine.as_deref(), Some("remote"));
+        assert!(Cli::try_parse_from(["voxtype", "--source", "sideways"]).is_err());
+    }
+
+    #[test]
     fn test_engine_flag_not_set() {
         let cli = Cli::parse_from(["voxtype"]);
         assert!(cli.engine.is_none());
@@ -1190,6 +1713,34 @@ mod tests {
     }
 
     #[test]
+    fn api_flags_parse() {
+        let cli = Cli::parse_from([
+            "voxtype",
+            "--api",
+            "--api-host",
+            "::1",
+            "--api-port",
+            "9100",
+            "--api-max-upload-mb",
+            "10",
+            "--api-max-queued-requests",
+            "0",
+            "daemon",
+        ]);
+        assert_eq!(cli.api, Some(true));
+        assert_eq!(cli.api_host.as_deref(), Some("::1"));
+        assert_eq!(cli.api_port, Some(9100));
+        assert_eq!(cli.api_max_upload_mb, Some(10));
+        assert_eq!(cli.api_max_audio_secs, None);
+        assert_eq!(cli.api_max_queued_requests, Some(0));
+        assert_eq!(cli.api_key_file, None);
+
+        let cli = Cli::parse_from(["voxtype", "--api=false"]);
+        assert_eq!(cli.api, Some(false));
+        assert!(Cli::try_parse_from(["voxtype", "--api-max-upload-mb", "0"]).is_err());
+    }
+
+    #[test]
     fn test_driver_flag_not_set() {
         let cli = Cli::parse_from(["voxtype"]);
         assert!(cli.driver.is_none());
@@ -1250,6 +1801,29 @@ mod tests {
 
         let cli = Cli::parse_from(["voxtype"]);
         assert_eq!(cli.streaming_recovery, None);
+    }
+
+    #[test]
+    fn streaming_commit_flag_offers_the_config_choices() {
+        use clap::CommandFactory;
+        let cmd = Cli::command();
+        let arg = cmd
+            .get_arguments()
+            .find(|a| a.get_id() == "streaming_commit")
+            .expect("--streaming-commit");
+        let values: Vec<String> = arg
+            .get_possible_values()
+            .iter()
+            .map(|v| v.get_name().to_string())
+            .collect();
+        assert_eq!(values, crate::config::STREAMING_COMMIT_CHOICES);
+
+        let cli = Cli::parse_from(["voxtype", "--streaming-commit", "on_stop"]);
+        assert_eq!(cli.streaming_commit.as_deref(), Some("on_stop"));
+        let cli = Cli::parse_from(["voxtype", "--streaming-commit=live"]);
+        assert_eq!(cli.streaming_commit.as_deref(), Some("live"));
+        assert_eq!(Cli::parse_from(["voxtype"]).streaming_commit, None);
+        assert!(Cli::try_parse_from(["voxtype", "--streaming-commit", "true"]).is_err());
     }
 
     #[test]

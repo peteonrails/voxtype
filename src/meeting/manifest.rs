@@ -160,7 +160,7 @@ fn folder_files(dir: &Path) -> Vec<ManifestFile> {
             .map(|(_, name)| (name, "transcript_previous".to_string())),
     );
     candidates.extend(
-        retained_audio::retained_files(dir)
+        retained_audio::retained_files_all(dir)
             .into_iter()
             .map(|(stem, name)| (name, format!("audio_{stem}"))),
     );

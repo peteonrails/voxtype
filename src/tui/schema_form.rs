@@ -21,14 +21,15 @@ use std::collections::{BTreeMap, HashMap};
 use crossterm::event::{KeyCode, KeyEvent};
 use ratatui::{
     layout::Rect,
-    style::{Color, Modifier, Style},
     text::{Line, Span},
     Frame,
 };
 use serde_json::Value as Json;
 
-use super::common::{self, FeedbackLevel, FormRowSpec, TextInput, TextInputResult};
+use super::app::App;
+use super::common::{self, FeedbackLevel, FormRowSpec, TextInput, TextInputResult, NOT_SET};
 use super::config_editor::ConfigEditor;
+use super::theme;
 use crate::config::schema::{self, Found, KeySpec, KeyType, TypedValue};
 use crate::config::Config;
 
@@ -89,7 +90,6 @@ pub enum Pending {
 
 /// What the section around the form customizes.
 pub struct FormOptions {
-    pub title: &'static str,
     /// Heading for the keys in `table`.
     pub group_title: fn(table: &str) -> String,
     /// A bool key that, while false, dims every other row.
@@ -152,12 +152,12 @@ fn build_rows(
     rows
 }
 
-/// A value as a short string for the form.
+/// A value as a short string for the form, in the words every page uses.
 fn display(value: &Json) -> String {
     match value {
-        Json::Bool(b) => (if *b { "yes" } else { "no" }).to_string(),
-        Json::Null => "unset".to_string(),
-        Json::String(s) if s.is_empty() => "empty".to_string(),
+        Json::Bool(b) => common::on_off(*b),
+        Json::Null => NOT_SET.to_string(),
+        Json::String(s) if s.is_empty() => "Empty".to_string(),
         Json::String(s) => s.clone(),
         // An f32 default widened to f64 prints as 0.009999999776482582.
         Json::Number(n) if n.is_f64() => {
@@ -290,38 +290,22 @@ impl SchemaForm {
         }
     }
 
-    /// Is `key` taking its default (nothing in the file, nothing pending)?
-    fn is_default(&self, spec: &KeySpec) -> bool {
-        match self.pending.get(spec.key) {
-            Some(Pending::Unset) => true,
-            Some(Pending::Set(_)) => false,
-            None => self.file.get(spec.key).is_none_or(Json::is_null),
-        }
-    }
-
-    /// The row's value as the form shows it.
+    /// The row's value as the form shows it. Unsaved rows get their `●`
+    /// from the page, so the value carries no marker of its own.
     pub fn display_value(&self, row: &Row) -> String {
         match row {
             Row::Heading(_) => String::new(),
-            Row::Secret(s) => (if s.set { "set" } else { "not set" }).to_string(),
+            Row::Secret(s) => (if s.set { "Set" } else { NOT_SET }).to_string(),
             Row::Key(spec) => {
                 let value = self.value(spec);
-                let mut text = if sensitive(spec) {
+                if sensitive(spec) {
                     match &value {
-                        Json::String(v) if !v.is_empty() => "set".to_string(),
-                        _ => "not set".to_string(),
+                        Json::String(v) if !v.is_empty() => "Set".to_string(),
+                        _ => NOT_SET.to_string(),
                     }
                 } else {
                     display(&value)
-                };
-                if !spec.compiled() {
-                    text.push_str(" (not in this build)");
-                } else if self.pending.contains_key(spec.key) {
-                    text.push_str(" *");
-                } else if self.is_default(spec) {
-                    text.push_str(" (default)");
                 }
-                text
             }
         }
     }
@@ -423,7 +407,7 @@ impl SchemaForm {
             self.feedback = Some((
                 FeedbackLevel::Warn,
                 format!(
-                    "{} is set with a command; see the help on the right",
+                    "{} is set with a command; the explanation below says which",
                     s.label
                 ),
             ));
@@ -436,7 +420,7 @@ impl SchemaForm {
             self.secret_hint();
             return;
         };
-        if spec.ty == KeyType::Bool {
+        if matches!(spec.ty, KeyType::Bool | KeyType::Enum { open: false, .. }) {
             self.change(1);
             return;
         }
@@ -483,7 +467,6 @@ impl SchemaForm {
             self.feedback = Some((FeedbackLevel::Ok, "Nothing to save".into()));
             return;
         }
-        let mut restart = Vec::new();
         for (key, change) in &self.pending {
             let Some(spec) = schema::scalar_keys().find(|k| k.key == *key) else {
                 continue;
@@ -492,25 +475,12 @@ impl SchemaForm {
                 Pending::Set(v) => schema::apply(editor, &Found::Key(spec), v),
                 Pending::Unset => editor.unset(spec.table, spec.field),
             }
-            if spec.restart_required {
-                restart.push(spec.label);
-            }
         }
         match editor.save() {
             Ok(()) => {
                 self.pending.clear();
                 self.read_file(editor);
-                self.feedback = Some(if restart.is_empty() {
-                    (FeedbackLevel::Ok, "Saved; takes effect now".into())
-                } else {
-                    (
-                        FeedbackLevel::Warn,
-                        format!(
-                            "Saved. Needs a daemon restart: {}. Quitting restarts a running daemon.",
-                            restart.join(", ")
-                        ),
-                    )
-                });
+                self.feedback = Some((FeedbackLevel::Ok, "Saved".into()));
             }
             Err(e) => {
                 self.feedback = Some((FeedbackLevel::Err, format!("Not saved: {e}")));
@@ -523,7 +493,7 @@ impl SchemaForm {
         self.pending.clear();
         self.editing = None;
         self.read_file(editor);
-        self.feedback = Some((FeedbackLevel::Ok, "Reverted".into()));
+        self.feedback = Some((FeedbackLevel::Ok, "Put back the saved settings".into()));
     }
 
     /// Keys while not typing. Returns true when the key was used.
@@ -550,40 +520,21 @@ impl SchemaForm {
         true
     }
 
+    /// The explanation under the settings for the focused row: what it
+    /// does, then its range, default and key in the muted style.
     fn help(&self) -> Vec<Line<'static>> {
-        let heading = |t: String| {
-            Line::from(Span::styled(
-                t,
-                Style::default()
-                    .fg(Color::Cyan)
-                    .add_modifier(Modifier::BOLD),
-            ))
-        };
-        let dim = |t: String| Line::from(Span::styled(t, Style::default().fg(Color::Gray)));
+        let dim = |t: String| Line::from(Span::styled(t, theme::muted()));
         match self.rows.get(self.cursor) {
             Some(Row::Secret(s)) => {
-                let mut out = vec![
-                    heading(s.label.clone()),
-                    Line::from(""),
-                    Line::from(s.description.clone()),
-                    Line::from(""),
-                    Line::from(if s.set { "Set." } else { "Not set." }),
-                    Line::from(""),
-                ];
+                let mut out = vec![Line::from(s.description.clone())];
                 out.extend(s.help.lines().map(|l| dim(l.to_string())));
                 out
             }
             Some(Row::Key(spec)) => {
-                let mut out = vec![
-                    heading(spec.label.to_string()),
-                    Line::from(""),
-                    Line::from(spec.description.to_string()),
-                ];
+                let mut out = vec![Line::from(spec.description.to_string())];
                 for extra in (self.options.extra_help)(spec.key) {
-                    out.push(Line::from(""));
                     out.push(Line::from(extra));
                 }
-                out.push(Line::from(""));
                 match spec.ty {
                     KeyType::Enum { choices, open } => out.push(dim(format!(
                         "Choices: {}{}",
@@ -599,18 +550,10 @@ impl SchemaForm {
                     out.push(dim(format!("Default: {}", display(&default))));
                 }
                 out.push(dim(format!("Key: {}", spec.key)));
-                out.push(if spec.restart_required {
-                    Line::from(Span::styled(
-                        "Takes effect after a daemon restart",
-                        Style::default().fg(Color::Yellow),
-                    ))
-                } else {
-                    dim("Takes effect at once".to_string())
-                });
                 if let Some(feature) = spec.requires_feature.filter(|_| !spec.compiled()) {
                     out.push(Line::from(Span::styled(
                         format!("This build lacks the {feature} feature, so it has no effect."),
-                        Style::default().fg(Color::Yellow),
+                        theme::warn(),
                     )));
                 }
                 out
@@ -619,7 +562,8 @@ impl SchemaForm {
         }
     }
 
-    /// The form's rows, as the settings panel draws them.
+    /// The form's rows, as the page draws them. A closed choice lists its
+    /// values so the page can show them side by side.
     pub fn row_specs(&self) -> Vec<FormRowSpec> {
         let dim = self.master_off();
         self.rows
@@ -633,8 +577,17 @@ impl SchemaForm {
                         (Some(input), true) => input.caret_string(),
                         _ => self.display_value(row),
                     };
-                    FormRowSpec::new(focused, spec.label, value)
-                        .dimmed(dim && Some(spec.key) != self.options.master)
+                    let mut spec_row = FormRowSpec::new(focused, spec.label, value)
+                        .key(spec.key)
+                        .dimmed((dim && Some(spec.key) != self.options.master) || !spec.compiled());
+                    if let KeyType::Enum {
+                        choices,
+                        open: false,
+                    } = spec.ty
+                    {
+                        spec_row = spec_row.choices(choices);
+                    }
+                    spec_row
                 }
                 Row::Secret(s) => {
                     FormRowSpec::new(i == self.cursor, s.label.clone(), self.display_value(row))
@@ -644,24 +597,24 @@ impl SchemaForm {
             .collect()
     }
 
-    pub fn render(&self, f: &mut Frame, area: Rect) {
+    pub fn render(&self, f: &mut Frame, area: Rect, app: &App) {
         let rows = self.row_specs();
         let feedback = self.feedback.as_ref().map(|(l, m)| (*l, m.as_str()));
-        let hint = if self.editing.is_some() {
-            " Enter set   Esc cancel   empty = default "
-        } else {
-            " ↑↓ field   ←→ change   Enter type   Del default   s save   r revert "
+        common::render_form_with_guidance(f, area, app, feedback, &rows, self.help());
+    }
+
+    /// Draw the form as a focused page titled `title`, with no app around
+    /// it.
+    #[cfg(test)]
+    pub fn render_alone(&self, f: &mut Frame, area: Rect, title: &str) {
+        let rows = self.row_specs();
+        let page = common::PageFrame {
+            title,
+            focused: true,
+            modified: Vec::new(),
+            guidance_scroll: &std::cell::Cell::new(0),
         };
-        common::render_form_with_guidance_hint(
-            f,
-            area,
-            self.options.title,
-            self.is_dirty(),
-            feedback,
-            &rows,
-            self.help(),
-            hint,
-        );
+        common::render_page(f, area, page, &rows, self.help());
     }
 }
 
@@ -676,9 +629,9 @@ mod tests {
         assert_eq!(display(&serde_json::json!(4.0)), "4.0");
         assert_eq!(display(&serde_json::json!(0.8)), "0.8");
         assert_eq!(display(&serde_json::json!(30)), "30");
-        assert_eq!(display(&serde_json::json!("")), "empty");
-        assert_eq!(display(&serde_json::json!(true)), "yes");
-        assert_eq!(display(&Json::Null), "unset");
+        assert_eq!(display(&serde_json::json!("")), "Empty");
+        assert_eq!(display(&serde_json::json!(true)), "On");
+        assert_eq!(display(&Json::Null), "Not set");
     }
 
     #[test]

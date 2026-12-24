@@ -5,7 +5,7 @@
 
 use crate::error::TranscribeError;
 use crate::meeting::data::{AudioSource, TranscriptSegment};
-use crate::transcribe::Transcriber;
+use crate::transcribe::{TimedSegment, Transcriber};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -318,6 +318,87 @@ pub(crate) fn utterance_regions(
     regions
 }
 
+/// Silence put between two utterances when only a chunk's speech is sent,
+/// so the engine still hears a pause between them.
+const SPEECH_JOIN_SECS: f32 = 0.3;
+
+/// A chunk with the silence between its utterances taken out, for engines
+/// that count the audio they are sent ([`Transcriber::send_speech_only`]).
+struct SpeechOnly {
+    samples: Vec<f32>,
+    /// Each kept utterance: where it starts in `samples`, where it starts in
+    /// the chunk, and its length, all in samples.
+    pieces: Vec<(usize, usize, usize)>,
+    sample_rate: u32,
+}
+
+impl SpeechOnly {
+    /// The chunk's utterances joined by [`SPEECH_JOIN_SECS`] pauses, or
+    /// `None` when there is no silence to take out.
+    fn new(samples: &[f32], sample_rate: u32, vad_threshold: f32) -> Option<Self> {
+        let regions = utterance_regions(samples, sample_rate, vad_threshold);
+        let kept: usize = regions.iter().map(|(a, b)| b - a).sum();
+        let join = (SPEECH_JOIN_SECS * sample_rate as f32) as usize;
+        let joined_len = kept + join * regions.len().saturating_sub(1);
+        if joined_len >= samples.len() {
+            return None;
+        }
+        let mut joined = Vec::with_capacity(joined_len);
+        let mut pieces = Vec::with_capacity(regions.len());
+        for (i, &(start, end)) in regions.iter().enumerate() {
+            if i > 0 {
+                joined.resize(joined.len() + join, 0.0);
+            }
+            pieces.push((joined.len(), start, end - start));
+            joined.extend_from_slice(&samples[start..end]);
+        }
+        Some(Self {
+            samples: joined,
+            pieces,
+            sample_rate,
+        })
+    }
+
+    /// Transcribe the joined speech in one call, with each segment's times
+    /// moved back onto the chunk's timeline.
+    fn transcribe_timed(
+        &self,
+        transcriber: &dyn Transcriber,
+    ) -> Result<Vec<TimedSegment>, TranscribeError> {
+        let mut segments = transcriber.transcribe_timed(&self.samples)?;
+        for segment in &mut segments {
+            let start = self.to_chunk(segment.start_secs, false);
+            let end = self.to_chunk(segment.end_secs, true);
+            segment.start_secs = start;
+            segment.end_secs = end.max(start);
+        }
+        Ok(segments)
+    }
+
+    /// A time in the joined audio as a time in the chunk. A time in one of
+    /// the inserted pauses goes to the utterance it belongs to: a segment's
+    /// end to the one before, its start to the one after.
+    fn to_chunk(&self, secs: f32, is_end: bool) -> f32 {
+        let at = (secs.max(0.0) * self.sample_rate as f32) as usize;
+        let mut chunk_at = 0;
+        for &(joined_start, chunk_start, len) in &self.pieces {
+            if at < joined_start {
+                // In the pause before this piece: `chunk_at` is still the
+                // end of the previous one.
+                if !is_end {
+                    chunk_at = chunk_start;
+                }
+                break;
+            }
+            chunk_at = chunk_start + (at - joined_start).min(len);
+            if at <= joined_start + len {
+                break;
+            }
+        }
+        chunk_at as f32 / self.sample_rate as f32
+    }
+}
+
 /// Shared silence that makes a good place to end a chunk.
 const CUT_SILENCE_SECS: f32 = 0.3;
 
@@ -463,6 +544,20 @@ impl ChunkProcessor {
         // a process or request per call) keep one call per chunk, timed by
         // whatever their transcribe_timed reports.
         let per_utterance = self.transcriber.short_clips_are_cheap();
+        // Engines that count the audio they receive get one call with only
+        // the speech, mapped back to the chunk's timeline, so a meeting
+        // costs close to its spoken time rather than its length.
+        let speech_only = (!per_utterance && self.transcriber.send_speech_only())
+            .then(|| SpeechOnly::new(&samples, self.config.sample_rate, self.config.vad_threshold))
+            .flatten();
+        if let Some(speech) = &speech_only {
+            tracing::debug!(
+                chunk_id,
+                source = %source,
+                sent_secs = speech.samples.len() as f32 / self.config.sample_rate as f32,
+                "Sending only the chunk's speech"
+            );
+        }
         let regions = if per_utterance {
             utterance_regions(&samples, self.config.sample_rate, self.config.vad_threshold)
         } else {
@@ -479,9 +574,12 @@ impl ChunkProcessor {
         let mut segments = vec![];
         for (region_start, region_end) in regions {
             let region_offset_secs = region_start as f32 / self.config.sample_rate as f32;
-            let timed_segments = self
-                .transcriber
-                .transcribe_timed(&samples[region_start..region_end])?;
+            let timed_segments = match &speech_only {
+                Some(speech) => speech.transcribe_timed(self.transcriber.as_ref())?,
+                None => self
+                    .transcriber
+                    .transcribe_timed(&samples[region_start..region_end])?,
+            };
 
             // Where the previous fitted segment ended, so a segment that
             // Whisper starts right at its neighbour's end cannot reach back
@@ -689,6 +787,134 @@ mod tests {
         let result = processor.process_chunk(buffer).unwrap();
         assert_eq!(transcriber.0.load(std::sync::atomic::Ordering::SeqCst), 1);
         assert_eq!(result.segments.len(), 1);
+    }
+
+    /// Voxtype Cloud's shape: one call per chunk, counted by the audio it
+    /// is sent. Records the length of each call. With `timed` it times one
+    /// segment per utterance of the joined audio, else one for all of it.
+    struct MeteredTranscriber {
+        sent: std::sync::Mutex<Vec<usize>>,
+        timed: bool,
+    }
+
+    impl MeteredTranscriber {
+        fn new(timed: bool) -> Self {
+            Self {
+                sent: Default::default(),
+                timed,
+            }
+        }
+    }
+
+    impl Transcriber for MeteredTranscriber {
+        fn send_speech_only(&self) -> bool {
+            true
+        }
+
+        fn transcribe(&self, _samples: &[f32]) -> Result<String, TranscribeError> {
+            unreachable!("meeting chunks use transcribe_timed")
+        }
+
+        fn transcribe_timed(&self, samples: &[f32]) -> Result<Vec<TimedSegment>, TranscribeError> {
+            self.sent.lock().unwrap().push(samples.len());
+            let seg = |text: &str, a: f32, b: f32| TimedSegment {
+                text: text.to_string(),
+                start_secs: a,
+                end_secs: b,
+            };
+            Ok(if self.timed {
+                // Joined: 1.8-4.2 s at 0-2.4 s, a 0.3 s pause, then
+                // 24.8-27.2 s at 2.7-5.1 s.
+                vec![seg("We ship Friday.", 0.2, 2.2), seg("Bye.", 2.9, 4.9)]
+            } else {
+                vec![seg("words", 0.0, samples.len() as f32 / 16000.0)]
+            })
+        }
+    }
+
+    /// A cloud meeting chunk with 6.5 s of speech in 30 s is sent as about
+    /// 8 s (the speech, its pads and the pauses joining it), in one call,
+    /// and its line keeps the time the speech was said.
+    #[test]
+    fn a_metered_engine_is_sent_only_the_speech() {
+        let transcriber = Arc::new(MeteredTranscriber::new(false));
+        let mut processor = ChunkProcessor::new(ChunkConfig::default(), transcriber.clone());
+        let mut buffer = processor.new_buffer(3, AudioSource::Microphone, 90_000);
+        buffer.add_samples(&speech_at(30.0, &[(2.0, 4.0), (10.0, 12.5), (25.0, 27.0)]));
+
+        let result = processor.process_chunk(buffer).unwrap();
+        let sent = transcriber.sent.lock().unwrap().clone();
+        assert_eq!(sent.len(), 1, "one call per chunk: {sent:?}");
+        // 6.5 s of speech, 0.2 s pad either side of 3 utterances, 2 joins.
+        let expected = 6.5 + 3.0 * 0.4 + 2.0 * SPEECH_JOIN_SECS;
+        let sent_secs = sent[0] as f32 / 16000.0;
+        assert!(
+            (sent_secs - expected).abs() < 0.15,
+            "sent {sent_secs:.2} s, expected about {expected:.2} s"
+        );
+        assert_eq!(result.segments.len(), 1, "{:?}", result.segments);
+        let seg = &result.segments[0];
+        assert!(
+            near(seg.start_ms, 91_800) && near(seg.end_ms, 117_200),
+            "{seg:?}"
+        );
+        assert_eq!(result.audio_duration_ms, 30_000);
+    }
+
+    /// Times the service gives inside the joined audio land on the chunk's
+    /// timeline, where each utterance was said.
+    #[test]
+    fn a_metered_engines_segment_times_map_back_to_the_chunk() {
+        let transcriber = Arc::new(MeteredTranscriber::new(true));
+        let mut processor = ChunkProcessor::new(ChunkConfig::default(), transcriber.clone());
+        let mut buffer = processor.new_buffer(0, AudioSource::Loopback, 60_000);
+        buffer.add_samples(&speech_at(30.0, &[(2.0, 4.0), (25.0, 27.0)]));
+
+        let result = processor.process_chunk(buffer).unwrap();
+        let got: Vec<(&str, u64, u64)> = result
+            .segments
+            .iter()
+            .map(|s| (s.text.as_str(), s.start_ms, s.end_ms))
+            .collect();
+        assert_eq!(got.len(), 2, "{got:?}");
+        for ((text, start, end), (want_text, want_start, want_end)) in got.iter().zip([
+            ("We ship Friday.", 61_800, 64_200),
+            ("Bye.", 84_800, 87_200),
+        ]) {
+            assert_eq!(*text, want_text);
+            assert!(near(*start, want_start) && near(*end, want_end), "{got:?}");
+        }
+    }
+
+    #[test]
+    fn a_time_in_a_joining_pause_goes_to_its_utterance() {
+        let samples = speech_at(30.0, &[(2.0, 4.0), (25.0, 27.0)]);
+        let speech = SpeechOnly::new(&samples, 16000, 0.01).unwrap();
+        let ms = |secs: f32| (secs * 1000.0).round() as u64;
+        // The pause is 2.4-2.7 s of the joined audio.
+        assert!(near(ms(speech.to_chunk(2.5, true)), 4_200), "end: before");
+        assert!(
+            near(ms(speech.to_chunk(2.5, false)), 24_800),
+            "start: after"
+        );
+        assert!(near(ms(speech.to_chunk(0.0, false)), 1_800));
+        assert!(near(ms(speech.to_chunk(1.0, false)), 2_800));
+        assert!(
+            near(ms(speech.to_chunk(99.0, true)), 27_200),
+            "past the end"
+        );
+    }
+
+    #[test]
+    fn a_chunk_with_no_long_pause_is_sent_whole() {
+        let samples = speech_at(10.0, &[(0.0, 10.0)]);
+        assert!(SpeechOnly::new(&samples, 16000, 0.01).is_none());
+        let transcriber = Arc::new(MeteredTranscriber::new(false));
+        let mut processor = ChunkProcessor::new(ChunkConfig::default(), transcriber.clone());
+        let mut buffer = processor.new_buffer(0, AudioSource::Microphone, 0);
+        buffer.add_samples(&samples);
+        processor.process_chunk(buffer).unwrap();
+        assert_eq!(*transcriber.sent.lock().unwrap(), vec![10 * 16000]);
     }
 
     /// Whisper's shape: one call per chunk (short clips are not cheaper),

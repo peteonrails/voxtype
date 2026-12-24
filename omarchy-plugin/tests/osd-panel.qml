@@ -27,17 +27,19 @@ Item {
     property string failure: ""
     property int osdLoads: 0
     property int unitLoads: 0
+    property int probeLoads: 0
 
     Connections {
       target: panel.cliTest
       function onOsdStatusLoaded(status) { tc.osdLoads++ }
       function onUnitLoaded(state, pid) { tc.unitLoads++ }
+      function onOsdPreviewProbeLoaded(report) { tc.probeLoads++ }
     }
 
     readonly property string scenario: __SCENARIO__
     readonly property string startSection: scenario === "meeting" || scenario === "meetingold" ? "Meeting"
       : scenario === "threads" ? "Engine"
-      : (scenario === "stalebanner" ? "Audio" : "OSD")
+      : (scenario === "stalebanner" ? "Audio" : "On-screen display")
 
     Timer {
       interval: 100
@@ -61,6 +63,10 @@ Item {
           else if (s === "threads") tc.driveThreads()
           else if (s === "meeting") tc.driveMeeting()
           else if (s === "meetingold") tc.driveMeetingOld()
+          else if (s === "previewshow") tc.drivePreviewShow()
+          else if (s === "previewclose") tc.drivePreviewClose()
+          else if (s === "previewunavailable") tc.drivePreviewUnavailable()
+          else if (s === "previewfail") tc.drivePreviewFail()
           else tc.check(false, "unknown scenario " + s)
         } catch (e) {
           if (tc.failure === "") tc.failure = String(e && e.message ? e.message : e)
@@ -200,7 +206,7 @@ Item {
       check(!offerShown(), "offer not shown on Audio")
       goTo("Engine")
       check(offerShown(), "offer shown on Engine, where model upgrades are offered")
-      goTo("OSD")
+      goTo("On-screen display")
       check(offerShown(), "offer shown again on OSD")
 
       var loads = tc.osdLoads
@@ -289,12 +295,63 @@ Item {
       check(styleNotice() === "", "no notice when Quickshell is in use: " + styleNotice())
     }
 
+    // ------------------------------------------------------------ live sample
+
+    function sampleRunning() { return panel.cliTest.previewStarted }
+
+    function drivePreviewShow() {
+      waitFor(function() { return tc.probeLoads > 0 }, "probe answered")
+      pickStyle("pill")
+      waitFor(function() { var r = tc.row("osd.style"); return r && r.spec.value === "pill" }, "pill written")
+      check(sampleRunning(), "a sample started for the pick")
+      wait(400)
+      pickStyle("hud")
+      waitFor(function() { var r = tc.row("osd.style"); return r && r.spec.value === "hud" }, "hud written")
+      // Let the replacement start before leaving.
+      wait(600)
+      check(styleNotice() === "", "no notice for a working sample: " + styleNotice())
+      goTo("Audio")
+      check(!sampleRunning(), "leaving the OSD section stops the sample")
+      wait(600)
+    }
+
+    function drivePreviewClose() {
+      waitFor(function() { return tc.probeLoads > 0 }, "probe answered")
+      pickStyle("pill")
+      waitFor(function() { var r = tc.row("osd.style"); return r && r.spec.value === "pill" }, "pill written")
+      wait(400)
+      panel.close()
+      check(!sampleRunning(), "closing the panel stops the sample")
+      wait(600)
+    }
+
+    function drivePreviewUnavailable() {
+      waitFor(function() { return tc.probeLoads > 0 }, "probe answered")
+      pickStyle("pill")
+      waitFor(function() { return tc.styleNotice().indexOf("No live sample") !== -1 },
+              "notice says why there is no sample: " + tc.styleNotice())
+      check(styleNotice().indexOf("`qs`") !== -1, "notice gives the reason: " + styleNotice())
+      check(styleNotice().indexOf("Install Quickshell") !== -1, "notice gives the remedy: " + styleNotice())
+      check(!sampleRunning(), "no sample started")
+      wait(300)
+    }
+
+    function drivePreviewFail() {
+      waitFor(function() { return tc.probeLoads > 0 }, "probe answered")
+      pickStyle("pill")
+      waitFor(function() { return tc.styleNotice().indexOf("The live sample failed") !== -1 },
+              "notice says the sample failed: " + tc.styleNotice())
+      check(styleNotice().indexOf("exit status: 1") !== -1, "notice carries the error: " + styleNotice())
+      goTo("Audio")
+      wait(300)
+    }
+
     // ------------------------------------------------------------ restart banner
 
     function restartBannerShown() { return shown(find(panel.renderTest, "restartBanner")) }
 
     function writeStyle(name) {
-      goTo("OSD")
+      goTo("On-screen display")
       pickStyle(name)
       waitFor(function() { return tc.restartBannerShown() }, "restart banner after a write")
       goTo("Audio")

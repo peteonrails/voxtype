@@ -43,6 +43,23 @@ pub trait OsdProbe {
     /// Shared libraries `binary` needs that the dynamic loader can't find.
     /// Empty when everything loads or when that can't be determined.
     fn missing_libraries(&self, binary: &Path) -> Vec<String>;
+    /// Whether a `voxtype-meetings-gtk4` binary supports `--settings`.
+    /// Probed with display variables removed so an older binary that ignores
+    /// `--supports-settings` cannot open a Meetings window on screen.
+    fn gtk4_supports_settings(&self, binary: &Path) -> bool {
+        std::process::Command::new(binary)
+            .arg("--supports-settings")
+            .env_remove("DISPLAY")
+            .env_remove("WAYLAND_DISPLAY")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .output()
+            .is_ok_and(|out| {
+                out.status.success()
+                    && std::str::from_utf8(&out.stdout).is_ok_and(|s| s.trim() == "settings")
+            })
+    }
 }
 
 /// Places to look for a packaged voxtype helper binary (`voxtype-osd`,

@@ -1596,18 +1596,22 @@ pub fn download_artifact<T: ModelArtifact + ?Sized>(
     std::fs::create_dir_all(&model_dir)?;
 
     let (manifest, manifest_url_str) = fetch_manifest(artifact)?;
+    // A publisher may include provenance files in the remote bundle, but the
+    // runtime installs only paths compiled into this artifact's allowlist.
+    // This prevents an added manifest entry from becoming an arbitrary write.
+    let files = super::manifest::install_entries(&manifest, artifact)?;
 
     let human = !progress::is_json();
     if human {
         println!(
             "\nDownloading {} ({} files via {})...\n",
             artifact.name(),
-            manifest.files.len(),
+            files.len(),
             manifest_url_str,
         );
     }
 
-    for file in &manifest.files {
+    for file in &files {
         let dest = model_dir.join(&file.path);
 
         if dest.exists() {
@@ -1646,7 +1650,8 @@ pub fn download_artifact<T: ModelArtifact + ?Sized>(
 
     // Leave the manifest behind so later integrity checks have the publisher's
     // sizes and hashes without a network round trip.
-    super::manifest::write_cached_manifest(&model_dir, &manifest);
+    let installed_manifest = super::manifest::Manifest { files, ..manifest };
+    super::manifest::write_cached_manifest(&model_dir, &installed_manifest);
 
     if human {
         print_success(&format!(
@@ -1754,7 +1759,16 @@ pub(crate) fn download_mirrored_file(
 /// Fetch a small text body via curl. Used for `manifest.json`.
 fn curl_fetch_text(url: &str) -> anyhow::Result<String> {
     let output = Command::new("curl")
-        .args(["-fsSL", "--retry", "2", "--max-time", "30", url])
+        .args([
+            "-fsSL",
+            "--retry",
+            "2",
+            "--max-time",
+            "30",
+            "--max-filesize",
+            "1048576",
+            url,
+        ])
         .output()
         .map_err(|e| anyhow::anyhow!("failed to run curl: {}", e))?;
     if !output.status.success() {
@@ -1763,6 +1777,9 @@ fn curl_fetch_text(url: &str) -> anyhow::Result<String> {
             output.status.code().unwrap_or(-1),
             String::from_utf8_lossy(&output.stderr).trim()
         );
+    }
+    if output.stdout.len() > 1_048_576 {
+        anyhow::bail!("manifest response exceeded 1 MiB");
     }
     Ok(String::from_utf8(output.stdout)?)
 }
@@ -1826,10 +1843,15 @@ const CURL_TRANSFER_ARGS: &[&str] = &[
     "30",
 ];
 
-fn curl_download(url: &str, dest: &Path) -> anyhow::Result<std::path::PathBuf> {
+fn curl_download(url: &str, dest: &Path, total: Option<u64>) -> anyhow::Result<std::path::PathBuf> {
     let part = part_path(dest);
-    let status = Command::new("curl")
-        .args(CURL_TRANSFER_ARGS)
+    prepare_part(&part, total)?;
+    let mut command = Command::new("curl");
+    command.args(CURL_TRANSFER_ARGS);
+    if let Some(total) = total {
+        command.args(["--max-filesize", &total.to_string()]);
+    }
+    let status = command
         .args(["--progress-bar", "-o", part.to_str().unwrap_or("file"), url])
         .status();
 
@@ -1851,7 +1873,13 @@ fn curl_download(url: &str, dest: &Path) -> anyhow::Result<std::path::PathBuf> {
         }
         Err(e) => {
             print_failure(&format!("Failed to run curl: {}", e));
-            print_info("Please ensure curl is installed (e.g., 'sudo pacman -S curl')");
+            print_info(&format!(
+                "Please ensure curl is installed ({})",
+                super::distro::install_command(
+                    super::distro::Distro::current(),
+                    &super::distro::Package::same("curl")
+                )
+            ));
             anyhow::bail!("curl not available: {}", e)
         }
     }
@@ -1883,15 +1911,20 @@ fn download_to_part(
     total: Option<u64>,
 ) -> anyhow::Result<std::path::PathBuf> {
     if !progress::is_json() {
-        return curl_download(url, dest);
+        return curl_download(url, dest, total);
     }
 
     let part = part_path(dest);
+    prepare_part(&part, total)?;
     let total = total.or_else(|| content_length(url));
     let mut reporter = FileProgress::new(model, file, total);
 
-    let mut child = Command::new("curl")
-        .args(CURL_TRANSFER_ARGS)
+    let mut command = Command::new("curl");
+    command.args(CURL_TRANSFER_ARGS);
+    if let Some(total) = total {
+        command.args(["--max-filesize", &total.to_string()]);
+    }
+    let mut child = command
         .args([
             "--silent",
             "--show-error",
@@ -1915,6 +1948,15 @@ fn download_to_part(
             }
             Some(status) => {
                 let _ = std::fs::remove_file(&part);
+                if status.code() == Some(63) {
+                    if let Some(expected) = total {
+                        anyhow::bail!(
+                            "size mismatch for {}: download exceeds manifest size {}",
+                            file,
+                            expected
+                        );
+                    }
+                }
                 anyhow::bail!(
                     "Download failed for {} from {} (curl exited with code {}). \
                      Check the source and network connection.",
@@ -1929,6 +1971,23 @@ fn download_to_part(
             }
         }
     }
+}
+
+/// Discard an impossible resume file before curl sees it. The manifest size
+/// is authoritative, so a larger `.part` can only be stale or attacker-made.
+fn prepare_part(part: &Path, total: Option<u64>) -> anyhow::Result<()> {
+    let Some(total) = total else {
+        return Ok(());
+    };
+    match std::fs::symlink_metadata(part) {
+        Ok(metadata) if metadata.file_type().is_symlink() || metadata.len() > total => {
+            std::fs::remove_file(part)?;
+        }
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error.into()),
+    }
+    Ok(())
 }
 
 /// Bytes on disk so far, or 0 before curl has created the file.
@@ -1994,6 +2053,14 @@ pub fn valid_model_names() -> Vec<&'static str> {
 }
 
 /// The checkpoint's canonical language scope, or None for an unknown/custom model.
+/// Download size of a Whisper registry model, in MB.
+pub fn whisper_model_size_mb(name: &str) -> Option<u32> {
+    MODELS
+        .iter()
+        .find(|model| model.name == name)
+        .map(|model| model.size_mb)
+}
+
 pub fn whisper_model_english_only(name: &str) -> Option<bool> {
     MODELS
         .iter()
@@ -2021,7 +2088,7 @@ pub fn whisper_model_english_only(name: &str) -> Option<bool> {
 ///   one place a name is taken apart; distil exports are not Whisper
 ///   registry checkpoints and stay unclassified.
 ///
-/// Cohere and Soniox have no single-language model.
+/// Cohere, Soniox and the cloud engines have no single-language model.
 pub fn model_only_language(engine: TranscriptionEngine, model: &str) -> Option<&'static str> {
     let named = |name: &str, dir_name: &str| name == model || dir_name == model;
     match engine {
@@ -2069,7 +2136,13 @@ pub fn model_only_language(engine: TranscriptionEngine, model: &str) -> Option<&
                 .unwrap_or(model);
             whisper_model_english_only(checkpoint)?.then_some("en")
         }
-        TranscriptionEngine::Cohere | TranscriptionEngine::Soniox => None,
+        TranscriptionEngine::Cohere
+        | TranscriptionEngine::Soniox
+        | TranscriptionEngine::Deepgram
+        | TranscriptionEngine::Xai
+        | TranscriptionEngine::AssemblyAi
+        | TranscriptionEngine::ElevenLabs
+        | TranscriptionEngine::VoxtypeCloud => None,
     }
 }
 
@@ -3473,6 +3546,7 @@ fn update_model_in_config(config: &str, model_name: &str) -> anyhow::Result<Stri
         if doc.contains_key("engine") {
             set_str(&mut doc["engine"], "whisper");
         }
+        sync_dictation_in_doc(doc, "whisper");
         set_str(&mut section(doc, "whisper")["model"], model_name);
     })
 }
@@ -4421,6 +4495,7 @@ pub(crate) fn set_engine_model_config(engine: &str, model_name: &str) -> anyhow:
     )
     .map_err(anyhow::Error::msg)?;
     editor.set_string("", "engine", engine);
+    crate::config_set::sync_dictation_to_engine(&mut editor, engine);
     editor.set_string(engine, "model", model_name);
     editor.save()?;
     Ok(())
@@ -4604,8 +4679,24 @@ fn update_engine_in_config(
 ) -> anyhow::Result<String> {
     edit_config(config, |doc| {
         set_str(&mut doc["engine"], engine_name);
+        sync_dictation_in_doc(doc, engine_name);
         set_str(&mut section(doc, engine_name)["model"], model_name);
     })
+}
+
+/// [`crate::config_set::sync_dictation_to_engine`] for a document edited
+/// in place: selecting a model's engine also makes it the local setup's
+/// engine and the active source, when the file has a `[dictation]` table.
+/// Every model these paths select runs locally.
+fn sync_dictation_in_doc(doc: &mut toml_edit::DocumentMut, engine_name: &str) {
+    let Some(table) = doc
+        .get_mut("dictation")
+        .and_then(|item| item.as_table_like_mut())
+    else {
+        return;
+    };
+    table.insert("local_engine", toml_edit::value(engine_name));
+    table.insert("source", toml_edit::value("local"));
 }
 
 // --- OpenVINO Whisper Models ---
@@ -5221,7 +5312,7 @@ mod tests {
                 .map(|f| ManifestFile {
                     path: (*f).to_string(),
                     size: 1,
-                    sha256: "aa".to_string(),
+                    sha256: "a".repeat(64),
                 })
                 .collect(),
         };
@@ -6354,6 +6445,22 @@ mode = "type"
         assert_eq!(std::fs::read(&dest).unwrap(), bytes);
     }
 
+    #[test]
+    fn oversized_or_symlinked_resume_files_are_discarded() {
+        let dir = tempfile::tempdir().unwrap();
+        let part = dir.path().join(".model.bin.part");
+        std::fs::write(&part, [0_u8; 17]).unwrap();
+        prepare_part(&part, Some(16)).unwrap();
+        assert!(!part.exists());
+
+        let target = dir.path().join("target");
+        std::fs::write(&target, b"keep").unwrap();
+        std::os::unix::fs::symlink(&target, &part).unwrap();
+        prepare_part(&part, Some(16)).unwrap();
+        assert!(!part.exists());
+        assert_eq!(std::fs::read(&target).unwrap(), b"keep");
+    }
+
     /// A non-zero curl exit is an error, and nothing is left behind: not at
     /// the destination (where an installed-model check would find it) and not
     /// as a stale part file.
@@ -6399,7 +6506,7 @@ mode = "type"
         let url = format!("file://{}", dir.path().join("no-such-source.bin").display());
 
         assert!(
-            curl_download(&url, &dest).is_err(),
+            curl_download(&url, &dest, Some(1024)).is_err(),
             "a missing source must not report success"
         );
         assert!(!dest.exists(), "nothing may appear at the final path");

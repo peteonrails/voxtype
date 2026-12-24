@@ -44,6 +44,11 @@
             "openvino-genai-0.11.0" = "sha256-nQWeHNdLlRk+owh3B6VpArAG2dr66HeBI2RHfDhyvvU=";
             "openvino-genai-sys-0.11.0" = "sha256-nQWeHNdLlRk+owh3B6VpArAG2dr66HeBI2RHfDhyvvU=";
             "openvino-sys-0.11.0" = "sha256-nQWeHNdLlRk+owh3B6VpArAG2dr66HeBI2RHfDhyvvU=";
+            "voxasr-0.1.0" = "sha256-VChLGmi/wwT/PnarfQJ6PdevWJpxW4d1I50O4QVY/HI=";
+            "voxasr-arm-0.1.0" = "sha256-VChLGmi/wwT/PnarfQJ6PdevWJpxW4d1I50O4QVY/HI=";
+            "voxasr-core-0.1.0" = "sha256-VChLGmi/wwT/PnarfQJ6PdevWJpxW4d1I50O4QVY/HI=";
+            "voxasr-vk-0.1.0" = "sha256-VChLGmi/wwT/PnarfQJ6PdevWJpxW4d1I50O4QVY/HI=";
+            "voxasr-x86-0.1.0" = "sha256-VChLGmi/wwT/PnarfQJ6PdevWJpxW4d1I50O4QVY/HI=";
           };
         };
 
@@ -86,9 +91,8 @@
 
         version = (builtins.fromTOML (builtins.readFile ./Cargo.toml)).package.version;
 
-        # Every release binary compiles the GGUF client. The features gate
-        # client code only; transcribe.cpp itself lives in voxtype-gguf-worker.
-        ggufClientFeatures = [ "gguf" "cohere-gguf" "parakeet-gguf" ];
+        # Every release binary compiles the native engine and GGUF client.
+        ggufClientFeatures = [ "native-engine" "gguf" "cohere-gguf" "parakeet-gguf" ];
 
         # ONNX engine feature sets
         # All ONNX engines: Parakeet, Moonshine, SenseVoice, Paraformer, Dolphin, Omnilingual
@@ -128,6 +132,11 @@
           --prefix PATH : ${pkgs.lib.makeBinPath runtimeDeps} \
           --suffix PATH : ${pkgs.lib.makeBinPath (meetingRuntimeDeps ++ baseRuntimeDeps)}'';
 
+        # voxasr-vk dlopens libvulkan.so.1 at runtime; suffixing vulkan-loader
+        # keeps /run/opengl-driver/lib ahead of it for host GPU ICDs on NixOS.
+        vulkanLoaderArgs = pkgs.lib.optionalString pkgs.stdenv.isLinux ''
+          --suffix LD_LIBRARY_PATH : "${pkgs.vulkan-loader}/lib"'';
+
         # Wrap a package with runtime dependencies
         wrapVoxtype = pkg: pkgs.symlinkJoin {
           name = "${pkg.pname or "voxtype"}-wrapped-${pkg.version}";
@@ -135,7 +144,8 @@
           buildInputs = [ pkgs.makeWrapper ];
           postBuild = ''
             wrapProgram $out/bin/voxtype \
-              ${runtimePathArgs}
+              ${runtimePathArgs} \
+              ${vulkanLoaderArgs}
           '';
           inherit (pkg) meta;
         };
@@ -150,6 +160,7 @@
           postBuild = ''
             wrapProgram $out/bin/voxtype \
               ${runtimePathArgs} \
+              ${vulkanLoaderArgs} \
               --set ORT_DYLIB_PATH "${onnxruntime}/lib/libonnxruntime.${libExt}" \
               --prefix LD_LIBRARY_PATH : "${onnxruntime}/lib" \
               ${extraWrapperArgs}
@@ -288,6 +299,11 @@
               # /proc/self/exe and looks in that directory first.
               ln -s ${ggufWorker}/bin/voxtype-gguf-worker $out/bin/voxtype-gguf-worker
 
+              # Native messaging host for the meeting speaker browser
+              # extension, which runs $out/bin/voxtype.
+              install -Dm755 packaging/scripts/meeting-speaker-host \
+                $out/lib/voxtype/meeting-speaker-host
+
               # Quickshell QML tree (OSD and the standalone meeting view), laid
               # out as scripts/package.sh does. `voxtype setup quickshell` and
               # the voxtype-osd-quickshell launcher find it at
@@ -302,6 +318,14 @@
                 -C quickshell . | tar -xf - -C $out/share/voxtype/quickshell
               find $out/share/voxtype/quickshell -type f -exec chmod 644 {} \;
               find $out/share/voxtype/quickshell -type d -exec chmod 755 {} \;
+
+              # Meeting speaker browser extension, unpacked, for Chrome's
+              # "Load unpacked". `voxtype setup browser-extension` names this
+              # path; the manifest's key pins the ID the native host allows.
+              mkdir -p $out/share/voxtype/browser-extension
+              cp -r browser-extension/extension/. $out/share/voxtype/browser-extension/
+              find $out/share/voxtype/browser-extension -type f -exec chmod 644 {} \;
+              find $out/share/voxtype/browser-extension -type d -exec chmod 755 {} \;
 
               # Omarchy Settings plugin, staged by the script every package
               # uses. Unused without Omarchy, shipped for parity.

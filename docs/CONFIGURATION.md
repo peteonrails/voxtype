@@ -153,6 +153,11 @@ Selects which speech-to-text engine to use for transcription.
 - `dolphin` - Dictation-optimized CTC via ONNX Runtime (Chinese + English)
 - `omnilingual` - FunASR Omnilingual CTC via ONNX Runtime (50+ languages)
 - `cohere` - Cohere Transcribe via transcribe.cpp/GGUF or legacy ONNX Runtime (14 languages)
+- `deepgram` - Deepgram cloud transcription: realtime WebSocket streaming or pre-recorded HTTPS (built in)
+- `soniox` - Soniox WebSocket/REST cloud transcription (built in)
+- `xai` - xAI Grok speech-to-text in the cloud, with your own xAI API key (see [`[xai]`](#xai))
+- `assemblyai` - AssemblyAI's Dictation API in the cloud, with your own AssemblyAI API key (see [`[assemblyai]`](#assemblyai))
+- `elevenlabs` - ElevenLabs Scribe in the cloud: realtime WebSocket streaming, live partials, or a finished recording, with your own ElevenLabs API key (see [`[elevenlabs]`](#elevenlabs))
 
 **Example:**
 ```toml
@@ -185,11 +190,148 @@ new engine to take effect.
 
 **Notes:**
 - First selection through `config set engine`, the TUI, or a schema-backed settings client seeds the compiled model default only when no model was saved. Existing explicit ONNX model names/paths and other settings are not migrated. The top-level default engine remains Whisper; this is not a global switch to Cohere.
-- Whisper, Remote Whisper, and Soniox run in every binary. Shared GGUF, Cohere GGUF, and Parakeet GGUF need their GGUF client features and a matching `voxtype-gguf-worker`; `gpu-vulkan` enables all three clients. Their ONNX models and the other ONNX engines require an ONNX-enabled binary (`voxtype-*-onnx-*`).
+- Whisper, Remote Whisper and the cloud engines (Soniox, Deepgram, xAI, AssemblyAI, ElevenLabs) run in every binary. Shared GGUF, Cohere GGUF, and Parakeet GGUF need their GGUF client features and a matching `voxtype-gguf-worker`; `gpu-vulkan` enables all three clients. Their ONNX models and the other ONNX engines require an ONNX-enabled binary (`voxtype-*-onnx-*`).
 - Each ONNX engine reads its own `[<engine>]` section (e.g. `[parakeet]`, `[cohere]`)
+- The cloud engines need their provider's API key; see [Cloud engine API keys](#cloud-engine-api-keys). A missing `[deepgram]`, `[xai]`, `[assemblyai]` or `[elevenlabs]` section runs on its defaults.
 - See [PARAKEET.md](PARAKEET.md) for detailed Parakeet setup instructions
 - See [MOONSHINE.md](MOONSHINE.md) for detailed Moonshine setup instructions
+- See [DEEPGRAM.md](DEEPGRAM.md) for Deepgram credentials, privacy, and request behavior
 - Cohere Transcribe is the largest model voxtype ships (~3 GB int8); use `voxtype setup model` to download it
+- With a `[dictation]` table, `engine` follows the local or cloud setup in use. See [\[dictation\]](#dictation).
+
+---
+
+## [dictation]
+
+One local setup and one cloud setup, and a flipper that picks the one plain
+dictation uses. The settings surfaces label them **Local** and **Cloud**.
+
+```toml
+[dictation]
+source = "local"           # "local" or "cloud"
+local_engine = "parakeet"  # its model and settings stay in [parakeet]
+cloud_engine = "soniox"    # its settings stay in [soniox]
+```
+
+A config without `[dictation]` keeps using the `engine` key exactly as before.
+
+### source
+
+**Type:** String (`local` or `cloud`)
+**Default:** the source of the `engine` key: `cloud` for a cloud engine or
+`[whisper] mode = "remote"`, otherwise `local`
+**Live:** yes. A running daemon reads it again before each recording.
+
+Which setup plain dictation uses. Local transcribes on this machine. Cloud
+sends the audio to the cloud engine's provider.
+
+A source never falls back to the other one:
+
+- `source = "cloud"` with no cloud engine keeps dictating locally. The daemon
+  posts a notice and `voxtype status --extended` reports it.
+- `source = "local"` with only a cloud engine configured runs local Whisper,
+  which then asks for a model. It never sends audio to the cloud engine.
+
+### local_engine
+
+**Type:** String
+**Values:** an engine that runs on this machine: `whisper`, `parakeet`,
+`moonshine`, `sensevoice`, `paraformer`, `dolphin`, `omnilingual`, `cohere`,
+`gguf`, `openvino`
+**Default:** the `engine` key when that engine is local
+
+### cloud_engine
+
+**Type:** String
+**Values:** a cloud engine (`voxtype-cloud`, `soniox`, and any other cloud
+engine this build has: `voxtype config schema --json` lists them), or
+`remote` for Whisper's
+OpenAI-compatible remote mode, which uses the `[whisper]` remote settings
+(`remote_endpoint`, `remote_model`, `remote_api_key`)
+**Default:** the `engine` key when that engine is a cloud engine, or remote
+Whisper
+
+`local_engine = "whisper"` and `cloud_engine = "remote"` share the `[whisper]`
+table: Local runs Whisper locally (or through whisper-cli with
+`mode = "cli"`), Cloud runs it against the remote server.
+
+### Resolution
+
+Highest first:
+
+1. A profile's `engine` (`voxtype record start --profile <name>`), see
+   [profiles](#profiles).
+2. `source`, which picks `local_engine` or `cloud_engine`.
+3. The `engine` key.
+
+### Writing these keys
+
+```bash
+voxtype config set dictation.source cloud
+voxtype config set dictation.cloud_engine soniox
+voxtype config set dictation.local_engine parakeet
+```
+
+- `local_engine` refuses a cloud engine and `cloud_engine` refuses a local
+  one. An engine this binary was built without is refused too.
+- The first write fills in the setup the `engine` key described, so flipping
+  to Cloud and back returns to the engine you had.
+- After each write, `engine` is rewritten to the engine now in use, so an
+  older voxtype reading the file still finds the active engine.
+- `voxtype config set engine <name>`, the engine page of `voxtype configure`
+  and the model pickers make that engine its source's engine and move the
+  flipper to that source, when the file has a `[dictation]` table.
+- `source = "cloud"` with no cloud engine is written, with a warning.
+
+### Switching without a restart
+
+The daemon keeps both setups ready. A cloud setup holds no model, and the
+local model follows `on_demand_loading` as before. Before each recording the
+daemon reads `[dictation]` again when config.toml has changed, so a flip, or a
+newly chosen engine, applies to the next dictation. When `--source`,
+`--local-engine`, `--cloud-engine` or `--engine` chose the setups, the file's
+`[dictation]` table applies after a restart. `VOXTYPE_DICTATION_SOURCE`,
+`VOXTYPE_LOCAL_ENGINE`, `VOXTYPE_CLOUD_ENGINE` and `VOXTYPE_ENGINE` keep
+winning over the file for as long as they are set.
+
+### CLI and environment
+
+| Config key | CLI flag | Environment variable |
+|---|---|---|
+| `dictation.source` | `--source local\|cloud` | `VOXTYPE_DICTATION_SOURCE` |
+| `dictation.local_engine` | `--local-engine ENGINE` | `VOXTYPE_LOCAL_ENGINE` |
+| `dictation.cloud_engine` | `--cloud-engine ENGINE` | `VOXTYPE_CLOUD_ENGINE` |
+
+`--engine` and `VOXTYPE_ENGINE` name one engine outright: it becomes its
+source's engine and the source follows it, so they win over `--source`.
+
+### Status
+
+`voxtype status --format json --extended` reports the setups. While the
+daemon runs, the object is the daemon's own report (`"live": true`), so
+flags and variables in its unit count; with no daemon it is what the config
+file resolves to (`"live": false`):
+
+```json
+"dictation": {"source": "cloud", "engine": "soniox", "model": "stt-rt-v3",
+              "local_engine": "parakeet", "cloud_engine": "soniox",
+              "fell_back": false, "needs_choice": false,
+              "ready": true, "problem": null, "live": true}
+```
+
+`fell_back` is true when Cloud is selected with nothing set up, so dictation
+runs on the local engine.
+
+`ready` is false when plain dictation's engine cannot run, with `problem`
+saying why in a few words: `no API key` for a cloud engine whose key is not
+found, `no server address` for remote Whisper, `model not downloaded` for a
+local engine. A source that cannot run is reported, never swapped for the
+other one; the tray then reads "Not ready (Soniox Cloud: no API key)" and
+Waybar's idle tooltip "Voxtype not ready (Soniox Cloud: no API key)".
+
+`engine` is what plain dictation runs now. `needs_choice` is true when there
+is no local model on disk and no cloud engine (see
+`voxtype setup first-run`). The tooltip gains a `Source:` line.
 
 ---
 
@@ -212,10 +354,14 @@ streaming = false
 
 Curated model selection saves `model`, `architecture`, and a compatible
 language together. The downloadable catalog contains Qwen3 ASR 0.6B and 1.7B,
-Moonshine Streaming Small (offline inference only), GigaAM v3 (Russian), and
-Nemotron 3.5 ASR. Japanese Moonshine Base and SenseVoice remain visible only
-in the pending inventory because their model licenses are not cleared for the
-public catalog.
+Moonshine Streaming Small (offline inference only), GigaAM v3 (Russian),
+Nemotron 3.5 ASR, Moonshine Base Japanese, and SenseVoice Small.
+
+SenseVoice Small applies its own inverse text normalization, so its output
+is cased and punctuated, and numbers come out as digits ("9点", "25 to 30
+years"). Voxtype's `text.punctuation_casing` stage does not run on it, and
+`text.format_numbers` leaves the digits it already wrote alone. Before 1.4.0
+this model returned lowercase text without punctuation.
 
 `streaming = true` is rejected at config mutation, setup, validation, and
 runtime boundaries. A model with “streaming” in its upstream name can still be
@@ -230,8 +376,41 @@ Every setting is also available as `VOXTYPE_GGUF_MODEL`,
 `VOXTYPE_GGUF_ON_DEMAND_LOADING`, or `VOXTYPE_GGUF_STREAMING`, and through the
 `--gguf-model`, `--gguf-architecture`, `--gguf-language`, `--gguf-backend`,
 `--threads`, `--on-demand-loading`, and `--gguf-streaming` CLI flags
-respectively. Disable on-demand loading through `gguf.on_demand_loading = false`
+respectively. The general `--language` and `VOXTYPE_LANGUAGE` also set
+`gguf.language` when GGUF is the active engine; the GGUF-specific flag and
+variable win over them. Disable on-demand loading through `gguf.on_demand_loading = false`
 or `VOXTYPE_GGUF_ON_DEMAND_LOADING=false`.
+
+---
+
+## [inference]
+
+Device, thread and GPU memory settings meant to apply to every engine at
+once, instead of per engine. **This version reads and checks the section
+but no engine acts on it yet.** Each engine keeps using its own settings
+(`threads`, `gguf_backend`, `[whisper] gpu_isolation` and so on), so adding
+the section changes nothing today. It is documented now so configs written
+for a later version still load in this one.
+
+```toml
+[inference]
+device = "auto"          # e.g. "auto", "cpu", "gpu", "vulkan"
+threads = 8
+gpu_release = "idle"     # "never", "idle" or "after_each"
+gpu_idle_secs = 300
+```
+
+| Key | Type | Default | Meaning |
+|-----|------|---------|---------|
+| `device` | String | unset | Compute device for inference. Unset leaves the choice to each engine. |
+| `threads` | Integer | unset | CPU threads for inference. Unset leaves the choice to each engine. |
+| `gpu_release` | String | unset | When to free GPU memory: `never` keeps the model loaded for the fastest next transcription, `idle` frees it after `gpu_idle_secs` without one, `after_each` frees it after every transcription (what `gpu_isolation = true` does today). Unset lets voxtype decide. |
+| `gpu_idle_secs` | Integer | `300` | Idle time before `gpu_release = "idle"` frees GPU memory. |
+
+Unknown keys in the section are ignored, and an unknown `gpu_release`
+value is logged as a warning and treated as unset, so the daemon always
+starts. `voxtype config set` and the settings panels do not offer these
+keys while nothing reads them; edit the file by hand.
 
 ---
 
@@ -925,6 +1104,28 @@ language = ["en", "fr", "de", "es"]
 
 **Note:** Remote backends (OpenAI API) don't support language arrays. When using remote backend with an array, the first language is used.
 
+#### Overriding the language for any engine
+
+`--language` and `VOXTYPE_LANGUAGE` set the language of the **active** engine, not only `whisper.language`. The flag wins over the variable, and both win over the config file:
+
+| Engine | Key they set | Accepts |
+|--------|--------------|---------|
+| `whisper` | `whisper.language` | a code, `auto`, or a set such as `en,fr,de` |
+| `cohere` | `cohere.language` | one of the 14 Cohere codes (no `auto`) |
+| `gguf` | `gguf.language` | one code or `auto` (`--gguf-language` and `VOXTYPE_GGUF_LANGUAGE` are more specific and win) |
+| `sensevoice` | `sensevoice.language` | `auto`, `zh`, `en`, `ja`, `ko`, `yue` |
+| `openvino` | `openvino.language` | one code or `auto` |
+| `soniox` | `soniox.language_hints` | a code or a set; `auto` clears the hints |
+
+Parakeet, Moonshine, Paraformer, Dolphin and Omnilingual have no language setting: their model decides. For them, and for a value the engine cannot take (`auto` for Cohere, a set for a one-language engine), voxtype logs a warning once and keeps the configured language.
+
+```bash
+voxtype --engine cohere --language de daemon
+VOXTYPE_ENGINE=cohere VOXTYPE_LANGUAGE=de voxtype config get cohere.language   # de
+```
+
+Earlier releases set only `whisper.language` (and `gguf.language` for GGUF), so with another engine these did nothing.
+
 ### translate
 
 **Type:** Boolean
@@ -1050,6 +1251,8 @@ gpu_device = 1  # Use discrete GPU (skip integrated GPU at index 0)
 ```
 
 **How to find your GPU index:** Run `voxtype setup gpu` to see detected GPUs, or `vulkaninfo --summary` for Vulkan device indices.
+
+**Note:** `gpu_device` counts devices the way whisper.cpp does, which is not always the `vulkaninfo` order: whisper.cpp skips software renderers such as llvmpipe, lists a GPU only once when two drivers expose it, and honours `GGML_VK_VISIBLE_DEVICES`. Prefer [`[inference] device`](#inference) where your engine reads it: `device = "vulkan:N"` uses the `vulkaninfo` index, means the same thing for every engine, and takes precedence over `gpu_device` when both are set. Voxtype's native engine reads both and picks the same GPU whisper.cpp would for a given `gpu_device`, and, when `gpu_device` is unset, for the vendor `VOXTYPE_VULKAN_DEVICE` names.
 
 ### gpu_wait_secs
 
@@ -1204,9 +1407,11 @@ No longer used. Earlier versions overlapped adjacent chunks by this much and rem
 
 Enables live streaming transcription via the sliding-window engine: text lands at the cursor incrementally as you speak instead of only after the hotkey is released. Only applies to `mode = "local"`.
 
+Streaming needs `on_demand_loading = false` for the active engine; with on-demand loading every dictation is transcribed after it ends, and the daemon says so at startup.
+
 Tuning (re-transcription interval, buffer size, etc.) lives in the shared `[streaming]` section below, since `[openvino] streaming` wraps the same engine. `[whisper]` also still accepts its own `streaming_interval_secs` / `streaming_max_buffer_secs` / `streaming_min_speech_rms` / `streaming_min_audio_secs` / `streaming_partial_min_words` / `streaming_type_partials` / `streaming_revision_mode` fields for backward compatibility — they're used only when config.toml has no `[streaming]` section.
 
-**Requires toggle activation** for the same libinput reason documented under [`openvino.streaming`](#openvinostreaming) below: push-to-talk is auto-promoted to toggle at startup when this is enabled.
+**Requires toggle activation** for the same libinput reason documented under [`openvino.streaming`](#openvinostreaming) below: push-to-talk is auto-promoted to toggle at startup when this is enabled in local mode with `on_demand_loading` off. With [`[output] streaming_commit = "on_stop"`](#streaming_commit) nothing is typed until you stop, so push-to-talk stays.
 
 **Example:**
 ```toml
@@ -1369,17 +1574,100 @@ In meeting mode the remote backend asks for `response_format=verbose_json` to ge
 
 > **Privacy Notice**: Remote transcription sends your audio over the network. This feature was designed for users who self-host Whisper servers on their own hardware. While it can also connect to cloud services like OpenAI, users with privacy concerns should carefully consider the implications. See [User Manual - Remote Whisper Servers](USER_MANUAL.md#remote-whisper-servers) for details.
 
+### remote_provider
+
+**Type:** String
+**Default:** None (no preset)
+**Required:** No
+
+Picks a hosted speech-to-text provider by name, so you don't have to look up its URL and model ids. Accepted values: `groq`, `openai`, `together`, `mistral`. A preset is only used when you set it; leaving it unset keeps remote mode exactly as it was, driven by `remote_endpoint`.
+
+A preset fills in:
+
+| Provider | `remote_provider` | Endpoint | Default model | Key variable | Translation |
+|----------|-------------------|----------|---------------|--------------|-------------|
+| Groq | `groq` | `https://api.groq.com/openai/v1` | `whisper-large-v3-turbo` | `GROQ_API_KEY` | Yes, with `whisper-large-v3` |
+| OpenAI | `openai` | `https://api.openai.com/v1` | `gpt-transcribe` | `OPENAI_API_KEY` | No |
+| Together AI | `together` | `https://api.together.ai/v1` | `openai/whisper-large-v3` | `TOGETHER_API_KEY` | Yes |
+| Mistral (Voxtral) | `mistral` | `https://api.mistral.ai/v1` | `voxtral-mini-transcribe-3` | `MISTRAL_API_KEY` | No |
+
+`remote_endpoint` and `remote_model` override the preset's values when you set them, for example to pick `whisper-large-v3` on Groq or `voxtral-small-transcribe-3` on Mistral.
+
+A preset also sends each request the way that provider documents it:
+
+- **OpenAI** `gpt-transcribe` takes a `languages[]` list instead of `language`, so a language list in `[whisper] language` is sent whole. It returns no segment timestamps. OpenAI shuts down `whisper-1`, `gpt-4o-transcribe` and its translation endpoint on 2027-02-26, so the preset offers no translation.
+- **Together** treats a request without `language` as English, so `language = "auto"` is sent as `language=auto`.
+- **Mistral** rejects `language=auto` and doesn't document `prompt` or `response_format`, so voxtype leaves those fields out. Your `initial_prompt` is not sent to Mistral.
+
+With `translate = true`, a provider without translation is a configuration error at startup rather than a silent transcription.
+
+**API key and credential scoping.** Built-in preset key IDs are `groq`, `openai`, `together`, and `mistral` (with `custom` for your own OpenAI-compatible server). A preset looks for the key in this order and uses the first it finds:
+
+1. `VOXTYPE_<PROVIDER>_API_KEY`, for example `VOXTYPE_GROQ_API_KEY`
+2. The provider's own variable, for example `GROQ_API_KEY`
+3. The file named by [`remote_api_key_file`](#remote_api_key_file)
+4. `$CREDENTIALS_DIRECTORY/voxtype-<provider>-api-key`, from systemd's `LoadCredential=`
+5. `~/.config/voxtype/keys/<provider>` (`$XDG_CONFIG_HOME/voxtype/keys/<provider>`)
+
+For built-in preset HTTPS origins, Voxtype refuses an unscoped `[whisper] remote_api_key` so one provider's key cannot accidentally be sent to another preset. Setting an explicit custom `remote_endpoint` routes requests to that server instead of the preset's host. To fall back to a downloaded local Whisper model when an eligible remote request fails, set `remote_fallback_to_local = true`. (Voxtype Cloud is separate from Remote Whisper presets and uses its own free-tier signup via `voxtype cloud trial`, never `voxtype keys set`.)
+
+The simplest way to save a preset key keeps it out of `config.toml`:
+
+```bash
+voxtype keys set groq          # reads the key from stdin, saves with mode 0600
+voxtype keys check groq        # checks local key resolution and source
+```
+
+If no key is found, voxtype reports it at startup and in `voxtype doctor`, before the first dictation.
+
+**Example:**
+```toml
+[whisper]
+mode = "remote"
+remote_provider = "groq"
+```
+
+`voxtype setup remote --provider groq` writes the same two lines. Provider documentation: [Groq](https://console.groq.com/docs/speech-to-text), [OpenAI](https://developers.openai.com/api/docs/guides/speech-to-text), [Together AI](https://docs.together.ai/docs/inference/transcription/overview), [Mistral](https://docs.mistral.ai/studio/audio/speech-to-text).
+
+**Listing presets for a settings UI.** `voxtype info presets` lists the presets and whether each has a key. `voxtype info presets --json` prints one object per preset, and `voxtype config schema --json` carries the same array as `remote_presets`, so a settings panel can show each as a cloud provider without hardcoding the list:
+
+| Field | Meaning |
+|-------|---------|
+| `id` | The `remote_provider` value, such as `groq` |
+| `display_name` | Name to show, such as `Mistral (Voxtral)` |
+| `location` | Always `cloud` |
+| `endpoint` | The preset's base URL |
+| `model` | Default model (used when `remote_model` is unset) |
+| `translation_model` | Model used with `translate = true`, or `null` when the preset can't translate |
+| `docs_url` | The provider's speech-to-text documentation |
+| `env_vars` | Environment variables read for the key, in order (`VOXTYPE_<PROVIDER>_API_KEY`, then the provider's own) |
+| `key_file` | The default key file, `$XDG_CONFIG_HOME/voxtype/keys/<id>` resolved to a full path |
+| `systemd_credential` | The `LoadCredential=` name, `voxtype-<id>-api-key` |
+| `credentials` | `key from <source>`, or `no usable API key: <reason>`. Never the key itself |
+| `ready` | `true` when a usable key is found |
+| `selected` | `[whisper] remote_provider` names this preset |
+| `active` | Selected, and Whisper remote mode is what transcribes now |
+
+`ready` and `credentials` answer as if the preset were selected with the rest of your config unchanged, so an explicit `remote_api_key` or `remote_api_key_file` counts for every preset. Environment variables are read in the shell that runs the command, which may differ from the voxtype service's environment.
+
+**CLI override:**
+```bash
+voxtype --whisper-mode remote --remote-provider groq daemon
+```
+
+**Environment variable:** `VOXTYPE_REMOTE_PROVIDER`
+
 ### remote_endpoint
 
 **Type:** String
-**Default:** None
-**Required:** Yes (when `backend = "remote"`)
+**Default:** None, or the preset's endpoint when `remote_provider` is set
+**Required:** Yes (when `backend = "remote"` and no `remote_provider` is set)
 
 The base URL of the remote Whisper server. Must include the protocol (`http://` or `https://`). Voxtype appends `/v1/audio/transcriptions` (or `/v1/audio/translations` when translating). A final `/v1` in the base URL is reused rather than duplicated; trailing slashes are accepted.
 
 For example, `https://api.openai.com` and `https://api.openai.com/v1/` both target `/v1/audio/transcriptions`. An OpenAI-compatible router base of `https://openrouter.ai/api` or `https://openrouter.ai/api/v1` targets `/api/v1/audio/transcriptions`. Prefix paths are preserved, and any query string remains after the completed request path.
 
-Use a base URL, not a full request URL such as one ending in `/audio/transcriptions` or `/inference`. This setting does not override the request path or switch to `chat/completions`; the provider and selected `remote_model` must support the audio transcription or translation route.
+Use a base URL, not a full request URL such as one ending in `/audio/transcriptions` or `/inference`. To change the request path, set [`remote_path`](#remote_path). Neither setting switches to `chat/completions`; the provider and selected `remote_model` must support the audio transcription or translation route.
 
 **Examples:**
 ```toml
@@ -1395,6 +1683,35 @@ remote_endpoint = "https://api.openai.com"
 
 **Security note:** Voxtype logs a warning if you use HTTP (unencrypted) for non-localhost endpoints, as your audio would be transmitted in the clear.
 
+### remote_path
+
+**Type:** String
+**Default:** `"/v1/audio/transcriptions"` (`"/v1/audio/translations"` when `translate = true`)
+**Required:** No
+
+The request path appended to `remote_endpoint`. The defaults match the OpenAI API, which most compatible servers implement. A stock whisper.cpp `server` does not: it only serves `/inference`, so a request to the default path returns 404.
+
+When this option is set, the same path is used for both transcription and translation, since servers with a custom path generally do not split the two. Note that `remote_path` controls URL routing only: Voxtype sends the same multipart fields either way, so with stock `whisper-server` (`remote_path = "/inference"`), translation requires starting the server with `--translate` and a translation-capable model. A leading `/` is added if you omit it.
+
+**Example:**
+```toml
+[whisper]
+mode = "remote"
+remote_endpoint = "http://192.168.1.100:8080"
+remote_path = "/inference"
+```
+
+If you run whisper.cpp's server with `--inference-path`, set `remote_path` to the same value.
+
+`remote_path` is appended to the path of `remote_endpoint` as written. The automatic reuse of a trailing `/v1` in `remote_endpoint` only applies to the default OpenAI paths.
+
+**CLI override:**
+```bash
+voxtype --remote-path /inference daemon
+```
+
+**Environment variable:** `VOXTYPE_REMOTE_PATH`
+
 ### remote_model
 
 **Type:** String
@@ -1404,7 +1721,8 @@ remote_endpoint = "https://api.openai.com"
 The model name to send to the remote server.
 
 - For **whisper.cpp server**: This is ignored (the server uses whatever model it was started with)
-- For **OpenAI API**: Must be `"whisper-1"`
+- For **OpenAI API**: `"gpt-transcribe"`. OpenAI shuts down `"whisper-1"` and `"gpt-4o-transcribe"` on 2027-02-26.
+- With **`remote_provider`** set: defaults to the preset's model (see [remote_provider](#remote_provider))
 - For **other providers**: Check their documentation
 
 **Example:**
@@ -1414,6 +1732,13 @@ backend = "remote"
 remote_endpoint = "https://api.openai.com"
 remote_model = "whisper-1"
 ```
+
+**CLI override:**
+```bash
+voxtype --remote-model whisper-large-v3-turbo daemon
+```
+
+**Environment variable:** `VOXTYPE_REMOTE_MODEL`
 
 ### remote_api_key
 
@@ -1438,6 +1763,31 @@ remote_endpoint = "https://api.openai.com"
 remote_api_key = "sk-..."
 ```
 
+### remote_api_key_file
+
+**Type:** String (path)
+**Default:** None
+**Required:** No
+
+A file that holds only the API key, so the key stays out of config.toml. A leading `~/` is expanded and surrounding whitespace is ignored. A missing or empty file is a configuration error.
+
+Without `remote_provider`, the order is `remote_api_key`, then `VOXTYPE_WHISPER_API_KEY`, then this file. With a preset, the provider's environment variables come before this file; see [remote_provider](#remote_provider).
+
+**Example:**
+```toml
+[whisper]
+mode = "remote"
+remote_endpoint = "https://my-server.example"
+remote_api_key_file = "~/.config/voxtype/keys/my-server"
+```
+
+**CLI override:**
+```bash
+voxtype --remote-api-key-file ~/.config/voxtype/keys/my-server daemon
+```
+
+**Environment variable:** `VOXTYPE_REMOTE_API_KEY_FILE`
+
 ### remote_timeout_secs
 
 **Type:** Integer
@@ -1453,6 +1803,13 @@ backend = "remote"
 remote_endpoint = "http://192.168.1.100:8080"
 remote_timeout_secs = 60  # 60 second timeout for long recordings
 ```
+
+**CLI override:**
+```bash
+voxtype --remote-timeout-secs 60 daemon
+```
+
+**Environment variable:** `VOXTYPE_REMOTE_TIMEOUT_SECS`
 
 ### remote_send_auto_language
 
@@ -1475,6 +1832,51 @@ remote_endpoint = "http://192.168.1.100:8080"
 language = "auto"
 remote_send_auto_language = true
 ```
+
+**CLI override:**
+```bash
+voxtype --remote-send-auto-language daemon
+voxtype --remote-send-auto-language=false daemon   # turn off for one run
+```
+
+**Environment variable:** `VOXTYPE_REMOTE_SEND_AUTO_LANGUAGE`
+
+### remote_fallback
+
+**Type:** Boolean
+**Default:** `false`
+**Required:** No
+
+When the remote server can't be reached, transcribe the recording with the local Whisper model set by [`model`](#model) instead of losing it. Off by default: with it off, an unreachable server fails the dictation as before.
+
+What counts as unreachable:
+
+- No connection: DNS failure, connection refused, TLS failure, the network is down
+- A timeout (`remote_timeout_secs`) or a connection dropped mid-answer
+- An HTTP 5xx answer, or 408 (Request Timeout) or 429 (Too Many Requests)
+
+Every other error still fails, so a mistake doesn't hide behind working dictation: a rejected key (401, 403), a wrong model or path (400, 404, 422) and the like. Fix those in the config.
+
+Voxtype tries the remote server first on every recording. The local model is loaded the first time it is needed, so it costs no memory until the first outage, and that first fallback takes as long as loading the model. After that it stays loaded until the daemon restarts, so later outages fall back without the wait. A desktop notification says the local model was used, once per outage: later fallbacks only log, and the next recording the server answers ends the outage, so a later outage is announced again.
+
+Download the local model while you're online (`voxtype setup model`); `voxtype doctor` warns when it is missing. The fallback covers dictation and meeting chunks. It works with `remote_provider` presets and custom endpoints alike.
+
+**Example:**
+```toml
+[whisper]
+mode = "remote"
+remote_provider = "groq"
+remote_fallback = true
+model = "base.en"            # used only when Groq can't be reached
+remote_timeout_secs = 10     # give up on a dead link sooner
+```
+
+**CLI override:**
+```bash
+voxtype --remote-fallback daemon
+```
+
+**Environment variable:** `VOXTYPE_REMOTE_FALLBACK`
 
 ### whisper_cli_path
 
@@ -1681,6 +2083,8 @@ The TDT ONNX exports carry a fixed-size attention bias, and exceeding it does no
 
 Set to `0` to send the whole buffer in one pass.
 
+Parakeet Ultra GGUF models on voxtype's own engine (`runtime = "native"`) ignore this setting: the model finds pauses with its own voice-activity head and cuts long audio there into pieces of at most 30 seconds, which is how it was trained to be used.
+
 ### window_overlap_secs
 
 **Type:** Float
@@ -1701,11 +2105,18 @@ streaming pipeline and a TDT v3 family model with `tokenizer.model` — a
 different mechanism from the shared `[streaming]` section used by
 `[whisper] streaming` and `[openvino] streaming`, and not configured by it.
 
-**Disables `post_process`.** The `post_process` command operates on a
-finished transcript, which streaming never produces, so it is inactive while
-streaming and the daemon warns at startup if it is configured. `[text]`
-processing (replacements, spoken punctuation, filler filtering) IS applied:
-each streaming segment is processed as it is committed.
+Streaming needs `on_demand_loading = false` for the active engine; with
+on-demand loading every dictation is transcribed after it ends, and the
+daemon says so at startup.
+
+**Skips `post_process` unless `streaming_commit = "on_stop"`.** The `post_process`
+command operates on a finished transcript, which streaming that types as you
+speak never produces, so it is inactive and the daemon warns at startup if it
+is configured. `[text]` processing (replacements, spoken punctuation, filler
+filtering) IS applied: each streaming segment is processed as it is
+committed. With [`[output] streaming_commit = "on_stop"`](#streaming_commit),
+nothing is typed until you stop, and the whole transcript goes through
+`[text]` processing and then `post_process` once.
 
 **Requires toggle activation.** Streaming output types characters at the
 cursor while you dictate. On Wayland compositors backed by libinput
@@ -1714,8 +2125,10 @@ cursor while you dictate. On Wayland compositors backed by libinput
 key never fires `bindrd` and the daemon gets stuck in streaming. Use
 `[hotkey] mode = "toggle"`, or bind your compositor to `voxtype record
 toggle` rather than a press/release pair. The daemon auto-promotes
-`push_to_talk` to `toggle` at startup when streaming is enabled and emits
-a warning to the log.
+`push_to_talk` to `toggle` at startup when streaming is enabled, with
+`on_demand_loading` off, and emits a warning to the log. With
+[`[output] streaming_commit = "on_stop"`](#streaming_commit)
+nothing is typed until you stop, so push-to-talk works and is kept.
 
 **Example:**
 ```toml
@@ -1890,7 +2303,7 @@ model = "cohere-transcribe-int8"
 
 Two-letter ISO 639-1 language code. Cohere officially supports 14 languages.
 
-**Supported values:** `ar`, `de`, `en`, `es`, `fr`, `hi`, `it`, `ja`, `ko`, `nl`, `pt`, `ru`, `tr`, `zh`.
+**Supported values:** `ar`, `de`, `el`, `en`, `es`, `fr`, `it`, `ja`, `ko`, `nl`, `pl`, `pt`, `vi`, `zh`.
 
 **Example:**
 ```toml
@@ -1898,7 +2311,7 @@ Two-letter ISO 639-1 language code. Cohere officially supports 14 languages.
 language = "fr"
 ```
 
-The daemon resolves the language to its decoder prefix at startup. Unsupported codes are rejected with a clear error.
+The daemon resolves the language to its decoder prefix at startup. Unsupported codes are rejected with a clear error. `--language` and `VOXTYPE_LANGUAGE` set this key when Cohere is the active engine; a code Cohere cannot take there is ignored with a warning instead.
 
 ### max_chunk_secs and boundary_search_secs
 
@@ -2002,6 +2415,248 @@ language = "en"
 
 ---
 
+## [deepgram]
+
+Configuration for the Deepgram cloud engine. This section is only used when `engine = "deepgram"`.
+
+Deepgram is a paid cloud STT provider. No model runs on your machine. With `streaming = true` (the default), dictation streams to Deepgram's realtime API over WebSocket while you speak, and each phrase is typed when Deepgram finalizes it at a pause. A finished recording (`voxtype transcribe`, meeting chunks, and dictation with `streaming = false`) goes to Deepgram's pre-recorded API in one request.
+
+**Privacy:** Audio is sent to a third-party service. Use the local engines (Whisper, Parakeet, etc.) if you cannot send dictation off-device.
+
+| Option | Environment Variable | Default | Description |
+|--------|---------------------|---------|-------------|
+| `api_key_file` | `VOXTYPE_DEEPGRAM_API_KEY_FILE` | unset | File holding the API key and nothing else (`~/` is expanded). CLI: `--deepgram-api-key-file` |
+| `model` | - | `"nova-3"` | Deepgram model |
+| `language` | - | `"en"` | BCP-47 code, `"auto"` (finished recordings only; a streamed dictation is English), or `"multi"` |
+| `smart_format` | - | `true` | Punctuation, numerals, dates and related formatting |
+| `mip_opt_out` | - | `true` | Exclude the audio from Deepgram's Model Improvement Program |
+| `streaming` | - | `true` | Stream while recording; `false` sends the finished recording |
+| `endpointing_ms` | - | unset | Streaming only: milliseconds of silence that end a segment |
+| `timeout_secs` | - | `30` | Wait for Deepgram: the whole request for a finished recording; the connection and the last transcript when streaming |
+| `endpoint` | - | `"https://api.deepgram.com/v1/listen"` | `/v1/listen` endpoint; streaming uses the same URL over `wss://`. HTTPS is required except for localhost |
+
+### API key
+
+The key never goes in `config.toml`. Voxtype reads it from `VOXTYPE_DEEPGRAM_API_KEY`, `DEEPGRAM_API_KEY`, the file named by `api_key_file`, the systemd credential `voxtype-deepgram-api-key`, or the default key file `~/.config/voxtype/keys/deepgram`, in that order. See [Cloud engine API keys](#cloud-engine-api-keys).
+
+```bash
+voxtype keys set deepgram
+voxtype keys check deepgram
+voxtype config set dictation.cloud_engine deepgram
+```
+
+`voxtype doctor` reports which source the key came from (never the key) and warns when the key file can be read by other users.
+
+Profile vocabulary reaches Deepgram as `keyterm` (nova-3) or `keywords` (older models). See [DEEPGRAM.md](DEEPGRAM.md) for request behavior.
+
+---
+
+## [elevenlabs]
+
+Configuration for the ElevenLabs Scribe cloud transcription engine. This section applies when `engine = "elevenlabs"`, and a missing section runs on the defaults below. The engine is built into every binary.
+
+ElevenLabs is a paid cloud provider: you use your own ElevenLabs API key and ElevenLabs bills your account.
+
+**Privacy:** Audio is sent to a third-party service. Use the local engines (Whisper, Parakeet, etc.) if you cannot send dictation off-device. Voxtype never selects a cloud engine on its own.
+
+### API key
+
+The key never goes in `config.toml`. Voxtype reads it from `VOXTYPE_ELEVENLABS_API_KEY`, `ELEVENLABS_API_KEY`, the file named by `api_key_file`, the systemd credential `voxtype-elevenlabs-api-key`, or the default key file `~/.config/voxtype/keys/elevenlabs`, in that order. See [Cloud engine API keys](#cloud-engine-api-keys).
+
+```bash
+voxtype keys set elevenlabs
+voxtype keys check elevenlabs
+systemctl --user restart voxtype
+```
+
+An `api_key` line in `[elevenlabs]` is ignored. `voxtype doctor` reports where the key came from, never the key.
+
+### api_key_file
+
+**Type:** String (optional)
+**Default:** unset
+
+A file holding the API key and nothing else (`~/` is expanded). `ELEVENLABS_API_KEY` or `VOXTYPE_ELEVENLABS_API_KEY` take precedence over it.
+
+### region
+
+**Type:** String
+**Default:** `"global"`
+
+Available regions: `global`, `us`, `eu`, `india`, and `singapore`.
+
+### language_code
+
+**Type:** String (optional)
+**Default:** unset
+
+An ISO 639-1 or ISO 639-3 language hint such as `"en"`.
+
+### mode
+
+**Type:** String
+**Default:** `"realtime"`
+
+Select one of three dictation modes:
+
+- `batch`: record first, then upload the complete recording.
+- `realtime`: stream audio and type only committed segments.
+- `partials`: stream audio and type provisional text while you speak.
+
+All three modes keep `[hotkey] mode = "push_to_talk"` when the built-in
+hotkey listener is enabled: it reads the physical release from evdev, which
+typing at the cursor cannot hide. With `[hotkey] enabled = false` and
+compositor bindings, `realtime` and `partials` promote push-to-talk to toggle
+for the running daemon, as every streaming engine does, because synthetic
+typing can make Hyprland, Sway and River lose the release. `batch` types
+nothing while the key is held.
+
+When you release the key or run `voxtype record stop`, Voxtype closes the
+microphone and ElevenLabs commits the last phrase. Like every streaming
+engine, the session stops typing at the cursor then, since the window with
+focus may change: the last phrase is typed once, after the text already
+there, when ElevenLabs finishes. If that phrase changes words typed before
+the stop, nothing more is typed, and history records the dictation as not
+fully delivered.
+
+Use `mode = "realtime"` when you want committed text without provisional
+cursor edits. Use `mode = "partials"` when you want live text and accept that
+the provider may revise its provisional tail.
+
+### model
+
+**Type:** String
+**Default:** `"scribe_v3"`
+
+The ElevenLabs speech-to-text model for `mode = "batch"`. Voxtype sends the
+name as given, so a model ElevenLabs adds later works without a Voxtype
+update. See [ElevenLabs models](https://elevenlabs.io/docs/overview/models).
+
+### realtime_model
+
+**Type:** String
+**Default:** `"scribe_v3_live"`
+
+The ElevenLabs realtime model for `mode = "realtime"` and `mode = "partials"`,
+such as `scribe_v3_live` or `scribe_v2_realtime`. Voxtype sends the name as
+given.
+
+### commit_strategy
+
+**Type:** String
+**Default:** `"vad"`
+
+Controls when the realtime API commits a segment:
+
+- `vad`: ElevenLabs commits after detected silence. This preserves existing
+  behavior and uses `vad_silence_threshold_secs`.
+- `manual`: Voxtype keeps the segment open until recording stops and sends an
+  explicit commit. ElevenLabs can also commit automatically after about 36
+  seconds of accumulated audio.
+
+Manual commit with partial typing is the recommended setup for provider-driven
+live cleanup:
+
+```toml
+[elevenlabs]
+mode = "partials"
+commit_strategy = "manual"
+no_verbatim = true
+```
+
+An open manual segment lets later partial snapshots use speech after a pause to
+revise punctuation, words, or disfluencies. The model may keep its earlier
+choice, so this setting does not guarantee a specific punctuation change.
+ElevenLabs cannot revise a segment that it has already committed.
+
+With `mode = "realtime"` and `commit_strategy = "manual"`, text normally
+waits until recording stops or ElevenLabs performs its long-session automatic
+commit.
+
+### no_verbatim
+
+**Type:** Boolean
+**Default:** `false`
+
+When `true`, ElevenLabs removes provider-detected filler words, false starts,
+and disfluencies. This setting applies to batch and realtime requests and works
+independently of `commit_strategy`. The default preserves verbatim output.
+
+Provider cleanup is broader and less configurable than Voxtype's local
+`[text] filler_words` list. It is useful with `mode = "partials"`: it also
+cleans the provisional text, which local text processing only reaches once a
+segment is final.
+
+### vad_silence_threshold_secs
+
+**Type:** Float
+**Default:** `1.5`
+
+Seconds of silence before ElevenLabs commits the current segment when
+`commit_strategy = "vad"`. Lower values type committed text sooner but may
+split speech at short pauses. The value must be positive and finite.
+
+The setting remains valid for configuration compatibility when
+`commit_strategy = "manual"`, but Voxtype omits it from the realtime request.
+
+```toml
+[elevenlabs]
+mode = "partials"
+commit_strategy = "vad"
+vad_silence_threshold_secs = 0.8
+```
+
+### Partial correction output
+
+Live partial revisions need a driver that can send BackSpace: `wtype`,
+`dotool` or `dotoolc`, or `ydotool`. `eitype` and clipboard-only output do
+not provide the streaming BackSpace fallback.
+
+If a revision cannot be applied, Voxtype stops that streaming session, leaves
+the visible text in place, shows one error, and returns to idle. It does not
+rewind after provider and cursor state diverge. The same happens when a partial
+goes to the clipboard instead of the cursor, because no typing driver could
+type it, or because the output mode is not `type`. Use `mode = "realtime"`
+when output can fall back to the clipboard.
+
+`realtime` follows the same output rules as other streaming engines: an
+output override such as `voxtype record start --clipboard` applies to each
+committed phrase, file output is written when the session ends, and
+`[output.post_process]` does not run on streamed text. Use `mode = "batch"`
+when you need post-processing.
+
+### Configuration Summary
+
+| Option | CLI Flag | Environment Variable | Default | Description |
+|--------|----------|----------------------|---------|-------------|
+| `api_key_file` | `--elevenlabs-api-key-file` | `VOXTYPE_ELEVENLABS_API_KEY_FILE` | none | File holding the API key. The key itself comes from `ELEVENLABS_API_KEY` or a key file, never `config.toml` |
+| `region` | `--elevenlabs-region` | `VOXTYPE_ELEVENLABS_REGION` | `"global"` | API region |
+| `language_code` | `--elevenlabs-language` | `VOXTYPE_ELEVENLABS_LANGUAGE` | none | Language hint |
+| `mode` | `--elevenlabs-mode` | `VOXTYPE_ELEVENLABS_MODE` | `"realtime"` | `batch`, `realtime`, or `partials` |
+| `model` | `--elevenlabs-model` | `VOXTYPE_ELEVENLABS_MODEL` | `"scribe_v3"` | Batch model |
+| `realtime_model` | `--elevenlabs-realtime-model` | `VOXTYPE_ELEVENLABS_REALTIME_MODEL` | `"scribe_v3_live"` | Realtime and partials model |
+| `commit_strategy` | `--elevenlabs-commit-strategy` | `VOXTYPE_ELEVENLABS_COMMIT_STRATEGY` | `"vad"` | Realtime commit strategy |
+| `no_verbatim` | `--elevenlabs-no-verbatim` / `--elevenlabs-verbatim` | `VOXTYPE_ELEVENLABS_NO_VERBATIM` | `false` | Provider disfluency cleanup |
+| `vad_silence_threshold_secs` | `--elevenlabs-vad-silence-threshold-secs` | `VOXTYPE_ELEVENLABS_VAD_SILENCE_THRESHOLD_SECS` | `1.5` | Silence before a VAD commit |
+
+### Complete Example
+
+```toml
+engine = "elevenlabs"
+
+[hotkey]
+mode = "push_to_talk"
+
+[elevenlabs]
+language_code = "en"
+mode = "partials"
+commit_strategy = "manual"
+no_verbatim = true
+# The key is in ELEVENLABS_API_KEY or ~/.config/voxtype/keys/elevenlabs
+```
+
+---
+
 ## [soniox]
 
 Configuration for the Soniox cloud streaming WebSocket STT engine. This section is only used when `engine = "soniox"`.
@@ -2097,11 +2752,13 @@ language_hints_strict = false   # allow occasional third-language tokens
 
 > While streaming, `[output.post_process]` does not run, because it operates
 > on a completed transcript. Set `async_api = true` or `streaming = false` if
-> you rely on it. `[text]` processing is applied to each committed segment.
+> you rely on it, or set `[output] streaming_commit = "on_stop"` to keep
+> live transcription and post-process the whole transcript on stop. `[text]`
+> processing is applied to each committed segment.
 
 Activation mode for the Soniox backend:
 
-- `true` — Live WebSocket session. Tokens stream back during recording and are typed at the cursor as they arrive (or only on finalization if `type_partials = false`). **Requires `[hotkey] mode = "toggle"`.** Push-to-talk is auto-promoted to toggle for the running session with a warning, because typing characters while the PTT key is still held clobbers libinput's held-key state on Hyprland/Sway/River.
+- `true` — Live WebSocket session. Tokens stream back during recording and are typed at the cursor as they arrive (or only on finalization if `type_partials = false`). **Requires `[hotkey] mode = "toggle"`.** Push-to-talk is auto-promoted to toggle for the running session with a warning, because typing characters while the PTT key is still held clobbers libinput's held-key state on Hyprland/Sway/River. With [`[output] streaming_commit = "on_stop"`](#streaming_commit) nothing is typed until you stop, so push-to-talk stays.
 - `false` — Batch mode. Audio buffered while the hotkey is held; on release one WebSocket session opens, the entire buffer is sent + finalized, and the resulting transcript is typed in one shot. Push-to-talk compatible. Loses live partials but keeps Soniox's accuracy.
 
 ### type_partials
@@ -2181,7 +2838,7 @@ Maximum total wait time (seconds) for an async API job to complete. If exceeded,
 | `api_key` | `--soniox-api-key` | `SONIOX_API_KEY` | none (required) | Soniox API key |
 | `region` | `--soniox-region` | `VOXTYPE_SONIOX_REGION` | `"us"` | Data-residency region of the key's project (`us`, `eu`, `jp`, `in`) |
 | `model` | - | - | `"stt-rt-v6"` | Soniox model (`stt-async-v6` when `async_api = true`) |
-| `language_hints` | - | - | `["hu", "en"]` | Language preference |
+| `language_hints` | `--language` | `VOXTYPE_LANGUAGE` | `["hu", "en"]` | Language preference (`en,de` sets two hints, `auto` clears them) |
 | `language_hints_strict` | - | - | `true` | Restrict output to hinted languages (ignored if empty) |
 | `streaming` | - | - | `true` | Live WebSocket vs batch-on-release (realtime only) |
 | `type_partials` | - | - | `true` | Type non-final tokens at cursor (realtime only) |
@@ -2233,6 +2890,121 @@ The Soniox backend pulls in a small WebSocket client (tokio-tungstenite + rustls
 
 ---
 
+## [xai]
+
+Configuration for the xAI Grok speech-to-text engine. This section is only used when `engine = "xai"`, and a missing section runs on the defaults below.
+
+xAI is a paid cloud provider: you use your own xAI API key and xAI bills your account. No model runs on your machine. When recording stops, Voxtype sends the finished recording to `POST https://api.x.ai/v1/stt` in one request and types the transcript. There are no live partials.
+
+**Privacy:** Audio is sent to a third-party service. Use the local engines (Whisper, Parakeet, etc.) if you cannot send dictation off-device. Voxtype never selects a cloud engine on its own.
+
+| Option | CLI flag | Environment variable | Default | Description |
+|--------|----------|---------------------|---------|-------------|
+| `api_key_file` | `--xai-api-key-file` | `VOXTYPE_XAI_API_KEY_FILE` | unset | File holding the API key and nothing else (`~/` is expanded) |
+| `language` | `--language` | `VOXTYPE_LANGUAGE` | unset | ISO 639-1 code such as `en` or `ru`. Unset, empty or `auto` detects the language |
+| `format` | - | - | `true` | Write numbers, dates and the like the way they are read. xAI applies it only with a `language` |
+| `timeout_secs` | - | - | `120` | Seconds to wait for the whole request (at least 5) |
+| `endpoint` | `--xai-endpoint` | `VOXTYPE_XAI_ENDPOINT` | `"https://api.x.ai/v1/stt"` | HTTPS is required except on localhost |
+
+### API key
+
+The key never goes in `config.toml`. Voxtype reads it from `VOXTYPE_XAI_API_KEY`, `XAI_API_KEY`, the file named by `api_key_file`, the systemd credential `voxtype-xai-api-key`, or the default key file `~/.config/voxtype/keys/xai`, in that order. See [Cloud engine API keys](#cloud-engine-api-keys).
+
+```bash
+voxtype keys set xai
+voxtype keys check xai
+voxtype config set dictation.cloud_engine xai
+```
+
+`voxtype doctor` reports which source the key came from (never the key) and warns when the key file can be read by other users.
+
+---
+
+## [assemblyai]
+
+Configuration for the AssemblyAI Dictation engine. This section is only used when `engine = "assemblyai"`, and a missing section runs on the defaults below.
+
+AssemblyAI is a paid cloud provider: you use your own AssemblyAI API key and AssemblyAI bills your account. No model runs on your machine. When recording stops, Voxtype sends the finished recording to the Dictation API in one request. The answer holds the words as spoken and a cleaned-up version with filler words and self-corrections removed and punctuation fixed. Voxtype types the cleaned-up version unless `cleanup = false`, and falls back to the words as spoken when the cleanup failed or came back empty.
+
+Voxtype uses the `/v1/transcribe` endpoint, which takes a finished recording of up to 20 minutes. AssemblyAI's `/v1/transcribe/live` endpoint is for audio uploaded while it is still being recorded (up to 120 seconds), which Voxtype does not do.
+
+**Privacy:** Audio is sent to a third-party service. Use the local engines (Whisper, Parakeet, etc.) if you cannot send dictation off-device. Voxtype never selects a cloud engine on its own.
+
+| Option | CLI flag | Environment variable | Default | Description |
+|--------|----------|---------------------|---------|-------------|
+| `api_key_file` | `--assemblyai-api-key-file` | `VOXTYPE_ASSEMBLYAI_API_KEY_FILE` | unset | File holding the API key and nothing else (`~/` is expanded) |
+| `cleanup` | `--assemblyai-cleanup` | `VOXTYPE_ASSEMBLYAI_CLEANUP` | `true` | Type the cleaned-up transcript; `false` types the words as spoken |
+| `language_codes` | `--language` | `VOXTYPE_LANGUAGE` | `[]` | Languages to expect, such as `["en"]` or `["en", "es"]`. Empty lets AssemblyAI detect the language automatically. `--language en,es` sets a list and `auto` clears it. AssemblyAI accepts `en`, `es`, `de`, `fr`, `it`, `pt`, `tr`, `nl`, `sv`, `no`, `da`, `fi`, `hi`, `vi`, `ar`, `he`, `ja`, `ur`, `zh`, `ko`, `ca`, `gl`, `ru`, `ro`, `et`, `fa`, `yue`, `af`, `mr`, `zu`, `xh` and `nn`; invalid codes are rejected before saving in CLI (`voxtype config set`), TUI, and GTK settings, as well as at startup |
+| `stt_prompt` | `--assemblyai-stt-prompt` | `VOXTYPE_ASSEMBLYAI_STT_PROMPT` | unset | Context for the transcription, such as the topic or how names are spelled. Up to 6,000 characters (validated before saving in CLI, TUI, and GTK settings) |
+| `llm_instruction` | `--assemblyai-llm-instruction` | `VOXTYPE_ASSEMBLYAI_LLM_INSTRUCTION` | unset | Replaces AssemblyAI's default cleanup task, for example `"Rewrite as a bulleted list"`. Unset keeps the default cleanup |
+| `rewrite_mode` | `--assemblyai-rewrite-mode` | `VOXTYPE_ASSEMBLYAI_REWRITE_MODE` | unset | `smart` (AssemblyAI's default) or `fast`. Any other value is rejected before saving and at startup |
+| `timeout_secs` | `--assemblyai-timeout-secs` | `VOXTYPE_ASSEMBLYAI_TIMEOUT_SECS` | `90` | Seconds to wait for the whole request (5 to 3600). AssemblyAI recommends 90 |
+| `endpoint` | `--assemblyai-endpoint` | `VOXTYPE_ASSEMBLYAI_ENDPOINT` | `"https://dictation.assemblyai.com/v1/transcribe"` | HTTPS is required except on localhost |
+
+Profile vocabulary (`[profiles.<name>.vocabulary]`) is sent as `keyterms_prompt`, so names and jargon come out spelled the way you write them. AssemblyAI takes up to 100 terms of 8000 characters in all; Voxtype sends the first terms that fit and logs a warning about the rest. Provider errors are sanitized so raw HTTP response bodies are not written to logs or notifications.
+
+### API key
+
+The key never goes in `config.toml`. Voxtype reads it from `VOXTYPE_ASSEMBLYAI_API_KEY`, `ASSEMBLYAI_API_KEY`, the file named by `api_key_file`, the systemd credential `voxtype-assemblyai-api-key`, or the default key file `~/.config/voxtype/keys/assemblyai`, in that order. See [Cloud engine API keys](#cloud-engine-api-keys).
+
+```bash
+voxtype keys set assemblyai      # reads the key from stdin, saves with mode 0600
+voxtype keys check assemblyai    # confirms which key source voxtype resolves
+voxtype config set dictation.cloud_engine assemblyai
+```
+
+`voxtype doctor` reports which source the key came from (never the key) and warns when the key file can be read by other users.
+
+---
+
+## [voxtype-cloud]
+
+Voxtype Cloud, the hosted engine behind `engine = "voxtype-cloud"` (or
+`[dictation] cloud_engine = "voxtype-cloud"`). Audio is sent to Voxtype
+Cloud, transcribed and discarded; the service keeps no recordings and no
+transcripts. `voxtype cloud trial` starts the free tier: no account or key,
+160 minutes of audio a month (at most 60 in one day), with meetings
+transcribed through the cloud counting against the same minutes. See
+[VOXTYPE_CLOUD.md](VOXTYPE_CLOUD.md) for the free tier, the device ID it is
+tied to, and troubleshooting.
+
+```toml
+[voxtype-cloud]
+# bridge = false
+# license_key_file = "~/keys/voxtype-cloud"
+# endpoint = "https://api.voxtype.io"
+# allow_custom_endpoint = false
+# model = "whisper-large-v3-turbo"
+# language = "auto"
+# upload_format = "opus"
+# timeout_secs = 180
+```
+
+| Option | Type | Default | Description |
+|--------|------|---------|-------------|
+| `bridge` | Bool | `false` | While the local engine's model is still downloading, dictate through Voxtype Cloud, then switch to the local model when it is on disk. Each switch is announced. Meetings never use the bridge. |
+| `license_key_file` | String | unset | File holding the license key (mode 0600, yours). Unset reads `~/.config/voxtype/keys/voxtype-cloud`, where `voxtype cloud trial` saves it. |
+| `endpoint` | String | `https://api.voxtype.io` | Service base URL. HTTPS is required except on localhost. Any other endpoint receives your license key, so it also needs `allow_custom_endpoint`. |
+| `allow_custom_endpoint` | Bool | `false` | Send the license key to an `endpoint` other than `https://api.voxtype.io`. Without it voxtype refuses such an endpoint. Also `VOXTYPE_CLOUD_ALLOW_CUSTOM_ENDPOINT=1` and `--voxtype-cloud-allow-custom-endpoint`. Only for a server you trust. |
+| `model` | String | `whisper-large-v3-turbo` | Model to request. The free tier offers `whisper-large-v3-turbo` and `gigaam-v4` (English and Russian). |
+| `language` | String | `auto` | ISO 639-1 code such as `de`, or `auto` to detect it. |
+| `upload_format` | String | `opus` | `opus` (Ogg-Opus through ffmpeg, about a tenth the size; WAV is sent when ffmpeg is missing) or `wav`. |
+| `timeout_secs` | Integer | `180` | Seconds to wait for one request (5 to 600). The default is longer than the service takes to finish or refuse a request. Also `VOXTYPE_CLOUD_TIMEOUT_SECS` and `--voxtype-cloud-timeout-secs`. |
+
+Every option can be set with `voxtype config set voxtype-cloud.<option>
+<value>`. `VOXTYPE_CLOUD_ENDPOINT`, `VOXTYPE_CLOUD_MODEL` and
+`VOXTYPE_CLOUD_LANGUAGE` override `endpoint`, `model` and `language` for
+one run, for example `VOXTYPE_CLOUD_MODEL=gigaam-v4 voxtype transcribe
+note.wav`. The license key can also come from `VOXTYPE_CLOUD_LICENSE_KEY` or
+the systemd credential `voxtype-cloud-license-key`, which win over the file
+in the same order as other [cloud engine API keys](#cloud-engine-api-keys).
+
+In a meeting, voxtype sends Voxtype Cloud only the speech of each chunk: the
+silence between utterances is taken out on each audio source before upload,
+so a meeting counts close to its spoken time. Timestamps are unchanged.
+
+---
+
 ## [openvino]
 
 Configuration for the OpenVINO Whisper speech-to-text engine. This section is only used when `engine = "openvino"`. The x86_64 ONNX release binaries include the feature, and source builds can enable it with `--features openvino-whisper`. OpenVINO is loaded at runtime only when this engine is selected, so a missing runtime does not affect other engines.
@@ -2243,7 +3015,7 @@ Configuration for the OpenVINO Whisper speech-to-text engine. This section is on
 | `device` | String | `"NPU"` | OpenVINO device: `"NPU"`, `"CPU"`, `"GPU"`, or `"AUTO"`. On a genuine device error (missing driver, unsupported op, no NPU on this chip) voxtype falls back automatically: configured device → GPU → CPU, skipping a device already tried. This is for actual errors only — see the note below on large models, which don't error on NPU, just compile slowly the first time. When config.toml has an `[openvino]` section with `device = "NPU"`, `voxtype setup` also compiles a newly downloaded or activated model for the NPU before it finishes, so the first recording does not absorb that wait (see Compiled model caching below). |
 | `quantized` | Boolean | `true` | Prefer int8 quantized model variants |
 | `threads` | Integer | system-detected | CPU inference threads |
-| `language` | String | `"en"` | Whisper language code, or `"auto"` to detect it (multilingual models only) |
+| `language` | String | `"en"` | Whisper language code, or `"auto"` to detect it (multilingual models only). Also set by `--language` and `VOXTYPE_LANGUAGE` |
 | `translate` | Boolean | `false` | Translate non-English speech to English |
 | `on_demand_loading` | Boolean | `false` | Load the model when recording begins |
 | `streaming` | Boolean | `false` | Live streaming transcription via the shared sliding-window engine — see `[streaming]` for tuning |
@@ -2268,7 +3040,7 @@ When config.toml has an `[openvino]` section with `device = "NPU"`, `voxtype set
 **Default:** `false`
 **Required:** No
 
-Enables live streaming transcription: text lands incrementally as you speak instead of only after the hotkey is released, via the same shared sliding-window engine `[whisper] streaming` uses (re-transcribes a rolling audio buffer on an interval and emits stable-prefix deltas — see `[streaming]` for the tuning knobs). Requires `[hotkey] mode = "toggle"` — push-to-talk is auto-promoted to toggle when this is set (see `Config::streaming_active`), since typing at the cursor while a key is physically held clobbers libinput's held-key tracking on Hyprland/Sway/River.
+Enables live streaming transcription: text lands incrementally as you speak instead of only after the hotkey is released, via the same shared sliding-window engine `[whisper] streaming` uses (re-transcribes a rolling audio buffer on an interval and emits stable-prefix deltas — see `[streaming]` for the tuning knobs). Requires `[hotkey] mode = "toggle"` — push-to-talk is auto-promoted to toggle when this is set with `on_demand_loading` off (see `Config::streaming_active`), since typing at the cursor while a key is physically held clobbers libinput's held-key tracking on Hyprland/Sway/River. With [`[output] streaming_commit = "on_stop"`](#streaming_commit) nothing is typed until you stop, so push-to-talk stays.
 
 ```toml
 [hotkey]
@@ -2277,6 +3049,8 @@ mode = "toggle"
 [openvino]
 streaming = true
 ```
+
+Streaming needs `on_demand_loading = false` for the active engine; with on-demand loading every dictation is transcribed after it ends, and the daemon says so at startup.
 
 ### openvino.streaming_revision_mode
 
@@ -2349,6 +3123,57 @@ Build from source with:
 ```bash
 cargo build --release --features openvino-whisper
 ```
+
+---
+
+## Cloud engine API keys
+
+Cloud engines that use your own provider account need its API key. The key never goes in `config.toml`. Voxtype reads it from the first of these that is set, where `<engine>` is the engine's name (`deepgram`, `xai`, `assemblyai`, `elevenlabs`):
+
+1. `VOXTYPE_<ENGINE>_API_KEY`, for example `VOXTYPE_DEEPGRAM_API_KEY`
+2. The provider's usual variable, for example `DEEPGRAM_API_KEY`
+3. The file named by `[<engine>] api_key_file` (`~/` is expanded)
+4. A systemd credential: `$CREDENTIALS_DIRECTORY/voxtype-<engine>-api-key`
+5. The default key file: `$XDG_CONFIG_HOME/voxtype/keys/<engine>`, which is `~/.config/voxtype/keys/<engine>` on most systems
+
+The environment wins, so a key exported for one session overrides the others. A file holds the key and nothing else; whitespace around it is trimmed. An `api_key_file` that is missing or empty stops the engine with an error naming the file. The systemd credential and the default key file are read only when they exist.
+
+The simplest setup is the default key file, which needs no setting at all. `voxtype keys set` writes it for you: it reads the key from standard input (never the command line, so it stays out of shell history), trims it, and saves it with mode 0600 in a 0700 directory:
+
+```bash
+voxtype keys set deepgram            # paste the key, press Enter
+printf '%s' "$KEY" | voxtype keys set deepgram
+voxtype keys check deepgram          # inspect local key resolution and validity
+voxtype keys status                  # where each provider or preset key comes from
+voxtype keys status --json           # {id, provider, ready, source, from, default_file, overrides_default_file, problem}
+voxtype keys remove deepgram
+```
+
+`voxtype keys check <id>` inspects local key resolution (which source won and whether the file is readable and non-empty); provider authentication is verified when a request is sent. `keys set` warns when an environment variable, an `api_key_file`, or a systemd credential is set, since those win over the saved file. Supported IDs include cloud engines (`deepgram`, `elevenlabs`, `soniox`, `assemblyai`, `xai`) and Remote Whisper presets (`groq`, `openai`, `together`, `mistral`, `custom`). Voxtype Cloud has its own signup (`voxtype cloud trial`) and does not use `voxtype keys set`. By hand:
+
+```bash
+KEY_FILE="${XDG_CONFIG_HOME:-$HOME/.config}/voxtype/keys/deepgram"
+mkdir -p "$(dirname "$KEY_FILE")"
+(umask 077; touch "$KEY_FILE")
+chmod 600 "$KEY_FILE"
+$EDITOR "$KEY_FILE"                            # paste the key, save
+```
+
+If your dotfiles track `~/.config/voxtype`, keep `keys/` out of the repository, or use a systemd credential instead. An encrypted credential is never stored in plain text and is handed only to the voxtype service (systemd 256 or newer for `--user`):
+
+```bash
+mkdir -p ~/.config/credstore.encrypted
+# Prompt without echoing the key to the terminal:
+systemd-ask-password -n "Deepgram API key:" | \
+    systemd-creds encrypt --user --name=voxtype-deepgram-api-key - \
+    ~/.config/credstore.encrypted/voxtype-deepgram-api-key
+systemctl --user edit voxtype
+#   [Service]
+#   LoadCredentialEncrypted=voxtype-deepgram-api-key:%h/.config/credstore.encrypted/voxtype-deepgram-api-key
+systemctl --user restart voxtype
+```
+
+`voxtype doctor` reports which source the key came from, never the key, and warns when the key file it read can be opened by other users. `voxtype info engines` shows the same for every cloud engine.
 
 ---
 
@@ -2507,6 +3332,54 @@ restore_clipboard = true
 restore_clipboard_delay_ms = 300  # Longer delay for slower systems
 ```
 
+### return_to_start_window
+
+**Type:** Boolean
+**Default:** `false`
+**Required:** No
+
+When `true`, voxtype remembers which window had keyboard focus when recording started and hands focus back to that window right before the transcription is delivered. Dictation then lands in the window you started in, even if you browsed to other windows or desktops while speaking.
+
+This is useful with the default "type into the focused window" behavior: without it, whatever window you happened to be looking at when transcription finished receives the text.
+
+**Platform support (detected automatically per session):**
+
+| Session | Mechanism |
+|---------|-----------|
+| Hyprland | `hyprctl` (window focus + cursor warp) |
+| sway | `swaymsg` IPC |
+| i3 | `i3-msg` IPC |
+| X11 | `xdotool` |
+| macOS | System Events (frontmost application) |
+| GNOME / KDE / other Wayland | not supported, the feature stays inactive |
+
+The feature is fail-safe: when no supported mechanism is detected (or the compositor helper is missing, or no window has focus), voxtype logs this at debug level and output follows focus exactly as before.
+
+**Note on streaming mode:** streaming engines type finalized segments live while the hotkey is still held, so those segments follow whatever window has focus at the time. When the session ends, focus returns to the start window. Batch and eager modes (the default) type only at the end, so they land entirely in the start window.
+
+**Example:**
+```toml
+[output]
+mode = "type"
+return_to_start_window = true
+```
+
+### focus_restore_delay_ms
+
+**Type:** Integer
+**Default:** `50`
+**Required:** No
+**Applies to:** Only when `return_to_start_window = true` and a start window was re-focused
+
+Delay in milliseconds between re-focusing the start window and delivering the transcription. Gives the window manager and the target application time to process the focus change, so the text is not delivered to the previously focused window. Raise this on slow setups if you see the first characters land in the wrong window.
+
+**Example:**
+```toml
+[output]
+return_to_start_window = true
+focus_restore_delay_ms = 120  # Extra settle time for slower systems
+```
+
 ### fallback_to_clipboard
 
 **Type:** Boolean
@@ -2543,6 +3416,31 @@ keep_undelivered_text = false
 
 Also available as `--no-keep-undelivered-text` (and `--keep-undelivered-text` to override a config that turns it off) or `VOXTYPE_KEEP_UNDELIVERED_TEXT=false`.
 
+### streaming_commit
+
+**Type:** String (`"live"` or `"on_stop"`)
+**Default:** `"live"`
+**Required:** No
+**Applies to:** Streaming engines (`[parakeet] streaming`, Soniox realtime, `[whisper] streaming` (local mode), `[openvino] streaming`)
+
+When a streaming engine's text reaches the output.
+
+- `"live"` (default): each segment is typed at the cursor as soon as it is transcribed. `[text]` processing runs on each segment by itself, and `[output.post_process]` does not run.
+- `"on_stop"`: the audio is still transcribed live while you record, but nothing is typed until you stop. The session keeps the raw transcript, including words the engine sent as partials and never confirmed, and corrections the engine made to them. On stop, Voxtype handles the whole transcript once, the same way as a batch dictation: `[text]` processing with the recording's profile vocabulary (so a replacement that spans two segments still matches), then the post-processing command, then the output mode (`type`, `clipboard`, `paste` or `file`, a profile's `output_mode`, or a `--clipboard`/`--paste`/`--file` override). A file is written once and nothing is typed. When the engine keeps up with live audio, the text arrives soon after you stop. If the streaming backend fails, [streaming recovery](#streaming_recovery) (on by default) transcribes the recording again with the batch backend, and the held transcript is not used.
+
+With `"on_stop"`, cancelling the recording discards the transcript. Nothing was typed, so nothing is erased.
+
+Push-to-talk works with `"on_stop"`. A streaming engine that types as you speak needs toggle activation, so the daemon switches push-to-talk to toggle at startup: typing while the key is held makes libinput compositors (Hyprland, Sway, River) lose the key's release. With `streaming_commit = "on_stop"` nothing is typed until you stop, so the daemon keeps push-to-talk.
+
+```toml
+[output]
+streaming_commit = "on_stop"
+```
+
+Also available as `--streaming-commit on_stop` (and `--streaming-commit live` to override a config that sets `on_stop`), `VOXTYPE_STREAMING_COMMIT=on_stop`, or `voxtype config set output.streaming_commit on_stop`.
+
+The hotkey advice in `voxtype configure`, and the Advanced section's switch from push-to-talk to toggle on a save with Streaming on, read the config file only, so `on_stop` set with `--streaming-commit` or `VOXTYPE_STREAMING_COMMIT` is not seen there.
+
 ### driver_order
 
 **Type:** Array of strings
@@ -2558,6 +3456,7 @@ Custom order of output drivers to try when `mode = "type"`. Each driver is tried
 - `eitype` - Wayland via libei/EI protocol (works on GNOME, KDE, and compositors with libei support). On KDE Plasma 6, each invocation briefly registers via the XDG RemoteDesktop portal, which can cause a system-tray icon to flicker during streaming dictation (many fast typing calls). Prefer `dotool` for streaming if you're on KDE.
 - `dotool` - uinput-based typing (supports keyboard layouts, works on X11/Wayland/TTY). For streaming backends (Parakeet, Soniox), run `dotoold` to make this **much** faster when no per-call layout or variant hint is needed — see [Streaming performance: dotoold fast path](#streaming-performance-dotoold-fast-path) below.
 - `xdotool` - X11 typing through the XTEST extension, no daemon needed. Needs an X display (`DISPLAY` set). Under Wayland it only reaches X11 (XWayland) windows, so pick it for an X11 session or an X11-only app. Never in the default chain: name it in `driver_order` to use it.
+- `kwtype` - KDE Plasma on Wayland, through KWin's Fake Input protocol. Needs [kwtype](https://github.com/Sporif/KWtype) installed with the `kwtype.desktop` file its install ships, since KWin only grants Fake Input to programs that desktop file names. Types characters mapped in any of your configured XKB layouts (for characters absent from all configured layouts, kwtype falls back to `Ctrl+Shift+U` hex input, which only works in apps/input methods that support it; use `clipboard` or `mode = "paste"` for arbitrary Unicode). No daemon or uinput access needed. Reports itself unavailable outside a Plasma Wayland session, so the next driver in the order runs. Never in the default chain: name it in `driver_order` to use it.
 - `ydotool` - uinput-based typing (requires `ydotoold` daemon, X11/Wayland/TTY). Fast spawn, but **does not support keyboard layouts** — sends raw US keycodes. Wrong output on non-US layouts (e.g. Hungarian Z/Y swap).
 - `clipboard` - Wayland clipboard via wl-copy
 - `xclip` - X11 clipboard via xclip
@@ -2566,7 +3465,7 @@ Custom order of output drivers to try when `mode = "type"`. Each driver is tried
 **Default behavior (no driver_order set):**
 The default chain is: wtype → eitype → dotool → ydotool → clipboard → xclip
 
-New drivers such as `xdotool` are opt-in and are never added to the default chain, so upgrading never changes which driver types your text.
+New drivers such as `xdotool` and `kwtype` are opt-in and are never added to the default chain, so upgrading never changes which driver types your text.
 
 **Examples:**
 
@@ -2588,6 +3487,9 @@ driver_order = ["xdotool", "xclip"]
 
 # GNOME/KDE Wayland (prefer eitype, wtype doesn't work)
 driver_order = ["eitype", "dotool", "clipboard"]
+
+# KDE Plasma Wayland: kwtype, then dotool, then the clipboard
+driver_order = ["kwtype", "dotool", "clipboard"]
 ```
 
 **CLI override:**
@@ -3453,7 +4355,7 @@ Make it executable: `chmod +x ~/.config/voxtype/lm-studio-cleanup.sh`
 
 ## [profiles.*]
 
-Named profiles for context-specific settings. Profiles allow you to define vocabulary, post-processing commands, and output modes for different use cases, selectable at recording time via `--profile`.
+Named profiles for context-specific settings. Profiles allow you to define the engine, model, language and streaming, vocabulary, post-processing commands, and output modes for different use cases, selectable at recording time via `--profile`.
 
 ### Defining Profiles
 
@@ -3478,6 +4380,51 @@ post_process_timeout_ms = 45000
 
 ### Profile Options
 
+#### engine
+
+**Type:** String
+**Default:** None (plain dictation's setup, from `[dictation] source`)
+**Required:** No
+
+The setup or engine this profile dictates with:
+
+- `local` or `cloud`: that setup, with its own engine and settings, whatever
+  the flipper says. A second hotkey can dictate with the other setup.
+- An engine name (`parakeet`, `whisper`, `soniox`, ...) or `remote`: that
+  engine, with the settings in its own table.
+
+A `cloud` profile with no cloud engine configured is reported once and the
+recording uses plain dictation's setup.
+
+#### model
+
+**Type:** String
+**Default:** None (the engine's configured model)
+**Required:** No
+
+The model for this profile's engine. Without `engine`, a model selects the
+engine that owns it, as `--model` does: `model = "large-v3-turbo"` dictates
+with Whisper. On remote Whisper it sets the remote model.
+
+#### language
+
+**Type:** String
+**Default:** None (the engine's configured language)
+**Required:** No
+
+The language for this profile's engine, as `--language` takes it (`en`, `cs`,
+`auto`, ...). An engine whose model decides its language ignores it, with a
+warning in the log.
+
+#### streaming
+
+**Type:** Boolean
+**Default:** None (the engine's own `streaming`)
+**Required:** No
+
+Turn streaming on or off for this profile's engine. Engines without a
+streaming mode ignore it, with a warning in the log.
+
 #### vocabulary.terms
 
 **Type:** Array of strings
@@ -3488,9 +4435,10 @@ post_process_timeout_ms = 45000
 Canonical spellings for product names, people, acronyms, and jargon used by
 this profile. Voxtype sends the terms through each backend's native vocabulary
 mechanism when one exists: the local Whisper and whisper-cli prompts, the
-OpenAI-compatible remote `prompt` field, and Soniox `context.terms`. An
-explicit `[whisper] initial_prompt` or `[soniox] terms` list is preserved and
-the profile terms are appended.
+OpenAI-compatible remote `prompt` field, Soniox `context.terms`, and Deepgram
+`keyterm` (nova-3) or `keywords` (older models). An explicit
+`[whisper] initial_prompt` or `[soniox] terms` list is preserved and the
+profile terms are appended.
 
 When text becomes final, Voxtype also corrects only unambiguous phonetic
 near-matches. Provisional streaming text is not corrected. Exact
@@ -3526,10 +4474,16 @@ final segments only, never provisional text.
 
 Shell command for post-processing. Overrides the default `[output.post_process].command` when this profile is active.
 
+The profile's command runs with the `trim` and `edit_list` settings of
+`[output.post_process]` (their defaults when that section is absent), so
+`trim = false` there keeps a leading or trailing space the profile's command
+returns. An empty reply from a profile's command always falls back to the
+original text.
+
 #### post_process_timeout_ms
 
 **Type:** Integer
-**Default:** None (uses `[output.post_process].timeout_ms` or 30000)
+**Default:** None (30000)
 **Required:** No
 
 Timeout in milliseconds for the post-processing command.
@@ -3556,6 +4510,38 @@ voxtype record toggle --profile code
 - Options not specified in a profile inherit from the main config
 - Unknown profile names log a warning and use default settings
 - Profiles have no effect on `record stop` or `record cancel`
+- The engine, model, language and streaming come from the profile named at
+  `record start` (or held as a profile modifier); a profile named only at
+  `record stop` changes the text handling, not the engine
+- The daemon keeps each profile's setup ready after its first use, so
+  switching between profile hotkeys reloads nothing. Only the most recently
+  used profile keeps a second local model loaded; with `on_demand_loading`
+  the model is loaded for each recording as usual
+- A profile that keeps its model loaded loads it in the background the first
+  time it is used, and that recording waits for it. Its first recording is
+  transcribed in one pass even when the profile streams
+
+### Example: two languages, two hotkeys (#519)
+
+```toml
+[profiles.en]
+engine = "parakeet"
+model = "parakeet-unified-en-0.6b"
+streaming = true
+
+[profiles.cs]
+engine = "whisper"
+model = "medium"
+language = "cs"
+
+[profiles.cloud]
+engine = "cloud"
+```
+
+```bash
+voxtype record toggle --profile en
+voxtype record toggle --profile cs
+```
 
 ### Example
 
@@ -3805,7 +4791,10 @@ Batch output and finalized streaming segments use the same processor.
 Provisional streaming text stays raw until finalization. Revising already typed
 provisional text requires a backspace-capable output backend; if unavailable,
 that segment stays unchanged. File-mode streaming processes the whole transcript
-once at completion. LLM post-processing remains unsupported during streaming.
+once at completion. LLM post-processing does not run on text that streaming types
+as you speak or writes to a file. With `[output] streaming_commit = "on_stop"`,
+the whole transcript goes through this processor and then post-processing once,
+on stop.
 
 ### punctuation_casing
 
@@ -3817,7 +4806,8 @@ Restores punctuation, sentence boundaries, and letter casing for plain CTC
 output: Paraformer, Dolphin, Omnilingual, Parakeet configured as `ctc`, and
 SenseVoice when its own `use_itn` is off. The capability gate is strict.
 SenseVoice with ITN, Whisper, Parakeet TDT, Cohere, Moonshine, OpenVINO,
-Soniox, and remote transcription keep their native output unchanged.
+Soniox, the `gguf` engine (SenseVoice Small GGUF included), and remote
+transcription keep their native output unchanged.
 
 ```bash
 voxtype setup punctuation
@@ -4371,6 +5361,34 @@ Name the speakers of a two-person meeting from its title. In a meeting titled "P
 voxtype config set meeting.auto_label_from_title false
 ```
 
+### speaker_names
+
+**Type:** String (`auto` or `off`)
+**Default:** `"auto"`
+**Required:** No
+**Environment:** `VOXTYPE_MEETING_SPEAKER_NAMES`
+**CLI:** `voxtype meeting start --speaker-names off`
+
+Name remote speakers from the voxtype browser extension, which reports who the Zoom or Google Meet web client shows as talking. `auto` names lines and speakers whenever the extension sends events and does nothing without it. `off` never reads the events. Names you give with `voxtype meeting label` and lines you move with `voxtype meeting reassign` are never changed, and the browser's names outrank names from the title. Set the extension up with `voxtype setup browser-extension`. See [Naming Speakers from the Browser](MEETING_MODE.md#naming-speakers-from-the-browser).
+
+```bash
+voxtype config set meeting.speaker_names off
+```
+
+### speaker_events_path
+
+**Type:** String (path)
+**Default:** `""` (`$XDG_RUNTIME_DIR/voxtype/meeting-speakers.ndjson`)
+**Required:** No
+**Environment:** `VOXTYPE_MEETING_SPEAKER_EVENTS`
+**CLI:** `voxtype meeting start --speaker-events FILE`
+
+The file the browser extension's native messaging host (`voxtype meeting speaker-host`) appends events to, and a meeting reads them from. The host and the daemon both read this setting, so change it for both by setting it here. `~/` is your home directory.
+
+```bash
+voxtype config set meeting.speaker_events_path ~/meeting-speakers.ndjson
+```
+
 ### announce_recording
 
 **Type:** Boolean
@@ -4566,7 +5584,7 @@ Enable speaker diarization to identify different speakers in meeting transcripts
 
 ### backend
 
-**Type:** String (`"simple"`, `"ml"`, `"hybrid"`, `"subprocess"`)
+**Type:** String (`"simple"`, `"ml"`, `"hybrid"`)
 **Default:** `"simple"`
 **Required:** No
 **CLI:** `voxtype meeting start --diarization <backend>` (or `VOXTYPE_MEETING_DIARIZATION`) for one meeting
@@ -4576,7 +5594,7 @@ Diarization backend to use:
 - `"simple"` - Uses audio source (mic vs loopback) to attribute speech as "You" or "Remote". No model download required.
 - `"ml"` - ONNX-based speaker embeddings (ECAPA-TDNN) to identify individual remote speakers. The model is downloaded automatically on first use. **Experimental:** speaker clustering works best with longer speech segments; short segments may produce too many unique speaker IDs.
 - `"hybrid"` - Your microphone is always "You"; ECAPA-TDNN clustering runs only over system audio and names the remote participants. One remote voice is "Remote"; once a second voice speaks, they are "Remote 1", "Remote 2" and so on, and segments already saved as "Remote" (with any label given to it) become "Remote 1". Echo of the call on your microphone cannot become a speaker. Requires the `ml-diarization` feature (the ONNX binaries) and the same model as `"ml"`; otherwise it falls back to `"simple"` with a warning, and `--diarization hybrid` on the command line is refused.
-- `"subprocess"` - Same as `"ml"` in a separate process for memory isolation.
+- `"subprocess"` - Removed. It never ran speaker clustering, so a config that still names it gets the `"simple"` labels it always got, plus a notice suggesting `"hybrid"` or `"ml"`.
 
 ```bash
 voxtype config set meeting.diarization.backend hybrid
@@ -5111,6 +6129,107 @@ email subjects, document names and URLs. Also
   full-disk encryption covers them, and there is no separate encryption at
   rest.
 
+## [api]
+
+The local speech-to-text API: an OpenAI-compatible
+`POST /v1/audio/transcriptions` served by the daemon with the model it
+already has loaded. See the [user manual](USER_MANUAL.md#local-speech-to-text-api)
+for examples, the busy policy and the full request and response reference.
+
+```toml
+[api]
+enabled = false
+host = "127.0.0.1"
+port = 8573
+max_upload_mb = 25
+max_audio_secs = 600
+max_queued_requests = 4
+# api_key_file = "~/.config/voxtype/keys/local-api"
+```
+
+The listener is set up once when the daemon starts, so every change here
+needs `systemctl --user restart voxtype`.
+
+### enabled
+
+**Type:** Boolean
+**Default:** `false`
+
+Serve the API. Also `VOXTYPE_API_ENABLED` and the flag `--api[=BOOL]`.
+
+### host
+
+**Type:** String (an IP address)
+**Default:** `"127.0.0.1"`
+
+Address to listen on. `localhost` means `127.0.0.1`; host names are not
+resolved. Also `VOXTYPE_API_HOST` and `--api-host`.
+
+> **Warning:** Any address other than a loopback address (`127.0.0.1`,
+> `::1`) exposes the API to the network. Without a key anyone who can reach
+> it can use your model, and with one the key travels over plain HTTP. Keep
+> the default unless you mean that; if you do, set a key (see
+> [api_key_file](#api_key_file)) or put a TLS proxy in front of a
+> loopback-only voxtype.
+
+### port
+
+**Type:** Integer
+**Default:** `8573`
+
+TCP port to listen on. If another program holds it, the daemon logs an
+error, shows a notification, and keeps running without the API. Also
+`VOXTYPE_API_PORT` and `--api-port`.
+
+### max_upload_mb
+
+**Type:** Integer (1 to 2048)
+**Default:** `25`
+
+Largest upload accepted, in megabytes, OpenAI's own limit. Larger uploads
+get HTTP 413. Also `VOXTYPE_API_MAX_UPLOAD_MB` and `--api-max-upload-mb`.
+
+### max_audio_secs
+
+**Type:** Integer (1 to 86400)
+**Default:** `600`
+
+Longest audio transcribed, in seconds, measured after decoding. Longer audio
+gets HTTP 400 `audio_too_long`. It bounds how long one request keeps the
+model busy and how much memory it needs: some engines hold the whole file in
+memory at once. Also `VOXTYPE_API_MAX_AUDIO_SECS` and `--api-max-audio-secs`.
+
+### max_queued_requests
+
+**Type:** Integer
+**Default:** `4`
+
+API requests run one at a time. This many may wait while another is
+transcribing; more get HTTP 429 with `Retry-After`. `0` refuses a second
+request at once. Also `VOXTYPE_API_MAX_QUEUED_REQUESTS` and
+`--api-max-queued-requests`.
+
+### api_key_file
+
+**Type:** String (a path; `~/` is expanded)
+**Default:** unset
+
+File holding the bearer key clients must send as `Authorization: Bearer
+<key>` on every request except `GET /healthz`. Also `VOXTYPE_API_KEY_FILE`
+and `--api-key-file`.
+
+The key comes from the first of these that is set, and with none of them
+the API needs no key:
+
+1. `VOXTYPE_LOCAL_API_KEY`, the key itself;
+2. `api_key_file`;
+3. the systemd credential `voxtype-local-api-key`;
+4. `~/.config/voxtype/keys/local-api` (under `$XDG_CONFIG_HOME` when set).
+
+Never put the key itself in this file. A configured `api_key_file` that is
+missing, empty or unreadable keeps the API from starting. See
+[Requiring a key](USER_MANUAL.md#requiring-a-key).
+
 ## [status]
 
 Controls status display icons for Waybar and other tray integrations.
@@ -5304,6 +6423,13 @@ Most configuration options can be overridden via command line:
 | history.exclude_apps | `--history-exclude-apps` |
 | history.record_app | `--history-record-app[=BOOL]` |
 | history.record_window_title | `--history-record-window-title[=BOOL]` |
+| api.enabled | `--api[=BOOL]` |
+| api.host | `--api-host` |
+| api.port | `--api-port` |
+| api.max_upload_mb | `--api-max-upload-mb` |
+| api.max_audio_secs | `--api-max-audio-secs` |
+| api.max_queued_requests | `--api-max-queued-requests` |
+| api.api_key_file | `--api-key-file` |
 | Verbosity | `-v`, `-vv`, `-q` |
 
 **Example:**
@@ -5337,6 +6463,8 @@ systemctl --user restart voxtype
 ```
 
 Remove the line and restart when you are done: while it is set, the journal keeps every dictation. See [Troubleshooting](TROUBLESHOOTING.md#dictated-text-in-the-log) for the lines to look for.
+
+**API keys and the log.** The WebSocket library the Soniox and ElevenLabs engines use logs every handshake and frame at trace level. Those carry your API key, your audio and its transcript. A filter that traces every target, such as `RUST_LOG=trace` or `RUST_LOG=tungstenite=trace`, writes them to the log. Use `RUST_LOG=voxtype=trace,warn` to trace voxtype alone.
 
 ### XDG_CONFIG_HOME
 
@@ -5374,15 +6502,34 @@ Any config file setting can be overridden via environment variable. These are ap
 | Variable | Type | Config equivalent |
 |----------|------|-------------------|
 | `VOXTYPE_MODEL` | string | `whisper.model` |
-| `VOXTYPE_ENGINE` | string | `engine` |
-| `VOXTYPE_LANGUAGE` | string | `whisper.language` |
+| `VOXTYPE_ENGINE` | string | `engine` (also moves `[dictation] source` to that engine's source) |
+| `VOXTYPE_DICTATION_SOURCE` | string | `dictation.source` |
+| `VOXTYPE_LOCAL_ENGINE` | string | `dictation.local_engine` |
+| `VOXTYPE_CLOUD_ENGINE` | string | `dictation.cloud_engine` |
+| `VOXTYPE_LANGUAGE` | string | the active engine's language (`whisper.language`, `cohere.language`, `gguf.language`, `sensevoice.language`, `openvino.language` or `soniox.language_hints`) |
 | `VOXTYPE_TRANSLATE` | bool | `whisper.translate` |
 | `VOXTYPE_THREADS` | integer | `whisper.threads` |
 | `VOXTYPE_GPU_ISOLATION` | bool | `whisper.gpu_isolation` |
 | `VOXTYPE_GPU_DEVICE` | integer | `whisper.gpu_device` |
 | `VOXTYPE_ON_DEMAND_LOADING` | bool | `whisper.on_demand_loading` |
 | `VOXTYPE_REMOTE_ENDPOINT` | string | `whisper.remote_endpoint` |
+| `VOXTYPE_REMOTE_PATH` | string | `whisper.remote_path` |
+| `VOXTYPE_REMOTE_PROVIDER` | string | `whisper.remote_provider` |
+| `VOXTYPE_REMOTE_API_KEY_FILE` | string | `whisper.remote_api_key_file` |
+| `VOXTYPE_REMOTE_MODEL` | string | `whisper.remote_model` |
+| `VOXTYPE_REMOTE_TIMEOUT_SECS` | integer | `whisper.remote_timeout_secs` |
+| `VOXTYPE_REMOTE_SEND_AUTO_LANGUAGE` | bool | `whisper.remote_send_auto_language` |
+| `VOXTYPE_REMOTE_FALLBACK` | bool | `whisper.remote_fallback` |
 | `VOXTYPE_WHISPER_API_KEY` | string | `whisper.remote_api_key` |
+| `VOXTYPE_DEEPGRAM_API_KEY` | string | Deepgram API key (also read from `DEEPGRAM_API_KEY`); wins over `deepgram.api_key_file` |
+| `VOXTYPE_DEEPGRAM_API_KEY_FILE` | path | `deepgram.api_key_file` |
+| `VOXTYPE_ASSEMBLYAI_API_KEY` | string | AssemblyAI API key (also read from `ASSEMBLYAI_API_KEY`); wins over `assemblyai.api_key_file` |
+| `VOXTYPE_ASSEMBLYAI_API_KEY_FILE` | path | `assemblyai.api_key_file` |
+| `VOXTYPE_ASSEMBLYAI_CLEANUP` | bool | `assemblyai.cleanup` |
+| `VOXTYPE_ASSEMBLYAI_ENDPOINT` | string | `assemblyai.endpoint` |
+| `VOXTYPE_ASSEMBLYAI_STT_PROMPT` | string | `assemblyai.stt_prompt` |
+| `VOXTYPE_ASSEMBLYAI_LLM_INSTRUCTION` | string | `assemblyai.llm_instruction` |
+| `VOXTYPE_ASSEMBLYAI_REWRITE_MODE` | string | `assemblyai.rewrite_mode` |
 
 **Streaming recovery:**
 
@@ -5391,6 +6538,19 @@ Any config file setting can be overridden via environment variable. These are ap
 | `VOXTYPE_STREAMING_RECOVERY` | bool | `streaming_recovery.enabled` |
 | `VOXTYPE_STREAMING_STOP_TIMEOUT_SECS` | integer (1-120) | `streaming_recovery.stop_timeout_secs` |
 
+**ElevenLabs:**
+
+| Variable | Type | Config equivalent |
+|----------|------|-------------------|
+| `ELEVENLABS_API_KEY` | string | `elevenlabs.api_key` |
+| `VOXTYPE_ELEVENLABS_REGION` | string | `elevenlabs.region` |
+| `VOXTYPE_ELEVENLABS_LANGUAGE` | string | `elevenlabs.language_code` |
+| `VOXTYPE_ELEVENLABS_MODE` | string | `elevenlabs.mode` |
+| `VOXTYPE_ELEVENLABS_MODEL` | string | `elevenlabs.model` |
+| `VOXTYPE_ELEVENLABS_REALTIME_MODEL` | string | `elevenlabs.realtime_model` |
+| `VOXTYPE_ELEVENLABS_COMMIT_STRATEGY` | string | `elevenlabs.commit_strategy` |
+| `VOXTYPE_ELEVENLABS_NO_VERBATIM` | bool | `elevenlabs.no_verbatim` |
+| `VOXTYPE_ELEVENLABS_VAD_SILENCE_THRESHOLD_SECS` | float | `elevenlabs.vad_silence_threshold_secs` |
 
 **Audio:**
 
@@ -5419,6 +6579,7 @@ Any config file setting can be overridden via environment variable. These are ap
 | `VOXTYPE_TYPE_DELAY` | integer | `output.type_delay_ms` |
 | `VOXTYPE_FALLBACK_TO_CLIPBOARD` | bool | `output.fallback_to_clipboard` |
 | `VOXTYPE_KEEP_UNDELIVERED_TEXT` | bool | `output.keep_undelivered_text` |
+| `VOXTYPE_STREAMING_COMMIT` | `live` or `on_stop` | `output.streaming_commit` |
 | `VOXTYPE_PASTE_KEYS` | string | `output.paste_keys` |
 | `VOXTYPE_PASTE_KEYS_TERMINAL` | string | `output.paste_keys_terminal` |
 | `VOXTYPE_DOTOOL_XKB_LAYOUT` | string | `output.dotool_xkb_layout` |
@@ -5450,6 +6611,19 @@ Any config file setting can be overridden via environment variable. These are ap
 | `VOXTYPE_HISTORY_EXCLUDE_APPS` | comma-separated | `history.exclude_apps` |
 | `VOXTYPE_HISTORY_RECORD_APP` | bool | `history.record_app` |
 | `VOXTYPE_HISTORY_RECORD_WINDOW_TITLE` | bool | `history.record_window_title` |
+
+**Local API:**
+
+| Variable | Type | Config equivalent |
+|----------|------|-------------------|
+| `VOXTYPE_API_ENABLED` | bool | `api.enabled` |
+| `VOXTYPE_API_HOST` | string | `api.host` |
+| `VOXTYPE_API_PORT` | integer | `api.port` |
+| `VOXTYPE_API_MAX_UPLOAD_MB` | integer | `api.max_upload_mb` |
+| `VOXTYPE_API_MAX_AUDIO_SECS` | integer | `api.max_audio_secs` |
+| `VOXTYPE_API_MAX_QUEUED_REQUESTS` | integer | `api.max_queued_requests` |
+| `VOXTYPE_API_KEY_FILE` | path | `api.api_key_file` |
+| `VOXTYPE_LOCAL_API_KEY` | string | The bearer key itself (no config equivalent) |
 
 Boolean values: `true`, `1` to enable; `false`, `0` to disable.
 
@@ -5616,14 +6790,15 @@ Offload transcription to a GPU server on your local network:
 backend = "remote"
 language = "en"
 
-# Your whisper.cpp server
+# Your whisper.cpp server (stock whisper-server listens on /inference)
 remote_endpoint = "http://192.168.1.100:8080"
+remote_path = "/inference"
 remote_timeout_secs = 30
 ```
 
 On your GPU server, run whisper.cpp server:
 ```bash
-./server -m models/ggml-large-v3-turbo.bin --host 0.0.0.0 --port 8080
+./build/bin/whisper-server -m models/ggml-large-v3-turbo.bin --host 0.0.0.0 --port 8080
 ```
 
 ### Remote Transcription (OpenAI Cloud)
@@ -5802,6 +6977,20 @@ voxtype config set osd.layout orb
 voxtype config set osd.frame.border accent
 voxtype config schema          # lists every settable key
 ```
+
+To see a change before saving it, use `voxtype osd preview`, which takes the
+same values as overrides and shows a synthetic waveform on screen. It does not
+record, does not contact the daemon and does not write to your config file:
+
+```bash
+voxtype osd preview aegis-hud --frontend quickshell --layout orb
+```
+
+Two environment variables exist for the preview and for tests. They are not
+settings: `VOXTYPE_OSD_RUNTIME_DIR` moves the resolved-style JSON out of
+`$XDG_RUNTIME_DIR/voxtype/` so a preview cannot overwrite the file a running OSD
+reads, and `VOXTYPE_OSD_STATE_FILE` points the Quickshell state reader at a file
+other than the daemon's `state`.
 
 ```toml
 [osd]

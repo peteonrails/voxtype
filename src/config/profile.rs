@@ -161,6 +161,36 @@ pub struct Profile {
     /// Output mode override for this profile
     #[serde(default)]
     pub output_mode: Option<OutputMode>,
+
+    /// The engine this profile dictates with: "local" or "cloud" for that
+    /// setup, or an engine name ("parakeet", "soniox", "remote", ...).
+    /// Unset follows `[dictation] source` (#519).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub engine: Option<String>,
+
+    /// Model for this profile, on its engine. Alone, a model selects the
+    /// engine that owns it, as `--model` does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+
+    /// Language for this profile's engine (`en`, `cs`, `auto`, ...).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub language: Option<String>,
+
+    /// Streaming on or off for this profile's engine.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub streaming: Option<bool>,
+}
+
+impl Profile {
+    /// Whether the profile changes how its recordings are transcribed, not
+    /// only what happens to the text afterwards.
+    pub fn changes_transcription(&self) -> bool {
+        self.engine.is_some()
+            || self.model.is_some()
+            || self.language.is_some()
+            || self.streaming.is_some()
+    }
 }
 
 fn default_post_process_timeout() -> u64 {

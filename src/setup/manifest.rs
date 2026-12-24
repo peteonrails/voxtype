@@ -16,7 +16,8 @@
 //! mirror script at `scripts/mirror-models-to-r2.sh`.
 
 use serde::{Deserialize, Serialize};
-use std::path::{Path, PathBuf};
+use std::collections::{HashMap, HashSet};
+use std::path::{Component, Path, PathBuf};
 
 /// Base URL for the Cloudflare R2 model mirror. Every model artifact lives at
 /// `{MODELS_BASE_URL}/{engine_prefix}/{name}/{file}` and ships a sibling
@@ -27,6 +28,12 @@ pub const MODELS_BASE_URL: &str = "https://models.voxtype.io";
 /// runtime downloader. Bump this only with a coordinated runtime + mirror
 /// rollout.
 pub const MANIFEST_SCHEMA_VERSION: u32 = 1;
+
+/// Defensive limits for the network-supplied manifest. Current model bundles
+/// contain fewer than twenty files and are well below this total size.
+pub const MAX_MANIFEST_FILES: usize = 64;
+pub const MAX_MODEL_FILE_BYTES: u64 = 16 * 1024 * 1024 * 1024;
+pub const MAX_MODEL_TOTAL_BYTES: u64 = 32 * 1024 * 1024 * 1024;
 
 /// One file's entry in `manifest.json`. `path` is relative to the model
 /// directory on R2 (and to the local target directory on disk). `sha256` is
@@ -121,12 +128,73 @@ pub fn validate_manifest<T: ModelArtifact + ?Sized>(
             artifact.engine_prefix()
         );
     }
-    let manifest_paths: std::collections::HashSet<&str> =
-        manifest.files.iter().map(|f| f.path.as_str()).collect();
+    if manifest.files.is_empty() || manifest.files.len() > MAX_MANIFEST_FILES {
+        anyhow::bail!(
+            "manifest for '{}' lists {} files (allowed: 1 to {})",
+            artifact.name(),
+            manifest.files.len(),
+            MAX_MANIFEST_FILES
+        );
+    }
+
+    let mut manifest_paths = HashSet::with_capacity(manifest.files.len());
+    let mut manifest_by_path = HashMap::with_capacity(manifest.files.len());
+    let mut total_size = 0_u64;
+    for file in &manifest.files {
+        validate_relative_path(&file.path)?;
+        if !manifest_paths.insert(file.path.as_str()) {
+            anyhow::bail!(
+                "manifest for '{}' lists duplicate path '{}'",
+                artifact.name(),
+                file.path
+            );
+        }
+        if file.sha256.len() != 64 || !file.sha256.bytes().all(|b| b.is_ascii_hexdigit()) {
+            anyhow::bail!(
+                "manifest for '{}' has an invalid sha256 for '{}'",
+                artifact.name(),
+                file.path
+            );
+        }
+        if file.size > MAX_MODEL_FILE_BYTES {
+            anyhow::bail!(
+                "manifest file '{}' is too large ({} bytes; maximum {})",
+                file.path,
+                file.size,
+                MAX_MODEL_FILE_BYTES
+            );
+        }
+        total_size = total_size.checked_add(file.size).ok_or_else(|| {
+            anyhow::anyhow!(
+                "manifest for '{}' has an overflowing total size",
+                artifact.name()
+            )
+        })?;
+        if total_size > MAX_MODEL_TOTAL_BYTES {
+            anyhow::bail!(
+                "manifest for '{}' is too large in total ({} bytes; maximum {})",
+                artifact.name(),
+                total_size,
+                MAX_MODEL_TOTAL_BYTES
+            );
+        }
+        manifest_by_path.insert(file.path.as_str(), file);
+    }
+
     let mut missing = Vec::new();
     for expected in artifact.expected_files() {
-        if !manifest_paths.contains(expected.path.as_str()) {
-            missing.push(expected.path);
+        validate_relative_path(&expected.path)?;
+        match manifest_by_path.get(expected.path.as_str()) {
+            None => missing.push(expected.path),
+            Some(entry) if expected.size != 0 && entry.size != expected.size => {
+                anyhow::bail!(
+                    "manifest size mismatch for '{}': registry expects {}, manifest says {}",
+                    expected.path,
+                    expected.size,
+                    entry.size
+                );
+            }
+            Some(_) => {}
         }
     }
     if !missing.is_empty() {
@@ -135,6 +203,21 @@ pub fn validate_manifest<T: ModelArtifact + ?Sized>(
             artifact.name(),
             missing.join(", ")
         );
+    }
+    Ok(())
+}
+
+/// A manifest path is both a URL suffix and a path below the model directory.
+/// Only ordinary relative components are valid in either interpretation.
+fn validate_relative_path(path: &str) -> anyhow::Result<()> {
+    let parsed = Path::new(path);
+    if path.is_empty()
+        || parsed.is_absolute()
+        || parsed
+            .components()
+            .any(|component| !matches!(component, Component::Normal(_)))
+    {
+        anyhow::bail!("manifest contains unsafe relative path '{}'", path);
     }
     Ok(())
 }
@@ -216,6 +299,20 @@ pub fn manifest_entry<'a>(manifest: &'a Manifest, path: &str) -> anyhow::Result<
         .iter()
         .find(|f| f.path == path)
         .ok_or_else(|| anyhow::anyhow!("manifest for '{}' does not list {}", manifest.model, path))
+}
+
+/// The validated manifest entries the runtime is allowed to install.
+/// Additional provenance files may be published beside a model, but remote
+/// metadata cannot expand the compiled artifact's write set.
+pub fn install_entries<T: ModelArtifact + ?Sized>(
+    manifest: &Manifest,
+    artifact: &T,
+) -> anyhow::Result<Vec<ManifestFile>> {
+    artifact
+        .expected_files()
+        .into_iter()
+        .map(|expected| manifest_entry(manifest, &expected.path).cloned())
+        .collect()
 }
 
 /// Check a file on disk against its manifest entry: the size first, because
@@ -327,12 +424,12 @@ mod tests {
                 ManifestFile {
                     path: "encoder.onnx".to_string(),
                     size: 100,
-                    sha256: "aa".to_string(),
+                    sha256: "a".repeat(64),
                 },
                 ManifestFile {
                     path: "vocab.txt".to_string(),
                     size: 10,
-                    sha256: "bb".to_string(),
+                    sha256: "b".repeat(64),
                 },
             ],
         }
@@ -431,6 +528,55 @@ mod tests {
         assert!(s.contains("missing.bin"), "got: {}", s);
     }
 
+    #[test]
+    fn validate_manifest_rejects_unsafe_and_duplicate_paths() {
+        for path in [
+            "../outside",
+            "/tmp/outside",
+            "nested/../outside",
+            "./model.bin",
+        ] {
+            let mut manifest = good_manifest();
+            manifest.files[0].path = path.to_string();
+            let error = validate_manifest(&manifest, &good_artifact()).unwrap_err();
+            assert!(
+                error.to_string().contains("unsafe relative path"),
+                "{error}"
+            );
+        }
+
+        let mut manifest = good_manifest();
+        manifest.files[1].path = manifest.files[0].path.clone();
+        let error = validate_manifest(&manifest, &good_artifact()).unwrap_err();
+        assert!(error.to_string().contains("duplicate path"), "{error}");
+    }
+
+    #[test]
+    fn validate_manifest_rejects_bad_hashes_and_sizes() {
+        let mut manifest = good_manifest();
+        manifest.files[0].sha256 = "not-a-sha256".to_string();
+        let error = validate_manifest(&manifest, &good_artifact()).unwrap_err();
+        assert!(error.to_string().contains("invalid sha256"), "{error}");
+
+        let mut manifest = good_manifest();
+        manifest.files[0].size = 99;
+        let error = validate_manifest(&manifest, &good_artifact()).unwrap_err();
+        assert!(error.to_string().contains("size mismatch"), "{error}");
+
+        let mut manifest = good_manifest();
+        manifest.files[0].size = MAX_MODEL_FILE_BYTES + 1;
+        let error = validate_manifest(&manifest, &good_artifact()).unwrap_err();
+        assert!(error.to_string().contains("too large"), "{error}");
+    }
+
+    #[test]
+    fn install_entries_ignore_remote_files_outside_the_allowlist() {
+        let manifest = good_manifest();
+        let files = install_entries(&manifest, &good_artifact()).unwrap();
+        assert_eq!(files.len(), 1);
+        assert_eq!(files[0].path, "encoder.onnx");
+    }
+
     fn mirrored_tiny_en() -> MirroredFile {
         MirroredFile {
             engine: "whisper",
@@ -455,7 +601,7 @@ mod tests {
                 ManifestFile {
                     path: "LICENSE".to_string(),
                     size: 2305,
-                    sha256: "a8".to_string(),
+                    sha256: "a".repeat(64),
                 },
             ],
         }

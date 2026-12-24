@@ -112,63 +112,119 @@ fn default_parakeet_window_overlap_secs() -> f32 {
 
 #[cfg(test)]
 mod tests {
+    //! The worker's half of the config contract in `protocol/`. voxtype's
+    //! half is `tests/gguf_worker_protocol.rs`; neither side links the other.
     use super::*;
+    use serde_json::{json, Value};
 
-    #[test]
-    fn cohere_round_trips_from_voxtypes_own_type() {
-        let sent = voxtype::config::CohereConfig {
-            model: "/models/cohere.gguf".into(),
-            gguf_backend: "vulkan".into(),
-            max_chunk_secs: 20,
-            boundary_search_secs: 1.5,
-            language: "fr".into(),
-            threads: Some(6),
-            ..voxtype::config::CohereConfig::default()
-        };
-        let got: CohereConfig =
-            serde_json::from_str(&serde_json::to_string(&sent).unwrap()).unwrap();
-        assert_eq!(got.model, sent.model);
-        assert_eq!(got.gguf_backend, sent.gguf_backend);
-        assert_eq!(got.max_chunk_secs, sent.max_chunk_secs);
-        assert_eq!(got.boundary_search_secs, sent.boundary_search_secs);
-        assert_eq!(got.language, sent.language);
-        assert_eq!(got.threads, sent.threads);
+    fn fixture(engine: &str) -> Value {
+        let path = format!("{}/protocol/{engine}.json", env!("CARGO_MANIFEST_DIR"));
+        let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{path}: {e}"));
+        serde_json::from_str(&text).unwrap()
+    }
+
+    /// `value` with `extra` keys added, for the required keys a default
+    /// section leaves out.
+    fn with(mut value: Value, extra: Value) -> Value {
+        for (key, v) in extra.as_object().unwrap() {
+            value[key] = v.clone();
+        }
+        value
     }
 
     #[test]
-    fn parakeet_round_trips_from_voxtypes_own_type() {
-        let sent = voxtype::config::ParakeetConfig {
-            model: "/models/parakeet.gguf".into(),
-            gguf_backend: "cpu".into(),
-            threads: Some(4),
-            max_window_secs: 120.0,
-            window_overlap_secs: 3.0,
-            streaming: false,
-            ..voxtype::config::ParakeetConfig::default()
-        };
-        let got: ParakeetConfig =
-            serde_json::from_str(&serde_json::to_string(&sent).unwrap()).unwrap();
-        assert_eq!(got.model, sent.model);
-        assert_eq!(got.gguf_backend, sent.gguf_backend);
-        assert_eq!(got.threads, sent.threads);
-        assert_eq!(got.max_window_secs, sent.max_window_secs);
-        assert_eq!(got.window_overlap_secs, sent.window_overlap_secs);
-        assert_eq!(got.streaming, sent.streaming);
+    fn cohere_reads_what_voxtype_sends() {
+        let sent = &fixture("cohere")["sample"];
+        let got: CohereConfig = serde_json::from_value(sent.clone()).unwrap();
+        assert_eq!(got.model, sent["model"]);
+        assert_eq!(got.gguf_backend, sent["gguf_backend"]);
+        assert_eq!(
+            got.max_chunk_secs,
+            sent["max_chunk_secs"].as_u64().unwrap() as u32
+        );
+        assert_eq!(
+            got.boundary_search_secs as f64,
+            sent["boundary_search_secs"]
+        );
+        assert_eq!(got.language, sent["language"]);
+        assert_eq!(
+            got.threads,
+            Some(sent["threads"].as_u64().unwrap() as usize)
+        );
     }
 
+    #[test]
+    fn parakeet_reads_what_voxtype_sends() {
+        let sent = &fixture("parakeet")["sample"];
+        let got: ParakeetConfig = serde_json::from_value(sent.clone()).unwrap();
+        assert_eq!(got.model, sent["model"]);
+        assert_eq!(got.gguf_backend, sent["gguf_backend"]);
+        assert_eq!(
+            got.threads,
+            Some(sent["threads"].as_u64().unwrap() as usize)
+        );
+        assert_eq!(got.max_window_secs as f64, sent["max_window_secs"]);
+        assert_eq!(got.window_overlap_secs as f64, sent["window_overlap_secs"]);
+        assert_eq!(got.streaming, sent["streaming"]);
+    }
+
+    #[test]
+    fn generic_gguf_reads_what_voxtype_sends() {
+        let sent = &fixture("gguf")["sample"];
+        let got: GenericGgufConfig = serde_json::from_value(sent.clone()).unwrap();
+        assert_eq!(got.model, sent["model"]);
+        assert_eq!(got.architecture, sent["architecture"]);
+        assert_eq!(got.gguf_backend, sent["gguf_backend"]);
+        assert_eq!(got.language, sent["language"]);
+        assert_eq!(
+            got.threads,
+            Some(sent["threads"].as_u64().unwrap() as usize)
+        );
+        assert_eq!(got.streaming, sent["streaming"]);
+    }
+
+    /// A key voxtype stops sending falls back to the worker's default, so
+    /// those defaults have to be voxtype's.
     #[test]
     fn defaults_match_voxtype() {
-        let ours = CohereConfig::default();
-        let theirs = voxtype::config::CohereConfig::default();
-        assert_eq!(ours.gguf_backend, theirs.gguf_backend);
-        assert_eq!(ours.max_chunk_secs, theirs.max_chunk_secs);
-        assert_eq!(ours.boundary_search_secs, theirs.boundary_search_secs);
-        assert_eq!(ours.language, theirs.language);
+        let model = json!({ "model": "/m.gguf" });
 
-        let ours = ParakeetConfig::default();
-        let theirs = voxtype::config::ParakeetConfig::default();
-        assert_eq!(ours.gguf_backend, theirs.gguf_backend);
-        assert_eq!(ours.max_window_secs, theirs.max_window_secs);
-        assert_eq!(ours.window_overlap_secs, theirs.window_overlap_secs);
+        let sent = &fixture("cohere")["default"];
+        for got in [
+            CohereConfig::default(),
+            serde_json::from_value(model.clone()).unwrap(),
+        ] {
+            assert_eq!(got.gguf_backend, sent["gguf_backend"]);
+            assert_eq!(got.max_chunk_secs as u64, sent["max_chunk_secs"]);
+            assert_eq!(
+                got.boundary_search_secs as f64,
+                sent["boundary_search_secs"]
+            );
+            assert_eq!(got.language, sent["language"]);
+            assert_eq!(got.threads, None);
+            assert!(sent["threads"].is_null());
+        }
+
+        let sent = &fixture("parakeet")["default"];
+        for got in [
+            ParakeetConfig::default(),
+            serde_json::from_value(model.clone()).unwrap(),
+        ] {
+            assert_eq!(got.gguf_backend, sent["gguf_backend"]);
+            assert_eq!(got.max_window_secs as f64, sent["max_window_secs"]);
+            assert_eq!(got.window_overlap_secs as f64, sent["window_overlap_secs"]);
+            assert_eq!(got.streaming, sent["streaming"]);
+            assert_eq!(got.threads, None);
+            assert!(sent["threads"].is_null());
+        }
+
+        let sent = &fixture("gguf")["default"];
+        let got: GenericGgufConfig =
+            serde_json::from_value(with(model, json!({ "architecture": "qwen3_asr" }))).unwrap();
+        assert_eq!(got.gguf_backend, sent["gguf_backend"]);
+        assert_eq!(got.language, sent["language"]);
+        assert_eq!(got.streaming, sent["streaming"]);
+        assert_eq!(got.threads, None);
+        assert!(sent["threads"].is_null());
     }
 }

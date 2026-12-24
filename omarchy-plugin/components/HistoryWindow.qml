@@ -19,7 +19,8 @@ FloatingWindow {
   signal pasteFailed()
   signal closeRequested()
 
-  function refresh() { history.refresh() }
+  // Hosts call this each time they show the window: a fresh open.
+  function refresh() { history.reopen() }
 
 
   HistoryPanel {

@@ -78,9 +78,8 @@ pub fn capture_failed(device: &str, err: &AudioError) -> Notice {
 /// be the fix.
 fn is_remote(config: &Config) -> bool {
     match config.engine {
-        TranscriptionEngine::Soniox => true,
         TranscriptionEngine::Whisper => config.whisper.effective_mode() == WhisperMode::Remote,
-        _ => false,
+        engine => engine.info().location == crate::config::EngineLocation::Cloud,
     }
 }
 
@@ -112,7 +111,7 @@ pub fn model_load_failed(
             title: format!("Voxtype: {label} engine unavailable"),
             body: format!(
                 "{}. {consequence} Switch to a build that includes it with \
-                 `sudo voxtype setup onnx --enable` (or press F2 in `voxtype configure`), \
+                 `sudo voxtype setup onnx --enable` (or press Enter on the Build row in `voxtype configure`), \
                  or choose another engine with `voxtype setup model`.",
                 detail(&err.to_string()),
             ),

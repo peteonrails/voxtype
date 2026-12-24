@@ -40,6 +40,14 @@ pub struct MeetingStartOptions {
     /// announcement_volume`
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub announcement_volume: Option<f32>,
+    /// Name speakers from the browser extension in this meeting
+    /// (`--speaker-names`); unset keeps `[meeting] speaker_names`
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speaker_names: Option<String>,
+    /// The browser extension's event file for this meeting
+    /// (`--speaker-events`); unset keeps `[meeting] speaker_events_path`
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speaker_events: Option<String>,
 }
 
 /// Meeting transcription configuration
@@ -116,6 +124,21 @@ pub struct MeetingConfig {
     /// never replaced.
     #[serde(default = "default_true")]
     pub auto_label_from_title: bool,
+
+    /// Name remote speakers from the voxtype browser extension, which
+    /// reports who the Zoom or Google Meet web client shows as talking:
+    /// "auto" (default) names them whenever the extension sends events and
+    /// does nothing without it; "off" never reads them. Names you give by
+    /// hand always win. Also set with VOXTYPE_MEETING_SPEAKER_NAMES.
+    #[serde(default = "default_speaker_names")]
+    pub speaker_names: String,
+
+    /// The file the browser extension's native messaging host writes and
+    /// the daemon reads. Empty uses
+    /// `$XDG_RUNTIME_DIR/voxtype/meeting-speakers.ndjson`. Also set with
+    /// VOXTYPE_MEETING_SPEAKER_EVENTS.
+    #[serde(default)]
+    pub speaker_events_path: String,
 
     /// Announce that the meeting is being recorded, once, when it starts:
     /// the clip is mixed into the call app's microphone stream so the other
@@ -319,6 +342,31 @@ pub struct MeetingDiarizationConfig {
     /// RMS floor for treating a sub-window as silence
     #[serde(default = "default_vad_rms_floor")]
     pub vad_rms_floor: f32,
+
+    // Hidden while voxtype's own engine is private: read only by builds
+    // with the native-engine feature.
+    /// Hidden: "sortformer" segments the remote side with Sortformer, with
+    /// ECAPA deciding who each of its slots is. Unset: ECAPA clustering.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote: Option<String>,
+
+    /// Hidden: which implementation runs the ECAPA embedder, "native" or
+    /// "legacy" (ONNX Runtime). `VOXTYPE_RUNTIME` overrides it.
+    #[serde(
+        default,
+        deserialize_with = "super::inference::lenient_runtime",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub runtime: Option<super::EngineRuntime>,
+
+    /// Hidden: the Sortformer GGUF (default: in the models directory).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote_model: Option<String>,
+
+    /// Hidden: the ECAPA GGUF for the native embedder (default: in the
+    /// models directory).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub embedder_model: Option<String>,
 }
 
 fn default_diarization_backend() -> String {
@@ -384,12 +432,16 @@ impl Default for MeetingDiarizationConfig {
             vad_window_secs: default_vad_window_secs(),
             vad_hop_secs: default_vad_hop_secs(),
             vad_rms_floor: default_vad_rms_floor(),
+            remote: None,
+            runtime: None,
+            remote_model: None,
+            embedder_model: None,
         }
     }
 }
 
 /// Meeting summary configuration (Phase 5)
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 pub struct MeetingSummaryConfig {
     /// Summarization backend: "local" (Ollama), "remote", "omarchy" (the
     /// text model Omarchy runs locally), "openai" (any OpenAI-compatible
@@ -442,6 +494,41 @@ pub struct MeetingSummaryConfig {
     /// otherwise.
     #[serde(default)]
     pub auto: Option<bool>,
+}
+
+/// Written out so the key never reaches a log line or a test failure.
+impl std::fmt::Debug for MeetingSummaryConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let Self {
+            backend,
+            ollama_url,
+            ollama_model,
+            remote_endpoint,
+            remote_api_key: _,
+            timeout_secs,
+            openai_url,
+            openai_model,
+            openai_api_key_file,
+            omarchy_model,
+            auto,
+        } = self;
+        f.debug_struct("MeetingSummaryConfig")
+            .field("backend", backend)
+            .field("ollama_url", ollama_url)
+            .field("ollama_model", ollama_model)
+            .field("remote_endpoint", remote_endpoint)
+            .field(
+                "remote_api_key",
+                &self.remote_api_key.as_ref().map(|_| "<redacted>"),
+            )
+            .field("timeout_secs", timeout_secs)
+            .field("openai_url", openai_url)
+            .field("openai_model", openai_model)
+            .field("openai_api_key_file", openai_api_key_file)
+            .field("omarchy_model", omarchy_model)
+            .field("auto", auto)
+            .finish()
+    }
 }
 
 /// Meeting assistant configuration: which coding agent answers `meeting ask`
@@ -652,6 +739,31 @@ fn default_calendar_window() -> u32 {
     10
 }
 
+fn default_speaker_names() -> String {
+    "auto".to_string()
+}
+
+impl MeetingConfig {
+    /// How a meeting started with `options` names speakers from the
+    /// browser extension: the options first, then this config.
+    pub fn speaker_names_for(
+        &self,
+        options: &MeetingStartOptions,
+    ) -> Option<crate::meeting::speaker_names::Settings> {
+        crate::meeting::speaker_names::Settings::resolve(
+            options
+                .speaker_names
+                .as_deref()
+                .unwrap_or(&self.speaker_names),
+            options
+                .speaker_events
+                .as_deref()
+                .unwrap_or(&self.speaker_events_path),
+            self.my_name.as_deref(),
+        )
+    }
+}
+
 fn default_calendar_timeout() -> u64 {
     3
 }
@@ -683,6 +795,8 @@ impl Default for MeetingConfig {
             view: default_meeting_view(),
             view_opacity: default_view_opacity(),
             auto_label_from_title: true,
+            speaker_names: default_speaker_names(),
+            speaker_events_path: String::new(),
             announce_recording: false,
             announcement_file: None,
             announcement_voice: default_announcement_voice(),
@@ -994,5 +1108,17 @@ mod tests {
         assert_eq!(a.timeout_secs, 30);
         assert_eq!(a.max_transcript_chars, 5000);
         assert_eq!(a.open_command.as_deref(), Some("true"));
+    }
+
+    /// Debug never prints the summary service's API key.
+    #[test]
+    fn summary_debug_never_contains_the_key() {
+        let config = MeetingSummaryConfig {
+            remote_api_key: Some("summary-debug-secret".into()),
+            ..MeetingSummaryConfig::default()
+        };
+        let debug = format!("{config:?}");
+        assert!(!debug.contains("summary-debug-secret"), "{debug}");
+        assert!(debug.contains("<redacted>"), "{debug}");
     }
 }

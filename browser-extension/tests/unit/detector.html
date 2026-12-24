@@ -1,0 +1,28 @@
+<!doctype html>
+<!-- Detector unit tests: each case builds a DOM snapshot in #stage, runs
+     detect() on it and compares. run_unit.py loads this page in headless
+     Chromium with --dump-dom and reads the verdict from #result. -->
+<html>
+<head>
+<meta charset="utf-8">
+<title>detector unit tests</title>
+<style>
+  body { margin: 0; font: 13px sans-serif; }
+  .tile { position: relative; width: 320px; height: 180px; display: inline-block; }
+  .big { width: 800px; height: 450px; }
+  .small { width: 160px; height: 90px; }
+  .tile canvas, .tile img { width: 100%; height: 100%; }
+  .green { box-shadow: inset 0 0 0 3px rgb(35, 217, 89); }
+  .label { position: absolute; left: 4px; bottom: 4px; }
+  .video-avatar__avatar { position: absolute; inset: 0; }
+  .video-avatar__avatar img { position: absolute; width: 24px; height: 24px; }
+</style>
+</head>
+<body>
+<div id="stage"></div>
+<pre id="result">not run</pre>
+<script src="../../extension/content/selectors.js"></script>
+<script src="../../extension/content/detector.js"></script>
+<script src="detector-cases.js"></script>
+</body>
+</html>

@@ -46,6 +46,12 @@ QtObject {
     /// `$XDG_RUNTIME_DIR/voxtype/state` with a `/run/user/$UID`
     /// fallback for environments that don't export XDG_RUNTIME_DIR.
     property string statePath: {
+        // `voxtype osd preview` points this at a private file so a sample
+        // never reads or depends on the daemon's real state.
+        const override = Quickshell.env("VOXTYPE_OSD_STATE_FILE");
+        if (override && override.length > 0) {
+            return override;
+        }
         const xdg = Quickshell.env("XDG_RUNTIME_DIR");
         if (xdg && xdg.length > 0) {
             return xdg + "/voxtype/state";

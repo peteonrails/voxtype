@@ -74,7 +74,8 @@ ENV CMAKE_CXX_FLAGS="-mno-avx512f -mno-avx512vl -mno-avx512bw -mno-avx512dq -mno
 # Every release binary carries the GGUF client (gguf, cohere-gguf,
 # parakeet-gguf) so `.gguf` catalog models route to the worker. This variant
 # ships a CPU worker; GPU GGUF on Whisper builds comes from the vulkan variant.
-RUN cargo build --release --features gguf,cohere-gguf,parakeet-gguf \
+RUN cargo build --release --features native-engine,gguf,cohere-gguf,parakeet-gguf \
+        --config 'profile.release.strip=false' \
     && cp target/release/voxtype /tmp/voxtype-avx2 \
     && cargo build --release -p voxtype-gguf-worker \
     && cp target/release/voxtype-gguf-worker /tmp/voxtype-gguf-worker
@@ -84,7 +85,7 @@ RUN scripts/verify-gguf-companion.sh --cpu-only --haswell-floor --run \
 
 # Verify no AVX-512 or GFNI instructions
 RUN echo "=== Verifying AVX2 binary ===" \
-    && DUMP=$(objdump -d /tmp/voxtype-avx2; objdump -d /tmp/voxtype-gguf-worker) \
+    && DUMP=$(objdump -d /tmp/voxtype-avx2 | awk '/^[0-9a-f]+ <.*>:/{skip = ($0 ~ /voxasr_x86|core_arch.*avx512/)} !skip'; objdump -d /tmp/voxtype-gguf-worker) \
     && zmm_count=$(echo "$DUMP" | grep -c zmm || true) \
     && avx512_count=$(echo "$DUMP" | grep -cE 'vpternlog|vpermt2|vpblendm|\{1to[0-9]+\}' || true) \
     && gfni_count=$(echo "$DUMP" | grep -cE 'vgf2p8|gf2p8' || true) \
@@ -94,7 +95,8 @@ RUN echo "=== Verifying AVX2 binary ===" \
     && if [ "$zmm_count" -gt 0 ] || [ "$avx512_count" -gt 0 ] || [ "$gfni_count" -gt 0 ]; then \
          echo "ERROR: AVX2 binary contains forbidden instructions!" && exit 1; \
        fi \
-    && echo "✓ AVX2 binary is clean"
+    && echo "✓ AVX2 binary is clean" \
+    && strip /tmp/voxtype-avx2
 
 # Output stage - copy binary to /output volume
 CMD mkdir -p /output \

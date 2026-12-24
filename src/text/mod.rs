@@ -107,6 +107,22 @@ fn elongated_filler_pattern(word: &str) -> String {
     }
 }
 
+/// Whether this process has not logged `line` before, recording it.
+fn first_lard_notice(line: &str) -> bool {
+    static SEEN: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+    note_once(&mut SEEN.lock().unwrap_or_else(|e| e.into_inner()), line)
+}
+
+/// [`first_lard_notice`] against `seen`.
+fn note_once(seen: &mut Vec<String>, line: &str) -> bool {
+    if seen.iter().any(|known| known == line) {
+        false
+    } else {
+        seen.push(line.to_string());
+        true
+    }
+}
+
 impl TextProcessor {
     /// Create a new text processor from configuration
     /// Build a processor for a language-agnostic context.
@@ -240,11 +256,19 @@ impl TextProcessor {
                     let problem = root
                         .and_then(crate::setup::lard::problem)
                         .unwrap_or(problem);
-                    tracing::warn!(
+                    let line = format!(
                         "LARD cleanup unavailable; preserving text. {}. Fix: {}",
                         problem.message(),
                         problem.fix()
                     );
+                    // A processor is built per run and per setup, so the
+                    // same reason would repeat; `voxtype doctor` keeps
+                    // reporting it. A changed reason warns again.
+                    if first_lard_notice(&line) {
+                        tracing::warn!("{line}");
+                    } else {
+                        tracing::info!("{line}");
+                    }
                     None
                 }
             }
@@ -901,6 +925,23 @@ fn clean_punctuation_spacing(text: &str, tight: &[char]) -> String {
 
 #[cfg(test)]
 mod tests {
+    /// The same LARD notice warns once per process; a different one (the
+    /// configuration changed) warns again.
+    #[test]
+    fn a_lard_notice_warns_once_per_reason() {
+        let mut seen = Vec::new();
+        assert!(super::note_once(
+            &mut seen,
+            "nothing says your Soniox dictation is English"
+        ));
+        assert!(!super::note_once(
+            &mut seen,
+            "nothing says your Soniox dictation is English"
+        ));
+        assert!(super::note_once(&mut seen, "text.language is de"));
+        assert!(!super::note_once(&mut seen, "text.language is de"));
+    }
+
     fn lard_processor(language: &str, model: &std::path::Path) -> super::TextProcessor {
         let config: crate::config::TextConfig = toml::from_str(&format!(
             "lard_disfluency = true\nlard_model_path = {:?}\nfilter_filler_words = false",
@@ -2062,5 +2103,31 @@ mod tests {
         let processor = TextProcessor::new(&config);
 
         assert_eq!(processor.process("well um I think period"), "well I think.");
+    }
+
+    /// SenseVoice's GGUF arrives with transcribe.cpp's ITN already applied:
+    /// cased, punctuated, numbers as digits. With every cleanup stage that
+    /// could redo that work turned on, the daemon's processor must hand the
+    /// text back as the engine wrote it.
+    #[test]
+    fn gguf_sensevoice_itn_output_is_not_normalized_twice() {
+        let mut config = engine_config(
+            crate::config::TranscriptionEngine::Gguf,
+            "SenseVoiceSmall-Q8_0.gguf",
+        );
+        config.text.punctuation_casing = true;
+        config.text.format_numbers = true;
+        config.text.repair_sentence_breaks = true;
+        config.text.collapse_restarts = true;
+        let processor =
+            super::TextProcessor::new_for_config(&config.text, config.text_language(), &config);
+        for s in [
+            "And so my fellow Americans ask not what your country can do for you, ask what you can do for your country.",
+            "However, due to the slow communication channels, styles in the West could lag behind by 25 to 30 years.",
+            "开饭时间早上9点至下午5点。",
+            "うちの中学は弁当制で持っていきない場合は50円の学校販売のパンを買う。",
+        ] {
+            assert_eq!(processor.process(s), s);
+        }
     }
 }

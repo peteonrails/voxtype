@@ -81,6 +81,8 @@ fn cli_can_inspect_and_repair_invalid_saved_gguf_selection() {
             vec!["config", "set", &format!("gguf.{key}"), right],
         ] {
             let mut cmd = Command::new(env!("CARGO_BIN_EXE_voxtype"));
+            // Never a real display: a build with the GTK windows would open them.
+            cmd.env_remove("DISPLAY").env_remove("WAYLAND_DISPLAY");
             for (name, _) in std::env::vars_os() {
                 if name.to_string_lossy().starts_with("VOXTYPE_") {
                     cmd.env_remove(name);

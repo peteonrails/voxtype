@@ -12,18 +12,30 @@ on:
 # job names; if you rename or remove one here, update branch protection.
 
 jobs:
+  website-versions:
+    # main only moves at release time; on dev, Cargo.toml is bumped before
+    # the release exists, so pinned links would point at nothing yet (#844)
+    name: website-versions
+    if: github.ref == 'refs/heads/main' || github.base_ref == 'main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Download links pin the Cargo.toml version
+        run: ./scripts/check-website-versions.sh
+
   fmt:
     name: fmt
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Pin Ubuntu mirror addresses if DNS is down
         if: runner.os == 'Linux'
         run: bash scripts/ci/pin-ubuntu-mirrors.sh
 
       - name: Install Rust
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           components: rustfmt
 
@@ -34,14 +46,14 @@ jobs:
     name: clippy
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Pin Ubuntu mirror addresses if DNS is down
         if: runner.os == 'Linux'
         run: bash scripts/ci/pin-ubuntu-mirrors.sh
 
       - name: Install Rust
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           components: clippy
 
@@ -53,6 +65,11 @@ jobs:
 
       - name: cargo clippy -- -D warnings
         run: cargo clippy --all-targets --no-deps -- -D warnings
+
+      # The worker is its own workspace crate, so the step above never
+      # lints it.
+      - name: cargo clippy (GGUF worker)
+        run: cargo clippy -p voxtype-gguf-worker --all-targets --no-deps -- -D warnings
 
   # Release binaries ship the ONNX engines and the native OSD, which the
   # default feature set never compiles, so lints there went unseen. Separate
@@ -66,14 +83,14 @@ jobs:
     name: clippy-features
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Pin Ubuntu mirror addresses if DNS is down
         if: runner.os == 'Linux'
         run: bash scripts/ci/pin-ubuntu-mirrors.sh
 
       - name: Install Rust
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           components: clippy
 
@@ -90,6 +107,9 @@ jobs:
           --features parakeet,moonshine,sensevoice,paraformer,dolphin,omnilingual,cohere,ml-diarization
           -- -D warnings
 
+      - name: cargo clippy (native-engine)
+        run: cargo clippy --all-targets --no-deps --features native-engine,gguf,cohere-gguf,parakeet-gguf -- -D warnings
+
       - name: cargo clippy (native OSD)
         run: cargo clippy --all-targets --no-deps --features osd-native -- -D warnings
 
@@ -97,14 +117,14 @@ jobs:
     name: test
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Pin Ubuntu mirror addresses if DNS is down
         if: runner.os == 'Linux'
         run: bash scripts/ci/pin-ubuntu-mirrors.sh
 
       - name: Install Rust
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
 
       - name: Install dependencies
         run: |
@@ -122,7 +142,13 @@ jobs:
 
       - name: cargo test
         # The GGUF client every release binary ships, not transcribe.cpp itself.
-        run: cargo test --features gguf,cohere-gguf,parakeet-gguf
+        run: cargo test --features native-engine,gguf,cohere-gguf,parakeet-gguf
+
+      # The worker is its own workspace crate, so `cargo test` above never
+      # runs its tests. They build transcribe.cpp (CPU only) and must not link
+      # voxtype: crates/gguf-worker/protocol/README.md says why.
+      - name: cargo test (GGUF worker)
+        run: cargo test -p voxtype-gguf-worker
 
       - name: GGUF worker executable-routing regressions
         run: |
@@ -147,14 +173,14 @@ jobs:
       # release binary is built for. See the long note there (#452).
       MACOSX_DEPLOYMENT_TARGET: "13.0"
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Pin Ubuntu mirror addresses if DNS is down
         if: runner.os == 'Linux'
         run: bash scripts/ci/pin-ubuntu-mirrors.sh
 
       - name: Install Rust
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           components: clippy
 
@@ -163,6 +189,25 @@ jobs:
 
       - name: cargo test (macOS)
         run: cargo test
+
+  # The meeting speaker browser extension: manifest, store zip and stub host
+  # checks, then the detector cases in headless Chrome (preinstalled on the
+  # runner). The fixture scenarios in tests/run_headless.py are timing
+  # based and stay a local check. Not in ci-success yet.
+  browser-extension:
+    name: browser-extension
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: browser-extension
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Manifest, zip and host checks
+        run: python3 -m unittest discover -s tests -p 'test_*.py'
+
+      - name: Detector cases
+        run: python3 tests/run_unit.py --chromium google-chrome
 
   # Aggregator job — branch protection only needs to require `ci-success`.
   # Adding/removing parallel checks above just updates the `needs:` list;

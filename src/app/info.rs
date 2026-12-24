@@ -7,7 +7,7 @@
 //! `voxtype config schema --json`.
 
 use voxtype::audio::devices;
-use voxtype::config::Config;
+use voxtype::config::{Config, REMOTE_PROVIDERS};
 use voxtype::config_set::{engine_feature_compiled, ENGINE_NAMES};
 use voxtype::model_catalog::{self, ModelHealth, ModelVerification};
 use voxtype::{setup, InfoAction};
@@ -35,6 +35,7 @@ pub(crate) fn run_info_command(action: InfoAction, config: &Config) -> anyhow::R
         InfoAction::Accel { json } => run_accel(json, config)?,
         InfoAction::Engines { json } => run_engines(json, config)?,
         InfoAction::Styles { json } => run_styles(json, config)?,
+        InfoAction::Presets { json } => run_presets(json, config)?,
     }
     Ok(())
 }
@@ -63,7 +64,7 @@ fn run_accel(json: bool, config: &Config) -> anyhow::Result<()> {
         println!("  Daemon:   pid {}", pid);
     }
     println!();
-    println!("{}", report.state.explanation());
+    println!("{}", report.explanation());
 
     if !report.evidence.is_empty() {
         println!();
@@ -341,19 +342,70 @@ fn run_models(json: bool, only: Option<&str>, verify: bool) -> anyhow::Result<()
     Ok(())
 }
 
+/// Whether an engine runs on this machine or sends audio to a provider, and
+/// for a cloud engine whether its API key is set and where from. The key
+/// itself is never read into the output.
+fn cloud_key_status(name: &str, config: &Config) -> Option<String> {
+    let engine: voxtype::config::TranscriptionEngine = name.parse().ok()?;
+    if let Some(spec) = engine.info().key {
+        let key_file = config.section(engine).and_then(|s| s.api_key_file());
+        return Some(match spec.resolve(key_file) {
+            Ok(key) => format!("API key from {}", key.source),
+            Err(_) => "no usable API key (run voxtype doctor)".to_string(),
+        });
+    }
+    // Soniox predates the shared resolver: its key is `[soniox] api_key` or
+    // SONIOX_API_KEY.
+    (engine.info().location == voxtype::config::EngineLocation::Cloud).then(|| {
+        let set = config.soniox.as_ref().is_some_and(|s| s.api_key.is_some())
+            || std::env::var("SONIOX_API_KEY").is_ok_and(|k| !k.trim().is_empty());
+        if set { "API key set" } else { "no API key" }.to_string()
+    })
+}
+
+fn engine_location_label(
+    engine: voxtype::config::TranscriptionEngine,
+    config: &Config,
+) -> &'static str {
+    if engine == voxtype::config::TranscriptionEngine::Whisper
+        && config.whisper.effective_mode() == voxtype::config::WhisperMode::Remote
+    {
+        let is_loopback = config
+            .whisper
+            .remote_endpoint
+            .as_deref()
+            .and_then(|ep| reqwest::Url::parse(ep).ok())
+            .and_then(|u| u.host_str().map(str::to_string))
+            .is_some_and(|h| {
+                h.eq_ignore_ascii_case("localhost")
+                    || h == "127.0.0.1"
+                    || h == "[::1]"
+                    || h == "::1"
+            });
+        return if is_loopback { "local" } else { "cloud" };
+    }
+    match engine.info().location {
+        voxtype::config::EngineLocation::Cloud => "cloud",
+        voxtype::config::EngineLocation::Local => "local",
+    }
+}
+
 fn run_engines(json: bool, config: &Config) -> anyhow::Result<()> {
     let active = config.engine.name();
 
     if json {
+        use strum::IntoEnumIterator;
+        // The engines `config set engine` takes, then the cloud engines,
+        // which are chosen as `dictation.cloud_engine` instead.
+        let cloud = voxtype::config::TranscriptionEngine::iter()
+            .filter(|e| e.info().location == voxtype::config::EngineLocation::Cloud)
+            .map(|e| e.name())
+            .filter(|name| !ENGINE_NAMES.contains(name));
         let list: Vec<serde_json::Value> = ENGINE_NAMES
             .iter()
-            .map(|name| {
-                serde_json::json!({
-                    "name": name,
-                    "compiled": engine_feature_compiled(name),
-                    "active": *name == active,
-                })
-            })
+            .copied()
+            .chain(cloud)
+            .map(|name| engine_json(name, name == active, config))
             .collect();
         println!("{}", serde_json::to_string_pretty(&list)?);
         return Ok(());
@@ -367,10 +419,102 @@ fn run_engines(json: bool, config: &Config) -> anyhow::Result<()> {
             "        "
         };
         let mark = if *name == active { " ● active" } else { "" };
-        println!("  {}  {}{}", compiled, name, mark);
+        match cloud_key_status(name, config) {
+            Some(key) => println!("  {}  {} (cloud: {}){}", compiled, name, key, mark),
+            None => println!("  {}  {}{}", compiled, name, mark),
+        }
     }
     println!();
     println!("Switch with: voxtype config set engine <NAME>");
+    println!("Cloud engines send audio to their provider and are never selected by default.");
+    Ok(())
+}
+
+/// One `info engines --json` entry: `name`, `compiled`, `active`, then
+/// `display_name` and `location` (`local` or `cloud`), and for a cloud
+/// engine `credentials`: where its API key comes from, or why there is
+/// none. Never the key itself.
+fn engine_json(name: &str, active: bool, config: &Config) -> serde_json::Value {
+    let mut entry = serde_json::json!({
+        "name": name,
+        "compiled": engine_feature_compiled(name),
+        "active": active,
+    });
+    let Ok(engine) = name.parse::<voxtype::config::TranscriptionEngine>() else {
+        return entry;
+    };
+    let info = engine.info();
+    let cloud = info.location == voxtype::config::EngineLocation::Cloud;
+    entry["display_name"] = serde_json::json!(info.display_name);
+    entry["location"] = serde_json::json!(engine_location_label(engine, config));
+    if cloud {
+        entry["credentials"] = serde_json::json!(credentials_text(engine, config));
+        // The configured model, or the engine's default without a table,
+        // and whether it streams, so a settings screen hardcodes neither.
+        let mut probe = config.clone();
+        let Ok((model, streaming)) = probe.update_section(engine, |section| {
+            Ok::<_, std::convert::Infallible>((
+                section.model().to_string(),
+                section.streaming_active(),
+            ))
+        });
+        entry["model"] = serde_json::json!(model);
+        entry["streaming"] = serde_json::json!(streaming);
+    }
+    entry
+}
+
+/// Where a cloud engine's key comes from, for settings surfaces.
+fn credentials_text(engine: voxtype::config::TranscriptionEngine, config: &Config) -> String {
+    if let Some(spec) = engine.info().key {
+        let key_file = config.section(engine).and_then(|s| s.api_key_file());
+        return match spec.resolve(key_file) {
+            Ok(key) => format!("key from {}", key.source),
+            Err(why) => format!("no usable API key: {why}"),
+        };
+    }
+    // Soniox predates the shared resolver.
+    if engine == voxtype::config::TranscriptionEngine::Soniox {
+        let configured = config
+            .soniox
+            .as_ref()
+            .and_then(|s| s.api_key.as_deref())
+            .is_some_and(|k| !k.trim().is_empty());
+        return if configured {
+            "key from [soniox] api_key or SONIOX_API_KEY".to_string()
+        } else {
+            "no usable API key: set SONIOX_API_KEY or [soniox] api_key".to_string()
+        };
+    }
+    "no usable API key (run voxtype doctor)".to_string()
+}
+
+fn run_presets(json: bool, config: &Config) -> anyhow::Result<()> {
+    if json {
+        let list = setup::remote::presets_json(config);
+        println!("{}", serde_json::to_string_pretty(&list)?);
+        return Ok(());
+    }
+
+    println!("Whisper remote presets");
+    for p in REMOTE_PROVIDERS {
+        let entry = setup::remote::preset_json(p, config);
+        let mark = if entry["active"] == true {
+            " ● active"
+        } else if entry["selected"] == true {
+            " (selected, Whisper remote mode not in use)"
+        } else {
+            ""
+        };
+        println!("  {:<10} {}{}", p.id, p.name, mark);
+        println!("             model:   {}", p.model);
+        println!(
+            "             API key: {}",
+            entry["credentials"].as_str().unwrap_or_default()
+        );
+    }
+    println!();
+    println!("Use one with: voxtype setup remote --provider <name>");
     Ok(())
 }
 
@@ -567,5 +711,42 @@ fn print_variants_text(inv: &setup::binary::Inventory, config: &Config) {
             "  installed"
         };
         println!("    {:<22} {}", status.variant.display(), mark);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Cloud entries carry the model and streaming mode, defaults included,
+    /// so settings screens need not hardcode either.
+    #[test]
+    fn cloud_entries_report_model_and_streaming() {
+        let bare = Config::default();
+        let entry = engine_json("soniox", false, &bare);
+        assert_eq!(entry["location"], "cloud");
+        assert!(entry["model"].as_str().is_some_and(|m| !m.is_empty()));
+        assert!(entry["streaming"].is_boolean());
+        assert!(entry["credentials"].as_str().is_some());
+
+        let config: Config =
+            toml::from_str("[soniox]\nmodel = \"stt-async-v6\"\nasync_api = true\n").unwrap();
+        let entry = engine_json("soniox", false, &config);
+        assert_eq!(entry["model"], "stt-async-v6");
+        assert_eq!(entry["streaming"], false);
+
+        // Local entries stay as they were.
+        let entry = engine_json("whisper", true, &bare);
+        assert_eq!(entry["location"], "local");
+        assert!(entry.get("model").is_none());
+    }
+
+    #[test]
+    fn remote_whisper_reports_where_audio_goes() {
+        let mut config: Config = toml::from_str("[whisper]\nmode = \"remote\"\n").unwrap();
+        config.whisper.remote_endpoint = Some("https://speech.example".into());
+        assert_eq!(engine_json("whisper", true, &config)["location"], "cloud");
+        config.whisper.remote_endpoint = Some("http://[::1]:8080".into());
+        assert_eq!(engine_json("whisper", true, &config)["location"], "local");
     }
 }

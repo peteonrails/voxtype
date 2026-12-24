@@ -7,6 +7,8 @@ use voxtype::Cli;
 
 fn get(path: &Path, key: &str, env: Option<(&str, &str)>, flags: &[&str]) -> String {
     let mut command = Command::new(env!("CARGO_BIN_EXE_voxtype"));
+    // Never a real display: a build with the GTK windows would open them.
+    command.env_remove("DISPLAY").env_remove("WAYLAND_DISPLAY");
     for (name, _) in std::env::vars_os() {
         if name.to_string_lossy().starts_with("VOXTYPE_") {
             command.env_remove(name);

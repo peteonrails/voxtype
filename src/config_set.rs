@@ -75,6 +75,10 @@ pub enum ConfigSetError {
         feature: &'static str,
     },
 
+    /// A profile key or name the CLI refuses, with why.
+    #[error("{0}")]
+    Profile(String),
+
     #[error("config editor: {0}")]
     Editor(#[from] EditorError),
 }
@@ -91,18 +95,23 @@ impl ConfigSetError {
             | ConfigSetError::BadValue(_)
             | ConfigSetError::IncompatibleModel(_)
             | ConfigSetError::EngineNotCompiled { .. }
-            | ConfigSetError::KeyFeatureNotCompiled { .. } => 2,
+            | ConfigSetError::KeyFeatureNotCompiled { .. }
+            | ConfigSetError::Profile(_) => 2,
             ConfigSetError::Editor(_) => 1,
         }
     }
 }
 
-/// Engines `config set engine` and the settings UIs offer, in
-/// [`TranscriptionEngine`] declaration order. Deliberately narrower than the
-/// enum: `soniox` is configured through its own `[soniox]` table and is not
-/// offered by the TUI picker or `config set engine`, so it is excluded here.
-/// The `engine_names_track_the_enum` test pins this list against the enum so
-/// a new variant can't be silently forgotten.
+/// Engines the settings UIs offer, in [`TranscriptionEngine`] declaration
+/// order: the TUI picker, the schema's `engine` choices (which the Omarchy
+/// panel lists) and `info engines`. `config set engine` accepts any compiled
+/// engine, `soniox` included. Being listed does not mean an engine has models
+/// to download; [`crate::model_catalog::CATALOG_ENGINES`] lists those, and
+/// the cloud engine `deepgram` is here without being there. `soniox` is not
+/// listed: it is configured through its own `[soniox]` table, nor is
+/// `voxtype-cloud`, which `voxtype cloud trial` sets up. The
+/// `engine_names_track_the_enum` test pins this list against the enum so a
+/// new variant can't be silently forgotten.
 pub const ENGINE_NAMES: &[&str] = &[
     "whisper",
     "parakeet",
@@ -114,6 +123,10 @@ pub const ENGINE_NAMES: &[&str] = &[
     "cohere",
     "gguf",
     "openvino",
+    "deepgram",
+    "xai",
+    "assemblyai",
+    "elevenlabs",
 ];
 
 /// Is the engine name one we recognize at all?
@@ -129,36 +142,24 @@ pub fn parse_engine(name: &str) -> Option<TranscriptionEngine> {
 
 /// Was this binary compiled with the feature needed to run the given engine?
 ///
-/// Whisper and Soniox are unconditional (Soniox was un-feature-gated in
-/// #441); every other engine is gated on the corresponding Cargo feature.
+/// Whisper, Soniox, and Deepgram are unconditional (Soniox was
+/// un-feature-gated in #441); every other engine is gated on the
+/// corresponding Cargo feature.
 /// This is the source-of-truth check that matches what the TUI shows on
 /// source builds (see `EngineState::refresh_binary_match` in
 /// `src/tui/engine.rs`). The TUI's `compiled_features()` list in
 /// `src/setup/binary.rs`, so we evaluate `cfg!` directly here rather than
 /// coupling validation to its user-facing labels.
 ///
-/// Matches `TranscriptionEngine` exhaustively so adding a new variant
-/// produces a compile error here, not a silent `false` at runtime. The
-/// previous wildcard arm hid `soniox` from this check for several months.
+/// The answer comes from [`TranscriptionEngine::info`], an exhaustive match,
+/// so adding a new variant produces a compile error there, not a silent
+/// `false` at runtime. A wildcard arm once hid `soniox` from this check for
+/// several months.
 pub fn engine_feature_compiled(name: &str) -> bool {
     let Some(engine) = parse_engine(name) else {
         return false;
     };
-    match engine {
-        TranscriptionEngine::Whisper => true,
-        TranscriptionEngine::Soniox => true,
-        TranscriptionEngine::Parakeet => {
-            cfg!(any(feature = "parakeet", feature = "parakeet-gguf"))
-        }
-        TranscriptionEngine::Moonshine => cfg!(feature = "moonshine"),
-        TranscriptionEngine::SenseVoice => cfg!(feature = "sensevoice"),
-        TranscriptionEngine::Paraformer => cfg!(feature = "paraformer"),
-        TranscriptionEngine::Dolphin => cfg!(feature = "dolphin"),
-        TranscriptionEngine::Omnilingual => cfg!(feature = "omnilingual"),
-        TranscriptionEngine::Cohere => cfg!(any(feature = "cohere", feature = "cohere-gguf")),
-        TranscriptionEngine::Gguf => cfg!(feature = "gguf"),
-        TranscriptionEngine::OpenVino => cfg!(feature = "openvino-whisper"),
-    }
+    engine.info().compiled
 }
 
 /// Set the active engine in the config file at `path`.
@@ -237,6 +238,7 @@ fn set_engine_with_models(
         .map_err(ConfigSetError::IncompatibleModel)?;
     }
     editor.set_string("", "engine", name);
+    sync_dictation_to_engine(&mut editor, name);
     let default = crate::model_catalog::default_model(name);
     if !default.is_empty() && editor.get_string(name, "model").is_none() {
         editor.set_string(name, "model", default);
@@ -252,6 +254,7 @@ pub fn select_model(
     engine: &str,
     model: &str,
     language: Option<&str>,
+    keep_source: bool,
 ) -> Result<PathBuf, ConfigSetError> {
     select_model_in(
         path,
@@ -259,6 +262,7 @@ pub fn select_model(
         model,
         language,
         &crate::config::Config::models_dir(),
+        keep_source,
     )
 }
 
@@ -270,13 +274,13 @@ fn select_model_in(
     model: &str,
     language: Option<&str>,
     models_dir: &std::path::Path,
+    keep_source: bool,
 ) -> Result<PathBuf, ConfigSetError> {
-    // Every engine `config set engine` offers has a downloadable model.
-    // Soniox is a cloud engine with no installed model to select.
+    // Cloud engines (Soniox, Deepgram, xAI, AssemblyAI) have no installed model to select.
     let Some(parsed) = parse_engine(engine) else {
         return Err(ConfigSetError::UnknownEngine(engine.to_string()));
     };
-    if !ENGINE_NAMES.contains(&engine) {
+    if !crate::model_catalog::CATALOG_ENGINES.contains(&engine) {
         return Err(ConfigSetError::IncompatibleModel(format!(
             "select-model selects a downloaded model, and {engine} has none. Use `voxtype config set engine {engine}`. Config unchanged."
         )));
@@ -329,7 +333,21 @@ fn select_model_in(
             }
         }
     }
-    editor.set_string("", "engine", engine);
+    if keep_source {
+        // Only the local setup changes; the flipper and the engine in use
+        // stay where they are (the settings panel selecting a local model
+        // while dictating through the cloud).
+        let source = editor.candidate_config()?.dictation_source();
+        fill_dictation_slots(&mut editor)?;
+        editor.set_string("dictation", "local_engine", engine);
+        if editor.get_string("dictation", "source").is_none() {
+            editor.set_string("dictation", "source", source.name());
+        }
+        sync_legacy_engine(&mut editor)?;
+    } else {
+        editor.set_string("", "engine", engine);
+        sync_dictation_to_engine(&mut editor, engine);
+    }
     let candidate = editor.candidate_config()?;
     crate::model_selection::validate_config_backend(&candidate)
         .map_err(ConfigSetError::IncompatibleModel)?;
@@ -438,11 +456,245 @@ fn lookup(key: &str) -> Result<Found, ConfigSetError> {
     Ok(found)
 }
 
+/// Fill in an unset `local_engine` or `cloud_engine` from the legacy
+/// `engine` key before the first write to `[dictation]`, so flipping to the
+/// other source can always flip back to the engine the user had.
+fn fill_dictation_slots(editor: &mut ConfigEditor) -> Result<(), ConfigSetError> {
+    use crate::config::DictationSource;
+    let before = editor.candidate_config()?;
+    for source in [DictationSource::Local, DictationSource::Cloud] {
+        let field = source.engine_key().trim_start_matches("dictation.");
+        if editor.get_string("dictation", field).is_none() {
+            if let Some(engine) = before.setup_engine(source) {
+                editor.set_string("dictation", field, engine.name());
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Keep the legacy `engine` key naming the engine plain dictation runs, so
+/// an older voxtype reading this file, and anything else that reads the
+/// key itself, still sees the active engine. Whisper's mode is left alone.
+fn sync_legacy_engine(editor: &mut ConfigEditor) -> Result<(), ConfigSetError> {
+    let candidate = editor.candidate_config()?;
+    let active = candidate.engine.name();
+    let current = editor.get_string("", "engine");
+    if current.as_deref().unwrap_or("whisper") != active {
+        editor.set_string("", "engine", active);
+    }
+    Ok(())
+}
+
+/// After `engine` was written: when the file has a `[dictation]` table,
+/// make that engine its source's engine and the active source, so picking
+/// an engine still switches dictation to it.
+pub fn sync_dictation_to_engine(editor: &mut ConfigEditor, name: &str) {
+    use crate::config::SetupEngine;
+    if editor.raw_table("dictation").is_none() {
+        return;
+    }
+    let remote =
+        name == "whisper" && editor.get_string("whisper", "mode").as_deref() == Some("remote");
+    let setup = if remote {
+        SetupEngine::Remote
+    } else {
+        match SetupEngine::parse(name) {
+            Some(setup) => setup,
+            None => return,
+        }
+    };
+    let source = setup.source();
+    let field = source.engine_key().trim_start_matches("dictation.");
+    editor.set_string("dictation", field, setup.name());
+    editor.set_string("dictation", "source", source.name());
+}
+
+/// `dictation.source`, `dictation.local_engine`, `dictation.cloud_engine`.
+fn set_dictation_key(path: PathBuf, found: Found, raw: &str) -> Result<SetOutcome, ConfigSetError> {
+    use crate::config::{validate_setup_engine, DictationSource, SetupEngine};
+    let spec = found.spec();
+    let value = schema::validate_value(spec, raw)?;
+    let source_of = |field: &str| match field {
+        "local_engine" => Some(DictationSource::Local),
+        "cloud_engine" => Some(DictationSource::Cloud),
+        _ => None,
+    };
+    if let Some(source) = source_of(spec.field) {
+        let engine =
+            validate_setup_engine(source, raw).map_err(ConfigSetError::IncompatibleModel)?;
+        if let SetupEngine::Engine(engine) = engine {
+            if !engine.info().compiled {
+                return Err(ConfigSetError::EngineNotCompiled {
+                    engine: engine.name().to_string(),
+                    hint: crate::setup::install_hint::hint(
+                        crate::setup::install_hint::Need::Feature(engine.name()),
+                    )
+                    .to_string(),
+                });
+            }
+        }
+    }
+
+    let mut editor = ConfigEditor::load_from_path(path)?;
+    fill_dictation_slots(&mut editor)?;
+    let written = match source_of(spec.field) {
+        Some(_) => SetupEngine::parse(raw)
+            .map(SetupEngine::name)
+            .unwrap_or(raw),
+        None => raw.trim(),
+    }
+    .to_ascii_lowercase();
+    editor.set_string("dictation", spec.field, &written);
+    sync_legacy_engine(&mut editor)?;
+    let candidate = editor.candidate_config()?;
+    let warning = (candidate.dictation_source() == DictationSource::Cloud
+        && !candidate.setup_configured(DictationSource::Cloud))
+    .then(|| {
+        format!(
+            "Cloud is selected, but dictation stays local until a cloud engine is set. {}",
+            crate::config::cloud_not_configured()
+        )
+    });
+    editor.save()?;
+    Ok(SetOutcome {
+        key: found.dotted_key(),
+        value,
+        path: editor.path().to_path_buf(),
+        restart_required: spec.restart_required,
+        warning,
+        changed: true,
+    })
+}
+
+/// `profiles.<name>.<field>`: one setting of a profile. Writing to a
+/// profile that does not exist creates it.
+fn set_profile_key(
+    path: PathBuf,
+    profile: &schema::ProfileKey,
+    raw: &str,
+) -> Result<SetOutcome, ConfigSetError> {
+    use crate::config::{ProfileEngine, SetupEngine};
+    let Some(spec) = profile.field else {
+        return Err(ConfigSetError::Profile(format!(
+            "Set one field of the profile, for example `voxtype config set {}.engine local`",
+            profile.table()
+        )));
+    };
+    let mut value = schema::validate_value(spec, raw)?;
+    if spec.field == "engine" {
+        let engine = ProfileEngine::parse(raw).map_err(ConfigSetError::Profile)?;
+        if let ProfileEngine::Engine(SetupEngine::Engine(engine)) = engine {
+            if !engine.info().compiled {
+                return Err(ConfigSetError::EngineNotCompiled {
+                    engine: engine.name().to_string(),
+                    hint: crate::setup::install_hint::hint(
+                        crate::setup::install_hint::Need::Feature(engine.name()),
+                    )
+                    .to_string(),
+                });
+            }
+        }
+        value = schema::TypedValue::Str(raw.trim().to_ascii_lowercase());
+    }
+    let mut editor = ConfigEditor::load_from_path(path)?;
+    let table = profile.table();
+    match &value {
+        schema::TypedValue::Bool(b) => editor.set_bool(&table, spec.field, *b),
+        schema::TypedValue::Int(n) => editor.set_int(&table, spec.field, *n),
+        schema::TypedValue::Float(f) => editor.set_float(&table, spec.field, *f),
+        schema::TypedValue::Str(text) => editor.set_string(&table, spec.field, text),
+        schema::TypedValue::StringList(items) => editor.set_string_list(&table, spec.field, items),
+    }
+    // A profile whose engine cannot run is still written (it may be set up
+    // next), but the warning says what a recording with it will do.
+    let warning = editor
+        .candidate_config()?
+        .for_profile(&profile.name)
+        .err()
+        .map(|why| format!("{why}. Recordings with this profile use plain dictation's setup until that is fixed."));
+    editor.save()?;
+    Ok(SetOutcome {
+        key: profile.dotted_key(),
+        value,
+        path: editor.path().to_path_buf(),
+        restart_required: spec.restart_required,
+        warning,
+        changed: true,
+    })
+}
+
+/// `profiles.<name>` (the whole profile) or `profiles.<name>.<field>`.
+fn unset_profile_key(
+    path: PathBuf,
+    profile: &schema::ProfileKey,
+) -> Result<SetOutcome, ConfigSetError> {
+    let mut editor = ConfigEditor::load_from_path(path)?;
+    let changed = match profile.field {
+        Some(spec) => editor.remove_key(&profile.table(), spec.field),
+        None => editor.remove_key("profiles", &profile.name),
+    };
+    if changed {
+        editor.save()?;
+    }
+    Ok(SetOutcome {
+        key: profile.dotted_key(),
+        value: TypedValue::Str(String::new()),
+        path: editor.path().to_path_buf(),
+        restart_required: false,
+        warning: None,
+        changed,
+    })
+}
+
+/// Rename a profile, keeping its settings, and point any
+/// `[hotkey.profile_modifiers]` entry that named it at the new name.
+pub fn rename_profile(path: PathBuf, old: &str, new: &str) -> Result<PathBuf, ConfigSetError> {
+    for name in [old, new] {
+        if !schema::valid_profile_name(name) {
+            return Err(ConfigSetError::Profile(format!(
+                "Profile name '{name}' can only hold letters, digits, - and _"
+            )));
+        }
+    }
+    let mut editor = ConfigEditor::load_from_path(path)?;
+    let Some(table) = editor.raw_table(&format!("profiles.{old}")) else {
+        return Err(ConfigSetError::Profile(format!(
+            "There is no profile '{old}'"
+        )));
+    };
+    if old == new {
+        return Ok(editor.path().to_path_buf());
+    }
+    if editor.raw_table(&format!("profiles.{new}")).is_some() {
+        return Err(ConfigSetError::Profile(format!(
+            "A profile named '{new}' already exists"
+        )));
+    }
+    editor.overlay_table(&format!("profiles.{new}"), &table);
+    editor.remove_key("profiles", old);
+    if let Some(modifiers) = editor.raw_table("hotkey.profile_modifiers") {
+        let keys: Vec<String> = modifiers
+            .iter()
+            .filter(|(_, item)| item.as_str() == Some(old))
+            .map(|(key, _)| key.to_string())
+            .collect();
+        for key in keys {
+            editor.set_string("hotkey.profile_modifiers", &key, new);
+        }
+    }
+    editor.save()?;
+    Ok(editor.path().to_path_buf())
+}
+
 /// Set any allowlisted key in the config file at `path`.
 ///
 /// `engine` is routed to [`set_engine`] so its long-standing error messages
 /// and exit codes are unchanged.
 pub fn set_key(path: PathBuf, key: &str, raw: &str) -> Result<SetOutcome, ConfigSetError> {
+    if let Some(profile) = schema::find_profile_key(key).map_err(ConfigSetError::Profile)? {
+        return set_profile_key(path, &profile, raw);
+    }
     if key == "engine" {
         let written = set_engine(path, raw)?;
         let warning = ConfigEditor::load_from_path(written.clone())
@@ -459,6 +711,9 @@ pub fn set_key(path: PathBuf, key: &str, raw: &str) -> Result<SetOutcome, Config
     }
 
     let found = lookup(key)?;
+    if found.spec().table == "dictation" {
+        return set_dictation_key(path, found, raw);
+    }
     let spec = found.spec();
     let value = schema::validate_value(spec, raw)?;
 
@@ -530,6 +785,9 @@ pub fn set_key(path: PathBuf, key: &str, raw: &str) -> Result<SetOutcome, Config
 /// reports `changed: false` so the caller can say so instead of claiming it
 /// removed something.
 pub fn unset_key(path: PathBuf, key: &str) -> Result<SetOutcome, ConfigSetError> {
+    if let Some(profile) = schema::find_profile_key(key).map_err(ConfigSetError::Profile)? {
+        return unset_profile_key(path, &profile);
+    }
     let found = lookup(key)?;
     let spec = found.spec();
     let (table, field) = found.target();
@@ -579,7 +837,7 @@ mod tests {
             .collect();
         assert_eq!(
             excluded,
-            [&"soniox"],
+            [&"soniox", &"voxtype-cloud"],
             "new engine variants must be added to ENGINE_NAMES or documented as excluded"
         );
     }
@@ -752,7 +1010,8 @@ gguf_backend = "cpu"
             }
             let source = format!("# Keep my legacy setup\nengine = \"{engine}\"\n\n[{engine}]\nmodel = \"{model}\" # pinned\nthreads = 6\non_demand_loading = true\n");
             let (_dir, path) = temp_config(&source);
-            let result = set_engine(path.clone(), engine);
+            let models = _dir.path().join("models");
+            let result = set_engine_with_models(path.clone(), engine, &models);
             if let Err(error) = result {
                 assert!(matches!(error, ConfigSetError::IncompatibleModel(_)));
             }
@@ -794,6 +1053,208 @@ gguf_backend = "cpu"
         );
     }
 
+    fn editor_at(path: &std::path::Path) -> ConfigEditor {
+        ConfigEditor::load_from_path(path.to_path_buf()).unwrap()
+    }
+
+    /// The first write to `[dictation]` fills in the setup the legacy
+    /// `engine` key named, so flipping to the cloud and back returns to it,
+    /// and `engine` keeps naming the active engine for older readers.
+    #[test]
+    fn flipping_fills_the_setup_from_the_legacy_engine() {
+        let (_dir, path) = temp_config(
+            "engine = \"whisper\"\n[whisper]\nmodel = \"small\"\n[soniox]\nmodel = \"stt-rt-v3\"\n",
+        );
+        let out = set_key(path.clone(), "dictation.source", "cloud").unwrap();
+        assert!(!out.restart_required);
+        assert!(out.warning.unwrap().contains("No cloud engine"));
+        let ed = editor_at(&path);
+        assert_eq!(
+            ed.get_string("dictation", "local_engine").as_deref(),
+            Some("whisper")
+        );
+        assert_eq!(ed.get_string("dictation", "cloud_engine"), None);
+        // Nothing cloud yet: still whisper.
+        assert_eq!(ed.get_string("", "engine").as_deref(), Some("whisper"));
+
+        let out = set_key(path.clone(), "dictation.cloud_engine", "soniox").unwrap();
+        assert!(out.warning.is_none());
+        let ed = editor_at(&path);
+        assert_eq!(ed.get_string("", "engine").as_deref(), Some("soniox"));
+        assert_eq!(
+            crate::config::load_config(Some(&path)).unwrap().engine,
+            TranscriptionEngine::Soniox
+        );
+
+        set_key(path.clone(), "dictation.source", "local").unwrap();
+        let ed = editor_at(&path);
+        assert_eq!(ed.get_string("", "engine").as_deref(), Some("whisper"));
+        assert_eq!(
+            ed.get_string("dictation", "cloud_engine").as_deref(),
+            Some("soniox")
+        );
+    }
+
+    #[test]
+    fn setup_keys_refuse_the_other_sources_engines() {
+        let (_dir, path) = temp_config("");
+        let before = fs::read_to_string(&path).unwrap();
+        let err = set_key(path.clone(), "dictation.cloud_engine", "whisper").unwrap_err();
+        assert_eq!(err.exit_code(), 2);
+        assert!(err.to_string().contains("local engine"), "{err}");
+        assert!(set_key(path.clone(), "dictation.local_engine", "soniox").is_err());
+        assert!(set_key(path.clone(), "dictation.source", "sideways").is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), before);
+
+        set_key(path.clone(), "dictation.cloud_engine", "Remote").unwrap();
+        assert_eq!(
+            editor_at(&path)
+                .get_string("dictation", "cloud_engine")
+                .as_deref(),
+            Some("remote")
+        );
+    }
+
+    /// `config set engine` (the TUI and the engine pickers) still switches
+    /// dictation once the file has a `[dictation]` table.
+    #[test]
+    fn setting_the_engine_moves_the_setup_and_the_flipper() {
+        let (_dir, path) = temp_config(
+            "[dictation]\nsource = \"cloud\"\nlocal_engine = \"whisper\"\ncloud_engine = \"soniox\"\n[soniox]\nmodel = \"stt-rt-v3\"\n",
+        );
+        set_engine(path.clone(), "whisper").unwrap();
+        let ed = editor_at(&path);
+        assert_eq!(
+            ed.get_string("dictation", "source").as_deref(),
+            Some("local")
+        );
+        assert_eq!(
+            crate::config::load_config(Some(&path)).unwrap().engine,
+            TranscriptionEngine::Whisper
+        );
+
+        // Without a [dictation] table nothing new is written.
+        let (_dir, path) = temp_config("");
+        set_engine(path.clone(), "whisper").unwrap();
+        assert!(editor_at(&path).raw_table("dictation").is_none());
+    }
+
+    #[test]
+    fn profile_fields_are_set_created_and_unset() {
+        let (_dir, path) = temp_config("[profiles.slack]\npost_process_command = \"cat\"\n");
+        let out = set_key(path.clone(), "profiles.cs.engine", "Whisper").unwrap();
+        assert!(!out.restart_required);
+        assert_eq!(out.key, "profiles.cs.engine");
+        set_key(path.clone(), "profiles.cs.language", "cs").unwrap();
+        set_key(path.clone(), "profiles.cs.streaming", "false").unwrap();
+        let config = crate::config::load_config(Some(&path)).unwrap();
+        let cs = config.get_profile("cs").unwrap();
+        assert_eq!(cs.engine.as_deref(), Some("whisper"));
+        assert_eq!(cs.language.as_deref(), Some("cs"));
+        assert_eq!(cs.streaming, Some(false));
+        assert_eq!(
+            config
+                .get_profile("slack")
+                .unwrap()
+                .post_process_command
+                .as_deref(),
+            Some("cat")
+        );
+
+        // A cloud profile with no cloud is written, with a warning.
+        let out = set_key(path.clone(), "profiles.away.engine", "cloud").unwrap();
+        assert!(out.warning.unwrap().contains("No cloud engine"));
+
+        let before = fs::read_to_string(&path).unwrap();
+        for (key, value) in [
+            ("profiles.cs.engine", "bogus"),
+            ("profiles.cs.streaming", "maybe"),
+            ("profiles.cs.colour", "red"),
+            ("profiles.bad name.engine", "local"),
+            ("profiles.cs", "local"),
+        ] {
+            let err = set_key(path.clone(), key, value).unwrap_err();
+            assert_eq!(err.exit_code(), 2, "{key}");
+        }
+        assert_eq!(fs::read_to_string(&path).unwrap(), before);
+
+        assert!(
+            unset_key(path.clone(), "profiles.cs.language")
+                .unwrap()
+                .changed
+        );
+        assert!(
+            !unset_key(path.clone(), "profiles.cs.language")
+                .unwrap()
+                .changed
+        );
+        assert!(unset_key(path.clone(), "profiles.cs").unwrap().changed);
+        let config = crate::config::load_config(Some(&path)).unwrap();
+        assert!(config.get_profile("cs").is_none());
+        assert!(config.get_profile("slack").is_some());
+    }
+
+    #[test]
+    fn renaming_a_profile_keeps_it_and_its_modifier() {
+        let (_dir, path) = temp_config(
+            "[hotkey.profile_modifiers]\nRIGHTSHIFT = \"cs\"\nRIGHTALT = \"slack\"\n\
+             [profiles.cs]\nengine = \"whisper\"\nlanguage = \"cs\"\n[profiles.slack]\noutput_mode = \"paste\"\n",
+        );
+        rename_profile(path.clone(), "cs", "czech").unwrap();
+        let config = crate::config::load_config(Some(&path)).unwrap();
+        assert!(config.get_profile("cs").is_none());
+        assert_eq!(
+            config.get_profile("czech").unwrap().language.as_deref(),
+            Some("cs")
+        );
+        let ed = editor_at(&path);
+        assert_eq!(
+            ed.get_string("hotkey.profile_modifiers", "RIGHTSHIFT")
+                .as_deref(),
+            Some("czech")
+        );
+        assert_eq!(
+            ed.get_string("hotkey.profile_modifiers", "RIGHTALT")
+                .as_deref(),
+            Some("slack")
+        );
+        for (old, new) in [("missing", "x"), ("czech", "slack"), ("czech", "no good")] {
+            assert_eq!(
+                rename_profile(path.clone(), old, new)
+                    .unwrap_err()
+                    .exit_code(),
+                2
+            );
+        }
+    }
+
+    /// `select-model --keep-source` changes the local setup only, so the
+    /// cloud keeps dictating.
+    #[test]
+    fn keep_source_leaves_the_cloud_in_use() {
+        let models = tempfile::tempdir().unwrap();
+        let model = models.path().join("my-finetune.bin");
+        let (_dir, path) = temp_config("engine = \"soniox\"\n[soniox]\nmodel = \"stt-rt-v3\"\n");
+        fs::write(&model, b"lmgg\x00\x01\x02\x03").unwrap();
+        let custom = model.to_str().unwrap();
+        select_model_in(path.clone(), "whisper", custom, None, models.path(), true).unwrap();
+        let config = crate::config::load_config(Some(&path)).unwrap();
+        assert_eq!(config.engine, TranscriptionEngine::Soniox);
+        assert_eq!(
+            config.dictation_source(),
+            crate::config::DictationSource::Cloud
+        );
+        assert_eq!(config.dictation.local_engine.as_deref(), Some("whisper"));
+        assert_eq!(
+            config
+                .for_source(crate::config::DictationSource::Local)
+                .unwrap()
+                .whisper
+                .model,
+            custom
+        );
+    }
+
     #[test]
     fn set_engine_rejects_unknown_name() {
         let (_dir, path) = temp_config("");
@@ -802,6 +1263,73 @@ gguf_backend = "cpu"
             ConfigSetError::UnknownEngine(n) => assert_eq!(n, "fakeengine"),
             other => panic!("expected UnknownEngine, got {:?}", other),
         }
+    }
+
+    /// Deepgram has no model catalog, so selecting it writes no table, and a
+    /// config with none runs on `DeepgramConfig`'s defaults.
+    #[test]
+    fn selecting_deepgram_needs_no_table() {
+        let (_dir, path) = temp_config("");
+        fs::write(&path, crate::config::default_config_content()).unwrap();
+        set_engine(path.clone(), "deepgram").expect("set deepgram");
+        let config = crate::config::load_config(Some(&path)).unwrap();
+        assert_eq!(config.engine, crate::config::TranscriptionEngine::Deepgram);
+        assert_eq!(config.model_name(), crate::config::DEEPGRAM_DEFAULT_MODEL);
+        assert_eq!(
+            config.active_language(),
+            Some(crate::config::DEEPGRAM_DEFAULT_LANGUAGE)
+        );
+        assert!(config.streaming_enabled());
+    }
+
+    /// A cloud engine has no model catalog, so selecting it needs no model,
+    /// and select-model points at `config set engine` instead.
+    #[test]
+    fn selecting_xai_needs_no_model() {
+        let (_dir, path) = temp_config("");
+        fs::write(&path, crate::config::default_config_content()).unwrap();
+        set_engine(path.clone(), "xai").expect("set xai");
+        let config = crate::config::load_config(Some(&path)).unwrap();
+        assert_eq!(config.engine.name(), "xai");
+        assert_eq!(config.model_name(), "grok-stt");
+
+        let models = tempfile::tempdir().unwrap();
+        let before = fs::read_to_string(&path).unwrap();
+        let error = select_model_in(path.clone(), "xai", "grok-stt", None, models.path(), false)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("voxtype config set engine xai"), "{error}");
+        assert_eq!(fs::read_to_string(&path).unwrap(), before);
+    }
+
+    /// A cloud engine has no model catalog, so selecting it needs no model,
+    /// and select-model points at `config set engine` instead.
+    #[test]
+    fn selecting_assemblyai_needs_no_model() {
+        let (_dir, path) = temp_config("");
+        fs::write(&path, crate::config::default_config_content()).unwrap();
+        set_engine(path.clone(), "assemblyai").expect("set assemblyai");
+        let config = crate::config::load_config(Some(&path)).unwrap();
+        assert_eq!(config.engine.name(), "assemblyai");
+        assert_eq!(config.model_name(), "dictation");
+
+        let models = tempfile::tempdir().unwrap();
+        let before = fs::read_to_string(&path).unwrap();
+        let error = select_model_in(
+            path.clone(),
+            "assemblyai",
+            "dictation",
+            None,
+            models.path(),
+            false,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(
+            error.contains("voxtype config set engine assemblyai"),
+            "{error}"
+        );
+        assert_eq!(fs::read_to_string(&path).unwrap(), before);
     }
 
     #[test]
@@ -911,6 +1439,22 @@ gguf_backend = "cpu"
 
     fn reload(path: &std::path::Path) -> crate::config::Config {
         crate::config::load_config(Some(path)).expect("reload")
+    }
+
+    #[test]
+    fn set_key_takes_streaming_commit_choices_only() {
+        let (_dir, path) = full_config();
+        set_key(path.clone(), "output.streaming_commit", "on_stop").unwrap();
+        assert_eq!(
+            reload(&path).output.streaming_commit,
+            crate::config::StreamingCommit::OnStop
+        );
+        assert!(set_key(path.clone(), "output.streaming_commit", "true").is_err());
+        set_key(path.clone(), "output.streaming_commit", "live").unwrap();
+        assert_eq!(
+            reload(&path).output.streaming_commit,
+            crate::config::StreamingCommit::Live
+        );
     }
 
     #[test]
@@ -1740,13 +2284,34 @@ type_delay_ms = 5
             ),
         ] {
             let error =
-                select_model_in(path.clone(), engine, model, language, models.path()).unwrap_err();
+                select_model_in(path.clone(), engine, model, language, models.path(), false)
+                    .unwrap_err();
             assert_eq!(error.exit_code(), 2, "{engine} {model}: {error}");
             assert_eq!(
                 fs::read_to_string(&path).unwrap(),
                 original,
                 "{engine} {model}"
             );
+        }
+    }
+
+    /// Cloud engines have nothing to download, so select-model refuses them
+    /// with the `config set engine` command, not a download that cannot work.
+    #[test]
+    fn select_model_points_cloud_engines_at_set_engine() {
+        let original = "engine = \"parakeet\"\n";
+        let (_dir, path) = temp_config(original);
+        let models = tempfile::tempdir().unwrap();
+        for (engine, model) in [("soniox", "stt-rt-v6"), ("deepgram", "nova-3")] {
+            let error = select_model_in(path.clone(), engine, model, None, models.path(), false)
+                .unwrap_err();
+            let message = error.to_string();
+            assert!(message.contains("has none"), "{engine}: {message}");
+            assert!(
+                message.contains(&format!("voxtype config set engine {engine}")),
+                "{engine}: {message}"
+            );
+            assert_eq!(fs::read_to_string(&path).unwrap(), original, "{engine}");
         }
     }
 
@@ -1813,7 +2378,7 @@ type_delay_ms = 5
             let models = tempfile::tempdir().unwrap();
             install_model(models.path(), engine, model);
 
-            select_model_in(path.clone(), engine, model, None, models.path())
+            select_model_in(path.clone(), engine, model, None, models.path(), false)
                 .unwrap_or_else(|e| panic!("{engine} {model}: {e}"));
 
             let config = reload(&path);
@@ -1837,7 +2402,7 @@ type_delay_ms = 5
             let (_dir, path) = temp_config(PARAKEET_CONFIG);
             let models = tempfile::tempdir().unwrap();
 
-            let error = select_model_in(path.clone(), engine, model, None, models.path())
+            let error = select_model_in(path.clone(), engine, model, None, models.path(), false)
                 .expect_err(engine);
             assert!(
                 matches!(error, ConfigSetError::IncompatibleModel(_)),
@@ -1866,7 +2431,7 @@ type_delay_ms = 5
             let models = tempfile::tempdir().unwrap();
             install_model(models.path(), engine, model);
 
-            let error = select_model_in(path.clone(), engine, model, None, models.path())
+            let error = select_model_in(path.clone(), engine, model, None, models.path(), false)
                 .expect_err(engine);
             assert!(
                 matches!(error, ConfigSetError::EngineNotCompiled { .. }),
@@ -1890,13 +2455,13 @@ type_delay_ms = 5
         let custom = models.path().join("my-finetune.bin");
         let custom = custom.to_str().unwrap();
 
-        let error = select_model_in(path.clone(), "whisper", custom, None, models.path())
+        let error = select_model_in(path.clone(), "whisper", custom, None, models.path(), false)
             .expect_err("missing file");
         assert!(error.to_string().contains("missing"), "{error}");
         assert_eq!(fs::read_to_string(&path).unwrap(), PARAKEET_CONFIG);
 
         fs::write(custom, b"lmgg\x00\x01\x02\x03").unwrap();
-        select_model_in(path.clone(), "whisper", custom, None, models.path()).unwrap();
+        select_model_in(path.clone(), "whisper", custom, None, models.path(), false).unwrap();
         let config = reload(&path);
         assert_eq!(config.engine.name(), "whisper");
         assert_eq!(config.whisper.model, custom);

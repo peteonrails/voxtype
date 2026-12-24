@@ -65,6 +65,11 @@ pub fn preferred_backend(config: &Config) -> VadBackend {
             | TranscriptionEngine::Cohere
             | TranscriptionEngine::Gguf
             | TranscriptionEngine::Soniox
+            | TranscriptionEngine::Deepgram
+            | TranscriptionEngine::Xai
+            | TranscriptionEngine::AssemblyAi
+            | TranscriptionEngine::ElevenLabs
+            | TranscriptionEngine::VoxtypeCloud
             | TranscriptionEngine::OpenVino => VadBackend::Energy,
         },
         explicit => explicit,

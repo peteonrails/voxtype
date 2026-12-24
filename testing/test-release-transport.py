@@ -9,6 +9,22 @@ class ReleaseTransport(unittest.TestCase):
  def test_collection_cannot_publish_partial_matrix(self):
   text=(R/'.github/workflows/build-linux.yml').read_text()
   self.assertIn("if: ${{ !cancelled() && needs.build.result == 'success' }}",text)
+ def test_linux_release_signing_fails_closed_before_upload(self):
+  text=(R/'.github/workflows/build-linux.yml').read_text()
+  gate='- name: Require release signing secrets'
+  upload='- name: Upload to GitHub release'
+  self.assertIn(gate,text)
+  self.assertLess(text.index(gate),text.index(upload))
+  self.assertIn('Refusing to publish unsigned release artifacts.',text)
+  self.assertNotIn('skipping binary signing',text)
+  self.assertNotIn('skipping .deb/.rpm signing',text)
+ def test_macos_release_signing_fails_closed_before_upload(self):
+  text=(R/'.github/workflows/build-macos.yml').read_text()
+  gate='- name: Require release signing and notarization secrets'
+  upload='- name: Upload to release'
+  self.assertIn(gate,text)
+  self.assertLess(text.index(gate),text.index(upload))
+  self.assertIn('Refusing to publish an unsigned or unnotarized macOS release.',text)
  def test_rc_tag_must_equal_compiled_version(self):
   text=(R/'.github/workflows/build-linux.yml').read_text()
   self.assertIn('if [[ "${VERSION}" != "${CARGO_VERSION}" ]]; then',text)

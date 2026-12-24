@@ -16,7 +16,8 @@ pub fn meeting_transcription_config(
     config: &Config,
     options: &MeetingStartOptions,
 ) -> Result<Config, String> {
-    let meeting = config.with_meeting_mode_overrides(options)?;
+    let mut meeting = config.with_meeting_mode_overrides(options)?;
+    steer_meeting_cloud_model(&mut meeting);
     if options.engine.is_none() && options.model.is_none() {
         return Ok(meeting);
     }
@@ -47,13 +48,28 @@ pub fn meeting_transcription_config(
     Ok(meeting)
 }
 
+/// GigaAM-v4 loses sentence breaks on longer speech, so meetings running on
+/// Voxtype Cloud steer to Whisper large-v3-turbo automatically.
+fn steer_meeting_cloud_model(meeting: &mut Config) {
+    if meeting.engine == TranscriptionEngine::VoxtypeCloud {
+        let cloud = meeting.voxtype_cloud.get_or_insert_default();
+        if cloud.model == crate::cloud::GIGAAM_MODEL {
+            tracing::info!(
+                "Steering Voxtype Cloud meeting from {} to {} for sentence punctuation",
+                crate::cloud::GIGAAM_MODEL,
+                crate::cloud::WHISPER_TURBO_MODEL
+            );
+            cloud.model = crate::cloud::WHISPER_TURBO_MODEL.to_string();
+        }
+    }
+}
+
 /// Whether the meeting's engine reads a model from the models directory,
 /// rather than a server, a CLI or the cloud.
 fn needs_local_model(config: &Config) -> bool {
     match config.engine {
-        TranscriptionEngine::Soniox => false,
         TranscriptionEngine::Whisper => config.whisper.effective_mode() == WhisperMode::Local,
-        _ => true,
+        engine => engine.info().local_model,
     }
 }
 
@@ -65,10 +81,24 @@ pub fn shares_dictation_transcriber(dictation: &Config, meeting: &Config) -> boo
     if dictation.on_demand_loading() {
         return false;
     }
+    // Remote clients carry per-profile vocabulary. Give meetings their own
+    // instance to keep dictation terms out of meeting requests and keep a
+    // remote Whisper meeting's fallback load independent of dictation.
+    if dictation.engine.info().location == crate::config::EngineLocation::Cloud
+        || (dictation.engine == TranscriptionEngine::Whisper
+            && dictation.whisper.effective_mode() == WhisperMode::Remote)
+    {
+        return false;
+    }
     // GPU isolation spawns a worker per transcription; sharing its prepared
     // worker between dictation and the meeting would hand one of them a
     // process the other is about to use. Each keeps its own, as before.
     if dictation.engine == TranscriptionEngine::Whisper && dictation.whisper.gpu_isolation {
+        return false;
+    }
+    // While dictation is bridged to the cloud, its transcriber would send
+    // meeting audio there too. The bridge covers dictation only.
+    if crate::transcribe::bridge::should_bridge(dictation) {
         return false;
     }
     match (
@@ -171,6 +201,20 @@ mod tests {
     }
 
     #[test]
+    fn deepgram_meetings_need_no_local_model() {
+        let mut dictation = resident(TranscriptionEngine::Whisper);
+        dictation.deepgram = Some(crate::config::DeepgramConfig {
+            api_key_file: Some("~/deepgram.key".into()),
+            ..Default::default()
+        });
+        let meeting = meeting_transcription_config(&dictation, &opts(Some("deepgram"), None, None));
+        assert_eq!(
+            meeting.map(|config| config.engine),
+            Ok(TranscriptionEngine::Deepgram)
+        );
+    }
+
+    #[test]
     fn unknown_engine_model_and_mismatches_are_refused() {
         let config = Config::default();
         let err =
@@ -213,6 +257,42 @@ mod tests {
                 "This voxtype binary was built without the omnilingual engine. To use it,"
             ),
             "{err}"
+        );
+    }
+
+    #[test]
+    fn a_meeting_never_shares_a_transcriber_bridged_to_the_cloud() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut dictation = Config::default();
+        dictation.set_model_for(
+            TranscriptionEngine::Whisper,
+            &dir.path().join("downloading.bin").display().to_string(),
+        );
+        dictation.whisper.on_demand_loading = false;
+        let meeting = dictation.clone();
+        assert!(shares_dictation_transcriber(&dictation, &meeting));
+        let mut bridged = dictation.clone();
+        bridged.voxtype_cloud = Some(crate::config::VoxtypeCloudConfig {
+            bridge: true,
+            ..Default::default()
+        });
+        assert!(!shares_dictation_transcriber(&bridged, &bridged.clone()));
+    }
+
+    #[test]
+    fn cloud_meeting_steers_gigaam_to_whisper_turbo() {
+        let mut config = Config {
+            engine: TranscriptionEngine::VoxtypeCloud,
+            ..Config::default()
+        };
+        config.voxtype_cloud = Some(crate::config::VoxtypeCloudConfig {
+            model: crate::cloud::GIGAAM_MODEL.into(),
+            ..Default::default()
+        });
+        let meeting = meeting_transcription_config(&config, &opts(None, None, None)).unwrap();
+        assert_eq!(
+            meeting.voxtype_cloud.unwrap().model,
+            crate::cloud::WHISPER_TURBO_MODEL
         );
     }
 }

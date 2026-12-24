@@ -111,9 +111,10 @@ ENV ORT_STRATEGY=download
 # user gets GPU GGUF whichever binary they run. `gguf_backend = "auto"` falls
 # back to the CPU when no Vulkan device exists; the worker only needs the
 # libvulkan.so.1 loader to start.
-RUN cargo build --release --features parakeet,moonshine,sensevoice,paraformer,dolphin,omnilingual,cohere,openvino-whisper,ml-diarization,gguf,cohere-gguf,parakeet-gguf \
+RUN cargo build --release --features parakeet,moonshine,sensevoice,paraformer,dolphin,omnilingual,cohere,openvino-whisper,ml-diarization,native-engine,gguf,cohere-gguf,parakeet-gguf \
     --config 'profile.release.lto=false' \
     --config 'profile.release.codegen-units=8' \
+    --config 'profile.release.strip=false' \
     && cp target/release/voxtype /tmp/voxtype-onnx-avx2 \
     && cargo build --release -p voxtype-gguf-worker --features vulkan \
         --config 'profile.release.lto=false' \
@@ -160,7 +161,7 @@ RUN mkdir -p /tmp/release-proof \
 RUN echo "=== Verifying ONNX AVX2 binary ===" \
     && /tmp/voxtype-onnx-avx2 --version \
     && echo "=== Checking for AVX-512 instructions ===" \
-    && zmm_count=$(objdump -d /tmp/voxtype-onnx-avx2 | grep -c zmm || echo 0) \
+    && zmm_count=$(objdump -d /tmp/voxtype-onnx-avx2 | awk '/^[0-9a-f]+ <.*>:/{skip = ($0 ~ /voxasr_x86|core_arch.*avx512/)} !skip' | grep -c zmm || echo 0) \
     && echo "  zmm registers: $zmm_count" \
     && if [ "$zmm_count" -gt 0 ]; then \
          echo "WARNING: Binary contains AVX-512 instructions"; \
@@ -170,6 +171,7 @@ RUN echo "=== Verifying ONNX AVX2 binary ===" \
     && echo "=== Verifying GGUF client and Vulkan worker ===" \
     && scripts/verify-gguf-companion.sh --vulkan --haswell-floor --run \
         /tmp/voxtype-onnx-avx2 /tmp/voxtype-gguf-worker \
+    && strip /tmp/voxtype-onnx-avx2 \
     && echo "=== Binary size ===" \
     && ls -lh /tmp/voxtype-onnx-avx2 /tmp/voxtype-gguf-worker
 

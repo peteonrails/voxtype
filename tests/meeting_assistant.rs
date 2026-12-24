@@ -155,6 +155,8 @@ open_command = "env | grep ^VOXTYPE_ | sort > '{}/opened'"
 
     fn command(&self, args: &[&str]) -> Command {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_voxtype"));
+        // Never a real display: a build with the GTK windows would open them.
+        cmd.env_remove("DISPLAY").env_remove("WAYLAND_DISPLAY");
         for (name, _) in std::env::vars_os() {
             if name.to_string_lossy().starts_with("VOXTYPE_") {
                 cmd.env_remove(name);
@@ -167,6 +169,11 @@ open_command = "env | grep ^VOXTYPE_ | sort > '{}/opened'"
             .env("XDG_DATA_HOME", self.p("data"))
             .env("XDG_RUNTIME_DIR", self.p("runtime"))
             .env("DBUS_SESSION_BUS_ADDRESS", "disabled:")
+            // No display: `meeting ask` opens the GTK meeting window when
+            // voxtype-meetings-gtk4 sits beside the test binary (a build
+            // with --features meetings-gtk4) and a display is reachable.
+            .env_remove("DISPLAY")
+            .env_remove("WAYLAND_DISPLAY")
             .stdin(Stdio::null())
             .arg("--config")
             .arg(self.p("config.toml"))

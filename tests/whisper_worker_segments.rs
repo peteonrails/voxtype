@@ -21,6 +21,9 @@ fn speech() -> Vec<f32> {
 
 fn run_worker(model: &str, samples: &[f32], timed: bool) -> serde_json::Value {
     let mut child = Command::new(env!("CARGO_BIN_EXE_voxtype"))
+        // Never a real display: a build with the GTK windows would open them.
+        .env_remove("DISPLAY")
+        .env_remove("WAYLAND_DISPLAY")
         .args(["transcribe-worker", "--model", model, "--language", "en"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

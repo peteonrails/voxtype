@@ -31,7 +31,7 @@ READERS = {
     "engines": ["info", "engines", "--json"],
     "devices": ["info", "devices", "--json"],
     "styles": ["info", "styles", "--json"],
-    "status": ["status", "--format", "json"],
+    "status": ["status", "--format", "json", "--extended"],
     "accel": ["info", "accel", "--json"],
     "upgrade": ["setup", "migrate", "--json"],
     "link": ["setup", "omarchy", "--status", "--json"],

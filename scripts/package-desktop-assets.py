@@ -12,7 +12,7 @@ def main():
  version=match.group(1)
  prefix=f'voxtype-{version}-desktop-assets/'
  paths=[]
- for name in ['omarchy-plugin','quickshell','examples/osd-packages','examples/osd-recipes','packaging/scripts']:
+ for name in ['omarchy-plugin','quickshell','examples/osd-packages','examples/osd-recipes','browser-extension/extension','packaging/scripts']:
   paths.extend(p for p in (root/name).rglob('*') if p.is_file() and not p.is_symlink() and not any(part.startswith('.') or part=='__pycache__' for part in p.relative_to(root).parts))
  paths=sorted(set(paths))
  inventory={str(p.relative_to(root)):hashlib.sha256(p.read_bytes()).hexdigest() for p in paths}

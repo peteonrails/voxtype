@@ -28,12 +28,24 @@ Description=Voxtype push-to-talk voice-to-text daemon
 Documentation=https://voxtype.io
 PartOf=graphical-session.target
 After=graphical-session.target
+# Never give up restarting: the quick first restart would otherwise hit
+# the default start limit while something at login is still not ready.
+StartLimitIntervalSec=0
 
 [Service]
 Type=simple
 ExecStart={voxtype_path} daemon
 Restart=on-failure
-RestartSec=5
+# Restart within a second, so a meeting interrupted by a crash loses
+# little audio, then back off up to 30s. RestartSteps and
+# RestartMaxDelaySec need systemd 254 or later; older versions log
+# "Unknown key name" for them and keep retrying every second.
+RestartSec=1
+RestartSteps=5
+RestartMaxDelaySec=30
+RuntimeDirectory=voxtype
+RuntimeDirectoryMode=0700
+UMask=0077
 
 # Ensure we have access to the display
 Environment=XDG_RUNTIME_DIR=%t
@@ -220,6 +232,27 @@ fn manager_env_lacks_display(show_env: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A crash mid-meeting loses the audio until the daemon is back, so it
+    /// restarts within a second, backs off, and never gives up.
+    #[test]
+    fn the_generated_unit_restarts_quickly_and_never_gives_up() {
+        let unit = generate_service_file();
+        for line in [
+            "Restart=on-failure",
+            "RestartSec=1",
+            "RestartSteps=5",
+            "RestartMaxDelaySec=30",
+            "StartLimitIntervalSec=0",
+        ] {
+            assert!(unit.lines().any(|l| l == line), "missing {line}");
+        }
+        let unit_section = unit.split("[Service]").next().unwrap();
+        assert!(
+            unit_section.contains("StartLimitIntervalSec=0"),
+            "the start limit belongs in [Unit]"
+        );
+    }
 
     #[test]
     fn manager_env_lacks_display_reads_show_environment() {

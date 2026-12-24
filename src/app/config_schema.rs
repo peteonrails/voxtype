@@ -34,7 +34,7 @@ pub(crate) fn run_config_schema(
 
     for section in schema::SECTIONS {
         let keys: Vec<_> = schema::scalar_keys()
-            .filter(|s| s.section == *section)
+            .filter(|s| voxtype::config::schema::effective_section(s) == *section)
             .collect();
         if keys.is_empty() {
             continue;
@@ -91,6 +91,7 @@ fn describe_type(ty: KeyType) -> String {
         KeyType::Int { min, max } => format!("int {}..{}", min, max),
         KeyType::Float { min, max } => format!("float {}..{}", min, max),
         KeyType::String => "string".to_string(),
+        KeyType::StringList => "comma-separated strings".to_string(),
         KeyType::Enum { choices, open } => {
             let list = choices.join(" | ");
             if open {

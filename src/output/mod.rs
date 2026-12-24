@@ -18,6 +18,11 @@
 //! 3. pbcopy - Native macOS clipboard
 //!
 //! Paste mode (clipboard + Ctrl+V) helps with system with non US keyboard layouts.
+//!
+//! The `focus` submodule implements `output.return_to_start_window`: it
+//! remembers the window that had keyboard focus when recording started and
+//! re-focuses it right before text output (fail-safe; inactive on compositors
+//! with no supported focused-window query).
 
 pub mod active_window;
 #[cfg(target_os = "macos")]
@@ -28,8 +33,10 @@ pub mod deferred_notice;
 pub mod dotool;
 pub mod eitype;
 pub mod fallback;
+pub mod focus;
 pub mod hyprland;
 // modifier_guard is evdev-based; macOS has its own osascript modifier handling.
+pub mod kwtype;
 #[cfg(target_os = "linux")]
 pub mod modifier_guard;
 #[cfg(target_os = "macos")]
@@ -51,10 +58,16 @@ use crate::config::{OutputConfig, OutputDriver};
 use crate::error::OutputError;
 use std::borrow::Cow;
 use std::fs;
-use std::os::unix::fs::FileTypeExt;
+use std::os::unix::fs::{FileTypeExt, MetadataExt};
 use std::path::PathBuf;
 use std::process::Stdio;
 use tokio::process::Command;
+
+/// Whether `name` is an executable on `PATH`. Looked up in-process: forking
+/// `which` for each tool cost tens of milliseconds on every dictation.
+pub(crate) fn on_path(name: &str) -> bool {
+    which::which(name).is_ok()
+}
 
 /// Find the ydotool daemon socket by checking known locations.
 ///
@@ -91,12 +104,20 @@ pub fn find_ydotool_socket() -> Option<PathBuf> {
         paths
     };
 
+    let expected_uid = unsafe { libc::geteuid() };
     for path in &candidates {
-        if let Ok(meta) = fs::metadata(path) {
-            if meta.file_type().is_socket() {
-                tracing::debug!("Found ydotool socket at {}", path.display());
+        if let Ok(meta) = fs::symlink_metadata(path) {
+            let trusted_owner = meta.uid() == expected_uid || meta.uid() == 0;
+            if meta.file_type().is_socket() && trusted_owner {
+                tracing::debug!("Found trusted ydotool socket at {}", path.display());
                 return Some(path.clone());
             }
+            tracing::warn!(
+                "Ignoring untrusted ydotool socket candidate {} (uid {}, mode {:o})",
+                path.display(),
+                meta.uid(),
+                meta.mode()
+            );
         }
     }
 
@@ -187,19 +208,7 @@ pub fn is_parakeet_binary_active() -> bool {
 
 /// Get the engine icon for notifications based on configured engine
 pub fn engine_icon(engine: crate::config::TranscriptionEngine) -> &'static str {
-    match engine {
-        crate::config::TranscriptionEngine::Parakeet => "\u{1F99C}", // 🦜
-        crate::config::TranscriptionEngine::Whisper => "\u{1F5E3}\u{FE0F}", // 🗣️
-        crate::config::TranscriptionEngine::Moonshine => "\u{1F319}", // 🌙
-        crate::config::TranscriptionEngine::SenseVoice => "\u{1F442}", // 👂
-        crate::config::TranscriptionEngine::Paraformer => "\u{1F4AC}", // 💬
-        crate::config::TranscriptionEngine::Dolphin => "\u{1F42C}",  // 🐬
-        crate::config::TranscriptionEngine::Omnilingual => "\u{1F30D}", // 🌍
-        crate::config::TranscriptionEngine::Cohere => "\u{1F4DD}",   // 📝
-        crate::config::TranscriptionEngine::Gguf => "\u{2699}\u{FE0F}", // ⚙️
-        crate::config::TranscriptionEngine::Soniox => "\u{2601}\u{FE0F}", // ☁️
-        crate::config::TranscriptionEngine::OpenVino => "\u{1F9E0}", // 🧠
-    }
+    engine.info().icon
 }
 
 /// Validate notification urgency, falling back to "normal" for unknown values.
@@ -312,7 +321,7 @@ pub trait TextOutput: Send + Sync {
     fn name(&self) -> &'static str;
 }
 
-/// Default driver order for type mode. New drivers (xdotool) are opt-in
+/// Default driver order for type mode. New drivers (xdotool, kwtype) are opt-in
 /// through `driver_order` and never added here, so an upgrade does not
 /// change which driver types a user's text.
 #[cfg(not(target_os = "macos"))]
@@ -364,6 +373,13 @@ fn create_driver_output(
             pre_type_delay_ms,
             config.auto_submit,
             config.append_text.clone(),
+        )),
+        OutputDriver::Kwtype => Box::new(kwtype::KwtypeOutput::new(
+            config.type_delay_ms,
+            pre_type_delay_ms,
+            config.auto_submit,
+            config.append_text.clone(),
+            config.shift_enter_newlines,
         )),
         OutputDriver::Ydotool => Box::new(ydotool::YdotoolOutput::new(
             config.type_delay_ms,
@@ -503,7 +519,7 @@ pub fn create_output_chain_with_override(
                 config.paste_keys_terminal.clone(),
                 config.driver_order.clone(),
                 config.type_delay_ms,
-                pre_type_delay_ms,
+                config.effective_paste_delay_ms(),
                 config.restore_clipboard,
                 config.restore_clipboard_delay_ms,
             )));
@@ -644,8 +660,10 @@ pub struct OutputOptions<'a> {
 /// keybindings when modifiers are held. Used to filter the chain when the
 /// modifier-release wait times out.
 fn is_keystroke_method(name: &str) -> bool {
-    matches!(name, "wtype" | "eitype" | "dotool" | "xdotool" | "ydotool")
-        || name.starts_with("paste")
+    matches!(
+        name,
+        "wtype" | "eitype" | "dotool" | "xdotool" | "kwtype" | "ydotool"
+    ) || name.starts_with("paste")
 }
 
 /// True when any method in the chain synthesizes keystrokes, so the
@@ -683,6 +701,14 @@ pub struct Delivered {
     pub text: String,
 }
 
+impl Delivered {
+    /// Whether the text went in at the cursor. Clipboard drivers only copy it
+    /// for the user to paste, so no BackSpace can take it out again.
+    pub fn at_cursor(&self) -> bool {
+        !self.driver.starts_with("clipboard")
+    }
+}
+
 /// [`output_with_fallback`], also saying which method delivered the text.
 pub async fn deliver_with_fallback(
     chain: &[Box<dyn TextOutput>],
@@ -717,12 +743,19 @@ pub async fn output_with_fallback_report(
     if options.wait_for_modifier_release
         && chain_synthesizes_keystrokes(chain.iter().map(|o| o.name()))
     {
-        let mut guard = modifier_guard::ModifierGuard::new();
-        if guard
+        let mut guard = modifier_guard::take_or_scan();
+        let waited = std::time::Instant::now();
+        let released = guard
             .wait_for_release(options.modifier_release_timeout)
-            .await
-            .is_err()
-        {
+            .await;
+        tracing::debug!(
+            elapsed_ms = waited.elapsed().as_millis() as u64,
+            "modifier_guard: waited for modifier release"
+        );
+        // Dropping the guard here would close every keyboard device inline,
+        // 65-140 ms before the paste on a desktop with nine of them.
+        modifier_guard::close_in_background(guard);
+        if released.is_err() {
             tracing::warn!(
                 timeout_ms = options.modifier_release_timeout.as_millis() as u64,
                 "Modifier keys still held after timeout; skipping \
@@ -739,6 +772,10 @@ pub async fn output_with_fallback_report(
             .await;
             skip_keystroke_methods = true;
         }
+    } else {
+        // Output did not need modifier release (e.g. clipboard/file mode or
+        // wait_for_modifier_release disabled); drop any prefetched scan.
+        modifier_guard::discard_prefetched();
     }
 
     // Run pre-output hook if configured (e.g., switch to modifier-suppressing submap)
@@ -872,8 +909,9 @@ mod tests {
     /// types a user's text.
     #[cfg(not(target_os = "macos"))]
     #[test]
-    fn xdotool_is_opt_in_and_never_in_the_default_chain() {
+    fn opt_in_drivers_are_never_in_the_default_chain() {
         assert!(!DEFAULT_DRIVER_ORDER.contains(&OutputDriver::Xdotool));
+        assert!(!DEFAULT_DRIVER_ORDER.contains(&OutputDriver::Kwtype));
         assert_eq!(
             DEFAULT_DRIVER_ORDER,
             &[
@@ -894,6 +932,7 @@ mod tests {
         assert!(is_keystroke_method("dotool"));
         assert!(is_keystroke_method("ydotool"));
         assert!(is_keystroke_method("xdotool"));
+        assert!(is_keystroke_method("kwtype"));
         assert!(is_keystroke_method("paste (clipboard + keystroke)"));
         assert!(!is_keystroke_method("clipboard (wl-copy)"));
         assert!(!is_keystroke_method("clipboard (xclip/xsel)"));
@@ -944,6 +983,23 @@ mod tests {
         std::env::remove_var("YDOTOOL_SOCKET");
 
         assert_eq!(result, Some(sock_path));
+    }
+
+    #[test]
+    fn test_find_ydotool_socket_rejects_symlink_override() {
+        use std::os::unix::net::UnixListener;
+
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("real.sock");
+        let link = dir.path().join("linked.sock");
+        let _listener = UnixListener::bind(&target).unwrap();
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+
+        std::env::set_var("YDOTOOL_SOCKET", &link);
+        let result = find_ydotool_socket();
+        std::env::remove_var("YDOTOOL_SOCKET");
+
+        assert_ne!(result, Some(link));
     }
 
     #[test]

@@ -30,6 +30,29 @@ fn apply_bool_override(target: &mut bool, enable: bool, disable: bool) {
     }
 }
 
+/// `--local-engine`, `--cloud-engine` and `--source`, before `--engine`,
+/// which picks one engine outright and so wins over all three.
+fn apply_dictation_flags(config: &mut config::Config, cli: &Cli) {
+    use config::DictationSource;
+    for (flag, value, source) in [
+        ("--local-engine", &cli.local_engine, DictationSource::Local),
+        ("--cloud-engine", &cli.cloud_engine, DictationSource::Cloud),
+    ] {
+        if let Some(name) = value {
+            if let Err(why) = config.set_setup_engine(source, name) {
+                eprintln!("Error: {flag}: {why}");
+                std::process::exit(1);
+            }
+        }
+    }
+    if let Some(source) = cli.source.as_deref() {
+        // clap's value_parser already limited it to local or cloud.
+        if let Ok(source) = source.parse::<DictationSource>() {
+            config.set_dictation_source(source);
+        }
+    }
+}
+
 /// Point `config` at the engine and model a `transcribe --model` names.
 /// Unknown or undownloaded names are an error with the fix, not a silent
 /// fallback to whatever the config already uses.
@@ -48,12 +71,42 @@ fn apply_transcribe_model(config: &mut config::Config, model: &str) {
     }
 }
 
+/// Route `--language` to the active engine's own language setting (#860).
+///
+/// `VOXTYPE_LANGUAGE` was already applied when the config loaded, to the
+/// engine chosen then. When `--engine` or `--model` picked another engine
+/// and no `--language` was given, the variable is applied again so it
+/// reaches the engine that will run, as config layering promises. The
+/// engine-specific `--gguf-language` and `VOXTYPE_GGUF_LANGUAGE` stay more
+/// specific than either for GGUF.
+fn apply_language(
+    config: &mut config::Config,
+    cli: &Cli,
+    engine_from_env: config::TranscriptionEngine,
+) {
+    let gguf_specific = config.engine == config::TranscriptionEngine::Gguf
+        && (cli.gguf_language.is_some() || std::env::var_os("VOXTYPE_GGUF_LANGUAGE").is_some());
+    if let Some(language) = &cli.language {
+        if !(config.engine == config::TranscriptionEngine::Gguf && cli.gguf_language.is_some()) {
+            config.apply_language_override(language, "--language");
+        }
+    } else if config.engine != engine_from_env && !gguf_specific {
+        if let Ok(language) = std::env::var("VOXTYPE_LANGUAGE") {
+            config.apply_language_override(&language, "VOXTYPE_LANGUAGE");
+        }
+    }
+}
+
 /// Apply every `cli.<flag>` onto `config` in place. Returns `top_level_model`
 /// (a clone of `cli.model`) which is consumed downstream by
 /// `send_record_command` so a subcommand-level `--model` can still defer to
 /// the global flag when the subcommand didn't set its own.
 pub(crate) fn apply_cli_overrides(config: &mut config::Config, cli: &Cli) -> Option<String> {
     let top_level_model = cli.model.clone();
+    // The engine the config file and VOXTYPE_ENGINE chose, before --engine
+    // or --model can change it. See `apply_language`.
+    let engine_from_env = config.engine;
+    apply_dictation_flags(config, cli);
     if let Some(enabled) = cli.tray {
         config.tray.enabled = enabled;
     }
@@ -72,6 +125,13 @@ pub(crate) fn apply_cli_overrides(config: &mut config::Config, cli: &Cli) -> Opt
             .get_or_insert_with(Default::default)
             .stop_timeout_secs = timeout_secs;
     }
+    if let Some(commit) = cli
+        .streaming_commit
+        .as_deref()
+        .and_then(config::StreamingCommit::parse)
+    {
+        config.output.streaming_commit = commit;
+    }
 
     let history = config::HistoryOverrides {
         enabled: cli.history,
@@ -88,6 +148,17 @@ pub(crate) fn apply_cli_overrides(config: &mut config::Config, cli: &Cli) -> Opt
     // The daemon re-reads [history] from disk when it changes; these still
     // win over the file afterwards.
     history.set_cli();
+
+    config::ApiOverrides {
+        enabled: cli.api,
+        host: cli.api_host.clone(),
+        port: cli.api_port,
+        max_upload_mb: cli.api_max_upload_mb,
+        max_audio_secs: cli.api_max_audio_secs,
+        max_queued_requests: cli.api_max_queued_requests,
+        api_key_file: cli.api_key_file.clone(),
+    }
+    .apply(&mut config.api);
 
     if cli.clipboard {
         config.output.mode = config::OutputMode::Clipboard;
@@ -157,7 +228,7 @@ pub(crate) fn apply_cli_overrides(config: &mut config::Config, cli: &Cli) -> Opt
     }
     if let Some(ref engine) = cli.engine {
         match engine.parse::<config::TranscriptionEngine>() {
-            Ok(e) => config.engine = e,
+            Ok(e) => config.select_engine(e),
             Err(_) => {
                 eprintln!(
                     "Error: Invalid engine '{}'. Valid options: {}",
@@ -224,10 +295,12 @@ pub(crate) fn apply_cli_overrides(config: &mut config::Config, cli: &Cli) -> Opt
     // Whisper overrides
     if let Some(delay) = cli.pre_type_delay {
         config.output.pre_type_delay_ms = delay;
+        config.output.pre_type_delay_ms_explicit = true;
     }
     if let Some(delay) = cli.wtype_delay {
         tracing::warn!("--wtype-delay is deprecated, use --pre-type-delay instead");
         config.output.pre_type_delay_ms = delay;
+        config.output.pre_type_delay_ms_explicit = true;
     }
     if cli.no_whisper_context_optimization {
         config.whisper.context_window_optimization = false;
@@ -235,13 +308,7 @@ pub(crate) fn apply_cli_overrides(config: &mut config::Config, cli: &Cli) -> Opt
     if let Some(ref prompt) = cli.initial_prompt {
         config.whisper.initial_prompt = Some(prompt.clone());
     }
-    if let Some(ref lang) = cli.language {
-        if config.engine == config::TranscriptionEngine::Gguf {
-            config.gguf.get_or_insert_with(Default::default).language = lang.clone();
-        } else {
-            config.whisper.language = config::LanguageConfig::from_comma_separated(lang);
-        }
-    }
+    apply_language(config, cli, engine_from_env);
     if cli.translate {
         config.whisper.translate = true;
     }
@@ -283,8 +350,26 @@ pub(crate) fn apply_cli_overrides(config: &mut config::Config, cli: &Cli) -> Opt
     if let Some(ref model) = cli.remote_model {
         config.whisper.remote_model = Some(model.clone());
     }
+    if let Some(ref provider) = cli.remote_provider {
+        config.whisper.remote_provider = Some(provider.clone());
+    }
+    if let Some(ref file) = cli.remote_api_key_file {
+        config.whisper.remote_api_key_file = Some(file.clone());
+    }
+    if let Some(ref path) = cli.remote_path {
+        config.whisper.remote_path = Some(path.clone());
+    }
     if let Some(ref key) = cli.remote_api_key {
         config.whisper.remote_api_key = Some(key.clone());
+    }
+    if let Some(secs) = cli.remote_timeout_secs {
+        config.whisper.remote_timeout_secs = Some(secs);
+    }
+    if let Some(send_auto) = cli.remote_send_auto_language {
+        config.whisper.remote_send_auto_language = send_auto;
+    }
+    if cli.remote_fallback {
+        config.whisper.remote_fallback = true;
     }
 
     // Soniox overrides
@@ -299,6 +384,147 @@ pub(crate) fn apply_cli_overrides(config: &mut config::Config, cli: &Cli) -> Opt
             .soniox
             .get_or_insert_with(config::SonioxConfig::default)
             .region = region.clone();
+    }
+    if let Some(ref path) = cli.deepgram_api_key_file {
+        config
+            .deepgram
+            .get_or_insert_with(config::DeepgramConfig::default)
+            .api_key_file = Some(path.clone());
+    }
+    if let Some(ref path) = cli.xai_api_key_file {
+        config
+            .xai
+            .get_or_insert_with(config::XaiConfig::default)
+            .api_key_file = Some(path.clone());
+    }
+    if let Some(ref endpoint) = cli.xai_endpoint {
+        config
+            .xai
+            .get_or_insert_with(config::XaiConfig::default)
+            .endpoint = Some(endpoint.clone());
+    }
+    if let Some(format) = cli.xai_format {
+        config
+            .xai
+            .get_or_insert_with(config::XaiConfig::default)
+            .format = format;
+    }
+    if let Some(secs) = cli.xai_timeout_secs {
+        config
+            .xai
+            .get_or_insert_with(config::XaiConfig::default)
+            .timeout_secs = Some(secs);
+    }
+    if let Some(ref path) = cli.assemblyai_api_key_file {
+        config
+            .assemblyai
+            .get_or_insert_with(config::AssemblyAiConfig::default)
+            .api_key_file = Some(path.clone());
+    }
+    if let Some(cleanup) = cli.assemblyai_cleanup {
+        config
+            .assemblyai
+            .get_or_insert_with(config::AssemblyAiConfig::default)
+            .cleanup = cleanup;
+    }
+    if let Some(ref endpoint) = cli.assemblyai_endpoint {
+        config
+            .assemblyai
+            .get_or_insert_with(config::AssemblyAiConfig::default)
+            .endpoint = endpoint.clone();
+    }
+    if let Some(secs) = cli.assemblyai_timeout_secs {
+        config
+            .assemblyai
+            .get_or_insert_with(config::AssemblyAiConfig::default)
+            .timeout_secs = secs;
+    }
+    if let Some(ref prompt) = cli.assemblyai_stt_prompt {
+        config
+            .assemblyai
+            .get_or_insert_with(config::AssemblyAiConfig::default)
+            .stt_prompt = Some(prompt.clone());
+    }
+    if let Some(ref instruction) = cli.assemblyai_llm_instruction {
+        config
+            .assemblyai
+            .get_or_insert_with(config::AssemblyAiConfig::default)
+            .llm_instruction = Some(instruction.clone());
+    }
+    if let Some(ref mode) = cli.assemblyai_rewrite_mode {
+        config
+            .assemblyai
+            .get_or_insert_with(config::AssemblyAiConfig::default)
+            .rewrite_mode = Some(mode.clone());
+    }
+
+    // ElevenLabs overrides. Any provider-specific CLI flag materializes the
+    // optional section so source builds can be configured without TOML.
+    if cli.elevenlabs_api_key_file.is_some()
+        || cli.elevenlabs_region.is_some()
+        || cli.elevenlabs_language.is_some()
+        || cli.elevenlabs_mode.is_some()
+        || cli.elevenlabs_model.is_some()
+        || cli.elevenlabs_realtime_model.is_some()
+        || cli.elevenlabs_commit_strategy.is_some()
+        || cli.elevenlabs_no_verbatim
+        || cli.elevenlabs_verbatim
+        || cli.elevenlabs_vad_silence_threshold_secs.is_some()
+    {
+        let elevenlabs = config
+            .elevenlabs
+            .get_or_insert_with(config::ElevenLabsConfig::default);
+        if let Some(ref path) = cli.elevenlabs_api_key_file {
+            elevenlabs.api_key_file = Some(path.clone());
+        }
+        if let Some(ref region) = cli.elevenlabs_region {
+            // Clap validates this closed set before overrides are applied.
+            elevenlabs.region = region
+                .parse::<config::ElevenLabsRegion>()
+                .expect("validated ElevenLabs region");
+        }
+        if let Some(ref language) = cli.elevenlabs_language {
+            elevenlabs.set_language_code(language);
+        }
+        if let Some(ref mode) = cli.elevenlabs_mode {
+            elevenlabs.mode = mode
+                .parse::<config::ElevenLabsMode>()
+                .expect("validated ElevenLabs mode");
+        }
+        if let Some(ref model) = cli.elevenlabs_model {
+            elevenlabs.model = model.clone();
+        }
+        if let Some(ref model) = cli.elevenlabs_realtime_model {
+            elevenlabs.realtime_model = model.clone();
+        }
+        if let Some(ref strategy) = cli.elevenlabs_commit_strategy {
+            elevenlabs.commit_strategy = strategy
+                .parse::<config::ElevenLabsCommitStrategy>()
+                .expect("validated ElevenLabs commit strategy");
+        }
+        apply_bool_override(
+            &mut elevenlabs.no_verbatim,
+            cli.elevenlabs_no_verbatim,
+            cli.elevenlabs_verbatim,
+        );
+        if let Some(value) = cli.elevenlabs_vad_silence_threshold_secs {
+            elevenlabs
+                .set_vad_silence_threshold_secs(value)
+                .expect("validated ElevenLabs VAD silence threshold");
+        }
+    }
+
+    if cli.voxtype_cloud_allow_custom_endpoint {
+        config
+            .voxtype_cloud
+            .get_or_insert_with(config::VoxtypeCloudConfig::default)
+            .allow_custom_endpoint = true;
+    }
+    if let Some(secs) = cli.voxtype_cloud_timeout_secs {
+        config
+            .voxtype_cloud
+            .get_or_insert_with(config::VoxtypeCloudConfig::default)
+            .timeout_secs = Some(secs);
     }
 
     // Audio overrides
@@ -557,5 +783,378 @@ fn apply_llm_overrides(config: &mut config::Config, cli: &Cli) {
     }
     if let Some(file) = &cli.summary_openai_api_key_file {
         summary.openai_api_key_file = Some(file.clone());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::Parser;
+
+    #[test]
+    fn remote_flags_override_the_whisper_config() {
+        let cli = Cli::parse_from([
+            "voxtype",
+            "--remote-path",
+            "/inference",
+            "--remote-timeout-secs",
+            "90",
+            "--remote-send-auto-language",
+            "--remote-fallback",
+        ]);
+        let mut config = config::Config::default();
+        apply_cli_overrides(&mut config, &cli);
+        assert_eq!(config.whisper.remote_path.as_deref(), Some("/inference"));
+        assert_eq!(config.whisper.remote_timeout_secs, Some(90));
+        assert!(config.whisper.remote_send_auto_language);
+        assert!(config.whisper.remote_fallback);
+    }
+
+    #[test]
+    fn absent_remote_flags_leave_the_config_alone() {
+        let cli = Cli::parse_from(["voxtype"]);
+        let mut config = config::Config::default();
+        config.whisper.remote_timeout_secs = Some(45);
+        config.whisper.remote_send_auto_language = true;
+        apply_cli_overrides(&mut config, &cli);
+        assert_eq!(config.whisper.remote_timeout_secs, Some(45));
+        assert!(config.whisper.remote_send_auto_language);
+        assert_eq!(config.whisper.remote_path, None);
+        assert!(!config.whisper.remote_fallback);
+    }
+
+    use std::ffi::OsString;
+    use std::sync::Mutex;
+
+    static ENV_MUTEX: Mutex<()> = Mutex::new(());
+    const ELEVENLABS_ENV_VARS: [&str; 9] = [
+        "VOXTYPE_ELEVENLABS_API_KEY_FILE",
+        "VOXTYPE_ELEVENLABS_REGION",
+        "VOXTYPE_ELEVENLABS_LANGUAGE",
+        "VOXTYPE_ELEVENLABS_MODE",
+        "VOXTYPE_ELEVENLABS_MODEL",
+        "VOXTYPE_ELEVENLABS_REALTIME_MODEL",
+        "VOXTYPE_ELEVENLABS_COMMIT_STRATEGY",
+        "VOXTYPE_ELEVENLABS_NO_VERBATIM",
+        "VOXTYPE_ELEVENLABS_VAD_SILENCE_THRESHOLD_SECS",
+    ];
+
+    struct EnvRestore(Vec<(&'static str, Option<OsString>)>);
+
+    impl EnvRestore {
+        fn set(values: &[(&'static str, Option<&str>)]) -> Self {
+            let originals = ELEVENLABS_ENV_VARS
+                .iter()
+                .map(|name| (*name, std::env::var_os(name)))
+                .collect();
+
+            for name in ELEVENLABS_ENV_VARS {
+                std::env::remove_var(name);
+            }
+            for (name, value) in values {
+                if let Some(value) = value {
+                    std::env::set_var(name, value);
+                }
+            }
+
+            Self(originals)
+        }
+    }
+
+    impl Drop for EnvRestore {
+        fn drop(&mut self) {
+            for (name, value) in self.0.drain(..) {
+                match value {
+                    Some(value) => std::env::set_var(name, value),
+                    None => std::env::remove_var(name),
+                }
+            }
+        }
+    }
+
+    fn load_without_config_file() -> config::Config {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("missing.toml");
+        config::load_config(Some(&missing)).unwrap()
+    }
+
+    #[test]
+    fn elevenlabs_environment_materializes_and_layers_all_values() {
+        let _lock = ENV_MUTEX
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        let _env = EnvRestore::set(&[
+            (
+                "VOXTYPE_ELEVENLABS_API_KEY_FILE",
+                Some("/env/elevenlabs.key"),
+            ),
+            ("VOXTYPE_ELEVENLABS_REGION", Some("eu")),
+            ("VOXTYPE_ELEVENLABS_LANGUAGE", Some("  en  ")),
+            ("VOXTYPE_ELEVENLABS_MODE", Some("partials")),
+            ("VOXTYPE_ELEVENLABS_MODEL", Some("scribe_env")),
+            ("VOXTYPE_ELEVENLABS_REALTIME_MODEL", Some("scribe_env_live")),
+            ("VOXTYPE_ELEVENLABS_COMMIT_STRATEGY", Some("manual")),
+            ("VOXTYPE_ELEVENLABS_NO_VERBATIM", Some("true")),
+            ("VOXTYPE_ELEVENLABS_VAD_SILENCE_THRESHOLD_SECS", Some("0.8")),
+        ]);
+
+        let config = load_without_config_file();
+        let elevenlabs = config.elevenlabs.expect("environment creates section");
+        assert_eq!(
+            (
+                elevenlabs.api_key_file.as_deref(),
+                elevenlabs.region,
+                elevenlabs.language_code.as_deref(),
+                elevenlabs.mode,
+                elevenlabs.model.as_str(),
+                elevenlabs.realtime_model.as_str(),
+                elevenlabs.commit_strategy,
+                elevenlabs.no_verbatim,
+                elevenlabs.vad_silence_threshold_secs,
+            ),
+            (
+                Some("/env/elevenlabs.key"),
+                config::ElevenLabsRegion::Eu,
+                Some("en"),
+                config::ElevenLabsMode::Partials,
+                "scribe_env",
+                "scribe_env_live",
+                config::ElevenLabsCommitStrategy::Manual,
+                true,
+                0.8,
+            )
+        );
+    }
+
+    #[test]
+    fn elevenlabs_mode_flag_materializes_absent_section() {
+        let _lock = ENV_MUTEX
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        let _env = EnvRestore::set(&[]);
+        let mut config = load_without_config_file();
+        assert!(config.elevenlabs.is_none());
+
+        let cli = Cli::try_parse_from([
+            "voxtype",
+            "--elevenlabs-region",
+            "us",
+            "--elevenlabs-mode",
+            "batch",
+        ])
+        .unwrap();
+        apply_cli_overrides(&mut config, &cli);
+
+        let elevenlabs = config.elevenlabs.expect("CLI creates section");
+        assert_eq!(
+            (elevenlabs.region, elevenlabs.mode),
+            (config::ElevenLabsRegion::Us, config::ElevenLabsMode::Batch,)
+        );
+    }
+
+    #[test]
+    fn elevenlabs_cleanup_flags_materialize_absent_section() {
+        let _lock = ENV_MUTEX
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        let _env = EnvRestore::set(&[]);
+        let mut config = load_without_config_file();
+        assert!(config.elevenlabs.is_none());
+
+        let cli = Cli::try_parse_from([
+            "voxtype",
+            "--elevenlabs-commit-strategy",
+            "manual",
+            "--elevenlabs-no-verbatim",
+        ])
+        .unwrap();
+        apply_cli_overrides(&mut config, &cli);
+
+        let elevenlabs = config.elevenlabs.expect("CLI creates section");
+        assert_eq!(
+            (elevenlabs.commit_strategy, elevenlabs.no_verbatim),
+            (config::ElevenLabsCommitStrategy::Manual, true)
+        );
+    }
+
+    #[test]
+    fn elevenlabs_cli_overrides_environment_values() {
+        let _lock = ENV_MUTEX
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        let _env = EnvRestore::set(&[
+            (
+                "VOXTYPE_ELEVENLABS_API_KEY_FILE",
+                Some("/env/elevenlabs.key"),
+            ),
+            ("VOXTYPE_ELEVENLABS_REGION", Some("eu")),
+            ("VOXTYPE_ELEVENLABS_LANGUAGE", Some("fr")),
+            ("VOXTYPE_ELEVENLABS_MODE", Some("batch")),
+            ("VOXTYPE_ELEVENLABS_MODEL", Some("scribe_env")),
+            ("VOXTYPE_ELEVENLABS_REALTIME_MODEL", Some("scribe_env_live")),
+            ("VOXTYPE_ELEVENLABS_COMMIT_STRATEGY", Some("vad")),
+            ("VOXTYPE_ELEVENLABS_NO_VERBATIM", Some("false")),
+            ("VOXTYPE_ELEVENLABS_VAD_SILENCE_THRESHOLD_SECS", Some("1.2")),
+        ]);
+
+        let mut config = load_without_config_file();
+        let cli = Cli::try_parse_from([
+            "voxtype",
+            "--engine",
+            "elevenlabs",
+            "--elevenlabs-api-key-file",
+            "/cli/elevenlabs.key",
+            "--elevenlabs-region",
+            "singapore",
+            "--elevenlabs-language",
+            "  de  ",
+            "--elevenlabs-mode",
+            "realtime",
+            "--elevenlabs-model",
+            "scribe_cli",
+            "--elevenlabs-realtime-model",
+            "scribe_cli_live",
+            "--elevenlabs-commit-strategy",
+            "manual",
+            "--elevenlabs-no-verbatim",
+            "--elevenlabs-vad-silence-threshold-secs",
+            "0.6",
+        ])
+        .unwrap();
+
+        apply_cli_overrides(&mut config, &cli);
+
+        let engine = config.engine;
+        let elevenlabs = config.elevenlabs.expect("CLI keeps section materialized");
+        assert_eq!(
+            (
+                engine,
+                elevenlabs.api_key_file.as_deref(),
+                elevenlabs.region,
+                elevenlabs.language_code.as_deref(),
+                elevenlabs.mode,
+                elevenlabs.model.as_str(),
+                elevenlabs.realtime_model.as_str(),
+                elevenlabs.commit_strategy,
+                elevenlabs.no_verbatim,
+                elevenlabs.vad_silence_threshold_secs,
+            ),
+            (
+                config::TranscriptionEngine::ElevenLabs,
+                Some("/cli/elevenlabs.key"),
+                config::ElevenLabsRegion::Singapore,
+                Some("de"),
+                config::ElevenLabsMode::Realtime,
+                "scribe_cli",
+                "scribe_cli_live",
+                config::ElevenLabsCommitStrategy::Manual,
+                true,
+                0.6,
+            )
+        );
+    }
+
+    #[test]
+    fn elevenlabs_verbatim_flag_overrides_true_configuration() {
+        let _lock = ENV_MUTEX
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        let _env = EnvRestore::set(&[]);
+        let mut config = load_without_config_file();
+        config.elevenlabs = Some(config::ElevenLabsConfig {
+            no_verbatim: true,
+            ..config::ElevenLabsConfig::default()
+        });
+        let cli = Cli::try_parse_from(["voxtype", "--elevenlabs-verbatim"]).unwrap();
+
+        apply_cli_overrides(&mut config, &cli);
+
+        assert!(!config.elevenlabs.unwrap().no_verbatim);
+    }
+
+    #[test]
+    fn elevenlabs_cli_rejects_conflicting_cleanup_flags_and_invalid_values() {
+        assert!(Cli::try_parse_from([
+            "voxtype",
+            "--elevenlabs-no-verbatim",
+            "--elevenlabs-verbatim",
+        ])
+        .is_err());
+        assert!(
+            Cli::try_parse_from(["voxtype", "--elevenlabs-commit-strategy", "automatic",]).is_err()
+        );
+        assert!(Cli::try_parse_from(["voxtype", "--elevenlabs-mode", "continuous",]).is_err());
+        for invalid in ["0", "-0.1", "NaN", "inf"] {
+            assert!(Cli::try_parse_from([
+                "voxtype",
+                "--elevenlabs-vad-silence-threshold-secs",
+                invalid,
+            ])
+            .is_err());
+        }
+    }
+
+    #[test]
+    fn invalid_environment_commit_strategy_retains_default_and_materializes_section() {
+        let _lock = ENV_MUTEX
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        let _env = EnvRestore::set(&[("VOXTYPE_ELEVENLABS_COMMIT_STRATEGY", Some("automatic"))]);
+
+        let elevenlabs = load_without_config_file()
+            .elevenlabs
+            .expect("provider environment materializes section");
+        assert_eq!(
+            elevenlabs.commit_strategy,
+            config::ElevenLabsCommitStrategy::Vad
+        );
+    }
+}
+
+#[cfg(test)]
+mod dictation_flag_tests {
+    use super::*;
+    use clap::Parser;
+
+    fn resolved(toml: &str) -> config::Config {
+        let mut config: config::Config = toml::from_str(toml).unwrap();
+        config.resolve_dictation();
+        config
+    }
+
+    #[test]
+    fn source_flag_flips_and_engine_flag_wins() {
+        let base = "engine = \"parakeet\"\n[dictation]\ncloud_engine = \"soniox\"\n";
+        let mut config = resolved(base);
+        apply_cli_overrides(
+            &mut config,
+            &Cli::parse_from(["voxtype", "--source", "cloud"]),
+        );
+        assert_eq!(config.engine, config::TranscriptionEngine::Soniox);
+
+        // --engine names one engine outright, over --source.
+        let mut config = resolved(base);
+        apply_cli_overrides(
+            &mut config,
+            &Cli::parse_from(["voxtype", "--source", "cloud", "--engine", "whisper"]),
+        );
+        assert_eq!(config.engine, config::TranscriptionEngine::Whisper);
+        assert_eq!(config.dictation_source(), config::DictationSource::Local);
+
+        let mut config = resolved(base);
+        apply_cli_overrides(
+            &mut config,
+            &Cli::parse_from(["voxtype", "--local-engine", "whisper"]),
+        );
+        assert_eq!(config.engine, config::TranscriptionEngine::Whisper);
+    }
+
+    #[test]
+    fn remote_send_auto_language_false_overrides_config() {
+        let cli = Cli::parse_from(["voxtype", "--remote-send-auto-language=false"]);
+        let mut config = config::Config::default();
+        config.whisper.remote_send_auto_language = true;
+        apply_cli_overrides(&mut config, &cli);
+        assert!(!config.whisper.remote_send_auto_language);
     }
 }

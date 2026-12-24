@@ -17,12 +17,19 @@
 //! - [`shell_style`] — opt-in Omarchy Shell popup chrome for voice strips.
 //! - [`gtk_env`] — environment workarounds for GTK4 bugs (GTK frontend only).
 //! - [`session`] — runtime files describing the session in flight, for OSDs.
+//! - [`preview`]: `voxtype osd preview`, a synthetic waveform and private
+//!   session for showing an OSD without recording.
+//! - [`preview_lock`]: one sample per user, replaced or stopped on request.
+//! - [`probe`]: whether a sample can be shown here, and why not.
 
 pub mod config;
 pub mod frontend;
 pub mod gtk_env;
 pub mod ipc;
 pub mod placement;
+pub mod preview;
+pub mod preview_lock;
+pub mod probe;
 pub mod recipe;
 pub mod session;
 pub mod shell_style;

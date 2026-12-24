@@ -133,14 +133,7 @@ impl TextOutput for XdotoolOutput {
         if std::env::var_os("DISPLAY").is_none_or(|d| d.is_empty()) {
             return false;
         }
-        let which_result = Command::new("which")
-            .arg("xdotool")
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .await;
-
-        which_result.map(|s| s.success()).unwrap_or(false)
+        super::on_path("xdotool")
     }
 
     fn name(&self) -> &'static str {

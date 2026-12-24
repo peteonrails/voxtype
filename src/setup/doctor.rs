@@ -20,7 +20,35 @@ use serde::Serialize;
 use crate::config::{Config, OutputMode, TranscriptionEngine, VadBackend, WhisperMode};
 use crate::model_catalog::{self, ModelHealth};
 
+use super::distro::{install_command, Distro, Package};
 use super::{DisplayServer, OutputChainStatus};
+
+/// `notify-send`.
+const LIBNOTIFY: Package = Package {
+    arch: "libnotify",
+    debian: "libnotify-bin",
+    fedora: "libnotify",
+    suse: "libnotify-tools",
+    other: "libnotify",
+};
+
+/// `pactl` and `parec`, for meeting loopback capture.
+const PULSE_UTILS: Package = Package {
+    arch: "libpulse",
+    debian: "pulseaudio-utils",
+    fedora: "pulseaudio-utils",
+    suse: "pulseaudio-utils",
+    other: "pulseaudio-utils",
+};
+
+/// `libvulkan.so.1`.
+const VULKAN_LOADER: Package = Package {
+    arch: "vulkan-icd-loader",
+    debian: "libvulkan1",
+    fedora: "vulkan-loader",
+    suse: "libvulkan1",
+    other: "the Vulkan loader",
+};
 
 /// How bad a check result is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
@@ -144,29 +172,40 @@ pub fn path_check(id: &'static str, label: &str, path: &Path, exists: bool) -> C
     }
 }
 
+/// A cloud engine's key file that other users can read: the explicit
+/// `api_key_file` or the default key file, whichever the key came from.
+/// `None` for a local engine, a key from the environment or a systemd
+/// credential, a private file, or no key (which [`engine_model_check`]
+/// reports).
+pub fn cloud_key_file_check(config: &Config) -> Option<Check> {
+    const ID: &str = "transcription.api_key_file";
+    let key = config.active_api_key()?.ok()?;
+    let path = key.source.user_file()?;
+    let mode = crate::config::credentials::loose_permissions(path)?;
+    Some(Check::warn(
+        ID,
+        format!(
+            "API key file {} is readable by other users (mode {mode:o})",
+            path.display()
+        ),
+        format!("Run: chmod 600 {}", path.display()),
+    ))
+}
+
 /// Is the configured transcription model on disk and intact?
 ///
 /// `soniox_env_key` says whether `SONIOX_API_KEY` is set, the alternative to
-/// `[soniox] api_key`.
+/// `[soniox] api_key`. The other cloud engines' keys are read here through
+/// the shared resolver, as the engines read them: from the environment, the
+/// section's `api_key_file`, a systemd credential or the default key file.
 pub fn engine_model_check(config: &Config, models_dir: &Path, soniox_env_key: bool) -> Check {
     const ID: &str = "transcription.model";
     let engine = config.engine;
     let name = engine.name();
 
-    let section_missing = match engine {
-        TranscriptionEngine::Whisper => false,
-        TranscriptionEngine::Parakeet => config.parakeet.is_none(),
-        TranscriptionEngine::Moonshine => config.moonshine.is_none(),
-        TranscriptionEngine::SenseVoice => config.sensevoice.is_none(),
-        TranscriptionEngine::Paraformer => config.paraformer.is_none(),
-        TranscriptionEngine::Dolphin => config.dolphin.is_none(),
-        TranscriptionEngine::Omnilingual => config.omnilingual.is_none(),
-        TranscriptionEngine::Cohere => config.cohere.is_none(),
-        TranscriptionEngine::Gguf => config.gguf.is_none(),
-        TranscriptionEngine::OpenVino => config.openvino.is_none(),
-        TranscriptionEngine::Soniox => config.soniox.is_none(),
-    };
-    if section_missing {
+    // A cloud engine on the shared key resolver runs on its defaults, so
+    // its section is never missing.
+    if config.section(engine).is_none() {
         return Check::error(
             ID,
             format!("Engine is '{name}' but the [{name}] config section is missing"),
@@ -190,21 +229,267 @@ pub fn engine_model_check(config: &Config, models_dir: &Path, soniox_env_key: bo
         };
     }
 
-    if engine == TranscriptionEngine::Whisper
-        && config.whisper.effective_mode() == WhisperMode::Remote
-    {
-        return match config.whisper.remote_endpoint {
-            Some(ref endpoint) => Check::ok(ID, format!("Whisper remote mode: {endpoint}")),
-            None => Check::error(
+    if engine == TranscriptionEngine::ElevenLabs {
+        // The check the engine runs at startup: settings and key. Its
+        // endpoints are fixed HTTPS and WSS hosts, one per region.
+        let elevenlabs = config.elevenlabs.clone().unwrap_or_default();
+        return match crate::transcribe::elevenlabs::check_config(&elevenlabs) {
+            Ok(()) => {
+                let source = elevenlabs
+                    .resolve_api_key()
+                    .map(|key| key.source.to_string())
+                    .unwrap_or_default();
+                Check::ok(
+                    ID,
+                    format!(
+                        "ElevenLabs cloud engine ({} region): API key from {source}; audio is \
+                         sent to ElevenLabs",
+                        elevenlabs.region
+                    ),
+                )
+            }
+            Err(error) => Check::error(
                 ID,
-                "Whisper remote mode selected but no endpoint is configured",
-                "Set [whisper] remote_endpoint in config.toml",
+                format!("ElevenLabs engine cannot start: {error}"),
+                "The API key goes in ELEVENLABS_API_KEY, in ~/.config/voxtype/keys/elevenlabs, \
+                 or in a file named by [elevenlabs] api_key_file",
             ),
         };
     }
 
+    if engine == TranscriptionEngine::Deepgram {
+        // The check the engine runs at startup: endpoint, settings and key.
+        let deepgram = config.deepgram.clone().unwrap_or_default();
+        return match crate::transcribe::deepgram::check_config(&deepgram) {
+            Ok(_) => {
+                let source = deepgram
+                    .resolve_api_key()
+                    .map(|key| key.source.to_string())
+                    .unwrap_or_default();
+                Check::ok(
+                    ID,
+                    format!(
+                        "Deepgram cloud engine: API key from {source}; audio is sent to Deepgram"
+                    ),
+                )
+            }
+            Err(error) => Check::error(
+                ID,
+                format!("Deepgram engine cannot start: {error}"),
+                "Fix the [deepgram] setting named above. The API key goes in DEEPGRAM_API_KEY, \
+                 in ~/.config/voxtype/keys/deepgram, or in a file named by [deepgram] api_key_file",
+            ),
+        };
+    }
+
+    if engine == TranscriptionEngine::Xai {
+        // The check the engine runs at startup: endpoint and key.
+        let xai = config.xai.clone().unwrap_or_default();
+        return match crate::transcribe::xai::check_config(&xai) {
+            Ok(()) => {
+                let source = xai
+                    .resolve_api_key()
+                    .map(|key| key.source.to_string())
+                    .unwrap_or_default();
+                Check::ok(
+                    ID,
+                    format!("xAI cloud engine: API key from {source}; audio is sent to xAI"),
+                )
+            }
+            Err(error) => Check::error(
+                ID,
+                format!("xAI engine cannot start: {error}"),
+                "The API key goes in XAI_API_KEY, in ~/.config/voxtype/keys/xai, or in a file \
+                 named by [xai] api_key_file",
+            ),
+        };
+    }
+
+    if engine == TranscriptionEngine::AssemblyAi {
+        // The check the engine runs at startup: endpoint and key.
+        let assemblyai = config.assemblyai.clone().unwrap_or_default();
+        return match crate::transcribe::assemblyai::check_config(&assemblyai) {
+            Ok(()) => {
+                let source = assemblyai
+                    .resolve_api_key()
+                    .map(|key| key.source.to_string())
+                    .unwrap_or_default();
+                Check::ok(
+                    ID,
+                    format!(
+                        "AssemblyAI cloud engine: API key from {source}; audio is sent to AssemblyAI"
+                    ),
+                )
+            }
+            Err(error) => Check::error(
+                ID,
+                format!("AssemblyAI engine cannot start: {error}"),
+                "The API key goes in ASSEMBLYAI_API_KEY, in ~/.config/voxtype/keys/assemblyai, \
+                 or in a file named by [assemblyai] api_key_file",
+            ),
+        };
+    }
+
+    if engine == TranscriptionEngine::VoxtypeCloud {
+        return Check::ok(ID, "Voxtype Cloud engine: no local model needed");
+    }
+
+    if engine == TranscriptionEngine::Whisper
+        && config.whisper.effective_mode() == WhisperMode::Remote
+    {
+        // Building the transcriber checks everything it needs before the
+        // first dictation: the endpoint (or a preset's), a known preset and,
+        // for a preset, an API key. Environment variables are read from
+        // this shell, which may differ from the voxtype service's.
+        let remote = match crate::transcribe::remote::RemoteTranscriber::new(&config.whisper) {
+            Ok(remote) => remote,
+            Err(e) => {
+                return Check::error(
+                    ID,
+                    format!("Whisper remote mode is not ready: {e}"),
+                    "Run `voxtype setup remote --status`, or set [whisper] remote_endpoint",
+                )
+            }
+        };
+        if config.whisper.remote_fallback {
+            // The fallback loads [whisper] model when the server is
+            // unreachable, which is exactly when it can't be downloaded.
+            let local = model_presence_check(
+                ID,
+                "whisper",
+                &config.whisper.model,
+                models_dir,
+                Severity::Warn,
+            );
+            if local.severity != Severity::Ok {
+                return Check::warn(
+                    ID,
+                    format!(
+                        "Whisper remote mode: {}, but the local fallback model '{}' is not ready",
+                        remote.describe(),
+                        config.whisper.model
+                    ),
+                    format!(
+                        "Download it while online: {}",
+                        model_catalog::download_command("whisper", &config.whisper.model)
+                    ),
+                );
+            }
+            return Check::ok(
+                ID,
+                format!(
+                    "Whisper remote mode: {}, falling back to local '{}'",
+                    remote.describe(),
+                    config.whisper.model
+                ),
+            );
+        }
+        return Check::ok(ID, format!("Whisper remote mode: {}", remote.describe()));
+    }
+
     let model = config.model_name();
-    model_presence_check(ID, name, model, models_dir, Severity::Error)
+    let check = model_presence_check(ID, name, model, models_dir, Severity::Error);
+    // Bridged: a model still downloading is expected, and dictation works.
+    if check.severity == Severity::Error && crate::transcribe::bridge::should_bridge(config) {
+        return Check::warn(
+            ID,
+            format!("{name} model '{model}' is not on disk yet; dictation goes to Voxtype Cloud until it is"),
+            check.fix.unwrap_or_default(),
+        );
+    }
+    check
+}
+
+/// What `voxtype doctor` knows about Voxtype Cloud, when the engine or the
+/// download bridge uses it: the device ID (and what it is), the license key
+/// and its permissions, the endpoint, and Opus uploads. Reads files and
+/// PATH only; never contacts the service.
+pub fn voxtype_cloud_checks(config: &Config) -> Vec<Check> {
+    let cloud = config.voxtype_cloud.clone().unwrap_or_default();
+    if config.engine != TranscriptionEngine::VoxtypeCloud && !cloud.bridge {
+        return Vec::new();
+    }
+    let mut checks = Vec::new();
+    match crate::cloud::device::device_id() {
+        Ok(id) => checks.push(Check::ok(
+            "cloud.device_id",
+            format!(
+                "Voxtype Cloud device ID {}...: a one-way hash of /etc/machine-id made only for \
+                 voxtype, with no hostname, user name or hardware serial (`voxtype cloud device-id`)",
+                crate::cloud::device::short(&id)
+            ),
+        )),
+        Err(e) => checks.push(Check::error(
+            "cloud.device_id",
+            e.to_string(),
+            "Run (as root): systemd-machine-id-setup",
+        )),
+    }
+    match crate::cloud::client::CloudClient::new(cloud.endpoint(), cloud.timeout())
+        .and_then(|_| crate::cloud::check_endpoint_allowed(&cloud))
+    {
+        Ok(()) if !crate::cloud::client::is_official_endpoint(cloud.endpoint()) => {
+            checks.push(Check::warn(
+                "cloud.endpoint",
+                format!(
+                    "Your Voxtype Cloud license key is sent to {}, not {} \
+                     (allow_custom_endpoint is on)",
+                    cloud.endpoint(),
+                    crate::config::VOXTYPE_CLOUD_DEFAULT_ENDPOINT
+                ),
+                "Remove [voxtype-cloud] endpoint and allow_custom_endpoint unless you trust that server",
+            ))
+        }
+        Ok(()) => {}
+        Err(e) => checks.push(Check::error(
+            "cloud.endpoint",
+            e.to_string(),
+            "Fix [voxtype-cloud] endpoint, or remove it to use the default service",
+        )),
+    }
+    match cloud.resolve_license_key() {
+        Ok(key) => match key
+            .source
+            .user_file()
+            .map(crate::cloud::store::check_private)
+        {
+            Some(Err(why)) => checks.push(Check::error(
+                "cloud.license_key",
+                why,
+                "Make the key file private to you: chmod 600 <file>",
+            )),
+            _ => checks.push(Check::ok(
+                "cloud.license_key",
+                format!("Voxtype Cloud license key from {}", key.source),
+            )),
+        },
+        Err(crate::config::credentials::KeyError::Missing { .. }) => checks.push(Check::error(
+            "cloud.license_key",
+            "No Voxtype Cloud license key on this computer",
+            "Start the free tier: voxtype cloud trial",
+        )),
+        Err(crate::config::credentials::KeyError::File { path, .. }) if !path.exists() => checks
+            .push(Check::error(
+                "cloud.license_key",
+                format!("No Voxtype Cloud license key at {}", path.display()),
+                "Start the free tier: voxtype cloud trial",
+            )),
+        Err(e) => checks.push(Check::error(
+            "cloud.license_key",
+            e.to_string(),
+            "Fix the key, or start the free tier: voxtype cloud trial",
+        )),
+    }
+    if cloud.upload_format == crate::config::CloudUploadFormat::Opus
+        && crate::cloud::opus::find_ffmpeg().is_none()
+    {
+        checks.push(Check::warn(
+            "cloud.upload",
+            "ffmpeg is not installed, so recordings are uploaded as WAV, about ten times larger than Opus",
+            "Install ffmpeg, or set [voxtype-cloud] upload_format = \"wav\" to silence this",
+        ));
+    }
+    checks
 }
 
 /// One model's presence, shared by the primary and secondary model checks.
@@ -337,16 +622,22 @@ pub fn lard_check(config: &Config, problem: Option<&super::lard::Problem>) -> Op
 }
 
 /// Can the configured output mode deliver text?
-pub fn output_check(status: &OutputChainStatus, config: &Config) -> Check {
+pub fn output_check(status: &OutputChainStatus, config: &Config, distro: Option<Distro>) -> Check {
     const ID: &str = "output.method";
     let primary = super::configured_primary_method(status, &config.output);
 
     let install_hint = match status.display_server {
-        DisplayServer::Wayland => {
-            "Install wtype: sudo pacman -S wtype (or eitype: cargo install eitype)"
+        DisplayServer::Wayland => format!(
+            "Install wtype: {} (or eitype: cargo install eitype)",
+            install_command(distro, &Package::same("wtype"))
+        ),
+        DisplayServer::MacOS => {
+            "Grant Accessibility permission to voxtype in System Settings".to_string()
         }
-        DisplayServer::MacOS => "Grant Accessibility permission to voxtype in System Settings",
-        _ => "Install dotool, or ydotool and start ydotoold: sudo pacman -S ydotool",
+        _ => format!(
+            "Install dotool, or ydotool and start ydotoold: {}",
+            install_command(distro, &Package::same("ydotool"))
+        ),
     };
 
     match primary.as_deref() {
@@ -473,13 +764,17 @@ pub fn input_access_check(hotkey_enabled: bool, total: usize, readable: usize) -
 }
 
 /// Desktop notifications are how the daemon reports problems.
-pub fn notification_check(notify_send: bool, server: Option<bool>) -> Check {
+pub fn notification_check(
+    notify_send: bool,
+    server: Option<bool>,
+    distro: Option<Distro>,
+) -> Check {
     const ID: &str = "notifications";
     if !notify_send {
         return Check::warn(
             ID,
             "notify-send not found: voxtype cannot show desktop notifications, including error alerts",
-            "Install libnotify (Arch: sudo pacman -S libnotify, Debian/Ubuntu: sudo apt install libnotify-bin)",
+            format!("Install libnotify: {}", install_command(distro, &LIBNOTIFY)),
         );
     }
     match server {
@@ -571,7 +866,11 @@ pub fn osd_check(config: &Config, probe: &dyn crate::osd::frontend::OsdProbe) ->
 }
 
 /// Meeting mode captures the loopback with `parec` and finds it with `pactl`.
-pub fn meeting_check(config: &Config, has_tool: impl Fn(&str) -> bool) -> Option<Check> {
+pub fn meeting_check(
+    config: &Config,
+    has_tool: impl Fn(&str) -> bool,
+    distro: Option<Distro>,
+) -> Option<Check> {
     const ID: &str = "meeting.loopback";
     if !config.meeting.enabled {
         return None;
@@ -597,8 +896,11 @@ pub fn meeting_check(config: &Config, has_tool: impl Fn(&str) -> bool) -> Option
                 "Meeting mode: {} not found, so remote participants will not be recorded",
                 missing.join(" and ")
             ),
-            "Install PulseAudio utilities (Arch: sudo pacman -S libpulse, Debian/Ubuntu: sudo apt install pulseaudio-utils), \
-             or set [meeting.audio] loopback_device = \"disabled\"",
+            format!(
+                "Install the PulseAudio utilities ({}), \
+                 or set [meeting.audio] loopback_device = \"disabled\"",
+                install_command(distro, &PULSE_UTILS)
+            ),
         )
     })
 }
@@ -815,6 +1117,7 @@ pub fn gpu_check(
     engine: TranscriptionEngine,
     provider_missing: Option<Vec<String>>,
     vulkan_ok: bool,
+    distro: Option<Distro>,
 ) -> Option<Check> {
     const ID: &str = "gpu.runtime";
     let variant = variant?;
@@ -828,8 +1131,11 @@ pub fn gpu_check(
             Check::error(
                 ID,
                 "GPU (Vulkan) backend selected but libvulkan.so.1 cannot be loaded",
-                "Install the Vulkan loader and your GPU's driver (Arch: sudo pacman -S vulkan-icd-loader, \
-                 Debian/Ubuntu: sudo apt install libvulkan1), or switch to CPU: sudo voxtype setup gpu --disable",
+                format!(
+                    "Install the Vulkan loader and your GPU's driver ({}), \
+                     or switch to CPU: sudo voxtype setup gpu --disable",
+                    install_command(distro, &VULKAN_LOADER)
+                ),
             )
         });
     }
@@ -945,6 +1251,151 @@ pub fn systemd_unit_check(unit: &UnitState, daemon_running: bool) -> Check {
     }
 }
 
+/// The local API (`[api]`): off, listening, or enabled but not answering,
+/// and whether it requires a key. Never shows the key.
+///
+/// `answered` is what `GET /healthz` returned: whether the running daemon
+/// requires a key, or why it did not answer. `None` when not probed. `key`
+/// is what resolving the key from this shell found; the daemon's own
+/// environment can differ, so its answer wins once it is running.
+pub fn api_check(
+    api: &crate::config::ApiConfig,
+    daemon_running: bool,
+    answered: Option<Result<bool, String>>,
+    key: &Result<Option<crate::stt_api::KeySource>, String>,
+) -> Check {
+    const ID: &str = "api.server";
+    const SET_KEY: &str = "Set a key: put one in ~/.config/voxtype/keys/local-api (chmod 600) \
+                           and restart the daemon, or set [api] host = \"127.0.0.1\"";
+    if !api.enabled {
+        return Check::ok(ID, "Local API is off ([api] enabled = false)");
+    }
+    if api.host_ip().is_none() {
+        return Check::error(
+            ID,
+            format!("[api] host = {:?} is not an IP address", api.host),
+            "Set [api] host = \"127.0.0.1\" (or ::1, or an interface address) and restart the daemon",
+        );
+    }
+    let url = format!("{}/v1", api.base_url());
+    let exposed = !api.is_loopback();
+    let auth_note = |auth: bool| {
+        if auth {
+            "bearer key required"
+        } else {
+            "no key required"
+        }
+    };
+    // When the daemon is already running and answering /healthz, its live
+    // auth state wins over a shell-only key lookup error (e.g. when the daemon
+    // uses a systemd credential or env var that this shell does not have).
+    if daemon_running {
+        match answered {
+            Some(Ok(false)) if exposed => {
+                return Check::warn(
+                    ID,
+                    format!(
+                        "Local API listening on {} with NO KEY and reachable from the network: anyone \
+                         who can reach this address can use your model",
+                        url
+                    ),
+                    SET_KEY,
+                );
+            }
+            Some(Ok(auth)) => {
+                return Check::ok(
+                    ID,
+                    format!("Local API listening on {} ({})", url, auth_note(auth)),
+                );
+            }
+            _ => {}
+        }
+    }
+    let key_source = match key {
+        Ok(source) => source,
+        Err(e) => {
+            return Check::error(
+                ID,
+                format!("{}; the local API does not start", e),
+                "Fix the key file, or remove [api] api_key_file to run without a key",
+            )
+        }
+    };
+    match answered {
+        _ if !daemon_running => {
+            let auth = key_source.is_some();
+            let message = format!(
+                "Local API enabled; it listens on {} once the daemon starts ({}{})",
+                url,
+                auth_note(auth),
+                key_source
+                    .as_ref()
+                    .map(|source| format!(", from {}", source))
+                    .unwrap_or_default()
+            );
+            if exposed && !auth {
+                Check::warn(
+                    ID,
+                    format!("{message}. It will be open to the network"),
+                    SET_KEY,
+                )
+            } else {
+                Check::ok(ID, message)
+            }
+        }
+        Some(Err(e)) => Check::error(
+            ID,
+            format!("Local API is enabled but nothing answers at {}: {}", url, e),
+            "See why: journalctl --user -u voxtype | grep 'Local API'. If another program \
+             holds the port, set [api] port and restart the daemon",
+        ),
+        None => Check::warn(
+            ID,
+            format!("Local API enabled at {} but was not checked", url),
+            "Run voxtype doctor again while the daemon is running",
+        ),
+        Some(Ok(_)) => unreachable!("handled above when daemon_running is true"),
+    }
+}
+
+/// A key file other users can read.
+pub fn api_key_permissions_check(path: &Path, loose_mode: Option<u32>) -> Option<Check> {
+    let mode = loose_mode?;
+    Some(Check::warn(
+        "api.key_file",
+        format!(
+            "Local API key file {} is readable by other users (mode {:o})",
+            path.display(),
+            mode
+        ),
+        format!("Run: chmod 600 {}", path.display()),
+    ))
+}
+
+/// `GET /healthz` on the configured API address, answered with
+/// `{"status":"ok"}` within two seconds. Returns whether the daemon
+/// requires a key.
+fn probe_api(api: &crate::config::ApiConfig) -> Result<bool, String> {
+    let agent = ureq::AgentBuilder::new()
+        .timeout(std::time::Duration::from_secs(2))
+        .build();
+    let response = agent
+        .get(&format!("{}/healthz", api.base_url()))
+        .call()
+        .map_err(|e| match e {
+            ureq::Error::Status(code, _) => format!("HTTP {}", code),
+            ureq::Error::Transport(t) => t.to_string(),
+        })?;
+    let body: serde_json::Value = response
+        .into_json()
+        .map_err(|_| "the answer was not voxtype's".to_string())?;
+    if body["status"] == "ok" {
+        Ok(body["auth"].as_bool().unwrap_or(false))
+    } else {
+        Err("the answer was not voxtype's".into())
+    }
+}
+
 /// Turn a configured engine the running binary can't serve into a check.
 pub fn variant_check(mismatch: Option<&super::variant_check::VariantMismatch>) -> Check {
     const ID: &str = "binary.variant";
@@ -1037,6 +1488,7 @@ fn env_set(key: &str) -> bool {
 /// Run the checks for `scope`. `config_path` is the `--config` file, if one
 /// was given, so the config-file check looks at the file actually in use.
 pub async fn run(config: &Config, config_path: Option<&Path>, scope: Scope) -> Report {
+    let distro = Distro::current();
     let mut checks = Vec::new();
     let models_dir = Config::models_dir();
     let linux = cfg!(target_os = "linux");
@@ -1098,6 +1550,7 @@ pub async fn run(config: &Config, config_path: Option<&Path>, scope: Scope) -> R
                 config.engine,
                 provider_missing,
                 vulkan_ok,
+                distro,
             ));
         }
     }
@@ -1107,7 +1560,9 @@ pub async fn run(config: &Config, config_path: Option<&Path>, scope: Scope) -> R
         &models_dir,
         env_set("SONIOX_API_KEY"),
     ));
+    checks.extend(cloud_key_file_check(config));
     checks.extend(secondary_model_check(config, &models_dir));
+    checks.extend(voxtype_cloud_checks(config));
     checks.extend(vad_check(config, &models_dir));
     checks.extend(lard_check(config, super::lard::problem(config).as_ref()));
     checks.extend(whisper_cli_check(
@@ -1170,7 +1625,7 @@ pub async fn run(config: &Config, config_path: Option<&Path>, scope: Scope) -> R
             Scope::Full => super::detect_output_chain().await,
             Scope::Startup => super::detect_output_chain_quick(),
         };
-        checks.push(output_check(&status, config));
+        checks.push(output_check(&status, config, distro));
     }
 
     // At startup the evdev listener reports its own failure (and exits), so
@@ -1183,12 +1638,12 @@ pub async fn run(config: &Config, config_path: Option<&Path>, scope: Scope) -> R
             .then(|| command_stdout("busctl", &["--user", "list", "--no-legend", "--no-pager"]))
             .flatten()
             .map(|s| parse_busctl_has_notifications(&s));
-        checks.push(notification_check(on_path("notify-send"), server));
+        checks.push(notification_check(on_path("notify-send"), server, distro));
     }
 
     checks.extend(osd_check(config, &crate::osd::frontend::SystemProbe));
     if linux {
-        checks.extend(meeting_check(config, on_path));
+        checks.extend(meeting_check(config, on_path, distro));
     }
     if scope == Scope::Full && linux {
         let config = config.clone();
@@ -1203,6 +1658,32 @@ pub async fn run(config: &Config, config_path: Option<&Path>, scope: Scope) -> R
             unit,
             crate::daemon_status::is_daemon_running(),
         ));
+    }
+
+    if scope == Scope::Full {
+        let running = crate::daemon_status::is_daemon_running();
+        let api = config.api.clone();
+        let answered = if api.enabled && running && api.host_ip().is_some() {
+            tokio::task::spawn_blocking(move || probe_api(&api))
+                .await
+                .ok()
+        } else {
+            None
+        };
+        let key = if config.api.enabled {
+            crate::stt_api::key::resolve(config.api.api_key_file.as_deref())
+                .map(|key| key.map(|key| key.source))
+                .map_err(|e| e.to_string())
+        } else {
+            Ok(None)
+        };
+        checks.push(api_check(&config.api, running, answered, &key));
+        if let Ok(Some(path)) = key.as_ref().map(|s| s.as_ref().and_then(|s| s.user_file())) {
+            checks.extend(api_key_permissions_check(
+                path,
+                crate::stt_api::key::loose_permissions(path),
+            ));
+        }
     }
 
     if scope == Scope::Full {
@@ -1232,6 +1713,7 @@ fn heading(id: &str) -> &'static str {
         "meeting" => "Meeting mode",
         "omarchy" => "Omarchy local AI",
         "service" => "Service",
+        "api" => "Local API",
         "agents" => "Coding agents",
         _ => "Other",
     }
@@ -1441,6 +1923,72 @@ mod tests {
     }
 
     #[test]
+    fn api_check_reports_each_state() {
+        use crate::config::ApiConfig;
+        use crate::stt_api::KeySource;
+        let no_key: Result<Option<KeySource>, String> = Ok(None);
+        let keyed: Result<Option<KeySource>, String> =
+            Ok(Some(KeySource::Env("VOXTYPE_LOCAL_API_KEY")));
+        let mut api = ApiConfig::default();
+        let check = api_check(&api, true, None, &no_key);
+        assert_eq!(check.severity, Severity::Ok);
+        assert!(check.message.contains("off"));
+
+        api.enabled = true;
+        let check = api_check(&api, false, None, &keyed);
+        assert_eq!(check.severity, Severity::Ok);
+        assert!(check.message.contains("once the daemon starts"));
+        assert!(check
+            .message
+            .contains("bearer key required, from environment variable"));
+
+        let check = api_check(&api, true, Some(Ok(false)), &no_key);
+        assert_eq!(check.severity, Severity::Ok);
+        assert!(check
+            .message
+            .contains("http://127.0.0.1:8573/v1 (no key required)"));
+        let check = api_check(&api, true, Some(Ok(true)), &no_key);
+        assert!(check.message.contains("(bearer key required)"));
+
+        let check = api_check(&api, true, Some(Err("connection refused".into())), &no_key);
+        assert_eq!(check.severity, Severity::Error);
+        assert!(check.message.contains("connection refused"));
+        assert!(check.fix.is_some());
+
+        let broken: Result<Option<KeySource>, String> =
+            Err("local API key file /k cannot be read: not found".into());
+        let check = api_check(&api, true, None, &broken);
+        assert_eq!(check.severity, Severity::Error);
+        assert!(check.message.contains("does not start"));
+        // When the daemon is already running and answering /healthz, its live
+        // state wins over a shell-only key error (e.g. systemd credential).
+        let check = api_check(&api, true, Some(Ok(true)), &broken);
+        assert_eq!(check.severity, Severity::Ok);
+        assert!(check.message.contains("bearer key required"));
+
+        api.host = "0.0.0.0".into();
+        let check = api_check(&api, true, Some(Ok(false)), &no_key);
+        assert_eq!(check.severity, Severity::Warn);
+        assert!(check.message.contains("NO KEY"));
+        let check = api_check(&api, false, None, &no_key);
+        assert_eq!(check.severity, Severity::Warn);
+        let check = api_check(&api, true, Some(Ok(true)), &keyed);
+        assert_eq!(check.severity, Severity::Ok);
+
+        api.host = "voxtype.lan".into();
+        assert_eq!(
+            api_check(&api, true, None, &no_key).severity,
+            Severity::Error
+        );
+        assert_eq!(heading("api.server"), "Local API");
+
+        assert!(api_key_permissions_check(Path::new("/k"), None).is_none());
+        let check = api_key_permissions_check(Path::new("/k"), Some(0o644)).unwrap();
+        assert_eq!(check.severity, Severity::Warn);
+        assert!(check.fix.unwrap().contains("chmod 600 /k"));
+    }
+
+    #[test]
     fn severity_orders_ok_warn_error() {
         assert!(Severity::Ok < Severity::Warn && Severity::Warn < Severity::Error);
     }
@@ -1510,11 +2058,405 @@ mod tests {
         );
     }
 
+    /// The doctor decides about Deepgram as the engine does at startup: a
+    /// missing table is the defaults, a blank key is no key, a key that
+    /// cannot be a header or a plain-HTTP endpoint is refused, the default
+    /// key file answers without a setting, and either environment variable
+    /// counts. Runs alone: it reads the environment.
+    #[test]
+    fn deepgram_key_check_matches_the_transcriber() {
+        let test = "setup::doctor::tests::deepgram_key_check_matches_the_transcriber";
+        // No key from the machine running the tests: no variables, no
+        // systemd credential, and an empty config home for the default file.
+        let config_home = tempfile::tempdir().unwrap();
+        if !crate::test_support::own_process(test, |command| {
+            for var in crate::config::DEEPGRAM_API_KEY_ENV_VARS {
+                command.env_remove(var);
+            }
+            command
+                .env_remove("CREDENTIALS_DIRECTORY")
+                .env("XDG_CONFIG_HOME", config_home.path());
+        }) {
+            return;
+        }
+        let dir = Path::new("/nonexistent");
+        let severity = |deepgram: Option<crate::config::DeepgramConfig>| {
+            let config = Config {
+                engine: TranscriptionEngine::Deepgram,
+                deepgram,
+                ..Default::default()
+            };
+            engine_model_check(&config, dir, false).severity
+        };
+        let keys = tempfile::tempdir().unwrap();
+        let with_key = |key: &str| {
+            let path = keys.path().join(format!("key-{}", key.len()));
+            std::fs::write(&path, key).unwrap();
+            crate::config::DeepgramConfig {
+                api_key_file: Some(path.display().to_string()),
+                ..Default::default()
+            }
+        };
+        assert_eq!(severity(None), Severity::Error);
+        assert_eq!(severity(Some(with_key(" "))), Severity::Error);
+        assert_eq!(severity(Some(with_key("key"))), Severity::Ok);
+        // A trailing `\r` is trimmed, as the engine trims it; a quote is not.
+        assert_eq!(severity(Some(with_key("abc\r"))), Severity::Ok);
+        assert_eq!(
+            severity(Some(with_key("\u{201c}abc\u{201d}"))),
+            Severity::Error
+        );
+        let insecure = crate::config::DeepgramConfig {
+            endpoint: "http://example.com/v1/listen".into(),
+            ..with_key("key")
+        };
+        assert_eq!(severity(Some(insecure)), Severity::Error);
+
+        // XDG_CONFIG_HOME is the parent process's config home, not this
+        // process's own `config_home`.
+        let default_file = std::path::PathBuf::from(std::env::var("XDG_CONFIG_HOME").unwrap())
+            .join("voxtype/keys/deepgram");
+        std::fs::create_dir_all(default_file.parent().unwrap()).unwrap();
+        std::fs::write(&default_file, "default-key").unwrap();
+        assert_eq!(severity(None), Severity::Ok);
+        std::fs::remove_file(&default_file).unwrap();
+
+        std::env::set_var("DEEPGRAM_API_KEY", "key");
+        assert_eq!(severity(None), Severity::Ok);
+    }
+
+    /// A key file others can read gets a warning with the chmod to run,
+    /// whether it is the configured file or the default one; a private
+    /// file, a key from the environment and a local engine get nothing.
+    /// Runs alone: it reads the environment.
+    #[test]
+    fn a_shared_key_file_is_flagged() {
+        use std::os::unix::fs::PermissionsExt;
+        let test = "setup::doctor::tests::a_shared_key_file_is_flagged";
+        let config_home = tempfile::tempdir().unwrap();
+        if !crate::test_support::own_process(test, |command| {
+            for var in crate::config::DEEPGRAM_API_KEY_ENV_VARS {
+                command.env_remove(var);
+            }
+            command
+                .env_remove("CREDENTIALS_DIRECTORY")
+                .env("XDG_CONFIG_HOME", config_home.path());
+        }) {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("deepgram-key");
+        std::fs::write(&path, "key").unwrap();
+        let config = |file: Option<String>| Config {
+            engine: TranscriptionEngine::Deepgram,
+            deepgram: Some(crate::config::DeepgramConfig {
+                api_key_file: file,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let with_file = config(Some(path.display().to_string()));
+
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let check = cloud_key_file_check(&with_file).expect("a shared file is flagged");
+        assert_eq!(check.severity, Severity::Warn);
+        assert!(check
+            .fix
+            .as_deref()
+            .unwrap_or_default()
+            .contains("chmod 600"));
+
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        assert!(cloud_key_file_check(&with_file).is_none());
+        assert!(cloud_key_file_check(&config(None)).is_none());
+        let local = Config {
+            engine: TranscriptionEngine::Whisper,
+            ..with_file.clone()
+        };
+        assert!(cloud_key_file_check(&local).is_none());
+
+        // XDG_CONFIG_HOME is the parent process's config home, not this
+        // process's own `config_home`.
+        let default_file = std::path::PathBuf::from(std::env::var("XDG_CONFIG_HOME").unwrap())
+            .join("voxtype/keys/deepgram");
+        std::fs::create_dir_all(default_file.parent().unwrap()).unwrap();
+        std::fs::write(&default_file, "default-key").unwrap();
+        std::fs::set_permissions(&default_file, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(cloud_key_file_check(&config(None)).is_some());
+
+        // The environment wins over both files, so neither is read.
+        std::env::set_var("DEEPGRAM_API_KEY", "env-key");
+        assert!(cloud_key_file_check(&config(None)).is_none());
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(cloud_key_file_check(&with_file).is_none());
+    }
+
+    /// The doctor decides about xAI as the engine does at startup: no key
+    /// is an error, a key file is reported by path, a plain-HTTP endpoint
+    /// off this machine is refused, and a shared key file gets a warning.
+    #[test]
+    fn xai_checks_match_the_transcriber() {
+        use std::os::unix::fs::PermissionsExt;
+        let test = "setup::doctor::tests::xai_checks_match_the_transcriber";
+        // No key from the machine running the tests: no variables, no
+        // systemd credential, and an empty config home for the default file.
+        let config_home = tempfile::tempdir().unwrap();
+        if !crate::test_support::own_process(test, |command| {
+            for var in crate::config::XAI_API_KEY_ENV_VARS {
+                command.env_remove(var);
+            }
+            command
+                .env_remove("CREDENTIALS_DIRECTORY")
+                .env("XDG_CONFIG_HOME", config_home.path());
+        }) {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let key = dir.path().join("xai.key");
+        std::fs::write(&key, "xai-key\n").unwrap();
+        std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let config = |xai: Option<crate::config::XaiConfig>| Config {
+            engine: TranscriptionEngine::Xai,
+            xai,
+            ..Default::default()
+        };
+        let with_file = crate::config::XaiConfig {
+            api_key_file: Some(key.display().to_string()),
+            ..Default::default()
+        };
+        let models = Path::new("/nonexistent");
+
+        assert_eq!(
+            engine_model_check(&config(None), models, false).severity,
+            Severity::Error
+        );
+        let ok = engine_model_check(&config(Some(with_file.clone())), models, false);
+        assert_eq!(ok.severity, Severity::Ok);
+        assert!(ok.message.contains("xai.key"), "{}", ok.message);
+        assert!(!ok.message.contains("xai-key"), "{}", ok.message);
+        let insecure = crate::config::XaiConfig {
+            endpoint: Some("http://example.com/v1/stt".into()),
+            ..with_file.clone()
+        };
+        assert_eq!(
+            engine_model_check(&config(Some(insecure)), models, false).severity,
+            Severity::Error
+        );
+
+        assert!(cloud_key_file_check(&config(Some(with_file.clone()))).is_none());
+        std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o640)).unwrap();
+        let warn = cloud_key_file_check(&config(Some(with_file))).expect("shared file");
+        assert_eq!(warn.severity, Severity::Warn);
+        assert!(warn
+            .fix
+            .as_deref()
+            .unwrap_or_default()
+            .contains("chmod 600"));
+
+        // The default key file answers without any setting, and gets the
+        // same permission check.
+        let keys = std::path::PathBuf::from(std::env::var("XDG_CONFIG_HOME").unwrap())
+            .join("voxtype/keys");
+        std::fs::create_dir_all(&keys).unwrap();
+        std::fs::write(keys.join("xai"), "default-key").unwrap();
+        std::fs::set_permissions(keys.join("xai"), std::fs::Permissions::from_mode(0o644)).unwrap();
+        let ok = engine_model_check(&config(None), models, false);
+        assert_eq!(ok.severity, Severity::Ok, "{}", ok.message);
+        assert!(ok.message.contains("default key file"), "{}", ok.message);
+        assert!(cloud_key_file_check(&config(None)).is_some());
+
+        std::env::set_var("XAI_API_KEY", "env-key");
+        let ok = engine_model_check(&config(None), models, false);
+        assert_eq!(ok.severity, Severity::Ok);
+        assert!(ok.message.contains("XAI_API_KEY"), "{}", ok.message);
+        assert!(cloud_key_file_check(&config(None)).is_none());
+    }
+
+    /// The doctor decides about ElevenLabs as the engine does at startup,
+    /// reports where the key came from without the key, warns about a key
+    /// file others can read, and runs on the defaults without a table.
+    #[test]
+    fn elevenlabs_checks_match_the_transcriber() {
+        use std::os::unix::fs::PermissionsExt;
+        let test = "setup::doctor::tests::elevenlabs_checks_match_the_transcriber";
+        let config_home = tempfile::tempdir().unwrap();
+        if !crate::test_support::own_process(test, |command| {
+            for var in crate::config::ELEVENLABS_API_KEY_ENV_VARS {
+                command.env_remove(var);
+            }
+            command
+                .env_remove("CREDENTIALS_DIRECTORY")
+                .env("XDG_CONFIG_HOME", config_home.path());
+        }) {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let key = dir.path().join("elevenlabs.key");
+        std::fs::write(&key, "xi-key\n").unwrap();
+        std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let config = |elevenlabs: Option<crate::config::ElevenLabsConfig>| Config {
+            engine: TranscriptionEngine::ElevenLabs,
+            elevenlabs,
+            ..Default::default()
+        };
+        let with_file = crate::config::ElevenLabsConfig {
+            api_key_file: Some(key.display().to_string()),
+            region: crate::config::ElevenLabsRegion::Eu,
+            ..Default::default()
+        };
+        let models = Path::new("/nonexistent");
+
+        let missing = engine_model_check(&config(None), models, false);
+        assert_eq!(missing.severity, Severity::Error);
+        assert!(
+            missing.message.contains("ELEVENLABS_API_KEY"),
+            "{}",
+            missing.message
+        );
+        let ok = engine_model_check(&config(Some(with_file.clone())), models, false);
+        assert_eq!(ok.severity, Severity::Ok, "{}", ok.message);
+        assert!(ok.message.contains("elevenlabs.key"), "{}", ok.message);
+        assert!(ok.message.contains("eu region"), "{}", ok.message);
+        assert!(!ok.message.contains("xi-key"), "{}", ok.message);
+        assert!(cloud_key_file_check(&config(Some(with_file.clone()))).is_none());
+
+        std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let loose = cloud_key_file_check(&config(Some(with_file))).unwrap();
+        assert!(loose
+            .fix
+            .as_deref()
+            .unwrap_or_default()
+            .contains("chmod 600"));
+
+        // The default key file answers without a table.
+        let keys = std::path::PathBuf::from(std::env::var("XDG_CONFIG_HOME").unwrap())
+            .join("voxtype/keys");
+        std::fs::create_dir_all(&keys).unwrap();
+        std::fs::write(keys.join("elevenlabs"), "default-key").unwrap();
+        let ok = engine_model_check(&config(None), models, false);
+        assert_eq!(ok.severity, Severity::Ok, "{}", ok.message);
+        assert!(ok.message.contains("default key file"), "{}", ok.message);
+
+        std::env::set_var("ELEVENLABS_API_KEY", "env-key");
+        let ok = engine_model_check(&config(None), models, false);
+        assert!(ok.message.contains("ELEVENLABS_API_KEY"), "{}", ok.message);
+        assert!(!ok.message.contains("env-key"), "{}", ok.message);
+    }
+
+    /// The doctor decides about AssemblyAI as the engine does at startup,
+    /// reports where the key came from without the key, and warns about a
+    /// key file others can read.
+    #[test]
+    fn assemblyai_checks_match_the_transcriber() {
+        use std::os::unix::fs::PermissionsExt;
+        let test = "setup::doctor::tests::assemblyai_checks_match_the_transcriber";
+        // No key from the machine running the tests: no variables, no
+        // systemd credential, and an empty config home for the default file.
+        let config_home = tempfile::tempdir().unwrap();
+        if !crate::test_support::own_process(test, |command| {
+            for var in crate::config::ASSEMBLYAI_API_KEY_ENV_VARS {
+                command.env_remove(var);
+            }
+            command
+                .env_remove("CREDENTIALS_DIRECTORY")
+                .env("XDG_CONFIG_HOME", config_home.path());
+        }) {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let key = dir.path().join("assemblyai.key");
+        std::fs::write(&key, "aai-key\n").unwrap();
+        std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let config = |assemblyai: Option<crate::config::AssemblyAiConfig>| Config {
+            engine: TranscriptionEngine::AssemblyAi,
+            assemblyai,
+            ..Default::default()
+        };
+        let with_file = crate::config::AssemblyAiConfig {
+            api_key_file: Some(key.display().to_string()),
+            ..Default::default()
+        };
+        let models = Path::new("/nonexistent");
+
+        let missing = engine_model_check(&config(None), models, false);
+        assert_eq!(missing.severity, Severity::Error);
+        let ok = engine_model_check(&config(Some(with_file.clone())), models, false);
+        assert_eq!(ok.severity, Severity::Ok);
+        assert!(ok.message.contains("assemblyai.key"), "{}", ok.message);
+        assert!(!ok.message.contains("aai-key"), "{}", ok.message);
+        let insecure = crate::config::AssemblyAiConfig {
+            endpoint: "http://example.com/v1/transcribe".into(),
+            ..with_file.clone()
+        };
+        let refused = engine_model_check(&config(Some(insecure)), models, false);
+        assert_eq!(refused.severity, Severity::Error);
+
+        assert!(cloud_key_file_check(&config(Some(with_file.clone()))).is_none());
+        std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o604)).unwrap();
+        let warn = cloud_key_file_check(&config(Some(with_file))).expect("shared file");
+        assert_eq!(warn.severity, Severity::Warn);
+
+        // The default key file answers without any setting.
+        let keys = std::path::PathBuf::from(std::env::var("XDG_CONFIG_HOME").unwrap())
+            .join("voxtype/keys");
+        std::fs::create_dir_all(&keys).unwrap();
+        std::fs::write(keys.join("assemblyai"), "default-key").unwrap();
+        let ok = engine_model_check(&config(None), models, false);
+        assert_eq!(ok.severity, Severity::Ok);
+        assert!(ok.message.contains("default key file"), "{}", ok.message);
+
+        std::env::set_var("ASSEMBLYAI_API_KEY", "env-key");
+        let ok = engine_model_check(&config(None), models, false);
+        assert_eq!(ok.severity, Severity::Ok);
+        assert!(ok.message.contains("ASSEMBLYAI_API_KEY"), "{}", ok.message);
+    }
+
     #[test]
     fn whisper_remote_needs_no_model() {
         let mut config = Config::default();
         config.whisper.mode = Some(WhisperMode::Remote);
         config.whisper.remote_endpoint = Some("http://localhost:8080".into());
+        assert_eq!(
+            engine_model_check(&config, Path::new("/nonexistent"), false).severity,
+            Severity::Ok
+        );
+    }
+
+    #[test]
+    fn whisper_remote_fallback_warns_when_the_local_model_is_missing() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = Config::default();
+        config.whisper.mode = Some(WhisperMode::Remote);
+        config.whisper.remote_endpoint = Some("http://localhost:8080".into());
+        config.whisper.remote_fallback = true;
+        let check = engine_model_check(&config, dir.path(), false);
+        assert_eq!(check.severity, Severity::Warn);
+        config.whisper.remote_fallback = false;
+        assert_eq!(
+            engine_model_check(&config, dir.path(), false).severity,
+            Severity::Ok
+        );
+    }
+
+    #[test]
+    fn whisper_remote_without_endpoint_or_preset_is_an_error() {
+        let mut config = Config::default();
+        config.whisper.mode = Some(WhisperMode::Remote);
+        assert_eq!(
+            engine_model_check(&config, Path::new("/nonexistent"), false).severity,
+            Severity::Error
+        );
+    }
+
+    #[test]
+    fn whisper_remote_preset_with_a_key_file_is_ok() {
+        let dir = tempfile::tempdir().unwrap();
+        let key = dir.path().join("key");
+        std::fs::write(&key, "k").unwrap();
+        let mut config = Config::default();
+        config.whisper.mode = Some(WhisperMode::Remote);
+        config.whisper.remote_provider = Some("groq".into());
+        config.whisper.remote_api_key_file = Some(key.display().to_string());
         assert_eq!(
             engine_model_check(&config, Path::new("/nonexistent"), false).severity,
             Severity::Ok
@@ -1737,7 +2679,7 @@ mod tests {
     #[test]
     fn output_check_errors_when_nothing_can_type() {
         let config = Config::default();
-        let check = output_check(&chain(DisplayServer::Wayland, &[]), &config);
+        let check = output_check(&chain(DisplayServer::Wayland, &[]), &config, None);
         assert_eq!(check.severity, Severity::Error);
         assert!(check.fix.unwrap().contains("wtype"));
     }
@@ -1745,14 +2687,14 @@ mod tests {
     #[test]
     fn output_check_warns_on_clipboard_only() {
         let config = Config::default();
-        let check = output_check(&chain(DisplayServer::Wayland, &["wl-copy"]), &config);
+        let check = output_check(&chain(DisplayServer::Wayland, &["wl-copy"]), &config, None);
         assert_eq!(check.severity, Severity::Warn);
     }
 
     #[test]
     fn output_check_ok_with_wtype() {
         let config = Config::default();
-        let check = output_check(&chain(DisplayServer::Wayland, &["wtype"]), &config);
+        let check = output_check(&chain(DisplayServer::Wayland, &["wtype"]), &config, None);
         assert_eq!(check.severity, Severity::Ok);
         assert!(check.message.contains("wtype"));
     }
@@ -1807,13 +2749,19 @@ mod tests {
 
     #[test]
     fn notification_checks() {
-        assert_eq!(notification_check(false, None).severity, Severity::Warn);
         assert_eq!(
-            notification_check(true, Some(false)).severity,
+            notification_check(false, None, None).severity,
             Severity::Warn
         );
-        assert_eq!(notification_check(true, Some(true)).severity, Severity::Ok);
-        assert_eq!(notification_check(true, None).severity, Severity::Ok);
+        assert_eq!(
+            notification_check(true, Some(false), None).severity,
+            Severity::Warn
+        );
+        assert_eq!(
+            notification_check(true, Some(true), None).severity,
+            Severity::Ok
+        );
+        assert_eq!(notification_check(true, None, None).severity, Severity::Ok);
     }
 
     #[test]
@@ -1937,19 +2885,19 @@ mod tests {
     #[test]
     fn meeting_check_needs_pulse_tools_for_loopback() {
         let mut config = Config::default();
-        assert!(meeting_check(&config, |_| false).is_none());
+        assert!(meeting_check(&config, |_| false, None).is_none());
         config.meeting.enabled = true;
         config.meeting.audio.loopback_device = "auto".into();
-        let check = meeting_check(&config, |t| t == "parec").unwrap();
+        let check = meeting_check(&config, |t| t == "parec", None).unwrap();
         assert_eq!(check.severity, Severity::Warn);
         assert!(check.message.contains("pactl"));
         assert_eq!(
-            meeting_check(&config, |_| true).unwrap().severity,
+            meeting_check(&config, |_| true, None).unwrap().severity,
             Severity::Ok
         );
         config.meeting.audio.loopback_device = "disabled".into();
         assert_eq!(
-            meeting_check(&config, |_| false).unwrap().severity,
+            meeting_check(&config, |_| false, None).unwrap().severity,
             Severity::Ok
         );
     }
@@ -1984,24 +2932,86 @@ mod tests {
     }
 
     #[test]
+    fn install_fixes_name_this_distros_package_manager() {
+        let config = Config::default();
+        let fedora = Some(Distro::Fedora);
+
+        let fix = |check: Check| check.fix.unwrap();
+        let x11 = fix(output_check(
+            &chain(DisplayServer::X11, &[]),
+            &config,
+            fedora,
+        ));
+        assert!(x11.contains("sudo dnf install ydotool"), "{x11}");
+        assert!(!x11.contains("pacman"), "{x11}");
+        let wayland = fix(output_check(
+            &chain(DisplayServer::Wayland, &[]),
+            &config,
+            fedora,
+        ));
+        assert!(wayland.contains("sudo dnf install wtype"), "{wayland}");
+
+        let notify = fix(notification_check(false, None, Some(Distro::Debian)));
+        assert!(
+            notify.contains("sudo apt install libnotify-bin"),
+            "{notify}"
+        );
+
+        let mut meeting = Config::default();
+        meeting.meeting.enabled = true;
+        meeting.meeting.audio.loopback_device = "auto".into();
+        let pulse = fix(meeting_check(&meeting, |_| false, fedora).unwrap());
+        assert!(
+            pulse.contains("sudo dnf install pulseaudio-utils"),
+            "{pulse}"
+        );
+
+        let vulkan = fix(gpu_check(
+            Some("voxtype-vulkan"),
+            TranscriptionEngine::Whisper,
+            None,
+            false,
+            fedora,
+        )
+        .unwrap());
+        assert!(
+            vulkan.contains("sudo dnf install vulkan-loader"),
+            "{vulkan}"
+        );
+    }
+
+    #[test]
+    fn install_fixes_stay_neutral_on_an_unknown_distro() {
+        let check = output_check(&chain(DisplayServer::X11, &[]), &Config::default(), None);
+        let fix = check.fix.unwrap();
+        assert!(
+            fix.contains("install ydotool with your package manager"),
+            "{fix}"
+        );
+        assert!(!fix.contains("sudo"), "{fix}");
+    }
+
+    #[test]
     fn gpu_check_reports_missing_provider_libs() {
         let check = gpu_check(
             Some("voxtype-onnx-migraphx"),
             TranscriptionEngine::Parakeet,
             Some(vec!["libmigraphx_c.so.3".into()]),
             false,
+            None,
         )
         .unwrap();
         assert_eq!(check.severity, Severity::Error);
         assert!(check.fix.unwrap().contains("migraphx"));
 
-        assert!(gpu_check(None, TranscriptionEngine::Whisper, None, false).is_none());
+        assert!(gpu_check(None, TranscriptionEngine::Whisper, None, false, None).is_none());
         assert_eq!(
             gpu_check(
                 Some("voxtype-vulkan"),
                 TranscriptionEngine::Whisper,
                 None,
-                false
+                false,
+                None
             )
             .unwrap()
             .severity,
@@ -2012,7 +3022,8 @@ mod tests {
                 Some("voxtype-vulkan"),
                 TranscriptionEngine::Whisper,
                 None,
-                true
+                true,
+                None
             )
             .unwrap()
             .severity,
@@ -2023,7 +3034,8 @@ mod tests {
             Some("voxtype-avx2"),
             TranscriptionEngine::Whisper,
             None,
-            true
+            true,
+            None
         )
         .is_none());
     }
@@ -2249,5 +3261,124 @@ mod tests {
         let ok = gguf_backend_check(None, "cohere", || unreachable!());
         assert_eq!(ok.severity, Severity::Ok);
         assert!(ok.message.contains("cohere.gguf_backend"));
+    }
+
+    #[test]
+    fn the_cloud_engine_needs_no_local_model() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = Config {
+            engine: TranscriptionEngine::VoxtypeCloud,
+            voxtype_cloud: Some(crate::config::VoxtypeCloudConfig::default()),
+            ..Config::default()
+        };
+        assert_eq!(
+            engine_model_check(&config, dir.path(), false).severity,
+            Severity::Ok
+        );
+    }
+
+    #[test]
+    fn a_bridged_missing_model_is_a_warning_not_an_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = Config::default();
+        config.set_model_for(
+            TranscriptionEngine::Whisper,
+            &dir.path().join("absent.bin").display().to_string(),
+        );
+        assert_eq!(
+            engine_model_check(&config, dir.path(), false).severity,
+            Severity::Error
+        );
+        config.voxtype_cloud = Some(crate::config::VoxtypeCloudConfig {
+            bridge: true,
+            ..Default::default()
+        });
+        let check = engine_model_check(&config, dir.path(), false);
+        assert_eq!(check.severity, Severity::Warn);
+        assert!(check.message.contains("Voxtype Cloud"), "{}", check.message);
+    }
+
+    #[test]
+    fn cloud_checks_refuse_an_endpoint_that_was_not_allowed() {
+        let config = |endpoint: Option<&str>, allow: bool| Config {
+            engine: TranscriptionEngine::VoxtypeCloud,
+            voxtype_cloud: Some(crate::config::VoxtypeCloudConfig {
+                endpoint: endpoint.map(str::to_string),
+                allow_custom_endpoint: allow,
+                ..Default::default()
+            }),
+            ..Config::default()
+        };
+        let endpoint = |c: &Config| {
+            voxtype_cloud_checks(c)
+                .into_iter()
+                .find(|check| check.id == "cloud.endpoint")
+        };
+        assert!(
+            endpoint(&config(None, false)).is_none(),
+            "the default is fine"
+        );
+        let refused = endpoint(&config(Some("https://cloud.example"), false)).unwrap();
+        assert_eq!(refused.severity, Severity::Error);
+        assert!(
+            refused.message.contains("allow_custom_endpoint"),
+            "{}",
+            refused.message
+        );
+        let allowed = endpoint(&config(Some("https://cloud.example"), true)).unwrap();
+        assert_eq!(allowed.severity, Severity::Warn);
+        assert!(
+            allowed.message.contains("cloud.example"),
+            "{}",
+            allowed.message
+        );
+    }
+
+    #[test]
+    fn cloud_checks_explain_the_device_id_and_the_key() {
+        use std::os::unix::fs::PermissionsExt;
+        assert!(
+            voxtype_cloud_checks(&Config::default()).is_empty(),
+            "silent unless the cloud is used"
+        );
+
+        let dir = tempfile::tempdir().unwrap();
+        let key = dir.path().join("key");
+        let config = Config {
+            engine: TranscriptionEngine::VoxtypeCloud,
+            voxtype_cloud: Some(crate::config::VoxtypeCloudConfig {
+                license_key_file: Some(key.display().to_string()),
+                ..Default::default()
+            }),
+            ..Config::default()
+        };
+        let find =
+            |checks: &[Check], id: &str| checks.iter().find(|c| c.id == id).cloned().unwrap();
+        let checks = voxtype_cloud_checks(&config);
+        assert!(checks.iter().any(|c| c.id == "cloud.device_id"));
+        if let Some(device) = checks
+            .iter()
+            .find(|c| c.id == "cloud.device_id" && c.severity == Severity::Ok)
+        {
+            assert!(device.message.contains("no hostname"), "{}", device.message);
+        }
+        let missing = find(&checks, "cloud.license_key");
+        assert_eq!(missing.severity, Severity::Error);
+        assert!(missing.fix.unwrap().contains("voxtype cloud trial"));
+
+        std::fs::write(
+            &key,
+            "vxtrial1_0123456789abcdef0123456789abcdef_k3y5ecretk3y5ecretk3y5ecretk3y5ecretk3y5ecr\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o600)).unwrap();
+        assert_eq!(
+            find(&voxtype_cloud_checks(&config), "cloud.license_key").severity,
+            Severity::Ok
+        );
+        std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let loose = find(&voxtype_cloud_checks(&config), "cloud.license_key");
+        assert_eq!(loose.severity, Severity::Error);
+        assert!(loose.message.contains("chmod 600"), "{}", loose.message);
     }
 }

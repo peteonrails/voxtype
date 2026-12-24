@@ -1,6 +1,8 @@
 use super::parse::parse_config_salvaging;
 use super::{
-    Config, LanguageConfig, OpenVinoConfig, OutputMode, SonioxConfig, TranscriptionEngine,
+    AssemblyAiConfig, Config, DeepgramConfig, ElevenLabsCommitStrategy, ElevenLabsConfig,
+    ElevenLabsMode, ElevenLabsRegion, OpenVinoConfig, OutputMode, SonioxConfig,
+    TranscriptionEngine, VoxtypeCloudConfig, XaiConfig,
 };
 use crate::error::VoxtypeError;
 use std::path::{Path, PathBuf};
@@ -44,6 +46,65 @@ fn misplaced_sections(contents: &str) -> Vec<(String, String)> {
         .collect()
 }
 
+/// `VOXTYPE_DICTATION_SOURCE`, `VOXTYPE_LOCAL_ENGINE` and
+/// `VOXTYPE_CLOUD_ENGINE`. A value that does not fit is warned about and
+/// ignored, like the other environment variables.
+fn apply_dictation_env(config: &mut Config) {
+    use super::DictationSource;
+    for (var, source) in [
+        ("VOXTYPE_LOCAL_ENGINE", DictationSource::Local),
+        ("VOXTYPE_CLOUD_ENGINE", DictationSource::Cloud),
+    ] {
+        if let Ok(name) = std::env::var(var) {
+            if let Err(why) = config.set_setup_engine(source, &name) {
+                tracing::warn!("{var} is ignored: {why}");
+            }
+        }
+    }
+    if let Ok(value) = std::env::var("VOXTYPE_DICTATION_SOURCE") {
+        match value.parse::<DictationSource>() {
+            Ok(source) => config.set_dictation_source(source),
+            Err(_) => tracing::warn!(
+                "VOXTYPE_DICTATION_SOURCE is ignored: '{value}' is not local or cloud"
+            ),
+        }
+    }
+}
+
+/// `VOXTYPE_CLOUD_ENDPOINT`, `VOXTYPE_CLOUD_MODEL` and
+/// `VOXTYPE_CLOUD_LANGUAGE` over `[voxtype-cloud]`. The license key has its
+/// own lookup (`VOXTYPE_CLOUD_LICENSE_KEY`) in the credentials module.
+fn apply_voxtype_cloud_env(config: &mut Config, var: impl Fn(&str) -> Option<String>) {
+    let endpoint = var("VOXTYPE_CLOUD_ENDPOINT");
+    let model = var("VOXTYPE_CLOUD_MODEL");
+    let language = var("VOXTYPE_CLOUD_LANGUAGE");
+    let timeout = var("VOXTYPE_CLOUD_TIMEOUT_SECS").and_then(|v| match v.trim().parse::<u64>() {
+        Ok(secs) => Some(secs),
+        Err(_) => {
+            tracing::warn!("Ignoring VOXTYPE_CLOUD_TIMEOUT_SECS={v}: not a number of seconds");
+            None
+        }
+    });
+    if endpoint.is_none() && model.is_none() && language.is_none() && timeout.is_none() {
+        return;
+    }
+    let cloud = config
+        .voxtype_cloud
+        .get_or_insert_with(VoxtypeCloudConfig::default);
+    if let Some(endpoint) = endpoint {
+        cloud.endpoint = Some(endpoint).filter(|e| !e.trim().is_empty());
+    }
+    if let Some(model) = model.filter(|m| !m.trim().is_empty()) {
+        cloud.model = model.trim().to_string();
+    }
+    if let Some(language) = language {
+        cloud.language = Some(language).filter(|l| !l.trim().is_empty());
+    }
+    if let Some(secs) = timeout {
+        cloud.timeout_secs = Some(secs);
+    }
+}
+
 pub fn load_config(path: Option<&Path>) -> Result<Config, VoxtypeError> {
     // Start with defaults
     let mut config = Config::default();
@@ -74,6 +135,15 @@ pub fn load_config(path: Option<&Path>) -> Result<Config, VoxtypeError> {
             let (parsed, rejected) = parse_config_salvaging(&contents)
                 .map_err(|e| VoxtypeError::Config(format!("Invalid config: {}", e)))?;
             config = parsed;
+            if let Ok(table) = contents.parse::<toml::Table>() {
+                if table
+                    .get("output")
+                    .and_then(|v| v.as_table())
+                    .is_some_and(|t| t.contains_key("pre_type_delay_ms"))
+                {
+                    config.output.pre_type_delay_ms_explicit = true;
+                }
+            }
 
             for key in &rejected {
                 // Names only. These sections hold API keys for the remote and
@@ -142,6 +212,11 @@ pub fn load_config(path: Option<&Path>) -> Result<Config, VoxtypeError> {
         tracing::debug!("No config file found at user or system path, using built-in defaults");
     }
 
+    // Which setup the file says plain dictation uses, before the
+    // environment and the flags can move it.
+    config.resolve_dictation();
+    apply_dictation_env(&mut config);
+
     if let Ok(value) = std::env::var("VOXTYPE_TRAY_ENABLED") {
         config.tray.enabled = parse_bool_env(&value);
     }
@@ -161,6 +236,14 @@ pub fn load_config(path: Option<&Path>) -> Result<Config, VoxtypeError> {
                 .streaming_recovery
                 .get_or_insert_with(Default::default)
                 .stop_timeout_secs = timeout_secs.clamp(1, 120);
+        }
+    }
+    if let Ok(value) = std::env::var("VOXTYPE_STREAMING_COMMIT") {
+        match super::StreamingCommit::parse(&value) {
+            Some(commit) => config.output.streaming_commit = commit,
+            None => tracing::warn!(
+                "Ignoring VOXTYPE_STREAMING_COMMIT={value:?}: expected \"live\" or \"on_stop\""
+            ),
         }
     }
 
@@ -190,6 +273,24 @@ pub fn load_config(path: Option<&Path>) -> Result<Config, VoxtypeError> {
         config.history.record_window_title = parse_bool_env(&value);
     }
 
+    // Local speech-to-text API
+    if let Ok(value) = std::env::var("VOXTYPE_API_ENABLED") {
+        config.api.enabled = parse_bool_env(&value);
+    }
+    if let Ok(value) = std::env::var("VOXTYPE_API_HOST") {
+        config.api.host = value.trim().to_string();
+    }
+    env_number("VOXTYPE_API_PORT", &mut config.api.port);
+    env_number("VOXTYPE_API_MAX_UPLOAD_MB", &mut config.api.max_upload_mb);
+    env_number("VOXTYPE_API_MAX_AUDIO_SECS", &mut config.api.max_audio_secs);
+    if let Ok(value) = std::env::var("VOXTYPE_API_KEY_FILE") {
+        config.api.api_key_file = Some(value.trim().to_string()).filter(|v| !v.is_empty());
+    }
+    env_number(
+        "VOXTYPE_API_MAX_QUEUED_REQUESTS",
+        &mut config.api.max_queued_requests,
+    );
+
     // Override from environment variables
     // Hotkey
     if let Ok(key) = std::env::var("VOXTYPE_HOTKEY") {
@@ -211,9 +312,14 @@ pub fn load_config(path: Option<&Path>) -> Result<Config, VoxtypeError> {
     }
     if let Ok(engine) = std::env::var("VOXTYPE_ENGINE") {
         match engine.parse::<TranscriptionEngine>() {
-            Ok(e) => config.engine = e,
+            Ok(e) => config.select_engine(e),
             Err(_) => tracing::warn!("Unknown VOXTYPE_ENGINE value: {}", engine),
         }
+    }
+    // The active engine's language, before the engine-specific variables
+    // below so `VOXTYPE_GGUF_LANGUAGE` still wins for GGUF (#860).
+    if let Ok(lang) = std::env::var("VOXTYPE_LANGUAGE") {
+        config.apply_language_override(&lang, "VOXTYPE_LANGUAGE");
     }
     if let Ok(model) = std::env::var("VOXTYPE_GGUF_MODEL") {
         config.gguf.get_or_insert_with(Default::default).model = model;
@@ -246,9 +352,6 @@ pub fn load_config(path: Option<&Path>) -> Result<Config, VoxtypeError> {
     }
     if let Ok(value) = std::env::var("VOXTYPE_GGUF_STREAMING") {
         config.gguf.get_or_insert_with(Default::default).streaming = parse_bool_env(&value);
-    }
-    if let Ok(lang) = std::env::var("VOXTYPE_LANGUAGE") {
-        config.whisper.language = LanguageConfig::from_comma_separated(&lang);
     }
     if let Ok(val) = std::env::var("VOXTYPE_TRANSLATE") {
         config.whisper.translate = parse_bool_env(&val);
@@ -351,6 +454,7 @@ pub fn load_config(path: Option<&Path>) -> Result<Config, VoxtypeError> {
     if let Ok(val) = std::env::var("VOXTYPE_PRE_TYPE_DELAY") {
         if let Ok(n) = val.parse::<u32>() {
             config.output.pre_type_delay_ms = n;
+            config.output.pre_type_delay_ms_explicit = true;
         }
     }
     if let Ok(val) = std::env::var("VOXTYPE_TYPE_DELAY") {
@@ -378,6 +482,20 @@ pub fn load_config(path: Option<&Path>) -> Result<Config, VoxtypeError> {
             Ok(volume) => config.meeting.announcement_volume = volume,
             Err(e) => tracing::warn!("Ignoring VOXTYPE_MEETING_ANNOUNCEMENT_VOLUME: {}", e),
         }
+    }
+    if let Ok(val) = std::env::var("VOXTYPE_MEETING_SPEAKER_NAMES") {
+        let mode = val.trim().to_lowercase();
+        if crate::meeting::speaker_names::MODES.contains(&mode.as_str()) {
+            config.meeting.speaker_names = mode;
+        } else {
+            tracing::warn!(
+                "Ignoring VOXTYPE_MEETING_SPEAKER_NAMES={:?}: use auto or off",
+                val
+            );
+        }
+    }
+    if let Ok(path) = std::env::var("VOXTYPE_MEETING_SPEAKER_EVENTS") {
+        config.meeting.speaker_events_path = path.trim().to_string();
     }
     if let Ok(path) = std::env::var("VOXTYPE_MEETING_ANNOUNCEMENT_FILE") {
         config.meeting.announcement_file = Some(path).filter(|p| !p.trim().is_empty());
@@ -425,6 +543,33 @@ pub fn load_config(path: Option<&Path>) -> Result<Config, VoxtypeError> {
     if let Ok(endpoint) = std::env::var("VOXTYPE_REMOTE_ENDPOINT") {
         config.whisper.remote_endpoint = Some(endpoint);
     }
+    if let Ok(path) = std::env::var("VOXTYPE_REMOTE_PATH") {
+        config.whisper.remote_path = Some(path);
+    }
+    if let Ok(provider) = std::env::var("VOXTYPE_REMOTE_PROVIDER") {
+        config.whisper.remote_provider = Some(provider);
+    }
+    if let Ok(file) = std::env::var("VOXTYPE_REMOTE_API_KEY_FILE") {
+        config.whisper.remote_api_key_file = Some(file);
+    }
+    if let Ok(model) = std::env::var("VOXTYPE_REMOTE_MODEL") {
+        config.whisper.remote_model = Some(model);
+    }
+    if let Ok(val) = std::env::var("VOXTYPE_REMOTE_TIMEOUT_SECS") {
+        match val.trim().parse::<u64>() {
+            Ok(secs) => config.whisper.remote_timeout_secs = Some(secs),
+            Err(_) => tracing::warn!(
+                "VOXTYPE_REMOTE_TIMEOUT_SECS is ignored: {:?} is not a whole number of seconds",
+                val
+            ),
+        }
+    }
+    if let Ok(val) = std::env::var("VOXTYPE_REMOTE_FALLBACK") {
+        config.whisper.remote_fallback = parse_bool_env(&val);
+    }
+    if let Ok(val) = std::env::var("VOXTYPE_REMOTE_SEND_AUTO_LANGUAGE") {
+        config.whisper.remote_send_auto_language = parse_bool_env(&val);
+    }
     if let Ok(key) = std::env::var("VOXTYPE_WHISPER_API_KEY") {
         config.whisper.remote_api_key = Some(key);
     }
@@ -442,6 +587,159 @@ pub fn load_config(path: Option<&Path>) -> Result<Config, VoxtypeError> {
             .get_or_insert_with(SonioxConfig::default)
             .region = region;
     }
+
+    // Deepgram. The key itself is read from the environment by the engine;
+    // only the file that holds it is a setting.
+    if let Ok(path) = std::env::var("VOXTYPE_DEEPGRAM_API_KEY_FILE") {
+        config
+            .deepgram
+            .get_or_insert_with(DeepgramConfig::default)
+            .api_key_file = Some(path);
+    }
+    // xAI. The key itself is read from the environment by the engine; only
+    // the file that holds it is a setting.
+    if let Ok(path) = std::env::var("VOXTYPE_XAI_API_KEY_FILE") {
+        config
+            .xai
+            .get_or_insert_with(XaiConfig::default)
+            .api_key_file = Some(path);
+    }
+    if let Ok(endpoint) = std::env::var("VOXTYPE_XAI_ENDPOINT") {
+        config.xai.get_or_insert_with(XaiConfig::default).endpoint = Some(endpoint);
+    }
+    if let Ok(val) = std::env::var("VOXTYPE_XAI_FORMAT") {
+        config.xai.get_or_insert_with(XaiConfig::default).format = parse_bool_env(&val);
+    }
+    if let Ok(val) = std::env::var("VOXTYPE_XAI_TIMEOUT_SECS") {
+        if let Ok(secs) = val.parse::<u64>() {
+            config
+                .xai
+                .get_or_insert_with(XaiConfig::default)
+                .timeout_secs = Some(secs);
+        } else {
+            tracing::warn!("Invalid VOXTYPE_XAI_TIMEOUT_SECS value: {}", val);
+        }
+    }
+    // AssemblyAI. The key itself is read from the environment by the
+    // engine; only the file that holds it is a setting.
+    if let Ok(path) = std::env::var("VOXTYPE_ASSEMBLYAI_API_KEY_FILE") {
+        config
+            .assemblyai
+            .get_or_insert_with(AssemblyAiConfig::default)
+            .api_key_file = Some(path);
+    }
+    if let Ok(val) = std::env::var("VOXTYPE_ASSEMBLYAI_CLEANUP") {
+        config
+            .assemblyai
+            .get_or_insert_with(AssemblyAiConfig::default)
+            .cleanup = parse_bool_env(&val);
+    }
+    if let Ok(endpoint) = std::env::var("VOXTYPE_ASSEMBLYAI_ENDPOINT") {
+        config
+            .assemblyai
+            .get_or_insert_with(AssemblyAiConfig::default)
+            .endpoint = endpoint;
+    }
+    if let Ok(val) = std::env::var("VOXTYPE_ASSEMBLYAI_TIMEOUT_SECS") {
+        if let Ok(secs) = val.parse::<u64>() {
+            config
+                .assemblyai
+                .get_or_insert_with(AssemblyAiConfig::default)
+                .timeout_secs = secs;
+        } else {
+            tracing::warn!("Invalid VOXTYPE_ASSEMBLYAI_TIMEOUT_SECS value: {}", val);
+        }
+    }
+    if let Ok(prompt) = std::env::var("VOXTYPE_ASSEMBLYAI_STT_PROMPT") {
+        config
+            .assemblyai
+            .get_or_insert_with(AssemblyAiConfig::default)
+            .stt_prompt = Some(prompt);
+    }
+    if let Ok(instruction) = std::env::var("VOXTYPE_ASSEMBLYAI_LLM_INSTRUCTION") {
+        config
+            .assemblyai
+            .get_or_insert_with(AssemblyAiConfig::default)
+            .llm_instruction = Some(instruction);
+    }
+    if let Ok(mode) = std::env::var("VOXTYPE_ASSEMBLYAI_REWRITE_MODE") {
+        config
+            .assemblyai
+            .get_or_insert_with(AssemblyAiConfig::default)
+            .rewrite_mode = Some(mode);
+    }
+    // ElevenLabs. The key itself is read from the environment by the
+    // engine; only the file that holds it is a setting. Any of these
+    // materializes the section, which otherwise runs on its defaults.
+    const ELEVENLABS_ENV_VARS: [&str; 9] = [
+        "VOXTYPE_ELEVENLABS_API_KEY_FILE",
+        "VOXTYPE_ELEVENLABS_REGION",
+        "VOXTYPE_ELEVENLABS_LANGUAGE",
+        "VOXTYPE_ELEVENLABS_MODE",
+        "VOXTYPE_ELEVENLABS_MODEL",
+        "VOXTYPE_ELEVENLABS_REALTIME_MODEL",
+        "VOXTYPE_ELEVENLABS_COMMIT_STRATEGY",
+        "VOXTYPE_ELEVENLABS_NO_VERBATIM",
+        "VOXTYPE_ELEVENLABS_VAD_SILENCE_THRESHOLD_SECS",
+    ];
+    if ELEVENLABS_ENV_VARS
+        .iter()
+        .any(|name| std::env::var_os(name).is_some())
+    {
+        let elevenlabs = config
+            .elevenlabs
+            .get_or_insert_with(ElevenLabsConfig::default);
+        if let Ok(path) = std::env::var("VOXTYPE_ELEVENLABS_API_KEY_FILE") {
+            elevenlabs.api_key_file = Some(path);
+        }
+        if let Ok(region) = std::env::var("VOXTYPE_ELEVENLABS_REGION") {
+            match region.parse::<ElevenLabsRegion>() {
+                Ok(region) => elevenlabs.region = region,
+                Err(_) => tracing::warn!("Unknown VOXTYPE_ELEVENLABS_REGION value: {}", region),
+            }
+        }
+        if let Ok(language) = std::env::var("VOXTYPE_ELEVENLABS_LANGUAGE") {
+            elevenlabs.set_language_code(&language);
+        }
+        if let Ok(mode) = std::env::var("VOXTYPE_ELEVENLABS_MODE") {
+            match mode.parse::<ElevenLabsMode>() {
+                Ok(mode) => elevenlabs.mode = mode,
+                Err(_) => tracing::warn!("Unknown VOXTYPE_ELEVENLABS_MODE value: {}", mode),
+            }
+        }
+        if let Ok(model) = std::env::var("VOXTYPE_ELEVENLABS_MODEL") {
+            elevenlabs.model = model;
+        }
+        if let Ok(model) = std::env::var("VOXTYPE_ELEVENLABS_REALTIME_MODEL") {
+            elevenlabs.realtime_model = model;
+        }
+        if let Ok(strategy) = std::env::var("VOXTYPE_ELEVENLABS_COMMIT_STRATEGY") {
+            match strategy.parse::<ElevenLabsCommitStrategy>() {
+                Ok(strategy) => elevenlabs.commit_strategy = strategy,
+                Err(_) => tracing::warn!(
+                    "Unknown VOXTYPE_ELEVENLABS_COMMIT_STRATEGY value: {}",
+                    strategy
+                ),
+            }
+        }
+        if let Ok(value) = std::env::var("VOXTYPE_ELEVENLABS_NO_VERBATIM") {
+            elevenlabs.no_verbatim = parse_bool_env(&value);
+        }
+        if let Ok(value) = std::env::var("VOXTYPE_ELEVENLABS_VAD_SILENCE_THRESHOLD_SECS") {
+            match value.parse::<f32>() {
+                Ok(value) => {
+                    if let Err(error) = elevenlabs.set_vad_silence_threshold_secs(value) {
+                        tracing::warn!("{error}");
+                    }
+                }
+                Err(_) => tracing::warn!(
+                    "Invalid VOXTYPE_ELEVENLABS_VAD_SILENCE_THRESHOLD_SECS value: {}",
+                    value
+                ),
+            }
+        }
+    }
+    apply_voxtype_cloud_env(&mut config, |var| std::env::var(var).ok());
     if let Ok(val) = std::env::var("VOXTYPE_RESTORE_CLIPBOARD") {
         config.output.restore_clipboard = parse_bool_env(&val);
     }
@@ -464,6 +762,12 @@ pub fn load_config(path: Option<&Path>) -> Result<Config, VoxtypeError> {
     }
     if let Ok(val) = std::env::var("VOXTYPE_FORMAT_NUMBERS") {
         config.text.format_numbers = parse_bool_env(&val);
+    }
+    if let Ok(val) = std::env::var(super::VOXTYPE_CLOUD_ALLOW_CUSTOM_ENDPOINT_ENV) {
+        config
+            .voxtype_cloud
+            .get_or_insert_with(Default::default)
+            .allow_custom_endpoint = parse_bool_env(&val);
     }
 
     Ok(config)
@@ -524,9 +828,75 @@ pub fn save_config(config: &Config, path: &Path) -> Result<(), VoxtypeError> {
     Ok(())
 }
 
+/// Set `target` from a numeric environment variable, warning and keeping the
+/// current value when it does not parse.
+fn env_number<T: std::str::FromStr>(name: &str, target: &mut T) {
+    if let Ok(value) = std::env::var(name) {
+        match value.trim().parse() {
+            Ok(parsed) => *target = parsed,
+            Err(_) => tracing::warn!("{} must be a whole number, ignoring {:?}", name, value),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn voxtype_cloud_env_overrides_the_config_section() {
+        let mut config = Config::default();
+        apply_voxtype_cloud_env(&mut config, |_| None);
+        assert!(
+            config.voxtype_cloud.is_none(),
+            "no variable leaves the section unset"
+        );
+
+        let vars = |var: &str| match var {
+            "VOXTYPE_CLOUD_ENDPOINT" => Some("https://api-staging.voxtype.io".to_string()),
+            "VOXTYPE_CLOUD_MODEL" => Some("gigaam-v4".to_string()),
+            _ => None,
+        };
+        apply_voxtype_cloud_env(&mut config, vars);
+        let cloud = config.voxtype_cloud.as_ref().unwrap();
+        assert_eq!(
+            cloud.endpoint.as_deref(),
+            Some("https://api-staging.voxtype.io")
+        );
+        assert_eq!(cloud.model, "gigaam-v4");
+        assert_eq!(cloud.language, None);
+        assert!(!cloud.bridge, "the rest of the section keeps its defaults");
+
+        // An empty model is ignored rather than sent; an empty endpoint or
+        // language clears back to the default.
+        apply_voxtype_cloud_env(&mut config, |var| match var {
+            "VOXTYPE_CLOUD_MODEL" | "VOXTYPE_CLOUD_ENDPOINT" => Some(" ".to_string()),
+            _ => None,
+        });
+        let cloud = config.voxtype_cloud.as_ref().unwrap();
+        assert_eq!(cloud.model, "gigaam-v4");
+        assert_eq!(cloud.endpoint, None);
+    }
+
+    #[test]
+    fn voxtype_cloud_timeout_env_overrides_the_default() {
+        let mut config = Config::default();
+        apply_voxtype_cloud_env(&mut config, |var| {
+            (var == "VOXTYPE_CLOUD_TIMEOUT_SECS").then(|| "240".to_string())
+        });
+        let cloud = config.voxtype_cloud.as_ref().unwrap();
+        assert_eq!(cloud.timeout(), std::time::Duration::from_secs(240));
+
+        let mut config = Config::default();
+        apply_voxtype_cloud_env(&mut config, |var| {
+            (var == "VOXTYPE_CLOUD_TIMEOUT_SECS").then(|| "soon".to_string())
+        });
+        assert!(config.voxtype_cloud.is_none(), "a bad value is ignored");
+        assert_eq!(
+            crate::config::VoxtypeCloudConfig::default().timeout(),
+            std::time::Duration::from_secs(180)
+        );
+    }
 
     #[test]
     fn driver_order_env_parses_like_the_cli_flag() {
@@ -681,5 +1051,25 @@ mod tests {
             Config::default().audio.max_duration_secs,
             "the bad section falls back to its default"
         );
+    }
+
+    #[test]
+    fn load_config_tracks_explicit_zero_pre_type_delay_for_paste_mode() {
+        let dir = tempfile::tempdir().unwrap();
+        let omitted_path = dir.path().join("omitted.toml");
+        std::fs::write(&omitted_path, "[output]\nmode = \"paste\"\n").unwrap();
+        let omitted = load_config(Some(&omitted_path)).unwrap();
+        assert!(!omitted.output.pre_type_delay_ms_explicit);
+        assert_eq!(omitted.output.effective_paste_delay_ms(), 20);
+
+        let explicit_path = dir.path().join("explicit-zero.toml");
+        std::fs::write(
+            &explicit_path,
+            "[output]\nmode = \"paste\"\npre_type_delay_ms = 0\n",
+        )
+        .unwrap();
+        let explicit = load_config(Some(&explicit_path)).unwrap();
+        assert!(explicit.output.pre_type_delay_ms_explicit);
+        assert_eq!(explicit.output.effective_paste_delay_ms(), 0);
     }
 }

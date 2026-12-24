@@ -214,8 +214,20 @@ fn write_style_file(path: &Path, json: &str) -> Result<(), VoxtypeError> {
     fs::rename(&tmp, path).map_err(write_err)
 }
 
+/// Environment variable that moves the OSD runtime files (the resolved style
+/// JSON) into a directory of the caller's choosing. `voxtype osd preview` sets
+/// it so a sample never overwrites the style file a live OSD is reading.
+pub const RUNTIME_DIR_ENV: &str = "VOXTYPE_OSD_RUNTIME_DIR";
+
 fn runtime_dir() -> PathBuf {
-    crate::config::Config::runtime_dir()
+    runtime_dir_from(std::env::var_os(RUNTIME_DIR_ENV))
+}
+
+fn runtime_dir_from(override_dir: Option<std::ffi::OsString>) -> PathBuf {
+    match override_dir.filter(|d| !d.is_empty()) {
+        Some(dir) => PathBuf::from(dir),
+        None => crate::config::Config::runtime_dir(),
+    }
 }
 
 fn resolve_package_dir(
@@ -474,6 +486,19 @@ mod tests {
     use super::*;
     use crate::osd::config::{OsdLayerKind, OsdPaletteSource};
     use tempfile::tempdir;
+
+    #[test]
+    fn runtime_dir_override_wins() {
+        let dir = runtime_dir_from(Some("/preview/dir".into()));
+        assert_eq!(dir, PathBuf::from("/preview/dir"));
+    }
+
+    #[test]
+    fn runtime_dir_without_override_is_the_daemon_runtime_dir() {
+        let daemon = crate::config::Config::runtime_dir();
+        assert_eq!(runtime_dir_from(None), daemon);
+        assert_eq!(runtime_dir_from(Some("".into())), daemon);
+    }
 
     #[test]
     fn default_style_has_no_package_and_uses_omarchy_palette() {

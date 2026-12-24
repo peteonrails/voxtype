@@ -87,6 +87,7 @@ ENV CMAKE_CXX_FLAGS="-mno-avx512f -mno-avx512vl -mno-avx512bw -mno-avx512dq -mno
 RUN cargo build --release --features gpu-vulkan \
     --config 'profile.release.lto=false' \
     --config 'profile.release.codegen-units=8' \
+    --config 'profile.release.strip=false' \
     -vv 2>&1 | tee /tmp/build.log \
     && cp target/release/voxtype /tmp/voxtype-vulkan \
     && cargo build --release -p voxtype-gguf-worker --features vulkan \
@@ -104,7 +105,7 @@ RUN cargo build --release --features gpu-vulkan \
 # Rust compiler's own emission via target-cpu=haswell + target-feature
 # disables above, which is what stops issue-#393-style leaks.
 RUN echo "=== Verifying Vulkan binary ISA floor (x86_64-v3 / Haswell, no SSE4a) ===" \
-    && DUMP=$(objdump -d /tmp/voxtype-vulkan; objdump -d /tmp/voxtype-gguf-worker) \
+    && DUMP=$(objdump -d /tmp/voxtype-vulkan | awk '/^[0-9a-f]+ <.*>:/{skip = ($0 ~ /voxasr_x86|core_arch.*avx512/)} !skip'; objdump -d /tmp/voxtype-gguf-worker) \
     && zmm_count=$(echo "$DUMP" | grep -c zmm || true) \
     && avx512_count=$(echo "$DUMP" | grep -cE 'vpternlog|vpermt2|vpermi2|vpblendm|valign[dq]|vpcompress|vpexpand' || true) \
     && broadcast_count=$(echo "$DUMP" | grep -c '{1to' || true) \
@@ -123,7 +124,8 @@ RUN echo "=== Verifying Vulkan binary ISA floor (x86_64-v3 / Haswell, no SSE4a) 
          echo "ERROR: Vulkan binary contains out-of-floor instructions — will SIGILL on Intel Kaby Lake, Zen 1, etc." \
          && exit 1; \
        fi \
-    && echo "✓ Vulkan binary is clean"
+    && echo "✓ Vulkan binary is clean" \
+    && strip /tmp/voxtype-vulkan
 
 # gpu-vulkan implies the GGUF client features; prove the shipped pair agrees.
 RUN scripts/verify-gguf-companion.sh --vulkan --haswell-floor --run \

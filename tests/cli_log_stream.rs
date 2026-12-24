@@ -15,6 +15,9 @@ fn run(dir: &Path, args: &[&str]) -> Output {
     let config = dir.join("config.toml");
     std::fs::write(&config, "[audio]\nsample_rate = \"not-a-number\"\n").unwrap();
     Command::new(env!("CARGO_BIN_EXE_voxtype"))
+        // Never a real display: a build with the GTK windows would open them.
+        .env_remove("DISPLAY")
+        .env_remove("WAYLAND_DISPLAY")
         .env("XDG_CONFIG_HOME", dir.join("config"))
         .env("XDG_DATA_HOME", dir.join("data"))
         .env("XDG_RUNTIME_DIR", dir.join("run"))

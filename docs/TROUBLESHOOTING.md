@@ -21,7 +21,8 @@ voxtype doctor
 
 It checks your model files, VAD model, LARD cleanup model, GPU runtime libraries, audio device,
 output tools, display environment of the systemd service, input device
-access, notifications, OSD and meeting-mode tools, and the systemd unit, and
+access, notifications, OSD and meeting-mode tools, the systemd unit and the
+local API, and
 prints the exact fix for anything that is wrong (`✗` means broken, `!` means
 degraded). Only features enabled in your config are checked. Most of the
 problems below show up there with the fix on the next line.
@@ -264,6 +265,30 @@ graphical frontend is installed, install a supported terminal or run
   availability, input devices, OSD styles) is left empty rather than showing old
   entries. Run the same command with `--json` in a terminal for the full error.
 
+## Settings window
+
+### Settings opens a terminal instead of a window
+
+`voxtype settings` and the tray's **Settings...** open the settings window only
+when the GTK4 window package is installed and a display is reachable. Install
+`voxtype-meetings-gtk4` (Debian, Ubuntu, Fedora), or build with
+`--features meetings-gtk4`. Without it they fall back to `voxtype configure` in
+a terminal, which edits the same settings.
+
+### "Could not read the settings"
+
+The window runs the `voxtype` CLI beside it for every read and write. Check
+that `voxtype config schema --json` works in a terminal; a config file that
+does not parse is reported there with its line number.
+
+### A change shows "Not restarted"
+
+**Restart to apply** refuses while a dictation or a meeting is in progress, and
+when the saved engine or model cannot run (for example a model that is not
+downloaded). The banner says which. The setting is saved either way; restart
+once the dictation or meeting ends, or fix the model first. When the daemon is
+stopped, the banner offers **Start voxtype** instead.
+
 ## Dictation history
 
 ### No entries after upgrading
@@ -378,6 +403,11 @@ what is wrong instead of showing an empty pane:
   - [Copied to clipboard, paste manually](#copied-to-clipboard-paste-manually-notification)
   - [Transcription not delivered](#transcription-not-delivered-notification)
 - [Performance Issues](#performance-issues)
+- [Deepgram Backend Issues](#deepgram-backend-issues)
+- [xAI Backend Issues](#xai-backend-issues)
+- [AssemblyAI Backend Issues](#assemblyai-backend-issues)
+- [ElevenLabs Backend Issues](#elevenlabs-backend-issues)
+- [Voxtype Cloud Issues](#voxtype-cloud-issues)
 - [Soniox Backend Issues](#soniox-backend-issues)
 - [Media Does Not Pause While Recording (Omarchy Quattro)](#media-does-not-pause-while-recording-omarchy-quattro)
 - [Quickshell OSD Issues](#quickshell-osd-issues)
@@ -388,6 +418,7 @@ what is wrong instead of showing an empty pane:
 - [No Meeting Window Appears](#no-meeting-window-appears)
 - [Action Items: Todoist and Reminders](#action-items-todoist-and-reminders)
 - [Meeting Titles: The Calendar Title Was Not Used](#meeting-titles-the-calendar-title-was-not-used)
+- [Local Speech-to-Text API](#local-speech-to-text-api)
 - [Systemd Service Issues](#systemd-service-issues)
 - [Debug Mode](#debug-mode)
 
@@ -889,6 +920,88 @@ install the matching `voxtype-gguf-worker`, and turn off Parakeet streaming.
 A GGUF-capable main binary alone does not guarantee that worker or GPU support
 is installed.
 
+### "Voxtype needs a way to transcribe" on first start
+
+Installing voxtype downloads no model. With no model on disk and no cloud
+engine, `voxtype settings` and the daemon offer **Download a model**, **Voxtype
+Cloud** (Hosted free tier), or **Use the cloud** (your own provider), and offer
+it again when a recording finds no model.
+
+- No buttons on the notification: your notification server has no action
+  support. Run `voxtype setup first-run --download`, start the hosted free tier
+  with `voxtype cloud trial`, or choose a cloud provider in `voxtype settings`
+  or `voxtype configure` (**Cloud** page).
+- The download failed: the progress notification says why. Retry with
+  `voxtype setup first-run --download`, which prints the full error. It
+  needs to reach `https://models.voxtype.io`.
+- Hosted signup failed or is unavailable: Voxtype shows the consent disclosure
+  before starting a free tier and reports any startup or usage error verbatim.
+  See [VOXTYPE_CLOUD.md](VOXTYPE_CLOUD.md) for hosted signup, device-ID, and
+  monthly usage troubleshooting. If hosted signup is unavailable, switch to a
+  local model with `voxtype setup first-run --download` (or pick a model on the
+  **Local** page).
+- Pick a different model: `voxtype setup first-run` prints the
+  recommendation and why; `voxtype setup --download --model <NAME> --activate`
+  downloads any other one.
+
+### Cloud is selected but dictation stays local
+
+`[dictation] source = "cloud"` with no `cloud_engine` keeps dictating locally,
+on purpose: audio never goes to the cloud unless a cloud engine is chosen.
+`voxtype status --format json --extended` shows `"cloud_engine": null`. Pick a
+provider under **Cloud** (**Hosted** or **Your own account**) in `voxtype
+settings`, or set it from the CLI:
+
+```bash
+voxtype config set dictation.cloud_engine soniox   # or deepgram, remote, voxtype-cloud, ...
+```
+
+`config set dictation.cloud_engine` refuses a local engine (and
+`local_engine` a cloud one). `voxtype config schema --json` lists the
+choices this build has.
+
+### The tray or Waybar says "Not ready"
+
+"Not ready (Deepgram Cloud: no API key)" means plain dictation's engine
+cannot run, and says why. Voxtype does not switch to the other source on its
+own, so a cloud setup without a key never dictates locally behind your back.
+
+- `no API key`: save one with `voxtype keys set <id>` (it reads the key from
+  standard input for cloud engines and Remote Whisper presets), or set the
+  provider's variable. `voxtype keys check <id>` inspects local key resolution
+  (provider authentication is verified on use), and `voxtype keys status` shows
+  where each key comes from and what wins over the saved file.
+- `no server address`: remote Whisper needs `[whisper] remote_endpoint`.
+- `Not downloaded`: `voxtype setup first-run --download`, or pick a model on
+  the **Local** page or with `voxtype setup model`.
+- Hosted free tier not started or usage limit reached: see
+  [VOXTYPE_CLOUD.md](VOXTYPE_CLOUD.md).
+
+`voxtype status --format json --extended` carries the same reason as
+`dictation.problem`.
+
+### Switching Local/Cloud in Basics or the tray has no effect until a restart
+
+A running daemon reads `[dictation]` again before each recording. It does not
+when the setups were chosen at startup with `--source`, `--local-engine`,
+`--cloud-engine` or `--engine`: those win over the file until the daemon
+restarts. `VOXTYPE_DICTATION_SOURCE`, `VOXTYPE_LOCAL_ENGINE`,
+`VOXTYPE_CLOUD_ENGINE` and `VOXTYPE_ENGINE` win over the file for as long as
+they are set. Check the unit file and its environment, for example
+`systemctl --user cat voxtype` and `systemctl --user show-environment`.
+
+### A profile's engine, model or language is ignored
+
+- The profile has to be named when the recording starts (`record start
+  --profile`, `record toggle --profile`, or a profile modifier). A profile
+  named only at `record stop` changes text handling, not the engine.
+- `engine = "cloud"` with no cloud engine configured is reported once ("Profile
+  engine unavailable") and the recording uses plain dictation's setup.
+- `language` and `streaming` on an engine without that setting are skipped,
+  with a warning in the log: `journalctl --user -u voxtype | grep Profile`.
+- The first recording with a profile that keeps its model loaded waits for
+  that model, and is transcribed in one pass even when the profile streams.
+
 ### "Model not found"
 
 **Cause:** Whisper model not downloaded or wrong path.
@@ -1218,7 +1331,22 @@ yay -S dotool
 # dotool_xkb_layout = "de"  # German, French ("fr"), etc.
 ```
 
-**Solution 2:** Set up ydotool as your typing backend. Unlike dotool, ydotool requires a daemon to be running:
+**Solution 2 (KDE Plasma only):** Use kwtype, which types through KWin's own Fake Input protocol. It needs no uinput access or daemon, and it types umlauts and other characters outside your keyboard layout. It is opt-in, so name it in `driver_order`:
+
+```bash
+# Arch (AUR):
+yay -S kwtype-git
+# Other distributions: build it from https://github.com/Sporif/KWtype
+```
+
+```toml
+[output]
+driver_order = ["kwtype", "dotool", "clipboard"]
+```
+
+Install kwtype with its `kwtype.desktop` file (the meson install does this). KWin grants Fake Input only to programs that desktop file names, so a bare binary copied onto `PATH` fails with "Failed to authenticate fake input protoccol within timeout" (the typo is kwtype's own), and voxtype moves on to the next driver.
+
+**Solution 3:** Set up ydotool as your typing backend. Unlike dotool, ydotool requires a daemon to be running:
 
 ```bash
 # 1. Install ydotool
@@ -1254,7 +1382,7 @@ mode = "paste"      # Copies to clipboard, then simulates Ctrl+V
 | Hyprland | ✓ | ✓ | ✓ | wtype |
 | Sway | ✓ | ✓ | ✓ | wtype |
 | River | ✓ | ✓ | ✓ | wtype |
-| KDE Plasma (Wayland) | ✗ | ✓ | ✓ | dotool |
+| KDE Plasma (Wayland) | ✗ | ✓ | ✓ | dotool, or kwtype (opt-in) |
 | GNOME (Wayland) | ✗ | ✓ | ✓ | dotool |
 | X11 (any desktop) | ✗ | ✓ | ✓ | dotool |
 
@@ -1872,6 +2000,46 @@ systemctl --user restart voxtype
 voxtype info accel
 ```
 
+### Voxtype switched to the CPU after a GPU crash
+
+**Cause:** Voxtype crashed inside the GPU driver: a segfault or abort while
+loading a model onto the GPU, transcribing on it or freeing it, or the GGUF
+worker dying of one on Vulkan. Nothing in the process can catch that kind of
+crash, so before each GPU step the daemon writes a note to
+`$XDG_RUNTIME_DIR/voxtype/gpu-inflight` and removes it afterwards. A daemon
+that starts and finds the note left by a process that is gone records the
+crash in `~/.local/state/voxtype/gpu-quarantine.json` and keeps off the GPU,
+so it does not crash again in a loop:
+
+- after one crash, it uses the CPU for 10 minutes, then loads the model on the
+  GPU again;
+- after two crashes within 24 hours on the same driver, it uses the CPU until
+  the driver changes (a kernel, Mesa, NVIDIA or other Vulkan driver update).
+
+Transcription keeps working throughout, at CPU speed. A meeting interrupted
+by the crash loses about the second it takes systemd to restart the daemon.
+
+**Check:**
+```bash
+voxtype setup gpu                                  # first line says why
+voxtype status --format json --extended | jq .gpu_quarantine
+journalctl --user -u voxtype | grep -i "gpu strike\|died during GPU"
+```
+
+**Solutions:**
+
+1. Update the graphics driver. A changed driver lifts the quarantine by itself
+   at the next daemon start.
+2. If the crash had another cause (you killed the daemon with `kill -9` while
+   it was transcribing, or the machine ran out of memory), turn the GPU back on:
+```bash
+voxtype setup gpu --retry
+systemctl --user restart voxtype
+```
+3. If the GPU keeps crashing, pin the engine to the CPU instead
+   (`voxtype setup gpu --disable`, or `<engine>.gguf_backend = "cpu"` for a
+   GGUF model) and report the crash with the output of `voxtype info accel`.
+
 ### `setup gpu --enable` says Vulkan is not available on this machine
 
 **Cause:** `voxtype setup gpu --enable` checks that the Vulkan build can run before switching to it, because a build that cannot run crashes on every start and systemd restarts it in a loop. It refuses in two cases:
@@ -1977,6 +2145,463 @@ model = "tiny.en"
 3. Try a different hotkey
 
 ---
+
+## Deepgram Backend Issues
+
+### "Deepgram API key required"
+
+The daemon found no key. The systemd user service does not see variables exported in your shell, which is the usual reason a key that works in a terminal is missing from the service. Put the key in the default key file, which needs no setting:
+
+```bash
+voxtype keys set deepgram
+voxtype keys check deepgram
+systemctl --user restart voxtype
+```
+
+[Cloud engine API keys](CONFIGURATION.md#cloud-engine-api-keys) lists the other places voxtype looks, including a systemd credential. The environment wins when more than one is set.
+
+An `api_key` written directly in `[deepgram]` is not read: keys stay out of `config.toml`. Move it to a key file.
+
+### "Deepgram API key file ... cannot be read"
+
+`[deepgram] api_key_file` names a file that is missing, unreadable or empty. Voxtype stops rather than falling back, so a typo in the path is not mistaken for a missing key. Check the path (`~/` is expanded) and that the file holds the key.
+
+### `voxtype doctor` warns the key file is readable by other users
+
+Run the `chmod 600` the warning names. The key file should be readable by you alone.
+
+### Deepgram authentication, billing, or rate-limit errors
+
+HTTP 401 means the key was rejected, 403 that the key's project has no access to the requested model (check `[deepgram] model`), 402 indicates insufficient credit, and 429 means the account is rate limited. Check the Deepgram console, then retry the recording after resolving the account condition.
+
+### Deepgram timeout or network error
+
+Confirm the machine can reach `https://api.deepgram.com` over HTTPS (streaming uses `wss://` to the same host). Increase `[deepgram] timeout_secs` if a proxy or slow connection routinely exceeds 30 seconds. Voxtype does not retry a failed request; when a stream fails before any text was typed, streaming recovery sends the recording once to the pre-recorded API.
+
+### "Deepgram closed the connection during recording"
+
+Deepgram ended the stream before recording stopped, for example after a network drop or when the key was revoked. The message carries Deepgram's close code and reason. When the stream ended before any text was typed, Voxtype transcribes the recording through the pre-recorded API instead (see `[streaming_recovery]`); otherwise the words after the drop are lost. Set `[deepgram] streaming = false` to always send the finished recording.
+
+### Streamed dictation in the wrong language
+
+Deepgram detects the language of finished recordings only. With `language = "auto"`, a streamed dictation is transcribed as English. Set `[deepgram] language` to the language you speak, or `"multi"` for code-switching.
+
+### Deepgram returns an empty or malformed result
+
+A missing channel alternative or malformed JSON is reported as a transcription error. A recording with no words gives an empty transcript, and nothing is typed. Check the journal for the category; Voxtype does not log the request audio or credential.
+
+See [DEEPGRAM.md](DEEPGRAM.md) for the complete provider configuration.
+
+---
+
+## xAI Backend Issues
+
+### "xAI API key required"
+
+The daemon found no key. The systemd user service does not see variables exported in your shell, which is the usual reason a key that works in a terminal is missing from the service. Put the key in the default key file, which needs no setting:
+
+```bash
+voxtype keys set xai
+voxtype keys check xai
+systemctl --user restart voxtype
+```
+
+[Cloud engine API keys](CONFIGURATION.md#cloud-engine-api-keys) lists the other places voxtype looks, including a systemd credential.
+
+An `api_key` written directly in `[xai]` is not read: keys stay out of `config.toml`.
+
+### "xAI API key file ... cannot be read"
+
+`[xai] api_key_file` names a file that is missing, unreadable or empty. Voxtype stops rather than falling back, so a typo in the path is not mistaken for a missing key. Check the path (`~/` is expanded).
+
+### "xAI rejected the API key" or "has no access to speech-to-text"
+
+HTTP 401 means xAI did not accept the key; 403 means the key's team cannot use speech-to-text. Check the key in the xAI console. 429 means a rate or spending limit was reached.
+
+### "xAI refused the request"
+
+HTTP 400 usually means a `language` xAI does not know. Use an ISO 639-1 code such as `en`, or remove `language` to detect it.
+
+### xAI timeout or network error
+
+Confirm the machine can reach `https://api.x.ai`. Raise `[xai] timeout_secs` for long recordings on a slow connection. Voxtype does not retry a failed request.
+
+### `voxtype doctor` warns the key file is readable by other users
+
+Run the `chmod 600` the warning names.
+
+See [XAI.md](XAI.md) for the full engine reference.
+
+---
+
+## AssemblyAI Backend Issues
+
+### "AssemblyAI API key required"
+
+The daemon found no key. The systemd user service does not see variables exported in your shell, which is the usual reason a key that works in a terminal is missing from the service. Put the key in the default key file, which needs no setting:
+
+```bash
+voxtype keys set assemblyai
+voxtype keys check assemblyai
+systemctl --user restart voxtype
+```
+
+[Cloud engine API keys](CONFIGURATION.md#cloud-engine-api-keys) lists the other places voxtype looks, including a systemd credential.
+
+An `api_key` written directly in `[assemblyai]` is not read: keys stay out of `config.toml`.
+
+### "AssemblyAI API key file ... cannot be read"
+
+`[assemblyai] api_key_file` names a file that is missing, unreadable or empty. Voxtype stops rather than falling back, so a typo in the path is not mistaken for a missing key. Check the path (`~/` is expanded).
+
+### "AssemblyAI rejected the API key", "out of credit" or "rate limit reached"
+
+HTTP 401 means AssemblyAI did not accept the key, 402 that the account has no credit left, 403 that the key cannot use the Dictation API, and 429 that the account is rate limited. Check the AssemblyAI dashboard.
+
+### "AssemblyAI refused the request settings"
+
+HTTP 400 means AssemblyAI would not take one of the settings Voxtype sent. Voxtype validates `language_codes`, `rewrite_mode`, and the 6,000-character `stt_prompt` limit before saving in CLI, TUI, and GTK settings as well as at startup, so the usual cause left is an `llm_instruction` AssemblyAI cannot use. Provider errors are sanitized so raw HTTP response bodies are not written to logs. Empty or adjust the setting and retry.
+
+### "the recording is too long for AssemblyAI" or "cannot read the audio format"
+
+HTTP 413 means the recording is over 20 minutes, the Dictation API's limit. HTTP 415 should not happen, since Voxtype always sends WAV; report it if it does.
+
+### "AssemblyAI is over capacity" or "could not reach its transcription service"
+
+HTTP 503, 502 or 504: AssemblyAI's side is busy or down. Record again in a moment. Voxtype does not retry on its own.
+
+### The cleanup did not happen
+
+When AssemblyAI's cleanup fails, the request still succeeds and Voxtype types the words as spoken, with a sanitized warning in the log (`journalctl --user -u voxtype | grep AssemblyAI`; raw provider response bodies are not logged).
+
+### The typed text leaves out words I said
+
+That is the cleanup: filler words and self-corrections are removed on purpose. Set `[assemblyai] cleanup = false` to type the words exactly as spoken.
+
+### AssemblyAI timeout or network error
+
+Confirm the machine can reach `https://dictation.assemblyai.com`. Raise `[assemblyai] timeout_secs` for long recordings on a slow connection. Voxtype does not retry a failed request, so a repeated hotkey press cannot duplicate text.
+
+### `voxtype doctor` warns the key file is readable by other users
+
+Run the `chmod 600` the warning names.
+
+---
+
+## Remote Backend Issues
+
+### "Server returned 404" with `mode = "remote"`
+
+The server doesn't serve the path voxtype requested. By default voxtype
+sends audio to the OpenAI path `/v1/audio/transcriptions`
+(`/v1/audio/translations` when `translate = true`), appended to
+`remote_endpoint`.
+
+A stock whisper.cpp server only serves `/inference`. Tell voxtype to use
+it:
+
+```toml
+[whisper]
+mode = "remote"
+remote_endpoint = "http://192.168.1.100:8080"
+remote_path = "/inference"
+```
+
+Or start the server with `--inference-path /v1/audio/transcriptions` and
+leave `remote_path` unset. For one run, `--remote-path /inference` or
+`VOXTYPE_REMOTE_PATH=/inference` overrides the config.
+
+`remote_path` is appended to `remote_endpoint` exactly as written, so
+don't put the path in both. Without `remote_path`, an endpoint that already
+ends in `/v1` is fine: voxtype doesn't add a second `/v1`.
+
+### "<Provider> needs an API key" with `remote_provider` set
+
+A provider preset found no key in any of the places it looks. Put the key
+in `~/.config/voxtype/keys/<provider>` (for example
+`~/.config/voxtype/keys/groq`), or give the voxtype service the
+provider's variable. A variable exported in your shell does not reach the
+systemd service:
+
+```bash
+systemctl --user edit voxtype
+# [Service]
+# Environment=GROQ_API_KEY=...
+systemctl --user restart voxtype
+```
+
+`voxtype setup remote --status` shows whether a key is found.
+`voxtype doctor` checks the same thing, with the environment of the shell
+it runs in.
+
+### "remote_api_key_file: Could not read the API key"
+
+The file named by `remote_api_key_file` is missing, unreadable or empty.
+Check the path (a leading `~/` is expanded) and that it holds only the
+key. Unlike the default `~/.config/voxtype/keys/<provider>`, a file you
+name explicitly must exist.
+
+### "Unknown remote_provider"
+
+`[whisper] remote_provider` accepts `groq`, `openai`, `together` and
+`mistral`. To use any other service, unset `remote_provider` and set
+`remote_endpoint` and `remote_model` instead.
+
+### "<Provider> has no translation endpoint"
+
+`translate = true` with the `openai` or `mistral` preset. OpenAI retires
+its translation endpoint on 2027-02-26 and `gpt-transcribe` can't
+translate; Mistral has no translation endpoint. Set `translate = false`, or
+use Groq or Together, which translate to English.
+
+### "Server returned 401" or "Server returned 403" from a hosted provider
+
+The provider refused the key. Check that the key is current in your
+account and that it is the one voxtype picks up: an explicit
+`remote_api_key` or `VOXTYPE_WHISPER_API_KEY` is used before a preset's own
+variables and key files.
+
+### "Voxtype: remote transcription unreachable" notification
+
+`remote_fallback = true` is on and the remote server gave no usable
+answer, so voxtype transcribed the recording with the local model
+(`[whisper] model`) instead. The journal says why:
+
+```bash
+journalctl --user -u voxtype | grep "Remote transcription unreachable"
+```
+
+The notification appears once per outage. Voxtype keeps trying the server
+first, and logs "Remote transcription server reachable again" when it
+answers.
+
+### Dictation fails instead of falling back to the local model
+
+- `remote_fallback` is off by default. Turn it on with
+  `voxtype config set whisper.remote_fallback true` and restart voxtype.
+- Only an unreachable server falls back: no connection, a timeout, 5xx,
+  408 or 429. A 401 or 403 (rejected key), 400, 404 or 422 (wrong model,
+  path or field) still fails, because the config needs fixing. The error
+  names the status.
+- The local model must be downloaded. If it can't load, the original
+  remote error is reported and the journal says "Remote fallback could not
+  load the local model". Run `voxtype setup model` while online, or check
+  `voxtype doctor`.
+- A dead link takes up to `remote_timeout_secs` (30 by default) to fail.
+  Lower it to fall back sooner.
+
+### Remote transcription ignores `language = "auto"` and always gives English
+
+whisper.cpp's server falls back to its own `-l` setting (English by default)
+when a request has no `language` field, and voxtype leaves the field out for
+`language = "auto"` because OpenAI rejects the value `auto`. For a
+whisper.cpp server, send it explicitly:
+
+```toml
+[whisper]
+remote_send_auto_language = true
+```
+
+For one run: `--remote-send-auto-language` or
+`VOXTYPE_REMOTE_SEND_AUTO_LANGUAGE=1`. Leave it off for OpenAI and other
+hosted providers.
+
+---
+
+## ElevenLabs Backend Issues
+
+### "ElevenLabs API key required"
+
+The daemon found no key. The systemd user service does not see variables exported in your shell, which is the usual reason a key that works in a terminal is missing from the service. Put the key in the default key file, which needs no setting:
+
+```bash
+voxtype keys set elevenlabs
+voxtype keys check elevenlabs
+systemctl --user restart voxtype
+```
+
+[Cloud engine API keys](CONFIGURATION.md#cloud-engine-api-keys) lists the other places voxtype looks, including a systemd credential.
+
+An `api_key` written directly in `[elevenlabs]` is not read: keys stay out of `config.toml`.
+
+### "ElevenLabs API key file ... cannot be read"
+
+`[elevenlabs] api_key_file` names a file that is missing, unreadable or empty. Voxtype stops rather than falling back, so a typo in the path is not mistaken for a missing key. Check the path (`~/` is expanded).
+
+### `voxtype doctor` warns the key file is readable by other users
+
+Run the `chmod 600` the warning names.
+
+### "ElevenLabs authentication failed", "missing the speech_to_text permission", "access denied" or "terms have not been accepted"
+
+ElevenLabs did not accept the key, the key cannot use speech-to-text, or the account has not accepted the Scribe terms in the ElevenLabs dashboard. ElevenLabs keys can be limited to some features, such as text-to-speech only. "Missing the speech_to_text permission" means the key is valid but not allowed to transcribe: enable Speech to Text on the key in the ElevenLabs dashboard's API keys page, or use a key that has it. A residency region (`eu`, `india`, `singapore`) also needs an account enabled for it; try `region = "global"` to tell the two apart.
+
+### The last phrase is not typed after I stop
+
+When you stop, Voxtype closes the microphone and ElevenLabs commits the last phrase. That phrase is typed once ElevenLabs answers, after the text already there. Two things stop it:
+
+- ElevenLabs did not answer before `[streaming_recovery] stop_timeout_secs`. The log says the backend did not finish before the stop deadline. Check the network.
+- In `mode = "partials"`, the final phrase changed words already typed before the stop. Voxtype sends no BackSpace after a stop, since focus may have moved, so nothing more is typed and history records the dictation as not fully delivered. `mode = "realtime"` types only committed phrases and avoids this.
+
+### "Streaming output stopped" or partial revisions do not rewind
+
+ElevenLabs changed a provisional tail, but Voxtype could not send the required
+BackSpace keys or could not type the replacement. Voxtype stops the stream: it
+ends the session, leaves visible text in place, shows one "Streaming Error"
+notification saying streaming output stopped, and returns to idle. It does not
+rewind text after cursor and provider state may have diverged.
+
+Install and configure at least one BackSpace-capable driver:
+
+- `wtype` on a compositor that supports the virtual keyboard protocol
+- `dotool`, or `dotoold` with `dotoolc` for lower streaming latency
+- `ydotool` with its daemon running
+
+`eitype` and clipboard-only output do not provide the streaming BackSpace
+fallback. If you cannot use a supported driver, set:
+
+```toml
+[elevenlabs]
+mode = "realtime"
+```
+
+Committed-only realtime mode avoids provisional cursor edits.
+
+### Punctuation remains stale after a pause
+
+With `commit_strategy = "vad"`, a pause can commit the preceding segment.
+ElevenLabs does not send authoritative revisions for an already committed
+segment, so later speech cannot join or repunctuate it.
+
+Keep the segment open across ordinary pauses:
+
+```toml
+[elevenlabs]
+mode = "partials"
+commit_strategy = "manual"
+```
+
+A later partial may revise the open tail, but the model does not guarantee a
+specific punctuation choice. Provider automatic commits during long sessions
+still create permanent segment boundaries.
+
+### Manual realtime mode types nothing until recording stops
+
+This is expected with `mode = "realtime"` and
+`commit_strategy = "manual"`. Realtime mode ignores partial snapshots, and
+manual mode waits for Voxtype's explicit commit on stop. ElevenLabs may also
+commit automatically after about 36 seconds.
+
+Use `mode = "partials"` for live text, or use `commit_strategy = "vad"` for
+committed output after silence.
+
+### Provisional text changes while speaking
+
+`mode = "partials"` displays provider snapshots before they are final. Words
+or punctuation may appear, retract, and change as ElevenLabs receives more
+audio. Keep focus in the target application and leave the caret at the end of
+the streamed text. Voxtype cannot recover if you move the caret or switch
+focus during a correction.
+
+Use `mode = "realtime"` when you prefer stable committed segments without
+visible partial churn.
+
+
+---
+
+## Voxtype Cloud Issues
+
+Start with `voxtype cloud status` (no network) or `voxtype cloud status
+--online` (also this month's minutes), and `voxtype doctor`, whose `cloud.*`
+checks name the file or setting at fault.
+
+### "No Voxtype Cloud license key on this computer"
+
+The free tier has not been started on this computer, or its key file was
+removed. Run `voxtype cloud trial`, then restart the daemon. A key from
+`VOXTYPE_CLOUD_LICENSE_KEY` or `[voxtype-cloud] license_key_file` wins over
+the saved file.
+
+### "This month's Voxtype Cloud minutes are used up"
+
+The free tier's 160 minutes for this month are used. Meetings transcribed
+through the cloud count against them too. The message says when they reset.
+Until then, dictate with a local model (`voxtype setup model`), or flip to it
+with `voxtype config set dictation.source local`.
+
+### "Today's Voxtype Cloud minutes are used up"
+
+The free tier allows at most 60 minutes of audio per computer in one day,
+meetings included, within the month's 160. The message gives the reset time
+(midnight UTC, shown in your local time). Until then, dictate with a local
+model, or flip to it with `voxtype config set dictation.source local`.
+
+### "Voxtype Cloud is busy", "at capacity" or "the model is busy"
+
+The service could not take the recording right now and said when to try
+again; nothing is counted against your minutes.
+
+- **The model is busy (try again in 5 s):** voxtype waits and retries once
+  on its own. Seeing the message means the retry was busy too; dictate
+  again in a few seconds.
+- **At capacity (try again in 30 s):** the service as a whole is full.
+  Dictate again in about half a minute, or use a local model.
+- **Busy right now (try again in N s):** too many requests in the last
+  minute. Wait the time shown.
+- **Reached its capacity for today:** use a local model until the time shown.
+
+Voxtype does not move cloud dictation to your local model on its own. To
+keep dictating, flip with `voxtype config set dictation.source local`.
+
+### Voxtype Cloud times out on long recordings
+
+Voxtype waits up to 180 seconds for one request, longer than the service
+takes to answer. If you lowered `[voxtype-cloud] timeout_secs`, raise it
+again, or remove it to use the default.
+
+### A meeting used more minutes than I expected
+
+Voxtype sends Voxtype Cloud only the speech of each meeting chunk, on each
+audio source. Speech on both sources (your microphone and the other side)
+counts on each, and steady background noise loud enough to pass the meeting's
+voice detection is sent as speech. Raise `[meeting.audio] vad_threshold` a little
+if a noisy room is counted, or record meetings with a local engine.
+
+### "Voxtype Cloud is not taking new free-tier signups right now"
+
+New signups are paused for a while. A computer that already has a key keeps
+working. Use a local model in the meantime.
+
+### "Voxtype Cloud has reached today's limit for new free-tier signups"
+
+New free-tier signups are limited each day, and today's are taken. Run
+`voxtype cloud trial` again tomorrow. A computer that already started the
+free tier is not affected.
+
+### "Cannot read a machine ID"
+
+The device ID is derived from `/etc/machine-id`. Create it with
+`sudo systemd-machine-id-setup`.
+
+### "Voxtype Cloud token: cached, expired at ..."
+
+`voxtype cloud status` shows the cached access token's expiry. An expired
+token is normal after a suspend or a long idle: the next dictation renews
+it. Nothing needs fixing unless that dictation fails, in which case its
+message says why.
+
+### "[voxtype-cloud] endpoint is ..., not Voxtype Cloud's https://api.voxtype.io"
+
+Your config points Voxtype Cloud at another server, which would receive your
+license key. Voxtype refuses it unless you said you trust that server. If you
+did not set `endpoint` yourself (a config copied from somewhere else, for
+example), remove it. If you did, add `allow_custom_endpoint = true` to
+`[voxtype-cloud]` or set `VOXTYPE_CLOUD_ALLOW_CUSTOM_ENDPOINT=1`.
+
+### Recordings are uploaded as WAV
+
+Opus uploads need `ffmpeg`. Install it, or set
+`voxtype config set voxtype-cloud.upload_format wav` to stop the warning.
 
 ## Soniox Backend Issues
 
@@ -2093,9 +2718,10 @@ active desktop layout to the same language/variant before dictating.
 
 ### PTT auto-promoted to toggle every time you start the daemon
 
-Expected when `[soniox] streaming = true` (the default for the realtime backend). Live cursor typing while the PTT key is still held breaks libinput's held-key state tracking on Hyprland/Sway/River. Voxtype auto-promotes to toggle for the running session and warns.
+Expected when `[soniox] streaming = true` (the default for the realtime backend) types text live. Live cursor typing while the PTT key is still held breaks libinput's held-key state tracking on Hyprland/Sway/River. Voxtype auto-promotes to toggle for the running session and warns.
 
 To use Soniox with **real** push-to-talk, choose one of:
+- `[output] streaming_commit = "on_stop"` — keep live transcription, type nothing until you stop, then deliver the whole transcript once
 - `[soniox] streaming = false` — one-shot WebSocket on key release, no live partials
 - `[soniox] async_api = true` — async REST API, slower but higher accuracy
 - `[hotkey] mode = "toggle"` — accept toggle activation (silences the warning)
@@ -2169,6 +2795,28 @@ The choice is made when the daemon starts, so restart it after installing Quicks
 These apply when `[osd] frontend = "quickshell"`. See the
 [configuration guide](CONFIGURATION.md#quickshell-osd-customization) for the
 full set of style, palette, layout, and recipe options.
+
+### `voxtype osd preview` fails or shows nothing
+
+The preview starts the frontend directly, so it reports problems the
+`voxtype-osd` launcher would hide by switching frontends:
+
+- `the '<name>' OSD frontend was not found`: install that frontend, or pass
+  `--frontend gtk4`, `native` or `quickshell`. Source builds need the matching
+  feature (`osd-gtk4`, `osd-native`) or the `voxtype-osd-quickshell` binary.
+- `failed to resolve OSD style`: the preview reads your current `[osd]` section,
+  so a style or package that cannot load blocks it too. Preview a known-good
+  one with `voxtype osd preview default`, and check `voxtype info styles`.
+- `cannot show an OSD sample while Voxtype is recording`: a sample never covers
+  the real OSD. Try again once dictation or transcription finishes.
+- The Quickshell sample stays hidden: the installed QML may predate the preview.
+  Run `voxtype setup quickshell --force` to refresh it.
+
+Run `voxtype osd preview --probe` first: it lists every frontend with the
+reason a sample cannot show and what to do about it, and the settings apps
+show the same reason. The preview needs a Wayland session. Run with `RUST_LOG=debug` for the
+frontend's own output. It is safe to interrupt at any time: stopping it removes
+its temporary directory and the frontend's helper processes.
 
 ### OSD exits with "OSD style '...' not found"
 
@@ -2400,6 +3048,16 @@ The command runs in the meeting folder with `VOXTYPE_MEETING_ID`,
 `VOXTYPE_MEETING_DIR` and `VOXTYPE_MEETING_MANIFEST` set, and without a
 terminal: anything that prompts for input fails.
 
+### A meeting was carried on after a restart
+
+The "Meeting carried on after a restart" notification means the daemon died
+during a meeting (see the log for why) and the new one picked the meeting
+back up. The transcript says where audio is missing, usually a second or
+two. Nothing needs doing. If the same meeting keeps restarting, the cause
+is in the log: `journalctl --user -u voxtype -b`. A meeting is carried on only
+within two minutes of the crash and only when it was not paused; otherwise
+it shows as interrupted, below.
+
 ### A meeting shows as interrupted, with no summary
 
 This is what the "A meeting didn't finish" notification is about. The
@@ -2440,6 +3098,24 @@ The log counts what the guard did per chunk ("Echo guard: dropped N microphone l
 ```bash
 systemctl --user stop voxtype
 RUST_LOG=voxtype::meeting=debug voxtype 2>&1 | grep -iE "echo"
+```
+
+---
+
+## Meetings: Speaker Names from the Browser Don't Appear
+
+The browser extension names remote speakers in Zoom on the web and Google Meet. `voxtype meeting status` says where it stands with the running meeting:
+
+- **"waiting for the browser extension".** Nothing has arrived since the meeting started. Run `voxtype setup browser-extension --status`: each browser should say `ready`. If yours says `not set up` or `broken`, run `voxtype setup browser-extension` (add `--browser chrome` for a browser that has never been started) and restart the browser. Check the extension is installed and enabled at `chrome://extensions`, and that the call is open in that browser rather than the Zoom desktop app. Browsers installed as Flatpak or Snap cannot start voxtype's host from inside their sandbox; use the distribution's package. A managed (work) browser can block native messaging or extensions by policy.
+- **"has sent nothing for ..."** The tab closed, the page reloaded, or the extension stopped. Reopen the call, in the same tab or a new one; events resume where they left off and the names carry on.
+- **"connected ..., nobody named yet".** Events are arriving but no remote line was clear enough yet. Lines need 1.5 seconds and one person lit for most of them. In a large call where the person talking is on another gallery page, opening the participants list helps the extension see who is talking.
+- **Nobody named while someone shares their screen (Zoom).** The shared screen takes the big frame, so the extension reads the row of thumbnails beside it. If the thumbnails are hidden, or only one person shows, there is nothing to read. Show the thumbnails again, or open the participants list, whose speaking icon works in every layout. When Zoom marks the speaking thumbnail only by its colour, speakers are still named over the meeting, but single lines inside the share keep their speaker's name.
+- **A wrong name.** Fix it as you would any name: `voxtype meeting label` for a speaker, `voxtype meeting reassign` for a line. Your edits are never changed back. To stop naming from the browser for a meeting, start it with `--speaker-names off`.
+
+The events go to `$XDG_RUNTIME_DIR/voxtype/meeting-speakers.ndjson` (or `[meeting] speaker_events_path`). If that file is missing or never grows while you are in a call, the browser is not reaching voxtype's host. The daemon's log has a line per chunk that named anything ("Speaker names from the call: ..."):
+
+```bash
+journalctl --user -u voxtype | grep "Speaker names"
 ```
 
 ---
@@ -2529,6 +3205,90 @@ A meeting takes its title from the calendar only when it started without a title
 
 Voxtype never logs the iCal link itself, only its server, so these lines are safe to share in a bug report.
 
+## Local Speech-to-Text API
+
+Start with `voxtype doctor`: its **Local API** line says whether the API is
+off, listening, or enabled but not answering. Errors from the API carry a
+`code` field; the full list is in the
+[user manual](USER_MANUAL.md#errors).
+
+### "Connection refused" on port 8573
+
+- The API is off by default. Set `[api] enabled = true` and restart the
+  daemon: `systemctl --user restart voxtype`. Config changes to `[api]` only
+  apply after a restart.
+- Another program may hold the port. The daemon logs it and keeps running
+  without the API:
+  ```bash
+  journalctl --user -u voxtype | grep 'Local API'
+  ss -ltnp | grep 8573
+  ```
+  Pick another `[api] port` and restart.
+- `[api] host` must be an IP address. A host name is refused (`voxtype
+  doctor` says so).
+
+### HTTP 401 `invalid_api_key`
+
+A key is set (`voxtype doctor` says "bearer key required"), and the request
+sent none or the wrong one. Send `Authorization: Bearer <key>`; with the
+OpenAI SDKs pass `api_key=` or set `OPENAI_API_KEY`. The daemon reads the
+key when it starts, so a key changed since then needs
+`systemctl --user restart voxtype`. Remember that `VOXTYPE_LOCAL_API_KEY` in
+your shell is not the service's environment: check what the service sees
+with `systemctl --user show-environment`, or use the key file.
+
+### "Voxtype: local API not started" about a key file
+
+`[api] api_key_file` names a file that is missing, empty, unreadable or
+holds something that cannot be sent in a header (quotes, spaces). The API
+stays off rather than running without the key you asked for. Fix the file,
+or remove `api_key_file`, and restart the daemon.
+
+### HTTP 503 `engine_busy` or `meeting_in_progress`
+
+The API does not use the model while you are dictating or while a meeting is
+running or paused. This is deliberate. Retry after the `Retry-After` header
+(the OpenAI SDKs do this on their own), or end the meeting.
+
+### HTTP 429 `rate_limit_exceeded`
+
+Requests run one at a time and at most `[api] max_queued_requests` wait.
+Send fewer requests at once, or raise the limit.
+
+### HTTP 400 `unsupported_file_format`
+
+Only WAV is decoded without help. Install `ffmpeg` for MP3, M4A, OGG/Opus,
+WebM and FLAC (`sudo pacman -S ffmpeg`, `sudo apt install ffmpeg`,
+`sudo dnf install ffmpeg-free`), then send the request again. The daemon
+looks for ffmpeg on each request, so it needs no restart, but ffmpeg must be
+on the `PATH` of the voxtype service (`systemctl --user show-environment`).
+
+### HTTP 403 `forbidden`
+
+The API refuses requests from web pages (requests with an `Origin` header)
+and, while it listens on loopback, requests addressed to any host name other
+than `localhost`, `127.0.0.1` or `[::1]`. Call it from a program, and use one
+of those names in the URL. A proxy in front of voxtype must not forward the
+browser's `Origin` header and must address voxtype as `127.0.0.1`.
+
+### HTTP 413, or 400 `audio_too_long`
+
+The upload is over `[api] max_upload_mb` (25 MB) or the audio is over
+`[api] max_audio_secs` (600 seconds). Raise them, or split the file.
+
+### The `language` or `prompt` field seems to be ignored
+
+Both are hints. The built-in Whisper engine uses them. Other engines,
+Whisper with `gpu_isolation = true`, and remote or CLI Whisper transcribe in
+their configured language and ignore the prompt. Set the language in
+voxtype's configuration instead.
+
+### The text differs from what dictation types
+
+Dictation runs the [cleanup pipeline](USER_MANUAL.md#dictation-cleanup) and
+any post-processing command before typing. The API returns the engine's
+text without them.
+
 ## Systemd Service Issues
 
 ### Service fails to start
@@ -2570,6 +3330,34 @@ exec systemctl --user import-environment WAYLAND_DISPLAY DISPLAY
 ```
 
 `voxtype setup systemd` also checks the user manager's environment and prints this fix when the variables are missing.
+
+### Restart settings: "Unknown key name 'RestartSteps'" in the log
+
+The voxtype unit restarts the daemon within a second of a crash, so a
+meeting it was recording loses as little audio as possible, then waits
+longer after each further failure, up to 30 seconds, and never gives up:
+
+```ini
+[Unit]
+StartLimitIntervalSec=0
+
+[Service]
+Restart=on-failure
+RestartSec=1
+RestartSteps=5
+RestartMaxDelaySec=30
+```
+
+`RestartSteps` and `RestartMaxDelaySec` need systemd 254 or later. Older
+versions (Ubuntu 22.04 ships 249, Debian 12 ships 252) log `Unknown key
+name 'RestartSteps' in section 'Service', ignoring` and the same for
+`RestartMaxDelaySec`. The warning is harmless: the daemon still restarts
+after a second, just every second rather than backing off. Check the version
+with `systemctl --version`.
+
+A unit written by an older `voxtype setup systemd` keeps `RestartSec=5`.
+Run `voxtype setup systemd` again to rewrite it with the new settings; it
+reloads systemd itself.
 
 ### Service doesn't start on login
 
@@ -2736,7 +3524,9 @@ journalctl --user -u pulseaudio -n 20
   this stage; startup never tries a download.
 - Streaming partials stay raw. Cleanup runs only at finalization and can revise
   already typed partials only when backspace output succeeds. For cross-segment
-  cleanup, use batch or file output. LLM post-processing is still batch-only.
+  cleanup, use batch or file output, or keep streaming and set
+  `[output] streaming_commit = "on_stop"`, which also runs LLM
+  post-processing on the whole transcript when you stop.
 
 ### Profile vocabulary does not correct a term
 

@@ -248,14 +248,7 @@ impl TextOutput for YdotoolOutput {
 
     async fn is_available(&self) -> bool {
         // Check if ydotool exists in PATH
-        let which_result = Command::new("which")
-            .arg("ydotool")
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .await;
-
-        if !which_result.map(|s| s.success()).unwrap_or(false) {
+        if !super::on_path("ydotool") {
             return false;
         }
 

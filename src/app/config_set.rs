@@ -52,14 +52,40 @@ fn print_warning(warning: Option<&str>) {
     }
 }
 
+/// The `--json` outcome of `config set` and `config unset`: one object on
+/// stdout. `value` is null for an unset.
+fn print_outcome_json(out: &config_set::SetOutcome, unset: bool) {
+    let value = if unset {
+        serde_json::Value::Null
+    } else {
+        out.value.to_json()
+    };
+    println!(
+        "{}",
+        serde_json::json!({
+            "key": out.key,
+            "value": value,
+            "path": out.path.display().to_string(),
+            "restart_required": out.restart_required,
+            "warning": out.warning,
+            "changed": out.changed,
+        })
+    );
+}
+
 /// Dispatcher for `voxtype config set <KEY> <VALUE>`.
 pub(crate) fn run_config_set(
     cli_override: Option<PathBuf>,
     key: &str,
     value: &str,
+    json: bool,
 ) -> anyhow::Result<()> {
     let path = resolve_config_path_for_write(cli_override)?;
     match config_set::set_key(path, key, value) {
+        Ok(out) if json => {
+            print_outcome_json(&out, false);
+            Ok(())
+        }
         Ok(out) => {
             println!(
                 "Set {} = {} in {}",
@@ -76,9 +102,17 @@ pub(crate) fn run_config_set(
 }
 
 /// Dispatcher for `voxtype config unset <KEY>`.
-pub(crate) fn run_config_unset(cli_override: Option<PathBuf>, key: &str) -> anyhow::Result<()> {
+pub(crate) fn run_config_unset(
+    cli_override: Option<PathBuf>,
+    key: &str,
+    json: bool,
+) -> anyhow::Result<()> {
     let path = resolve_config_path_for_write(cli_override)?;
     match config_set::unset_key(path, key) {
+        Ok(out) if json => {
+            print_outcome_json(&out, true);
+            Ok(())
+        }
         Ok(out) if !out.changed => {
             // Not an error: the key already has its default, which is what
             // `config get` reports for it too (exit 0).

@@ -16,6 +16,7 @@ use super::config_set::{
 use super::config_show::show_config;
 use super::info::run_info_command;
 use super::meeting::run_meeting_command;
+use super::osd::run_osd_command;
 use super::record::send_record_command;
 use super::status::run_status;
 use super::transcribe_file::transcribe_file;
@@ -311,8 +312,11 @@ pub(crate) async fn dispatch(
                     enable,
                     disable,
                     status,
+                    retry,
                 }) => {
-                    if status {
+                    if retry {
+                        setup::gpu::retry()?;
+                    } else if status {
                         setup::gpu::show_status(&config);
                     } else if enable {
                         setup::gpu::enable()?;
@@ -321,6 +325,28 @@ pub(crate) async fn dispatch(
                     } else {
                         // Default: show status
                         setup::gpu::show_status(&config);
+                    }
+                }
+                Some(SetupAction::Remote {
+                    provider,
+                    list,
+                    status,
+                    disable,
+                }) => {
+                    warn_if_root("remote");
+                    if let Some(provider) = provider {
+                        let path =
+                            super::config_set::resolve_config_path_for_write(cli.config.clone())?;
+                        setup::remote::enable(path, &provider)?;
+                    } else if disable {
+                        let path =
+                            super::config_set::resolve_config_path_for_write(cli.config.clone())?;
+                        setup::remote::disable(path)?;
+                    } else if status {
+                        setup::remote::show_status(&config);
+                    } else {
+                        let _ = list;
+                        setup::remote::list();
                     }
                 }
                 Some(SetupAction::Npu {
@@ -394,6 +420,26 @@ pub(crate) async fn dispatch(
                         setup::icons::install()?;
                     }
                 }
+                Some(SetupAction::FirstRun {
+                    json,
+                    download,
+                    progress_format: first_run_progress,
+                }) => {
+                    warn_if_root("first-run");
+                    let json_progress =
+                        json_progress || first_run_progress.as_deref() == Some("json");
+                    if json_progress {
+                        setup::progress::set_format(setup::progress::ProgressFormat::Json);
+                    }
+                    super::first_run::run(
+                        &config,
+                        cli.config.clone(),
+                        json,
+                        download,
+                        json_progress,
+                    )
+                    .await?;
+                }
                 Some(SetupAction::Migrate {
                     json,
                     accept,
@@ -438,6 +484,32 @@ pub(crate) async fn dispatch(
                         force,
                         target,
                     })?;
+                }
+                Some(SetupAction::BrowserExtension {
+                    install: _,
+                    status,
+                    json,
+                    uninstall,
+                    browser,
+                }) => {
+                    if !json {
+                        warn_if_root("browser-extension");
+                    }
+                    let action = if status {
+                        setup::browser_extension::Action::Status
+                    } else if uninstall {
+                        setup::browser_extension::Action::Uninstall
+                    } else {
+                        setup::browser_extension::Action::Install
+                    };
+                    setup::browser_extension::run(
+                        action,
+                        browser.as_deref(),
+                        json,
+                        voxtype::meeting::speaker_names::events_path_from(
+                            &config.meeting.speaker_events_path,
+                        ),
+                    )?;
                 }
                 Some(SetupAction::Vad { status }) => {
                     warn_if_root("vad");
@@ -526,16 +598,26 @@ pub(crate) async fn dispatch(
             }
         }
 
+        Commands::Keys { action } => {
+            super::keys::run(&config, action)?;
+        }
+
         Commands::Config { action } => match action {
             None => show_config(&config).await?,
             Some(ConfigAction::SelectModel {
                 engine,
                 model,
                 language,
+                keep_source,
             }) => {
                 let path = super::config_set::resolve_config_path_for_write(cli.config.clone())?;
-                match voxtype::config_set::select_model(path, &engine, &model, language.as_deref())
-                {
+                match voxtype::config_set::select_model(
+                    path,
+                    &engine,
+                    &model,
+                    language.as_deref(),
+                    keep_source,
+                ) {
                     Ok(path) => println!(
                         "Selected {engine} / {model} in {}. Restart separately to apply.",
                         path.display()
@@ -559,11 +641,37 @@ pub(crate) async fn dispatch(
                 }
                 println!("Engine/model selection is compatible and installed");
             }
-            Some(ConfigAction::Set { key, value }) => {
-                run_config_set(cli.config.clone(), &key, &value)?;
+            Some(ConfigAction::Set {
+                key,
+                value,
+                stdin,
+                json,
+            }) => {
+                let value = if stdin {
+                    let mut buf = String::new();
+                    std::io::Read::read_to_string(&mut std::io::stdin(), &mut buf)?;
+                    buf.trim_end_matches(&['\r', '\n'][..]).to_string()
+                } else {
+                    value.unwrap_or_default()
+                };
+                run_config_set(cli.config.clone(), &key, &value, json)?;
             }
-            Some(ConfigAction::Unset { key }) => {
-                run_config_unset(cli.config.clone(), &key)?;
+            Some(ConfigAction::Unset { key, json }) => {
+                run_config_unset(cli.config.clone(), &key, json)?;
+            }
+            Some(ConfigAction::RenameProfile { old, new, json }) => {
+                let path = super::config_set::resolve_config_path_for_write(cli.config.clone())?;
+                match voxtype::config_set::rename_profile(path, &old, &new) {
+                    Ok(path) if json => println!(
+                        "{}",
+                        serde_json::json!({ "old": old, "new": new, "path": path.display().to_string() })
+                    ),
+                    Ok(path) => println!("Renamed profile {old} to {new} in {}", path.display()),
+                    Err(error) => {
+                        eprintln!("error: {error}");
+                        std::process::exit(error.exit_code());
+                    }
+                }
             }
             Some(ConfigAction::Get { key, json }) => {
                 run_config_get(cli.config.clone(), &config, key, json)?;
@@ -575,6 +683,10 @@ pub(crate) async fn dispatch(
 
         Commands::Info { action } => {
             run_info_command(action, &config)?;
+        }
+
+        Commands::Osd { action } => {
+            run_osd_command(action, &config).await?;
         }
 
         Commands::Configure {
@@ -589,6 +701,10 @@ pub(crate) async fn dispatch(
                 // probe that keeps the Audio section responsive (#541).
                 voxtype::tui::run(force_package_mode, cli.config.clone())?;
             }
+        }
+
+        Commands::Settings { section, setup } => {
+            super::settings::run(cli.config.clone(), section, setup).await?;
         }
 
         Commands::Status {
@@ -652,6 +768,10 @@ pub(crate) async fn dispatch(
                 json,
             )
             .await?;
+        }
+
+        Commands::Cloud { action } => {
+            super::cloud::run(action, &config, cli.config.clone()).await?;
         }
 
         Commands::Doctor { json } => {

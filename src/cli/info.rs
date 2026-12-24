@@ -62,6 +62,20 @@ pub enum InfoAction {
         json: bool,
     },
 
+    /// List the hosted provider presets for Whisper remote mode
+    ///
+    /// The values `[whisper] remote_provider` accepts, with each preset's
+    /// endpoint, default model, where it looks for its API key, and whether
+    /// one is found (`ready`), judged as if the preset were selected with
+    /// the rest of the current config. Environment variables are read in
+    /// this shell, which may differ from the voxtype service's. The key
+    /// itself is never printed.
+    Presets {
+        /// Emit machine-readable JSON instead of human-readable text
+        #[arg(long)]
+        json: bool,
+    },
+
     /// List installed OSD styles (Quickshell frontend)
     ///
     /// The values `voxtype config set osd.style` accepts: the built-in

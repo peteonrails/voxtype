@@ -12,6 +12,10 @@ fn default_restore_clipboard_delay() -> u32 {
     200 // 200ms - delay for paste to complete before restoring clipboard
 }
 
+fn default_focus_restore_delay_ms() -> u32 {
+    50 // 50ms - settle time after re-focusing the start window
+}
+
 /// Text output configuration
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct OutputConfig {
@@ -30,6 +34,15 @@ pub struct OutputConfig {
     /// undelivered dictation is gone.
     #[serde(default = "default_true")]
     pub keep_undelivered_text: bool,
+
+    /// When a streaming engine's text reaches the output. `live` (default)
+    /// types each segment as it is transcribed and skips post-processing.
+    /// `on_stop` transcribes live while recording but types nothing until
+    /// the recording stops, then processes the whole transcript once, like a
+    /// batch dictation (text processing with the recording's profile
+    /// vocabulary, the post-process command, the output mode).
+    #[serde(default)]
+    pub streaming_commit: StreamingCommit,
 
     /// Custom driver order for type mode (overrides default: wtype -> dotool -> ydotool -> clipboard)
     /// Specify which drivers to try and in what order.
@@ -59,6 +72,11 @@ pub struct OutputConfig {
     /// Helps prevent first character from being dropped on some compositors
     #[serde(default)]
     pub pre_type_delay_ms: u32,
+
+    /// Whether `pre_type_delay_ms` was set explicitly (in config, env, or CLI)
+    /// so paste mode can distinguish an explicit `0` from an omitted default.
+    #[serde(skip)]
+    pub pre_type_delay_ms_explicit: bool,
 
     /// DEPRECATED: Use pre_type_delay_ms instead. Kept for backwards compatibility.
     #[serde(default)]
@@ -186,6 +204,31 @@ pub struct OutputConfig {
     #[serde(default = "default_restore_clipboard_delay")]
     pub restore_clipboard_delay_ms: u32,
 
+    /// Return keyboard focus to the window that was focused when recording
+    /// started, right before text output is delivered.
+    ///
+    /// Useful when you start dictating in one window and then look at other
+    /// windows or desktops while speaking: when the transcription is ready,
+    /// the window you started in is focused again and the text lands there
+    /// instead of wherever focus happens to be at that moment.
+    ///
+    /// The focused window is detected automatically per session:
+    /// - Hyprland (via `hyprctl`), sway and i3 (via `swaymsg`/`i3-msg`),
+    ///   X11 (via `xdotool`), and macOS (via System Events) are supported.
+    /// - Other Wayland compositors (GNOME, KDE) have no supported query
+    ///   mechanism; the feature stays inactive there and output follows
+    ///   focus exactly as before (fail-safe by design).
+    #[serde(default)]
+    pub return_to_start_window: bool,
+
+    /// Delay in milliseconds after re-focusing the start window before text
+    /// output begins. Gives the window manager and target application time
+    /// to process the focus change so the text is not delivered to the
+    /// previously focused window. Only applied when a start window was
+    /// actually re-focused.
+    #[serde(default = "default_focus_restore_delay_ms")]
+    pub focus_restore_delay_ms: u32,
+
     /// Wait for modifier keys (Ctrl/Alt/Shift/Super) to be released before
     /// typing transcribed text. Prevents the typed letters from combining
     /// with held modifiers and triggering compositor or application
@@ -210,10 +253,12 @@ impl Default for OutputConfig {
             mode: OutputMode::default(),
             fallback_to_clipboard: true,
             keep_undelivered_text: true,
+            streaming_commit: StreamingCommit::Live,
             driver_order: None,
             notification: NotificationConfig::default(),
             type_delay_ms: 0,
             pre_type_delay_ms: 0,
+            pre_type_delay_ms_explicit: false,
             wtype_delay_ms: 0,
             auto_submit: false,
             append_text: None,
@@ -235,6 +280,8 @@ impl Default for OutputConfig {
             file_mode: FileMode::default(),
             restore_clipboard: false,
             restore_clipboard_delay_ms: default_restore_clipboard_delay(),
+            return_to_start_window: false,
+            focus_restore_delay_ms: default_focus_restore_delay_ms(),
             wait_for_modifier_release: true,
             modifier_release_timeout_ms: default_modifier_release_timeout_ms(),
         }
@@ -363,6 +410,20 @@ impl OutputConfig {
             self.pre_type_delay_ms
         }
     }
+
+    /// Get the effective pre-paste delay for paste mode.
+    ///
+    /// Paste mode defaults to 20ms when no delay is configured (headroom for
+    /// clipboard sync on XWayland/Electron), while honoring an explicit
+    /// `pre_type_delay_ms = 0` verbatim.
+    pub fn effective_paste_delay_ms(&self) -> u32 {
+        let delay = self.effective_pre_type_delay_ms();
+        if delay > 0 || self.pre_type_delay_ms_explicit {
+            delay
+        } else {
+            20
+        }
+    }
 }
 
 /// Output mode selection
@@ -393,6 +454,8 @@ pub enum OutputDriver {
     Dotool,
     /// xdotool - X11 via XTEST, no daemon required
     Xdotool,
+    /// kwtype - KDE Plasma Wayland via KWin's Fake Input protocol
+    Kwtype,
     /// ydotool - Works on X11/Wayland/TTY, requires daemon
     Ydotool,
     /// Clipboard via wl-copy (Wayland)
@@ -419,6 +482,7 @@ impl std::fmt::Display for OutputDriver {
             OutputDriver::Eitype => write!(f, "eitype"),
             OutputDriver::Dotool => write!(f, "dotool"),
             OutputDriver::Xdotool => write!(f, "xdotool"),
+            OutputDriver::Kwtype => write!(f, "kwtype"),
             OutputDriver::Ydotool => write!(f, "ydotool"),
             OutputDriver::Clipboard => write!(f, "clipboard"),
             OutputDriver::Xclip => write!(f, "xclip"),
@@ -436,14 +500,43 @@ impl std::str::FromStr for OutputDriver {
             "eitype" => Ok(OutputDriver::Eitype),
             "dotool" => Ok(OutputDriver::Dotool),
             "xdotool" => Ok(OutputDriver::Xdotool),
+            "kwtype" => Ok(OutputDriver::Kwtype),
             "ydotool" => Ok(OutputDriver::Ydotool),
             "clipboard" => Ok(OutputDriver::Clipboard),
             "xclip" => Ok(OutputDriver::Xclip),
             "hyprland" => Ok(OutputDriver::Hyprland),
             _ => Err(format!(
-                "Unknown driver '{}'. Valid options: wtype, eitype, dotool, xdotool, ydotool, clipboard, xclip, hyprland",
+                "Unknown driver '{}'. Valid options: wtype, eitype, dotool, xdotool, kwtype, ydotool, clipboard, xclip, hyprland",
                 s
             )),
+        }
+    }
+}
+
+/// When a streaming engine's text reaches the output (`[output]
+/// streaming_commit`).
+#[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum StreamingCommit {
+    /// Type each segment at the cursor as soon as it is transcribed.
+    #[default]
+    Live,
+    /// Type nothing while recording; when the recording stops, deliver the
+    /// whole transcript once through the batch result path.
+    OnStop,
+}
+
+/// The values `[output] streaming_commit` accepts, in the order the schema
+/// and `--streaming-commit` offer them.
+pub const STREAMING_COMMIT_CHOICES: &[&str] = &["live", "on_stop"];
+
+impl StreamingCommit {
+    /// Parse a config, CLI or environment value.
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "live" => Some(Self::Live),
+            "on_stop" => Some(Self::OnStop),
+            _ => None,
         }
     }
 }
@@ -463,6 +556,28 @@ pub enum FileMode {
 mod tests {
     use super::*;
     use crate::config::Config;
+
+    #[test]
+    fn streaming_commit_reads_live_and_on_stop() {
+        let cfg: Config = toml::from_str("").unwrap();
+        assert_eq!(cfg.output.streaming_commit, StreamingCommit::Live);
+        let cfg: Config = toml::from_str("[output]\nstreaming_commit = \"on_stop\"\n").unwrap();
+        assert_eq!(cfg.output.streaming_commit, StreamingCommit::OnStop);
+        assert!(toml::from_str::<Config>("[output]\nstreaming_commit = true\n").is_err());
+
+        for (choice, commit) in STREAMING_COMMIT_CHOICES
+            .iter()
+            .zip([StreamingCommit::Live, StreamingCommit::OnStop])
+        {
+            assert_eq!(StreamingCommit::parse(choice), Some(commit));
+            assert_eq!(serde_json::to_value(commit).unwrap(), *choice);
+        }
+        assert_eq!(
+            StreamingCommit::parse(" ON_STOP\n"),
+            Some(StreamingCommit::OnStop)
+        );
+        assert_eq!(StreamingCommit::parse("true"), None);
+    }
 
     #[test]
     fn post_process_options_without_a_command_load_and_stay_off() {
@@ -540,6 +655,10 @@ mod tests {
             OutputDriver::Xdotool
         );
         assert_eq!(
+            "KWtype".parse::<OutputDriver>().unwrap(),
+            OutputDriver::Kwtype
+        );
+        assert_eq!(
             "ydotool".parse::<OutputDriver>().unwrap(),
             OutputDriver::Ydotool
         );
@@ -573,6 +692,7 @@ mod tests {
         assert_eq!(OutputDriver::Wtype.to_string(), "wtype");
         assert_eq!(OutputDriver::Dotool.to_string(), "dotool");
         assert_eq!(OutputDriver::Xdotool.to_string(), "xdotool");
+        assert_eq!(OutputDriver::Kwtype.to_string(), "kwtype");
         assert_eq!(OutputDriver::Ydotool.to_string(), "ydotool");
         assert_eq!(OutputDriver::Clipboard.to_string(), "clipboard");
         assert_eq!(OutputDriver::Xclip.to_string(), "xclip");
@@ -611,6 +731,38 @@ mod tests {
         let config = Config::default();
         assert!(!config.output.restore_clipboard);
         assert_eq!(config.output.restore_clipboard_delay_ms, 200);
+    }
+
+    #[test]
+    fn test_return_to_start_window_defaults() {
+        let config = Config::default();
+        assert!(!config.output.return_to_start_window);
+        assert_eq!(config.output.focus_restore_delay_ms, 50);
+    }
+
+    #[test]
+    fn test_return_to_start_window_deserialization() {
+        let toml_str = r#"
+            [hotkey]
+            key = "SCROLLLOCK"
+
+            [audio]
+            device = "default"
+            sample_rate = 16000
+            max_duration_secs = 30
+
+            [whisper]
+            model = "base.en"
+
+            [output]
+            mode = "type"
+            return_to_start_window = true
+            focus_restore_delay_ms = 120
+        "#;
+
+        let config: Config = toml::from_str(toml_str).unwrap();
+        assert!(config.output.return_to_start_window);
+        assert_eq!(config.output.focus_restore_delay_ms, 120);
     }
 
     #[test]
@@ -936,5 +1088,25 @@ mod tests {
             output.dotool_xkb_variant,
             Some("explicit-dotool".to_string())
         );
+    }
+
+    #[test]
+    fn test_effective_paste_delay_distinguishes_omitted_from_explicit_zero() {
+        let mut output = OutputConfig::default();
+        assert_eq!(output.effective_paste_delay_ms(), 20);
+
+        output.pre_type_delay_ms = 0;
+        output.pre_type_delay_ms_explicit = true;
+        assert_eq!(output.effective_paste_delay_ms(), 0);
+
+        output.pre_type_delay_ms = 50;
+        output.pre_type_delay_ms_explicit = true;
+        assert_eq!(output.effective_paste_delay_ms(), 50);
+
+        let legacy = OutputConfig {
+            wtype_delay_ms: 75,
+            ..Default::default()
+        };
+        assert_eq!(legacy.effective_paste_delay_ms(), 75);
     }
 }

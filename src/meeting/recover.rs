@@ -154,11 +154,11 @@ pub fn untranscribed_chunks(audio_ms: u64, last_chunk_ms: u64, chunk_secs: u32) 
 /// or when it cannot be read.
 pub fn audio_ms(dir: &Path) -> Option<u64> {
     let files = retained_audio::retained_files(dir);
-    let (_, file) = files
+    let (stem, file) = files
         .iter()
         .find(|(stem, _)| *stem == retained_audio::MIC)
         .or_else(|| files.first())?;
-    let path = dir.join(file);
+    let path = retained_audio::playable(dir, stem, file);
     if file.ends_with(".wav") {
         // 16 kHz mono 16-bit PCM behind a 44-byte header.
         let bytes = std::fs::metadata(&path).ok()?.len().saturating_sub(44);

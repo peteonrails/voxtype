@@ -139,6 +139,9 @@ pub enum OutputError {
     #[error("xdotool not found in PATH. Install via your package manager (e.g. sudo pacman -S xdotool).")]
     XdotoolNotFound,
 
+    #[error("kwtype not found in PATH. Install it from https://github.com/Sporif/KWtype (Arch: kwtype-git from the AUR)")]
+    KwtypeNotFound,
+
     #[error("wtype not found in PATH. Install via your package manager.")]
     WtypeNotFound,
 

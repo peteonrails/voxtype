@@ -11,7 +11,9 @@ use crate::meeting::manifest::{Manifest, MeetingContext, MANIFEST_FILE};
 use crate::meeting::notes::MeetingNotes;
 use chrono::{DateTime, TimeZone, Utc};
 use rusqlite::{params, Connection, OptionalExtension};
-use std::path::PathBuf;
+use std::fs::{OpenOptions, Permissions};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::path::{Path, PathBuf};
 use thiserror::Error;
 
 /// Storage-related errors
@@ -31,6 +33,9 @@ pub enum StorageError {
 
     #[error("Storage path not configured")]
     PathNotConfigured,
+
+    #[error("Meeting storage path is outside the configured root: {0}")]
+    UnsafePath(PathBuf),
 
     #[error("{0}")]
     Search(String),
@@ -62,6 +67,11 @@ pub enum StorageError {
 
     #[error("Meeting ID '{0}' matches more than one meeting; give more of it")]
     AmbiguousId(String),
+
+    /// A programming error: automatic names are written with an automatic
+    /// source, hand edits through `label_speaker` and `reassign_segment`.
+    #[error("internal: an automatic name was written as the user's")]
+    HandSource,
 }
 
 fn segment_range(first: Option<u32>, last: Option<u32>) -> String {
@@ -178,11 +188,40 @@ pub struct MeetingStorage {
 impl MeetingStorage {
     /// Open or create meeting storage
     pub fn open(config: StorageConfig) -> Result<Self, StorageError> {
-        // Ensure storage directory exists
-        std::fs::create_dir_all(&config.storage_path)?;
+        // Transcripts, notes, recordings and the search index are private.
+        // Refuse planted directory links and tighten older installations that
+        // were created under a permissive umask.
+        crate::history::store::ensure_private_dir(&config.storage_path)?;
 
         let db_path = config.db_path();
-        let conn = Connection::open(&db_path)?;
+        let file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK)
+            .open(&db_path)?;
+        if !file.metadata()?.is_file() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "Meeting index must be a regular file",
+            )
+            .into());
+        }
+        file.set_permissions(Permissions::from_mode(0o600))?;
+
+        // The directory was vetted above, so resolve only it and ask SQLite
+        // to refuse a linked database file as a second line of defence.
+        let resolved = db_path
+            .parent()
+            .and_then(|parent| db_path.file_name().map(|name| (parent, name)))
+            .map(|(parent, name)| parent.canonicalize().map(|p| p.join(name)))
+            .transpose()?
+            .unwrap_or(db_path);
+        let conn = Connection::open_with_flags(
+            resolved,
+            rusqlite::OpenFlags::default() | rusqlite::OpenFlags::SQLITE_OPEN_NOFOLLOW,
+        )?;
 
         let storage = Self { config, conn };
         storage.init_schema()?;
@@ -194,6 +233,8 @@ impl MeetingStorage {
     fn init_schema(&self) -> Result<(), StorageError> {
         self.conn.execute_batch(
             r#"
+            PRAGMA secure_delete = ON;
+
             CREATE TABLE IF NOT EXISTS meetings (
                 id TEXT PRIMARY KEY,
                 title TEXT,
@@ -337,15 +378,48 @@ impl MeetingStorage {
             self.conn
                 .execute_batch("ALTER TABLE meeting_context ADD COLUMN echo_cancel TEXT;")?;
         }
+        // Who made a speaker name or a line move: NULL for the user (and
+        // everything before the column existed), else a `NameSource`
+        // column value. Automatic names give way to the user's.
+        for table in ["speaker_name_labels", "segment_speaker_overrides"] {
+            let has_source = self
+                .conn
+                .prepare(&format!(
+                    "SELECT 1 FROM pragma_table_info('{table}') WHERE name = 'source'"
+                ))?
+                .exists([])?;
+            if !has_source {
+                self.conn
+                    .execute_batch(&format!("ALTER TABLE {table} ADD COLUMN source TEXT;"))?;
+            }
+        }
         self.conn.execute_batch(super::search::SCHEMA)?;
         Ok(())
+    }
+
+    /// Resolve a database-stored meeting directory without allowing the
+    /// database to redirect reads, writes or recursive deletion elsewhere.
+    fn confined_meeting_path(&self, path: &Path) -> Result<PathBuf, StorageError> {
+        let metadata = std::fs::symlink_metadata(path)?;
+        let expected_uid = unsafe { libc::geteuid() };
+        if metadata.file_type().is_symlink() || !metadata.is_dir() || metadata.uid() != expected_uid
+        {
+            return Err(StorageError::UnsafePath(path.to_path_buf()));
+        }
+
+        let root = self.config.storage_path.canonicalize()?;
+        let candidate = path.canonicalize()?;
+        if candidate == root || !candidate.starts_with(&root) {
+            return Err(StorageError::UnsafePath(path.to_path_buf()));
+        }
+        Ok(candidate)
     }
 
     /// Create a new meeting
     pub fn create_meeting(&self, metadata: &MeetingMetadata) -> Result<PathBuf, StorageError> {
         // Create meeting directory
         let meeting_dir = self.config.storage_path.join(metadata.storage_dir_name());
-        std::fs::create_dir_all(&meeting_dir)?;
+        crate::history::store::ensure_private_dir(&meeting_dir)?;
 
         // Insert into database
         self.conn.execute(
@@ -375,6 +449,11 @@ impl MeetingStorage {
 
     /// Update meeting metadata
     pub fn update_meeting(&self, metadata: &MeetingMetadata) -> Result<(), StorageError> {
+        let storage_path = metadata
+            .storage_path
+            .as_deref()
+            .map(|path| self.confined_meeting_path(path))
+            .transpose()?;
         self.conn.execute(
             r#"
             UPDATE meetings SET
@@ -409,7 +488,7 @@ impl MeetingStorage {
         )?;
 
         // Update metadata file if storage path exists
-        if let Some(ref path) = metadata.storage_path {
+        if let Some(path) = storage_path {
             let metadata_path = path.join("metadata.json");
             // A caller holding metadata from before the summary was written
             // must not drop it from the file.
@@ -433,14 +512,24 @@ impl MeetingStorage {
     /// finished. Their folders stay as they are for `meeting recover`.
     /// Returns how many there were.
     pub fn interrupt_stale_meetings(&self) -> Result<u32, StorageError> {
+        self.interrupt_stale_meetings_except(None)
+    }
+
+    /// [`Self::interrupt_stale_meetings`], leaving `keep` (a meeting about
+    /// to be carried on) as it is.
+    pub fn interrupt_stale_meetings_except(
+        &self,
+        keep: Option<&MeetingId>,
+    ) -> Result<u32, StorageError> {
+        let keep = keep.map(|id| id.to_string()).unwrap_or_default();
         let stale: Vec<String> = self
             .conn
-            .prepare("SELECT id FROM meetings WHERE status IN ('active', 'paused')")?
-            .query_map([], |row| row.get(0))?
+            .prepare("SELECT id FROM meetings WHERE status IN ('active', 'paused') AND id != ?1")?
+            .query_map([&keep], |row| row.get(0))?
             .collect::<Result<_, _>>()?;
         let count = self.conn.execute(
-            "UPDATE meetings SET status = 'interrupted' WHERE status IN ('active', 'paused')",
-            [],
+            "UPDATE meetings SET status = 'interrupted' WHERE status IN ('active', 'paused') AND id != ?1",
+            [&keep],
         )?;
         for id in stale.iter().filter_map(|id| MeetingId::parse(id).ok()) {
             if let Ok(Some(mut metadata)) = self.get_meeting(&id) {
@@ -492,6 +581,9 @@ impl MeetingStorage {
 
         let mut result = result;
         if let Some(ref mut metadata) = result {
+            if let Some(path) = metadata.storage_path.as_deref() {
+                metadata.storage_path = Some(self.confined_meeting_path(path)?);
+            }
             metadata.summary = self.get_summary(id)?;
         }
         Ok(result)
@@ -1248,18 +1340,21 @@ impl MeetingStorage {
     }
 
     /// Name `speaker_key` unless it already has a name, so a name the user
-    /// gave by hand is never replaced. Returns whether it was named.
+    /// gave by hand is never replaced. `source` says what named it, so a
+    /// better automatic source can replace it later. Returns whether it was
+    /// named.
     pub fn label_speaker_if_unlabeled(
         &self,
         meeting_id: &MeetingId,
         speaker_key: &str,
         label: &str,
+        source: NameSource,
     ) -> Result<bool, StorageError> {
         let before = self.get_speaker_labels(meeting_id)?;
         let inserted = self.conn.execute(
-            "INSERT OR IGNORE INTO speaker_name_labels (meeting_id, speaker_key, label) \
-             VALUES (?1, ?2, ?3)",
-            params![meeting_id.to_string(), speaker_key, label],
+            "INSERT OR IGNORE INTO speaker_name_labels (meeting_id, speaker_key, label, source) \
+             VALUES (?1, ?2, ?3, ?4)",
+            params![meeting_id.to_string(), speaker_key, label, source.column()],
         )?;
         if inserted > 0 {
             let from = self.shown_name(&before, speaker_key);
@@ -1283,6 +1378,13 @@ impl MeetingStorage {
     ) -> Result<usize, StorageError> {
         let id = meeting_id.to_string();
         let before = self.get_speaker_labels(meeting_id)?;
+        // A name the user gave `from` beats an automatic one on `to`.
+        self.conn.execute(
+            "DELETE FROM speaker_name_labels WHERE meeting_id = ?1 AND speaker_key = ?3 \
+             AND source IS NOT NULL AND EXISTS (SELECT 1 FROM speaker_name_labels \
+             WHERE meeting_id = ?1 AND speaker_key = ?2 AND source IS NULL)",
+            params![id, from, to],
+        )?;
         self.conn.execute(
             "UPDATE OR IGNORE speaker_name_labels SET speaker_key = ?3 \
              WHERE meeting_id = ?1 AND speaker_key = ?2",
@@ -1367,10 +1469,34 @@ impl MeetingStorage {
         rewrite: bool,
     ) -> Result<TranscriptSegment, StorageError> {
         let mut transcript = self.transcript_with_segment(meeting_id, segment_id)?;
-        self.conn.execute(
-            "DELETE FROM segment_speaker_overrides WHERE meeting_id = ?1 AND segment_id = ?2",
-            params![meeting_id.to_string(), segment_id],
-        )?;
+        let automatic = self
+            .get_speaker_overrides_sourced(meeting_id)?
+            .get(&segment_id)
+            .is_some_and(|(_, source)| *source != NameSource::Hand);
+        if automatic {
+            // A line an automatic source moved stays with the diarizer's
+            // speaker by hand from now on, or the next pass would move it
+            // straight back.
+            let line = transcript
+                .segments
+                .iter()
+                .find(|s| s.id == segment_id)
+                .expect("checked by transcript_with_segment");
+            let diarized = line
+                .original_speaker
+                .clone()
+                .unwrap_or_else(|| line.speaker_key());
+            self.conn.execute(
+                "INSERT OR REPLACE INTO segment_speaker_overrides (meeting_id, segment_id, speaker_key) \
+                 VALUES (?1, ?2, ?3)",
+                params![meeting_id.to_string(), segment_id, diarized],
+            )?;
+        } else {
+            self.conn.execute(
+                "DELETE FROM segment_speaker_overrides WHERE meeting_id = ?1 AND segment_id = ?2",
+                params![meeting_id.to_string(), segment_id],
+            )?;
+        }
         self.finish_segment_change(meeting_id, &mut transcript, segment_id, rewrite)
     }
 
@@ -1786,6 +1912,132 @@ impl MeetingStorage {
         Ok(overrides)
     }
 
+    /// [`Self::get_speaker_overrides`] with who made each move.
+    pub fn get_speaker_overrides_sourced(
+        &self,
+        meeting_id: &MeetingId,
+    ) -> Result<std::collections::HashMap<u32, (String, NameSource)>, StorageError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT segment_id, speaker_key, source FROM segment_speaker_overrides \
+             WHERE meeting_id = ?1",
+        )?;
+        let overrides = stmt
+            .query_map(params![meeting_id.to_string()], |row| {
+                Ok((
+                    row.get::<_, u32>(0)?,
+                    (
+                        row.get::<_, String>(1)?,
+                        NameSource::from_column(row.get::<_, Option<String>>(2)?.as_deref()),
+                    ),
+                ))
+            })?
+            .collect::<Result<std::collections::HashMap<_, _>, _>>()?;
+        Ok(overrides)
+    }
+
+    /// Move a line to `speaker_key` for `source`, or take that source's move
+    /// back with `None`. A move the user made is never touched. Returns
+    /// whether anything changed.
+    pub fn set_auto_segment_speaker(
+        &self,
+        meeting_id: &MeetingId,
+        segment_id: u32,
+        speaker_key: Option<&str>,
+        source: NameSource,
+    ) -> Result<bool, StorageError> {
+        let Some(column) = source.column() else {
+            return Err(StorageError::HandSource);
+        };
+        let changed = match speaker_key {
+            Some(key) => self.conn.execute(
+                "INSERT INTO segment_speaker_overrides (meeting_id, segment_id, speaker_key, source) \
+                 VALUES (?1, ?2, ?3, ?4) \
+                 ON CONFLICT(meeting_id, segment_id) DO UPDATE SET \
+                 speaker_key = excluded.speaker_key, source = excluded.source \
+                 WHERE segment_speaker_overrides.source IS NOT NULL \
+                 AND (segment_speaker_overrides.speaker_key != excluded.speaker_key \
+                 OR segment_speaker_overrides.source != excluded.source)",
+                params![meeting_id.to_string(), segment_id, key, column],
+            )?,
+            None => self.conn.execute(
+                "DELETE FROM segment_speaker_overrides \
+                 WHERE meeting_id = ?1 AND segment_id = ?2 AND source = ?3",
+                params![meeting_id.to_string(), segment_id, column],
+            )?,
+        };
+        Ok(changed > 0)
+    }
+
+    /// [`Self::get_speaker_labels`] with who gave each name.
+    pub fn get_speaker_labels_sourced(
+        &self,
+        meeting_id: &MeetingId,
+    ) -> Result<std::collections::HashMap<String, (String, NameSource)>, StorageError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT speaker_key, label, source FROM speaker_name_labels WHERE meeting_id = ?1",
+        )?;
+        let labels = stmt
+            .query_map(params![meeting_id.to_string()], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    (
+                        row.get::<_, String>(1)?,
+                        NameSource::from_column(row.get::<_, Option<String>>(2)?.as_deref()),
+                    ),
+                ))
+            })?
+            .collect::<Result<std::collections::HashMap<_, _>, _>>()?;
+        Ok(labels)
+    }
+
+    /// Name `speaker_key` for an automatic `source`, replacing a name another
+    /// automatic source gave, or take this source's name back with `None`.
+    /// A name the user gave is never touched. Action-item owners follow the
+    /// name shown. Returns whether anything changed.
+    pub fn set_auto_speaker_label(
+        &self,
+        meeting_id: &MeetingId,
+        speaker_key: &str,
+        label: Option<&str>,
+        source: NameSource,
+    ) -> Result<bool, StorageError> {
+        let Some(column) = source.column() else {
+            return Err(StorageError::HandSource);
+        };
+        let before = self.get_speaker_labels(meeting_id)?;
+        let changed = match label {
+            Some(label) => self.conn.execute(
+                "INSERT INTO speaker_name_labels (meeting_id, speaker_key, label, source) \
+                 VALUES (?1, ?2, ?3, ?4) \
+                 ON CONFLICT(meeting_id, speaker_key) DO UPDATE SET \
+                 label = excluded.label, source = excluded.source \
+                 WHERE speaker_name_labels.source IS NOT NULL \
+                 AND (speaker_name_labels.label != excluded.label \
+                 OR speaker_name_labels.source != excluded.source)",
+                params![meeting_id.to_string(), speaker_key, label, column],
+            )?,
+            None => self.conn.execute(
+                "DELETE FROM speaker_name_labels \
+                 WHERE meeting_id = ?1 AND speaker_key = ?2 AND source = ?3",
+                params![meeting_id.to_string(), speaker_key, column],
+            )?,
+        };
+        if changed > 0 {
+            let after = self.get_speaker_labels(meeting_id)?;
+            let (from, to) = (
+                self.shown_name(&before, speaker_key),
+                self.shown_name(&after, speaker_key),
+            );
+            if from != to {
+                self.follow_owner_renames_logged(
+                    meeting_id,
+                    &[(speaker_key.to_string(), from, to)],
+                );
+            }
+        }
+        Ok(changed > 0)
+    }
+
     /// The meeting's transcript, or an error naming the valid segment IDs
     /// when it has no segment `segment_id`.
     fn transcript_with_segment(
@@ -1896,6 +2148,42 @@ impl MeetingStorage {
             .collect::<Result<std::collections::HashMap<_, _>, _>>()?;
 
         Ok(labels)
+    }
+}
+
+/// Who gave a speaker its name, or moved a line to another speaker.
+///
+/// The user's own edits always win: automatic sources only ever replace
+/// each other's work, and only where the user has not stepped in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum NameSource {
+    /// `meeting label`, `meeting reassign` and anything stored before
+    /// sources were recorded
+    Hand,
+    /// The meeting's title, as in "Pete <> Andrew standup"
+    Title,
+    /// The browser extension's speaker events
+    SpeakerEvents,
+}
+
+impl NameSource {
+    /// The `source` column's value; `None` (NULL) for the user.
+    pub fn column(self) -> Option<&'static str> {
+        match self {
+            NameSource::Hand => None,
+            NameSource::Title => Some("title"),
+            NameSource::SpeakerEvents => Some("speaker-events"),
+        }
+    }
+
+    fn from_column(column: Option<&str>) -> Self {
+        match column {
+            None => NameSource::Hand,
+            Some("title") => NameSource::Title,
+            // An unknown automatic source, from a newer voxtype, is still
+            // automatic: never treat it as the user's.
+            Some(_) => NameSource::SpeakerEvents,
+        }
     }
 }
 
@@ -2405,6 +2693,139 @@ mod tests {
             config.db_path(),
             PathBuf::from("/tmp/test-meetings/index.db")
         );
+    }
+
+    #[test]
+    fn meeting_storage_tightens_private_permissions() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let parent = tempfile::tempdir().unwrap();
+        let root = parent.path().join("meetings");
+        std::fs::create_dir(&root).unwrap();
+        std::fs::set_permissions(&root, Permissions::from_mode(0o755)).unwrap();
+        let config = StorageConfig {
+            storage_path: root.clone(),
+            ..Default::default()
+        };
+        let storage = MeetingStorage::open(config).unwrap();
+        let metadata = MeetingMetadata::new(Some("Private".into()));
+        let meeting = storage.create_meeting(&metadata).unwrap();
+
+        assert_eq!(
+            std::fs::metadata(&root).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+        assert_eq!(
+            std::fs::metadata(root.join("index.db"))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o600
+        );
+        assert_eq!(
+            std::fs::metadata(meeting).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+    }
+
+    #[test]
+    fn meeting_storage_rejects_a_symlinked_database() {
+        let parent = tempfile::tempdir().unwrap();
+        let root = parent.path().join("meetings");
+        std::fs::create_dir(&root).unwrap();
+        let target = parent.path().join("other.db");
+        std::fs::write(&target, "not sqlite").unwrap();
+        std::os::unix::fs::symlink(target, root.join("index.db")).unwrap();
+        let config = StorageConfig {
+            storage_path: root,
+            ..Default::default()
+        };
+
+        assert!(MeetingStorage::open(config).is_err());
+    }
+
+    #[test]
+    fn database_paths_cannot_escape_the_meeting_root() {
+        let (storage, parent) = create_test_storage();
+        let metadata = MeetingMetadata::new(Some("Confined".into()));
+        let id = metadata.id;
+        storage.create_meeting(&metadata).unwrap();
+        let outside = parent
+            .path()
+            .parent()
+            .unwrap()
+            .join(format!("outside-{id}"));
+        std::fs::create_dir(&outside).unwrap();
+        let sentinel = outside.join("keep");
+        std::fs::write(&sentinel, "safe").unwrap();
+        storage
+            .conn
+            .execute(
+                "UPDATE meetings SET storage_path = ?2 WHERE id = ?1",
+                params![id.to_string(), outside.to_string_lossy()],
+            )
+            .unwrap();
+
+        assert!(matches!(
+            storage.get_meeting(&id),
+            Err(StorageError::UnsafePath(_))
+        ));
+        assert!(matches!(
+            storage.delete_meeting(&id),
+            Err(StorageError::UnsafePath(_))
+        ));
+        assert_eq!(std::fs::read_to_string(&sentinel).unwrap(), "safe");
+
+        std::fs::remove_dir_all(outside).unwrap();
+    }
+
+    #[test]
+    fn database_paths_cannot_use_a_symlinked_meeting_directory() {
+        let (storage, parent) = create_test_storage();
+        let metadata = MeetingMetadata::new(Some("Linked".into()));
+        let id = metadata.id;
+        storage.create_meeting(&metadata).unwrap();
+        let outside = parent.path().parent().unwrap().join(format!("linked-{id}"));
+        std::fs::create_dir(&outside).unwrap();
+        let link = parent.path().join("linked-meeting");
+        std::os::unix::fs::symlink(&outside, &link).unwrap();
+        storage
+            .conn
+            .execute(
+                "UPDATE meetings SET storage_path = ?2 WHERE id = ?1",
+                params![id.to_string(), link.to_string_lossy()],
+            )
+            .unwrap();
+
+        assert!(matches!(
+            storage.get_meeting(&id),
+            Err(StorageError::UnsafePath(_))
+        ));
+
+        std::fs::remove_dir_all(outside).unwrap();
+    }
+
+    #[test]
+    fn metadata_updates_cannot_write_outside_the_meeting_root() {
+        let (storage, parent) = create_test_storage();
+        let mut metadata = MeetingMetadata::new(Some("Confined update".into()));
+        storage.create_meeting(&metadata).unwrap();
+        let outside = parent
+            .path()
+            .parent()
+            .unwrap()
+            .join(format!("update-{}", metadata.id));
+        std::fs::create_dir(&outside).unwrap();
+        metadata.storage_path = Some(outside.clone());
+
+        assert!(matches!(
+            storage.update_meeting(&metadata),
+            Err(StorageError::UnsafePath(_))
+        ));
+        assert!(!outside.join("metadata.json").exists());
+
+        std::fs::remove_dir_all(outside).unwrap();
     }
 
     #[test]

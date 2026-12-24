@@ -1,3 +1,11 @@
+voxtype (1.4.0-1) unstable; urgency=medium
+
+  * First-run setup, local and cloud dictation, and graphical settings.
+  * New transcription providers, remote presets, and provider key management.
+  * Add the Voxtype Cloud client and update the GGUF model worker.
+
+ -- Peter Jackson <pete@peteonrails.com>  Mon, 30 Nov 2026 19:27:17 -0500
+
 voxtype (1.3.2-1) unstable; urgency=medium
 
   * Soniox sends the API key in the WebSocket handshake, ahead of Soniox's
