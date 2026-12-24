@@ -2142,7 +2142,7 @@ on_demand_loading = true  # Free memory when not transcribing
 **Default:** `240`
 **Required:** No
 
-Longest stretch of audio sent to the model in one pass. Longer recordings are split into overlapping windows and the transcripts are stitched back together.
+Longest stretch of audio sent to the model in one pass. Longer recordings are split into overlapping windows and the transcripts are stitched back together. With `streaming = true` this applies to the streaming model's batch mode too, which [streaming recovery](#streaming_recovery) and [`streaming_final_pass`](#streaming_final_pass) use.
 
 The TDT ONNX exports carry a fixed-size attention bias, and exceeding it does not degrade gracefully: ONNX Runtime aborts the run with `Attempting to broadcast an axis by a dimension other than 1` and the whole transcription is lost. An 11-minute file produced 8691 encoder frames against a bias sized for 3691, which is roughly 295 seconds at the 80ms frame rate these models use. The default of 240 stays under that with margin while leaving ordinary dictation in one piece.
 
@@ -3535,6 +3535,18 @@ A file that shows what a streaming session has heard so far: the finalized text 
 Each write replaces the file atomically (a sibling `.tmp` file, then a rename), so a reader never sees half a transcript, and writes are limited to 20 per second, with the newest text always written. A new session empties the file. At stop it keeps the whole transcript while the dictation is processed and delivered, and it is emptied when the dictation is over, whether it was delivered, cancelled or failed. `"auto"` is `$XDG_RUNTIME_DIR/voxtype/live_text`; `""`, `"off"`, `"none"`, `"disabled"` and `"false"` turn it off.
 
 The file holds your dictated words, so keep it somewhere only you can read: `"auto"` is in your runtime directory.
+### streaming_final_pass
+
+**Type:** Boolean
+**Default:** `false`
+**Required:** No
+**Applies to:** [`streaming_commit = "on_stop"`](#streaming_commit)
+
+When the recording stops, transcribe the whole recording again with the active engine's batch mode, and deliver that transcript instead of the streamed one. A streaming engine decides each word from a few seconds of audio before it and a fraction of a second after it; the batch pass sees the whole recording on both sides of every word, so it is usually more accurate, most of all at the end of the recording. The live transcript (for example on the OSD) is unchanged while you speak.
+
+The pass uses the recording that [streaming recovery](#streaming_recovery) keeps, and the engine that streamed it: Parakeet's streaming model runs it in its offline mode, Whisper and OpenVINO streaming run their ordinary transcription, and Soniox uploads the recording a second time. Long recordings are split by the engine's own windowing, such as `[parakeet] max_window_secs`. The text then goes through the batch result path as `on_stop` describes.
+
+If the pass fails or finds no words, the streamed transcript is delivered. The pass adds its decode time to the wait after you stop. It has no effect with `streaming_commit = "live"`.
 
 ```toml
 [output]
@@ -3543,6 +3555,10 @@ streaming_preview_file = "auto"
 ```
 
 Also available as `--streaming-preview-file auto`, `VOXTYPE_STREAMING_PREVIEW_FILE=auto`, or `voxtype config set output.streaming_preview_file auto`.
+streaming_final_pass = true
+```
+
+Also available as `--streaming-final-pass` (and `--streaming-final-pass=false` to override a config that turns it on), `VOXTYPE_STREAMING_FINAL_PASS=true`, or `voxtype config set output.streaming_final_pass true`.
 
 ### driver_order
 
@@ -6702,6 +6718,7 @@ Any config file setting can be overridden via environment variable. These are ap
 | `VOXTYPE_KEEP_UNDELIVERED_TEXT` | bool | `output.keep_undelivered_text` |
 | `VOXTYPE_STREAMING_COMMIT` | `live` or `on_stop` | `output.streaming_commit` |
 | `VOXTYPE_STREAMING_PREVIEW_FILE` | path or `auto` | `output.streaming_preview_file` |
+| `VOXTYPE_STREAMING_FINAL_PASS` | bool | `output.streaming_final_pass` |
 | `VOXTYPE_PASTE_KEYS` | string | `output.paste_keys` |
 | `VOXTYPE_PASTE_KEYS_TERMINAL` | string | `output.paste_keys_terminal` |
 | `VOXTYPE_DOTOOL_XKB_LAYOUT` | string | `output.dotool_xkb_layout` |

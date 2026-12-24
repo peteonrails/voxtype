@@ -1397,6 +1397,14 @@ language_codes = ["en"]   # empty lets AssemblyAI decide
 
 Your profile vocabulary is sent along as key terms. See [CONFIGURATION.md](CONFIGURATION.md#assemblyai) for every option.
 
+With `on_stop`, `streaming_final_pass = true` also transcribes the whole recording again when you stop, with the same engine's batch mode, and delivers that instead of the streamed transcript. The batch pass hears every word with the audio around it, so it is usually more accurate, most of all at the end of the recording. It adds its decode time to the wait after you stop. If it fails, the streamed transcript is delivered.
+
+```toml
+[output]
+streaming_commit = "on_stop"
+streaming_final_pass = true
+```
+
 ### Streaming Recovery
 
 Voxtype retains the capture while streaming. If a backend errors before delivering the dictation, does not finish after stop, or finishes with no text although the audio holds speech, it transcribes the retained audio with the configured batch backend and sends a **Dictation Recovered** notification. The speech check is the `[vad]` detector when one is enabled, and the energy detector otherwise. The default stop deadline is 30 seconds: well above Soniox's five-second drain timeout, and long enough for a slow CPU to finish the last window of local streaming transcription.
