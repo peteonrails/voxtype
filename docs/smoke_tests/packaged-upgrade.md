@@ -43,8 +43,8 @@ What the script asserts, in order:
 5. The old config loads on the new binary (the backwards-compat gate).
 6. The new release's surface is present: `info styles` and `info variants`
    exist, the baseline binary is in `/usr/lib/voxtype`, style packages are
-   at `/usr/share/voxtype/osd` with `aegis-hud` discoverable, recipes and
-   the quickshell tree shipped.
+   at `/usr/share/voxtype/osd` with `aegis-hud` and `luddite` discoverable,
+   recipes and the quickshell tree shipped.
 7. The Omarchy Settings plugin ships in its versioned layout:
    `/usr/share/voxtype/omarchy-plugin/io.voxtype.settings/manifest.json`
    has `"version": "<NEXT>"` and `"panel": "<NEXT>/Panel.qml"`, and
