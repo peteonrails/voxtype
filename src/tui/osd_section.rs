@@ -32,6 +32,7 @@ pub struct OsdState {
     pub plugin_path: String,
     pub palette: String,
     pub layout: String,
+    pub card_scale: f64,
     pub position: String,
     pub width_px: i64,
     pub height_px: i64,
@@ -69,6 +70,7 @@ pub enum Field {
     PluginPath,
     Palette,
     Layout,
+    CardScale,
     Position,
     WidthPx,
     HeightPx,
@@ -88,6 +90,7 @@ impl Field {
         Field::PluginPath,
         Field::Palette,
         Field::Layout,
+        Field::CardScale,
         Field::Position,
         Field::WidthPx,
         Field::HeightPx,
@@ -129,6 +132,7 @@ const OPACITY_CHOICES: &[f64] = &[0.5, 0.6, 0.7, 0.8, 0.85, 0.9, 0.95, 1.0];
 const WAVEFORM_SECS_CHOICES: &[f64] = &[1.0, 1.5, 2.0, 2.5, 3.0, 4.0, 5.0];
 const PEAK_DECAY_CHOICES: &[f64] = &[1.0, 2.0, 4.0, 6.0, 8.0, 12.0, 20.0];
 const GAIN_CHOICES: &[f64] = &[1.0, 2.0, 4.0, 6.0, 8.0, 10.0, 15.0, 20.0];
+const CARD_SCALE_CHOICES: &[f64] = &[0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 3.0, 4.0];
 
 impl OsdState {
     pub fn load() -> Result<Self, EditorError> {
@@ -149,6 +153,7 @@ impl OsdState {
             layout: ed
                 .get_string(TABLE, "layout")
                 .unwrap_or_else(|| "compact".to_string()),
+            card_scale: ed.get_float(TABLE, "card_scale").unwrap_or(1.0),
             position: ed
                 .get_string(TABLE, "position")
                 .unwrap_or_else(|| "bottom-center".to_string()),
@@ -287,6 +292,7 @@ impl OsdState {
             ed.set_string(TABLE, "palette", &self.palette);
         }
         ed.set_string(TABLE, "layout", &self.layout);
+        ed.set_float(TABLE, "card_scale", self.card_scale);
         ed.set_string(TABLE, "position", &self.position);
         ed.set_int(TABLE, "width_px", self.width_px);
         ed.set_int(TABLE, "height_px", self.height_px);
@@ -345,6 +351,9 @@ impl OsdState {
             Field::PluginPath => return,
             Field::Palette => self.palette = cycle_str(PALETTE_CHOICES, &self.palette, delta),
             Field::Layout => self.layout = cycle_str(LAYOUT_CHOICES, &self.layout, delta),
+            Field::CardScale => {
+                self.card_scale = cycle_float(CARD_SCALE_CHOICES, self.card_scale, delta)
+            }
             Field::Position => self.position = cycle_str(POSITION_CHOICES, &self.position, delta),
             Field::WidthPx => self.width_px = cycle_int(WIDTH_CHOICES, self.width_px, delta),
             Field::HeightPx => self.height_px = cycle_int(HEIGHT_CHOICES, self.height_px, delta),
@@ -562,6 +571,12 @@ pub fn rows(state: &OsdState) -> Vec<FormRowSpec> {
         )
         .dimmed(off),
         FormRowSpec::setting(
+            state.field == Field::CardScale,
+            "osd.card_scale",
+            format!("{:.2}", state.card_scale),
+        )
+        .dimmed(off),
+        FormRowSpec::setting(
             state.field == Field::Position,
             "osd.position",
             words(&state.position),
@@ -710,6 +725,13 @@ fn guidance_for_field(state: &OsdState) -> Vec<Line<'_>> {
             ),
             dim("Automatic lets the style choose, else Omarchy."),
         ],
+        Field::CardScale => vec![
+            text(
+                "Quickshell only. Scales the OSD card in every layout \
+                 (0.5 halves it, 2.0 doubles it).",
+            ),
+            dim("Default: 1.0. GTK4 uses width_px and height_px instead."),
+        ],
         Field::Layout => vec![text(
             "Quickshell only. The card's shape: compact, wide, minimal, pill (a \
              strip with rounded ends), shell (a strip in the Omarchy Shell's \
@@ -852,6 +874,7 @@ mod tests {
                 Field::PluginPath => "osd.plugin_path",
                 Field::Palette => "osd.palette",
                 Field::Layout => "osd.layout",
+                Field::CardScale => "osd.card_scale",
                 Field::Position => "osd.position",
                 Field::WidthPx => "osd.width_px",
                 Field::HeightPx => "osd.height_px",
@@ -896,6 +919,7 @@ mod tests {
             plugin_path: String::new(),
             palette: "auto".to_string(),
             layout: "compact".to_string(),
+            card_scale: 1.0,
             position: "bottom-center".to_string(),
             width_px: 400,
             height_px: 48,
@@ -947,6 +971,7 @@ mod tests {
             plugin_path: String::new(),
             palette: "auto".to_string(),
             layout: "compact".to_string(),
+            card_scale: 1.0,
             position: "bottom-center".to_string(),
             width_px: 400,
             height_px: 48,

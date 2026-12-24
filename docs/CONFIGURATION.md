@@ -7102,6 +7102,7 @@ frontend = "quickshell"
 style = "default"      # Built-in style, package name, or package path
 # palette = "omarchy" # omit for auto, or use omarchy, fallback, package, custom
 layout = "compact"    # compact, wide, minimal, pill, shell, tile, orb, custom
+card_scale = 1.0      # Size multiplier for the host card (0.5..=4.0)
 
 # Explicit trusted package path. Custom QML is not sandboxed.
 # plugin_path = "~/.config/voxtype/osd/my-style"
@@ -7180,7 +7181,9 @@ shimmers and the dots bounce in turn.
 `layout` controls the outer OSD frame. `compact`, `wide`, `minimal`, `pill`,
 and `shell` are strip layouts; `pill` is a short capsule with fully rounded
 ends. `tile` is a square card; `orb` is a circular frame intended for
-ring-focused recipes.
+ring-focused recipes. `card_scale` multiplies the card's size in every layout
+(0.5..=4.0): `0.5` halves it and `2.0` doubles it. It applies to the Quickshell
+frontend only; the GTK4 frontend uses `width_px` and `height_px`.
 
 `shell` keeps a compact strip but follows Omarchy Shell's chrome: live
 Hyprland `decoration:rounding`, popup border colors/gradient, border alpha
