@@ -760,6 +760,29 @@ impl TextOutput for PasteOutput {
 
         // Step 1: Copy to clipboard
         let copy_started = std::time::Instant::now();
+        // On Linux Wayland when we have a saved clipboard to restore, own the
+        // Wayland data-control source directly so we can detect whether the
+        // focused app actually requested the clipboard after the paste
+        // keystroke.
+        #[cfg(target_os = "linux")]
+        let wayland_offer =
+            if matches!(snapshot, Snapshot::Saved(_)) && detect() == DisplaySession::Wayland {
+                match super::wayland_clipboard::WaylandPasteOffer::start(&text_to_paste) {
+                    Ok(offer) => Some(offer),
+                    Err(e) => {
+                        tracing::debug!(
+                            "Wayland data-control offer unavailable ({}), falling back to wl-copy",
+                            e
+                        );
+                        self.copy_to_clipboard(&text_to_paste).await?;
+                        None
+                    }
+                }
+            } else {
+                self.copy_to_clipboard(&text_to_paste).await?;
+                None
+            };
+        #[cfg(not(target_os = "linux"))]
         self.copy_to_clipboard(&text_to_paste).await?;
 
         // Pre-paste delay to ensure clipboard is set before pasting.
@@ -792,7 +815,63 @@ impl TextOutput for PasteOutput {
                 terminal_aware.select(is_terminal)
             }
         };
+
+        // Snapshot paste reads that happened before the keystroke so
+        // background clipboard watchers don't masquerade as a real paste.
+        #[cfg(target_os = "linux")]
+        let sends_before_paste = wayland_offer
+            .as_ref()
+            .map(|o| o.text_send_count())
+            .unwrap_or(0);
+
         self.simulate_paste_keystroke(keystroke).await?;
+
+        // Step 3: Verify a client actually read the clipboard after the paste
+        // keystroke. If nothing consumed it (e.g. no text box was focused),
+        // keep the dictation on the normal clipboard instead of restoring the
+        // old clipboard over it.
+        #[cfg(target_os = "linux")]
+        let mut skip_restore = false;
+        #[cfg(target_os = "linux")]
+        if let Some(ref offer) = wayland_offer {
+            const PASTE_ACK_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(500);
+            match offer
+                .wait_for_paste_since(sends_before_paste, PASTE_ACK_TIMEOUT)
+                .await
+            {
+                super::wayland_clipboard::PasteObservation::Consumed => {
+                    tracing::debug!("Observed Wayland paste read after keystroke");
+                }
+                super::wayland_clipboard::PasteObservation::NotConsumed => {
+                    drop(wayland_offer);
+                    let clipboard =
+                        super::clipboard::ClipboardOutput::new(self.append_text.clone());
+                    if let Err(error) = clipboard.output(text).await {
+                        crate::notification::send(
+                            "Voxtype",
+                            "Nothing pasted, and copying dictation to the clipboard failed.",
+                        )
+                        .await;
+                        return Err(error);
+                    }
+                    tracing::info!(
+                        "No clipboard read observed after paste keystroke; kept dictation on clipboard"
+                    );
+                    crate::notification::send(
+                        "Voxtype",
+                        "Nothing pasted - dictation copied to clipboard.",
+                    )
+                    .await;
+                    return Ok(());
+                }
+                super::wayland_clipboard::PasteObservation::Cancelled => {
+                    tracing::debug!(
+                        "Wayland paste offer was replaced by another selection; skipping clipboard restore"
+                    );
+                    skip_restore = true;
+                }
+            }
+        }
 
         // Send Enter key if configured. Wait briefly so the target app finishes
         // reading the clipboard selection asynchronously before Return arrives (#862).
@@ -804,12 +883,26 @@ impl TextOutput for PasteOutput {
         // Put the original back after the delay, without holding the
         // caller: the paste has landed, so the daemon reports success and
         // goes idle now instead of restore_clipboard_delay_ms later (#1079).
-        if let Snapshot::Saved(original) = snapshot {
-            clipboard_restore::schedule_restore(
-                original,
-                text_to_paste.as_bytes().to_vec(),
-                std::time::Duration::from_millis(self.restore_clipboard_delay_ms as u64),
-            );
+        #[cfg(target_os = "linux")]
+        let hold_selection: Option<Box<dyn Send + 'static>> =
+            wayland_offer.map(|offer| Box::new(offer) as Box<dyn Send + 'static>);
+        #[cfg(not(target_os = "linux"))]
+        let hold_selection: Option<Box<dyn Send + 'static>> = None;
+
+        #[cfg(target_os = "linux")]
+        let should_restore = !skip_restore;
+        #[cfg(not(target_os = "linux"))]
+        let should_restore = true;
+
+        if should_restore {
+            if let Snapshot::Saved(original) = snapshot {
+                clipboard_restore::schedule_restore(
+                    original,
+                    text_to_paste.as_bytes().to_vec(),
+                    std::time::Duration::from_millis(self.restore_clipboard_delay_ms as u64),
+                    hold_selection,
+                );
+            }
         }
 
         tracing::info!(
