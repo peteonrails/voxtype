@@ -89,10 +89,14 @@
                     <p>Local Whisper, Parakeet (TDT and Ultra), Cohere Transcribe, GigaAM, Nemotron ASR, and SenseVoice GGUF models now run in-process on <a href="https://github.com/peteonrails/voxasr">voxasr</a> by default. No separate GGUF worker process is needed.</p>
                     <ul>
                         <li><strong>Vulkan GPU acceleration</strong> via runtime-loaded <code>libvulkan</code>, with automatic GPU crash quarantine and CPU fallback.</li>
-                        <li><strong>Runtime-dispatched SIMD kernels</strong> on x86_64 (AVX-512, AVX2) and ARM64 (NEON, FEAT_DotProd, FEAT_I8MM). On Snapdragon X laptops, Cohere Transcribe runs at 14-15x real-time on Oryon CPU out of the box.</li>
+                        <li><strong>x86_64 SIMD acceleration</strong> with runtime-dispatched AVX-512 and AVX2 kernels.</li>
                         <li><strong>Hardware acceleration badge</strong> in the settings panel (<code>GPU · Vulkan</code>, <code>CPU · NEON i8mm</code>, <code>CPU · AVX-512</code>, <code>CPU · AVX2</code>, or <code>CPU fallback</code>) backed by <code>voxtype info accel --json</code>.</li>
                         <li>Set <code>VOXTYPE_RUNTIME=legacy</code> if you need to compare against the previous runtime.</li>
                     </ul>
+
+                    <h3>Snapdragon X and ARM64 acceleration</h3>
+                    <p>Built-in ARM64 NEON, <code>FEAT_DotProd</code>, and <code>FEAT_I8MM</code> kernels in <code>voxasr-arm</code> are runtime-dispatched automatically on Qualcomm Snapdragon X laptops (like the Asus Zenbook 14 / Oryon) and other ARM64 Linux machines.</p>
+                    <p>No Vulkan driver or NPU setup is required: install the standard <code>aarch64-cpu</code> binary and Cohere Transcribe and Parakeet run at 14-15x real-time on CPU out of the box. Settings shows <code>CPU · NEON i8mm</code> (or <code>CPU · NEON dotprod</code> / <code>CPU · NEON</code>) in the hardware acceleration badge so you can confirm acceleration is active.</p>
 
                     <h3>Faster paste defaults</h3>
                     <p>Default unset paste delay drops from 100 ms to 20 ms, and explicit <code>pre_type_delay_ms = 0</code> is now honored verbatim. Default <code>paste_keys</code> is now <code>"auto"</code>: it sends <code>Ctrl+V</code> to GUI apps and <code>Ctrl+Shift+V</code> to terminals, Omarchy TUIs, and Herdr Desktop. Keyboard device probing and closing also moved off the dictation hot path.</p>
