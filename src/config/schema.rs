@@ -1614,6 +1614,33 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         "Second model key",
         "Hold this alongside the hotkey to transcribe with whisper.secondary_model.",
     ),
+    spec(
+        "hotkey.double_tap_latch",
+        "hotkey",
+        "double_tap_latch",
+        KeyType::Bool,
+        "Hotkey",
+        "Double-tap latch",
+        "push_to_talk only. Double-tap to keep recording until the next press; a single short tap is discarded.",
+    ),
+    spec(
+        "hotkey.double_tap_max_tap_ms",
+        "hotkey",
+        "double_tap_max_tap_ms",
+        KeyType::Int { min: 50, max: 1000 },
+        "Hotkey",
+        "Double-tap tap length",
+        "Milliseconds. A shorter press counts as a tap for the double-tap latch.",
+    ),
+    spec(
+        "hotkey.double_tap_window_ms",
+        "hotkey",
+        "double_tap_window_ms",
+        KeyType::Int { min: 100, max: 2000 },
+        "Hotkey",
+        "Double-tap window",
+        "Milliseconds after a tap in which a second press latches the recording.",
+    ),
     // -- Audio --------------------------------------------------------------
     spec(
         "audio.device",
@@ -4422,6 +4449,9 @@ pub fn resolve(key: &str, cfg: &Config) -> Option<Json> {
         "hotkey.cancel_key" => opt_str(cfg.hotkey.cancel_key.as_ref()),
         "hotkey.paste_last_key" => opt_str(cfg.hotkey.paste_last_key.as_ref()),
         "hotkey.model_modifier" => opt_str(cfg.hotkey.model_modifier.as_ref()),
+        "hotkey.double_tap_latch" => json!(cfg.hotkey.double_tap_latch),
+        "hotkey.double_tap_max_tap_ms" => json!(cfg.hotkey.double_tap_max_tap_ms),
+        "hotkey.double_tap_window_ms" => json!(cfg.hotkey.double_tap_window_ms),
 
         "audio.device" => json!(cfg.audio.device),
         "audio.max_duration_secs" => json!(cfg.audio.max_duration_secs),

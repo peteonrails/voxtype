@@ -43,6 +43,10 @@ pub trait HotkeyListener: Send {
 
     /// Stop listening and clean up
     fn stop(&mut self) -> Result<(), HotkeyError>;
+
+    /// Tell the listener whether a recording is running, however it was
+    /// started or stopped
+    fn set_recording(&self, _recording: bool) {}
 }
 
 /// Factory function to create the appropriate hotkey listener

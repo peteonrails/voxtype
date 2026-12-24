@@ -661,6 +661,38 @@ cancel_key = "ESC"  # Press Escape to cancel
 
 **Note:** This only applies when using evdev hotkey detection (`enabled = true`). When using compositor keybindings, use `voxtype record cancel` instead. See [User Manual - Canceling Transcription](USER_MANUAL.md#canceling-transcription).
 
+### double_tap_latch
+
+**Type:** Boolean
+**Default:** `false`
+**Required:** No
+
+Push-to-talk only. Double-tap the hotkey and the recording keeps running after you let go, until the next press of the hotkey. Holding the hotkey still works as before.
+
+With this on, a single tap shorter than `double_tap_max_tap_ms` no longer stops the recording at once. Voxtype waits `double_tap_window_ms` for a second tap and, if none comes, discards the recording.
+
+```toml
+[hotkey]
+key = "RIGHTCTRL"
+double_tap_latch = true
+```
+
+### double_tap_max_tap_ms
+
+**Type:** Integer (milliseconds, 50 to 1000)
+**Default:** `250`
+**Required:** No
+
+With `double_tap_latch`, a press shorter than this counts as a tap. Hold the hotkey longer and it works as plain push-to-talk.
+
+### double_tap_window_ms
+
+**Type:** Integer (milliseconds, 100 to 2000)
+**Default:** `300`
+**Required:** No
+
+With `double_tap_latch`, how long after a tap a second press latches the recording. A longer window makes the double tap easier to hit, and a single tap takes that long to be discarded.
+
 ### [hotkey.profile_modifiers]
 
 **Type:** Table (key = modifier name, value = profile name)
