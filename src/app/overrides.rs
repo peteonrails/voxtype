@@ -134,6 +134,7 @@ pub(crate) fn apply_cli_overrides(config: &mut config::Config, cli: &Cli) -> Opt
     }
     if let Some(path) = &cli.streaming_preview_file {
         config.output.streaming_preview_file = Some(path.clone());
+    }
     if let Some(enabled) = cli.streaming_final_pass {
         config.output.streaming_final_pass = enabled;
     }
