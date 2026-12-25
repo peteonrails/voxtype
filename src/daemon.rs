@@ -7359,7 +7359,7 @@ impl Daemon {
                             Some(words as f32 / s * 60.0)
                         } else {
                             (timing.audio_secs > 0.1)
-                                .then(|| words as f32 / timing.audio_secs * 60.0)
+                                .then_some(words as f32 / timing.audio_secs * 60.0)
                         };
                         let speech_str = match timing.speech_secs {
                             Some(s) => format!("{:.2}s", s),
@@ -8565,6 +8565,16 @@ impl Daemon {
         // used to be polled every 100ms, which woke an idle daemon ten times
         // a second (#1255).
         let mut triggers = crate::trigger_watch::TriggerWatch::new(&Config::runtime_dir());
+        // Config directory changes wake the loop so `refresh_setups_when_idle`
+        // picks up `[dictation]` flips and republishes `dictation_status.json`
+        // without polling while idle.
+        let mut config_watch = self
+            .config_path
+            .as_deref()
+            .and_then(|p| p.parent())
+            .map(|dir| {
+                crate::trigger_watch::TriggerWatch::watch_or_poll(dir, Duration::from_secs(1))
+            });
         // A running sound check samples its capture and watches its deadline
         // on this tick, the cadence it had on the old 100ms poll.
         let mut soundcheck_poll = tokio::time::interval(Duration::from_millis(100));
@@ -9527,6 +9537,15 @@ impl Daemon {
                 _ = triggers.changed() => {
                     self.handle_meeting_triggers().await;
                 }
+
+                // Config file directory changed: wake so the loop refreshes
+                // dictation setups and publishes `dictation_status.json`.
+                _ = async {
+                    match config_watch.as_mut() {
+                        Some(w) => w.changed().await,
+                        None => std::future::pending().await,
+                    }
+                }, if config_watch.is_some() => {}
 
                 _ = soundcheck_poll.tick(), if self.meeting_soundcheck.is_some() => {
                     self.tick_soundcheck().await;

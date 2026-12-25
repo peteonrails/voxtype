@@ -2296,7 +2296,7 @@ mod tests {
             .ok()?;
         out.status
             .success()
-            .then(|| out.stdout.len() as f32 / 2.0 / 16000.0)
+            .then_some(out.stdout.len() as f32 / 2.0 / 16000.0)
     }
 
     fn file_names(m: &manifest::Manifest) -> Vec<&str> {
