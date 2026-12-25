@@ -63,3 +63,6 @@ PLAN-*.md
 
 # Python bytecode from the plugin and script tests
 __pycache__/
+
+# CodeGraph index + machine-local runtime state (daemon.pid, sockets)
+.codegraph/

@@ -58,7 +58,7 @@ async fn history_streaming_cleanup_preserves_original_engine_text() {
     let raw = "um synthetic invoice";
     let processed = daemon.text_processor.process(raw);
     assert_ne!(raw, processed, "The fixture must actually change engine wording");
-    let mut session = StreamingSession::new().with_history_context(daemon.history_context());
+    let mut session = StreamingSession::new(0).with_history_context(daemon.history_context());
     session.commit_segment(&chain, raw, Some((&daemon.text_processor, None)), None, None).await.unwrap();
     assert_eq!(got.lock().unwrap().as_deref(), Some(processed.as_str()));
     let mut session = Some(session);
@@ -87,7 +87,7 @@ async fn streaming_output_failure(name: &str, prior_delivery: bool) {
     let got = Arc::new(std::sync::Mutex::new(None));
     let success: Vec<Box<dyn TextOutput>> = vec![Box::new(RecordingOutput { got: got.clone(), succeed: true })];
     let failure: Vec<Box<dyn TextOutput>> = vec![Box::new(RecordingOutput { got, succeed: false })];
-    let mut session = StreamingSession::new().with_history_context(daemon.history_context());
+    let mut session = StreamingSession::new(0).with_history_context(daemon.history_context());
     if prior_delivery {
         session.commit_segment(&success, "synthetic prior ", None, None, None).await.unwrap();
     }
@@ -130,7 +130,7 @@ async fn streaming_backend_failure(name: &str, prior_delivery: bool) {
     let chain: Vec<Box<dyn TextOutput>> = vec![Box::new(RecordingOutput {
         got: Arc::new(std::sync::Mutex::new(None)), succeed: true,
     })];
-    let mut session = StreamingSession::new().with_history_context(daemon.history_context());
+    let mut session = StreamingSession::new(0).with_history_context(daemon.history_context());
     if prior_delivery { session.commit_segment(&chain, "synthetic prior", None, None, None).await.unwrap(); }
     let mut session = Some(session);
     let mut chain = Some(chain);
@@ -184,7 +184,7 @@ async fn streaming_delivered_unfinished_tail(name: &str, prior_final: bool) {
     daemon.begin_osd_session(&state);
     let writes = Arc::new(std::sync::Mutex::new(Vec::new()));
     let chain: Vec<Box<dyn TextOutput>> = vec![Box::new(PrivateStreamCapture { writes: writes.clone() })];
-    let mut session = StreamingSession::new().with_history_context(daemon.history_context());
+    let mut session = StreamingSession::new(0).with_history_context(daemon.history_context());
     let prefix = if prior_final { "Final prefix " } else { "" };
     if prior_final { session.commit_segment(&chain, prefix, None, None, None).await.unwrap(); }
     let tail = "um unfinished";
@@ -254,7 +254,7 @@ async fn streaming_revised_tail(name: &str, output_failure: bool, backend_failur
     let text = Arc::new(std::sync::Mutex::new(String::new()));
     let fail_next = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let chain: Vec<Box<dyn TextOutput>> = vec![Box::new(PrivateCursorCapture { text: text.clone(), fail_next: fail_next.clone() })];
-    let mut session = StreamingSession::new().with_history_context(daemon.history_context());
+    let mut session = StreamingSession::new(0).with_history_context(daemon.history_context());
     assert!(StreamingSession::take_test_backspaces().is_empty());
     let raw_final = "um synthetic invoice";
     let processed = daemon.text_processor.process(raw_final);
