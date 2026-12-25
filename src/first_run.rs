@@ -78,7 +78,7 @@ fn usable_whisper_gpu() -> bool {
         return false;
     }
     let gpus = crate::setup::binary::detect_gpus();
-    gpus.nvidia || gpus.amd
+    gpus.nvidia || gpus.amd || gpus.intel
 }
 
 /// The 25 European languages Parakeet Ultra transcribes.

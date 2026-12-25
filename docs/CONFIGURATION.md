@@ -661,6 +661,53 @@ cancel_key = "ESC"  # Press Escape to cancel
 
 **Note:** This only applies when using evdev hotkey detection (`enabled = true`). When using compositor keybindings, use `voxtype record cancel` instead. See [User Manual - Canceling Transcription](USER_MANUAL.md#canceling-transcription).
 
+### double_tap_latch
+
+**Type:** Boolean
+**Default:** `false`
+**Required:** No
+
+Push-to-talk only. Double-tap the hotkey and the recording keeps running after you let go, until the next press of the hotkey. Holding the hotkey still works as before.
+
+With this on, a single tap shorter than `double_tap_max_tap_ms` no longer stops the recording at once. Voxtype waits `double_tap_window_ms` for a second tap and, if none comes, discards the recording.
+
+```toml
+[hotkey]
+key = "RIGHTCTRL"
+double_tap_latch = true
+```
+
+### double_tap_max_tap_ms
+
+**Type:** Integer (milliseconds, 50 to 1000)
+**Default:** `250`
+**Required:** No
+
+With `double_tap_latch`, a press shorter than this counts as a tap. Hold the hotkey longer and it works as plain push-to-talk.
+
+### double_tap_window_ms
+
+**Type:** Integer (milliseconds, 100 to 2000)
+**Default:** `300`
+**Required:** No
+
+With `double_tap_latch`, how long after a tap a second press latches the recording. A longer window makes the double tap easier to hit, and a single tap takes that long to be discarded.
+
+### cancel_on_other_key
+
+**Type:** Boolean
+**Default:** `false`
+**Required:** No
+
+Cancels the recording when another key goes down within 500 ms of pressing the hotkey. A key pressed later, during a dictation, leaves the recording alone. Useful when the hotkey is a key you also use in shortcuts: with `key = "RIGHTCTRL"`, pressing Right Ctrl+C copies without leaving a recording of whatever you were saying behind.
+
+Modifier keys (Ctrl, Shift, Alt, Super), mouse buttons, `model_modifier` and the `profile_modifiers` keys don't cancel, so they keep working with the hotkey held.
+
+```toml
+[hotkey]
+key = "RIGHTCTRL"
+cancel_on_other_key = true
+```
 ### [hotkey.profile_modifiers]
 
 **Type:** Table (key = modifier name, value = profile name)
@@ -771,6 +818,22 @@ keep_failed_recordings = false
 ```
 
 Also available as `--no-keep-failed-recordings` (and `--keep-failed-recordings` to override a config that turns it off) or `VOXTYPE_KEEP_FAILED_RECORDINGS=false`.
+
+### stop_tail_ms
+
+**Type:** Integer
+**Default:** `0`
+**Required:** No
+
+After the recording stops, keep capturing until the microphone goes quiet, for at most this many milliseconds. Releasing the hotkey a little before the last word ends no longer cuts that word off. When you'd already stopped speaking, the recording stops at once, so this adds no delay in the usual case.
+
+Quiet means 160 ms below three times the recording's noise floor, so it adapts to the mic's gain and the room. `0` stops as soon as the hotkey is released.
+
+**Example:**
+```toml
+[audio]
+stop_tail_ms = 600
+```
 
 ### pause_media
 
@@ -949,7 +1012,9 @@ Controls audio feedback sounds (beeps when recording starts/stops).
 **Default:** `false`
 **Required:** No
 
-When `true`, plays audio cues when recording starts and stops.
+When `true`, plays audio cues when recording starts and stops. When you stop a
+streaming recording, the stop cue plays as soon as capture stops, before the
+final transcript is delivered.
 
 ### theme
 
@@ -1772,6 +1837,17 @@ remote_api_key = "sk-..."
 A file that holds only the API key, so the key stays out of config.toml. A leading `~/` is expanded and surrounding whitespace is ignored. A missing or empty file is a configuration error.
 
 Without `remote_provider`, the order is `remote_api_key`, then `VOXTYPE_WHISPER_API_KEY`, then this file. With a preset, the provider's environment variables come before this file; see [remote_provider](#remote_provider).
+### remote_audio_format
+
+**Type:** String
+**Default:** `"wav"`
+**Required:** No
+
+The audio format Voxtype uploads to a remote transcription endpoint. `"wav"` sends uncompressed 16 kHz mono 16-bit PCM WAV, which every OpenAI-compatible endpoint accepts. `"opus"` sends Ogg Opus, which is typically 8–10x smaller for speech, making long recordings much faster over slow or high-latency links.
+
+Only enable `"opus"` for servers that decode Ogg Opus. Some hosted APIs accept WAV only.
+
+Also configurable with `--remote-audio-format <wav|opus>` or `VOXTYPE_REMOTE_AUDIO_FORMAT`.
 
 **Example:**
 ```toml
@@ -1787,6 +1863,30 @@ voxtype --remote-api-key-file ~/.config/voxtype/keys/my-server daemon
 ```
 
 **Environment variable:** `VOXTYPE_REMOTE_API_KEY_FILE`
+remote_endpoint = "http://192.168.1.100:8080"
+remote_audio_format = "opus"
+```
+
+### remote_opus_bitrate_kbps
+
+**Type:** Integer
+**Default:** `32`
+**Required:** No
+
+Ogg Opus bitrate in kilobits per second when `remote_audio_format = "opus"`. Valid values are 6–300. For mono speech, 24–32 kbps is a good size/quality balance; raise it for noisy audio or important names and numbers.
+
+Only used when `remote_audio_format = "opus"`.
+
+Also configurable with `--remote-opus-bitrate-kbps <KBPS>` or `VOXTYPE_REMOTE_OPUS_BITRATE_KBPS`.
+
+**Example:**
+```toml
+[whisper]
+mode = "remote"
+remote_endpoint = "http://192.168.1.100:8080"
+remote_audio_format = "opus"
+remote_opus_bitrate_kbps = 48
+```
 
 ### remote_timeout_secs
 
@@ -1956,11 +2056,11 @@ There's no need to migrate an existing config that already works the way you wan
 
 ## [streaming_recovery]
 
-Controls recovery for every streaming backend, including Parakeet and Soniox. When a backend errors, ends without text, or exceeds the stop deadline, Voxtype uses the audio retained by the capture and the configured batch backend to deliver the dictation through the normal output path.
+Controls recovery for every streaming backend, including Parakeet and Soniox. When a backend errors, ends without text although the audio holds speech, or exceeds the stop deadline, Voxtype uses the audio retained by the capture and the configured batch backend to deliver the dictation through the normal output path. The speech check is the `[vad]` detector when one is enabled, and the energy detector otherwise.
 
 | Option | Type | Default | Description |
 |--------|------|---------|-------------|
-| `enabled` | Boolean | `true` | Recover retained audio with the configured batch backend when streaming ends without delivering text |
+| `enabled` | Boolean | `true` | Recover retained audio with the configured batch backend when streaming fails, or ends without delivering text although the audio holds speech |
 | `stop_timeout_secs` | Integer | `30` | Wait this many seconds after microphone stop for the streaming backend to finish, then tear it down and recover the dictation. Range: `1`–`120` |
 
 `VOXTYPE_STREAMING_RECOVERY` and `VOXTYPE_STREAMING_STOP_TIMEOUT_SECS` set these values for one process. The matching CLI flags are `--streaming-recovery=false` and `--streaming-stop-timeout-secs 30`.
@@ -2077,7 +2177,7 @@ on_demand_loading = true  # Free memory when not transcribing
 **Default:** `240`
 **Required:** No
 
-Longest stretch of audio sent to the model in one pass. Longer recordings are split into overlapping windows and the transcripts are stitched back together.
+Longest stretch of audio sent to the model in one pass. Longer recordings are split into overlapping windows and the transcripts are stitched back together. With `streaming = true` this applies to the streaming model's batch mode too, which [streaming recovery](#streaming_recovery) and [`streaming_final_pass`](#streaming_final_pass) use.
 
 The TDT ONNX exports carry a fixed-size attention bias, and exceeding it does not degrade gracefully: ONNX Runtime aborts the run with `Attempting to broadcast an axis by a dimension other than 1` and the whole transcription is lost. An 11-minute file produced 8691 encoder frames against a bias sized for 3691, which is roughly 295 seconds at the 80ms frame rate these models use. The default of 240 stays under that with margin while leaving ordinary dictation in one piece.
 
@@ -2140,6 +2240,23 @@ streaming = true
 
 [hotkey]
 mode = "toggle"
+```
+
+### streaming_max_pause_secs
+
+**Type:** Float
+**Default:** `0` (off)
+**Required:** No
+**Applies to:** `streaming = true`
+
+Longest pause, in seconds, the live stream decodes. The rest of a longer pause is left out of the audio the stream is fed. The stream decides each word from `streaming_left_context_secs` of audio before it, so after a pause that long it has only silence to go on, and it drops the first word or two after the pause. Keeping the pause short leaves the words before it in context.
+
+Quiet is judged against the levels heard so far in the recording (the noise floor against the speech level), so microphone gain does not matter. The last 250 ms of a cut pause is fed back when speech resumes, so a soft word start is not lost. The limit is held at least 0.5 s under the left context (and at 1 s or more). `0`, the default, feeds every pause; `2.5` works well with a 5.6 s left context. Batch transcription of the recording, such as [streaming recovery](#streaming_recovery), still gets the whole recording.
+
+```toml
+[parakeet]
+streaming = true
+streaming_max_pause_secs = 2.5
 ```
 
 ### Complete Example
@@ -3441,6 +3558,43 @@ Also available as `--streaming-commit on_stop` (and `--streaming-commit live` to
 
 The hotkey advice in `voxtype configure`, and the Advanced section's switch from push-to-talk to toggle on a save with Streaming on, read the config file only, so `on_stop` set with `--streaming-commit` or `VOXTYPE_STREAMING_COMMIT` is not seen there.
 
+### streaming_preview_file
+
+**Type:** String (a path, or `"auto"`)
+**Default:** unset (off)
+**Required:** No
+**Applies to:** Streaming engines
+
+A file that shows what a streaming session has heard so far: the finalized text and the words still open, rewritten as they arrive. It is for an OSD or status bar that shows the live words, most useful with [`streaming_commit = "on_stop"`](#streaming_commit), where nothing is typed until you stop.
+
+Each write replaces the file atomically (a sibling `.tmp` file, then a rename), so a reader never sees half a transcript, and writes are limited to 20 per second, with the newest text always written. A new session empties the file. At stop it keeps the whole transcript while the dictation is processed and delivered, and it is emptied when the dictation is over, whether it was delivered, cancelled or failed. `"auto"` is `$XDG_RUNTIME_DIR/voxtype/live_text`; `""`, `"off"`, `"none"`, `"disabled"` and `"false"` turn it off.
+
+The file holds your dictated words, so keep it somewhere only you can read: `"auto"` is in your runtime directory.
+### streaming_final_pass
+
+**Type:** Boolean
+**Default:** `false`
+**Required:** No
+**Applies to:** [`streaming_commit = "on_stop"`](#streaming_commit)
+
+When the recording stops, transcribe the whole recording again with the active engine's batch mode, and deliver that transcript instead of the streamed one. A streaming engine decides each word from a few seconds of audio before it and a fraction of a second after it; the batch pass sees the whole recording on both sides of every word, so it is usually more accurate, most of all at the end of the recording. The live transcript (for example on the OSD) is unchanged while you speak.
+
+The pass uses the recording that [streaming recovery](#streaming_recovery) keeps, and the engine that streamed it: Parakeet's streaming model runs it in its offline mode, Whisper and OpenVINO streaming run their ordinary transcription, and Soniox uploads the recording a second time. Long recordings are split by the engine's own windowing, such as `[parakeet] max_window_secs`. The text then goes through the batch result path as `on_stop` describes.
+
+If the pass fails or finds no words, the streamed transcript is delivered. The pass adds its decode time to the wait after you stop. It has no effect with `streaming_commit = "live"`.
+
+```toml
+[output]
+streaming_commit = "on_stop"
+streaming_preview_file = "auto"
+```
+
+Also available as `--streaming-preview-file auto`, `VOXTYPE_STREAMING_PREVIEW_FILE=auto`, or `voxtype config set output.streaming_preview_file auto`.
+streaming_final_pass = true
+```
+
+Also available as `--streaming-final-pass` (and `--streaming-final-pass=false` to override a config that turns it on), `VOXTYPE_STREAMING_FINAL_PASS=true`, or `voxtype config set output.streaming_final_pass true`.
+
 ### driver_order
 
 **Type:** Array of strings
@@ -4291,6 +4445,24 @@ Instructions for the model backends, replacing the built-in prompt. The dictatio
 
 **CLI override:** `--post-process-prompt` / **Environment variable:** `VOXTYPE_POST_PROCESS_PROMPT`
 
+### reasoning_effort
+
+**Type:** String
+**Default:** unset (nothing is sent; the server's default applies)
+
+Sent as `reasoning_effort` in the chat request to the `"openai"` backend. Reasoning models, such as OpenAI's current models, think before they answer by default, which adds a second or more to every dictation. Cleanup rarely needs it: `"low"`, `"minimal"` or `"none"` (whichever the model accepts) keeps the delay down. Servers that do not know the field may reject the request, so leave it unset for those.
+
+```toml
+[output.post_process]
+backend = "openai"
+url = "https://api.openai.com/v1"
+model = "gpt-6-luna"
+api_key_file = "~/.config/voxtype/openai.key"
+reasoning_effort = "low"
+```
+
+**CLI override:** `--post-process-reasoning-effort` / **Environment variable:** `VOXTYPE_POST_PROCESS_REASONING_EFFORT`
+
 ### Context from Previous Dictation
 
 When post-processing is enabled, voxtype passes the previous dictation's text via the `VOXTYPE_CONTEXT` environment variable (if the previous dictation was within 60 seconds). This helps LLM-based cleanup scripts maintain continuity across rapid-fire dictations.
@@ -5001,7 +5173,7 @@ Converts dictated quantities into written form - inverse text normalization.
 - "Twenty-five dollars a month." becomes "$25 a month."
 - "meet me at three thirty p m" becomes "meet me at 3:30 p.m."
 
-**Why it is conservative:** English number words are also ordinary words, and a general-purpose converter mangles prose - "one of the things we need" becomes "1 of the things we need", "no one knows" becomes "no 1 knows", "the first thing" becomes "the 1st thing". Voxtype therefore only hands a sentence to the converter when it looks like it is about a quantity (a currency word, a time marker, a unit, or a compound number such as "twenty five"), and then rejects any individual rewrite that would turn a lone number word into a digit. Sentences with no quantity in them are never touched at all.
+**Why it is conservative:** English number words are also ordinary words, and a general-purpose converter mangles prose - "one of the things we need" becomes "1 of the things we need", "no one knows" becomes "no 1 knows", "the first thing" becomes "the 1st thing". Voxtype therefore only hands a sentence to the converter when it looks like it is about a quantity (a currency word, a time marker, a unit, or a compound number such as "twenty five"), and then rejects any individual rewrite that would turn a lone number word into a digit. Words that double as symbols ("period", "comma", "plus") stay words unless they are part of a number or a web address; [`spoken_punctuation`](#spoken_punctuation) is the setting that converts them. Sentences with no quantity in them are never touched at all.
 
 That also means it does less than you might expect on engines that already normalize numbers themselves. Parakeet, for example, emits "22 open issues" as digits without help, so there is nothing left to convert.
 
@@ -5030,7 +5202,7 @@ It handles three shapes:
 
 - **Repeat-anchored restarts.** "both the admin tool and the independent tool. the independent booking migration tool" becomes "both the admin tool and the independent booking migration tool".
 - **Stutters.** "so the the the point is" becomes "so the point is".
-- **Explicit retractions.** "it is not just a glitch. I'm sorry, it's not by design" becomes "it's not by design". Recognised phrases are "scratch that", "strike that", "I'm sorry", "I mean", "I meant to say" and "or rather".
+- **Explicit retractions.** "it is not just a glitch. I'm sorry, it's not by design" becomes "it's not by design". "Scratch that" and "strike that" retract the clause before them when there is a pause on both sides. "I'm sorry", "I mean", "I meant to say" and "or rather" retract it only when the next clause starts the same way, so "it's fine, I mean, it could be better" is left alone.
 
 Singular/plural restarts are matched too, and the repaired word inherits the capitalisation of the word it replaced, so "consent line. Lines, so" becomes "consent lines, so" rather than leaving a stray capital mid-sentence.
 
@@ -6530,6 +6702,8 @@ Any config file setting can be overridden via environment variable. These are ap
 | `VOXTYPE_ASSEMBLYAI_STT_PROMPT` | string | `assemblyai.stt_prompt` |
 | `VOXTYPE_ASSEMBLYAI_LLM_INSTRUCTION` | string | `assemblyai.llm_instruction` |
 | `VOXTYPE_ASSEMBLYAI_REWRITE_MODE` | string | `assemblyai.rewrite_mode` |
+| `VOXTYPE_REMOTE_AUDIO_FORMAT` | string (`wav` or `opus`) | `whisper.remote_audio_format` |
+| `VOXTYPE_REMOTE_OPUS_BITRATE_KBPS` | integer (6-300) | `whisper.remote_opus_bitrate_kbps` |
 
 **Streaming recovery:**
 
@@ -6580,6 +6754,8 @@ Any config file setting can be overridden via environment variable. These are ap
 | `VOXTYPE_FALLBACK_TO_CLIPBOARD` | bool | `output.fallback_to_clipboard` |
 | `VOXTYPE_KEEP_UNDELIVERED_TEXT` | bool | `output.keep_undelivered_text` |
 | `VOXTYPE_STREAMING_COMMIT` | `live` or `on_stop` | `output.streaming_commit` |
+| `VOXTYPE_STREAMING_PREVIEW_FILE` | path or `auto` | `output.streaming_preview_file` |
+| `VOXTYPE_STREAMING_FINAL_PASS` | bool | `output.streaming_final_pass` |
 | `VOXTYPE_PASTE_KEYS` | string | `output.paste_keys` |
 | `VOXTYPE_PASTE_KEYS_TERMINAL` | string | `output.paste_keys_terminal` |
 | `VOXTYPE_DOTOOL_XKB_LAYOUT` | string | `output.dotool_xkb_layout` |
@@ -6992,12 +7168,17 @@ settings: `VOXTYPE_OSD_RUNTIME_DIR` moves the resolved-style JSON out of
 reads, and `VOXTYPE_OSD_STATE_FILE` points the Quickshell state reader at a file
 other than the daemon's `state`.
 
+The Style field in the `voxtype configure` OSD section and the Omarchy
+Settings panel pick from the same installed list that `voxtype info styles`
+prints, so a shipped package such as `luddite` shows up there by name.
+
 ```toml
 [osd]
 frontend = "quickshell"
 style = "default"      # Built-in style, package name, or package path
 # palette = "omarchy" # omit for auto, or use omarchy, fallback, package, custom
 layout = "compact"    # compact, wide, minimal, pill, shell, tile, orb, custom
+card_scale = 1.0      # Size multiplier for the host card (0.5..=4.0)
 
 # Explicit trusted package path. Custom QML is not sandboxed.
 # plugin_path = "~/.config/voxtype/osd/my-style"
@@ -7076,7 +7257,9 @@ shimmers and the dots bounce in turn.
 `layout` controls the outer OSD frame. `compact`, `wide`, `minimal`, `pill`,
 and `shell` are strip layouts; `pill` is a short capsule with fully rounded
 ends. `tile` is a square card; `orb` is a circular frame intended for
-ring-focused recipes.
+ring-focused recipes. `card_scale` multiplies the card's size in every layout
+(0.5..=4.0): `0.5` halves it and `2.0` doubles it. It applies to the Quickshell
+frontend only; the GTK4 frontend uses `width_px` and `height_px`.
 
 `shell` keeps a compact strip but follows Omarchy Shell's chrome: live
 Hyprland `decoration:rounding`, popup border colors/gradient, border alpha
@@ -7139,7 +7322,7 @@ ignored.
 until the daemon returns to idle:
 
 ```json
-{"mode":"recording","started_at_ms":1760000000000,"max_duration_secs":60,"engine":"whisper","model":"base.en"}
+{"mode":"recording","started_at_ms":1760000000000,"max_duration_secs":60,"engine":"whisper","model":"base.en","audio_device":"default"}
 ```
 
 | Field | Meaning |
@@ -7149,6 +7332,7 @@ until the daemon returns to idle:
 | `max_duration_secs` | The effective recording limit (config, then `VOXTYPE_MAX_DURATION_SECS`, then `--max-duration`) |
 | `engine` | Engine serving this recording, lowercase |
 | `model` | Model serving this recording, after any `--model` override |
+| `audio_device` | The configured input device (`[audio] device`), `default` for the system default source. Added in 1.4.0; older daemons leave it out |
 
 `outcome.json` is rewritten each time a session ends:
 
@@ -7221,7 +7405,8 @@ Voxtype ships working examples to copy from. Packaged installs place style
 packages under `/usr/share/voxtype/osd/` and recipe presets under
 `/usr/share/voxtype/osd-recipes/`; in the source tree they live in
 [`examples/osd-packages/`](../examples/osd-packages/) (full packages,
-including the `aegis-hud` custom-QML showcase) and
+including the `aegis-hud` custom-QML showcase and `luddite`, a custom-QML
+popup in Omarchy Shell chrome with a mute-aware mic and quiet-input warning) and
 [`examples/osd-recipes/`](../examples/osd-recipes/) (recipe presets).
 Recipes are plain `[osd]` config snippets, not packages. Apply one with
 `voxtype setup osd --recipe <name>` rather than copying its keys by hand: the

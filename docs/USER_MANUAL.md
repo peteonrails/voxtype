@@ -877,6 +877,32 @@ for example `GGUF Vulkan (transcribe.cpp)` or `GGUF CPU (transcribe.cpp)`, rathe
 than the main binary's variant. With `gguf_backend = "auto"` the Vulkan or CPU
 detail appears once the worker has loaded the model.
 
+### `voxtype stats`
+
+Summarize words-per-minute statistics from your dictation history. The daemon
+logs one `DictationStats` line per completed dictation (word count of the final
+cleaned text, divided by VAD speech time when available, else total audio
+duration); this command reads those back from the journal.
+
+```bash
+voxtype stats                # Summary plus the 10 most recent dictations
+voxtype stats --lines 25     # List the 25 most recent dictations
+voxtype stats --json         # Machine-readable stat array for tooling
+```
+
+**Options:**
+
+| Option | Description |
+|--------|-------------|
+| `--lines N` | Number of recent dictations to list (default: 10) |
+| `--json` | Emit the raw stat array as JSON |
+
+**Note on streaming mode:** dictations made with streaming output
+(`[streaming]` enabled) intentionally produce **no** stats. A streaming
+dictation is unbounded — its duration and word count accrue incrementally, so
+a per-dictation WPM figure is not meaningful. Only standard (PTT/eager)
+dictations are counted.
+
 ### `voxtype setup gpu`
 
 Manage GPU acceleration backends.
@@ -1005,9 +1031,14 @@ and border without changing QML. The styling system was contributed by
 against `~/.config/voxtype/osd/`, `~/.local/share/voxtype/osd/`, and
 `/usr/share/voxtype/osd/`, so installing a shared package is copying its
 directory into `~/.config/voxtype/osd/` and setting `style` to the directory
-name. `voxtype info styles` lists everything the search currently finds.
-Packaged installs ship example styles under `/usr/share/voxtype/osd/` and
-recipe presets under `/usr/share/voxtype/osd-recipes/`; the source tree keeps
+name. `voxtype info styles` lists everything the search currently finds, and
+the Style field in the `voxtype configure` OSD section and the Omarchy
+Settings panel offer the same list.
+Packaged installs ship example styles under `/usr/share/voxtype/osd/`,
+among them `luddite`, a compact popup in Omarchy Shell's chrome with a
+microphone that shows when the input is muted, a level meter, a warning when
+the input is very quiet, and a timer. Recipe presets ship
+under `/usr/share/voxtype/osd-recipes/`; the source tree keeps
 them in `examples/osd-packages/` alongside `examples/osd-recipes/`. Recipes
 are plain `[osd]` config presets rather than installable packages. Apply one
 with `voxtype setup osd --recipe <name>`, which writes its keys into your
@@ -1366,9 +1397,17 @@ language_codes = ["en"]   # empty lets AssemblyAI decide
 
 Your profile vocabulary is sent along as key terms. See [CONFIGURATION.md](CONFIGURATION.md#assemblyai) for every option.
 
+With `on_stop`, `streaming_final_pass = true` also transcribes the whole recording again when you stop, with the same engine's batch mode, and delivers that instead of the streamed transcript. The batch pass hears every word with the audio around it, so it is usually more accurate, most of all at the end of the recording. It adds its decode time to the wait after you stop. If it fails, the streamed transcript is delivered.
+
+```toml
+[output]
+streaming_commit = "on_stop"
+streaming_final_pass = true
+```
+
 ### Streaming Recovery
 
-Voxtype retains the capture while streaming. If a backend errors before delivering the dictation or does not finish after stop, it transcribes the retained audio with the configured batch backend and sends a **Dictation Recovered** notification. The default stop deadline is 30 seconds: well above Soniox's five-second drain timeout, and long enough for a slow CPU to finish the last window of local streaming transcription.
+Voxtype retains the capture while streaming. If a backend errors before delivering the dictation, does not finish after stop, or finishes with no text although the audio holds speech, it transcribes the retained audio with the configured batch backend and sends a **Dictation Recovered** notification. The speech check is the `[vad]` detector when one is enabled, and the energy detector otherwise. The default stop deadline is 30 seconds: well above Soniox's five-second drain timeout, and long enough for a slow CPU to finish the last window of local streaming transcription.
 
 ```toml
 [streaming_recovery]
@@ -2389,9 +2428,15 @@ remote_model = "whisper-1"
 # Request timeout in seconds (increase for large files or slow networks)
 remote_timeout_secs = 30
 
+# Optional: compress uploads as Ogg Opus (only for servers that decode it)
+# remote_audio_format = "opus"
+# remote_opus_bitrate_kbps = 32
+
 # Optional: API key (not needed for whisper.cpp, required for OpenAI)
 # remote_api_key = "your-api-key"
 ```
+
+If your server decodes Ogg Opus, setting `remote_audio_format = "opus"` shrinks 16 kHz mono speech by roughly 8–10x compared with WAV, which is useful on high-latency or low-bandwidth links. Leave it at the default `"wav"` for servers that accept WAV only. The same options are available as `--remote-audio-format` and `--remote-opus-bitrate-kbps`, or as the `VOXTYPE_REMOTE_AUDIO_FORMAT` and `VOXTYPE_REMOTE_OPUS_BITRATE_KBPS` environment variables.
 
 ### Using with Cloud Services (OpenAI, etc.)
 
@@ -3238,7 +3283,7 @@ I think we should ship it on Tuesday. Scratch that. We should ship it on Wednesd
   -> We should ship it on Wednesday.
 ```
 
-The recognised retractions are "scratch that", "strike that", "I'm sorry", "I mean", "I meant to say" and "or rather".
+"Scratch that" and "strike that" count when you say them on their own, with a pause on both sides, so "tell him to scratch that lottery ticket" is typed as you said it. "I'm sorry", "I mean", "I meant to say" and "or rather" are usually ordinary speech, so they only drop a clause that you then start again: "we ship on Tuesday, I mean, we ship on Wednesday".
 
 **Sentence breaks** (`repair_sentence_breaks`). Some engines, mostly Whisper, sometimes end a sentence and then carry on in lower case. A period followed by a lower-case word is the engine contradicting itself, so voxtype rejoins the fragment. A sentence that opens with a question word and inverts its subject gets its question mark back:
 

@@ -52,6 +52,12 @@ pub struct ParakeetStreamingTranscriber {
     /// Reusable batch instance for `Transcriber::transcribe`. Reset between
     /// calls so no inter-call state leaks.
     batch: Mutex<ParakeetUnified>,
+    /// `[parakeet] streaming_max_pause_secs`, in samples (0 = off).
+    max_pause: usize,
+    /// `[parakeet] max_window_secs` and `window_overlap_secs`, in samples:
+    /// longer batch audio is transcribed in overlapping windows.
+    max_window: usize,
+    window_overlap: usize,
 }
 
 impl ParakeetStreamingTranscriber {
@@ -146,18 +152,18 @@ impl ParakeetStreamingTranscriber {
             handle,
             streaming_config,
             batch: Mutex::new(batch),
+            max_pause: max_pause_samples(
+                config.streaming_max_pause_secs,
+                streaming_config.left_context_secs,
+            ),
+            max_window: (config.max_window_secs.max(0.0) * 16_000.0) as usize,
+            window_overlap: (config.window_overlap_secs.max(0.0) * 16_000.0) as usize,
         })
     }
 }
 
-impl Transcriber for ParakeetStreamingTranscriber {
-    fn transcribe(&self, samples: &[f32]) -> Result<String, TranscribeError> {
-        if samples.is_empty() {
-            return Err(TranscribeError::AudioFormat(
-                "Empty audio buffer".to_string(),
-            ));
-        }
-
+impl ParakeetStreamingTranscriber {
+    fn transcribe_one(&self, samples: &[f32]) -> Result<String, TranscribeError> {
         let mut batch = self.batch.lock().map_err(|e| {
             TranscribeError::InferenceFailed(format!("Failed to lock ParakeetUnified mutex: {}", e))
         })?;
@@ -173,6 +179,42 @@ impl Transcriber for ParakeetStreamingTranscriber {
             })?;
 
         Ok(result.trim().to_string())
+    }
+}
+
+impl Transcriber for ParakeetStreamingTranscriber {
+    fn transcribe(&self, samples: &[f32]) -> Result<String, TranscribeError> {
+        if samples.is_empty() {
+            return Err(TranscribeError::AudioFormat(
+                "Empty audio buffer".to_string(),
+            ));
+        }
+
+        // The offline pass attends over the whole input at once, so its
+        // memory grows with the recording. Long audio (a streaming
+        // recovery, or `[output] streaming_final_pass` on a long take) goes
+        // through the same overlapping windows as the batch transcriber.
+        if self.max_window > 0 && samples.len() > self.max_window {
+            let spans = crate::transcribe::window::windows(
+                samples.len(),
+                self.max_window,
+                self.window_overlap,
+            );
+            tracing::info!(
+                "Parakeet: {:.1}s exceeds the {:.0}s window; transcribing in {} \
+                 overlapping passes",
+                samples.len() as f32 / 16_000.0,
+                self.max_window as f32 / 16_000.0,
+                spans.len()
+            );
+            let mut merged = String::new();
+            for (start, end) in spans {
+                let text = self.transcribe_one(&samples[start..end])?;
+                merged = crate::transcribe::window::merge_overlapping(&merged, &text);
+            }
+            return Ok(merged);
+        }
+        self.transcribe_one(samples)
     }
 
     fn transcribe_timed(&self, _samples: &[f32]) -> Result<Vec<TimedSegment>, TranscribeError> {
@@ -191,6 +233,92 @@ impl Transcriber for ParakeetStreamingTranscriber {
     }
 }
 
+/// `[parakeet] streaming_max_pause_secs` in samples, held under the left
+/// context, or the stream still starts over cold. 0 is off.
+fn max_pause_samples(max_pause_secs: f32, left_context_secs: f32) -> usize {
+    (max_pause_secs
+        .max(0.0)
+        .min((left_context_secs - 0.5).max(1.0))
+        * 16_000.0) as usize
+}
+
+/// `[parakeet] streaming_max_pause_secs`: keeps at most that much of any
+/// pause in the audio the stream decodes. After a pause as long as the left
+/// context, the model decides the next words with no speech to go on and
+/// drops the first word or two ("in fact he is" -> "he is"); a shorter pause
+/// leaves it some.
+///
+/// Quiet is judged against the levels heard so far in the stream, in 1 dB
+/// bins: closer to the noise floor (10th percentile) than to the speech
+/// level (90th), so mic gain does not matter.
+struct PauseLimiter {
+    max: usize,
+    quiet_run: usize,
+    histogram: [u32; 121],
+    blocks: u32,
+    /// The latest left-out audio, replayed when speech resumes: a soft word
+    /// start ("h", "th", a breath) can sit below the quiet threshold.
+    held: std::collections::VecDeque<f32>,
+}
+
+/// Left-out audio kept for the replay (250 ms).
+const PAUSE_HOLD: usize = 4_000;
+
+/// Blocks (about a second of capture) before the levels mean anything.
+const PAUSE_WARMUP_BLOCKS: u32 = 50;
+
+impl PauseLimiter {
+    fn new(max: usize) -> Self {
+        Self {
+            max,
+            quiet_run: 0,
+            histogram: [0; 121],
+            blocks: 0,
+            held: Default::default(),
+        }
+    }
+
+    fn percentile(&self, fraction: f32) -> f32 {
+        let target = (self.blocks as f32 * fraction) as u32;
+        let mut seen = 0;
+        for (bin, count) in self.histogram.iter().enumerate() {
+            seen += count;
+            if seen > target {
+                return bin as f32 - 120.0;
+            }
+        }
+        0.0
+    }
+
+    /// The part of `chunk` (after any replayed audio) the stream decodes.
+    fn feed(&mut self, chunk: &[f32]) -> Vec<f32> {
+        if self.max == 0 {
+            return chunk.to_vec();
+        }
+        let power = chunk.iter().map(|s| s * s).sum::<f32>() / chunk.len() as f32;
+        let db = (10.0 * (power + 1e-12).log10()).clamp(-120.0, 0.0);
+        self.histogram[(db + 120.0) as usize] += 1;
+        self.blocks += 1;
+        if self.blocks < PAUSE_WARMUP_BLOCKS {
+            return chunk.to_vec();
+        }
+        let floor = self.percentile(0.1);
+        let speech = self.percentile(0.9);
+        if speech - floor < 10.0 || db >= floor + 0.25 * (speech - floor) {
+            self.quiet_run = 0;
+            let mut out: Vec<f32> = self.held.drain(..).collect();
+            out.extend_from_slice(chunk);
+            return out;
+        }
+        let keep = self.max.saturating_sub(self.quiet_run).min(chunk.len());
+        self.quiet_run += chunk.len();
+        self.held.extend(&chunk[keep..]);
+        let excess = self.held.len().saturating_sub(PAUSE_HOLD);
+        self.held.drain(..excess);
+        chunk[..keep].to_vec()
+    }
+}
+
 impl StreamingTranscriber for ParakeetStreamingTranscriber {
     fn start_stream(
         &self,
@@ -206,11 +334,14 @@ impl StreamingTranscriber for ParakeetStreamingTranscriber {
                     ))
                 })?;
 
+        let mut pauses = PauseLimiter::new(self.max_pause);
+
         let (events_tx, events_rx) = mpsc::channel::<StreamingEvent>(64);
         let (cancel_tx, mut cancel_rx) = oneshot::channel::<()>();
 
         let task = tokio::task::spawn_blocking(move || -> Result<(), TranscribeError> {
             let mut last_text = String::new();
+            let mut emitted = String::new();
             let segment_id: u64 = 0;
             let runtime = tokio::runtime::Handle::current();
 
@@ -236,6 +367,10 @@ impl StreamingTranscriber for ParakeetStreamingTranscriber {
                 if chunk.is_empty() {
                     continue;
                 }
+                let chunk = pauses.feed(&chunk);
+                if chunk.is_empty() {
+                    continue;
+                }
 
                 let text = match unified.transcribe_chunk(&chunk) {
                     Ok(t) => t,
@@ -250,23 +385,29 @@ impl StreamingTranscriber for ParakeetStreamingTranscriber {
                     }
                 };
 
-                if text != last_text {
+                if !text.is_empty() && text != last_text {
                     last_text = text.clone();
+                    let text = join_delta_boundary(&emitted, &text);
+                    emitted.push_str(&text);
                     let _ = runtime
                         .block_on(events_tx.send(StreamingEvent::Partial { text, segment_id }));
                 }
             }
 
             // Drain any buffered audio with flush() on close.
+            // Preserve leading SentencePiece whitespace so the flushed tail
+            // does not fuse onto the preceding partial word (#1187), and
+            // insert a space when a chunk/flush boundary meets two ASCII word
+            // characters without whitespace (#905).
             let final_text = match unified.flush() {
-                Ok(t) => t.trim().to_string(),
+                Ok(t) => join_delta_boundary(&emitted, t.trim_end()),
                 Err(e) => {
                     tracing::warn!("ParakeetUnified::flush failed: {}", e);
-                    last_text.trim().to_string()
+                    String::new()
                 }
             };
 
-            if !final_text.is_empty() {
+            if !final_text.trim().is_empty() {
                 let _ = runtime.block_on(events_tx.send(StreamingEvent::Final {
                     text: final_text,
                     segment_id,
@@ -296,6 +437,25 @@ impl StreamingTranscriber for ParakeetStreamingTranscriber {
     }
 }
 
+/// Prepend a space when two consecutive streaming deltas meet on ASCII word
+/// characters without intervening whitespace (#905). Uses ASCII-only checks so
+/// CJK ideographs are not split with spaces.
+fn join_delta_boundary(emitted: &str, delta: &str) -> String {
+    if emitted
+        .chars()
+        .last()
+        .is_some_and(|c| c.is_ascii_alphanumeric())
+        && delta
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_alphanumeric())
+    {
+        format!(" {delta}")
+    } else {
+        delta.to_string()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -311,6 +471,52 @@ mod tests {
             right_context_secs: 0.5,
         };
         assert!(cfg.validate().is_err());
+    }
+
+    #[test]
+    fn pauses_past_the_limit_are_left_out_of_the_stream() {
+        let block = |loud: bool| -> Vec<f32> {
+            (0..320)
+                .map(|i| {
+                    if loud {
+                        (i as f32 * 0.3).sin() * 0.2
+                    } else {
+                        ((i * 31) % 7) as f32 * 1e-4
+                    }
+                })
+                .collect()
+        };
+        let mut limiter = PauseLimiter::new(16_000);
+        // Half a second of room noise, then speech: the levels to judge by.
+        let start: usize = (0..125).map(|i| limiter.feed(&block(i >= 25)).len()).sum();
+        assert_eq!(start, 125 * 320);
+        // 1 s of a 3 s pause is kept, cut mid-block where the limit falls.
+        let pause: usize = (0..150).map(|_| limiter.feed(&block(false)).len()).sum();
+        assert_eq!(pause, 16_000);
+        // Speech resumes with the last 250 ms of the pause replayed first.
+        assert_eq!(limiter.feed(&block(true)).len(), PAUSE_HOLD + 320);
+        // A new pause starts a new count.
+        assert_eq!(limiter.feed(&block(false)).len(), 320);
+        // Off, every block goes through.
+        assert_eq!(PauseLimiter::new(0).feed(&block(false)).len(), 320);
+    }
+
+    #[test]
+    fn the_pause_limit_is_off_by_default_and_held_under_the_left_context() {
+        let off = ParakeetConfig::default().streaming_max_pause_secs;
+        assert_eq!(max_pause_samples(off, 5.6), 0);
+        assert_eq!(max_pause_samples(2.5, 5.6), 40_000);
+        assert_eq!(max_pause_samples(2.5, 1.5), 16_000);
+        assert_eq!(max_pause_samples(-1.0, 5.6), 0);
+    }
+
+    #[test]
+    fn quiet_audio_with_no_speech_yet_is_never_left_out() {
+        // With no speech level to judge by, nothing counts as a pause.
+        let mut limiter = PauseLimiter::new(16_000);
+        let silence = vec![1e-4f32; 320];
+        let fed: usize = (0..300).map(|_| limiter.feed(&silence).len()).sum();
+        assert_eq!(fed, 300 * 320);
     }
 
     #[test]
@@ -350,5 +556,19 @@ mod tests {
             msg.contains("streaming = false") || msg.contains("voxtype setup model"),
             "error must offer at least one concrete fix: {msg}"
         );
+    }
+
+    #[test]
+    fn join_delta_boundary_separates_adjacent_ascii_words() {
+        assert_eq!(
+            join_delta_boundary("do for", "your country"),
+            " your country"
+        );
+        assert_eq!(
+            join_delta_boundary("do for", " your country"),
+            " your country"
+        );
+        assert_eq!(join_delta_boundary("", "hello"), "hello");
+        assert_eq!(join_delta_boundary("你好", "世界"), "世界");
     }
 }

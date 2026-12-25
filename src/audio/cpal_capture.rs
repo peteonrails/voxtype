@@ -68,72 +68,69 @@ impl CpalCapture {
 /// - Full cpal device names: "alsa_input.pci-0000_00_1f.3.analog-stereo"
 /// - PipeWire/PulseAudio short names: "vox_buffer"
 /// - Partial device names: "analog-stereo"
+///
+/// Select the best matching audio device index from collected device names.
+///
+/// Matching priority:
+/// 1. Exact match (case-sensitive)
+/// 2. Exact match (case-insensitive)
+/// 3. Substring match (case-insensitive)
+fn select_device_index(
+    names: &[Option<String>],
+    device_name: &str,
+) -> Option<(usize, &'static str)> {
+    let search_lower = device_name.to_lowercase();
+
+    if let Some(idx) = names.iter().position(|n| n.as_deref() == Some(device_name)) {
+        return Some((idx, "exact"));
+    }
+
+    if let Some(idx) = names.iter().position(|n| {
+        n.as_deref()
+            .is_some_and(|s| s.to_lowercase() == search_lower)
+    }) {
+        return Some((idx, "case-insensitive"));
+    }
+
+    if let Some(idx) = names.iter().position(|n| {
+        n.as_deref()
+            .is_some_and(|s| s.to_lowercase().contains(&search_lower))
+    }) {
+        return Some((idx, "substring"));
+    }
+
+    None
+}
+
 fn find_audio_device(host: &cpal::Host, device_name: &str) -> Result<cpal::Device, AudioError> {
     use cpal::traits::{DeviceTrait, HostTrait};
 
-    let devices: Vec<cpal::Device> = host
+    let mut devices: Vec<(cpal::Device, Option<String>)> = host
         .input_devices()
         .map_err(|e| AudioError::Connection(e.to_string()))?
+        .map(|d| {
+            let name = d.name().ok();
+            (d, name)
+        })
         .collect();
 
-    // Collect device names for error message
-    let device_names: Vec<String> = devices.iter().filter_map(|d| d.name().ok()).collect();
+    let names: Vec<Option<String>> = devices.iter().map(|(_, n)| n.clone()).collect();
 
-    let search_lower = device_name.to_lowercase();
-
-    // 1. Try exact match (case-sensitive)
-    for device in &devices {
-        if let Ok(name) = device.name() {
-            if name == device_name {
-                tracing::debug!("Found audio device by exact match: {}", name);
-                return host
-                    .input_devices()
-                    .map_err(|e| AudioError::Connection(e.to_string()))?
-                    .find(|d| d.name().map(|n| n == device_name).unwrap_or(false))
-                    .ok_or_else(|| AudioError::DeviceNotFound(device_name.to_string()));
-            }
-        }
-    }
-
-    // 2. Try exact match (case-insensitive)
-    for device in &devices {
-        if let Ok(name) = device.name() {
-            if name.to_lowercase() == search_lower {
-                tracing::debug!(
-                    "Found audio device by case-insensitive match: {} (searched for: {})",
-                    name,
-                    device_name
-                );
-                let matched_name = name.clone();
-                return host
-                    .input_devices()
-                    .map_err(|e| AudioError::Connection(e.to_string()))?
-                    .find(|d| d.name().map(|n| n == matched_name).unwrap_or(false))
-                    .ok_or_else(|| AudioError::DeviceNotFound(device_name.to_string()));
-            }
-        }
-    }
-
-    // 3. Try substring match (case-insensitive)
-    for device in &devices {
-        if let Ok(name) = device.name() {
-            if name.to_lowercase().contains(&search_lower) {
-                tracing::debug!(
-                    "Found audio device by substring match: {} (searched for: {})",
-                    name,
-                    device_name
-                );
-                let matched_name = name.clone();
-                return host
-                    .input_devices()
-                    .map_err(|e| AudioError::Connection(e.to_string()))?
-                    .find(|d| d.name().map(|n| n == matched_name).unwrap_or(false))
-                    .ok_or_else(|| AudioError::DeviceNotFound(device_name.to_string()));
-            }
-        }
+    // Return the matched device directly from the first enumeration rather
+    // than re-enumerating ALSA/PipeWire input_devices() (#1110).
+    if let Some((idx, kind)) = select_device_index(&names, device_name) {
+        let (device, matched_name) = devices.swap_remove(idx);
+        tracing::debug!(
+            "Found audio device by {} match: {} (searched for: {})",
+            kind,
+            matched_name.as_deref().unwrap_or(device_name),
+            device_name
+        );
+        return Ok(device);
     }
 
     // No match found - provide helpful error with available devices
+    let device_names: Vec<&str> = names.iter().filter_map(|n| n.as_deref()).collect();
     let available = if device_names.is_empty() {
         "No audio input devices found.".to_string()
     } else {
@@ -398,13 +395,26 @@ impl AudioCapture for CpalCapture {
             let (response_tx, response_rx) = oneshot::channel();
 
             if cmd_tx.send(CaptureCommand::Stop(response_tx)).is_ok() {
-                // Wait for response (with timeout)
-                match tokio::time::timeout(std::time::Duration::from_secs(2), response_rx).await {
+                // Wait for response (with generous timeout so load-induced
+                // audio-thread teardown delays do not discard recordings, #914)
+                const STOP_TIMEOUT_SECS: u32 = 10;
+                match tokio::time::timeout(
+                    std::time::Duration::from_secs(u64::from(STOP_TIMEOUT_SECS)),
+                    response_rx,
+                )
+                .await
+                {
                     Ok(Ok(samples)) => samples,
                     Ok(Err(_)) => {
                         return Err(AudioError::StreamError("Channel closed".to_string()))
                     }
-                    Err(_) => return Err(AudioError::Timeout(2)),
+                    Err(_) => {
+                        tracing::warn!(
+                            "Timed out after {}s waiting for audio capture thread to stop",
+                            STOP_TIMEOUT_SECS
+                        );
+                        return Err(AudioError::Timeout(STOP_TIMEOUT_SECS));
+                    }
                 }
             } else {
                 Vec::new()
@@ -559,5 +569,29 @@ mod tests {
     fn test_resample_empty() {
         let samples: Vec<f32> = vec![];
         assert!(resample_buffer(&samples, 48000, 16000).is_empty());
+    }
+
+    #[test]
+    fn select_device_index_prefers_exact_then_ci_then_substring() {
+        let names = vec![
+            Some("plughw:CARD=DuoCast,DEV=0".to_string()),
+            Some("hw:CARD=DuoCast,DEV=0".to_string()),
+            None,
+            Some("default".to_string()),
+        ];
+
+        assert_eq!(
+            super::select_device_index(&names, "hw:CARD=DuoCast,DEV=0"),
+            Some((1, "exact"))
+        );
+        assert_eq!(
+            super::select_device_index(&names, "HW:CARD=duocast,dev=0"),
+            Some((1, "case-insensitive"))
+        );
+        assert_eq!(
+            super::select_device_index(&names, "duocast"),
+            Some((0, "substring"))
+        );
+        assert_eq!(super::select_device_index(&names, "nonexistent"), None);
     }
 }

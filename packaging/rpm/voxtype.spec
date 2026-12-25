@@ -1,5 +1,5 @@
 Name:           voxtype
-Version:        1.4.0
+Version:        1.4.1
 Release:        1%{?dist}
 Summary:        Push-to-talk voice-to-text for Linux
 

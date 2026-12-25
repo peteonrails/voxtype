@@ -74,6 +74,7 @@ typically 2 to 6 seconds more. Set [output.post_process] backend = \"command\" t
 struct LlmCleanup {
     config: LlmConfig,
     prompt: Option<String>,
+    reasoning_effort: Option<String>,
     env: OmarchyEnv,
     endpoint: Mutex<Option<Endpoint>>,
 }
@@ -107,6 +108,7 @@ impl LlmCleanup {
             user: text,
             timeout,
             stream: false,
+            reasoning_effort: self.reasoning_effort.as_deref(),
         };
         let remembered = self.endpoint.lock().unwrap().clone();
         let fresh = remembered.is_none();
@@ -195,6 +197,7 @@ impl PostProcessor {
                 Arc::new(LlmCleanup {
                     config: cfg,
                     prompt: config.prompt.clone(),
+                    reasoning_effort: config.reasoning_effort.clone(),
                     env: OmarchyEnv::from_process(),
                     endpoint: Mutex::new(None),
                 })
@@ -421,7 +424,11 @@ impl PostProcessor {
                 }
             }
             Err(e) => {
-                tracing::warn!("Post-process command failed: {}, using original text", e);
+                // Debug-format the error so a failing command's stderr (it
+                // can echo the dictated text) stays escaped on this one
+                // journal line instead of landing verbatim on lines of its
+                // own, where it could forge other log events.
+                tracing::warn!("Post-process command failed: {:?}, using original text", e);
                 let (kind, notice) = self.failure_notice(&e);
                 self.report(kind, notice);
                 text.to_string()
@@ -498,7 +505,7 @@ impl PostProcessor {
         }
 
         // Wait for completion with timeout
-        let output = timeout(self.timeout, child.wait_with_output())
+        let output = timeout(self.timeout, super::wait_for_shell_output(child))
             .await
             .map_err(|_| PostProcessError::Timeout(self.timeout.as_millis() as u64))?
             .map_err(|e| PostProcessError::WaitFailed(e.to_string()))?;
@@ -920,6 +927,23 @@ mod tests {
         let processor = PostProcessor::new(&config);
         let result = processor.process("original text").await;
         assert_eq!(result, "original text"); // Falls back to original
+    }
+
+    #[tokio::test]
+    async fn test_background_child_does_not_hold_the_result() {
+        // A cleanup script that starts a helper in the background (a model
+        // server, `wl-copy`) leaves the helper holding the stdout pipe. The
+        // result must come back when the script exits, not at the timeout.
+        let config = make_config("tr '[:lower:]' '[:upper:]'; sleep 5 &", 3000);
+        let processor = PostProcessor::new(&config);
+        let start = std::time::Instant::now();
+        let result = processor.process("hello world").await;
+        assert_eq!(result, "HELLO WORLD");
+        assert!(
+            start.elapsed() < Duration::from_secs(2),
+            "waited {:?} for a background child",
+            start.elapsed()
+        );
     }
 
     #[tokio::test]

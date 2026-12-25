@@ -104,6 +104,43 @@ const NEVER_ALONE: &[&str] = &[
     "eighth", "ninth", "tenth", "no", "a", "an",
 ];
 
+/// Words the converter always writes as a symbol ("period" -> "."), each also
+/// ordinary vocabulary. For its two-word names ("question mark", "at sign")
+/// the word listed is enough to stop the match.
+const SYMBOL_WORDS: &[&str] = &[
+    "period",
+    "comma",
+    "semicolon",
+    "ellipsis",
+    "ampersand",
+    "asterisk",
+    "hash",
+    "percent",
+    "plus",
+    "equals",
+    "tilde",
+    "pipe",
+    "exclamation",
+    "mark",
+    "sign",
+    "quote",
+    "parenthesis",
+    "bracket",
+    "brace",
+];
+
+/// Symbol words that also spell out a web address ("example dot com slash
+/// docs").
+const ADDRESS_SYMBOL_WORDS: &[&str] = &["dot", "colon", "dash", "hyphen", "slash", "underscore"];
+
+/// Symbol words that join two numbers ("five dash one", "two plus two").
+const NUMBER_JOINERS: &[&str] = &["dot", "colon", "dash", "hyphen", "slash", "plus", "equals"];
+
+/// Put in front of a word to stop the converter recognising it. A control
+/// character, so it cannot collide with transcribed text, and one byte long:
+/// the converter mixes byte and character offsets when it restores capitals.
+const SHIELD: char = '\u{1A}';
+
 fn set_of(words: &'static [&'static str]) -> HashSet<&'static str> {
     words.iter().copied().collect()
 }
@@ -243,6 +280,59 @@ fn despace_hyphenated_numbers(sentence: &str) -> String {
         .join(" ")
 }
 
+fn is_number(word: &str) -> bool {
+    let word = normalize_word(word);
+    number_words().contains(word.as_str()) || word.starts_with(|c: char| c.is_ascii_digit())
+}
+
+/// Whether a sentence spells out a web address. "The dot" and a "dot" that
+/// ends a clause are the word.
+fn has_address(words: &[&str]) -> bool {
+    words
+        .iter()
+        .any(|w| matches!(normalize_word(w).as_str(), "http" | "https"))
+        || words.windows(3).any(|w| {
+            w[1].eq_ignore_ascii_case("dot")
+                && !matches!(
+                    normalize_word(w[0]).as_str(),
+                    "the" | "a" | "this" | "that" | "each" | "every"
+                )
+        })
+}
+
+/// Hide symbol words from the converter where they are prose: "the trial
+/// period ends in a week" must not become "the trial . ends in a week".
+///
+/// Spoken punctuation has its own setting and has already run by now, so a
+/// "period" still in the text is the word. A symbol word stays visible where
+/// it belongs to a quantity ("ten percent", "five dash one") or an address.
+fn shield_symbol_words(sentence: &str) -> String {
+    let words: Vec<&str> = sentence.split_whitespace().collect();
+    let has_address = has_address(&words);
+    words
+        .iter()
+        .enumerate()
+        .map(|(i, word)| {
+            let name = word
+                .trim_matches(|c: char| !c.is_alphanumeric())
+                .to_lowercase();
+            let name = name.as_str();
+            let symbol = SYMBOL_WORDS.contains(&name)
+                || (ADDRESS_SYMBOL_WORDS.contains(&name) && !has_address);
+            let after_number = i > 0 && is_number(words[i - 1]);
+            let before_number = words.get(i + 1).is_some_and(|next| is_number(next));
+            let in_quantity = after_number
+                && (name == "percent" || (before_number && NUMBER_JOINERS.contains(&name)));
+            if symbol && !in_quantity {
+                format!("{SHIELD}{word}")
+            } else {
+                word.to_string()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 /// The converter emits a zero-padded hour ("03:30 p.m."), which is wrong for
 /// a 12-hour clock.
 fn strip_leading_zero_hour(text: &str) -> String {
@@ -284,7 +374,9 @@ pub fn apply(text: &str) -> String {
         // converter's grammars do not recognise. Feed it spaced words but
         // reconcile against what the user actually said.
         let spaced = despace_hyphenated_numbers(sentence);
-        let converted = text_processing_rs::normalize_sentence_with_options(&spaced, opts);
+        let shielded = shield_symbol_words(&spaced);
+        let converted = text_processing_rs::normalize_sentence_with_options(&shielded, opts);
+        let converted = converted.replace(SHIELD, "");
         let converted = strip_leading_zero_hour(&converted);
         let converted = fix_time_separator(&converted);
         out.push_str(&reconcile(sentence, &converted));
@@ -438,5 +530,58 @@ mod tests {
         // No meridiem marker, so these must not become clock times.
         assert_eq!(apply("it costs $3.30 a month"), "it costs $3.30 a month");
         assert_eq!(apply("version 1.20 shipped"), "version 1.20 shipped");
+    }
+
+    #[test]
+    fn symbol_words_in_prose_stay_words() {
+        for s in [
+            "The trial period ends in a week, so add a comma after the name.",
+            "A small percent of days were wet.",
+            "In a week, period.",
+        ] {
+            assert_eq!(apply(s), s, "must not rewrite: {s}");
+        }
+        assert_eq!(
+            apply("The two day trial period costs twenty five dollars."),
+            "The two day trial period costs $25."
+        );
+        assert_eq!(
+            apply("Three hundred and fifty dollars plus tax."),
+            "$350 plus tax."
+        );
+        assert_eq!(
+            apply("is the question mark twenty five dollars"),
+            "is the question mark $25"
+        );
+        assert_eq!(
+            apply("The dot and the dash cost twenty five dollars."),
+            "The dot and the dash cost $25."
+        );
+        assert_eq!(
+            apply("Step one, period two costs twenty five dollars."),
+            "Step one, period two costs $25."
+        );
+        // Hiding a word must not cost a later one its capital.
+        assert_eq!(
+            apply("The period with Doctor Smith lasts a week or so."),
+            "The period with Dr. Smith lasts a week or so."
+        );
+    }
+
+    #[test]
+    fn symbol_words_inside_a_quantity_or_address_still_convert() {
+        assert_eq!(apply("It is ten percent less."), "It is 10 % less.");
+        assert_eq!(
+            apply("call five five five dash one two three four in five minutes flat"),
+            "call 555 - 1234 in 5 minutes flat"
+        );
+        assert_eq!(
+            apply("go to example dot com slash docs and pay twenty five dollars"),
+            "go to example.com/docs and pay twenty five dollars"
+        );
+        assert_eq!(
+            apply("Go to https colon slash slash example dot com and pay twenty five dollars."),
+            "Go to https://example.com and pay twenty five dollars."
+        );
     }
 }

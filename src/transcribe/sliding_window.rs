@@ -118,6 +118,13 @@ const HALLUCINATION_PATTERNS: &[&str] = &[
     "good bye",
     "see you next time",
     "subtitles by the amara.org community",
+    // French: Whisper's subtitle-credit hallucinations on near-silence,
+    // seen as the beam-search retry's output on a quiet first window.
+    "sous-titrage société radio-canada",
+    "sous-titrage st' 501",
+    "sous-titrage st’ 501",
+    "sous-titres réalisés par la communauté d'amara.org",
+    "merci d'avoir regardé",
 ];
 
 /// Minimum RMS energy for the whole buffer to be treated as speech.
@@ -266,6 +273,10 @@ impl SlidingWindowStreamingTranscriber {
 impl Transcriber for SlidingWindowStreamingTranscriber {
     fn set_vocabulary(&self, terms: &[String]) {
         self.base.set_vocabulary(terms);
+    }
+
+    fn prepare(&self) {
+        self.base.prepare();
     }
 
     fn transcribe(&self, samples: &[f32]) -> Result<String, TranscribeError> {
@@ -950,6 +961,22 @@ fn format_typed(words: &[String], from_idx: usize, has_prefix: bool) -> String {
 /// across the transition.
 fn dedupe_against_emitted(already_emitted_full: &str, candidate: &str) -> String {
     let tail = last_n_words(already_emitted_full, SLIDING_DIFF_LOOKBACK_WORDS);
+    // Do not strip a legitimate single-word repeat that starts a new sentence
+    // after sentence-terminal punctuation ("...question is." + "Is there...", #1202).
+    let trimmed_prev = already_emitted_full.trim_end();
+    if trimmed_prev.ends_with(['.', '?', '!']) {
+        let prev_words: Vec<&str> = tail.split_whitespace().collect();
+        let cand_words: Vec<&str> = candidate.split_whitespace().collect();
+        if let (Some(last_prev), Some(first_cand)) = (prev_words.last(), cand_words.first()) {
+            if word_eq(last_prev, first_cand)
+                && (prev_words.len() < 2
+                    || cand_words.len() < 2
+                    || !words_match(&prev_words[prev_words.len() - 2..], &cand_words[..2]))
+            {
+                return candidate.to_string();
+            }
+        }
+    }
     extract_new_text_confident(&tail, candidate).unwrap_or_else(|| candidate.to_string())
 }
 
@@ -959,9 +986,9 @@ fn dedupe_against_emitted(already_emitted_full: &str, candidate: &str) -> String
 /// Strategies, in order:
 /// 1. Longest suffix→prefix word overlap (the common case).
 /// 2. Verbatim string-prefix check.
-/// 3. Greedy forward scan — how far into `curr` the `prev` words reach,
-///    trusting the position when ≥50% matched (handles Whisper punctuation
-///    / casing rewrites).
+/// 3. In-order alignment of the `prev` words within `curr`, skipping words
+///    on either side, trusting the position when ≥50% matched (handles
+///    Whisper punctuation, casing and single-word rewrites).
 ///
 /// Returns `None` when none of these find a confident anchor — the caller
 /// should treat that as "nothing safe to commit this pass", not as "no new
@@ -1001,24 +1028,72 @@ fn extract_new_text_confident(prev: &str, curr: &str) -> Option<String> {
         return Some(rest.trim().to_string());
     }
 
-    // 3. Greedy forward scan.
-    let mut pi = 0;
-    let mut best_ci = 0;
-    for (ci, cw) in curr_words.iter().enumerate() {
-        if pi >= prev_words.len() {
-            break;
-        }
-        if word_eq(prev_words[pi], cw) {
-            pi += 1;
-            best_ci = ci + 1;
-        }
-        // else: skip — Whisper rewrote this word, keep scanning.
+    // 3. In-order alignment. Skipping `prev` words matters as much as
+    // skipping `curr` words: when Whisper hears a committed word
+    // differently on later passes, that word must not block the words
+    // after it, or nothing commits again until the recording ends.
+    let (matched, end) = align_end(&prev_words, &curr_words);
+    if matched as f32 >= prev_words.len() as f32 * 0.5 {
+        return Some(curr_words[end..].join(" "));
     }
-    if pi as f32 >= prev_words.len() as f32 * 0.5 {
-        return Some(curr_words[best_ci..].join(" "));
+
+    // 4. Unique committed-suffix anchor for rolled sliding windows (#1202):
+    // when the oldest words of `prev` have scrolled off the left edge of the
+    // rolled audio buffer, `curr` starts mid-way through `prev`. Find the
+    // longest suffix of `prev` (>= 2 words) occurring uniquely anywhere in
+    // `curr` where most preceding words in `curr` also belong to `prev`.
+    let max_suffix = prev_words.len().min(curr_words.len());
+    for len in (2..=max_suffix).rev() {
+        let suffix = &prev_words[prev_words.len() - len..];
+        let mut match_pos: Option<usize> = None;
+        let mut unique = true;
+        for pos in 0..=curr_words.len() - len {
+            if words_match(suffix, &curr_words[pos..pos + len]) {
+                if match_pos.is_some() {
+                    unique = false;
+                    break;
+                }
+                match_pos = Some(pos);
+            }
+        }
+        if let (true, Some(pos)) = (unique, match_pos) {
+            let prefix_in_prev = curr_words[..pos]
+                .iter()
+                .filter(|cw| prev_words.iter().any(|pw| word_eq(pw, cw)))
+                .count();
+            if pos == 0 || prefix_in_prev * 2 >= pos {
+                return Some(curr_words[pos + len..].join(" "));
+            }
+        }
     }
 
     None
+}
+
+/// Longest in-order alignment of `prev` against `curr`: the longest
+/// common subsequence (LCS) of the two, comparing words with `word_eq`.
+/// Returns the match count and the shortest prefix of `curr` that reaches
+/// it, so a repeated word in fresh speech can't pull the anchor forward
+/// past new text.
+fn align_end(prev: &[&str], curr: &[&str]) -> (usize, usize) {
+    // row[j] = LCS length of prev[..i] and curr[..j], built one prev word
+    // at a time.
+    let mut row = vec![0usize; curr.len() + 1];
+    for pw in prev {
+        let mut diag = 0;
+        for j in 1..=curr.len() {
+            let up = row[j];
+            row[j] = if word_eq(pw, curr[j - 1]) {
+                diag + 1
+            } else {
+                up.max(row[j - 1])
+            };
+            diag = up;
+        }
+    }
+    let best = row[curr.len()];
+    let end = row.iter().position(|&n| n == best).unwrap_or(0);
+    (best, end)
 }
 
 /// Return the portion of `curr` that is new compared to `prev`.
@@ -1068,10 +1143,12 @@ fn rms(samples: &[f32]) -> f32 {
     (sum / samples.len() as f64).sqrt() as f32
 }
 
-/// Whisper hallucination check: lowercase, strip trailing `.,!?`, membership.
+/// Whisper hallucination check: lowercase, strip trailing `.,!?` (and the
+/// space French puts before `!` and `?`), membership.
 fn is_hallucination(text: &str) -> bool {
     let norm = text.trim().to_lowercase();
-    let norm = norm.trim_end_matches(['.', ',', '!', '?']);
+    let norm =
+        norm.trim_end_matches(|c: char| matches!(c, '.' | ',' | '!' | '?') || c.is_whitespace());
     HALLUCINATION_PATTERNS.contains(&norm)
 }
 
@@ -1129,6 +1206,31 @@ mod tests {
     fn extract_new_text_fuzzy_scan() {
         // Whisper rewrote punctuation: prev matches 2/3 words fuzzily.
         assert_eq!(extract_new_text("hello, world", "hello world foo"), "foo");
+    }
+
+    #[test]
+    fn extract_new_text_confident_skips_a_reworded_committed_word() {
+        // Found live: "although" was typed, then every later window heard
+        // "oh" there. A scan that can't skip a prev word stops at
+        // "although" with 8 of 20 matched, under the 50% bar, and the
+        // session never commits again.
+        let prev = "and... oh, that doesn't really make any sense, although that \
+                    doesn't really make any sense, but it's definitely still going.";
+        let curr = "So maybe I need to get into Claude and oh that doesn't really \
+                    make any sense, but it's definitely still going. I kept talking";
+        assert_eq!(
+            extract_new_text_confident(prev, curr).as_deref(),
+            Some("I kept talking")
+        );
+    }
+
+    #[test]
+    fn align_end_takes_the_shortest_prefix() {
+        // "going" comes up again in the new speech. The anchor stays
+        // after the first one.
+        let prev = ["still", "going"];
+        let curr = ["still", "going", "and", "going"];
+        assert_eq!(align_end(&prev, &curr), (2, 2));
     }
 
     #[test]
@@ -1484,6 +1586,14 @@ mod tests {
     }
 
     #[test]
+    fn is_hallucination_matches_french_subtitle_credits() {
+        assert!(is_hallucination("Sous-titrage Société Radio-Canada"));
+        assert!(is_hallucination("Sous-titrage ST' 501"));
+        assert!(is_hallucination("Merci d'avoir regardé !"));
+        assert!(!is_hallucination("Merci d'avoir regardé le dossier."));
+    }
+
+    #[test]
     fn rms_measures_energy() {
         assert_eq!(rms(&[]), 0.0);
         let silence = vec![0.0; 100];
@@ -1756,5 +1866,23 @@ mod tests {
             "silence should not transcribe"
         );
         handle.task.await.unwrap().unwrap();
+    }
+
+    #[test]
+    fn extract_new_text_confident_anchors_after_sliding_window_wraps() {
+        let prev = "Okay, so if we run this locally, the big question is. Is there a way we can";
+        let curr = "Big question is. Is there a way we can already start transmitting live, or does this have to be done";
+        assert_eq!(
+            extract_new_text_confident(prev, curr).as_deref(),
+            Some("already start transmitting live, or does this have to be done")
+        );
+    }
+
+    #[test]
+    fn dedupe_preserves_single_word_sentence_start_repeat() {
+        assert_eq!(
+            dedupe_against_emitted("The big question is.", "Is there a way we can"),
+            "Is there a way we can"
+        );
     }
 }

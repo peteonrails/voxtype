@@ -40,6 +40,7 @@ pub fn is_alive(pid: u32, start: Option<u64>) -> bool {
 mod tests {
     use super::*;
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn this_process_is_alive_and_a_reused_pid_is_not() {
         let me = std::process::id();

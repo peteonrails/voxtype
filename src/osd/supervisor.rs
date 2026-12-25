@@ -88,6 +88,24 @@ async fn supervise(frontend: Option<OsdFrontend>) {
             }
         }
 
+        // Ensure the OSD child exits even if the daemon is SIGKILLed or crashes,
+        // so orphaned pills do not stack up across restarts (#922).
+        #[cfg(target_os = "linux")]
+        {
+            let parent_pid = unsafe { libc::getpid() };
+            unsafe {
+                cmd.pre_exec(move || {
+                    if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM) != 0 {
+                        return Err(std::io::Error::last_os_error());
+                    }
+                    if libc::getppid() != parent_pid {
+                        libc::_exit(0);
+                    }
+                    Ok(())
+                });
+            }
+        }
+
         let mut child = match cmd.spawn() {
             Ok(c) => c,
             Err(e) => {

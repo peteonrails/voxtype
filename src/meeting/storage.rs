@@ -415,11 +415,51 @@ impl MeetingStorage {
         Ok(candidate)
     }
 
+    /// Create a unique, private directory under `self.config.storage_path`
+    /// without reusing an existing meeting's folder (#1216).
+    fn create_unique_meeting_dir(
+        &self,
+        metadata: &MeetingMetadata,
+    ) -> Result<PathBuf, StorageError> {
+        crate::history::store::ensure_private_dir(&self.config.storage_path)?;
+
+        let base = metadata.storage_dir_name();
+        let id_str = metadata.id.0.to_string();
+        let short_id = id_str.split('-').next().unwrap_or("meeting");
+
+        let mut builder = std::fs::DirBuilder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+        }
+
+        let mut candidate_name = base.clone();
+        for attempt in 0u32..1000 {
+            if attempt == 1 {
+                candidate_name = format!("{base}-{short_id}");
+            } else if attempt > 1 {
+                candidate_name = format!("{base}-{short_id}-{attempt}");
+            }
+            let candidate = self.config.storage_path.join(&candidate_name);
+            match builder.create(&candidate) {
+                Ok(()) => return Ok(candidate),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(e.into()),
+            }
+        }
+
+        Err(StorageError::Io(std::io::Error::new(
+            std::io::ErrorKind::AlreadyExists,
+            format!("Could not allocate a unique meeting directory for '{base}'"),
+        )))
+    }
+
     /// Create a new meeting
     pub fn create_meeting(&self, metadata: &MeetingMetadata) -> Result<PathBuf, StorageError> {
-        // Create meeting directory
-        let meeting_dir = self.config.storage_path.join(metadata.storage_dir_name());
-        crate::history::store::ensure_private_dir(&meeting_dir)?;
+        // Create a unique meeting directory so same-day meetings with the same
+        // title never overwrite an earlier meeting's files (#1216).
+        let meeting_dir = self.create_unique_meeting_dir(metadata)?;
 
         // Insert into database
         self.conn.execute(
@@ -2579,7 +2619,7 @@ mod tests {
         storage.update_meeting(&metadata).unwrap();
 
         let retrieved_path = storage.get_meeting_path(&id).unwrap();
-        assert_eq!(retrieved_path, path);
+        assert_eq!(retrieved_path, path.canonicalize().unwrap());
     }
 
     #[test]
@@ -3885,5 +3925,39 @@ mod tests {
                 storage.my_name()
             ));
         }
+    }
+
+    #[test]
+    fn same_day_same_title_meetings_get_distinct_folders() {
+        let (storage, _temp) = create_test_storage();
+        let started_at = chrono::DateTime::parse_from_rfc3339("2026-12-01T10:00:00Z")
+            .unwrap()
+            .with_timezone(&chrono::Utc);
+
+        let mut first = MeetingMetadata::new(Some("Teams call".to_string()));
+        first.started_at = started_at;
+        let first_dir = storage.create_meeting(&first).unwrap();
+
+        let mut second = MeetingMetadata::new(Some("Teams call".to_string()));
+        second.started_at = started_at;
+        let second_dir = storage.create_meeting(&second).unwrap();
+
+        assert_ne!(
+            first_dir, second_dir,
+            "second meeting must not reuse or overwrite the first meeting's directory"
+        );
+        assert!(first_dir.join("metadata.json").exists());
+        assert!(second_dir.join("metadata.json").exists());
+
+        let loaded_first: MeetingMetadata = serde_json::from_str(
+            &std::fs::read_to_string(first_dir.join("metadata.json")).unwrap(),
+        )
+        .unwrap();
+        let loaded_second: MeetingMetadata = serde_json::from_str(
+            &std::fs::read_to_string(second_dir.join("metadata.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(loaded_first.id, first.id);
+        assert_eq!(loaded_second.id, second.id);
     }
 }

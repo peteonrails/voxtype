@@ -58,6 +58,11 @@ max_duration_secs = 60
 # write nothing; a dictation whose transcription fails is then lost.
 # keep_failed_recordings = true
 
+# Keep recording after the hotkey is released until the microphone goes quiet,
+# for at most this many milliseconds, so a word still being spoken isn't cut
+# off. Stops at once when it's already quiet. 0 disables it.
+# stop_tail_ms = 0
+
 # Pause MPRIS media players (Spotify, Firefox, etc.) before recording starts,
 # then resume them as soon as recording stops. Talks D-Bus directly; no external
 # playerctl binary required.
@@ -224,6 +229,13 @@ translate = false
 #
 # File holding only the API key, to keep it out of this file
 # remote_api_key_file = "~/.config/voxtype/keys/my-server"
+# Audio format uploaded to the remote endpoint: "wav" (default) or "opus"
+# Ogg Opus compresses 16 kHz mono speech about 8-10x for slow links, but only
+# enable it for servers that decode Ogg Opus.
+# remote_audio_format = "wav"
+#
+# Ogg Opus bitrate in kbps when remote_audio_format = "opus" (default: 32)
+# remote_opus_bitrate_kbps = 32
 #
 # Timeout for remote requests in seconds (default: 30)
 # remote_timeout_secs = 30
@@ -241,8 +253,9 @@ translate = false
 
 # --- Streaming recovery ---
 #
-# Applies to every streaming backend. If a backend errors or never finishes
-# after stop, Voxtype transcribes the capture with the configured batch backend.
+# Applies to every streaming backend. If a backend errors, never finishes after
+# stop, or finishes with no text although the audio holds speech, Voxtype
+# transcribes the capture with the configured batch backend.
 # [streaming_recovery]
 # enabled = true
 # stop_timeout_secs = 30
@@ -326,6 +339,15 @@ fallback_to_clipboard = true
 # once, like a batch dictation (text cleanup, the post-process command, the
 # output mode).
 # streaming_commit = "live"
+
+# Streaming engines: a file that shows the words heard so far, for an OSD or
+# status bar ("auto" = $XDG_RUNTIME_DIR/voxtype/live_text). Emptied when the
+# dictation is over.
+# streaming_preview_file = "auto"
+# With streaming_commit = "on_stop": on stop, transcribe the whole recording
+# again with the engine's batch mode and output that instead of the streamed
+# text (kept if the pass fails). More accurate, and slower to arrive.
+# streaming_final_pass = false
 
 # Custom driver order for type mode (optional)
 # Default order: wtype -> dotool -> ydotool -> clipboard
@@ -429,6 +451,8 @@ type_delay_ms = 0
 # model = "qwen3"
 # api_key_file = "~/.config/llama/key"
 # prompt = "..."        # replaces the built-in cleanup instructions
+# reasoning_effort = "low"  # sent as reasoning_effort; reasoning models think
+#                           # first by default, which adds latency
 
 [output.notification]
 # Show notification when recording starts (hotkey pressed)

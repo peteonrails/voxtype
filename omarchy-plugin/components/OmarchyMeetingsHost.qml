@@ -26,6 +26,7 @@ Item {
   readonly property alias assistant: meetings.assistant
   readonly property alias window: meetings.window
   readonly property alias placement: meetings.placement
+  readonly property alias surfaceVisible: meetings.surfaceVisible
   // How often meeting-view.state is rewritten while the view is up; a test
   // shortens it.
   property alias stateHeartbeatMs: meetings.stateHeartbeatMs

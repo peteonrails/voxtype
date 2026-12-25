@@ -95,6 +95,7 @@ ls /usr/lib/voxtype/ | grep -q baseline && ok "baseline binary shipped" || bad "
 [ -d /usr/share/voxtype/quickshell ] && ok "quickshell tree shipped" || bad "quickshell tree missing"
 [ -f /usr/share/voxtype/browser-extension/manifest.json ] && ok "browser extension shipped" || bad "browser-extension missing"
 voxtype info styles 2>/dev/null | grep -q "aegis-hud" && ok "aegis-hud discoverable" || bad "aegis-hud not discovered"
+voxtype info styles 2>/dev/null | grep -q "luddite" && ok "luddite discoverable" || bad "luddite not discovered"
 
 echo "=== Phase 6: Omarchy Settings plugin shipped in the versioned layout ==="
 PLUGIN=/usr/share/voxtype/omarchy-plugin/io.voxtype.settings

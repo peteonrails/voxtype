@@ -11,13 +11,18 @@
       let
         pkgs = nixpkgs.legacyPackages.${system};
 
-        # Separate pkgs instance with allowUnfree for CUDA-dependent packages.
+        # Separate pkgs instance for CUDA-dependent packages.
         # legacyPackages doesn't support config overrides, so consumer flakes
         # can't pass allowUnfree=true through. CUDA has a non-free license
         # (CUDA EULA) that requires this. See: https://github.com/peteonrails/voxtype/issues/135
-        pkgsUnfree = import nixpkgs {
+        # Enabling CUDA globally also matches the NixOS-CUDA binary cache's
+        # package set (including CUDA-sensitive dependencies like OpenVINO).
+        pkgsCuda = import nixpkgs {
           inherit system;
-          config.allowUnfree = true;
+          config = {
+            allowUnfree = true;
+            cudaSupport = true;
+          };
         };
 
         # Common build inputs for all variants
@@ -32,6 +37,7 @@
         commonBuildInputs = with pkgs; [
           alsa-lib
           openssl
+          sqlite
         ];
 
         # Cargo.lock contains four crates from the same pinned openvino-rs Git
@@ -104,6 +110,7 @@
           "dolphin"
           "omnilingual"
           "cohere"
+          "ml-diarization"
         ];
 
         onnxCudaFeatures = [
@@ -115,6 +122,7 @@
           "dolphin-cuda"
           "omnilingual-cuda"
           "cohere-cuda"
+          "ml-diarization"
         ];
 
         # Only Parakeet has AMD GPU support (via MIGraphX); other engines run on CPU
@@ -152,7 +160,7 @@
 
         # Wrap an ONNX package with runtime dependencies and ORT_DYLIB_PATH
         # ONNX engines need ONNX Runtime at runtime for inference
-        libExt = if pkgs.stdenv.isDarwin then "dylib" else "so";
+        libExt = if pkgs.stdenv.hostPlatform.isDarwin then "dylib" else "so";
         wrapOnnx = { onnxruntime ? pkgs.onnxruntime, pkg, extraWrapperArgs ? "" }: pkgs.symlinkJoin {
           name = "${pkg.pname or "voxtype"}-wrapped-${pkg.version}";
           paths = [ pkg ];
@@ -178,7 +186,7 @@
         '';
 
         # ONNX Runtime variants for different GPU backends
-        onnxruntimeCuda = pkgsUnfree.onnxruntime.override { cudaSupport = true; };
+        onnxruntimeCuda = pkgsCuda.onnxruntime;
         onnxruntimeRocm = pkgs.onnxruntime.override { rocmSupport = true; };
 
 
@@ -429,17 +437,17 @@
         });
 
         # Build the ONNX + CUDA variant for NVIDIA GPUs
-        # Uses pkgsUnfree because CUDA has a non-free license (CUDA EULA)
+        # Uses pkgsCuda because CUDA has a non-free license (CUDA EULA)
         onnxCudaUnwrapped = let
           pkg = mkVoxtypeUnwrapped {
             pname = "voxtype-onnx-cuda";
             ggufWorker = ggufWorkerVulkan;
             features = onnxCudaFeatures;
-            extraNativeBuildInputs = [ pkgsUnfree.cudaPackages.cuda_nvcc ];
+            extraNativeBuildInputs = [ pkgsCuda.cudaPackages.cuda_nvcc ];
             extraBuildInputs = [
               onnxruntimeCuda
-              pkgsUnfree.cudaPackages.cudatoolkit
-              pkgsUnfree.cudaPackages.cudnn
+              pkgsCuda.cudaPackages.cudatoolkit
+              pkgsCuda.cudaPackages.cudnn
             ];
           };
         in pkg.overrideAttrs (old: {

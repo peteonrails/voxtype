@@ -418,6 +418,18 @@ fn build_window(app: &Application, cfg: &OsdConfig, palette: Palette, state: Arc
         .decorated(false)
         .build();
 
+    // On compositors without wlr-layer-shell (such as GNOME Shell), GTK4
+    // falls back to an ordinary toplevel window that steals keyboard focus
+    // and swallows the first typed characters of fast dictations (#1240).
+    // Refuse to map a normal window when layer-shell is unavailable.
+    if !gtk4_layer_shell::is_supported() {
+        tracing::warn!(
+            "Wayland compositor does not support wlr-layer-shell; disabling GTK4 OSD \
+             so an ordinary window does not steal keyboard focus (#1240)"
+        );
+        return;
+    }
+
     // Layer-shell setup: top layer, no keyboard, anchored per config.
     window.init_layer_shell();
     window.set_layer(Layer::Overlay);

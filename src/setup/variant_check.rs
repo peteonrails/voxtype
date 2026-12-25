@@ -362,10 +362,7 @@ mod tests {
                 avx2: true,
                 avx512: false,
             },
-            gpus: Gpus {
-                nvidia: false,
-                amd: false,
-            },
+            gpus: Gpus::default(),
             compiled_features,
             recommendation: Recommendation {
                 whisper: Variant::WhisperAvx2,

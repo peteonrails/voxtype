@@ -118,15 +118,42 @@ pub fn get_voxtype_path() -> String {
         .unwrap_or_else(|_| "voxtype".to_string())
 }
 
+/// Return the `APPIMAGE` path only when the running executable actually lives
+/// inside the same AppImage's `APPDIR`, ignoring an inherited `APPIMAGE` from
+/// a parent AppImage such as an Electron editor's integrated terminal (#927).
+fn own_appimage_path(
+    appimage: Option<&str>,
+    appdir: Option<&str>,
+    current_exe: Option<&std::path::Path>,
+) -> Option<String> {
+    let appimage = appimage.filter(|s| !s.is_empty())?;
+    let appdir = std::path::Path::new(appdir.filter(|s| !s.is_empty())?);
+    let exe = current_exe?;
+    if exe.starts_with(appdir) {
+        return Some(appimage.to_string());
+    }
+    if let (Ok(canon_exe), Ok(canon_dir)) = (exe.canonicalize(), appdir.canonicalize()) {
+        if canon_exe.starts_with(&canon_dir) {
+            return Some(appimage.to_string());
+        }
+    }
+    None
+}
+
 /// Get the voxtype binary path for service files
 ///
 /// In tiered mode (DEB/RPM packages), returns /usr/bin/voxtype (the symlink)
 /// so backend switching only requires a service restart rather than regenerating
 /// the service file.
 pub fn get_voxtype_service_path() -> String {
-    // AppImage: use the .AppImage file path directly
-    // The APPIMAGE env var is set automatically by the AppImage runtime
-    if let Ok(appimage_path) = std::env::var("APPIMAGE") {
+    // AppImage: use the .AppImage file path only when voxtype itself is
+    // running from that AppImage (#927).
+    let appimage = std::env::var("APPIMAGE").ok();
+    let appdir = std::env::var("APPDIR").ok();
+    let exe = std::env::current_exe().ok();
+    if let Some(appimage_path) =
+        own_appimage_path(appimage.as_deref(), appdir.as_deref(), exe.as_deref())
+    {
         return appimage_path;
     }
 

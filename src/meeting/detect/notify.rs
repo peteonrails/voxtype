@@ -10,7 +10,7 @@ use std::collections::HashMap;
 use async_trait::async_trait;
 use futures_util::StreamExt;
 use tokio::sync::mpsc;
-use zbus::{zvariant::Value, Connection, Proxy};
+use zbus::{zvariant::Value, Connection, MatchRule, MessageStream, MessageType, Proxy};
 
 /// Action keys. `default` is what most servers (mako, the Omarchy shell)
 /// invoke on a plain click, so a click on the prompt body means Record.
@@ -48,7 +48,28 @@ const PATH: &str = "/org/freedesktop/Notifications";
 /// The session bus notification server.
 pub struct BusNotifier {
     proxy: Proxy<'static>,
-    actions_supported: bool,
+    /// Cached `actions` capability: `Some(true/false)` once `GetCapabilities`
+    /// answered, or `None` if the server was unreachable at startup (#1136).
+    actions_supported: Option<bool>,
+}
+
+/// Ask the notification server whether it advertises the `actions` capability.
+/// Returns `None` if the call failed (for example, the server had not claimed
+/// `org.freedesktop.Notifications` yet at login).
+async fn probe_actions_supported(proxy: &Proxy<'static>) -> Option<bool> {
+    match proxy
+        .call::<_, _, Vec<String>>("GetCapabilities", &())
+        .await
+    {
+        Ok(caps) => Some(caps.iter().any(|c| c == "actions")),
+        Err(e) => {
+            tracing::debug!(
+                "Could not query notification server capabilities yet (will retry on show): {}",
+                e
+            );
+            None
+        }
+    }
 }
 
 impl BusNotifier {
@@ -60,18 +81,30 @@ impl BusNotifier {
         let proxy = Proxy::new(conn, DEST, PATH, DEST).await?;
         let (tx, rx) = mpsc::unbounded_channel();
 
-        let mut invoked = proxy.receive_signal("ActionInvoked").await?;
-        let mut closed = proxy.receive_signal("NotificationClosed").await?;
+        // Listen to both ActionInvoked and NotificationClosed on a single
+        // MessageStream so D-Bus delivery order is preserved (#1135).
+        // Separate streams in `tokio::select!` let NotificationClosed race
+        // ahead of ActionInvoked and drop the user's click.
+        let rule = MatchRule::builder()
+            .msg_type(MessageType::Signal)
+            .interface(DEST)?
+            .path(PATH)?
+            .build();
+        let mut signals = MessageStream::for_match_rule(rule, conn, None).await?;
         tokio::spawn(async move {
-            loop {
-                let response = tokio::select! {
-                    Some(msg) = invoked.next() => msg.body().deserialize::<(u32, String)>().ok(),
-                    Some(msg) = closed.next() => msg
+            while let Some(msg) = signals.next().await {
+                let Ok(msg) = msg else {
+                    continue;
+                };
+                let header = msg.header();
+                let response = match header.member().map(|m| m.as_str()) {
+                    Some("ActionInvoked") => msg.body().deserialize::<(u32, String)>().ok(),
+                    Some("NotificationClosed") => msg
                         .body()
                         .deserialize::<(u32, u32)>()
                         .ok()
                         .map(|(id, _reason)| (id, CLOSED.to_string())),
-                    else => break,
+                    _ => None,
                 };
                 if let Some(r) = response {
                     if tx.send(r).is_err() {
@@ -81,12 +114,8 @@ impl BusNotifier {
             }
         });
 
-        let actions_supported = proxy
-            .call::<_, _, Vec<String>>("GetCapabilities", &())
-            .await
-            .map(|caps| caps.iter().any(|c| c == "actions"))
-            .unwrap_or(false);
-        if !actions_supported {
+        let actions_supported = probe_actions_supported(&proxy).await;
+        if actions_supported == Some(false) {
             tracing::warn!(
                 "The notification server does not support actions; meeting prompts will \
                  name the command to run instead of offering a Record button"
@@ -105,9 +134,18 @@ impl BusNotifier {
 #[async_trait]
 impl Notifier for BusNotifier {
     async fn show(&mut self, notice: &Notice) -> anyhow::Result<u32> {
+        if self.actions_supported.is_none() {
+            self.actions_supported = probe_actions_supported(&self.proxy).await;
+            if self.actions_supported == Some(false) {
+                tracing::warn!(
+                    "The notification server does not support actions; meeting prompts will \
+                     name the command to run instead of offering a Record button"
+                );
+            }
+        }
         let mut body = notice.body.clone();
         let mut actions: Vec<&str> = Vec::new();
-        if self.actions_supported {
+        if self.actions_supported.unwrap_or(false) {
             for (key, label) in &notice.actions {
                 actions.push(key);
                 actions.push(label);

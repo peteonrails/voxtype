@@ -73,11 +73,71 @@ pub struct InputDevice {
 /// this process from exiting, because libasound's and PipeWire's exit-time
 /// cleanup waits on the lock the stuck call holds. A child is simply killed.
 pub fn enumerate_input_devices() -> Result<Vec<String>, AudioError> {
-    match std::env::current_exe() {
+    let result = match std::env::current_exe() {
         Ok(exe) => probe_input_devices(&exe, SOUND_SERVER_TIMEOUT),
         Err(_) => bounded(SOUND_SERVER_TIMEOUT, list_input_device_names)
             .ok_or(AudioError::NoSoundServer(SOUND_SERVER_TIMEOUT.as_secs())),
+    };
+    match result {
+        Ok(devices) => Ok(devices),
+        Err(AudioError::NoSoundServer(secs)) => {
+            // cpal's ALSA plugin probing can intermittently stall past the
+            // deadline on a healthy PipeWire system (#1210). Fall back to
+            // `pactl list short sources` before reporting the sound server
+            // as unreachable.
+            if let Some(devices) = pactl_input_devices() {
+                tracing::debug!(
+                    "ALSA device probe timed out after {}s; fell back to pactl ({} sources)",
+                    secs,
+                    devices.len()
+                );
+                return Ok(devices);
+            }
+            Err(AudioError::NoSoundServer(secs))
+        }
+        Err(e) => Err(e),
     }
+}
+
+/// Parse non-monitor capture source names from `pactl list short sources`,
+/// with `"default"` always first (#1210).
+fn parse_pactl_input_sources(stdout: &str) -> Vec<String> {
+    let mut out = vec!["default".to_string()];
+    for line in stdout.lines() {
+        let mut fields = line.split('\t');
+        let _id = fields.next();
+        if let Some(name) = fields.next().map(str::trim) {
+            if !name.is_empty()
+                && !name.ends_with(".monitor")
+                && name != "default"
+                && !out.iter().any(|existing| existing == name)
+            {
+                out.push(name.to_string());
+            }
+        }
+    }
+    out
+}
+
+/// Fallback device listing via `pactl list short sources` when cpal's ALSA
+/// probe stalls on a healthy PipeWire/PulseAudio server (#1210).
+fn pactl_input_devices() -> Option<Vec<String>> {
+    bounded(Duration::from_secs(2), || {
+        let output = std::process::Command::new("pactl")
+            .args(["list", "short", "sources"])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .output()
+            .ok()?;
+        if !output.status.success() {
+            return None;
+        }
+        Some(parse_pactl_input_sources(&String::from_utf8_lossy(
+            &output.stdout,
+        )))
+    })
+    .flatten()
 }
 
 /// Run `exe configure --probe-audio-devices` and read its list, killing it
@@ -249,5 +309,22 @@ mod tests {
         assert_eq!(ticked, "runtime kept running");
         assert!(started.elapsed() < Duration::from_secs(2));
         assert_eq!(bounded_async(Duration::from_secs(5), || 7).await, Some(7));
+    }
+
+    #[test]
+    fn parse_pactl_input_sources_skips_monitors_and_keeps_default_first() {
+        let stdout = "\
+42\talsa_output.pci-0000_00_1f.3.analog-stereo.monitor\tPipeWire\ts32le 2ch 48000Hz\tIDLE
+43\talsa_input.usb-RODE_NT-USB_Mini-00.mono-fallback\tPipeWire\ts24le 1ch 48000Hz\tSUSPENDED
+44\talsa_input.pci-0000_00_1f.3.analog-stereo\tPipeWire\ts32le 2ch 48000Hz\tIDLE
+";
+        assert_eq!(
+            parse_pactl_input_sources(stdout),
+            vec![
+                "default",
+                "alsa_input.usb-RODE_NT-USB_Mini-00.mono-fallback",
+                "alsa_input.pci-0000_00_1f.3.analog-stereo",
+            ]
+        );
     }
 }
