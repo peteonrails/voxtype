@@ -27,6 +27,7 @@ use crate::state::{ChunkResult, State};
 use crate::text::vocabulary::Vocabulary;
 use crate::text::TextProcessor;
 use crate::transcribe::{StreamHandle, StreamingEvent, Transcriber};
+use crate::window;
 use pidlock::Pidlock;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -2692,6 +2693,16 @@ impl Daemon {
         self.disowned_streaming_chain = None;
         self.streaming_stopped_at = None;
 
+        // Streaming drivers bake auto_submit in at chain construction, so
+        // per-app rules resolve here, at session start. Query before
+        // capture starts so a slow compositor can't delay the start cue.
+        let streaming_auto_submit_override =
+            if self.config.output.streaming_commit == crate::config::StreamingCommit::OnStop {
+                None
+            } else {
+                window::auto_submit_override(&self.config.output).await
+            };
+
         let (capture, samples_rx) = match self.start_streaming_capture(track_silence).await {
             Ok(v) => v,
             Err(()) => return false,
@@ -2729,7 +2740,10 @@ impl Daemon {
             } else {
                 let output_override = read_output_mode_override();
                 let file_output_path = self.resolve_file_output_path(&output_override, None);
-                let output_config = apply_output_override(&self.config.output, output_override);
+                let mut output_config = apply_output_override(&self.config.output, output_override);
+                if let Some(submit) = streaming_auto_submit_override {
+                    output_config.auto_submit = submit;
+                }
                 #[cfg(test)]
                 let chain = self
                     .history_test_streaming_chain
@@ -7712,6 +7726,14 @@ impl Daemon {
                         }
                     };
 
+                    // Per-app auto-submit rules ([output.auto_submit_apps])
+                    // sit between the config default and the per-recording
+                    // overrides below, so --auto-submit/--no-auto-submit and
+                    // the smart "submit" keyword still win for one dictation.
+                    if let Some(submit) = window::auto_submit_override(&output_config).await {
+                        output_config.auto_submit = submit;
+                    }
+
                     // Apply per-recording boolean overrides
                     if let Some(auto_submit) = auto_submit_override {
                         output_config.auto_submit = auto_submit;
@@ -8335,6 +8357,16 @@ impl Daemon {
 
     pub async fn run(&mut self) -> Result<()> {
         tracing::info!("Starting voxtype daemon");
+
+        if !self.config.output.auto_submit_apps.is_empty() && !window::compositor_supported() {
+            tracing::warn!(
+                "[output.auto_submit_apps] is configured but no supported compositor was \
+                 detected (HYPRLAND_INSTANCE_SIGNATURE, SWAYSOCK, or NIRI_SOCKET is not set \
+                 in the daemon's environment), so the rules will not apply. If voxtype runs \
+                 as a systemd user service, import the variable from your compositor: \
+                 systemctl --user import-environment HYPRLAND_INSTANCE_SIGNATURE"
+            );
+        }
 
         // Single-instance lock before anything else. Pidlock has no Drop
         // impl, so holding the binding for run()'s lifetime keeps it; a

@@ -13,6 +13,10 @@ use super::common::{self, FeedbackLevel, FormRowSpec, TextInput, TextInputResult
 use super::config_editor::{ConfigEditor, EditorError};
 use super::theme;
 
+/// Auto-submit app rule values. True = press Enter after dictation in the
+/// matched app, false = never submit there (overrides the global setting).
+type AppRule = (String, bool);
+
 #[derive(Debug, Clone)]
 pub struct TextState {
     pub spoken_punctuation: bool,
@@ -39,6 +43,10 @@ pub struct TextState {
     /// Why LARD would be skipped with the switch and path as they are now,
     /// kept current as either is edited. `None` while it is off or working.
     pub lard_problem: Option<crate::setup::lard::Problem>,
+    /// Per-app auto-submit overrides from `[output.auto_submit_apps]`, sorted by key.
+    pub apps: Vec<AppRule>,
+    /// Set of original app keys at load time, so save() can detect deletions.
+    pub original_app_keys: Vec<String>,
     /// Sorted by key for stable display. The user can edit keys/values via
     /// the inline editor below.
     pub replacements: Vec<(String, String)>,
@@ -47,24 +55,37 @@ pub struct TextState {
     pub cursor: usize,
     pub feedback: Option<(FeedbackLevel, String)>,
     pub dirty_since_load: bool,
-    pub editing: Option<ReplacementEdit>,
+    pub editing: Option<ListEdit>,
 }
 
-/// Editing state for the replacement list. Users edit the key first, then
-/// the value; commit on the value commits the whole pair.
+/// Which list the inline editor is working on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EditList {
+    /// `[output.auto_submit_apps]` entries.
+    Apps,
+    /// `[text.replacements]` entries.
+    Replacements,
+}
+
+/// Editing state for either list. Users edit the key first, then the
+/// value; commit on the value commits the whole pair. The value phase is
+/// a free-text input for replacements and a yes/no toggle for app rules.
 #[derive(Debug, Clone)]
-pub struct ReplacementEdit {
+pub struct ListEdit {
+    pub list: EditList,
     pub target: EditTarget,
     pub phase: EditPhase,
     pub key_buffer: String,
     pub input: TextInput,
+    /// Value for the Apps value phase (toggle with left/right).
+    pub submit: bool,
 }
 
 #[derive(Debug, Clone, Copy)]
 pub enum EditTarget {
-    /// Editing the replacement at this index in `replacements`.
+    /// Editing the entry at this index in the target list.
     Existing(usize),
-    /// Adding a new replacement at the end of the list.
+    /// Adding a new entry at the end of the list.
     New,
 }
 
@@ -75,7 +96,7 @@ pub enum EditPhase {
 }
 
 /// Row-position vocabulary. Position 0 is the first toggle, and the last
-/// position is always the "+ Add new replacement" row.
+/// position is always the "+ Add a replacement" row.
 fn toggle_count() -> usize {
     8
 }
@@ -85,24 +106,40 @@ fn language_row() -> usize {
     toggle_count() + 1
 }
 
-fn replacement_start() -> usize {
+fn app_start() -> usize {
     toggle_count() + 2 // local model path and language follow the switches
 }
 
-fn add_row_index(replacements: &[(String, String)]) -> usize {
-    replacement_start() + replacements.len()
+fn app_row_index(i: usize) -> usize {
+    app_start() + i
 }
 
-fn total_rows(replacements: &[(String, String)]) -> usize {
-    add_row_index(replacements) + 1
+fn add_app_row(apps: &[AppRule]) -> usize {
+    app_row_index(apps.len())
+}
+
+fn replacement_start(apps: &[AppRule]) -> usize {
+    add_app_row(apps) + 1
+}
+
+fn replacement_row_index(apps: &[AppRule], i: usize) -> usize {
+    replacement_start(apps) + i
+}
+
+fn add_row_index(apps: &[AppRule], replacements: &[(String, String)]) -> usize {
+    replacement_row_index(apps, replacements.len())
+}
+
+fn total_rows(apps: &[AppRule], replacements: &[(String, String)]) -> usize {
+    add_row_index(apps, replacements) + 1
 }
 
 /// Cursor positions in the order the page draws them: the deterministic
-/// stages, LARD with its model and language, the other switches, then
-/// the replacements and the Add row.
-fn display_order(replacements: &[(String, String)]) -> Vec<usize> {
+/// stages, LARD with its model and language, the other switches, auto-submit
+/// app rules, then the replacements and the Add row.
+fn display_order(apps: &[AppRule], replacements: &[(String, String)]) -> Vec<usize> {
     let mut order = vec![0, 1, 2, 3, 4, 5, toggle_count(), language_row(), 6, 7];
-    order.extend(replacement_start()..total_rows(replacements));
+    order.extend(app_start()..total_rows(apps, replacements));
     order
 }
 
@@ -118,6 +155,8 @@ impl TextState {
     }
 
     fn from_editor(ed: &ConfigEditor) -> Result<Self, EditorError> {
+        let apps = read_apps(ed);
+        let original_app_keys: Vec<String> = apps.iter().map(|(k, _)| k.clone()).collect();
         let replacements = read_replacements(ed);
         let original_keys: Vec<String> = replacements.iter().map(|(k, _)| k.clone()).collect();
         // Deserialize just the file layer. In particular, an absent [text] uses
@@ -161,6 +200,8 @@ impl TextState {
             language_edit: None,
             candidate,
             lard_problem: None,
+            apps,
+            original_app_keys,
             replacements,
             original_keys,
             cursor: 0,
@@ -305,20 +346,30 @@ impl TextState {
             }
         }
 
-        // Replacements: write every current entry, then unset any original
-        // keys that are no longer in the list (deletions).
-        let current_keys: std::collections::HashSet<&String> =
-            self.replacements.iter().map(|(k, _)| k).collect();
-        for original in &self.original_keys {
-            if !current_keys.contains(original) {
-                ed.unset("text.replacements", original);
-            }
-        }
-        for (k, v) in &self.replacements {
-            if ed.get_string("text.replacements", k).as_ref() != Some(v) {
-                ed.set_string("text.replacements", k, v);
-            }
-        }
+        // Both maps: write every current entry that changed, then unset any
+        // original keys that are no longer in the list (deletions).
+        save_table(
+            ed,
+            "text.replacements",
+            &self.replacements,
+            &self.original_keys,
+            |ed, k, v| {
+                if ed.get_string("text.replacements", k).as_ref() != Some(v) {
+                    ed.set_string("text.replacements", k, v);
+                }
+            },
+        );
+        save_table(
+            ed,
+            "output.auto_submit_apps",
+            &self.apps,
+            &self.original_app_keys,
+            |ed, k, v| {
+                if ed.get_bool("output.auto_submit_apps", k) != Some(*v) {
+                    ed.set_bool("output.auto_submit_apps", k, *v);
+                }
+            },
+        );
 
         match ed.save() {
             Ok(()) => {
@@ -327,6 +378,7 @@ impl TextState {
                 self.original_model_path = self.lard_model_path.clone();
                 self.original_language = self.language.clone();
                 self.original_keys = self.replacements.iter().map(|(k, _)| k.clone()).collect();
+                self.original_app_keys = self.apps.iter().map(|(k, _)| k.clone()).collect();
                 self.feedback = Some((
                     FeedbackLevel::Ok,
                     format!("Saved to {}", ed.path().display()),
@@ -341,7 +393,7 @@ impl TextState {
         if let Ok(fresh) = Self::load() {
             let cursor = self
                 .cursor
-                .min(total_rows(&fresh.replacements).saturating_sub(1));
+                .min(total_rows(&fresh.apps, &fresh.replacements).saturating_sub(1));
             *self = fresh;
             self.cursor = cursor;
             self.feedback = Some((FeedbackLevel::Ok, "Put back the saved settings".to_string()));
@@ -351,7 +403,7 @@ impl TextState {
     /// ↑↓ follow the rows as drawn, which group the LARD model and the
     /// language with the LARD switch rather than in cursor order.
     fn move_field(&mut self, delta: i32) {
-        let order = display_order(&self.replacements);
+        let order = display_order(&self.apps, &self.replacements);
         let at = order.iter().position(|&c| c == self.cursor).unwrap_or(0) as i32;
         let next = (at + delta).rem_euclid(order.len() as i32) as usize;
         self.cursor = order[next];
@@ -409,43 +461,59 @@ impl TextState {
             self.language_edit = Some(TextInput::new(self.language.clone()));
             return;
         }
-        let target = if self.cursor == add_row_index(&self.replacements) {
-            EditTarget::New
-        } else if self.cursor >= replacement_start() {
-            EditTarget::Existing(self.cursor - replacement_start())
-        } else {
+        let add_app = add_app_row(&self.apps);
+        let first_repl = replacement_start(&self.apps);
+        let (list, target, initial_key) = if self.cursor < app_start() {
             return; // toggles, not editable as text
+        } else if self.cursor < add_app {
+            let i = self.cursor - app_start();
+            let (k, _) = self.apps[i].clone();
+            (EditList::Apps, EditTarget::Existing(i), k)
+        } else if self.cursor == add_app {
+            (EditList::Apps, EditTarget::New, String::new())
+        } else if self.cursor < add_row_index(&self.apps, &self.replacements) {
+            let i = self.cursor - first_repl;
+            let (k, _) = self.replacements[i].clone();
+            (EditList::Replacements, EditTarget::Existing(i), k)
+        } else {
+            (EditList::Replacements, EditTarget::New, String::new())
         };
 
-        let initial_key = match target {
-            EditTarget::Existing(i) => self.replacements[i].0.clone(),
-            EditTarget::New => String::new(),
-        };
-
-        self.editing = Some(ReplacementEdit {
+        self.editing = Some(ListEdit {
+            list,
             target,
             phase: EditPhase::Key,
             key_buffer: String::new(),
             input: TextInput::new(initial_key),
+            submit: false,
         });
     }
 
-    fn delete_replacement_at_cursor(&mut self) {
-        if self.cursor >= replacement_start() && self.cursor < add_row_index(&self.replacements) {
-            let idx = self.cursor - replacement_start();
+    fn delete_at_cursor(&mut self) {
+        let add_app = add_app_row(&self.apps);
+        let add_repl = add_row_index(&self.apps, &self.replacements);
+        if self.cursor >= app_start() && self.cursor < add_app {
+            let idx = self.cursor - app_start();
+            self.apps.remove(idx);
+            self.dirty_since_load = true;
+            self.feedback = None;
+        } else if self.cursor >= replacement_start(&self.apps) && self.cursor < add_repl {
+            let idx = self.cursor - replacement_start(&self.apps);
             self.replacements.remove(idx);
             self.dirty_since_load = true;
             self.feedback = None;
-            // Clamp cursor in case we removed the last entry.
-            let max = total_rows(&self.replacements).saturating_sub(1);
-            if self.cursor > max {
-                self.cursor = max;
-            }
+        } else {
+            return;
+        }
+        // Clamp cursor in case we removed the last entry of a list.
+        let max = total_rows(&self.apps, &self.replacements).saturating_sub(1);
+        if self.cursor > max {
+            self.cursor = max;
         }
     }
 
     /// Called when the inline TextInput commits. Advances the edit phase or
-    /// finalizes the replacement.
+    /// finalizes the entry.
     fn commit_edit(&mut self) {
         let Some(edit) = self.editing.take() else {
             return;
@@ -459,42 +527,101 @@ impl TextState {
                     self.feedback = None;
                     return;
                 }
-                let initial_value = match edit.target {
-                    EditTarget::Existing(i) => self.replacements[i].1.clone(),
-                    EditTarget::New => String::new(),
+                let (initial_value, initial_submit) = match (edit.list, edit.target) {
+                    (EditList::Apps, EditTarget::Existing(i)) => (String::new(), self.apps[i].1),
+                    (EditList::Apps, EditTarget::New) => (String::new(), true),
+                    (EditList::Replacements, EditTarget::Existing(i)) => {
+                        (self.replacements[i].1.clone(), true)
+                    }
+                    (EditList::Replacements, EditTarget::New) => (String::new(), true),
                 };
-                self.editing = Some(ReplacementEdit {
+                self.editing = Some(ListEdit {
+                    list: edit.list,
                     target: edit.target,
                     phase: EditPhase::Value,
                     key_buffer: trimmed,
                     input: TextInput::new(initial_value),
+                    submit: initial_submit,
                 });
             }
             EditPhase::Value => {
                 let key = edit.key_buffer;
-                let value = buf;
-                if value.is_empty() {
-                    // Empty value is allowed but doesn't make much sense; treat
-                    // as a cancel for the new-entry flow.
-                    if let EditTarget::New = edit.target {
-                        return;
+                match edit.list {
+                    EditList::Apps => {
+                        match edit.target {
+                            EditTarget::Existing(i) => self.apps[i] = (key, edit.submit),
+                            EditTarget::New => self.apps.push((key, edit.submit)),
+                        }
+                        self.apps.sort_by(|a, b| a.0.cmp(&b.0));
+                        self.dirty_since_load = true;
+                        self.feedback = None;
+                    }
+                    EditList::Replacements => {
+                        let value = buf;
+                        if value.is_empty() {
+                            // Empty value is allowed but doesn't make much sense; treat
+                            // as a cancel for the new-entry flow.
+                            if let EditTarget::New = edit.target {
+                                return;
+                            }
+                        }
+                        match edit.target {
+                            EditTarget::Existing(i) => {
+                                // Key may have changed; rewrite the entry in place.
+                                self.replacements[i] = (key, value);
+                            }
+                            EditTarget::New => {
+                                self.replacements.push((key, value));
+                            }
+                        }
+                        self.replacements.sort_by(|a, b| a.0.cmp(&b.0));
+                        self.dirty_since_load = true;
+                        self.feedback = None;
                     }
                 }
-                match edit.target {
-                    EditTarget::Existing(i) => {
-                        // Key may have changed; rewrite the entry in place.
-                        self.replacements[i] = (key, value);
-                    }
-                    EditTarget::New => {
-                        self.replacements.push((key, value));
-                    }
-                }
-                self.replacements.sort_by(|a, b| a.0.cmp(&b.0));
-                self.dirty_since_load = true;
-                self.feedback = None;
             }
         }
     }
+}
+
+/// Write every current entry of a key/value table, then unset any original
+/// key that is no longer present (deletions).
+fn save_table<V>(
+    ed: &mut ConfigEditor,
+    table: &str,
+    entries: &[(String, V)],
+    original_keys: &[String],
+    set: impl Fn(&mut ConfigEditor, &str, &V),
+) {
+    let current: std::collections::HashSet<&String> = entries.iter().map(|(k, _)| k).collect();
+    for original in original_keys {
+        if !current.contains(original) {
+            ed.unset(table, original);
+        }
+    }
+    for (k, v) in entries {
+        set(ed, k, v);
+    }
+}
+
+fn read_apps(ed: &ConfigEditor) -> Vec<AppRule> {
+    ed.raw_table("output.auto_submit_apps")
+        .as_ref()
+        .map(apps_from_table)
+        .unwrap_or_default()
+}
+
+fn apps_from_table(table: &toml_edit::Table) -> Vec<AppRule> {
+    let mut out: Vec<AppRule> = table
+        .iter()
+        .filter_map(|(k, v)| {
+            v.as_value()
+                .and_then(|v| v.as_bool())
+                .map(|b| (k.to_string(), b))
+        })
+        .collect();
+    out.sort_by(|a, b| a.0.cmp(&b.0));
+    out
 }
 
 fn read_replacements(ed: &ConfigEditor) -> Vec<(String, String)> {
@@ -550,14 +677,11 @@ const SWITCH_KEYS: [&str; 8] = [
 
 /// The page's rows, from its in-memory settings.
 pub fn rows(state: &TextState) -> Vec<FormRowSpec> {
-    let editing_idx = state.editing.as_ref().and_then(|e| match e.target {
-        EditTarget::Existing(i) => Some(i),
-        EditTarget::New => None,
+    let editing_row = state.editing.as_ref().map(|e| match (e.list, e.target) {
+        (_, EditTarget::New) => add_target_row(state, e.list),
+        (EditList::Apps, EditTarget::Existing(i)) => app_row_index(i),
+        (EditList::Replacements, EditTarget::Existing(i)) => replacement_row_index(&state.apps, i),
     });
-    let editing_new = matches!(
-        state.editing.as_ref().map(|e| e.target),
-        Some(EditTarget::New)
-    );
     let casing_compiled = cfg!(feature = "punctuation-casing");
 
     let switches = state.switches();
@@ -604,22 +728,47 @@ pub fn rows(state: &TextState) -> Vec<FormRowSpec> {
     ));
     rows.push(FormRowSpec::heading("Other"));
     rows.push(switch_row(6));
+    rows.push(FormRowSpec::heading("Auto-submit"));
     rows.push(switch_row(7));
+
+    for (i, (k, v)) in state.apps.iter().enumerate() {
+        let row_idx = app_row_index(i);
+        let value = if editing_row == Some(row_idx) {
+            list_edit_value(state)
+        } else if *v {
+            "→ submit".to_string()
+        } else {
+            "→ don't submit".to_string()
+        };
+        rows.push(FormRowSpec::new(state.cursor == row_idx, k.clone(), value));
+    }
+
+    let add_app = add_app_row(&state.apps);
+    let (add_app_label, add_app_value) = if editing_row == Some(add_app) {
+        ("New app rule".to_string(), list_edit_value(state))
+    } else {
+        ("Add an app rule".to_string(), String::new())
+    };
+    rows.push(FormRowSpec::new(
+        state.cursor == add_app,
+        add_app_label,
+        add_app_value,
+    ));
 
     rows.push(FormRowSpec::heading("Replacements"));
     for (i, (k, v)) in state.replacements.iter().enumerate() {
-        let row_idx = replacement_start() + i;
-        let value = if editing_idx == Some(i) {
-            replacement_edit_value(state)
+        let row_idx = replacement_row_index(&state.apps, i);
+        let value = if editing_row == Some(row_idx) {
+            list_edit_value(state)
         } else {
             format!("→ {}", v)
         };
         rows.push(FormRowSpec::new(state.cursor == row_idx, k.clone(), value));
     }
 
-    let add_idx = add_row_index(&state.replacements);
-    let (add_label, add_value) = if editing_new {
-        ("New replacement".to_string(), replacement_edit_value(state))
+    let add_idx = add_row_index(&state.apps, &state.replacements);
+    let (add_label, add_value) = if editing_row == Some(add_idx) {
+        ("New replacement".to_string(), list_edit_value(state))
     } else {
         ("Add a replacement".to_string(), String::new())
     };
@@ -631,13 +780,31 @@ pub fn rows(state: &TextState) -> Vec<FormRowSpec> {
     rows
 }
 
-fn replacement_edit_value(state: &TextState) -> String {
+fn add_target_row(state: &TextState, list: EditList) -> usize {
+    match list {
+        EditList::Apps => add_app_row(&state.apps),
+        EditList::Replacements => add_row_index(&state.apps, &state.replacements),
+    }
+}
+
+fn list_edit_value(state: &TextState) -> String {
     let Some(edit) = state.editing.as_ref() else {
         return String::new();
     };
-    match edit.phase {
-        EditPhase::Key => edit.input.caret_string(),
-        EditPhase::Value => format!("{} → {}", edit.key_buffer, edit.input.caret_string()),
+    match (edit.list, edit.phase) {
+        (_, EditPhase::Key) => edit.input.caret_string(),
+        (EditList::Apps, EditPhase::Value) => format!(
+            "{} → {} (◂▸ to toggle, Enter)",
+            edit.key_buffer,
+            if edit.submit {
+                "submit"
+            } else {
+                "don't submit"
+            }
+        ),
+        (EditList::Replacements, EditPhase::Value) => {
+            format!("{} → {}", edit.key_buffer, edit.input.caret_string())
+        }
     }
 }
 
@@ -654,20 +821,33 @@ fn lard_status(state: &TextState) -> Line<'static> {
 }
 
 fn guidance(state: &TextState) -> Vec<Line<'static>> {
-    let total = total_rows(&state.replacements);
-    let on_replacement_row = state.cursor >= replacement_start() && state.cursor < total - 1;
-    let on_add_row = state.cursor == total - 1;
+    let add_app = add_app_row(&state.apps);
+    let add_repl = add_row_index(&state.apps, &state.replacements);
+    let on_app_row = state.cursor >= app_start() && state.cursor < add_app;
+    let on_add_app_row = state.cursor == add_app;
+    let on_replacement_row =
+        state.cursor >= replacement_start(&state.apps) && state.cursor < add_repl;
+    let on_add_row = state.cursor == add_repl;
     let text = |s: &str| Line::from(s.to_string());
     let dim = |s: &str| Line::from(Span::styled(s.to_string(), theme::muted()));
 
     if let Some(edit) = state.editing.as_ref() {
-        return vec![
-            text(match edit.phase {
-                EditPhase::Key => "Type the words as you say them, then Enter.",
-                EditPhase::Value => "Type what to write instead, then Enter.",
-            }),
-            dim("For example: vox type → voxtype, hyperland → Hyprland. Esc cancels."),
-        ];
+        return match edit.list {
+            EditList::Apps => vec![
+                text(match edit.phase {
+                    EditPhase::Key => "Type a window class or title pattern, then Enter.",
+                    EditPhase::Value => "Use ◂▸ to choose submit or don't submit, then Enter.",
+                }),
+                dim("Case-insensitive substring match; longest pattern wins. Esc cancels."),
+            ],
+            EditList::Replacements => vec![
+                text(match edit.phase {
+                    EditPhase::Key => "Type the words as you say them, then Enter.",
+                    EditPhase::Value => "Type what to write instead, then Enter.",
+                }),
+                dim("For example: vox type → voxtype, hyperland → Hyprland. Esc cancels."),
+            ],
+        };
     }
 
     match state.cursor {
@@ -729,6 +909,14 @@ fn guidance(state: &TextState) -> Vec<Line<'static>> {
             }
             lines
         }
+        _ if on_app_row => vec![
+            text("Enter edits this app rule; d removes it."),
+            dim("Overrides global auto_submit when the matched window is focused."),
+        ],
+        _ if on_add_app_row => vec![
+            text("Override auto_submit for a specific app. Enter adds a rule."),
+            dim("For example: slack → submit, kitty → don't submit."),
+        ],
         _ if on_replacement_row => vec![
             text("Enter edits this replacement; d removes it."),
             dim("Replacements run before output and ignore case."),
@@ -827,7 +1015,7 @@ fn handle_state_key(state: &mut TextState, key: KeyEvent) -> Action {
             Action::None
         }
         KeyCode::Char('d') | KeyCode::Delete => {
-            state.delete_replacement_at_cursor();
+            state.delete_at_cursor();
             Action::None
         }
         KeyCode::Char('s') => state.save(),
@@ -843,6 +1031,20 @@ fn handle_edit_key(state: &mut TextState, key: KeyEvent) -> Action {
     let Some(editing) = state.editing.as_mut() else {
         return Action::None;
     };
+
+    // The app-rule value phase is a bool selector, not a text input.
+    if editing.list == EditList::Apps && editing.phase == EditPhase::Value {
+        match key.code {
+            KeyCode::Enter => state.commit_edit(),
+            KeyCode::Esc => state.editing = None,
+            KeyCode::Left | KeyCode::Right | KeyCode::Char('h') | KeyCode::Char('l') => {
+                editing.submit = !editing.submit;
+            }
+            _ => {}
+        }
+        return Action::None;
+    }
+
     match editing.input.handle_key(key) {
         TextInputResult::Continue => Action::None,
         TextInputResult::Commit => {
@@ -1288,7 +1490,10 @@ mod tests {
             .collect();
         // Up from the first switch wraps to Add. Down wraps back.
         handle_state_key(&mut state, KeyCode::Up.into());
-        assert_eq!(state.cursor, add_row_index(&state.replacements));
+        assert_eq!(
+            state.cursor,
+            add_row_index(&state.apps, &state.replacements)
+        );
         let mut terminal =
             ratatui::Terminal::new(ratatui::backend::TestBackend::new(110, 18)).unwrap();
         terminal
@@ -1317,11 +1522,11 @@ mod tests {
         assert!(state
             .replacements
             .contains(&("new key".into(), "new value".into())));
-        state.cursor = replacement_start();
+        state.cursor = replacement_start(&state.apps);
         let before = state.replacements.len();
         handle_state_key(&mut state, KeyCode::Delete.into());
         assert_eq!(state.replacements.len(), before - 1);
-        state.cursor = add_row_index(&state.replacements);
+        state.cursor = add_row_index(&state.apps, &state.replacements);
         handle_state_key(&mut state, KeyCode::Down.into());
         assert_eq!(state.cursor, 0);
     }
@@ -1333,7 +1538,7 @@ mod tests {
         let ed = ConfigEditor::load_from_path(dir.path().join("config.toml")).unwrap();
         let mut state = TextState::from_editor(&ed).unwrap();
         state.replacements = vec![("vox".into(), "Vox".into())];
-        let drawn: Vec<usize> = (0..total_rows(&state.replacements))
+        let drawn: Vec<usize> = (0..total_rows(&state.apps, &state.replacements))
             .map(|_| {
                 let at = state.cursor;
                 state.move_field(1);
@@ -1341,7 +1546,7 @@ mod tests {
             })
             .collect();
         assert_eq!(state.cursor, 0, "wraps back to the top");
-        assert_eq!(drawn, display_order(&state.replacements));
+        assert_eq!(drawn, display_order(&state.apps, &state.replacements));
         let focused: Vec<String> = drawn
             .iter()
             .map(|&c| {
@@ -1380,10 +1585,26 @@ mod tests {
             "five deterministic stages, LARD, learned casing, submit"
         );
         assert_eq!(
-            add_row_index(&[]),
+            add_app_row(&[]),
             10,
             "model path and dictation language are editable rows, not toggles"
         );
-        assert_eq!(total_rows(&[("vox".into(), "Vox".into())]), 12);
+        assert_eq!(add_row_index(&[], &[]), 11);
+        assert_eq!(total_rows(&[], &[("vox".into(), "Vox".into())]), 13);
+        assert_eq!(
+            total_rows(&[("slack".into(), true)], &[("vox".into(), "Vox".into())]),
+            14
+        );
+    }
+
+    #[test]
+    fn test_apps_from_table_parses_bools_and_sorts() {
+        let toml = "[output.auto_submit_apps]\nslack = true\nkitty = false\nbad = \"x\"\n";
+        let doc: toml_edit::DocumentMut = toml.parse().unwrap();
+        let table = doc["output"]["auto_submit_apps"].as_table().unwrap();
+        assert_eq!(
+            apps_from_table(table),
+            vec![("kitty".to_string(), false), ("slack".to_string(), true)]
+        );
     }
 }
