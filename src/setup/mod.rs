@@ -84,6 +84,8 @@ pub struct OutputToolStatus {
 #[derive(Debug)]
 pub struct OutputChainStatus {
     pub display_server: DisplayServer,
+    /// Opt-in only, never in the default chain; persistent XDG RemoteDesktop portal.
+    pub portal: OutputToolStatus,
     pub wtype: OutputToolStatus,
     pub eitype: OutputToolStatus,
     /// dotool sits third in the runtime fallback chain but was absent here,
@@ -287,12 +289,20 @@ pub async fn detect_output_chain() -> OutputChainStatus {
     } else {
         false
     };
-    build_output_chain(
+    let mut status = build_output_chain(
         detect_display_server(),
         compositor_supports_virtual_keyboard(),
         |tool| paths.get(tool).cloned().flatten(),
         ydotool_daemon,
-    )
+    );
+    #[cfg(all(feature = "portal", not(target_os = "macos")))]
+    {
+        let portal_available = crate::output::portal::probe_available().await;
+        status.portal.available = portal_available;
+        status.portal.note = (!portal_available)
+            .then(|| "no RemoteDesktop portal with keyboard support".to_string());
+    }
+    status
 }
 
 /// Output chain status without spawning anything: PATH lookups in-process,
@@ -456,8 +466,22 @@ pub fn build_output_chain(
         None
     };
 
+    let portal_installed = cfg!(all(feature = "portal", not(target_os = "macos")));
+    let portal_note = if !portal_installed {
+        Some("enable the `portal` cargo feature".to_string())
+    } else {
+        None
+    };
+
     OutputChainStatus {
         display_server,
+        portal: OutputToolStatus {
+            name: "portal",
+            installed: portal_installed,
+            available: false,
+            path: None,
+            note: portal_note,
+        },
         wtype: OutputToolStatus {
             name: "wtype",
             installed: wtype_installed,
@@ -575,6 +599,8 @@ pub fn configured_primary_method(
         let available = match driver {
             OutputDriver::Wtype => status.wtype.available,
             OutputDriver::Eitype => status.eitype.available,
+            #[cfg(feature = "portal")]
+            OutputDriver::Portal => status.portal.available,
             OutputDriver::Dotool => status.dotool.available,
             OutputDriver::Xdotool => status.xdotool.available,
             OutputDriver::Kwtype => status.kwtype.available,
@@ -647,6 +673,30 @@ pub fn print_output_chain_status(status: &OutputChainStatus) {
             print_tool_status(&status.kwtype, true);
         }
 
+        // portal (compiled-in feature, opt-in through driver_order)
+        {
+            let pad = " ".repeat(14 - "portal".len());
+            if !status.portal.installed {
+                println!("  portal:{}  \x1b[90m- not built in\x1b[0m", pad);
+            } else if status.portal.available {
+                println!(
+                    "  portal:{}  \x1b[32m✓\x1b[0m built in, RemoteDesktop portal available",
+                    pad
+                );
+            } else {
+                let note = status
+                    .portal
+                    .note
+                    .as_deref()
+                    .map(|n| format!(" ({})", n))
+                    .unwrap_or_default();
+                println!(
+                    "  portal:{}  \x1b[33m⚠\x1b[0m built in, portal unavailable{}",
+                    pad, note
+                );
+            }
+        }
+
         // ydotool
         if status.ydotool.installed {
             let daemon_status = if status.ydotool_daemon {
@@ -689,6 +739,7 @@ pub fn print_output_chain_status(status: &OutputChainStatus) {
         let method_desc = match method.as_str() {
             "osascript" => "osascript (AppleScript/System Events)",
             "pbcopy" => "pbcopy (clipboard, requires manual paste)",
+            "portal" => "portal (RemoteDesktop, persistent session)",
             "wtype" => "wtype (CJK supported)",
             "eitype" => "eitype (libei, GNOME/KDE native)",
             "dotool" => "dotool (keyboard layouts via dotool_xkb_layout)",
@@ -1671,6 +1722,7 @@ mod tests {
     fn wayland_status(wtype: bool) -> OutputChainStatus {
         OutputChainStatus {
             display_server: DisplayServer::Wayland,
+            portal: tool("portal", false),
             wtype: tool("wtype", wtype),
             eitype: tool("eitype", false),
             dotool: tool("dotool", true),

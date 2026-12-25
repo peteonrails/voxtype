@@ -35,6 +35,8 @@ pub mod eitype;
 pub mod fallback;
 pub mod focus;
 pub mod hyprland;
+#[cfg(all(feature = "portal", not(target_os = "macos")))]
+pub mod portal;
 // modifier_guard is evdev-based; macOS has its own osascript modifier handling.
 pub mod kwtype;
 #[cfg(target_os = "linux")]
@@ -363,6 +365,14 @@ fn create_driver_output(
             config.shift_enter_newlines,
             config.eitype_xkb_layout.clone(),
             config.eitype_xkb_variant.clone(),
+        )),
+        #[cfg(feature = "portal")]
+        OutputDriver::Portal => Box::new(portal::PortalOutput::new(
+            config.auto_submit,
+            config.append_text.clone(),
+            config.type_delay_ms,
+            pre_type_delay_ms,
+            config.shift_enter_newlines,
         )),
         OutputDriver::Dotool => Box::new(dotool::DotoolOutput::new(
             config.type_delay_ms,
@@ -815,7 +825,7 @@ pub struct OutputOptions<'a> {
 fn is_keystroke_method(name: &str) -> bool {
     matches!(
         name,
-        "wtype" | "eitype" | "dotool" | "xdotool" | "kwtype" | "ydotool"
+        "wtype" | "eitype" | "dotool" | "xdotool" | "kwtype" | "ydotool" | "portal"
     ) || name.starts_with("paste")
 }
 
