@@ -202,6 +202,7 @@ png = "0.17"
 ksni = { version = "0.3.7", default-features = false, features = ["tokio"] }
 # Input handling (evdev for kernel-level key events)
 evdev = "0.13.2"
+xkbcommon = { version = "0.8", optional = true, default-features = false }
 inotify = "0.10"  # Watch /dev/input for device hotplug
 # Direct Wayland clipboard source (zwlr_data_control_v1) for paste-consumption
 # detection without shelling out to wl-copy.
@@ -218,6 +219,8 @@ nix = { version = "0.29", features = ["signal", "process", "user"] }
 
 [features]
 default = ["itn", "portal"]
+# Native, clipboard-free Linux keyboard output. Requires libxkbcommon.
+uinput = ["dep:xkbcommon"]
 # Portal typing driver: a persistent XDG RemoteDesktop session spoken to
 # directly over zbus (no wrapper crate; reuses the zbus already used for
 # MPRIS). On by default; `--no-default-features` drops it.

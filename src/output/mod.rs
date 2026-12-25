@@ -52,6 +52,8 @@ pub mod preview;
 pub mod session;
 pub mod streaming;
 #[cfg(target_os = "linux")]
+pub mod uinput;
+#[cfg(target_os = "linux")]
 pub mod wayland_clipboard;
 pub mod wtype;
 pub mod xclip;
@@ -327,6 +329,16 @@ pub trait TextOutput: Send + Sync {
 
     /// Human-readable name for logging
     fn name(&self) -> &'static str;
+
+    /// Legacy command-line typing tools need ASCII quote normalization.
+    fn normalize_quotes(&self) -> bool {
+        true
+    }
+
+    /// A native backend can keep streaming corrections on its own device.
+    async fn backspace(&self, _count: usize) -> Option<Result<usize, OutputError>> {
+        None
+    }
 }
 
 /// Default driver order for type mode. New drivers (xdotool, kwtype) are opt-in
@@ -350,6 +362,14 @@ fn create_driver_output(
     pre_type_delay_ms: u32,
 ) -> Option<Box<dyn TextOutput>> {
     Some(match driver {
+        OutputDriver::Uinput => {
+            #[cfg(target_os = "linux")]
+            {
+                Box::new(uinput::UinputOutput::new(config, None))
+            }
+            #[cfg(not(target_os = "linux"))]
+            unreachable!("uinput requires Linux");
+        }
         OutputDriver::Wtype => Box::new(wtype::WtypeOutput::new(
             config.auto_submit,
             config.append_text.clone(),
@@ -507,6 +527,20 @@ pub fn create_output_chain_with_override(
                     type_mode_driver_order(driver_override.or(config.driver_order.as_deref()));
                 let driver_order: &[OutputDriver] =
                     custom.as_deref().unwrap_or(DEFAULT_DRIVER_ORDER);
+
+                // Native output is deliberately exclusive: a failed or partial
+                // delivery must never retry through a clipboard or another keyboard.
+                if driver_order.contains(&OutputDriver::Uinput) {
+                    #[cfg(target_os = "linux")]
+                    {
+                        let reason = (driver_order != [OutputDriver::Uinput]).then(|| {
+                            "uinput must be the only entry in output.driver_order".to_string()
+                        });
+                        return vec![Box::new(uinput::UinputOutput::new(config, reason))];
+                    }
+                    #[cfg(not(target_os = "linux"))]
+                    return Vec::new();
+                }
 
                 if let Some(custom_order) = custom.as_deref() {
                     tracing::info!(
@@ -832,7 +866,7 @@ pub struct OutputOptions<'a> {
 fn is_keystroke_method(name: &str) -> bool {
     matches!(
         name,
-        "wtype" | "eitype" | "dotool" | "xdotool" | "kwtype" | "ydotool" | "portal"
+        "uinput" | "wtype" | "eitype" | "dotool" | "xdotool" | "kwtype" | "ydotool" | "portal"
     ) || name.starts_with("paste")
 }
 
@@ -942,9 +976,6 @@ pub async fn output_with_fallback_report(
     text: &str,
     options: OutputOptions<'_>,
 ) -> (fallback::OutputReport, Result<Delivered, OutputError>) {
-    // Normalize curly quotes to ASCII to prevent line break issues with keyboard tools
-    let normalized_text = normalize_quotes(text);
-
     // If the modifier guard is enabled, snapshot kernel-level key state and
     // wait for any held modifiers to be released. This prevents typed letters
     // from combining with Super/Ctrl/Alt/Shift and firing compositor or
@@ -958,6 +989,7 @@ pub async fn output_with_fallback_report(
     #[cfg(target_os = "linux")]
     if options.wait_for_modifier_release
         && chain_synthesizes_keystrokes(chain.iter().map(|o| o.name()))
+        && !chain.iter().any(|output| output.name() == "uinput")
     {
         let mut guard = modifier_guard::take_or_scan();
         let waited = std::time::Instant::now();
@@ -1002,13 +1034,8 @@ pub async fn output_with_fallback_report(
         }
     }
 
-    let (report, result) = fallback::run_chain(
-        chain,
-        &normalized_text,
-        skip_keystroke_methods,
-        options.history_context,
-    )
-    .await;
+    let (report, result) =
+        fallback::run_chain(chain, text, skip_keystroke_methods, options.history_context).await;
 
     // Run post-output hook if configured (e.g., reset submap)
     // Always run this, even on failure, to ensure cleanup

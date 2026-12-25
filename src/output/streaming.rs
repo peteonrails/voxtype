@@ -256,7 +256,7 @@ impl StreamingSession {
         debug_assert!(self.held.is_empty(), "typed output after text was held");
         let count = backspace.min(self.partial.chars().count());
         if count > 0 {
-            let emitted = emit_backspaces(count).await;
+            let emitted = emit_backspaces_for_chain(chain, count).await?;
             if emitted == 0 {
                 return Err(OutputError::AllMethodsFailed);
             }
@@ -411,7 +411,8 @@ impl StreamingSession {
                 if processed != raw {
                     let provisional_chars = self.partial.chars().count();
                     if self.partial_at_cursor()
-                        && emit_backspaces(provisional_chars).await == provisional_chars
+                        && emit_backspaces_for_chain(chain, provisional_chars).await?
+                            == provisional_chars
                     {
                         let history_context = self.history_context.clone();
                         let opts = OutputOptions {
@@ -634,7 +635,7 @@ impl StreamingSession {
             // correct the transcript and only append at the cursor.
             self.truncate_partial(backspace);
         } else if n > 0 {
-            let emitted = emit_backspaces(n).await;
+            let emitted = emit_backspaces_for_chain(chain, n).await?;
             if emitted == 0 {
                 // No backspace-capable backend ran. The cursor still
                 // shows the old partial — DO NOT touch our bookkeeping,
@@ -720,13 +721,13 @@ impl StreamingSession {
     /// Resets the session's typed-chars counter to zero on success.
     /// The session can be re-used after rewind, though the daemon
     /// typically discards it.
-    pub async fn rewind(&mut self) -> Result<(), OutputError> {
+    pub async fn rewind(&mut self, chain: &[Box<dyn TextOutput>]) -> Result<(), OutputError> {
         let count = self.typed_chars;
         if count == 0 {
             return Ok(());
         }
 
-        if emit_backspaces(count).await > 0 {
+        if emit_backspaces_for_chain(chain, count).await? > 0 {
             self.typed_chars = 0;
             return Ok(());
         }
@@ -758,6 +759,18 @@ impl Default for StreamingSession {
 
 /// Backspace `count` chars using the first available method.
 /// Returns the actual number of backspaces emitted.
+async fn emit_backspaces_for_chain(
+    chain: &[Box<dyn TextOutput>],
+    count: usize,
+) -> Result<usize, OutputError> {
+    for output in chain {
+        if let Some(result) = output.backspace(count).await {
+            return result;
+        }
+    }
+    Ok(emit_backspaces(count).await)
+}
+
 // Unit tests exercise bookkeeping with an in-memory output, never the real
 // focused application. Treat backspaces as successful in that test surface,
 // unless a test asks for them to fail.
@@ -1485,7 +1498,7 @@ mod tests {
             .revise_partial(&chain, 0, " world", None, None)
             .await
             .is_err());
-        session.rewind().await.unwrap();
+        session.rewind(&chain).await.unwrap();
 
         assert_eq!(
             (session.typed_chars(), session.partial_at_cursor()),
@@ -1687,7 +1700,7 @@ mod tests {
     async fn rewind_with_zero_chars_is_ok() {
         let mut session = StreamingSession::new();
         // Should succeed without spawning anything.
-        session.rewind().await.unwrap();
+        session.rewind(&[]).await.unwrap();
         assert_eq!(session.typed_chars(), 0);
     }
 
