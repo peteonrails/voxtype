@@ -79,7 +79,11 @@ ShellRoot {
         return null;
     }
 
-    Component.onCompleted: _focusTracker = _createFocusTracker()
+    Component.onCompleted: {
+        // Package upgrades replace QML files in place. Reload only on restart.
+        Quickshell.watchFiles = false;
+        _focusTracker = _createFocusTracker();
+    }
 
     VT.StateReader {
         id: stateReader

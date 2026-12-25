@@ -875,6 +875,12 @@ impl MeetingDaemon {
         }
 
         self.state = std::mem::take(&mut self.state).pause();
+        if let Some(ref mut meeting) = self.current_meeting {
+            meeting.metadata.status = MeetingStatus::Paused;
+            if let Err(e) = self.storage.update_meeting(&meeting.metadata) {
+                tracing::warn!("Failed to persist paused meeting status: {}", e);
+            }
+        }
         self.write_checkpoint();
         self.emit(MeetingEvent::Paused);
         tracing::info!("Meeting paused");
@@ -889,6 +895,12 @@ impl MeetingDaemon {
         }
 
         self.state = std::mem::take(&mut self.state).resume();
+        if let Some(ref mut meeting) = self.current_meeting {
+            meeting.metadata.status = MeetingStatus::Active;
+            if let Err(e) = self.storage.update_meeting(&meeting.metadata) {
+                tracing::warn!("Failed to persist resumed meeting status: {}", e);
+            }
+        }
         self.write_checkpoint();
         self.emit(MeetingEvent::Resumed);
         tracing::info!("Meeting resumed");
@@ -2284,7 +2296,7 @@ mod tests {
             .ok()?;
         out.status
             .success()
-            .then(|| out.stdout.len() as f32 / 2.0 / 16000.0)
+            .then_some(out.stdout.len() as f32 / 2.0 / 16000.0)
     }
 
     fn file_names(m: &manifest::Manifest) -> Vec<&str> {

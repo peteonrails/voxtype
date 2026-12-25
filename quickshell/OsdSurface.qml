@@ -337,7 +337,21 @@ PanelWindow {
         return frame.halo === undefined ? true : !!frame.halo;
     }
 
+    // [osd] card_scale, already clamped by the Rust side.
+    function _cardScale() {
+        const scale = style && style.config ? Number(style.config.card_scale) : 0;
+        return scale > 0 ? scale : 1.0;
+    }
+
     function _cardWidth() {
+        return Math.round(_layoutCardWidth() * _cardScale());
+    }
+
+    function _cardHeight() {
+        return Math.round(_layoutCardHeight() * _cardScale());
+    }
+
+    function _layoutCardWidth() {
         const layout = _styleLayout();
         if (layout === "wide") return Math.max(VT.Theme.defaultWidthPx, 560);
         if (layout === "minimal") return Math.min(VT.Theme.defaultWidthPx, 260);
@@ -348,7 +362,7 @@ PanelWindow {
         return VT.Theme.defaultWidthPx;
     }
 
-    function _cardHeight() {
+    function _layoutCardHeight() {
         const layout = _styleLayout();
         if (layout === "minimal") return 48;
         if (layout === "pill") return 52;

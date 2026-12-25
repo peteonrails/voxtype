@@ -52,9 +52,23 @@ modifiers = []
 # - toggle: Press hotkey once to start recording, press again to stop
 # mode = "push_to_talk"
 
+# Double-tap the hotkey to keep recording hands-free until the next press
+# (push_to_talk only). A single short tap is then discarded.
+# double_tap_latch = false
+# A press shorter than this (ms) counts as a tap
+# double_tap_max_tap_ms = 250
+# A second press within this (ms) of a tap latches the recording
+# double_tap_window_ms = 300
+
 # Modifier key for secondary model selection (evdev only)
 # Hold this key while pressing the hotkey to use secondary_model
 # model_modifier = "LEFTSHIFT"
+
+# Cancel the recording when another key goes down within 500 ms of the
+# hotkey, so a shortcut that uses the hotkey (Right Ctrl+C with
+# key = "RIGHTCTRL") doesn't also dictate. Modifier keys and mouse buttons
+# don't trigger it.
+# cancel_on_other_key = false
 
 # Profile modifiers for context-aware post-processing (evdev only)
 # Maps modifier keys to named profiles defined in [profiles.*] sections
@@ -80,6 +94,11 @@ max_duration_secs = 60
 # ~/.local/state/voxtype/failed-audio/, readable only by you. Set to false to
 # write nothing; a dictation whose transcription fails is then lost.
 # keep_failed_recordings = true
+
+# Keep recording after the hotkey is released until the microphone goes quiet,
+# for at most this many milliseconds, so a word still being spoken isn't cut
+# off. Stops at once when it's already quiet. 0 disables it.
+# stop_tail_ms = 0
 
 # Pause MPRIS media players (Spotify, Firefox, etc.) when recording starts and
 # resume them when it stops. Talks D-Bus directly, so no playerctl binary is
@@ -191,6 +210,15 @@ fallback_to_clipboard = true
 # once, like a batch dictation (text cleanup, the post-process command, the
 # output mode).
 # streaming_commit = "live"
+
+# Streaming engines: a file that shows the words heard so far, for an OSD or
+# status bar ("auto" = $XDG_RUNTIME_DIR/voxtype/live_text). Emptied when the
+# dictation is over.
+# streaming_preview_file = "auto"
+# With streaming_commit = "on_stop": on stop, transcribe the whole recording
+# again with the engine's batch mode and output that instead of the streamed
+# text (kept if the pass fails). More accurate, and slower to arrive.
+# streaming_final_pass = false
 
 # Per-language XKB layout variants for multilingual dictation.
 # Use this with language arrays such as `language = ["en", "ru"]` when a

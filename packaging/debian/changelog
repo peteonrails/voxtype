@@ -1,3 +1,11 @@
+voxtype (1.4.1-1) unstable; urgency=medium
+
+  * Bugfix and polish release: idle power fixes, double-tap hotkey latch,
+    queued PTT dictation, pure-Rust Ogg Opus remote uploads, Luddite OSD
+    style, GTK4 meetings actions, multi-size tray icons, and tray Quit.
+
+ -- Peter Jackson <pete@peteonrails.com>  Fri, 25 Dec 2026 12:55:00 -0500
+
 voxtype (1.4.0-1) unstable; urgency=medium
 
   * First-run setup, local and cloud dictation, and graphical settings.

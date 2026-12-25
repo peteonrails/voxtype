@@ -184,6 +184,25 @@ pub struct Cli {
     )]
     pub streaming_commit: Option<String>,
 
+    /// Mirror what a streaming session has heard so far to this file, for an
+    /// OSD or status bar; "auto" is $XDG_RUNTIME_DIR/voxtype/live_text (or
+    /// use VOXTYPE_STREAMING_PREVIEW_FILE env var)
+    #[arg(long, value_name = "PATH", help_heading = "Streaming")]
+    pub streaming_preview_file: Option<String>,
+    /// With --streaming-commit on_stop: transcribe the whole recording again
+    /// on stop with the engine's batch path, and output that instead of the
+    /// streamed text (or use VOXTYPE_STREAMING_FINAL_PASS env var). Use
+    /// --streaming-final-pass=false to output the streamed text.
+    #[arg(
+        long,
+        value_name = "BOOL",
+        help_heading = "Streaming",
+        num_args = 0..=1,
+        default_missing_value = "true",
+        require_equals = true
+    )]
+    pub streaming_final_pass: Option<bool>,
+
     /// GGUF checkpoint path for the shared native engine
     #[arg(
         long,
@@ -399,6 +418,25 @@ pub struct Cli {
     /// unreachable (connection, timeout, 5xx, 408, 429), instead of failing
     #[arg(long, help_heading = "Whisper", hide_short_help = true)]
     pub remote_fallback: bool,
+    /// Audio format uploaded to a remote server: wav (default) or opus
+    #[arg(
+        long,
+        value_name = "FORMAT",
+        value_parser = ["wav", "opus"],
+        help_heading = "Whisper",
+        hide_short_help = true
+    )]
+    pub remote_audio_format: Option<String>,
+
+    /// Ogg Opus bitrate in kbps for remote uploads (default: 32)
+    #[arg(
+        long,
+        value_name = "KBPS",
+        value_parser = clap::value_parser!(u32).range(6..=300),
+        help_heading = "Whisper",
+        hide_short_help = true
+    )]
+    pub remote_opus_bitrate_kbps: Option<u32>,
 
     // -- Soniox --
     /// API key for Soniox (or use SONIOX_API_KEY env var)
@@ -1280,6 +1318,16 @@ pub struct Cli {
     )]
     pub post_process_prompt: Option<String>,
 
+    /// Reasoning effort for the openai post-process backend (e.g. none, minimal, low)
+    #[arg(
+        long,
+        value_name = "EFFORT",
+        env = "VOXTYPE_POST_PROCESS_REASONING_EFFORT",
+        help_heading = "Output",
+        hide_short_help = true
+    )]
+    pub post_process_reasoning_effort: Option<String>,
+
     /// Meeting summary backend: disabled, local, remote, omarchy, openai
     #[arg(
         long,
@@ -1533,6 +1581,28 @@ mod tests {
         let cli = Cli::parse_from(["voxtype", "--soniox-region", "eu"]);
         assert_eq!(cli.soniox_region.as_deref(), Some("eu"));
         assert!(Cli::try_parse_from(["voxtype", "--soniox-region", "mars"]).is_err());
+    }
+
+    #[test]
+    fn remote_audio_upload_flags_parse_and_validate() {
+        let cli = Cli::parse_from([
+            "voxtype",
+            "--remote-audio-format",
+            "opus",
+            "--remote-opus-bitrate-kbps",
+            "24",
+        ]);
+        assert_eq!(cli.remote_audio_format.as_deref(), Some("opus"));
+        assert_eq!(cli.remote_opus_bitrate_kbps, Some(24));
+
+        assert!(Cli::try_parse_from(["voxtype", "--remote-audio-format", "mp3"]).is_err());
+        for value in ["6", "300"] {
+            let cli = Cli::parse_from(["voxtype", "--remote-opus-bitrate-kbps", value]);
+            assert_eq!(cli.remote_opus_bitrate_kbps, value.parse().ok());
+        }
+        for value in ["5", "301"] {
+            assert!(Cli::try_parse_from(["voxtype", "--remote-opus-bitrate-kbps", value]).is_err());
+        }
     }
 
     #[test]
@@ -1801,6 +1871,15 @@ mod tests {
 
         let cli = Cli::parse_from(["voxtype"]);
         assert_eq!(cli.streaming_recovery, None);
+    }
+
+    #[test]
+    fn streaming_final_pass_flag_parses() {
+        let cli = Cli::parse_from(["voxtype", "--streaming-final-pass"]);
+        assert_eq!(cli.streaming_final_pass, Some(true));
+        let cli = Cli::parse_from(["voxtype", "--streaming-final-pass=false"]);
+        assert_eq!(cli.streaming_final_pass, Some(false));
+        assert_eq!(Cli::parse_from(["voxtype"]).streaming_final_pass, None);
     }
 
     #[test]

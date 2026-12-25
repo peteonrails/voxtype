@@ -97,13 +97,24 @@ fn read_state_from_file(path: &PathBuf) -> VoxtypeState {
         .unwrap_or(VoxtypeState::Stopped)
 }
 
-/// Get the voxtype binary path
+/// Get the voxtype binary path.
+///
+/// The menu bar runs inside the voxtype CLI executable itself (including
+/// `voxtype-bin` inside `/Applications/Voxtype.app`), so `current_exe()`
+/// works even when launched from Finder or Login Items without a shell PATH
+/// (#725).
 fn get_voxtype_path() -> PathBuf {
-    std::env::current_exe()
-        .ok()
-        .and_then(|p| p.parent().map(|d| d.join("voxtype")))
-        .filter(|p| p.exists())
-        .unwrap_or_else(|| PathBuf::from("voxtype"))
+    if let Ok(exe) = std::env::current_exe() {
+        if exe.exists() {
+            return exe;
+        }
+        if let Some(sibling) = exe.parent().map(|d| d.join("voxtype")) {
+            if sibling.exists() {
+                return sibling;
+            }
+        }
+    }
+    PathBuf::from("voxtype")
 }
 
 /// Execute voxtype command
@@ -256,19 +267,42 @@ fn set_model(model_name: &str, is_parakeet: bool) -> bool {
     }
 }
 
-/// Restart the daemon
+/// Resolve the current user's numeric UID for `launchctl gui/<uid>/...`.
+fn current_uid() -> Option<String> {
+    let output = std::process::Command::new("id").arg("-u").output().ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let uid = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    (!uid.is_empty() && uid.chars().all(|c| c.is_ascii_digit())).then_some(uid)
+}
+
+/// Restart the daemon (#725).
 fn restart_daemon() {
-    // Try launchctl first
-    let _ = std::process::Command::new("launchctl")
-        .args(["kickstart", "-k", "gui/$(id -u)/io.voxtype.daemon"])
-        .status();
+    // Try launchctl first with the expanded numeric UID; if it succeeds,
+    // launchd handles stopping and relaunching the daemon on its own.
+    if let Some(uid) = current_uid() {
+        let target = format!("gui/{uid}/io.voxtype.daemon");
+        if std::process::Command::new("launchctl")
+            .args(["kickstart", "-k", &target])
+            .status()
+            .is_ok_and(|s| s.success())
+        {
+            return;
+        }
+    }
 
-    // Fallback: kill and restart
+    // Fallback when not managed by launchd: stop both CLI (`voxtype daemon`)
+    // and app-bundle (`voxtype-bin daemon`) processes and wait for the old
+    // daemon to exit before starting a replacement.
     let _ = std::process::Command::new("pkill")
-        .args(["-f", "voxtype daemon"])
+        .args(["-f", "voxtype(-bin)? daemon"])
         .status();
 
-    std::thread::sleep(Duration::from_millis(500));
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while Instant::now() < deadline && crate::daemon_status::is_daemon_running() {
+        std::thread::sleep(Duration::from_millis(50));
+    }
 
     voxtype_cmd(&["daemon"]);
 }

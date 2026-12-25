@@ -229,9 +229,18 @@ fn the_next_daemon_announces_a_killed_meeting_and_recover_finishes_it() {
     assert_eq!(finished["recovered"]["post_meeting_command"], "succeeded");
     assert!(s.path("hook-ran").exists());
 
-    // The card goes away: the daemon announces an empty list.
-    let event = daemon.next("recoverable");
-    assert_eq!(event["meetings"], serde_json::json!([]));
+    // The card goes away: the daemon announces an empty list. A subscriber
+    // that connected right as the startup scan ran may have received a
+    // duplicate pre-recovery `recoverable` event in its buffer, so drain until
+    // the empty list arrives.
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        assert!(Instant::now() < deadline, "recoverable list never cleared");
+        let event = daemon.next("recoverable");
+        if event["meetings"] == serde_json::json!([]) {
+            break;
+        }
+    }
     let show = json(&s.voxtype(&["meeting", "show", &id, "--json"]));
     assert_eq!(show["metadata"]["status"], "completed");
     assert!(show["metadata"]["ended_at"].is_string());

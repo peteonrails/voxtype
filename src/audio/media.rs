@@ -108,11 +108,11 @@ mod imp {
             }
         };
 
-        let mut resumed = 0usize;
+        let mut resumed = Vec::new();
         for bus_name in &players {
             debug!(player = %bus_name, "Resuming media player");
             match call_player(&conn, bus_name, "Play").await {
-                Ok(()) => resumed += 1,
+                Ok(()) => resumed.push(bus_name.as_str()),
                 Err(e) => warn!(
                     player = %bus_name,
                     "Resume failed (player may have exited during dictation): {e}"
@@ -120,7 +120,42 @@ mod imp {
             }
         }
 
-        debug!("Resumed {}/{} media player(s)", resumed, players.len());
+        debug!(
+            "Resumed {}/{} media player(s)",
+            resumed.len(),
+            players.len()
+        );
+
+        // Bluetooth headsets take ~1-2s to switch back from HFP to A2DP after
+        // mic capture closes; an immediate Play can hit a transport error and
+        // bounce the player back to Paused (#1133). Retry once when a bluez
+        // output sink is active.
+        if !resumed.is_empty() && default_sink_is_bluetooth().await {
+            tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+            for bus_name in resumed {
+                if player_status(&conn, bus_name).await.ok().as_deref() == Some("Paused") {
+                    debug!(
+                        player = %bus_name,
+                        "Retrying Play after Bluetooth A2DP profile switch (#1133)"
+                    );
+                    let _ = call_player(&conn, bus_name, "Play").await;
+                }
+            }
+        }
+    }
+
+    async fn default_sink_is_bluetooth() -> bool {
+        tokio::process::Command::new("pactl")
+            .arg("get-default-sink")
+            .output()
+            .await
+            .ok()
+            .filter(|o| o.status.success())
+            .is_some_and(|o| {
+                String::from_utf8_lossy(&o.stdout)
+                    .trim()
+                    .starts_with("bluez_output.")
+            })
     }
 
     /// Interval between ramp steps. Short enough to sound continuous, long
@@ -501,6 +536,16 @@ mod imp {
                 }
                 !own
             })
+            .filter(|stream| {
+                let virtual_or_filter = is_virtual_or_filter_stream(stream);
+                if virtual_or_filter {
+                    debug!(
+                        stream = ?stream.get("index"),
+                        "Leaving virtual/filter-chain audio stream out of media ducking"
+                    );
+                }
+                !virtual_or_filter
+            })
             .filter_map(|stream| {
                 let index = value_as_u32(stream.get("index")?)?;
                 let prop = |k: &str| {
@@ -528,6 +573,30 @@ mod imp {
                 })
             })
             .collect()
+    }
+
+    /// Whether a sink input is a PipeWire virtual, monitor, or filter-chain /
+    /// loopback stream rather than a user application's playback (#1125).
+    ///
+    /// Ducking a filter-chain sink (e.g. speaker calibration) lowers every
+    /// stream routed through it and WirePlumber's stream-restore can leave
+    /// that filter stream quiet even after app volumes return to 100%.
+    fn is_virtual_or_filter_stream(stream: &Value) -> bool {
+        let Some(props) = stream.get("properties") else {
+            return false;
+        };
+        let is_truthy = |key: &str| match props.get(key) {
+            Some(Value::Bool(b)) => *b,
+            Some(Value::String(s)) => s.eq_ignore_ascii_case("true") || s == "1",
+            _ => false,
+        };
+        let has_non_empty = |key: &str| {
+            props
+                .get(key)
+                .and_then(Value::as_str)
+                .is_some_and(|s| !s.trim().is_empty())
+        };
+        is_truthy("node.virtual") || is_truthy("stream.monitor") || has_non_empty("node.link-group")
     }
 
     /// Whether a sink input is played by voxtype itself.
@@ -901,6 +970,37 @@ mod imp {
             }]);
 
             assert_eq!(ducked_indexes(&streams, &Value::Null, 1), vec![3]);
+        }
+
+        #[test]
+        fn virtual_monitor_and_filter_chain_streams_are_not_ducked() {
+            let streams = serde_json::json!([
+                {
+                    "index": 10, "mute": false, "corked": false,
+                    "properties": {
+                        "node.virtual": "true",
+                        "node.link-group": "filter-chain-1234-5"
+                    },
+                    "volume": { "front-left": { "value_percent": "100%" } }
+                },
+                {
+                    "index": 11, "mute": false, "corked": false,
+                    "properties": { "stream.monitor": "true" },
+                    "volume": { "mono": { "value_percent": "100%" } }
+                },
+                {
+                    "index": 12, "mute": false, "corked": false,
+                    "properties": { "node.link-group": "loopback-42" },
+                    "volume": { "mono": { "value_percent": "100%" } }
+                },
+                {
+                    "index": 13, "mute": false, "corked": false,
+                    "properties": { "application.process.binary": "spotify" },
+                    "volume": { "mono": { "value_percent": "100%" } }
+                }
+            ]);
+
+            assert_eq!(ducked_indexes(&streams, &Value::Null, 1), vec![13]);
         }
 
         #[test]

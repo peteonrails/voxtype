@@ -11,6 +11,9 @@ answers `unknown config key`.
 # 1. Select remote transcription. With the CLI:
 voxtype config set whisper.mode remote
 voxtype config set whisper.remote_endpoint http://your-server:8080
+#    Optional compressed Ogg Opus uploads, for servers that decode Ogg Opus:
+# voxtype config set whisper.remote_audio_format opus
+# voxtype config set whisper.remote_opus_bitrate_kbps 32
 #    or by hand in config.toml:
 #    [whisper]
 #    mode = "remote"

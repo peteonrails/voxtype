@@ -235,19 +235,37 @@ fn generate_two_tone_wav(freq1: f32, freq2: f32, duration_ms: u32, fade_ms: u32)
     encode_wav(&samples, sample_rate)
 }
 
-/// Generate a click sound (short burst of noise with envelope)
+/// Generate a mechanical key-click sound (crisp transient + audible body resonance).
+///
+/// Uses a deterministic broadband transient mixed with damped resonant tones
+/// in the audible range rather than an alternating Nyquist (+/-1) wave, which
+/// sits at 22.05 kHz and is filtered out by speakers and resamplers (#1246).
 fn generate_click_wav(duration_ms: u32) -> Vec<u8> {
     let sample_rate = 44100u32;
-    let num_samples = (sample_rate * duration_ms / 1000) as usize;
+    let num_samples = (sample_rate * duration_ms / 1000).max(1) as usize;
 
     let mut samples: Vec<i16> = Vec::with_capacity(num_samples);
+    let mut state: u32 = 0x1234_5678;
 
     for i in 0..num_samples {
-        // Quick exponential decay envelope
-        let envelope = (-5.0 * i as f32 / num_samples as f32).exp();
-        // High-frequency noise burst
-        let noise = if i % 2 == 0 { 1.0 } else { -1.0 };
-        samples.push((noise * envelope * 12000.0) as i16);
+        let t = i as f32 / sample_rate as f32;
+        let frac = i as f32 / num_samples as f32;
+
+        // Sharp initial key-switch click transient + slightly longer woody body
+        let click_env = (-14.0 * frac).exp();
+        let body_env = (-6.0 * frac).exp();
+
+        // Deterministic xorshift32 noise in [-1.0, 1.0]
+        state ^= state << 13;
+        state ^= state >> 17;
+        state ^= state << 5;
+        let noise = ((state as f32) / (u32::MAX as f32)) * 2.0 - 1.0;
+
+        let click = (2.0 * std::f32::consts::PI * 2600.0 * t).sin() * 0.55 + noise * 0.45;
+        let body = (2.0 * std::f32::consts::PI * 620.0 * t).sin();
+
+        let signal = (click * click_env * 0.65 + body * body_env * 0.55).clamp(-1.0, 1.0);
+        samples.push((signal * 24000.0) as i16);
     }
 
     encode_wav(&samples, sample_rate)
@@ -411,5 +429,27 @@ mod tests {
         assert!(!mechanical.start.is_empty());
         assert!(!mechanical.complete.is_empty());
         assert!(!mechanical.cancel.is_empty());
+
+        // #1246: mechanical clicks must carry audible low/mid-band energy
+        // rather than a 22.05 kHz Nyquist +/-1 alternating wave.
+        let pcm: Vec<i16> = mechanical.start[44..]
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|&b| i16::from_le_bytes(b))
+            .collect();
+        let peak = pcm.iter().map(|s| s.unsigned_abs()).max().unwrap_or(0);
+        assert!(peak > 10_000, "mechanical click peak too quiet: {peak}");
+        // Moving average of pairs cancels a Nyquist (+/-1) wave to ~0; an
+        // audible transient retains substantial energy after pair-averaging.
+        let lowpass_peak = pcm
+            .windows(2)
+            .map(|w| ((w[0] as i32 + w[1] as i32) / 2).unsigned_abs())
+            .max()
+            .unwrap_or(0);
+        assert!(
+            lowpass_peak > 8_000,
+            "mechanical click lacks audible energy below Nyquist: {lowpass_peak}"
+        );
     }
 }

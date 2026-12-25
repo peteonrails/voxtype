@@ -53,7 +53,7 @@ impl Vocabulary {
     }
 
     fn from_terms(terms: Vec<String>) -> Self {
-        let encoder = DoubleMetaphone::default();
+        let encoder = phonetic_encoder();
         let mut seen = HashSet::new();
         let terms = terms
             .into_iter()
@@ -91,7 +91,7 @@ impl Vocabulary {
             return text.to_string();
         }
         let tokens: Vec<_> = self.word_re.find_iter(text).collect();
-        let encoder = DoubleMetaphone::default();
+        let encoder = phonetic_encoder();
         let mut edits = Vec::new();
 
         for start in 0..tokens.len() {
@@ -199,6 +199,14 @@ fn common_word(word: &str) -> bool {
     )
 }
 
+/// Double Metaphone with codes of any length. The crate's default cuts each
+/// code to four characters, which compares only the start of a word: it
+/// encodes "agents" and "agentc" alike, so a plural or possessive one letter
+/// from a term was replaced by the term.
+fn phonetic_encoder() -> DoubleMetaphone {
+    DoubleMetaphone::new(None)
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum VocabularyLoadError {
     #[error("cannot read vocabulary file '{path}': {source}")]
@@ -256,6 +264,17 @@ mod tests {
         let once = vocabulary.correct("Hiper land");
         assert_eq!(once, "Hiper land");
         assert_eq!(vocabulary.correct(&once), once);
+    }
+
+    #[test]
+    fn a_word_one_letter_from_a_term_that_sounds_different_is_unchanged() {
+        // Double Metaphone codes cut to four characters encode "agents" and
+        // "agentc" alike (AJNT), and "Voxtype's" and "Voxtype" alike (FKST),
+        // so the plural became the term and the possessive lost its "'s".
+        let vocabulary = vocabulary(&["agent-c", "Voxtype"]);
+        let text = "Sweep the agents, then read Voxtype's config.";
+        assert_eq!(vocabulary.correct(text), text);
+        assert_eq!(vocabulary.correct("Bump agent c."), "Bump agent-c.");
     }
 
     #[test]

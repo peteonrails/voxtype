@@ -41,6 +41,7 @@ mod overrides;
 mod record;
 mod settings;
 pub(crate) mod sigpipe;
+mod stats;
 mod status;
 mod transcribe_file;
 mod updates;

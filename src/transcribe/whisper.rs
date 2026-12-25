@@ -597,6 +597,10 @@ impl WhisperTranscriber {
         let model_path_str = model_path
             .to_str()
             .ok_or_else(|| TranscribeError::ModelNotFound("Invalid path".to_string()))?;
+        // Route whisper.cpp and ggml C logs through whisper-rs's logging hooks
+        // instead of flooding stderr/journald on every recording (#1098).
+        whisper_rs::install_logging_hooks();
+
         let ctx = {
             let _gpu = gpu_device
                 .as_deref()

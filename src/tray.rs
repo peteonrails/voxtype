@@ -162,6 +162,8 @@ pub enum TrayAction {
     /// Turn meeting mode on: `voxtype config set meeting.enabled true`,
     /// then restart the daemon.
     EnableMeetings,
+    /// Stop the voxtype daemon cleanly (#1209).
+    Quit,
 }
 
 impl TrayAction {
@@ -635,11 +637,8 @@ impl Tray for VoxtypeTray {
         String::new()
     }
     fn icon_pixmap(&self) -> Vec<ksni::Icon> {
-        let mut icon = state_icon(self.state);
-        if self.badged() {
-            upgrade_badge(&mut icon);
-        }
-        vec![icon]
+        let badged = self.badged();
+        state_icons(self.state, badged)
     }
     fn attention_icon_name(&self) -> String {
         String::new()
@@ -778,6 +777,16 @@ impl Tray for VoxtypeTray {
             MenuItem::Separator,
         ]);
         menu.extend(self.meeting_items());
+        menu.push(MenuItem::Separator);
+        menu.push(
+            StandardItem {
+                label: "Quit".into(),
+                icon_name: "application-exit-symbolic".into(),
+                activate: Box::new(|this: &mut Self| (this.actions)(TrayAction::Quit)),
+                ..Default::default()
+            }
+            .into(),
+        );
         menu
     }
     fn watcher_offline(&self, reason: ksni::OfflineReason) -> bool {
@@ -786,13 +795,86 @@ impl Tray for VoxtypeTray {
     }
 }
 
+/// Tray icon pixmap sizes published over SNI (#1227).
+///
+/// Panels draw tray icons at 16–32 px; providing pre-scaled small pixmaps
+/// alongside the 128 px master keeps thin strokes legible on high-DPI bars.
+const TRAY_ICON_SIZES: &[usize] = &[16, 22, 24, 32, 128];
+
+/// Build the full set of SNI pixmaps for `state` (with optional upgrade badge).
+fn state_icons(state: TrayState, badged: bool) -> Vec<ksni::Icon> {
+    let base = base_icon(state);
+    TRAY_ICON_SIZES
+        .iter()
+        .map(|&size| {
+            let mut icon = if size as i32 == base.width && size as i32 == base.height {
+                base.clone()
+            } else {
+                downscale_icon(base, size)
+            };
+            apply_state_badge(&mut icon, state);
+            if badged {
+                upgrade_badge(&mut icon);
+            }
+            icon
+        })
+        .collect()
+}
+
+/// Area-averaged downscale in premultiplied ARGB with a slight alpha boost
+/// so thin 2 px strokes remain legible at 16–24 px (#1227).
+fn downscale_icon(src: &ksni::Icon, target: usize) -> ksni::Icon {
+    let sw = src.width.max(1) as usize;
+    let sh = src.height.max(1) as usize;
+    let mut data = vec![0u8; target * target * 4];
+    for ty in 0..target {
+        let y0 = ty * sh / target;
+        let y1 = ((ty + 1) * sh / target).max(y0 + 1).min(sh);
+        for tx in 0..target {
+            let x0 = tx * sw / target;
+            let x1 = ((tx + 1) * sw / target).max(x0 + 1).min(sw);
+            let mut sa = 0.0f64;
+            let mut sr = 0.0f64;
+            let mut sg = 0.0f64;
+            let mut sb = 0.0f64;
+            let mut count = 0.0f64;
+            for sy in y0..y1 {
+                for sx in x0..x1 {
+                    let i = (sy * sw + sx) * 4;
+                    let a = src.data[i] as f64 / 255.0;
+                    sa += a;
+                    sr += src.data[i + 1] as f64 * a;
+                    sg += src.data[i + 2] as f64 * a;
+                    sb += src.data[i + 3] as f64 * a;
+                    count += 1.0;
+                }
+            }
+            let out_i = (ty * target + tx) * 4;
+            if sa > 0.0 && count > 0.0 {
+                let avg_a = (sa / count).clamp(0.0, 1.0);
+                // Mild gamma lift on alpha keeps thin strokes crisp at 16–24 px.
+                let boosted_a = avg_a.powf(0.75).clamp(0.0, 1.0);
+                data[out_i] = (boosted_a * 255.0).round() as u8;
+                data[out_i + 1] = (sr / sa).round().clamp(0.0, 255.0) as u8;
+                data[out_i + 2] = (sg / sa).round().clamp(0.0, 255.0) as u8;
+                data[out_i + 3] = (sb / sa).round().clamp(0.0, 255.0) as u8;
+            }
+        }
+    }
+    ksni::Icon {
+        width: target as i32,
+        height: target as i32,
+        data,
+    }
+}
+
 // Embedded fallback means a read-only home or a missing icon installer is harmless.
 // PNG pixels are converted to SNI's network-order ARGB, not native-endian RGBA.
-fn state_icon(state: TrayState) -> ksni::Icon {
+fn base_icon(state: TrayState) -> &'static ksni::Icon {
     static IDLE: OnceLock<ksni::Icon> = OnceLock::new();
     static RECORDING: OnceLock<ksni::Icon> = OnceLock::new();
     let recording = matches!(state, TrayState::Recording | TrayState::Error);
-    let icon = if recording { &RECORDING } else { &IDLE }.get_or_init(|| {
+    if recording { &RECORDING } else { &IDLE }.get_or_init(|| {
         let bytes: &[u8] = if recording {
             include_bytes!("../assets/icon-recording.png")
         } else {
@@ -816,28 +898,45 @@ fn state_icon(state: TrayState) -> ksni::Icon {
             height: info.height as i32,
             data,
         }
-    });
-    let mut icon = icon.clone();
-    // Distinct high-contrast badges also distinguish busy/error without color.
-    if matches!(state, TrayState::Transcribing | TrayState::Error) {
-        let w = icon.width as usize;
-        for y in 4..36 {
-            for x in (w - 36)..(w - 4) {
-                let i = (y * w + x) * 4;
-                let mark = if state == TrayState::Error {
-                    (x > w - 23 && x < w - 17) && !(24..=28).contains(&y)
-                } else {
-                    y == 9 || y == 30 || (x + y) % 16 < 3
-                };
-                icon.data[i..i + 4].copy_from_slice(if mark {
-                    &[255, 255, 255, 255]
-                } else {
-                    &[255, 30, 30, 30]
-                });
-            }
+    })
+}
+
+/// Distinct high-contrast badges distinguish busy/error without color, scaled
+/// proportionally to the pixmap size.
+fn apply_state_badge(icon: &mut ksni::Icon, state: TrayState) {
+    if !matches!(state, TrayState::Transcribing | TrayState::Error) {
+        return;
+    }
+    let w = icon.width.max(0) as usize;
+    let h = icon.height.max(0) as usize;
+    if w < 12 || h < 12 || icon.data.len() < w * h * 4 {
+        return;
+    }
+    let pad = (w / 32).max(1);
+    let badge = (w / 4).max(5);
+    let y0 = pad;
+    let y1 = (pad + badge).min(h);
+    let x0 = w.saturating_sub(pad + badge);
+    let x1 = w.saturating_sub(pad);
+    let bw = (x1 - x0).max(1);
+    let bh = (y1 - y0).max(1);
+    for y in y0..y1 {
+        let ry = ((y - y0) * 32) / bh;
+        for x in x0..x1 {
+            let rx = ((x - x0) * 32) / bw;
+            let i = (y * w + x) * 4;
+            let mark = if state == TrayState::Error {
+                (13..=18).contains(&rx) && !(20..=24).contains(&ry)
+            } else {
+                (4..=6).contains(&ry) || (25..=27).contains(&ry) || (rx + ry) % 16 < 3
+            };
+            icon.data[i..i + 4].copy_from_slice(if mark {
+                &[255, 255, 255, 255]
+            } else {
+                &[255, 30, 30, 30]
+            });
         }
     }
-    icon
 }
 
 /// A filled dot in the top-right corner, ringed in white so it reads on light
@@ -849,15 +948,17 @@ fn upgrade_badge(icon: &mut ksni::Icon) {
     if w < 16 || h < 16 || icon.data.len() < w * h * 4 {
         return;
     }
-    let r = (w.min(h) / 8).max(4) as i64;
-    let (cx, cy) = (w as i64 - r - 2, r + 2);
+    let r = (w.min(h) / 8).max(3) as i64;
+    let ring_w = if w <= 24 { 1 } else { 2 };
+    let pad = if w <= 24 { 1 } else { 2 };
+    let (cx, cy) = (w as i64 - r - pad, r + pad);
     for y in 0..h as i64 {
         for x in 0..w as i64 {
             let d2 = (x - cx).pow(2) + (y - cy).pow(2);
             if d2 > r * r {
                 continue;
             }
-            let ring = d2 > (r - 2).pow(2);
+            let ring = d2 > (r - ring_w).pow(2);
             let i = (y as usize * w + x as usize) * 4;
             // Network-order ARGB, as everywhere else in this file.
             icon.data[i..i + 4].copy_from_slice(if ring {
@@ -1067,6 +1168,15 @@ fn dispatch_action(action: TrayAction) {
     }
     if action == TrayAction::OpenMeetings {
         tokio::spawn(open_meetings());
+        return;
+    }
+    if action == TrayAction::Quit {
+        // Send SIGTERM to the daemon process so it runs its normal graceful
+        // shutdown and exits 0 (keeping systemd's Restart=on-failure stopped,
+        // and exiting cleanly when started manually) (#1209).
+        unsafe {
+            libc::kill(std::process::id() as libc::pid_t, libc::SIGTERM);
+        }
         return;
     }
     tokio::spawn(async move {
@@ -1287,6 +1397,9 @@ const SETTINGS_PLUGIN_TIMEOUT: Duration = Duration::from_secs(3);
 const MIGRATE_STATUS_TIMEOUT: Duration = Duration::from_secs(30);
 /// Read the offer after startup has settled, never in its way.
 const MIGRATE_STATUS_DELAY: Duration = Duration::from_secs(3);
+/// How often the history entries re-read `[history]` where the config
+/// file's directory cannot be watched.
+const HISTORY_POLL: Duration = Duration::from_secs(1);
 
 fn graphical_session() -> bool {
     ["WAYLAND_DISPLAY", "DISPLAY"]
@@ -1674,8 +1787,22 @@ impl TrayRuntime {
         let history_tx = runtime.history_tx.clone();
         let mut history_reader =
             crate::history::recorder::Recorder::new(config, config_path.clone());
+        // The entries show `[history]` from the config file, so look again
+        // when the file's directory changes rather than every second, which
+        // woke the idle daemon three times a second for nothing.
+        let history_dir = config_path
+            .clone()
+            .or_else(crate::config::Config::resolve_existing_path)
+            .and_then(|path| std::fs::canonicalize(path).ok())
+            .and_then(|path| path.parent().map(std::path::Path::to_path_buf));
         runtime.history_refresh = Some(tokio::spawn(async move {
+            use crate::trigger_watch::TriggerWatch;
+            let mut changes = match history_dir {
+                Some(dir) => TriggerWatch::watch_or_poll(&dir, HISTORY_POLL),
+                None => TriggerWatch::polling(HISTORY_POLL),
+            };
             loop {
+                changes.changed().await;
                 let refreshed = tokio::task::spawn_blocking(move || {
                     let menu = HistoryMenu::from(history_reader.refresh());
                     (history_reader, menu)
@@ -1693,7 +1820,6 @@ impl TrayRuntime {
                         true
                     }
                 });
-                tokio::time::sleep(Duration::from_secs(1)).await;
             }
         }));
         let initial = runtime.upgrade_tx.clone();
@@ -3129,5 +3255,29 @@ mod tests {
             TrayAction::PauseHistory.cli_args(),
             Some(["history", "pause", "--json"].as_slice())
         );
+    }
+
+    #[test]
+    fn tray_publishes_small_and_large_icon_pixmaps() {
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let tray = tray_with(UpgradeMenu::default(), log);
+        let sizes: Vec<(i32, i32)> = tray
+            .icon_pixmap()
+            .into_iter()
+            .map(|i| (i.width, i.height))
+            .collect();
+        assert_eq!(
+            sizes,
+            vec![(16, 16), (22, 22), (24, 24), (32, 32), (128, 128)]
+        );
+    }
+
+    #[test]
+    fn tray_menu_exposes_quit_action() {
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let mut tray = tray_with(UpgradeMenu::default(), log.clone());
+        click(&mut tray, "Quit");
+        assert_eq!(*log.lock().unwrap(), vec![TrayAction::Quit]);
+        assert_eq!(TrayAction::Quit.cli_args(), None);
     }
 }

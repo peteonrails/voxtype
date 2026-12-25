@@ -1,12 +1,13 @@
 //! The live detection loop: watch PipeWire and Hyprland, feed the
 //! [`Detector`], show prompts and start meetings when the user says so.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
-use tokio::io::AsyncBufReadExt;
+use serde_json::Value;
+use tokio::io::AsyncReadExt;
 use tokio::sync::mpsc;
 
 use super::notify::{self, Notice, Notifier, Response};
@@ -418,8 +419,9 @@ pub async fn snapshot() -> anyhow::Result<Snapshot> {
 }
 
 /// A signal on every PipeWire graph change, from `pw-dump --monitor`. Its
-/// output is only used as a wake-up; each change is then read with a fresh
-/// `pw-dump`, so we never depend on the incremental format.
+/// output is only used to tell a change apart from our own `pw-dump` coming
+/// and going (see [`MonitorChanges`]); each change is then read with a fresh
+/// `pw-dump`, so only the update framing and client objects are relied on.
 fn watch_pipewire() -> Option<mpsc::Receiver<()>> {
     let mut child = tokio::process::Command::new("pw-dump")
         .arg("--monitor")
@@ -434,16 +436,153 @@ fn watch_pipewire() -> Option<mpsc::Receiver<()>> {
     let (tx, rx) = mpsc::channel(1);
     tokio::spawn(async move {
         let _child = child;
-        let mut lines = tokio::io::BufReader::new(stdout).lines();
-        while let Ok(Some(_)) = lines.next_line().await {
-            // A full channel already means "changed"; drop the rest.
-            let _ = tx.try_send(());
-            if tx.is_closed() {
-                break;
-            }
-        }
+        forward_changes(stdout, tx, WATCH_COALESCE).await;
     });
     Some(rx)
+}
+
+/// How long the monitor's output is left to pile up after each read.
+/// `pw-dump` writes its JSON a line at a time, and an idle desktop's graph
+/// can change several times a second (clients connecting, links pausing), so
+/// reading each line as it came woke the daemon hundreds of times a second.
+/// The loop waits [`SETTLE`] after a change anyway, so this delays nothing.
+const WATCH_COALESCE: Duration = Duration::from_millis(250);
+
+/// Signal `tx` whenever `output` reports a change that can matter, until it
+/// ends, fails or `tx` closes. Each read takes all that is waiting and is
+/// followed by a `coalesce` pause, so a burst of writes costs one wake-up,
+/// not one per write. Returns the number of reads, for the tests.
+async fn forward_changes<R>(mut output: R, tx: mpsc::Sender<()>, coalesce: Duration) -> usize
+where
+    R: tokio::io::AsyncRead + Unpin,
+{
+    let mut buf = vec![0u8; 64 * 1024];
+    let mut changes = MonitorChanges::default();
+    let mut reads = 0;
+    loop {
+        let n = match output.read(&mut buf).await {
+            Ok(0) | Err(_) => return reads,
+            Ok(n) => n,
+        };
+        reads += 1;
+        if changes.feed(&buf[..n]) {
+            // A full channel already means "changed"; drop the rest.
+            let _ = tx.try_send(());
+        }
+        if tx.is_closed() {
+            return reads;
+        }
+        tokio::time::sleep(coalesce).await;
+    }
+}
+
+/// Splits `pw-dump --monitor` output into its updates and tells which of them
+/// can change what detection sees.
+///
+/// Detection reads microphone streams (`Stream/Input/Audio` nodes), and the
+/// client behind each one for the names a stream itself lacks. Any other
+/// client coming, going or changing its props cannot change that, yet every
+/// such update used to count as a change, and that made loops. Each read of
+/// the graph is a fresh `pw-dump`, which connects as a client, which counted
+/// as a change, which scheduled the next read [`MIN_DUMP_GAP`] later; and a
+/// program that runs `pactl` whenever a client connects joined in. An idle
+/// daemon re-read the whole graph every two seconds for as long as it ran.
+///
+/// So updates to clients that own no microphone stream are dropped. Every
+/// other update counts, as before, including output that does not parse.
+#[derive(Default)]
+struct MonitorChanges {
+    /// Output after the last complete update.
+    pending: Vec<u8>,
+    /// Ids of the clients seen.
+    clients: HashSet<u64>,
+    /// The microphone streams seen, with the client each belongs to.
+    streams: HashMap<u64, Option<u64>>,
+}
+
+/// Each update is a JSON array whose closing bracket is alone on its line.
+const UPDATE_END: &[u8] = b"\n]\n";
+/// Output this long without an update ending is not the format we know.
+const MAX_PENDING: usize = 8 * 1024 * 1024;
+
+impl MonitorChanges {
+    /// Take more output; true if a complete update in it can matter.
+    fn feed(&mut self, bytes: &[u8]) -> bool {
+        self.pending.extend_from_slice(bytes);
+        let mut changed = false;
+        while let Some(end) = find(&self.pending, UPDATE_END) {
+            let update: Vec<u8> = self.pending.drain(..end + UPDATE_END.len()).collect();
+            changed |= self.matters(&update);
+        }
+        if self.pending.len() > MAX_PENDING {
+            self.pending.clear();
+            changed = true;
+        }
+        changed
+    }
+
+    fn matters(&mut self, update: &[u8]) -> bool {
+        let Ok(objects) = serde_json::from_slice::<Vec<Value>>(update) else {
+            return true;
+        };
+        // Streams first, so a client that arrives with its stream counts.
+        for object in &objects {
+            self.learn_stream(object);
+        }
+        let mut matters = false;
+        for object in &objects {
+            matters |= self.object_matters(object);
+        }
+        matters
+    }
+
+    fn learn_stream(&mut self, object: &Value) {
+        let Some(id) = object.get("id").and_then(Value::as_u64) else {
+            return;
+        };
+        let Some(props) = object.get("info").and_then(|i| i.get("props")) else {
+            return;
+        };
+        if object.get("type").and_then(Value::as_str) == Some("PipeWire:Interface:Node")
+            && props.get("media.class").and_then(Value::as_str) == Some("Stream/Input/Audio")
+        {
+            let client = props.get("client.id").and_then(Value::as_u64);
+            self.streams.insert(id, client);
+        }
+    }
+
+    fn object_matters(&mut self, object: &Value) -> bool {
+        let Some(id) = object.get("id").and_then(Value::as_u64) else {
+            return true;
+        };
+        match object.get("info") {
+            // A removal.
+            None | Some(Value::Null) => {
+                if self.clients.remove(&id) {
+                    self.owns_stream(id)
+                } else {
+                    self.streams.remove(&id);
+                    true
+                }
+            }
+            Some(_)
+                if object.get("type").and_then(Value::as_str)
+                    == Some("PipeWire:Interface:Client") =>
+            {
+                self.clients.insert(id);
+                self.owns_stream(id)
+            }
+            Some(_) => true,
+        }
+    }
+
+    fn owns_stream(&self, client: u64) -> bool {
+        self.streams.values().any(|owner| *owner == Some(client))
+    }
+}
+
+fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    haystack.windows(needle.len()).position(|w| w == needle)
 }
 
 /// How the loop reports and acts.
@@ -793,6 +932,171 @@ mod tests {
             },
             FakeControl(log.clone()),
         )
+    }
+
+    /// One `pw-dump --monitor` update, formatted as pw-dump prints it.
+    fn update(objects: serde_json::Value) -> String {
+        format!("{}\n", serde_json::to_string_pretty(&objects).unwrap())
+    }
+
+    fn client(id: u64, app: &str) -> serde_json::Value {
+        serde_json::json!({
+            "id": id,
+            "type": "PipeWire:Interface:Client",
+            "info": { "change-mask": ["props"], "props": { "application.name": app } }
+        })
+    }
+
+    fn removed(id: u64) -> serde_json::Value {
+        serde_json::json!({ "id": id, "info": null })
+    }
+
+    fn mic_stream(id: u64, client: u64) -> serde_json::Value {
+        serde_json::json!({
+            "id": id,
+            "type": "PipeWire:Interface:Node",
+            "info": { "props": { "media.class": "Stream/Input/Audio", "client.id": client } }
+        })
+    }
+
+    fn feed(changes: &mut MonitorChanges, objects: serde_json::Value) -> bool {
+        changes.feed(update(objects).as_bytes())
+    }
+
+    #[test]
+    fn clients_without_a_mic_stream_are_not_changes() {
+        let mut changes = MonitorChanges::default();
+        // Our own pw-dump reading the graph: it connects, sets props, leaves.
+        assert!(!feed(
+            &mut changes,
+            serde_json::json!([client(140, "pw-dump")])
+        ));
+        assert!(!feed(
+            &mut changes,
+            serde_json::json!([client(140, "pw-dump")])
+        ));
+        assert!(!feed(&mut changes, serde_json::json!([removed(140)])));
+        // Another program's pactl doing the same.
+        assert!(!feed(
+            &mut changes,
+            serde_json::json!([client(141, "pactl")])
+        ));
+        assert!(!feed(&mut changes, serde_json::json!([removed(141)])));
+    }
+
+    #[test]
+    fn mic_streams_and_their_clients_are_changes() {
+        let mut changes = MonitorChanges::default();
+        assert!(!feed(
+            &mut changes,
+            serde_json::json!([client(150, "ZOOM VoiceEngine")])
+        ));
+        // The client opens the mic.
+        assert!(feed(
+            &mut changes,
+            serde_json::json!([mic_stream(151, 150)])
+        ));
+        // Its props now name the stream.
+        assert!(feed(
+            &mut changes,
+            serde_json::json!([client(150, "ZOOM VoiceEngine")])
+        ));
+        // The stream closes.
+        assert!(feed(&mut changes, serde_json::json!([removed(151)])));
+        // Without a stream the client no longer counts...
+        assert!(!feed(
+            &mut changes,
+            serde_json::json!([client(150, "ZOOM VoiceEngine")])
+        ));
+        // ...and a client arriving together with its stream does.
+        assert!(feed(
+            &mut changes,
+            serde_json::json!([client(152, "Firefox"), mic_stream(153, 152)])
+        ));
+    }
+
+    #[test]
+    fn other_monitor_updates_are_still_changes() {
+        let mut changes = MonitorChanges::default();
+        let port = serde_json::json!({ "id": 160, "type": "PipeWire:Interface:Port", "info": {} });
+        assert!(feed(&mut changes, serde_json::json!([port])));
+        // The removal of something not known as a client.
+        assert!(feed(&mut changes, serde_json::json!([removed(160)])));
+        // Output that cannot be read.
+        assert!(changes.feed(b"[\n  { not json\n]\n"));
+    }
+
+    #[test]
+    fn a_monitor_update_counts_once_it_is_complete() {
+        let mut changes = MonitorChanges::default();
+        let text = update(serde_json::json!([mic_stream(170, 171)]));
+        let (head, tail) = text.split_at(text.len() / 2);
+        assert!(!changes.feed(head.as_bytes()));
+        assert!(changes.feed(tail.as_bytes()));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn pipewire_watch_reads_a_burst_of_lines_once() {
+        use tokio::io::AsyncWriteExt;
+
+        let (mut monitor, output) = tokio::io::duplex(64 * 1024);
+        let (tx, mut rx) = mpsc::channel(1);
+        let watch = tokio::spawn(forward_changes(output, tx, WATCH_COALESCE));
+        // pw-dump writes an update a line at a time, a millisecond apart.
+        let streams: Vec<_> = (0..20).map(|id| mic_stream(id, 999)).collect();
+        let text = update(serde_json::Value::Array(streams));
+        let lines = text.split_inclusive('\n').count();
+        for line in text.split_inclusive('\n') {
+            monitor.write_all(line.as_bytes()).await.unwrap();
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        drop(monitor);
+        let reads = watch.await.unwrap();
+        assert!(
+            reads <= 2,
+            "{} reads for one update of {} lines",
+            reads,
+            lines
+        );
+        assert!(rx.try_recv().is_ok(), "the update was signalled");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn pipewire_watch_ignores_its_own_pw_dump_runs() {
+        use tokio::io::AsyncWriteExt;
+
+        let (mut monitor, output) = tokio::io::duplex(64 * 1024);
+        let (tx, mut rx) = mpsc::channel(1);
+        let watch = tokio::spawn(forward_changes(output, tx, WATCH_COALESCE));
+        // What the monitor reports while detection reads the graph: the
+        // fresh pw-dump connects, sets its props and leaves, and a program
+        // that runs pactl whenever a client connects answers it.
+        for objects in [
+            serde_json::json!([client(160, "pw-dump")]),
+            serde_json::json!([client(160, "pw-dump")]),
+            serde_json::json!([removed(160)]),
+            serde_json::json!([client(161, "pactl")]),
+            serde_json::json!([removed(161)]),
+        ] {
+            monitor.write_all(update(objects).as_bytes()).await.unwrap();
+            tokio::time::sleep(MIN_DUMP_GAP).await;
+        }
+        drop(monitor);
+        watch.await.unwrap();
+        assert!(
+            rx.try_recv().is_err(),
+            "reading the graph must not count as a change"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn pipewire_watch_ends_when_the_monitor_exits() {
+        let (monitor, output) = tokio::io::duplex(1024);
+        let (tx, mut rx) = mpsc::channel(1);
+        drop(monitor);
+        assert_eq!(forward_changes(output, tx, WATCH_COALESCE).await, 0);
+        // The sender is gone, so the loop falls back to polling.
+        assert!(rx.recv().await.is_none());
     }
 
     #[tokio::test]

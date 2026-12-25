@@ -169,4 +169,19 @@ QtObject {
         onLoadFailed: root.outcome = null
         onFileChanged: reload()
     }
+
+    // Slow polling safety net so the OSD keeps following daemon state even
+    // when fs.inotify.max_user_watches is exhausted and FileView's inotify
+    // watch silently fails (#1139).
+    property Timer _pollFallback: Timer {
+        interval: 500
+        running: true
+        repeat: true
+        onTriggered: {
+            root._fileView.reload();
+            root._osdSuppressedView.reload();
+            root._sessionView.reload();
+            root._outcomeView.reload();
+        }
+    }
 }

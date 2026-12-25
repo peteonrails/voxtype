@@ -555,10 +555,11 @@ pub struct Cpu {
     pub avx512: bool,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Default, Serialize)]
 pub struct Gpus {
     pub nvidia: bool,
     pub amd: bool,
+    pub intel: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -639,7 +640,7 @@ fn recommend_whisper(cpu: &Cpu, gpus: &Gpus, baseline_installed: bool) -> (Varia
     use super::gpu::{pick_cpu_backend, Backend};
     use super::vulkan_check::{blocker, Storage16, VulkanFacts};
 
-    let has_gpu = gpus.nvidia || gpus.amd;
+    let has_gpu = gpus.nvidia || gpus.amd || gpus.intel;
     // 16-bit storage needs vulkaninfo, which `info variants` does not run;
     // Unknown never blocks, so only the AVX2 floor can rule Vulkan out here.
     let vulkan_runs = blocker(&VulkanFacts {
@@ -739,6 +740,7 @@ pub fn detect_gpus() -> Gpus {
     Gpus {
         nvidia: detect_nvidia_gpu(),
         amd: detect_amd_gpu(),
+        intel: detect_intel_gpu(),
     }
 }
 
@@ -772,6 +774,37 @@ fn detect_amd_gpu() -> bool {
                     let vendor_path = format!("/sys/class/drm/card{}/device/vendor", card_num);
                     if let Ok(vendor) = fs::read_to_string(&vendor_path) {
                         if vendor.trim() == "0x1002" {
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
+fn detect_intel_gpu() -> bool {
+    if let Ok(output) = Command::new("lspci").output() {
+        if output.status.success() {
+            let s = String::from_utf8_lossy(&output.stdout).to_lowercase();
+            for line in s.lines() {
+                if (line.contains("vga") || line.contains("display") || line.contains("3d"))
+                    && line.contains("intel")
+                {
+                    return true;
+                }
+            }
+        }
+    }
+    if let Ok(entries) = fs::read_dir("/dev/dri") {
+        for entry in entries.flatten() {
+            if let Some(name) = entry.file_name().to_str() {
+                if let Some(num) = name.strip_prefix("renderD") {
+                    let card_num = num.parse::<i32>().unwrap_or(128) - 128;
+                    let vendor_path = format!("/sys/class/drm/card{}/device/vendor", card_num);
+                    if let Ok(vendor) = fs::read_to_string(&vendor_path) {
+                        if vendor.trim() == "0x8086" {
                             return true;
                         }
                     }
@@ -986,6 +1019,32 @@ pub fn compiled_features() -> Vec<&'static str> {
         f.push("osd-gtk4");
     }
     f
+}
+
+/// Lightweight binary/daemon snapshot for `voxtype status --extended`.
+///
+/// Unlike [`inventory`], this never calls `detect_gpus()` (`nvidia-smi` /
+/// `lspci`), so periodic status polling on hybrid laptops does not wake a
+/// runtime-suspended discrete GPU (#748).
+#[derive(Debug, Clone)]
+pub struct StatusBinaryInfo {
+    pub binary_path: PathBuf,
+    pub active_variant: Option<Variant>,
+    pub daemon_pid: Option<i32>,
+    pub running_variant: Option<Variant>,
+}
+
+pub fn status_binary_info() -> StatusBinaryInfo {
+    let binary_path = current_binary_path();
+    let active_variant = active_variant();
+    let daemon_pid = crate::daemon_status::read_pid_if_alive();
+    let running_variant = daemon_pid.and_then(running_variant);
+    StatusBinaryInfo {
+        binary_path,
+        active_variant,
+        daemon_pid,
+        running_variant,
+    }
 }
 
 pub fn inventory() -> Inventory {
@@ -1211,16 +1270,13 @@ mod tests {
     fn gpu_gating() {
         let nvidia_only = Gpus {
             nvidia: true,
-            amd: false,
+            ..Default::default()
         };
         assert!(variant_gpu_available(Variant::OnnxCuda, &nvidia_only));
         assert!(!variant_gpu_available(Variant::OnnxMigraphx, &nvidia_only));
         assert!(variant_gpu_available(Variant::WhisperVulkan, &nvidia_only));
 
-        let none = Gpus {
-            nvidia: false,
-            amd: false,
-        };
+        let none = Gpus::default();
         assert!(!variant_gpu_available(Variant::OnnxCuda, &none));
         assert!(!variant_gpu_available(Variant::OnnxMigraphx, &none));
         assert!(variant_gpu_available(Variant::WhisperAvx2, &none));
@@ -1250,10 +1306,7 @@ mod tests {
                 avx2: true,
                 avx512: false,
             },
-            &Gpus {
-                nvidia: false,
-                amd: false,
-            },
+            &Gpus::default(),
             true,
         );
         assert_eq!(r.whisper, Variant::WhisperAvx2);
@@ -1266,10 +1319,7 @@ mod tests {
                 avx2: true,
                 avx512: true,
             },
-            &Gpus {
-                nvidia: false,
-                amd: false,
-            },
+            &Gpus::default(),
             true,
         );
         assert_eq!(r.whisper, Variant::WhisperAvx512);
@@ -1283,7 +1333,7 @@ mod tests {
             },
             &Gpus {
                 nvidia: true,
-                amd: false,
+                ..Default::default()
             },
             true,
         );
@@ -1298,7 +1348,7 @@ mod tests {
             },
             &Gpus {
                 nvidia: true,
-                amd: false,
+                ..Default::default()
             },
             true,
         );
@@ -1312,13 +1362,28 @@ mod tests {
                 avx512: true,
             },
             &Gpus {
-                nvidia: false,
                 amd: true,
+                ..Default::default()
             },
             true,
         );
         assert_eq!(r.whisper, Variant::WhisperVulkan);
         assert_eq!(r.onnx, Some(Variant::OnnxAvx512));
+
+        // Intel GPU + AVX2 → Vulkan for Whisper (#744).
+        let r = recommend(
+            &Cpu {
+                avx2: true,
+                avx512: false,
+            },
+            &Gpus {
+                intel: true,
+                ..Default::default()
+            },
+            true,
+        );
+        assert_eq!(r.whisper, Variant::WhisperVulkan);
+        assert_eq!(r.onnx, Some(Variant::OnnxAvx2));
     }
 
     #[cfg(target_arch = "x86_64")]
@@ -1334,10 +1399,7 @@ mod tests {
     #[test]
     #[cfg(target_arch = "x86_64")]
     fn no_avx2_recommends_baseline_without_a_gpu() {
-        let none = Gpus {
-            nvidia: false,
-            amd: false,
-        };
+        let none = Gpus::default();
         let r = recommend(&no_avx2(), &none, true);
         assert_eq!(r.whisper, Variant::WhisperBaseline);
         assert_eq!(r.primary, Variant::WhisperBaseline);
@@ -1362,11 +1424,15 @@ mod tests {
         for gpus in [
             Gpus {
                 nvidia: true,
-                amd: false,
+                ..Default::default()
             },
             Gpus {
-                nvidia: false,
                 amd: true,
+                ..Default::default()
+            },
+            Gpus {
+                intel: true,
+                ..Default::default()
             },
         ] {
             for baseline_installed in [true, false] {
@@ -1398,7 +1464,10 @@ mod tests {
         for avx512 in [false, true] {
             for nvidia in [false, true] {
                 let cpu = Cpu { avx2: true, avx512 };
-                let gpus = Gpus { nvidia, amd: false };
+                let gpus = Gpus {
+                    nvidia,
+                    ..Default::default()
+                };
                 let a = recommend(&cpu, &gpus, true);
                 let b = recommend(&cpu, &gpus, false);
                 assert_eq!(a.whisper, b.whisper);

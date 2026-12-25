@@ -48,9 +48,9 @@
 //! the runtime JSON — which Quickshell's `FileView` reloads. The launcher
 //! can't run the watcher on a thread because `exec` replaces the process,
 //! so the follower's lifetime is tied to `qs` through a pipe instead: `qs`
-//! inherits the write end across exec, and the follower exits on EOF (i.e.
-//! when `qs` exits). Every failure on this path logs and degrades to the
-//! old restart-to-retheme behavior; it never blocks the OSD launch.
+//! inherits the write end across exec. In supervised mode on Linux the
+//! follower also exits with its parent, even if another process holds the
+//! pipe open. A failed watch is retried without blocking the OSD launch.
 //!
 //! Exit codes:
 //! - 2: Quickshell (`qs` or `quickshell`) not found on PATH.
@@ -59,7 +59,6 @@
 
 use std::env;
 use std::fs;
-use std::io::Read;
 use std::os::fd::FromRawFd;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -163,7 +162,12 @@ fn main() -> ExitCode {
         }
     };
 
-    spawn_theme_follower(&runtime_style, cli_style.as_deref(), config_path.as_deref());
+    spawn_theme_follower(
+        &runtime_style,
+        cli_style.as_deref(),
+        config_path.as_deref(),
+        daemonize,
+    );
 
     let mut cmd = Command::new(&qs_bin);
     if daemonize {
@@ -227,6 +231,7 @@ fn spawn_theme_follower(
     runtime_style: &RuntimeOsdStyle,
     cli_style: Option<&str>,
     config_path: Option<&Path>,
+    daemonize: bool,
 ) {
     if runtime_style.palette != OsdPaletteSource::Omarchy {
         return;
@@ -268,11 +273,36 @@ fn spawn_theme_follower(
     // SAFETY: read_fd is a fresh pipe fd owned by nothing else; Stdio takes
     // ownership and closes it in this process after the spawn.
     cmd.stdin(unsafe { Stdio::from_raw_fd(read_fd) });
-    cmd.stdout(Stdio::null());
+    // Keep watcher diagnostics in the service log, but don't hold a
+    // detached caller's stdout open after the launch command returns.
+    if daemonize {
+        cmd.stdout(Stdio::null());
+    }
+
+    // An audio bridge spawned by qs can inherit the writer and outlive qs.
+    // Only foreground qs keeps the launcher's PID. With qs -d its initial
+    // exit is expected, and the lifetime pipe must survive the fork.
+    #[cfg(target_os = "linux")]
+    if !daemonize {
+        use nix::sys::{prctl, signal::Signal};
+        use nix::unistd::{getpid, getppid};
+
+        let parent = getpid();
+        // SAFETY: only system calls and allocation-free errors between fork and exec.
+        unsafe {
+            cmd.pre_exec(move || {
+                prctl::set_pdeathsig(Signal::SIGTERM)?;
+                // The parent might have died between fork and prctl.
+                if getppid() != parent {
+                    return Err(std::io::Error::from_raw_os_error(libc::ESRCH));
+                }
+                Ok(())
+            });
+        }
+    }
     match cmd.spawn() {
         Ok(child) => {
-            // Clear CLOEXEC so qs inherits the write end across exec; the
-            // follower sees EOF (and exits) when qs closes it by exiting.
+            // Let qs inherit the writer. EOF signals the last copy has closed.
             unsafe { libc::fcntl(write_fd, libc::F_SETFD, 0) };
             tracing::info!(pid = child.id(), "started Omarchy theme follower");
         }
@@ -285,11 +315,10 @@ fn spawn_theme_follower(
 
 /// Run as the theme follower (internal `--theme-follow` mode): watch the
 /// Omarchy theme, re-resolve the style on each change, and rewrite the
-/// runtime JSON when the result differs. Exits when stdin hits EOF, which
-/// happens when the qs process holding our pipe's write end goes away.
+/// runtime JSON when the result differs. The stdin pipe carries no data.
 fn run_theme_follow(cli_style: Option<String>, config_path: Option<PathBuf>) -> ExitCode {
     // Detach from the launcher's session: a hotkey terminal closing must
-    // not HUP us. Lifetime comes solely from the stdin pipe.
+    // not HUP us.
     unsafe { libc::setsid() };
 
     let env_style = env::var("VOXTYPE_OSD_STYLE").ok();
@@ -309,11 +338,15 @@ fn run_theme_follow(cli_style: Option<String>, config_path: Option<PathBuf>) -> 
         }
     };
 
+    if initial.palette != OsdPaletteSource::Omarchy {
+        return ExitCode::SUCCESS;
+    }
+
     let path = style::runtime_style_path();
     let last_json = Arc::new(Mutex::new(fs::read_to_string(&path).unwrap_or_default()));
 
     let osd = config.osd.clone();
-    let handle = {
+    let watch = || {
         let (osd, style_override, path, last_json) = (
             osd.clone(),
             style_override.clone(),
@@ -324,23 +357,29 @@ fn run_theme_follow(cli_style: Option<String>, config_path: Option<PathBuf>) -> 
             refresh_style(&osd, style_override.as_deref(), &path, &last_json);
         })
     };
-    let Some(_handle) = handle else {
-        tracing::debug!("theme follower: nothing to watch; exiting");
-        return ExitCode::SUCCESS;
+
+    let mut retry_ms = 1000;
+    let mut watcher = None;
+    let mut lifetime = libc::pollfd {
+        fd: libc::STDIN_FILENO,
+        events: libc::POLLIN,
+        revents: 0,
     };
-
-    // Catch a theme switch that slipped in between the launcher's initial
-    // write and our watches being established.
-    refresh_style(&osd, style_override.as_deref(), &path, &last_json);
-
-    let mut buf = [0u8; 64];
-    let mut stdin = std::io::stdin().lock();
     loop {
-        match stdin.read(&mut buf) {
-            Ok(0) => break,
-            Ok(_) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
-            Err(_) => break,
+        if watcher.is_none() {
+            watcher = watch();
+            // Catch changes missed before startup or while watches were exhausted.
+            refresh_style(&osd, style_override.as_deref(), &path, &last_json);
+        }
+
+        // Wait for the lifetime pipe to close. Retry a failed watch with
+        // backoff instead of exiting and leaving qs with a dead helper.
+        let timeout = if watcher.is_some() { -1 } else { retry_ms };
+        // SAFETY: lifetime is one valid, writable pollfd.
+        match unsafe { libc::poll(&mut lifetime, 1, timeout) } {
+            0 => retry_ms = (retry_ms * 2).min(30_000),
+            -1 if std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted => {}
+            _ => break,
         }
     }
     tracing::debug!("theme follower: qs exited; shutting down");

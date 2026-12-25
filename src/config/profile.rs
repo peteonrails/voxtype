@@ -77,6 +77,13 @@ pub struct PostProcessConfig {
     /// prompt that keeps the wording and only fixes errors.
     #[serde(default)]
     pub prompt: Option<String>,
+
+    /// Reasoning effort sent to the "openai" backend as `reasoning_effort`
+    /// (for example "none", "minimal" or "low"). Unset sends nothing, so the
+    /// server's default applies. Reasoning models think before answering by
+    /// default, which can add a second or more to every dictation.
+    #[serde(default)]
+    pub reasoning_effort: Option<String>,
 }
 
 fn default_post_process_backend() -> String {
@@ -123,6 +130,7 @@ impl Default for PostProcessConfig {
             url: None,
             api_key_file: None,
             prompt: None,
+            reasoning_effort: None,
         }
     }
 }

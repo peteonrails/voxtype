@@ -40,6 +40,10 @@ pub trait HotkeyListener: Send {
 
     /// Stop listening
     fn stop(&mut self) -> Result<()>;
+
+    /// Tell the listener whether a recording is running, however it was
+    /// started or stopped
+    fn set_recording(&self, _recording: bool) {}
 }
 
 /// rdev-based hotkey listener for macOS

@@ -609,8 +609,8 @@ fn print_variants_text(inv: &setup::binary::Inventory, config: &Config) {
         inv.cpu.avx2, inv.cpu.avx512
     );
     println!(
-        "  GPU:           NVIDIA={}, AMD={}",
-        inv.gpus.nvidia, inv.gpus.amd
+        "  GPU:           NVIDIA={}, AMD={}, Intel={}",
+        inv.gpus.nvidia, inv.gpus.amd, inv.gpus.intel
     );
 
     println!();

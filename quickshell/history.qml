@@ -108,7 +108,12 @@ ShellRoot {
     }
   }
 
-  Component.onCompleted: root.openFor(Quickshell.env("VOXTYPE_HISTORY_CONFIG") || "")
+  Component.onCompleted: {
+    // The history window stays resident after it closes, and package
+    // upgrades replace QML files in place. Reload only on restart.
+    Quickshell.watchFiles = false;
+    root.openFor(Quickshell.env("VOXTYPE_HISTORY_CONFIG") || "");
+  }
   IpcHandler {
     target: "history"
     function open(): string { return root.openFor("") }

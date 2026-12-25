@@ -132,6 +132,12 @@ pub(crate) fn apply_cli_overrides(config: &mut config::Config, cli: &Cli) -> Opt
     {
         config.output.streaming_commit = commit;
     }
+    if let Some(path) = &cli.streaming_preview_file {
+        config.output.streaming_preview_file = Some(path.clone());
+    }
+    if let Some(enabled) = cli.streaming_final_pass {
+        config.output.streaming_final_pass = enabled;
+    }
 
     let history = config::HistoryOverrides {
         enabled: cli.history,
@@ -370,6 +376,22 @@ pub(crate) fn apply_cli_overrides(config: &mut config::Config, cli: &Cli) -> Opt
     }
     if cli.remote_fallback {
         config.whisper.remote_fallback = true;
+    }
+    if let Some(ref format) = cli.remote_audio_format {
+        config.whisper.remote_audio_format = match format.to_lowercase().as_str() {
+            "wav" => config::RemoteAudioFormat::Wav,
+            "opus" => config::RemoteAudioFormat::Opus,
+            _ => {
+                eprintln!(
+                    "Error: Invalid remote audio format '{}'. Valid options: wav, opus",
+                    format
+                );
+                std::process::exit(1);
+            }
+        };
+    }
+    if let Some(kbps) = cli.remote_opus_bitrate_kbps {
+        config.whisper.remote_opus_bitrate_kbps = kbps.clamp(6, 300);
     }
 
     // Soniox overrides
@@ -746,7 +768,8 @@ fn apply_llm_overrides(config: &mut config::Config, cli: &Cli) {
         || cli.post_process_model.is_some()
         || cli.post_process_url.is_some()
         || cli.post_process_api_key_file.is_some()
-        || cli.post_process_prompt.is_some();
+        || cli.post_process_prompt.is_some()
+        || cli.post_process_reasoning_effort.is_some();
     if any_post_process {
         let pp = config
             .output
@@ -766,6 +789,9 @@ fn apply_llm_overrides(config: &mut config::Config, cli: &Cli) {
         }
         if let Some(prompt) = &cli.post_process_prompt {
             pp.prompt = Some(prompt.clone());
+        }
+        if let Some(effort) = &cli.post_process_reasoning_effort {
+            pp.reasoning_effort = Some(effort.clone());
         }
     }
     let summary = &mut config.meeting.summary;
@@ -1156,5 +1182,37 @@ mod dictation_flag_tests {
         config.whisper.remote_send_auto_language = true;
         apply_cli_overrides(&mut config, &cli);
         assert!(!config.whisper.remote_send_auto_language);
+    }
+
+    #[test]
+    fn remote_upload_flags_override_the_whisper_config() {
+        let cli = Cli::parse_from([
+            "voxtype",
+            "--remote-audio-format",
+            "opus",
+            "--remote-opus-bitrate-kbps",
+            "24",
+        ]);
+        let mut config = config::Config::default();
+        apply_cli_overrides(&mut config, &cli);
+        assert_eq!(
+            config.whisper.remote_audio_format,
+            config::RemoteAudioFormat::Opus
+        );
+        assert_eq!(config.whisper.remote_opus_bitrate_kbps, 24);
+    }
+
+    #[test]
+    fn absent_remote_upload_flags_leave_the_config_alone() {
+        let cli = Cli::parse_from(["voxtype"]);
+        let mut config = config::Config::default();
+        config.whisper.remote_audio_format = config::RemoteAudioFormat::Opus;
+        config.whisper.remote_opus_bitrate_kbps = 48;
+        apply_cli_overrides(&mut config, &cli);
+        assert_eq!(
+            config.whisper.remote_audio_format,
+            config::RemoteAudioFormat::Opus
+        );
+        assert_eq!(config.whisper.remote_opus_bitrate_kbps, 48);
     }
 }

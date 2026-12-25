@@ -88,11 +88,11 @@ For the GTK4 OSD frontend, additionally install `gtk4` + `gtk4-layer-shell`.
 Pick your distro from the list below. The fastest path on each:
 
 - **Arch:** `paru -S voxtype-bin`
-- **Debian/Ubuntu:** `sudo apt install ./voxtype_1.4.0-1_amd64.deb`
-- **Fedora:** `sudo dnf install ./voxtype-1.4.0-1.x86_64.rpm`
+- **Debian/Ubuntu:** `sudo apt install ./voxtype_1.4.1-1_amd64.deb`
+- **Fedora:** `sudo dnf install ./voxtype-1.4.1-1.x86_64.rpm`
 - **macOS:** `brew install --cask peteonrails/voxtype/voxtype`
-- **NixOS:** `nix profile install github:peteonrails/voxtype/v1.4.0#vulkan`
-- **Snapdragon X / ARM64 Linux:** `voxtype-1.4.0-linux-aarch64-cpu` from [GitHub Releases](https://github.com/peteonrails/voxtype/releases/tag/v1.4.0) (built-in NEON `FEAT_DotProd` + `FEAT_I8MM` acceleration out of the box)
+- **NixOS:** `nix profile install github:peteonrails/voxtype/v1.4.1#vulkan`
+- **Snapdragon X / ARM64 Linux:** `voxtype-1.4.1-linux-aarch64-cpu` from [GitHub Releases](https://github.com/peteonrails/voxtype/releases/tag/v1.4.1) (built-in NEON `FEAT_DotProd` + `FEAT_I8MM` acceleration out of the box)
 - **AppImage:** not currently published; see [available alternatives](#appimage).
 
 After install, see [Post-Install Setup](#post-install-setup) for the model download, hotkey, and systemd-service steps.
@@ -194,8 +194,8 @@ tuning, and rebuild instructions.
 Requires Ubuntu 24.04+ or Debian Trixie+ (glibc 2.39+). Older versions: [build from source](#build-from-source).
 
 ```bash
-wget https://github.com/peteonrails/voxtype/releases/download/v1.4.0/voxtype_1.4.0-1_amd64.deb
-sudo apt install ./voxtype_1.4.0-1_amd64.deb
+wget https://github.com/peteonrails/voxtype/releases/download/v1.4.1/voxtype_1.4.1-1_amd64.deb
+sudo apt install ./voxtype_1.4.1-1_amd64.deb
 ```
 
 Recommended optional packages:
@@ -211,8 +211,8 @@ The .deb ships every Linux binary variant (baseline for pre-AVX2 CPUs, avx2, avx
 Requires Fedora 40+ (glibc 2.39+).
 
 ```bash
-wget https://github.com/peteonrails/voxtype/releases/download/v1.4.0/voxtype-1.4.0-1.x86_64.rpm
-sudo dnf install ./voxtype-1.4.0-1.x86_64.rpm
+wget https://github.com/peteonrails/voxtype/releases/download/v1.4.1/voxtype-1.4.1-1.x86_64.rpm
+sudo dnf install ./voxtype-1.4.1-1.x86_64.rpm
 ```
 
 Recommended optional packages:
@@ -240,7 +240,7 @@ Or download the universal macOS disk image (`voxtype-<version>-macos-universal.d
 
 ### Snapdragon X and ARM64 Linux
 
-Starting in v1.4.0, the built-in `voxasr` engine ships runtime-dispatched ARM64 NEON, `FEAT_DotProd`, and `FEAT_I8MM` kernels (`voxasr-arm`). On Qualcomm Snapdragon X laptops (like the Asus Zenbook 14 / Oryon) and other ARM64 Linux machines, install the standard `voxtype-1.4.0-linux-aarch64-cpu` binary:
+Starting in v1.4.0, the built-in `voxasr` engine ships runtime-dispatched ARM64 NEON, `FEAT_DotProd`, and `FEAT_I8MM` kernels (`voxasr-arm`). On Qualcomm Snapdragon X laptops (like the Asus Zenbook 14 / Oryon) and other ARM64 Linux machines, install the standard `voxtype-1.4.1-linux-aarch64-cpu` binary:
 
 - No Vulkan driver or NPU setup is required.
 - Cohere Transcribe and Parakeet run at 14-15x real-time on CPU out of the box.
@@ -252,14 +252,14 @@ A flake ships every variant, with the native `voxasr` engine and runtime `vulkan
 
 ```bash
 # Imperative install
-nix profile install github:peteonrails/voxtype/v1.4.0#vulkan
+nix profile install github:peteonrails/voxtype/v1.4.1#vulkan
 
 # Available outputs: default, vulkan, rocm, onnx, onnx-cuda, onnx-migraphx,
 # osd-gtk4, osd-native, meetings-gtk4
-nix build github:peteonrails/voxtype/v1.4.0#meetings-gtk4
+nix build github:peteonrails/voxtype/v1.4.1#meetings-gtk4
 
 # Or pin in your flake inputs
-inputs.voxtype.url = "github:peteonrails/voxtype/v1.4.0";
+inputs.voxtype.url = "github:peteonrails/voxtype/v1.4.1";
 ```
 
 Each voxtype package includes the GGUF worker, the Quickshell QML tree (the OSD and the Voxtype Meetings view), the Voxtype Configuration and Voxtype Meetings desktop entries, and the `voxtype` icon. The GTK4 companion (`voxtype-meetings-gtk4`), which provides both `voxtype settings` on desktops without the Omarchy panel and `voxtype meeting view` on desktops without Quickshell, is its own output, `meetings-gtk4`; install it beside the voxtype package so the daemon finds it on `PATH`. The wrapper puts the typing and clipboard tools on `PATH`, and appends ffmpeg, the PulseAudio client tools (`parec`, `pactl`, `paplay`), xdg-utils and bubblewrap for the meeting features, plus curl for model downloads and `which` for the output driver probes, so the system's own copies take precedence when present.
@@ -278,14 +278,14 @@ packages, so install is manual:
 
 ```bash
 # Whisper engine, CPU-only
-curl -L https://github.com/peteonrails/voxtype/releases/download/v1.3.1/voxtype-1.3.1-linux-aarch64-cpu \
+curl -L https://github.com/peteonrails/voxtype/releases/download/v1.4.1/voxtype-1.4.1-linux-aarch64-cpu \
   -o /tmp/voxtype
 chmod 755 /tmp/voxtype
 sudo mv /tmp/voxtype /usr/local/bin/voxtype
 voxtype --version
 
 # Or, for the ONNX engines (Parakeet, Moonshine, SenseVoice, Paraformer, etc.)
-curl -L https://github.com/peteonrails/voxtype/releases/download/v1.3.1/voxtype-1.3.1-linux-aarch64-onnx \
+curl -L https://github.com/peteonrails/voxtype/releases/download/v1.4.1/voxtype-1.4.1-linux-aarch64-onnx \
   -o /tmp/voxtype
 chmod 755 /tmp/voxtype
 sudo mv /tmp/voxtype /usr/local/bin/voxtype

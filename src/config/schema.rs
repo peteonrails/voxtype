@@ -252,6 +252,7 @@ const ENGINE_CHOICES: &[&str] = crate::config_set::ENGINE_NAMES;
 
 const WHISPER_MODE_CHOICES: &[&str] = &["local", "remote", "cli"];
 const REMOTE_PROVIDER_CHOICES: &[&str] = super::REMOTE_PROVIDER_IDS;
+const REMOTE_AUDIO_FORMAT_CHOICES: &[&str] = &["wav", "opus"];
 const WHISPER_LANG_CHOICES: &[&str] = &[
     "auto", "en", "fr", "de", "it", "es", "pt", "nl", "pl", "zh", "ja", "ko", "ru", "ar",
 ];
@@ -661,6 +662,26 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         "Deepgram /v1/listen endpoint; streaming uses the same URL over wss://. HTTPS is required except for localhost testing.",
     )
     .for_engine("deepgram"),
+    spec(
+        "whisper.remote_audio_format",
+        "whisper",
+        "remote_audio_format",
+        closed(REMOTE_AUDIO_FORMAT_CHOICES),
+        "Engine",
+        "Remote audio format",
+        "Audio format uploaded to remote endpoints: wav (default) or opus.",
+    )
+    .for_engine("whisper"),
+    spec(
+        "whisper.remote_opus_bitrate_kbps",
+        "whisper",
+        "remote_opus_bitrate_kbps",
+        KeyType::Int { min: 6, max: 300 },
+        "Engine",
+        "Remote Opus bitrate",
+        "Ogg Opus upload bitrate in kbps when remote_audio_format = opus (default: 32).",
+    )
+    .for_engine("whisper"),
     // parakeet
     spec(
         "parakeet.model",
@@ -1614,6 +1635,42 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         "Second model key",
         "Hold this alongside the hotkey to transcribe with whisper.secondary_model.",
     ),
+    spec(
+        "hotkey.double_tap_latch",
+        "hotkey",
+        "double_tap_latch",
+        KeyType::Bool,
+        "Hotkey",
+        "Double-tap latch",
+        "push_to_talk only. Double-tap to keep recording until the next press; a single short tap is discarded.",
+    ),
+    spec(
+        "hotkey.double_tap_max_tap_ms",
+        "hotkey",
+        "double_tap_max_tap_ms",
+        KeyType::Int { min: 50, max: 1000 },
+        "Hotkey",
+        "Double-tap tap length",
+        "Milliseconds. A shorter press counts as a tap for the double-tap latch.",
+    ),
+    spec(
+        "hotkey.double_tap_window_ms",
+        "hotkey",
+        "double_tap_window_ms",
+        KeyType::Int { min: 100, max: 2000 },
+        "Hotkey",
+        "Double-tap window",
+        "Milliseconds after a tap in which a second press latches the recording.",
+    ),
+    spec(
+        "hotkey.cancel_on_other_key",
+        "hotkey",
+        "cancel_on_other_key",
+        KeyType::Bool,
+        "Hotkey",
+        "Cancel on other key",
+        "Cancel the recording when a non-modifier key is pressed while the hotkey is held, so a shortcut like Right Ctrl+C doesn't dictate.",
+    ),
     // -- Audio --------------------------------------------------------------
     spec(
         "audio.device",
@@ -1641,6 +1698,15 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         "Audio",
         "Keep failed recordings",
         "Save the audio when transcription fails so it can be retried. The 20 most recent are kept, readable only by you.",
+    ),
+    spec(
+        "audio.stop_tail_ms",
+        "audio",
+        "stop_tail_ms",
+        KeyType::Int { min: 0, max: 2000 },
+        "Audio",
+        "Stop tail",
+        "Milliseconds to keep recording after a stop while you're still speaking. 0 stops at once.",
     ),
     spec(
         "audio.pause_media",
@@ -1774,6 +1840,24 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         "Output",
         "Streaming commit",
         "When a streaming engine's text reaches the output. live types each segment as you speak, without post-processing. on_stop transcribes live but types nothing until you stop, then post-processes and outputs the whole transcript once.",
+    ),
+    spec(
+        "output.streaming_preview_file",
+        "output",
+        "streaming_preview_file",
+        KeyType::String,
+        "Output",
+        "Streaming preview file",
+        "File that shows what a streaming session has heard so far, for an OSD or status bar. auto is $XDG_RUNTIME_DIR/voxtype/live_text. Emptied when the dictation is over.",
+    ),
+    spec(
+        "output.streaming_final_pass",
+        "output",
+        "streaming_final_pass",
+        KeyType::Bool,
+        "Output",
+        "Streaming final pass",
+        "With streaming_commit on_stop, transcribe the whole recording again on stop with the engine's batch mode and output that instead of the streamed text, which is kept if the pass fails.",
     ),
     spec(
         "output.auto_submit",
@@ -1918,6 +2002,15 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         "Output",
         "Post-process prompt",
         "Instructions for the model backends. Unset uses a built-in prompt that fixes errors and keeps the wording.",
+    ),
+    spec(
+        "output.post_process.reasoning_effort",
+        "output.post_process",
+        "reasoning_effort",
+        KeyType::String,
+        "Output",
+        "Post-process reasoning effort",
+        "Sent to the openai backend as reasoning_effort, e.g. none, minimal or low. Unset sends nothing and the server's default applies; reasoning models think first by default, which slows every dictation.",
     ),
     // -- Text ---------------------------------------------------------------
     spec(
@@ -2246,6 +2339,15 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         "On-screen display",
         "Layout",
         "Arrangement preset for the Quickshell OSD host.",
+    ),
+    spec(
+        "osd.card_scale",
+        "osd",
+        "card_scale",
+        KeyType::Float { min: 0.5, max: 4.0 },
+        "On-screen display",
+        "Card size",
+        "Size multiplier for the Quickshell OSD card. 1.0 keeps each layout's built-in size.",
     ),
     spec(
         "osd.position",
@@ -2861,6 +2963,17 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         "Advanced",
         "Streaming right context",
         "Seconds of lookahead each streaming chunk waits for.",
+    )
+    .for_engine("parakeet")
+    .gated("parakeet"),
+    spec(
+        "parakeet.streaming_max_pause_secs",
+        "parakeet",
+        "streaming_max_pause_secs",
+        KeyType::Float { min: 0.0, max: 60.0 },
+        "Advanced",
+        "Streaming pause limit",
+        "Longest pause the live stream decodes; the rest of a longer pause is left out, so the words after it keep their context. 0 keeps every pause.",
     )
     .for_engine("parakeet")
     .gated("parakeet"),
@@ -4256,6 +4369,8 @@ pub fn resolve(key: &str, cfg: &Config) -> Option<Json> {
         "whisper.remote_fallback" => json!(cfg.whisper.remote_fallback),
         "whisper.remote_api_key" => opt_str(cfg.whisper.remote_api_key.as_ref()),
         "whisper.remote_model" => opt_str(cfg.whisper.remote_model.as_ref()),
+        "whisper.remote_audio_format" => json!(cfg.whisper.remote_audio_format),
+        "whisper.remote_opus_bitrate_kbps" => json!(cfg.whisper.remote_opus_bitrate_kbps),
         "whisper.gpu_isolation" => json!(cfg.whisper.gpu_isolation),
         "whisper.on_demand_loading" => json!(cfg.whisper.on_demand_loading),
         "whisper.flash_attention" => json!(cfg.whisper.flash_attention),
@@ -4422,10 +4537,15 @@ pub fn resolve(key: &str, cfg: &Config) -> Option<Json> {
         "hotkey.cancel_key" => opt_str(cfg.hotkey.cancel_key.as_ref()),
         "hotkey.paste_last_key" => opt_str(cfg.hotkey.paste_last_key.as_ref()),
         "hotkey.model_modifier" => opt_str(cfg.hotkey.model_modifier.as_ref()),
+        "hotkey.double_tap_latch" => json!(cfg.hotkey.double_tap_latch),
+        "hotkey.double_tap_max_tap_ms" => json!(cfg.hotkey.double_tap_max_tap_ms),
+        "hotkey.double_tap_window_ms" => json!(cfg.hotkey.double_tap_window_ms),
+        "hotkey.cancel_on_other_key" => json!(cfg.hotkey.cancel_on_other_key),
 
         "audio.device" => json!(cfg.audio.device),
         "audio.max_duration_secs" => json!(cfg.audio.max_duration_secs),
         "audio.keep_failed_recordings" => json!(cfg.audio.keep_failed_recordings),
+        "audio.stop_tail_ms" => json!(cfg.audio.stop_tail_ms),
         "audio.pause_media" => json!(cfg.audio.pause_media),
         "audio.duck_media" => json!(cfg.audio.duck_media),
         "audio.duck_media_volume_percent" => json!(cfg.audio.duck_media_volume_percent),
@@ -4441,6 +4561,8 @@ pub fn resolve(key: &str, cfg: &Config) -> Option<Json> {
         "output.fallback_to_clipboard" => json!(cfg.output.fallback_to_clipboard),
         "output.keep_undelivered_text" => json!(cfg.output.keep_undelivered_text),
         "output.streaming_commit" => json!(cfg.output.streaming_commit),
+        "output.streaming_preview_file" => opt_str(cfg.output.streaming_preview_file.as_ref()),
+        "output.streaming_final_pass" => json!(cfg.output.streaming_final_pass),
         "output.auto_submit" => json!(cfg.output.auto_submit),
         "output.shift_enter_newlines" => json!(cfg.output.shift_enter_newlines),
         "output.pre_type_delay_ms" => json!(cfg.output.pre_type_delay_ms),
@@ -4460,6 +4582,7 @@ pub fn resolve(key: &str, cfg: &Config) -> Option<Json> {
         "output.post_process.url" => opt_str(pp().url.as_ref()),
         "output.post_process.api_key_file" => opt_str(pp().api_key_file.as_ref()),
         "output.post_process.prompt" => opt_str(pp().prompt.as_ref()),
+        "output.post_process.reasoning_effort" => opt_str(pp().reasoning_effort.as_ref()),
 
         "text.lard_disfluency" => json!(cfg.text.lard_disfluency),
         "text.lard_model_path" => json!(cfg.text.lard_model_path),
@@ -4518,6 +4641,7 @@ pub fn resolve(key: &str, cfg: &Config) -> Option<Json> {
             None => Json::Null,
         },
         "osd.layout" => serde_json::to_value(cfg.osd.layout).ok()?,
+        "osd.card_scale" => f32_json(cfg.osd.card_scale),
         "osd.position" => serde_json::to_value(cfg.osd.position).ok()?,
         "osd.width_px" => json!(cfg.osd.width_px),
         "osd.height_px" => json!(cfg.osd.height_px),
@@ -4586,6 +4710,7 @@ pub fn resolve(key: &str, cfg: &Config) -> Option<Json> {
         "parakeet.streaming_chunk_secs" => json!(pk().streaming_chunk_secs),
         "parakeet.streaming_left_context_secs" => json!(pk().streaming_left_context_secs),
         "parakeet.streaming_right_context_secs" => json!(pk().streaming_right_context_secs),
+        "parakeet.streaming_max_pause_secs" => f32_json(pk().streaming_max_pause_secs),
         "streaming.interval_secs" => json!(cfg.streaming.unwrap_or_default().interval_secs),
         "streaming.max_buffer_secs" => json!(cfg.streaming.unwrap_or_default().max_buffer_secs),
         "streaming.min_speech_rms" => json!(cfg.streaming.unwrap_or_default().min_speech_rms),
@@ -4666,7 +4791,9 @@ pub fn resolve(key: &str, cfg: &Config) -> Option<Json> {
         "meeting.detect.debounce_secs" => json!(cfg.meeting.detect.debounce_secs),
         "meeting.detect.on_call_end" => json!(cfg.meeting.detect.on_call_end),
         "meeting.detect.stop_grace_secs" => json!(cfg.meeting.detect.stop_grace_secs),
-        "meeting.summary.auto" => json!(cfg.meeting.summary.auto),
+        "meeting.summary.auto" => {
+            json!(crate::meeting::assistant::AssistantSettings::from_config(cfg).auto_summary())
+        }
         "meeting.assistant.local_only" => json!(cfg.meeting.assistant.local_only),
         "meeting.assistant.agent" => opt_str(cfg.meeting.assistant.agent.as_ref()),
         "meeting.assistant.timeout_secs" => json!(cfg.meeting.assistant.timeout_secs),
@@ -5116,7 +5243,11 @@ mod tests {
             ed.save()
                 .unwrap_or_else(|e| panic!("save failed after setting {}: {}", s.key, e));
 
-            let cfg = load_config(Some(&path))
+            // Parse the saved file directly rather than going through
+            // `load_config`, which applies process env overrides (such as
+            // VOXTYPE_WHISPER_API_KEY from a developer's shell, #719).
+            let contents = std::fs::read_to_string(&path).unwrap();
+            let cfg = crate::config::parse::parse_config_with_defaults(&contents)
                 .unwrap_or_else(|e| panic!("reload failed after setting {}: {}", s.key, e));
             let got = resolve(s.key, &cfg).unwrap();
             assert_eq!(

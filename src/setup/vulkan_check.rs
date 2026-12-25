@@ -296,7 +296,7 @@ fn is_haswell_gpu_id(device: &str) -> bool {
     b.len() == 4
         && b[0] == b'0'
         && matches!(b[1], b'4' | b'a' | b'c' | b'd')
-        && matches!(b[2], b'0' | b'1' | b'2')
+        && matches!(b[2], b'0'..=b'2')
         && matches!(b[3], b'2' | b'6' | b'a' | b'b' | b'e')
 }
 

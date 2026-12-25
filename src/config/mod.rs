@@ -89,7 +89,7 @@ pub use status::{ResolvedIcons, StatusConfig, StatusIconOverrides};
 pub use streaming::{StreamingConfig, StreamingRecoveryConfig};
 pub use text::TextConfig;
 pub use vad::{VadBackend, VadConfig};
-pub use whisper::{WhisperConfig, WhisperMode};
+pub use whisper::{RemoteAudioFormat, WhisperConfig, WhisperMode};
 
 pub(super) fn default_true() -> bool {
     true
