@@ -20,60 +20,6 @@ use regex::Regex;
 use std::collections::HashMap;
 use vocabulary::Vocabulary;
 
-/// Spoken phrases and the symbols they become, longest phrases first so
-/// "question mark" is replaced before anything shorter can match inside it.
-/// Word boundaries keep "comma" from matching inside "commander".
-/// Spoken clause/terminal punctuation carries a private-use sentinel
-/// so we can strip surrounding commas/periods Whisper added around
-/// the spoken word ("Hello, period, period, period, lol." ->
-/// "Hello... lol.") without touching ordinary engine punctuation (#1138).
-const SPOKEN_PUNCTUATION: &[(&str, &str)] = &[
-    // Multi-word phrases first
-    ("question mark", "\u{e009}?"),
-    ("exclamation mark", "\u{e009}!"),
-    ("exclamation point", "\u{e009}!"),
-    ("open parenthesis", ATTACH_OPEN_PAREN),
-    ("close parenthesis", ATTACH_CLOSE_PAREN),
-    ("open paren", ATTACH_OPEN_PAREN),
-    ("close paren", ATTACH_CLOSE_PAREN),
-    ("open bracket", ATTACH_OPEN_BRACKET),
-    ("close bracket", ATTACH_CLOSE_BRACKET),
-    ("open brace", ATTACH_OPEN_BRACE),
-    ("close brace", ATTACH_CLOSE_BRACE),
-    ("at sign", ATTACH_AT),
-    ("at symbol", ATTACH_AT),
-    ("dollar sign", ATTACH_DOLLAR),
-    ("percent sign", "%"),
-    ("plus sign", "+"),
-    ("equals sign", "="),
-    ("forward slash", "/"),
-    ("single quote", "'"),
-    ("double quote", "\""),
-    ("new paragraph", "\n\n"),
-    ("new line", "\n"),
-    // Single words
-    ("period", "\u{e009}."),
-    ("comma", "\u{e009},"),
-    ("colon", "\u{e009}:"),
-    ("semicolon", "\u{e009};"),
-    ("dash", "-"),
-    ("hyphen", "-"),
-    ("underscore", "_"),
-    ("hash", ATTACH_HASH),
-    ("hashtag", ATTACH_HASH),
-    ("percent", "%"),
-    ("ampersand", "&"),
-    ("asterisk", "*"),
-    ("plus", "+"),
-    ("equals", "="),
-    ("slash", "/"),
-    ("backslash", "\\"),
-    ("pipe", "|"),
-    ("tilde", "~"),
-    ("backtick", "`"),
-    ("tab", "\t"),
-];
-
 /// Text processor that applies transformations to transcribed text
 pub struct TextProcessor {
     disfluency_tagger: Option<disfluency::DisfluencyTagger>,
@@ -87,9 +33,6 @@ pub struct TextProcessor {
     /// each key, and its replacement. Compiled once, since streaming runs
     /// the processor on every chunk.
     replacements: Vec<(Regex, String)>,
-    /// Spoken punctuation phrases, compiled the same way. Empty when
-    /// spoken punctuation is off.
-    spoken_punctuation_res: Vec<(Regex, &'static str)>,
     /// Whether smart auto-submit is enabled
     smart_auto_submit: bool,
     /// Pre-compiled regex for submit trigger detection
@@ -350,9 +293,9 @@ impl TextProcessor {
         let mut hold_keys: Vec<String> = replacements.keys().cloned().collect();
         if config.spoken_punctuation {
             hold_keys.extend(
-                SPOKEN_PUNCTUATION
+                PUNCTUATION_MAP
                     .iter()
-                    .map(|(phrase, _)| phrase.to_string()),
+                    .map(|(phrase, _, _)| phrase.to_string()),
             );
         }
         if filler_re.is_some() {
@@ -376,14 +319,6 @@ impl TextProcessor {
             Regex::new(&format!(r"(?i)\b(?:{})\b", alternation)).ok()
         };
 
-        let spoken_punctuation_res = if config.spoken_punctuation {
-            SPOKEN_PUNCTUATION
-                .iter()
-                .filter_map(|(phrase, symbol)| Some((phrase_regex(phrase)?, *symbol)))
-                .collect()
-        } else {
-            Vec::new()
-        };
         let replacements = replacements
             .into_iter()
             .filter_map(|(from, to)| Some((phrase_regex(&from)?, to)))
@@ -399,7 +334,6 @@ impl TextProcessor {
             spoken_punctuation: config.spoken_punctuation,
             tight_punctuation: tight_punctuation(language),
             replacements,
-            spoken_punctuation_res,
             smart_auto_submit: config.smart_auto_submit,
             submit_re,
             filter_filler_words: config.filter_filler_words,
@@ -1130,20 +1064,6 @@ impl TextProcessor {
     }
 }
 
-/// Replace a word/phrase case-insensitively using regex for proper word boundaries
-fn replace_phrase_case_insensitive(text: &str, from: &str, to: &str) -> String {
-    // Escape regex special characters in the search phrase
-    let escaped = regex::escape(from);
-
-    // Build regex with word boundaries (case-insensitive)
-    let pattern = format!(r"(?i)\b{}\b", escaped);
-
-    match Regex::new(&pattern) {
-        // the replacement is plain text, so don't let regex expand $name or $1 in it
-        Ok(re) => re.replace_all(text, regex::NoExpand(to)).into_owned(),
-        Err(_) => text.to_string(),
-    }
-}
 /// Punctuation that takes no space before it, which is language-specific.
 ///
 /// English closes up against `? ! : ;`. French does not: it requires a
