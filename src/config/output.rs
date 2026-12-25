@@ -529,6 +529,9 @@ pub enum OutputDriver {
     /// only: it sends the paste keystroke and the auto-submit Enter, never
     /// text. Opt-in; never part of a default order.
     Hyprland,
+    /// fcitx5 input method via the fcitx5-dictation add-on (D-Bus); commits text
+    /// without key presses. Opt-in: not in the default order.
+    Fcitx5,
 }
 
 impl OutputDriver {
@@ -552,6 +555,7 @@ impl std::fmt::Display for OutputDriver {
             OutputDriver::Clipboard => write!(f, "clipboard"),
             OutputDriver::Xclip => write!(f, "xclip"),
             OutputDriver::Hyprland => write!(f, "hyprland"),
+            OutputDriver::Fcitx5 => write!(f, "fcitx5"),
         }
     }
 }
@@ -572,8 +576,9 @@ impl std::str::FromStr for OutputDriver {
             "clipboard" => Ok(OutputDriver::Clipboard),
             "xclip" => Ok(OutputDriver::Xclip),
             "hyprland" => Ok(OutputDriver::Hyprland),
+            "fcitx5" => Ok(OutputDriver::Fcitx5),
             _ => Err(format!(
-                "Unknown driver '{}'. Valid options: wtype, eitype, dotool, xdotool, kwtype, ydotool, clipboard, xclip, hyprland",
+                "Unknown driver '{}'. Valid options: wtype, eitype, portal, dotool, xdotool, kwtype, ydotool, clipboard, xclip, hyprland, fcitx5",
                 s
             )),
         }

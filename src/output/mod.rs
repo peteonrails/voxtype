@@ -33,6 +33,7 @@ pub mod deferred_notice;
 pub mod dotool;
 pub mod eitype;
 pub mod fallback;
+pub mod fcitx5;
 pub mod focus;
 pub mod hyprland;
 #[cfg(all(feature = "portal", not(target_os = "macos")))]
@@ -407,6 +408,10 @@ fn create_driver_output(
             Box::new(clipboard::ClipboardOutput::new(config.append_text.clone()))
         }
         OutputDriver::Xclip => Box::new(xclip::XclipOutput::new(config.append_text.clone())),
+        OutputDriver::Fcitx5 => Box::new(fcitx5::Fcitx5Output::new(
+            config.auto_submit,
+            config.append_text.clone(),
+        )),
         // Paste-only; type_mode_driver_order drops it before this point.
         OutputDriver::Hyprland => return None,
     })
@@ -514,9 +519,11 @@ pub fn create_output_chain_with_override(
                     );
                 }
 
+                let allow_paste_fallback =
+                    config.fallback_to_clipboard && !driver_order.contains(&OutputDriver::Fcitx5);
                 let mut paste_added = false;
                 for driver in driver_order.iter() {
-                    if config.fallback_to_clipboard
+                    if allow_paste_fallback
                         && !paste_added
                         && matches!(driver, OutputDriver::Clipboard | OutputDriver::Xclip)
                     {
@@ -531,7 +538,7 @@ pub fn create_output_chain_with_override(
                     && config.driver_order.is_some()
                     && !driver_order.contains(&OutputDriver::Clipboard)
                 {
-                    if !paste_added {
+                    if allow_paste_fallback && !paste_added {
                         chain.push(create_paste_output(config, pre_type_delay_ms));
                     }
                     chain.push(Box::new(clipboard::ClipboardOutput::new(
@@ -852,6 +859,49 @@ pub async fn output_with_fallback(
         .map(|_| ())
 }
 
+/// Whether streaming output can use this output config. Streaming types
+/// partial text and corrects it with BackSpace key presses, which the fcitx5
+/// driver can't do: it never presses keys, and with no text field focused
+/// each partial would land on the clipboard by itself. With fcitx5 in the
+/// driver order, dictation runs in batch mode instead.
+pub fn supports_streaming(config: &OutputConfig) -> bool {
+    !(config.mode == crate::config::OutputMode::Type
+        && config
+            .driver_order
+            .as_deref()
+            .is_some_and(|order| order.contains(&OutputDriver::Fcitx5)))
+}
+
+/// Output methods that only put the text on the clipboard.
+pub(super) fn is_clipboard_method(name: &str) -> bool {
+    name.starts_with("clipboard")
+}
+
+/// How text that made it out of the chain was delivered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Delivery {
+    /// Delivered the configured way (typed, or copied when that's the mode).
+    #[default]
+    Delivered,
+    /// Copied to the clipboard because the input method found no text field
+    /// with focus.
+    CopiedNoTextField,
+    /// Copied to the clipboard because the focused field is a password field.
+    CopiedPasswordField,
+}
+
+impl Delivery {
+    /// The delivery a clipboard method makes after `refusal` sent the text
+    /// its way.
+    pub(super) fn after_refusal(refusal: &OutputError) -> Option<Self> {
+        match refusal {
+            OutputError::NoTextField => Some(Delivery::CopiedNoTextField),
+            OutputError::PasswordField(_) => Some(Delivery::CopiedPasswordField),
+            _ => None,
+        }
+    }
+}
+
 /// Which output method delivered the text.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Delivered {
@@ -862,6 +912,9 @@ pub struct Delivered {
     /// The text the method was given: the caller's, after the changes this
     /// module makes for the keyboard tools.
     pub text: String,
+    /// Whether the text was delivered normally or redirected to the clipboard
+    /// by an input-method refusal (no text field / password field).
+    pub delivery: Delivery,
 }
 
 impl Delivered {
@@ -1339,5 +1392,92 @@ mod tests {
         assert_eq!(apply_append_text("One.", Some("")).as_ref(), "One.");
         assert_eq!(apply_append_text("One.", Some(" ")).as_ref(), "One. ");
         assert_eq!(apply_append_text("One.", Some("\n")).as_ref(), "One.\n");
+    }
+
+    #[test]
+    fn fcitx5_turns_streaming_off() {
+        let mut config = OutputConfig::default();
+        assert!(supports_streaming(&config));
+        config.driver_order = Some(vec![OutputDriver::Wtype, OutputDriver::Clipboard]);
+        assert!(supports_streaming(&config));
+        config.driver_order = Some(vec![OutputDriver::Fcitx5, OutputDriver::Clipboard]);
+        assert!(!supports_streaming(&config));
+        config.mode = crate::config::OutputMode::Clipboard;
+        assert!(supports_streaming(&config));
+    }
+
+    #[tokio::test]
+    async fn fcitx5_refusal_falls_through_to_distinct_clipboard_delivery() {
+        struct Fake {
+            name: &'static str,
+            result: fn() -> Result<(), OutputError>,
+        }
+        #[async_trait::async_trait]
+        impl TextOutput for Fake {
+            async fn output(&self, _text: &str) -> Result<(), OutputError> {
+                (self.result)()
+            }
+            async fn is_available(&self) -> bool {
+                true
+            }
+            fn name(&self) -> &'static str {
+                self.name
+            }
+        }
+        let no_hooks = || OutputOptions {
+            history_context: None,
+            pre_output_command: None,
+            post_output_command: None,
+            wait_for_modifier_release: false,
+            modifier_release_timeout: std::time::Duration::ZERO,
+        };
+
+        let chain: Vec<Box<dyn TextOutput>> = vec![
+            Box::new(Fake {
+                name: "fcitx5",
+                result: || Err(OutputError::NoTextField),
+            }),
+            Box::new(Fake {
+                name: "clipboard (wl-copy)",
+                result: || Ok(()),
+            }),
+        ];
+        let delivered = output_with_fallback_report(&chain, "hello", no_hooks())
+            .await
+            .1
+            .unwrap();
+        assert_eq!(delivered.delivery, Delivery::CopiedNoTextField);
+
+        let chain: Vec<Box<dyn TextOutput>> = vec![
+            Box::new(Fake {
+                name: "fcitx5",
+                result: || Err(OutputError::PasswordField("keepassxc".into())),
+            }),
+            Box::new(Fake {
+                name: "clipboard (xclip/xsel)",
+                result: || Ok(()),
+            }),
+        ];
+        let delivered = output_with_fallback_report(&chain, "hello", no_hooks())
+            .await
+            .1
+            .unwrap();
+        assert_eq!(delivered.delivery, Delivery::CopiedPasswordField);
+
+        let chain: Vec<Box<dyn TextOutput>> = vec![
+            Box::new(Fake {
+                name: "fcitx5",
+                result: || Err(OutputError::NoTextField),
+            }),
+            Box::new(Fake {
+                name: "wtype",
+                result: || Ok(()),
+            }),
+        ];
+        let delivered = output_with_fallback_report(&chain, "hello", no_hooks())
+            .await
+            .1
+            .unwrap();
+        assert_eq!(delivered.delivery, Delivery::Delivered);
     }
 }
