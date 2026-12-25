@@ -7,8 +7,8 @@
 
 use clap::Parser;
 
+use super::engine_names_csv;
 use super::Commands;
-use super::ENGINE_NAMES_CSV;
 
 fn parse_positive_f32(value: &str) -> Result<f32, String> {
     let parsed = value
@@ -109,7 +109,7 @@ pub struct Cli {
         long,
         value_name = "ENGINE",
         help_heading = "Transcription",
-        long_help = format!("Override transcription engine: {}", ENGINE_NAMES_CSV),
+        long_help = format!("Override transcription engine: {}", engine_names_csv()),
     )]
     pub engine: Option<String>,
 
