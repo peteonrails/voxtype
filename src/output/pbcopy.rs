@@ -13,12 +13,17 @@ use tokio::process::Command;
 pub struct PbcopyOutput {
     /// Whether to show a desktop notification
     notify: bool,
+    /// Text to append after transcription
+    append_text: Option<String>,
 }
 
 impl PbcopyOutput {
     /// Create a new pbcopy output
-    pub fn new(notify: bool) -> Self {
-        Self { notify }
+    pub fn new(notify: bool, append_text: Option<String>) -> Self {
+        Self {
+            notify,
+            append_text,
+        }
     }
 
     /// Send a desktop notification using osascript
@@ -54,6 +59,9 @@ impl TextOutput for PbcopyOutput {
             return Ok(());
         }
 
+        // Prepare text with optional append
+        let text_to_copy = super::apply_append_text(text, self.append_text.as_deref());
+
         // Spawn pbcopy with stdin pipe
         let mut child = Command::new("pbcopy")
             .stdin(Stdio::piped())
@@ -71,7 +79,7 @@ impl TextOutput for PbcopyOutput {
         // Write text to stdin
         if let Some(mut stdin) = child.stdin.take() {
             stdin
-                .write_all(text.as_bytes())
+                .write_all(text_to_copy.as_bytes())
                 .await
                 .map_err(|e| OutputError::InjectionFailed(e.to_string()))?;
 
@@ -124,10 +132,12 @@ mod tests {
 
     #[test]
     fn test_new() {
-        let output = PbcopyOutput::new(true);
+        let output = PbcopyOutput::new(true, None);
         assert!(output.notify);
+        assert!(output.append_text.is_none());
 
-        let output = PbcopyOutput::new(false);
+        let output = PbcopyOutput::new(false, Some(" ".to_string()));
         assert!(!output.notify);
+        assert_eq!(output.append_text.as_deref(), Some(" "));
     }
 }
