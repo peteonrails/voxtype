@@ -5,9 +5,10 @@
 //!
 //! Requires:
 //! - wl-copy installed (for clipboard access)
-//! - wtype OR eitype OR ydotool installed (for keystroke simulation)
+//! - wtype, eitype, dotool, or ydotool installed (for keystroke simulation)
 //!   - wtype: Wayland-native, no daemon needed (preferred)
 //!   - eitype: EI protocol, works on GNOME/KDE/Sway with libei
+//!   - dotool: Works on X11/Wayland/TTY via uinput (uses dotoold/dotoolc when running)
 //!   - ydotool: Works on X11/Wayland/TTY, requires ydotoold daemon
 
 use super::clipboard_restore::{self, Snapshot};
@@ -22,12 +23,18 @@ use std::process::Stdio;
 use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
 
+/// Minimum gap between key events sent via eitype for a paste chord (#823).
+/// Without a gap, eitype emits modifier press and key tap with the same
+/// timestamp, which remote-desktop clients like NoMachine can drop.
+const EITYPE_MIN_PASTE_DELAY_MS: u32 = 10;
+
 /// Keystroke-capable drivers, in the order tried when the configured
-/// `driver_order` doesn't name any of them. dotool/clipboard/xclip have no
+/// `driver_order` doesn't name any of them. clipboard/xclip have no
 /// keystroke-simulation path, so they never appear here.
-const DEFAULT_KEYSTROKE_DRIVER_ORDER: [OutputDriver; 3] = [
+const DEFAULT_KEYSTROKE_DRIVER_ORDER: [OutputDriver; 4] = [
     OutputDriver::Wtype,
     OutputDriver::Eitype,
+    OutputDriver::Dotool,
     OutputDriver::Ydotool,
 ];
 
@@ -35,7 +42,7 @@ const DEFAULT_KEYSTROKE_DRIVER_ORDER: [OutputDriver; 3] = [
 /// drivers, preserving relative order. `hyprland` is keystroke-capable but
 /// opt-in: it is never in the default order, and it only works inside a
 /// Hyprland session. When the configured order names none of
-/// wtype/eitype/ydotool (e.g. `["dotool", "clipboard"]` or `["hyprland"]`),
+/// wtype/eitype/dotool/ydotool (e.g. `["clipboard"]` or `["hyprland"]`),
 /// `DEFAULT_KEYSTROKE_DRIVER_ORDER` is appended, so a session without
 /// Hyprland still pastes the way it did before (#938).
 fn resolve_keystroke_driver_order(configured: Option<&[OutputDriver]>) -> Vec<OutputDriver> {
@@ -89,6 +96,28 @@ fn wtype_modifier(m: &str) -> String {
     match m.to_lowercase().as_str() {
         "super" | "meta" | "win" | "leftmeta" => "logo".to_string(),
         other => other.to_string(),
+    }
+}
+
+/// Normalize modifier names for dotool's `key` command.
+fn dotool_modifier(m: &str) -> &str {
+    match m {
+        "control" | "leftctrl" | "lctrl" => "ctrl",
+        "logo" | "win" | "leftmeta" | "lmeta" => "super",
+        "leftshift" | "lshift" => "shift",
+        "leftalt" | "lalt" => "alt",
+        other => other,
+    }
+}
+
+/// Normalize key names for dotool's `key` command (Linux input event names).
+fn dotool_key(k: &str) -> &str {
+    match k {
+        "return" => "enter",
+        "ins" => "insert",
+        "del" => "delete",
+        "escape" => "esc",
+        other => other,
     }
 }
 
@@ -152,10 +181,15 @@ impl ParsedKeystroke {
         args
     }
 
-    /// Convert to eitype arguments
-    /// e.g., "ctrl+v" -> ["-M", "ctrl", "-k", "v"]
-    fn to_eitype_args(&self) -> Vec<String> {
+    /// Convert to eitype arguments with an inter-event delay.
+    /// e.g., "ctrl+v" with 10ms -> ["-d", "10", "-M", "ctrl", "-k", "v"]
+    fn to_eitype_args(&self, delay_ms: u32) -> Vec<String> {
         let mut args = Vec::new();
+
+        if delay_ms > 0 {
+            args.push("-d".to_string());
+            args.push(delay_ms.to_string());
+        }
 
         // Press modifiers
         for modifier in &self.modifiers {
@@ -168,6 +202,23 @@ impl ParsedKeystroke {
         args.push(self.key.clone());
 
         args
+    }
+
+    /// Convert to dotool stdin commands (e.g. `key ctrl+v\n`).
+    fn to_dotool_commands(&self, delay_ms: u32) -> String {
+        let mut commands = String::new();
+        if delay_ms > 0 {
+            commands.push_str(&format!("keydelay {}\n", delay_ms));
+            commands.push_str(&format!("keyhold {}\n", delay_ms));
+        }
+        commands.push_str("key ");
+        for modifier in &self.modifiers {
+            commands.push_str(dotool_modifier(modifier));
+            commands.push('+');
+        }
+        commands.push_str(dotool_key(&self.key));
+        commands.push('\n');
+        commands
     }
 
     /// Convert to ydotool key arguments using evdev codes
@@ -454,6 +505,13 @@ impl PasteOutput {
         super::on_path("eitype")
     }
 
+    /// Check if dotool (or dotoolc with a live dotoold FIFO) is available
+    async fn is_dotool_available(&self) -> bool {
+        super::on_path("dotool")
+            || (super::dotool::DotoolOutput::live_daemon_pipe_path().is_some()
+                && super::on_path("dotoolc"))
+    }
+
     /// Check if ydotool is available (installed and daemon running)
     async fn is_ydotool_available(&self) -> bool {
         // Check if ydotool exists
@@ -516,7 +574,8 @@ impl PasteOutput {
 
     /// Simulate paste keystroke using eitype
     async fn simulate_paste_eitype(&self, keystroke: &ParsedKeystroke) -> Result<(), OutputError> {
-        let args = keystroke.to_eitype_args();
+        let delay_ms = self.type_delay_ms.max(EITYPE_MIN_PASTE_DELAY_MS);
+        let args = keystroke.to_eitype_args(delay_ms);
         tracing::debug!("Running: eitype {}", args.join(" "));
 
         let output = Command::new("eitype")
@@ -542,6 +601,64 @@ impl PasteOutput {
         }
 
         Ok(())
+    }
+
+    /// Execute a dotool command script, preferring dotoolc when dotoold is live.
+    async fn run_dotool_commands(&self, commands: &str) -> Result<(), OutputError> {
+        let daemon_pipe = super::dotool::DotoolOutput::live_daemon_pipe_path()
+            .filter(|_| super::on_path("dotoolc"));
+        let binary = if daemon_pipe.is_some() {
+            "dotoolc"
+        } else {
+            "dotool"
+        };
+
+        let mut cmd = Command::new(binary);
+        cmd.stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped());
+        if let Some(ref pipe) = daemon_pipe {
+            cmd.env("DOTOOL_PIPE", pipe);
+        }
+
+        let mut child = cmd.spawn().map_err(|e| {
+            if e.kind() == std::io::ErrorKind::NotFound {
+                OutputError::DotoolNotFound
+            } else {
+                OutputError::CtrlVFailed(format!("Failed to spawn {}: {}", binary, e))
+            }
+        })?;
+
+        if let Some(mut stdin) = child.stdin.take() {
+            stdin.write_all(commands.as_bytes()).await.map_err(|e| {
+                OutputError::CtrlVFailed(format!("Failed to write to {} stdin: {}", binary, e))
+            })?;
+            drop(stdin);
+        }
+
+        let output = child.wait_with_output().await.map_err(|e| {
+            OutputError::CtrlVFailed(format!("Failed to wait for {}: {}", binary, e))
+        })?;
+
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            return Err(OutputError::CtrlVFailed(format!(
+                "{} failed: {}",
+                binary, stderr
+            )));
+        }
+
+        Ok(())
+    }
+
+    /// Simulate paste keystroke using dotool / dotoolc
+    async fn simulate_paste_dotool(&self, keystroke: &ParsedKeystroke) -> Result<(), OutputError> {
+        let commands = keystroke.to_dotool_commands(self.type_delay_ms);
+        tracing::debug!(
+            "Running dotool paste: {}",
+            commands.trim().replace('\n', "; ")
+        );
+        self.run_dotool_commands(&commands).await
     }
 
     /// Simulate paste keystroke using ydotool
@@ -598,7 +715,7 @@ impl PasteOutput {
 
     /// Simulate paste keystroke, trying each driver in `self.driver_order`
     /// (derived from `[output] driver_order`, defaulting to
-    /// wtype -> eitype -> ydotool) until one succeeds.
+    /// wtype -> eitype -> dotool -> ydotool) until one succeeds.
     async fn simulate_paste_keystroke(
         &self,
         keystroke: &ParsedKeystroke,
@@ -609,6 +726,7 @@ impl PasteOutput {
             let (available, name) = match driver {
                 OutputDriver::Wtype => (self.is_wtype_available().await, "wtype"),
                 OutputDriver::Eitype => (self.is_eitype_available().await, "eitype"),
+                OutputDriver::Dotool => (self.is_dotool_available().await, "dotool"),
                 OutputDriver::Ydotool => (self.is_ydotool_available().await, "ydotool"),
                 OutputDriver::Hyprland => (self.hyprland.is_available(), "hyprland"),
                 // driver_order is pre-filtered to the keystroke-capable
@@ -624,6 +742,7 @@ impl PasteOutput {
             let result = match driver {
                 OutputDriver::Wtype => self.simulate_paste_wtype(keystroke).await,
                 OutputDriver::Eitype => self.simulate_paste_eitype(keystroke).await,
+                OutputDriver::Dotool => self.simulate_paste_dotool(keystroke).await,
                 OutputDriver::Ydotool => self.simulate_paste_ydotool(keystroke).await,
                 OutputDriver::Hyprland => {
                     self.hyprland
@@ -661,6 +780,7 @@ impl PasteOutput {
             let available = match driver {
                 OutputDriver::Wtype => self.is_wtype_available().await,
                 OutputDriver::Eitype => self.is_eitype_available().await,
+                OutputDriver::Dotool => self.is_dotool_available().await,
                 OutputDriver::Ydotool => self.is_ydotool_available().await,
                 OutputDriver::Hyprland => self.hyprland.is_available(),
                 _ => continue,
@@ -674,6 +794,16 @@ impl PasteOutput {
                     Ok(()) => return Ok(()),
                     Err(e) => {
                         tracing::debug!("hyprland Enter failed: {}", e);
+                        continue;
+                    }
+                }
+            }
+
+            if *driver == OutputDriver::Dotool {
+                match self.run_dotool_commands("key enter\n").await {
+                    Ok(()) => return Ok(()),
+                    Err(e) => {
+                        tracing::debug!("dotool Enter failed: {}", e);
                         continue;
                     }
                 }
@@ -944,12 +1074,14 @@ impl TextOutput for PasteOutput {
             && self.hyprland.is_available()
         {
             "hyprland"
+        } else if self.is_dotool_available().await {
+            "dotool"
         } else if self.is_ydotool_available().await {
             "ydotool"
         } else {
             tracing::debug!(
                 "paste mode unavailable: no keystroke tool available \
-                (wtype needs WAYLAND_DISPLAY, eitype needs libei, ydotool needs daemon running)"
+                (wtype needs WAYLAND_DISPLAY, eitype needs libei, dotool needs uinput, ydotool needs daemon running)"
             );
             return false;
         };
@@ -982,14 +1114,15 @@ mod tests {
     }
 
     #[test]
-    fn test_driver_order_defaults_to_wtype_eitype_ydotool() {
+    fn test_driver_order_defaults_to_wtype_eitype_dotool_ydotool() {
         let output = PasteOutput::new(false, None, None, None, None, 10, 100, false, 200);
         assert_eq!(
             output.driver_order,
             vec![
                 OutputDriver::Wtype,
                 OutputDriver::Eitype,
-                OutputDriver::Ydotool
+                OutputDriver::Dotool,
+                OutputDriver::Ydotool,
             ]
         );
     }
@@ -1017,10 +1150,7 @@ mod tests {
     }
 
     #[test]
-    fn test_driver_order_falls_back_when_config_has_no_keystroke_driver() {
-        // A driver_order of e.g. ["dotool", "clipboard"] (valid for type
-        // mode) names nothing paste mode can use for the keystroke step, so
-        // it must fall back to the default rather than trying nothing.
+    fn test_driver_order_honours_dotool_in_paste_mode() {
         let output = PasteOutput::new(
             false,
             None,
@@ -1032,12 +1162,32 @@ mod tests {
             false,
             200,
         );
+        assert_eq!(output.driver_order, vec![OutputDriver::Dotool]);
+    }
+
+    #[test]
+    fn test_driver_order_falls_back_when_config_has_no_keystroke_driver() {
+        // A driver_order of clipboard-only drivers names nothing paste mode
+        // can use for the keystroke step, so it must fall back to the default
+        // rather than trying nothing.
+        let output = PasteOutput::new(
+            false,
+            None,
+            None,
+            None,
+            Some(vec![OutputDriver::Clipboard, OutputDriver::Xclip]),
+            10,
+            100,
+            false,
+            200,
+        );
         assert_eq!(
             output.driver_order,
             vec![
                 OutputDriver::Wtype,
                 OutputDriver::Eitype,
-                OutputDriver::Ydotool
+                OutputDriver::Dotool,
+                OutputDriver::Ydotool,
             ]
         );
     }
@@ -1074,8 +1224,38 @@ mod tests {
                 OutputDriver::Hyprland,
                 OutputDriver::Wtype,
                 OutputDriver::Eitype,
-                OutputDriver::Ydotool
+                OutputDriver::Dotool,
+                OutputDriver::Ydotool,
             ]
+        );
+    }
+
+    #[test]
+    fn dotool_commands_format_paste_chords_and_delays() {
+        assert_eq!(keys("ctrl+v").to_dotool_commands(0), "key ctrl+v\n");
+        assert_eq!(
+            keys("ctrl+shift+v").to_dotool_commands(30),
+            "keydelay 30\nkeyhold 30\nkey ctrl+shift+v\n"
+        );
+        assert_eq!(
+            keys("logo+return").to_dotool_commands(0),
+            "key super+enter\n"
+        );
+        assert_eq!(
+            keys("shift+ins").to_dotool_commands(0),
+            "key shift+insert\n"
+        );
+    }
+
+    #[test]
+    fn eitype_paste_args_include_inter_event_delay() {
+        assert_eq!(
+            keys("ctrl+shift+v").to_eitype_args(EITYPE_MIN_PASTE_DELAY_MS),
+            vec!["-d", "10", "-M", "ctrl", "-M", "shift", "-k", "v"]
+        );
+        assert_eq!(
+            keys("ctrl+v").to_eitype_args(30),
+            vec!["-d", "30", "-M", "ctrl", "-k", "v"]
         );
     }
 
