@@ -442,6 +442,7 @@ pub fn create_output_chain_with_override(
                     pre_type_delay_ms,
                     show_notification,
                     config.auto_submit,
+                    config.append_text.clone(),
                 )));
 
                 // Fallback 1: osascript (AppleScript, works without CGEvent permissions)
@@ -449,11 +450,15 @@ pub fn create_output_chain_with_override(
                     false, // notification already handled by primary
                     config.auto_submit,
                     pre_type_delay_ms,
+                    config.append_text.clone(),
                 )));
 
                 // Fallback 2: pbcopy for clipboard
                 if config.fallback_to_clipboard {
-                    chain.push(Box::new(pbcopy::PbcopyOutput::new(false)));
+                    chain.push(Box::new(pbcopy::PbcopyOutput::new(
+                        false,
+                        config.append_text.clone(),
+                    )));
                 }
             }
 
@@ -495,6 +500,7 @@ pub fn create_output_chain_with_override(
             #[cfg(target_os = "macos")]
             chain.push(Box::new(pbcopy::PbcopyOutput::new(
                 config.notification.on_transcription,
+                config.append_text.clone(),
             )));
 
             #[cfg(not(target_os = "macos"))]
@@ -532,7 +538,10 @@ pub fn create_output_chain_with_override(
             // user's clipboard.
             #[cfg(target_os = "macos")]
             if config.fallback_to_clipboard {
-                chain.push(Box::new(pbcopy::PbcopyOutput::new(false)));
+                chain.push(Box::new(pbcopy::PbcopyOutput::new(
+                    false,
+                    config.append_text.clone(),
+                )));
             }
             #[cfg(not(target_os = "macos"))]
             if config.fallback_to_clipboard {
@@ -566,6 +575,18 @@ pub fn create_output_chain_with_override(
 /// chain's clipboard fallback is what actually delivers the text.
 fn file_mode_lacks_path(config: &OutputConfig) -> bool {
     config.mode == crate::config::OutputMode::File && config.file_path.is_none()
+}
+
+/// Append configured trailing text (e.g. a separating space) to non-empty output.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) fn apply_append_text<'a>(
+    text: &'a str,
+    append_text: Option<&str>,
+) -> std::borrow::Cow<'a, str> {
+    match append_text {
+        Some(append) if !append.is_empty() => std::borrow::Cow::Owned(format!("{text}{append}")),
+        _ => std::borrow::Cow::Borrowed(text),
+    }
 }
 
 /// How long to keep reading a shell command's output once the shell itself
@@ -1144,5 +1165,13 @@ mod tests {
         assert_eq!(sanitize_urgency("LOW"), "normal");
         assert_eq!(sanitize_urgency("urgent"), "normal");
         assert_eq!(sanitize_urgency("--rm -rf /"), "normal");
+    }
+
+    #[test]
+    fn test_apply_append_text() {
+        assert_eq!(apply_append_text("One.", None).as_ref(), "One.");
+        assert_eq!(apply_append_text("One.", Some("")).as_ref(), "One.");
+        assert_eq!(apply_append_text("One.", Some(" ")).as_ref(), "One. ");
+        assert_eq!(apply_append_text("One.", Some("\n")).as_ref(), "One.\n");
     }
 }

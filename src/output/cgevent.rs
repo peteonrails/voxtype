@@ -29,6 +29,8 @@ pub struct CGEventOutput {
     notify: bool,
     /// Whether to send Enter key after output
     auto_submit: bool,
+    /// Text to append after transcription
+    append_text: Option<String>,
 }
 
 impl CGEventOutput {
@@ -38,12 +40,14 @@ impl CGEventOutput {
         pre_type_delay_ms: u32,
         notify: bool,
         auto_submit: bool,
+        append_text: Option<String>,
     ) -> Self {
         Self {
             type_delay_ms,
             pre_type_delay_ms,
             notify,
             auto_submit,
+            append_text,
         }
     }
 
@@ -226,7 +230,8 @@ impl TextOutput for CGEventOutput {
         tracing::debug!("cgevent: typing {} chars", text.chars().count());
 
         // CGEventSource is not Send, so do all CGEvent work in spawn_blocking
-        let text_owned = text.to_string();
+        let text_owned = super::apply_append_text(text, self.append_text.as_deref()).into_owned();
+        let char_count = text_owned.chars().count();
         let type_delay_ms = self.type_delay_ms;
         let auto_submit = self.auto_submit;
 
@@ -236,7 +241,7 @@ impl TextOutput for CGEventOutput {
         .await
         .map_err(|e| OutputError::InjectionFailed(format!("Task join error: {}", e)))??;
 
-        tracing::info!("Text typed via CGEvent ({} chars)", text.chars().count());
+        tracing::info!("Text typed via CGEvent ({} chars)", char_count);
 
         if self.notify {
             self.send_notification(text).await;
@@ -262,17 +267,19 @@ mod tests {
 
     #[test]
     fn test_new() {
-        let output = CGEventOutput::new(10, 100, true, false);
+        let output = CGEventOutput::new(10, 100, true, false, None);
         assert_eq!(output.type_delay_ms, 10);
         assert_eq!(output.pre_type_delay_ms, 100);
         assert!(output.notify);
         assert!(!output.auto_submit);
+        assert!(output.append_text.is_none());
     }
 
     #[test]
-    fn test_new_with_auto_submit() {
-        let output = CGEventOutput::new(0, 0, false, true);
+    fn test_new_with_auto_submit_and_append_text() {
+        let output = CGEventOutput::new(0, 0, false, true, Some(" ".to_string()));
         assert!(!output.notify);
         assert!(output.auto_submit);
+        assert_eq!(output.append_text.as_deref(), Some(" "));
     }
 }
