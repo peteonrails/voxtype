@@ -3091,6 +3091,15 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         "Experimental: type the best guess at once and correct it later with backspace.",
     ),
     spec(
+        "streaming.commit_on_pause_secs",
+        "streaming",
+        "commit_on_pause_secs",
+        KeyType::Float { min: 0.0, max: 5.0 },
+        "Advanced",
+        "Commit on pause",
+        "Close the sentence after a pause this long (s) so its text is not revised again. 0 = off.",
+    ),
+    spec(
         "streaming_recovery.enabled",
         "streaming_recovery",
         "enabled",
@@ -4778,6 +4787,9 @@ pub fn resolve(key: &str, cfg: &Config) -> Option<Json> {
         }
         "streaming.type_partials" => json!(cfg.streaming.unwrap_or_default().type_partials),
         "streaming.revision_mode" => json!(cfg.streaming.unwrap_or_default().revision_mode),
+        "streaming.commit_on_pause_secs" => {
+            f32_json(cfg.streaming.unwrap_or_default().commit_on_pause_secs)
+        }
         "streaming_recovery.enabled" => {
             json!(cfg.streaming_recovery.unwrap_or_default().enabled)
         }
