@@ -28,7 +28,8 @@
 //! `kill_on_drop` would have nothing to kill, and the supervisor would
 //! respawn in a loop thinking the child died (see issue #395).
 
-use std::path::PathBuf;
+use std::ffi::OsStr;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use tokio::process::Command;
 use tokio::task::JoinHandle;
@@ -77,15 +78,17 @@ async fn supervise(frontend: Option<OsdFrontend>) {
         // to kill — see #395).
         cmd.env("VOXTYPE_OSD_SUPERVISED", "1");
         // A daemon started before the compositor exported its environment
-        // has no WAYLAND_DISPLAY, and libwayland would then try wayland-0,
-        // which Hyprland often doesn't use. Point the OSD at the socket the
-        // frontend resolver found.
-        if std::env::var_os("WAYLAND_DISPLAY").is_none_or(|v| v.is_empty()) {
-            if let Some(socket) = std::env::var_os("XDG_RUNTIME_DIR")
-                .and_then(|d| super::frontend::wayland_socket_in(std::path::Path::new(&d)))
-            {
-                cmd.env("WAYLAND_DISPLAY", socket);
-            }
+        // has no WAYLAND_DISPLAY, and a compositor restart can replace the
+        // socket with a new `wayland-N` name while the daemon still holds
+        // the stale value (#745). Point the OSD at a live socket when the
+        // inherited value is missing or dead.
+        if let Some(socket) = resolve_wayland_display(
+            std::env::var_os("WAYLAND_DISPLAY").as_deref(),
+            std::env::var_os("XDG_RUNTIME_DIR")
+                .as_deref()
+                .map(Path::new),
+        ) {
+            cmd.env("WAYLAND_DISPLAY", socket);
         }
 
         // Ensure the OSD child exits even if the daemon is SIGKILLed or crashes,
@@ -155,5 +158,79 @@ async fn supervise(frontend: Option<OsdFrontend>) {
 
         tokio::time::sleep(backoff).await;
         backoff = (backoff * 2).min(RESTART_MAX);
+    }
+}
+
+/// Return a `WAYLAND_DISPLAY` override for the OSD child when the inherited
+/// value is unset/empty or points to a socket that no longer exists (e.g.
+/// after a compositor restart that bound a new `wayland-N` socket). Returns
+/// `None` when the inherited value is already live or no replacement socket
+/// can be discovered.
+fn resolve_wayland_display(
+    env_display: Option<&OsStr>,
+    runtime_dir: Option<&Path>,
+) -> Option<String> {
+    if let Some(display) = env_display.filter(|v| !v.is_empty()) {
+        let display_path = Path::new(display);
+        let socket_path = if display_path.is_absolute() {
+            Some(display_path.to_path_buf())
+        } else {
+            runtime_dir.map(|dir| dir.join(display_path))
+        };
+        if socket_path.is_none_or(|p| p.exists()) {
+            return None;
+        }
+    }
+    runtime_dir.and_then(super::frontend::wayland_socket_in)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use tempfile::tempdir;
+
+    #[test]
+    fn resolve_wayland_display_discovers_socket_when_unset() {
+        let dir = tempdir().unwrap();
+        fs::write(dir.path().join("wayland-1"), "").unwrap();
+        assert_eq!(
+            resolve_wayland_display(None, Some(dir.path())),
+            Some("wayland-1".to_string())
+        );
+        assert_eq!(
+            resolve_wayland_display(Some(OsStr::new("")), Some(dir.path())),
+            Some("wayland-1".to_string())
+        );
+    }
+
+    #[test]
+    fn resolve_wayland_display_keeps_live_env_socket() {
+        let dir = tempdir().unwrap();
+        fs::write(dir.path().join("wayland-1"), "").unwrap();
+        fs::write(dir.path().join("wayland-2"), "").unwrap();
+        assert_eq!(
+            resolve_wayland_display(Some(OsStr::new("wayland-2")), Some(dir.path())),
+            None
+        );
+    }
+
+    #[test]
+    fn resolve_wayland_display_replaces_stale_socket_after_compositor_restart() {
+        let dir = tempdir().unwrap();
+        fs::write(dir.path().join("wayland-2"), "").unwrap();
+        assert_eq!(
+            resolve_wayland_display(Some(OsStr::new("wayland-1")), Some(dir.path())),
+            Some("wayland-2".to_string())
+        );
+    }
+
+    #[test]
+    fn resolve_wayland_display_returns_none_when_no_replacement_exists() {
+        let dir = tempdir().unwrap();
+        assert_eq!(
+            resolve_wayland_display(Some(OsStr::new("wayland-1")), Some(dir.path())),
+            None
+        );
     }
 }
