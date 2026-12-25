@@ -1573,6 +1573,10 @@ pub struct Daemon {
     // instance (#643) — get_transcriber_for_recording re-creates it on the
     // next recording when it finds this empty.
     transcriber_preloaded: Option<Arc<dyn Transcriber>>,
+    // Set at startup when `[whisper] gpu_required` found no GPU. The daemon
+    // stays up until someone tries to dictate, then exits so the service
+    // manager starts a process that lists the devices again.
+    gpu_unavailable: Option<crate::error::TranscribeError>,
     // Timing for the dictation in flight (see DictationTiming). Set when
     // recording stops, consumed by handle_transcription_result (#777).
     dictation_timing: Option<DictationTiming>,
@@ -1912,6 +1916,7 @@ impl Daemon {
             history_test_completion_observer: None,
             recording_engine,
             transcriber_preloaded: None,
+            gpu_unavailable: None,
             dictation_timing: None,
             whisper_bridge: std::sync::atomic::AtomicU8::new(0),
             eager_chunk_tasks: Vec::new(),
@@ -4532,6 +4537,35 @@ impl Daemon {
         }
     }
 
+    /// Tell the user `[whisper] gpu_required` kept Whisper off the CPU.
+    /// Other errors are left to the caller.
+    async fn notify_gpu_unavailable(&self, error: &crate::error::TranscribeError, then: &str) {
+        if let crate::error::TranscribeError::GpuUnavailable(reason) = error {
+            send_notification(
+                "Voxtype: No GPU",
+                &format!("{reason}. gpu_required is set, so Whisper won't run on the CPU.{then}"),
+                self.config.output.notification.show_engine_icon,
+                self.config.engine,
+                "critical",
+            )
+            .await;
+        }
+    }
+
+    /// Exit instead of recording when startup found no GPU. Backends list
+    /// their devices once per process (#611), so only a new process can find
+    /// the GPU again; the service manager restarts the daemon.
+    async fn exit_if_gpu_unavailable(&mut self) -> Result<()> {
+        let Some(error) = self.gpu_unavailable.take() else {
+            return Ok(());
+        };
+        tracing::error!("{}. Exiting so the daemon restarts and looks again.", error);
+        self.play_feedback(SoundEvent::Error);
+        self.notify_gpu_unavailable(&error, " Voxtype is restarting to look for it again.")
+            .await;
+        Err(error.into())
+    }
+
     /// The model for this recording could not be loaded.
     async fn report_model_failure(
         &mut self,
@@ -4539,6 +4573,10 @@ impl Daemon {
         err: &crate::error::TranscribeError,
     ) {
         self.play_feedback(SoundEvent::Error);
+        if matches!(err, crate::error::TranscribeError::GpuUnavailable(_)) {
+            self.notify_gpu_unavailable(err, "").await;
+            return;
+        }
         if model_override.is_none()
             && matches!(err, crate::error::TranscribeError::ModelNotFound(_))
             && self.offer_first_run_for_missing_model()
@@ -7763,6 +7801,7 @@ impl Daemon {
                         Some(e.to_string()),
                     )
                 });
+                self.notify_gpu_unavailable(&e, "").await;
                 self.publish_osd_outcome(osd::session::OutcomeKind::Error, 0);
                 self.keep_failed_recording(state).await;
                 self.restore_start_window().await;
@@ -8576,12 +8615,20 @@ impl Daemon {
         // model-failure notice.
         self.first_run.needed_at_startup = first_run::needs_choice(&self.config);
 
+        if let Err(e) = crate::transcribe::check_whisper_gpu_at_startup(&self.config) {
+            tracing::warn!(
+                "{}. Not loading the model; the daemon will exit when a recording starts.",
+                e
+            );
+            self.gpu_unavailable = Some(e);
+        }
+
         // Pre-load transcription model if on_demand_loading is disabled
-        if !self.config.on_demand_loading() {
+        if self.gpu_unavailable.is_none() && !self.config.on_demand_loading() {
             tracing::info!("Loading transcription model: {}", self.config.model_name());
             self.preload_at_startup(&mut model_manager, variant_mismatch_notified)
                 .await;
-        } else {
+        } else if self.gpu_unavailable.is_none() {
             tracing::info!("On-demand loading enabled, model will be loaded when recording starts");
         }
         if !self.model_failed_at_startup {
@@ -8823,6 +8870,7 @@ impl Daemon {
                                 if !self.accept_model_override(model_override.as_deref()).await {
                                     continue;
                                 }
+                                self.exit_if_gpu_unavailable().await?;
                                 // Write profile override file if a profile modifier was held
                                 if let Some(ref profile_name) = profile_override {
                                     write_profile_override(profile_name);
@@ -9007,6 +9055,7 @@ impl Daemon {
                                 if !self.accept_model_override(model_override.as_deref()).await {
                                     continue;
                                 }
+                                self.exit_if_gpu_unavailable().await?;
                                 // Write profile override file if a profile modifier was held
                                 if let Some(ref profile_name) = profile_override {
                                     write_profile_override(profile_name);
@@ -9499,6 +9548,7 @@ impl Daemon {
                         if !self.accept_model_override(model_override.as_deref()).await {
                             continue;
                         }
+                        self.exit_if_gpu_unavailable().await?;
                         tracing::info!("Recording started (external trigger), model_override = {:?}", model_override);
                         #[cfg(target_os = "linux")]
                         if self.config.output.wait_for_modifier_release {

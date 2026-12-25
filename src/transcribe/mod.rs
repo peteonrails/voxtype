@@ -498,6 +498,29 @@ pub fn create_transcriber_with_config_path(
     create_transcriber_with_inference(config, config_path, None)
 }
 
+/// Check `[whisper] gpu_required` when the daemon starts, before any model
+/// loads.
+///
+/// GPU backends list their devices once per process, so an in-process Whisper
+/// that finds no GPU now will not find one at the first dictation either. The
+/// daemon keeps the error and exits when someone tries to dictate, so the
+/// service manager retries in a fresh process.
+/// With gpu_isolation every recording loads in a new worker that does its
+/// own check, so there is nothing to decide here.
+pub fn check_whisper_gpu_at_startup(config: &Config) -> Result<(), TranscribeError> {
+    let whisper = &config.whisper;
+    if config.engine != TranscriptionEngine::Whisper
+        || !whisper.gpu_required
+        || whisper.effective_mode() != WhisperMode::Local
+        || whisper.gpu_isolation
+    {
+        return Ok(());
+    }
+    // The first device listing is the one the backend keeps (#611).
+    gpu::wait_for_render_node(Duration::from_secs(whisper.gpu_wait_secs));
+    native::NativeWhisper::check_gpu(whisper, &config.inference)
+}
+
 /// A local Whisper engine running natively in `voxasr`.
 pub(crate) fn local_whisper(
     config: &WhisperConfig,
