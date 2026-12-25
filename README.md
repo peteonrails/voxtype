@@ -248,6 +248,8 @@ Voxtype can post-process transcribed text with word replacements and spoken punc
 replacements = { "vox type" = "voxtype", "oh marky" = "Omarchy" }
 ```
 
+Or grow the table from a real correction: fix the typed text, select it, and run `voxtype learn --from-selection`.
+
 **Spoken punctuation** (opt-in) converts spoken words to symbols - useful for developers:
 
 ```toml
@@ -864,6 +866,7 @@ We want to hear from you! Voxtype is a young project and your feedback helps mak
 - [Tim Richardson](https://github.com/timrichardson) - Declare GTK4 OSD runtime libraries in `.deb` and `.rpm` packages
 - [Kirill Zaborsky](https://github.com/qrilka) - Remove obsolete CLI flag
 - [SmallV](https://github.com/smallv-aaron) - Use `stdenv.hostPlatform.isDarwin` in `flake.nix`
+- [deaiafdeling](https://github.com/deaiafdeling) - `voxtype learn` to teach text replacements from an edited dictation
 
 ## License
 
