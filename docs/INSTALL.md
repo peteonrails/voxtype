@@ -225,7 +225,7 @@ Fedora's ydotool ships as a system service that needs extra setup. See [TROUBLES
 
 ### macOS
 
-Universal binary: Apple Silicon and Intel. Uses Microsoft ONNX Runtime so every engine is available, including Parakeet on the Neural Engine path.
+Universal binary: Apple Silicon and Intel. The macOS build includes Whisper (local with Metal acceleration, or remote Whisper), Parakeet (native GGUF), and the cloud engines (Soniox, Deepgram, xAI, AssemblyAI, ElevenLabs, Voxtype Cloud). Moonshine, SenseVoice, Paraformer, Dolphin, Omnilingual, Cohere, the GGUF worker engine and OpenVINO are Linux-only for now.
 
 ```bash
 brew install --cask peteonrails/voxtype/voxtype

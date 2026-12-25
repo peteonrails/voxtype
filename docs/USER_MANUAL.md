@@ -1923,6 +1923,8 @@ From the command line: `--source local|cloud`, `--local-engine` and
 
 Voxtype supports seven speech-to-text engines. Whisper uses whisper.cpp and works with any binary variant. The other six engines run via ONNX Runtime and require an ONNX binary variant (`voxtype-*-onnx-*`).
 
+**macOS:** the macOS build includes Whisper, Parakeet, and the cloud engines. The other local engines (ONNX, GGUF worker, OpenVINO) are Linux-only for now, and `voxtype setup onnx` does not apply there. See [INSTALL_MACOS.md](INSTALL_MACOS.md#available-engines).
+
 | Engine | Best For | GPU Required | Languages |
 |--------|----------|--------------|-----------|
 | **Whisper** (default) | Most users, multilingual | Optional (faster with GPU) | 99+ languages |

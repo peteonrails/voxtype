@@ -159,6 +159,8 @@ Selects which speech-to-text engine to use for transcription.
 - `assemblyai` - AssemblyAI's Dictation API in the cloud, with your own AssemblyAI API key (see [`[assemblyai]`](#assemblyai))
 - `elevenlabs` - ElevenLabs Scribe in the cloud: realtime WebSocket streaming, live partials, or a finished recording, with your own ElevenLabs API key (see [`[elevenlabs]`](#elevenlabs))
 
+**macOS:** the macOS build includes Whisper, Parakeet, and the cloud engines. The other local engines (ONNX, GGUF worker, OpenVINO) are Linux-only for now, and `voxtype setup onnx` does not apply there. See [INSTALL_MACOS.md](INSTALL_MACOS.md#available-engines).
+
 **Example:**
 ```toml
 engine = "whisper"
