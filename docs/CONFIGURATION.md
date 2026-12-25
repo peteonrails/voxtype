@@ -1359,7 +1359,7 @@ What happens when there is no GPU:
 
 The notification is always critical, like the streaming error notification, and follows `show_engine_icon` from `[output.notification]`.
 
-It only applies to local Whisper (`mode = "local"`) in a build with a GPU feature (`gpu-vulkan`, `gpu-cuda`, `gpu-hipblas`, `gpu-metal`). A CPU-only build can never meet it, so it always fails the check. Other engines don't check it.
+It only applies to local Whisper (`mode = "local"`) in a build with a GPU feature (`gpu-vulkan`, `gpu-cuda`, `gpu-hipblas`, `gpu-metal`). A CPU-only build can never meet it, so it always fails the check. Other engines don't check it. With `gpu_required = true`, Whisper runs on whisper.cpp even where `runtime` would pick the native engine, since the native engine has its own CPU fallback.
 
 Environment variable: `VOXTYPE_GPU_REQUIRED`. CLI flag: `--gpu-required`.
 
