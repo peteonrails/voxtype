@@ -46,9 +46,13 @@ RestartMaxDelaySec=30
 RuntimeDirectory=voxtype
 RuntimeDirectoryMode=0700
 UMask=0077
+LimitRTPRIO=0
 
 # Ensure we have access to the display
 Environment=XDG_RUNTIME_DIR=%t
+# Dictation capture does not need realtime scheduling; avoiding rtkit prevents
+# RLIMIT_RTTIME SIGKILLs under memory pressure (#635).
+Environment=DISABLE_RTKIT=1
 
 [Install]
 WantedBy=graphical-session.target
@@ -244,6 +248,8 @@ mod tests {
             "RestartSteps=5",
             "RestartMaxDelaySec=30",
             "StartLimitIntervalSec=0",
+            "Environment=DISABLE_RTKIT=1",
+            "LimitRTPRIO=0",
         ] {
             assert!(unit.lines().any(|l| l == line), "missing {line}");
         }

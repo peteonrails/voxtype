@@ -22,6 +22,10 @@ RestartMaxDelaySec=30
 RuntimeDirectory=voxtype
 RuntimeDirectoryMode=0700
 UMask=0077
+# Dictation capture does not need realtime scheduling; avoiding rtkit prevents
+# RLIMIT_RTTIME SIGKILLs under memory pressure (#635).
+Environment=DISABLE_RTKIT=1
+LimitRTPRIO=0
 
 # Note: User must be in 'input' group for evdev access
 # With no model yet, the daemon offers to download one or to use the cloud.

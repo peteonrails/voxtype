@@ -39,6 +39,7 @@ mod migrate;
 mod osd;
 mod overrides;
 mod record;
+pub(crate) mod rtkit;
 mod settings;
 pub(crate) mod sigpipe;
 mod stats;
