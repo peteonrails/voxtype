@@ -164,6 +164,36 @@ pub fn parse_app_list(s: &str) -> Vec<String> {
         .collect()
 }
 
+impl HistoryConfig {
+    /// Apply `VOXTYPE_*` environment overrides to this section.
+    pub(crate) fn apply_env(&mut self, env: &crate::config::load::Env) {
+        if let Some(value) = env.var("VOXTYPE_HISTORY_ENABLED") {
+            self.enabled = crate::config::load::parse_bool_env(&value);
+        }
+        if let Some(value) = env.var("VOXTYPE_HISTORY_PAUSED") {
+            self.paused = crate::config::load::parse_bool_env(&value);
+        }
+        if let Some(value) = env.var("VOXTYPE_HISTORY_RETENTION_DAYS") {
+            match value.trim().parse() {
+                Ok(days) => self.retention_days = days,
+                Err(_) => tracing::warn!(
+                    "VOXTYPE_HISTORY_RETENTION_DAYS must be a whole number of days, ignoring {:?}",
+                    value
+                ),
+            }
+        }
+        if let Some(value) = env.var("VOXTYPE_HISTORY_EXCLUDE_APPS") {
+            self.exclude_apps = parse_app_list(&value);
+        }
+        if let Some(value) = env.var("VOXTYPE_HISTORY_RECORD_APP") {
+            self.record_app = crate::config::load::parse_bool_env(&value);
+        }
+        if let Some(value) = env.var("VOXTYPE_HISTORY_RECORD_WINDOW_TITLE") {
+            self.record_window_title = crate::config::load::parse_bool_env(&value);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

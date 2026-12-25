@@ -187,6 +187,17 @@ pub fn installation_guidance(device: &str) -> String {
     )
 }
 
+impl OpenVinoConfig {
+    /// Apply `VOXTYPE_*` environment overrides, creating the section only
+    /// when one of its variables is set.
+    pub(crate) fn apply_env(slot: &mut Option<Self>, env: &crate::config::load::Env) {
+        if let Some(dir) = env.var("VOXTYPE_OPENVINO_DIR") {
+            slot.get_or_insert_with(OpenVinoConfig::default)
+                .openvino_dir = Some(dir);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::installation_guidance;

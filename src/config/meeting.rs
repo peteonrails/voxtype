@@ -813,6 +813,41 @@ impl Default for MeetingConfig {
     }
 }
 
+impl MeetingConfig {
+    /// Apply `VOXTYPE_*` environment overrides to this section.
+    pub(crate) fn apply_env(&mut self, env: &crate::config::load::Env) {
+        if let Some(val) = env.var("VOXTYPE_MEETING_ANNOUNCE_RECORDING") {
+            self.announce_recording = crate::config::load::parse_bool_env(&val);
+        }
+        if let Some(voice) = env.var("VOXTYPE_MEETING_ANNOUNCEMENT_VOICE") {
+            self.announcement_voice = voice.trim().to_lowercase();
+        }
+        if let Some(val) = env.var("VOXTYPE_MEETING_ANNOUNCEMENT_VOLUME") {
+            match crate::meeting::announce::parse_volume(&val) {
+                Ok(volume) => self.announcement_volume = volume,
+                Err(e) => tracing::warn!("Ignoring VOXTYPE_MEETING_ANNOUNCEMENT_VOLUME: {}", e),
+            }
+        }
+        if let Some(val) = env.var("VOXTYPE_MEETING_SPEAKER_NAMES") {
+            let mode = val.trim().to_lowercase();
+            if crate::meeting::speaker_names::MODES.contains(&mode.as_str()) {
+                self.speaker_names = mode;
+            } else {
+                tracing::warn!(
+                    "Ignoring VOXTYPE_MEETING_SPEAKER_NAMES={:?}: use auto or off",
+                    val
+                );
+            }
+        }
+        if let Some(path) = env.var("VOXTYPE_MEETING_SPEAKER_EVENTS") {
+            self.speaker_events_path = path.trim().to_string();
+        }
+        if let Some(path) = env.var("VOXTYPE_MEETING_ANNOUNCEMENT_FILE") {
+            self.announcement_file = Some(path).filter(|p| !p.trim().is_empty());
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

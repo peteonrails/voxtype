@@ -159,6 +159,15 @@ impl EngineSection for DeepgramConfig {
     }
 }
 
+impl DeepgramConfig {
+    /// Apply `VOXTYPE_DEEPGRAM_*` environment overrides to this section.
+    pub(crate) fn apply_env(slot: &mut Option<Self>, env: &crate::config::load::Env) {
+        if let Some(path) = env.var("VOXTYPE_DEEPGRAM_API_KEY_FILE") {
+            slot.get_or_insert_with(Self::default).api_key_file = Some(path);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

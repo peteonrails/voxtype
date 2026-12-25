@@ -252,6 +252,38 @@ impl EngineSection for AssemblyAiConfig {
     }
 }
 
+impl AssemblyAiConfig {
+    /// Apply `VOXTYPE_ASSEMBLYAI_*` environment overrides to this section.
+    pub(crate) fn apply_env(slot: &mut Option<Self>, env: &crate::config::load::Env) {
+        if let Some(path) = env.var("VOXTYPE_ASSEMBLYAI_API_KEY_FILE") {
+            slot.get_or_insert_with(Self::default).api_key_file = Some(path);
+        }
+        if let Some(val) = env.var("VOXTYPE_ASSEMBLYAI_CLEANUP") {
+            slot.get_or_insert_with(Self::default).cleanup =
+                crate::config::load::parse_bool_env(&val);
+        }
+        if let Some(endpoint) = env.var("VOXTYPE_ASSEMBLYAI_ENDPOINT") {
+            slot.get_or_insert_with(Self::default).endpoint = endpoint;
+        }
+        if let Some(val) = env.var("VOXTYPE_ASSEMBLYAI_TIMEOUT_SECS") {
+            if let Ok(secs) = val.parse::<u64>() {
+                slot.get_or_insert_with(Self::default).timeout_secs = secs;
+            } else {
+                tracing::warn!("Invalid VOXTYPE_ASSEMBLYAI_TIMEOUT_SECS value: {}", val);
+            }
+        }
+        if let Some(prompt) = env.var("VOXTYPE_ASSEMBLYAI_STT_PROMPT") {
+            slot.get_or_insert_with(Self::default).stt_prompt = Some(prompt);
+        }
+        if let Some(instruction) = env.var("VOXTYPE_ASSEMBLYAI_LLM_INSTRUCTION") {
+            slot.get_or_insert_with(Self::default).llm_instruction = Some(instruction);
+        }
+        if let Some(mode) = env.var("VOXTYPE_ASSEMBLYAI_REWRITE_MODE") {
+            slot.get_or_insert_with(Self::default).rewrite_mode = Some(mode);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
