@@ -39,6 +39,8 @@ pub struct RemoteFallbackTranscriber {
     vocabulary: Mutex<Vec<String>>,
     /// Set from the first fallback until a remote request succeeds again.
     in_outage: AtomicBool,
+    /// Whether the most recent transcription ran on the local fallback.
+    last_used_local: AtomicBool,
     notify: Notify,
     local_model: String,
 }
@@ -80,6 +82,7 @@ impl RemoteFallbackTranscriber {
             local: Mutex::new(None),
             vocabulary: Mutex::new(Vec::new()),
             in_outage: AtomicBool::new(false),
+            last_used_local: AtomicBool::new(false),
             notify,
             local_model,
         })
@@ -154,10 +157,15 @@ impl Transcriber for RemoteFallbackTranscriber {
     fn transcribe(&self, samples: &[f32]) -> Result<String, TranscribeError> {
         match self.remote.transcribe_reporting(samples) {
             Ok(text) => {
+                self.last_used_local.store(false, Ordering::Release);
                 self.reached();
                 Ok(text)
             }
-            Err(RemoteFailure::Unreachable(e)) => self.fall_back(e, |t| t.transcribe(samples)),
+            Err(RemoteFailure::Unreachable(e)) => {
+                let text = self.fall_back(e, |t| t.transcribe(samples))?;
+                self.last_used_local.store(true, Ordering::Release);
+                Ok(text)
+            }
             Err(RemoteFailure::Refused(e)) => Err(e),
         }
     }
@@ -165,13 +173,27 @@ impl Transcriber for RemoteFallbackTranscriber {
     fn transcribe_timed(&self, samples: &[f32]) -> Result<Vec<TimedSegment>, TranscribeError> {
         match self.remote.transcribe_timed_reporting(samples) {
             Ok(segments) => {
+                self.last_used_local.store(false, Ordering::Release);
                 self.reached();
                 Ok(segments)
             }
             Err(RemoteFailure::Unreachable(e)) => {
-                self.fall_back(e, |t| t.transcribe_timed(samples))
+                let segments = self.fall_back(e, |t| t.transcribe_timed(samples))?;
+                self.last_used_local.store(true, Ordering::Release);
+                Ok(segments)
             }
             Err(RemoteFailure::Refused(e)) => Err(e),
+        }
+    }
+
+    fn last_detected_language(&self) -> Option<String> {
+        if self.last_used_local.load(Ordering::Acquire) {
+            self.local
+                .lock()
+                .ok()
+                .and_then(|slot| slot.as_ref().and_then(|t| t.last_detected_language()))
+        } else {
+            self.remote.last_detected_language()
         }
     }
 

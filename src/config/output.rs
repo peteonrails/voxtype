@@ -355,6 +355,9 @@ pub fn default_language_to_layout() -> std::collections::HashMap<String, String>
     }
     // Greek uses "gr" not "el".
     m.insert("el".to_string(), "gr".to_string());
+    // Arabic and Hebrew use "ara" and "il" in XKB.
+    m.insert("ar".to_string(), "ara".to_string());
+    m.insert("he".to_string(), "il".to_string());
     // Japanese, Korean, Chinese typically need IMEs rather than XKB layouts,
     // but voxtype passes the hint through so users can map them as they wish.
     m.insert("ja".to_string(), "jp".to_string());
@@ -968,6 +971,9 @@ mod tests {
         assert_eq!(map.get("es"), Some(&"es".to_string()));
         // Greek uses "gr", not "el".
         assert_eq!(map.get("el"), Some(&"gr".to_string()));
+        // Arabic / Hebrew map to standard XKB layouts.
+        assert_eq!(map.get("ar"), Some(&"ara".to_string()));
+        assert_eq!(map.get("he"), Some(&"il".to_string()));
         // Japanese / Korean map to common XKB names.
         assert_eq!(map.get("ja"), Some(&"jp".to_string()));
         assert_eq!(map.get("ko"), Some(&"kr".to_string()));
