@@ -58,6 +58,13 @@ max_duration_secs = 60
 # write nothing; a dictation whose transcription fails is then lost.
 # keep_failed_recordings = true
 
+# Wait for the input device to deliver real audio before playing the
+# recording-start cue and showing the OSD (up to 1.5s). Input devices
+# resuming from idle suspend produce ~0.5s of silence; speaking into that
+# window loses the first word. Disable if your source emits exact digital
+# silence when quiet (e.g. some noise suppressors) and the cue feels late.
+# wait_for_device = true
+
 # Keep recording after the hotkey is released until the microphone goes quiet,
 # for at most this many milliseconds, so a word still being spoken isn't cut
 # off. Stops at once when it's already quiet. 0 disables it.

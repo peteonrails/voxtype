@@ -636,7 +636,14 @@ pub fn spawn_emitter_with_streaming_tap(
     streaming_tx: Option<mpsc::Sender<Vec<f32>>>,
     speech_tracker: Option<SpeechTracker>,
 ) -> tokio::task::JoinHandle<()> {
-    spawn_chunk_pump(chunk_rx, Some(sink), streaming_tx, speech_tracker, None)
+    spawn_chunk_pump(
+        chunk_rx,
+        None,
+        Some(sink),
+        streaming_tx,
+        speech_tracker,
+        None,
+    )
 }
 
 /// Like [`spawn_emitter_with_streaming_tap`] without an OSD frame sink.
@@ -644,7 +651,7 @@ pub fn spawn_silence_tracker(
     chunk_rx: mpsc::Receiver<Vec<f32>>,
     speech_tracker: SpeechTracker,
 ) -> tokio::task::JoinHandle<()> {
-    spawn_chunk_pump(chunk_rx, None, None, Some(speech_tracker), None)
+    spawn_chunk_pump(chunk_rx, None, None, None, Some(speech_tracker), None)
 }
 
 /// Whether a capture stream has a consumer that must drain it.
@@ -660,12 +667,17 @@ pub(crate) const fn needs_chunk_pump(
 /// frames to `sink`, frame peaks to `speech_tracker`, raw chunks to the
 /// dead-input `guard` and to `streaming_tx`.
 ///
+/// `first_chunk` is processed before anything is read from `chunk_rx`: the
+/// caller already consumed it from the stream (the device warm-up gate) and
+/// it must still reach every consumer, in order.
+///
 /// Chunks are bucketed into frames only when `sink` or `speech_tracker`
 /// needs them. A `streaming_tx` send that fails (closed receiver, full
 /// channel) is logged at trace and never blocks the pump. When the guard is
 /// the only consumer, the task ends as soon as it reaches a verdict.
 pub fn spawn_chunk_pump(
     mut chunk_rx: mpsc::Receiver<Vec<f32>>,
+    first_chunk: Option<Vec<f32>>,
     sink: Option<FrameSink>,
     streaming_tx: Option<mpsc::Sender<Vec<f32>>>,
     speech_tracker: Option<SpeechTracker>,
@@ -675,8 +687,16 @@ pub fn spawn_chunk_pump(
         let mut bucketer = LevelBucketer::new();
         let mut frames =
             (sink.is_some() || speech_tracker.is_some()).then(|| Vec::with_capacity(8));
+        let mut pending = first_chunk;
 
-        while let Some(chunk) = chunk_rx.recv().await {
+        loop {
+            let chunk = match pending.take() {
+                Some(chunk) => chunk,
+                None => match chunk_rx.recv().await {
+                    Some(chunk) => chunk,
+                    None => break,
+                },
+            };
             if let Some(active_guard) = guard.as_mut() {
                 if active_guard.observe(&chunk) {
                     guard = None;
@@ -767,6 +787,25 @@ mod tests {
         assert!(needs_chunk_pump(true, false, false));
         assert!(needs_chunk_pump(false, true, false));
         assert!(needs_chunk_pump(false, false, true));
+    }
+
+    /// The warm-up gate consumes the first live chunk before the pump
+    /// starts; for streaming that chunk is the onset of speech, so it must
+    /// reach the tap ahead of everything still queued on the capture.
+    #[tokio::test]
+    async fn chunk_pump_forwards_first_chunk_before_the_stream() {
+        let (chunk_tx, chunk_rx) = mpsc::channel(4);
+        let (tap_tx, mut tap_rx) = mpsc::channel(4);
+        chunk_tx.send(vec![0.2]).await.unwrap();
+        drop(chunk_tx);
+
+        spawn_chunk_pump(chunk_rx, Some(vec![0.1]), None, Some(tap_tx), None, None)
+            .await
+            .unwrap();
+
+        assert_eq!(tap_rx.recv().await, Some(vec![0.1]));
+        assert_eq!(tap_rx.recv().await, Some(vec![0.2]));
+        assert_eq!(tap_rx.recv().await, None);
     }
 
     fn arm_global_panic() {
