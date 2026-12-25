@@ -17,6 +17,10 @@ use whisper_rs::{
     FullParams, SamplingStrategy, WhisperContext, WhisperContextParameters, WhisperState,
 };
 
+/// Language for the next transcription, set by the hotkey listener from
+/// `hotkey.language_modifiers`. Takes precedence over the configured language.
+pub static LANGUAGE_OVERRIDE: Mutex<Option<String>> = Mutex::new(None);
+
 /// What one Whisper decode asks for, as voxtype sets whisper.cpp's
 /// parameters: built once by [`WhisperFlow`] and mapped one to one onto
 /// each implementation's own parameters, so whisper-rs and the native
@@ -212,9 +216,13 @@ impl WhisperFlow {
             }
             known
         });
+        let override_language = LANGUAGE_OVERRIDE.lock().ok().and_then(|g| g.clone());
         let selected_language: Option<String> = if let Some(code) = requested {
             tracing::debug!("Using the language the request asked for: {}", code);
             Some(code.to_string())
+        } else if let Some(lang) = override_language {
+            tracing::info!("Using language from hotkey modifier: {}", lang);
+            Some(lang)
         } else if self.language.is_auto() {
             // Unconstrained auto-detection: let Whisper detect from all languages
             tracing::debug!("Using unconstrained language auto-detection");

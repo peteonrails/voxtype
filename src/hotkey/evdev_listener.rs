@@ -88,6 +88,8 @@ pub struct EvdevListener {
     secondary_model: Option<String>,
     /// Modifier keys that activate named profiles for post-processing
     profile_modifiers: HashMap<Key, String>,
+    /// Modifier keys that pick the Whisper language for one recording
+    language_modifiers: HashMap<Key, String>,
     /// Minimum hold time before a release counts as dictation (push-to-talk
     /// only); earlier releases send TooShort (discard) instead. Zero disables.
     min_hold: Duration,
@@ -147,6 +149,12 @@ impl EvdevListener {
             .map(|(k, v)| Ok((parse_key_name(k)?, v.clone())))
             .collect::<Result<HashMap<Key, String>, HotkeyError>>()?;
 
+        let language_modifiers = config
+            .language_modifiers
+            .iter()
+            .map(|(k, v)| Ok((parse_key_name(k)?, v.clone())))
+            .collect::<Result<HashMap<Key, String>, HotkeyError>>()?;
+
         // Warn if profile modifier keys overlap with required modifiers or model modifier
         for (key, profile_name) in &profile_modifiers {
             if modifier_keys.contains(key) {
@@ -197,6 +205,7 @@ impl EvdevListener {
             model_modifier,
             secondary_model: None, // Set later via set_secondary_model
             profile_modifiers,
+            language_modifiers,
             min_hold,
             double_tap_latch: (config.double_tap_latch
                 && config.mode == ActivationMode::PushToTalk)
@@ -236,6 +245,7 @@ impl HotkeyListener for EvdevListener {
         let model_modifier = self.model_modifier;
         let secondary_model = self.secondary_model.clone();
         let profile_modifiers = self.profile_modifiers.clone();
+        let language_modifiers = self.language_modifiers.clone();
         let min_hold = self.min_hold;
         let tap_latch = self
             .double_tap_latch
@@ -260,6 +270,7 @@ impl HotkeyListener for EvdevListener {
         }
         watched_keys.extend(model_modifier);
         watched_keys.extend(profile_modifiers.keys().copied());
+        watched_keys.extend(language_modifiers.keys().copied());
         let manager = DeviceManager::new(watched_keys)?;
 
         // Spawn the listener task
@@ -273,6 +284,7 @@ impl HotkeyListener for EvdevListener {
                 model_modifier,
                 secondary_model,
                 profile_modifiers,
+                language_modifiers,
                 min_hold,
                 tap_latch,
                 recording,
@@ -807,11 +819,13 @@ fn is_shortcut_key(
     target_key: Key,
     model_modifier: Option<Key>,
     profile_modifiers: &HashMap<Key, String>,
+    language_modifiers: &HashMap<Key, String>,
 ) -> bool {
     !(key == target_key
         || (0x100..0x160).contains(&key.code())
         || model_modifier == Some(key)
         || profile_modifiers.contains_key(&key)
+        || language_modifiers.contains_key(&key)
         || matches!(
             key,
             Key::KEY_LEFTCTRL
@@ -878,6 +892,7 @@ fn evdev_listener_loop(
     model_modifier: Option<Key>,
     secondary_model: Option<String>,
     profile_modifiers: HashMap<Key, String>,
+    language_modifiers: HashMap<Key, String>,
     min_hold: Duration,
     mut tap_latch: Option<TapLatch>,
     recording: Arc<AtomicBool>,
@@ -901,6 +916,15 @@ fn evdev_listener_loop(
     // Track if we're currently "pressed" (to handle repeat events)
     let mut is_pressed = false;
     let mut pressed_at = Instant::now();
+
+    // Language picked by a held language modifier; applied when the hotkey
+    // goes down, or straight away if it goes down during a recording.
+    let mut held_language: Option<String> = None;
+    let set_language = |lang: Option<String>| {
+        if let Ok(mut guard) = crate::transcribe::whisper::LANGUAGE_OVERRIDE.lock() {
+            *guard = lang;
+        }
+    };
 
     if let Some(cancel) = cancel_key {
         tracing::info!(
@@ -938,6 +962,7 @@ fn evdev_listener_loop(
 
         // Check inotify for device changes
         if manager.check_for_device_changes() {
+            held_language = None;
             if let Some(event) = reset_for_device_change(
                 &mut is_pressed,
                 &mut active_modifiers,
@@ -964,6 +989,7 @@ fn evdev_listener_loop(
                 model_modifier_held = false;
                 held_profile_modifiers.clear();
                 last_pressed_profile = None;
+                held_language = None;
                 is_pressed = false;
                 tracing::debug!("Stale devices removed during validation");
             }
@@ -1033,6 +1059,20 @@ fn evdev_listener_loop(
                 }
             }
 
+            if let Some(lang) = language_modifiers.get(&key) {
+                match value {
+                    1 => {
+                        held_language = Some(lang.clone());
+                        if is_pressed || recording.load(Ordering::Relaxed) {
+                            tracing::debug!("Language {} picked during recording", lang);
+                            set_language(Some(lang.clone()));
+                        }
+                    }
+                    0 => held_language = None,
+                    _ => {}
+                }
+            }
+
             if let Some(combo) = &paste_last {
                 if combo.modifiers.iter().flatten().any(|m| *m == key) {
                     match value {
@@ -1058,7 +1098,13 @@ fn evdev_listener_loop(
                 && is_pressed
                 && value == 1
                 && pressed_at.elapsed() < SHORTCUT_WINDOW
-                && is_shortcut_key(key, target_key, model_modifier, &profile_modifiers)
+                && is_shortcut_key(
+                    key,
+                    target_key,
+                    model_modifier,
+                    &profile_modifiers,
+                    &language_modifiers,
+                )
             {
                 tracing::debug!(
                     "{:?} pressed with the hotkey; cancelling the recording",
@@ -1114,6 +1160,8 @@ fn evdev_listener_loop(
                             }
                             Some(TapAction::Pass) | None => {}
                         }
+
+                        set_language(held_language.clone());
 
                         // Determine model override based on model_modifier state
                         let model_override = if model_modifier_held {
@@ -1751,13 +1799,23 @@ mod tests {
     #[test]
     fn test_is_shortcut_key() {
         let profiles = HashMap::from([(Key::KEY_RIGHTALT, "formal".to_string())]);
-        let shortcut = |k| is_shortcut_key(k, Key::KEY_RIGHTCTRL, Some(Key::KEY_F13), &profiles);
+        let languages = HashMap::from([(Key::KEY_F14, "pt".to_string())]);
+        let shortcut = |k| {
+            is_shortcut_key(
+                k,
+                Key::KEY_RIGHTCTRL,
+                Some(Key::KEY_F13),
+                &profiles,
+                &languages,
+            )
+        };
         assert!(shortcut(Key::KEY_C));
         assert!(shortcut(Key::KEY_ENTER));
         assert!(!shortcut(Key::KEY_RIGHTCTRL));
         assert!(!shortcut(Key::KEY_LEFTSHIFT));
         assert!(!shortcut(Key::KEY_RIGHTALT));
         assert!(!shortcut(Key::KEY_F13));
+        assert!(!shortcut(Key::KEY_F14));
         assert!(!shortcut(Key::BTN_LEFT));
         assert!(!shortcut(Key::BTN_RIGHT));
     }
