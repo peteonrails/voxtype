@@ -3108,7 +3108,9 @@ Output hooks are generic shell commands—you can use them for any compositor or
 - **Sway**: Use `swaymsg` commands
 - **River**: Use `riverctl` commands
 - **Notifications**: `pre_output_command = "notify-send 'Typing...'"`
-- **Logging**: `post_output_command = "echo $(date) >> ~/voxtype.log"`
+- **Logging**: `post_output_command = "echo $(date) $VOXTYPE_OUTPUT >> ~/voxtype.log"`
+
+`post_output_command` also runs on cancelled, empty, and failed recordings so compositor submaps are always reset. Voxtype sets `VOXTYPE_OUTPUT` to `done`, `cancelled`, `empty`, or `error` so hooks that act on new output can guard with `[ "$VOXTYPE_OUTPUT" = "done" ] || exit 0`.
 
 ---
 

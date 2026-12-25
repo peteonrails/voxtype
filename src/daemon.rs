@@ -1301,7 +1301,11 @@ pub async fn deliver_to_file_observed(
 
     // Always, even when nothing was delivered, matching output_with_fallback.
     if let Some(cmd) = &cfg.post_output_command {
-        if let Err(e) = output::run_hook(cmd, "post_output").await {
+        let outcome = match delivery {
+            FileDelivery::Written | FileDelivery::FellBack(_) => output::PostOutputOutcome::Done,
+            FileDelivery::Lost(_) => output::PostOutputOutcome::Error,
+        };
+        if let Err(e) = output::run_post_output_hook(cmd, outcome).await {
             tracing::warn!("{}", e);
         }
     }
@@ -3507,6 +3511,13 @@ impl Daemon {
             .as_ref()
             .and_then(|session| session.last_delivery())
             .cloned();
+        let post_outcome = if output_error.is_some() {
+            output::PostOutputOutcome::Error
+        } else if streamed.is_empty() {
+            output::PostOutputOutcome::Empty
+        } else {
+            output::PostOutputOutcome::Done
+        };
         {
             let mode = format!("{:?}", self.config.output.mode).to_lowercase();
             self.history_note(|p| {
@@ -3528,7 +3539,7 @@ impl Daemon {
         self.play_feedback(SoundEvent::TranscriptionComplete);
 
         if let Some(cmd) = &self.config.output.post_output_command {
-            if let Err(e) = output::run_hook(cmd, "post_output").await {
+            if let Err(e) = output::run_post_output_hook(cmd, post_outcome).await {
                 tracing::warn!("{}", e);
             }
         }
@@ -3637,7 +3648,8 @@ impl Daemon {
             );
             self.publish_empty_outcome();
             self.publish_osd_outcome(osd::session::OutcomeKind::TooShort, 0);
-            self.reset_to_idle(state).await;
+            self.reset_to_idle(state, output::PostOutputOutcome::Empty)
+                .await;
             return;
         }
         if let Some(vad) = &self.vad {
@@ -3645,7 +3657,8 @@ impl Daemon {
                 Ok(result) if !result.has_speech => {
                     self.report_no_speech(&result).await;
                     self.publish_empty_outcome();
-                    self.reset_to_idle(state).await;
+                    self.reset_to_idle(state, output::PostOutputOutcome::Empty)
+                        .await;
                     return;
                 }
                 Ok(result) => tracing::debug!(
@@ -3809,7 +3822,9 @@ impl Daemon {
 
             // Run post_output_command to reset compositor submap
             if let Some(cmd) = &self.config.output.post_output_command {
-                if let Err(e) = output::run_hook(cmd, "post_output").await {
+                if let Err(e) =
+                    output::run_post_output_hook(cmd, output::PostOutputOutcome::Cancelled).await
+                {
                     tracing::warn!("{}", e);
                 }
             }
@@ -3850,7 +3865,9 @@ impl Daemon {
 
             // Run post_output_command to reset compositor submap
             if let Some(cmd) = &self.config.output.post_output_command {
-                if let Err(e) = output::run_hook(cmd, "post_output").await {
+                if let Err(e) =
+                    output::run_post_output_hook(cmd, output::PostOutputOutcome::Cancelled).await
+                {
                     tracing::warn!("{}", e);
                 }
             }
@@ -3943,7 +3960,9 @@ impl Daemon {
         self.play_feedback(SoundEvent::Cancelled);
 
         if let Some(cmd) = &self.config.output.post_output_command {
-            if let Err(e) = output::run_hook(cmd, "post_output").await {
+            if let Err(e) =
+                output::run_post_output_hook(cmd, output::PostOutputOutcome::Cancelled).await
+            {
                 tracing::warn!("{}", e);
             }
         }
@@ -3990,7 +4009,9 @@ impl Daemon {
             // Leave the compositor submap that pre_recording_command entered,
             // as every other streaming exit does.
             if let Some(cmd) = &self.config.output.post_output_command {
-                if let Err(error) = output::run_hook(cmd, "post_output").await {
+                if let Err(error) =
+                    output::run_post_output_hook(cmd, output::PostOutputOutcome::Error).await
+                {
                     tracing::warn!(%error, "post-output hook failed");
                 }
             }
@@ -4023,7 +4044,8 @@ impl Daemon {
             // on-demand model unloads (#1217).
             self.active_transcriber = None;
             self.publish_osd_outcome(osd::session::OutcomeKind::NoInput, 0);
-            self.reset_to_idle(state).await;
+            self.reset_to_idle(state, output::PostOutputOutcome::Error)
+                .await;
         }
 
         self.show_tray_error();
@@ -6498,7 +6520,7 @@ impl Daemon {
 
     /// Reset state to idle and run post_output_command to reset compositor submap
     /// Call this when exiting from recording/transcribing without normal output flow
-    async fn reset_to_idle(&mut self, state: &mut State) {
+    async fn reset_to_idle(&mut self, state: &mut State, outcome: output::PostOutputOutcome) {
         self.disarm_dead_input_guard();
 
         // Drop any on-demand model load started for this cycle that was never
@@ -6519,7 +6541,7 @@ impl Daemon {
 
         // Run post_output_command to reset compositor submap
         if let Some(cmd) = &self.config.output.post_output_command {
-            if let Err(e) = output::run_hook(cmd, "post_output").await {
+            if let Err(e) = output::run_post_output_hook(cmd, outcome).await {
                 tracing::warn!("{}", e);
             }
         }
@@ -6529,7 +6551,8 @@ impl Daemon {
     /// End an eager recording whose chunks and tail produced no text.
     async fn finish_empty_eager_recording(&mut self, state: &mut State) {
         self.release_empty_eager_recording();
-        self.reset_to_idle(state).await;
+        self.reset_to_idle(state, output::PostOutputOutcome::Empty)
+            .await;
     }
 
     /// `finish_eager_recording` stored the transcriber in
@@ -7008,7 +7031,8 @@ impl Daemon {
                         tracing::debug!("Recording too short ({:.2}s), ignoring", audio_duration);
                         self.publish_empty_outcome();
                         self.publish_osd_outcome(osd::session::OutcomeKind::TooShort, 0);
-                        self.reset_to_idle(state).await;
+                        self.reset_to_idle(state, output::PostOutputOutcome::Empty)
+                            .await;
                         return false;
                     }
 
@@ -7019,7 +7043,8 @@ impl Daemon {
                             Ok(result) if !result.has_speech => {
                                 self.report_no_speech(&result).await;
                                 self.publish_empty_outcome();
-                                self.reset_to_idle(state).await;
+                                self.reset_to_idle(state, output::PostOutputOutcome::Empty)
+                                    .await;
                                 return false;
                             }
                             Ok(result) => {
@@ -7059,7 +7084,8 @@ impl Daemon {
                                     Some("the model could not be loaded".into()),
                                 )
                             });
-                            self.reset_to_idle(state).await;
+                            self.reset_to_idle(state, output::PostOutputOutcome::Error)
+                                .await;
                             return false;
                         }
                     };
@@ -7090,13 +7116,15 @@ impl Daemon {
                         )
                     });
                     self.publish_osd_outcome(osd::session::OutcomeKind::Error, 0);
-                    self.reset_to_idle(state).await;
+                    self.reset_to_idle(state, output::PostOutputOutcome::Error)
+                        .await;
                     false
                 }
             }
         } else {
             self.restore_recording_media();
-            self.reset_to_idle(state).await;
+            self.reset_to_idle(state, output::PostOutputOutcome::Error)
+                .await;
             false
         }
     }
@@ -7193,7 +7221,8 @@ impl Daemon {
                     // ends up where they began, not wherever they wandered
                     // while speaking. Cancel paths skip this deliberately.
                     self.restore_start_window().await;
-                    self.reset_to_idle(state).await;
+                    self.reset_to_idle(state, output::PostOutputOutcome::Empty)
+                        .await;
                 } else {
                     // The length and the engine at info, the words only at
                     // debug. The service logs to the journal at info, and the
@@ -7264,7 +7293,8 @@ impl Daemon {
                         // as it did when the empty text was written.
                         self.publish_empty_outcome();
                         self.publish_osd_outcome(osd::session::OutcomeKind::Empty, 0);
-                        self.reset_to_idle(state).await;
+                        self.reset_to_idle(state, output::PostOutputOutcome::Empty)
+                            .await;
                         return;
                     }
 
@@ -7622,13 +7652,15 @@ impl Daemon {
                 self.publish_osd_outcome(osd::session::OutcomeKind::Error, 0);
                 self.keep_failed_recording(state).await;
                 self.restore_start_window().await;
-                self.reset_to_idle(state).await;
+                self.reset_to_idle(state, output::PostOutputOutcome::Error)
+                    .await;
             }
             Err(e) => {
                 // JoinError - task was cancelled or panicked
-                if !join_error_poisons_engine(&e) {
+                let outcome = if !join_error_poisons_engine(&e) {
                     tracing::debug!("Transcription task was cancelled");
                     self.history_note(|p| p.outcome(crate::history::Outcome::Cancelled, None));
+                    output::PostOutputOutcome::Cancelled
                 } else {
                     tracing::error!("Transcription task panicked: {}", e);
                     self.history_note(|p| {
@@ -7674,8 +7706,9 @@ impl Daemon {
                     // session: hand focus back to the start window. The cancel
                     // branch above deliberately skips this.
                     self.restore_start_window().await;
-                }
-                self.reset_to_idle(state).await;
+                    output::PostOutputOutcome::Error
+                };
+                self.reset_to_idle(state, outcome).await;
             }
         }
     }
@@ -9252,7 +9285,11 @@ impl Daemon {
                                 match self.get_transcriber_for_recording(model_override.as_deref()).await {
                                     Ok(transcriber) => transcriber,
                                     Err(()) => {
-                                        self.reset_to_idle(&mut state).await;
+                                        self.reset_to_idle(
+                                            &mut state,
+                                            output::PostOutputOutcome::Error,
+                                        )
+                                        .await;
                                         continue;
                                     }
                                 }
@@ -14041,7 +14078,7 @@ while True:
             .enable_all()
             .build()
             .unwrap();
-        rt.block_on(daemon.reset_to_idle(&mut state));
+        rt.block_on(daemon.reset_to_idle(&mut state, output::PostOutputOutcome::Empty));
 
         assert!(state.is_idle());
         assert!(

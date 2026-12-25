@@ -648,18 +648,60 @@ pub(crate) async fn wait_for_shell_output(mut child: Child) -> std::io::Result<O
     })
 }
 
+/// Outcome passed to `post_output_command` in the `VOXTYPE_OUTPUT` environment
+/// variable so hooks can distinguish real output from cleanup runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PostOutputOutcome {
+    Done,
+    Cancelled,
+    Empty,
+    Error,
+}
+
+impl PostOutputOutcome {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Done => "done",
+            Self::Cancelled => "cancelled",
+            Self::Empty => "empty",
+            Self::Error => "error",
+        }
+    }
+}
+
 /// Run a shell command (for pre/post hooks)
 pub async fn run_hook(command: &str, hook_name: &str) -> Result<(), String> {
+    run_hook_with_env(command, hook_name, &[]).await
+}
+
+/// Run `post_output_command` with `VOXTYPE_OUTPUT` set to the outcome.
+pub async fn run_post_output_hook(command: &str, outcome: PostOutputOutcome) -> Result<(), String> {
+    run_hook_with_env(
+        command,
+        "post_output",
+        &[("VOXTYPE_OUTPUT", outcome.as_str())],
+    )
+    .await
+}
+
+async fn run_hook_with_env(
+    command: &str,
+    hook_name: &str,
+    extra_env: &[(&str, &str)],
+) -> Result<(), String> {
     tracing::debug!("Running {} hook: {}", hook_name, command);
 
-    let child = match Command::new("sh")
-        .arg("-c")
+    let mut cmd = Command::new("sh");
+    cmd.arg("-c")
         .arg(command)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .spawn()
-    {
+        .stderr(Stdio::piped());
+    for (key, value) in extra_env {
+        cmd.env(key, value);
+    }
+
+    let child = match cmd.spawn() {
         Ok(child) => child,
         Err(e) => {
             report_hook_failure(hook_name, &format!("could not be started: {e}"));
@@ -882,7 +924,12 @@ pub async fn output_with_fallback_report(
     // Run post-output hook if configured (e.g., reset submap)
     // Always run this, even on failure, to ensure cleanup
     if let Some(cmd) = options.post_output_command {
-        if let Err(e) = run_hook(cmd, "post_output").await {
+        let outcome = if result.is_ok() {
+            PostOutputOutcome::Done
+        } else {
+            PostOutputOutcome::Error
+        };
+        if let Err(e) = run_post_output_hook(cmd, outcome).await {
             tracing::warn!("{}", e);
         }
     }
@@ -940,6 +987,81 @@ mod tests {
     async fn run_hook_reports_stderr_of_a_failing_hook() {
         let err = run_hook("echo boom >&2; exit 3", "test").await.unwrap_err();
         assert!(err.contains("boom"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn run_post_output_hook_sets_voxtype_output_env() {
+        for (outcome, expected) in [
+            (PostOutputOutcome::Done, "done"),
+            (PostOutputOutcome::Cancelled, "cancelled"),
+            (PostOutputOutcome::Empty, "empty"),
+            (PostOutputOutcome::Error, "error"),
+        ] {
+            let cmd = format!("[ \"$VOXTYPE_OUTPUT\" = \"{expected}\" ]");
+            run_post_output_hook(&cmd, outcome)
+                .await
+                .unwrap_or_else(|e| panic!("VOXTYPE_OUTPUT mismatch for {expected}: {e}"));
+        }
+    }
+
+    #[tokio::test]
+    async fn output_with_fallback_report_passes_outcome_to_post_output_hook() {
+        struct StubOutput {
+            succeed: bool,
+        }
+
+        #[async_trait::async_trait]
+        impl TextOutput for StubOutput {
+            async fn output(&self, _text: &str) -> Result<(), OutputError> {
+                if self.succeed {
+                    Ok(())
+                } else {
+                    Err(OutputError::InjectionFailed("stub failure".into()))
+                }
+            }
+            async fn is_available(&self) -> bool {
+                true
+            }
+            fn name(&self) -> &'static str {
+                "stub"
+            }
+        }
+
+        let ok_chain: Vec<Box<dyn TextOutput>> = vec![Box::new(StubOutput { succeed: true })];
+        let dir = tempfile::tempdir().unwrap();
+        let marker = dir.path().join("outcome");
+        let hook = format!("printf '%s' \"$VOXTYPE_OUTPUT\" > {}", marker.display());
+
+        let (_, res) = output_with_fallback_report(
+            &ok_chain,
+            "hello",
+            OutputOptions {
+                history_context: None,
+                pre_output_command: None,
+                post_output_command: Some(&hook),
+                wait_for_modifier_release: false,
+                modifier_release_timeout: std::time::Duration::ZERO,
+            },
+        )
+        .await;
+        assert!(res.is_ok());
+        assert_eq!(std::fs::read_to_string(&marker).unwrap(), "done");
+
+        let err_chain: Vec<Box<dyn TextOutput>> = vec![Box::new(StubOutput { succeed: false })];
+        let (_, res) = output_with_fallback_report(
+            &err_chain,
+            "hello",
+            OutputOptions {
+                history_context: None,
+                pre_output_command: None,
+                post_output_command: Some(&hook),
+                wait_for_modifier_release: false,
+                modifier_release_timeout: std::time::Duration::ZERO,
+            },
+        )
+        .await;
+        assert!(res.is_err());
+        assert_eq!(std::fs::read_to_string(&marker).unwrap(), "error");
     }
 
     #[test]

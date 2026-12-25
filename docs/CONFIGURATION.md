@@ -4216,7 +4216,20 @@ pre_output_command = "hyprctl dispatch submap voxtype_suppress"
 **Default:** None (disabled)
 **Required:** No
 
-Shell command to execute immediately after typing output completes.
+Shell command to execute immediately after typing output completes. It also runs when a recording is cancelled, produces no output (too short, rejected by VAD, or empty transcription), or fails, so compositor submaps entered by `pre_recording_command` are always reset.
+
+Voxtype sets the `VOXTYPE_OUTPUT` environment variable when running `post_output_command`:
+- `done`: Output was delivered
+- `cancelled`: Recording or transcription was cancelled
+- `empty`: Nothing to output (recording too short, VAD found no speech, or empty transcription)
+- `error`: Recording, transcription, or output delivery failed
+
+Hooks that should only act when new output was actually produced can check `$VOXTYPE_OUTPUT`:
+
+```toml
+[output]
+post_output_command = '[ "$VOXTYPE_OUTPUT" = "done" ] && notify-send "Done"'
+```
 
 **Primary use case:** Compositor integration to restore normal modifier behavior after typing.
 
