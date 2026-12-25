@@ -1355,6 +1355,7 @@ What happens when there is no GPU:
 
 - The daemon checks when it starts, with or without `on_demand_loading`. Without a GPU it logs a warning, skips loading the model and keeps running. When you start a dictation, it shows a notification and exits with an error instead of recording. ggml lists devices once per process, so a daemon that started without a GPU would never find one later. Under the systemd unit (`Restart=on-failure`) it starts again 5 seconds later and picks the GPU up if it is back
 - With `gpu_isolation = true`, each recording loads the model in a new worker process, and the worker does the check. When it fails, Voxtype shows the notification and discards the recording when it stops
+- After a GPU driver crash, Voxtype keeps Whisper off the GPU for a while (see `voxtype setup gpu --retry`). With `gpu_required = true` the model load fails instead, with the same notification, and the daemon keeps running, since a restart would not end the quarantine
 
 The notification is always critical, like the streaming error notification, and follows `show_engine_icon` from `[output.notification]`.
 

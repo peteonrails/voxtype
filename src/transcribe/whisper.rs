@@ -561,6 +561,11 @@ impl WhisperTranscriber {
             .filter(|_| ctx_params.use_gpu)
             .and_then(|_| crate::gpu_quarantine::cpu_reason());
         if let Some(ref reason) = quarantined {
+            if config.gpu_required {
+                return Err(TranscribeError::GpuUnavailable(format!(
+                    "{reason}. Run `voxtype setup gpu --retry` to use it again"
+                )));
+            }
             tracing::warn!("{}; loading Whisper on the CPU", reason);
             ctx_params.use_gpu(false);
         }
