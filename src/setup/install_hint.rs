@@ -947,14 +947,14 @@ explicit=
     /// Every package a hint or the status names is a real flake output.
     #[test]
     fn nix_packages_named_exist_in_the_flake() {
-        let flake = include_str!("../../flake.nix");
+        let packages = include_str!("../../nix/packages.nix");
         let mut names: Vec<&str> = NIX_PACKAGES.iter().map(|(name, _)| *name).collect();
         names.extend(Variant::ALL.iter().map(|v| nix_package_for_variant(*v)));
         names.push(running_nix_package());
         for name in names {
             assert!(
-                flake.contains(&format!("\n          {name} = ")),
-                "flake.nix has no packages.{name}"
+                packages.contains(&format!("\n    {name} = ")),
+                "nix/packages.nix has no packages.{name}"
             );
         }
     }
