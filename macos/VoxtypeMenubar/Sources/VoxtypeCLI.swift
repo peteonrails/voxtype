@@ -1,5 +1,21 @@
 import Foundation
 
+struct EngineMenuItem: Decodable, Identifiable, Equatable {
+    let name: String
+    let displayName: String
+    let compiled: Bool
+    let active: Bool
+
+    var id: String { name }
+
+    enum CodingKeys: String, CodingKey {
+        case name
+        case displayName = "display_name"
+        case compiled
+        case active
+    }
+}
+
 /// Helper to run voxtype CLI commands
 enum VoxtypeCLI {
     /// Path to voxtype binary
@@ -7,13 +23,21 @@ enum VoxtypeCLI {
         // First try the app bundle location (works for both VoxtypeMenubar.app and VoxtypeSetup.app)
         let bundlePath = Bundle.main.bundlePath
         let parentDir = (bundlePath as NSString).deletingLastPathComponent
-        let siblingBinaryPath = (parentDir as NSString).appendingPathComponent("Voxtype.app/Contents/MacOS/voxtype")
+        let siblingBin = (parentDir as NSString).appendingPathComponent("voxtype-bin")
+        if FileManager.default.fileExists(atPath: siblingBin) {
+            return siblingBin
+        }
 
+        let siblingBinaryPath = (parentDir as NSString).appendingPathComponent("Voxtype.app/Contents/MacOS/voxtype-bin")
         if FileManager.default.fileExists(atPath: siblingBinaryPath) {
             return siblingBinaryPath
         }
 
         // Try /Applications
+        let applicationsBinPath = "/Applications/Voxtype.app/Contents/MacOS/voxtype-bin"
+        if FileManager.default.fileExists(atPath: applicationsBinPath) {
+            return applicationsBinPath
+        }
         let applicationsPath = "/Applications/Voxtype.app/Contents/MacOS/voxtype"
         if FileManager.default.fileExists(atPath: applicationsPath) {
             return applicationsPath
@@ -73,5 +97,22 @@ enum VoxtypeCLI {
         let result = run(["status"])
         let status = result.output.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         return status == "idle" || status == "recording" || status == "transcribing"
+    }
+
+    /// Engines compiled into the voxtype binary, with active status.
+    static func compiledEngines() -> [EngineMenuItem] {
+        let result = run(["info", "engines", "--json"])
+        if result.success,
+           let data = result.output.data(using: .utf8),
+           let decoded = try? JSONDecoder().decode([EngineMenuItem].self, from: data)
+        {
+            let compiled = decoded.filter { $0.compiled }
+            if !compiled.isEmpty {
+                return compiled
+            }
+        }
+        return [
+            EngineMenuItem(name: "whisper", displayName: "Whisper", compiled: true, active: false)
+        ]
     }
 }

@@ -2,6 +2,7 @@ import SwiftUI
 
 struct MenuBarView: View {
     @EnvironmentObject var statusMonitor: VoxtypeStatusMonitor
+    @State private var engines: [EngineMenuItem] = VoxtypeCLI.compiledEngines()
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -34,11 +35,14 @@ struct MenuBarView: View {
 
             // Quick settings menus (at top level)
             Menu("Engine") {
-                Button("Parakeet (Fast)") {
-                    setEngine("parakeet")
-                }
-                Button("Whisper") {
-                    setEngine("whisper")
+                ForEach(engines) { engine in
+                    Button(action: { setEngine(engine) }) {
+                        if engine.active {
+                            Label(engine.displayName, systemImage: "checkmark")
+                        } else {
+                            Text(engine.displayName)
+                        }
+                    }
                 }
             }
 
@@ -84,6 +88,9 @@ struct MenuBarView: View {
             }
             .keyboardShortcut("q", modifiers: .command)
         }
+        .onAppear {
+            engines = VoxtypeCLI.compiledEngines()
+        }
     }
 
     private var statusColor: Color {
@@ -109,10 +116,20 @@ struct MenuBarView: View {
         VoxtypeCLI.run(["record", "cancel"])
     }
 
-    private func setEngine(_ engine: String) {
-        // Update config file
-        updateConfig(key: "engine", value: "\"\(engine)\"", section: nil)
-        showNotification(title: "Voxtype", message: "Engine set to \(engine). Restart daemon to apply.")
+    private func setEngine(_ engine: EngineMenuItem) {
+        let result = VoxtypeCLI.run(["config", "set", "engine", engine.name])
+        if result.success {
+            engines = VoxtypeCLI.compiledEngines()
+            showNotification(
+                title: "Voxtype",
+                message: "Engine set to \(engine.displayName). Restart daemon to apply."
+            )
+        } else {
+            showNotification(
+                title: "Voxtype",
+                message: "Could not switch engine to \(engine.displayName)."
+            )
+        }
     }
 
     private func setOutputMode(_ mode: String) {
