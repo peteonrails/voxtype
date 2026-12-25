@@ -9,6 +9,7 @@ pub mod diff;
 pub mod disfluency;
 #[cfg(feature = "itn")]
 pub mod itn;
+pub mod learn;
 #[cfg(feature = "punctuation-casing")]
 pub mod punctuation;
 pub mod restarts;

@@ -5197,6 +5197,14 @@ voxtype config unset 'text.replacements."vox type"'
 `config unset` on an entry that isn't there prints that it is not set and
 leaves the file alone.
 
+You can also grow this table from a real correction instead of editing TOML by hand. After dictation, fix the typed text, select it, and run:
+
+```bash
+voxtype learn --from-selection
+```
+
+That diffs the selection against the last transcript, writes only word/phrase replacements (inserts and deletes are ignored), and restarts the daemon. A random selection that barely resembles the last transcript is refused. See [`voxtype learn`](USER_MANUAL.md#voxtype-learn).
+
 ### smart_auto_submit
 
 **Type:** Boolean

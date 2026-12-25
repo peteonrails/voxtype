@@ -15,6 +15,7 @@ use super::config_set::{
 };
 use super::config_show::show_config;
 use super::info::run_info_command;
+use super::learn::run_learn;
 use super::meeting::run_meeting_command;
 use super::osd::run_osd_command;
 use super::record::send_record_command;
@@ -788,6 +789,14 @@ pub(crate) async fn dispatch(
             if setup::doctor::run_cli(&config, config_path.as_deref(), json).await {
                 std::process::exit(1);
             }
+        }
+
+        Commands::Learn {
+            from_selection: _,
+            from_clipboard,
+            from_stdin,
+        } => {
+            run_learn(cli.config.clone(), from_clipboard, from_stdin).await?;
         }
 
         Commands::CheckUpdate => {

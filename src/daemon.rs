@@ -7361,6 +7361,7 @@ impl Daemon {
                         self.recording_engine
                     );
                     tracing::debug!("Transcribed: {:?}", text);
+                    crate::text::learn::record_last_transcript(&text);
                     self.record_model_upgrade_success();
 
                     // Resolve the profile before cleanup because vocabulary is
