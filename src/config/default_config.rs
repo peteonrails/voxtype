@@ -520,6 +520,10 @@ spoken_punctuation = false
 filter_filler_words = true
 # filler_words = ["uh", "um", "er", "ah", "eh", "hmm", "hm", "mm", "mhm"]
 #
+# Remove the punctuation the speech model adds, so the only punctuation is
+# what you say. Pair with spoken_punctuation = true.
+# strip_model_punctuation = false
+#
 # Collapse restart disfluencies: a phrase you interrupt and restart by
 # repeating a word ("the independent tool. the independent booking tool"),
 # back-to-back stutters ("the the the"), and explicit retractions

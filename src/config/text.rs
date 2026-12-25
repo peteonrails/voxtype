@@ -68,6 +68,13 @@ pub struct TextConfig {
     #[serde(default = "default_filler_words")]
     pub filler_words: Vec<String>,
 
+    /// Remove the punctuation the speech model adds on its own (". , ? ! ; :"
+    /// and "…" before a space or the end), so text is punctuated only by
+    /// what you say (`spoken_punctuation`) and by `replacements`. Defaults to
+    /// false.
+    #[serde(default)]
+    pub strip_model_punctuation: bool,
+
     /// The language you dictate in, for text cleanup: a code such as "en",
     /// "en-US" or "pt-BR", or "auto" (the default) to declare nothing.
     ///
@@ -170,6 +177,7 @@ impl Default for TextConfig {
             repair_sentence_breaks: false,
             format_numbers: false,
             filler_words: default_filler_words(),
+            strip_model_punctuation: false,
             language: default_text_language(),
         }
     }

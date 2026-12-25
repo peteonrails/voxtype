@@ -2086,6 +2086,15 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         "Remove \"uh\", \"um\" and the rest of text.filler_words from the output.",
     ),
     spec(
+        "text.strip_model_punctuation",
+        "text",
+        "strip_model_punctuation",
+        KeyType::Bool,
+        "Text cleanup",
+        "Drop the model's punctuation",
+        "Remove the punctuation the speech model adds, so only spoken punctuation and replacements punctuate the text.",
+    ),
+    spec(
         "text.collapse_restarts",
         "text",
         "collapse_restarts",
@@ -4603,6 +4612,7 @@ pub fn resolve(key: &str, cfg: &Config) -> Option<Json> {
         "text.spoken_punctuation" => json!(cfg.text.spoken_punctuation),
         "text.smart_auto_submit" => json!(cfg.text.smart_auto_submit),
         "text.filter_filler_words" => json!(cfg.text.filter_filler_words),
+        "text.strip_model_punctuation" => json!(cfg.text.strip_model_punctuation),
         "text.collapse_restarts" => json!(cfg.text.collapse_restarts),
         "text.repair_sentence_breaks" => json!(cfg.text.repair_sentence_breaks),
         "text.format_numbers" => json!(cfg.text.format_numbers),
