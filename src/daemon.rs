@@ -15084,7 +15084,7 @@ while True:
         let typed = Arc::new(std::sync::Mutex::new(Vec::new()));
         let mut streaming_chain: Option<Vec<Box<dyn TextOutput>>> =
             Some(vec![Box::new(AppendingOutput(typed.clone()))]);
-        let mut streaming_session = Some(StreamingSession::new());
+        let mut streaming_session = Some(StreamingSession::new(0));
         let mut capture: Option<Box<dyn AudioCapture>> =
             Some(Box::new(FakeCapture(Some(recovery_samples()))));
 
