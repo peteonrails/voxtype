@@ -609,10 +609,10 @@ impl EngineSection for SonioxConfig {
         Ok(())
     }
     fn model(&self) -> &str {
-        &self.model
+        self.resolved_model()
     }
     fn set_model(&mut self, model: &str) {
-        self.model = model.to_string();
+        self.model = Some(model.to_string());
     }
     fn streaming_active(&self) -> bool {
         self.streaming && !self.async_api
