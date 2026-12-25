@@ -3628,7 +3628,7 @@ impl Daemon {
         &mut self,
         state: &mut State,
         file_output_path: Option<PathBuf>,
-        samples: Vec<f32>,
+        mut samples: Vec<f32>,
     ) {
         // Batch output resolves its file target from one-shot overrides
         // that a typing streaming start already consumed; carry it across.
@@ -3637,7 +3637,7 @@ impl Daemon {
         self.streaming_recovery_file_output_path = file_output_path;
         self.history_note(|p| p.transcribing(samples.len()));
 
-        let audio_duration = samples.len() as f32 / 16000.0;
+        let mut audio_duration = samples.len() as f32 / 16000.0;
         if audio_duration < 0.3 {
             tracing::debug!(
                 "Recovered recording too short ({:.2}s), ignoring",
@@ -3658,11 +3658,23 @@ impl Daemon {
                         .await;
                     return;
                 }
-                Ok(result) => tracing::debug!(
-                    "Speech detected in recovered audio: {:.2}s ({:.1}%)",
-                    result.speech_duration_secs,
-                    result.speech_ratio * 100.0
-                ),
+                Ok(result) => {
+                    tracing::debug!(
+                        "Speech detected in recovered audio: {:.2}s ({:.1}%)",
+                        result.speech_duration_secs,
+                        result.speech_ratio * 100.0
+                    );
+                    if crate::vad::trim_trailing_silence(&mut samples, &result) {
+                        let trimmed_duration = samples.len() as f32 / 16000.0;
+                        tracing::debug!(
+                            "Trimmed trailing silence in recovered audio: {:.2}s -> {:.2}s (last speech at {:.2}s)",
+                            audio_duration,
+                            trimmed_duration,
+                            result.last_speech_end_secs.unwrap_or(0.0)
+                        );
+                        audio_duration = trimmed_duration;
+                    }
+                }
                 Err(error) => tracing::warn!(
                     "VAD failed for recovered audio, proceeding anyway: {}",
                     error
@@ -7009,8 +7021,8 @@ impl Daemon {
             .await;
 
             match stop_result {
-                Ok(samples) => {
-                    let audio_duration = samples.len() as f32 / 16000.0;
+                Ok(mut samples) => {
+                    let mut audio_duration = samples.len() as f32 / 16000.0;
                     self.history_note(|p| p.transcribing(samples.len()));
 
                     // Skip if too short (likely accidental press)
@@ -7041,6 +7053,16 @@ impl Daemon {
                                     result.speech_duration_secs,
                                     result.speech_ratio * 100.0
                                 );
+                                if crate::vad::trim_trailing_silence(&mut samples, &result) {
+                                    let trimmed_duration = samples.len() as f32 / 16000.0;
+                                    tracing::debug!(
+                                        "Trimmed trailing silence: {:.2}s -> {:.2}s (last speech at {:.2}s)",
+                                        audio_duration,
+                                        trimmed_duration,
+                                        result.last_speech_end_secs.unwrap_or(0.0)
+                                    );
+                                    audio_duration = trimmed_duration;
+                                }
                             }
                             Err(e) => {
                                 // VAD failed, proceed with transcription anyway

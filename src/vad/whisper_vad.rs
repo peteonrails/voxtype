@@ -47,6 +47,7 @@ impl VoiceActivityDetector for WhisperVad {
             .iter()
             .map(|s| (s.end_secs - s.start_secs).max(0.0))
             .sum();
+        let last_speech_end_secs = segments.iter().map(|s| s.end_secs).reduce(f32::max);
         let total_duration_secs = samples.len() as f32 / 16000.0;
         let speech_ratio = if total_duration_secs > 0.0 {
             (speech_duration_secs / total_duration_secs).clamp(0.0, 1.0)
@@ -78,6 +79,7 @@ impl VoiceActivityDetector for WhisperVad {
             speech_duration_secs,
             speech_ratio,
             rms_energy,
+            last_speech_end_secs,
         })
     }
 }
