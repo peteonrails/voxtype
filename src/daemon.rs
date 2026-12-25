@@ -3720,6 +3720,17 @@ impl Daemon {
 
         self.play_feedback(SoundEvent::TranscriptionComplete);
 
+        if self.config.output.notification.on_recording_stop {
+            send_notification(
+                "Streaming Stopped",
+                "Streaming session ended",
+                self.config.output.notification.show_engine_icon,
+                self.config.engine,
+                &self.config.output.notification.urgency,
+            )
+            .await;
+        }
+
         if let Some(cmd) = &self.config.output.post_output_command {
             if let Err(e) = output::run_post_output_hook(cmd, post_outcome).await {
                 tracing::warn!("{}", e);
@@ -9578,114 +9589,115 @@ impl Daemon {
                         }
                     }
 
-                    // Check for recording timeout. Skip when audio_capture is
-                    // already gone so we don't re-fire cleanup on every 100ms
-                    // tick while the streaming session drains server-side
-                    // (state stays Streaming until Ended arrives).
-                    if let (true, Some(elapsed)) =
-                        (audio_capture.is_some(), state.recording_duration())
-                    {
-                        match cap_warning_due(elapsed, max_duration) {
-                            Some(left) if !cap_warned => {
-                                cap_warned = true;
-                                self.warn_recording_cap(left, max_duration).await;
+                    // Check for recording timeout. Skip entirely for streaming
+                    // — streaming sessions are user-terminated via toggle, so
+                    // the safety limit only applies to batch recording.
+                    if state.is_streaming() {
+                        // No-op: streaming has no hard duration limit.
+                        // The user controls session length via toggle.
+                    } else {
+                        if let (true, Some(elapsed)) =
+                            (audio_capture.is_some(), state.recording_duration())
+                        {
+                            match cap_warning_due(elapsed, max_duration) {
+                                Some(left) if !cap_warned => {
+                                    cap_warned = true;
+                                    self.warn_recording_cap(left, max_duration).await;
+                                }
+                                Some(_) => {}
+                                None => cap_warned = false,
                             }
-                            Some(_) => {}
-                            None => cap_warned = false,
                         }
-                    }
 
-                    let timeout_fired = audio_capture.is_some()
-                        && state.recording_duration().is_some_and(|d| d > max_duration);
-                    if timeout_fired {
-                        self.osd_limit_reached = true;
-                        // A hard-capped session is ending on voxtype's own
-                        // initiative (not the caller's `record stop`) — end
-                        // it as an external-trigger session so the caller is
-                        // told, and the silence tracker is disarmed.
-                        self.end_external_session(state.is_recording()).await;
+                        let timeout_fired = audio_capture.is_some()
+                            && state.recording_duration().is_some_and(|d| d > max_duration);
+                        if timeout_fired {
+                            self.osd_limit_reached = true;
+                            // A hard-capped session is ending on voxtype's own
+                            // initiative (not the caller's `record stop`) — end
+                            // it as an external-trigger session so the caller is
+                            // told, and the silence tracker is disarmed.
+                            self.end_external_session(state.is_recording()).await;
 
-                        // Streaming has its own clean stop path: skip the
-                        // batch_transcribe branch below to avoid opening a
-                        // second WS session for audio already being processed
-                        // by the active streaming one.
-                        if state.is_streaming() {
                             tracing::warn!(
-                                "Recording timeout ({:.0}s limit) while streaming; closing capture",
+                                "Recording timeout ({:.0}s limit), transcribing captured audio",
                                 max_duration.as_secs_f32()
                             );
-                            self.request_streaming_stop(
-                                &mut audio_capture,
-                                &mut streaming_chain,
-                                false,
-                            )
-                            .await;
-                            self.notify_recording_capped(max_duration).await;
-                            continue;
-                        }
 
-                        tracing::warn!(
-                            "Recording timeout ({:.0}s limit), transcribing captured audio",
-                            max_duration.as_secs_f32()
-                        );
-
-
-                        let model_override = match &state {
-                            State::Recording { model_override, .. } => model_override.clone(),
-                            State::EagerRecording { model_override, .. } => model_override.clone(),
-                            _ => None,
-                        };
-
-                        if state.is_eager_recording() {
-                            if let Some(mut capture) = audio_capture.take() {
-                                if let Ok(final_samples) = capture.stop().await {
-                                    if let State::EagerRecording { accumulated_audio, .. } = &mut state {
-                                        accumulated_audio.extend(final_samples);
-                                    }
+                            let model_override = match &state {
+                                State::Recording { model_override, .. } => model_override.clone(),
+                                State::EagerRecording { model_override, .. } => {
+                                    model_override.clone()
                                 }
-                            }
-                            self.restore_recording_media();
-
-                            let transcriber = if let Some(selected) = eager_transcriber.as_ref() {
-                                selected.clone()
-                            } else {
-                                match self.get_transcriber_for_recording(model_override.as_deref()).await {
-                                    Ok(transcriber) => transcriber,
-                                    Err(()) => {
-                                        self.reset_to_idle(
-                                            &mut state,
-                                            output::PostOutputOutcome::Error,
-                                        )
-                                        .await;
-                                        continue;
-                                    }
-                                }
+                                _ => None,
                             };
 
-                            self.update_state("transcribing");
-                            self.notify_recording_capped(max_duration).await;
+                            if state.is_eager_recording() {
+                                if let Some(mut capture) = audio_capture.take() {
+                                    if let Ok(final_samples) = capture.stop().await {
+                                        if let State::EagerRecording {
+                                            accumulated_audio, ..
+                                        } = &mut state
+                                        {
+                                            accumulated_audio.extend(final_samples);
+                                        }
+                                    }
+                                }
+                                self.restore_recording_media();
 
-                            if let Some(text) = self.finish_eager_recording(&mut state, transcriber).await {
-                                state = State::Transcribing { audio: Vec::new() };
-                                self.handle_transcription_result(&mut state, Ok(Ok(text))).await;
-                            } else {
-                                tracing::debug!("Eager recording timeout produced empty result");
-                                self.finish_empty_eager_recording(&mut state).await;
-                            }
-                            eager_transcriber = None;
-                        } else {
-                            for (_, task) in self.eager_chunk_tasks.drain(..) {
-                                task.abort();
-                            }
+                                let transcriber = if let Some(selected) = eager_transcriber.as_ref()
+                                {
+                                    selected.clone()
+                                } else {
+                                    match self
+                                        .get_transcriber_for_recording(model_override.as_deref())
+                                        .await
+                                    {
+                                        Ok(transcriber) => transcriber,
+                                        Err(()) => {
+                                            self.reset_to_idle(
+                                                &mut state,
+                                                output::PostOutputOutcome::Error,
+                                            )
+                                            .await;
+                                            continue;
+                                        }
+                                    }
+                                };
 
-                            // After the "Recording Stopped" notification this
-                            // posts, so it is not replaced by that one.
-                            if self.start_transcription_task(
-                                &mut state,
-                                &mut audio_capture,
-                                model_override,
-                            ).await {
+                                self.update_state("transcribing");
                                 self.notify_recording_capped(max_duration).await;
+
+                                if let Some(text) =
+                                    self.finish_eager_recording(&mut state, transcriber).await
+                                {
+                                    state = State::Transcribing { audio: Vec::new() };
+                                    self.handle_transcription_result(&mut state, Ok(Ok(text)))
+                                        .await;
+                                } else {
+                                    tracing::debug!(
+                                        "Eager recording timeout produced empty result"
+                                    );
+                                    self.finish_empty_eager_recording(&mut state).await;
+                                }
+                                eager_transcriber = None;
+                            } else {
+                                for (_, task) in self.eager_chunk_tasks.drain(..) {
+                                    task.abort();
+                                }
+
+                                // After the "Recording Stopped" notification this
+                                // posts, so it is not replaced by that one.
+                                if self
+                                    .start_transcription_task(
+                                        &mut state,
+                                        &mut audio_capture,
+                                        model_override,
+                                    )
+                                    .await
+                                {
+                                    self.notify_recording_capped(max_duration).await;
+                                }
                             }
                         }
                     }
