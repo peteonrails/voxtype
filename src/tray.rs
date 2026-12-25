@@ -3266,7 +3266,10 @@ mod tests {
             .into_iter()
             .map(|i| (i.width, i.height))
             .collect();
-        assert_eq!(sizes, vec![(16, 16), (22, 22), (24, 24), (32, 32), (128, 128)]);
+        assert_eq!(
+            sizes,
+            vec![(16, 16), (22, 22), (24, 24), (32, 32), (128, 128)]
+        );
     }
 
     #[test]

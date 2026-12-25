@@ -505,7 +505,11 @@ mod tests {
         binary::variant_statuses(
             dir.path(),
             &binary::Cpu { avx2: true, avx512 },
-            &binary::Gpus { nvidia, amd, intel: false },
+            &binary::Gpus {
+                nvidia,
+                amd,
+                intel: false,
+            },
             Some(Variant::WhisperAvx512),
         )
     }

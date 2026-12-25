@@ -1464,7 +1464,10 @@ mod tests {
         for avx512 in [false, true] {
             for nvidia in [false, true] {
                 let cpu = Cpu { avx2: true, avx512 };
-                let gpus = Gpus { nvidia, ..Default::default() };
+                let gpus = Gpus {
+                    nvidia,
+                    ..Default::default()
+                };
                 let a = recommend(&cpu, &gpus, true);
                 let b = recommend(&cpu, &gpus, false);
                 assert_eq!(a.whisper, b.whisper);

@@ -284,7 +284,10 @@ pub async fn install() -> anyhow::Result<()> {
         print_success("Launched Voxtype.app");
     } else {
         print_warning("Could not launch automatically");
-        print_info(&format!("Start manually: open {}", app_bundle_path().display()));
+        print_info(&format!(
+            "Start manually: open {}",
+            app_bundle_path().display()
+        ));
     }
 
     println!("\n---");

@@ -667,11 +667,9 @@ fn guidance_for_field(state: &AudioState) -> Vec<Line<'_>> {
                  ends, voxtype keeps recording until the mic goes quiet, for \
                  at most this long, so the word isn't cut off.",
             ),
-            dim(
-                "When you'd already stopped speaking, recording stops at \
+            dim("When you'd already stopped speaking, recording stops at \
                  once, so a clean release costs nothing. 600 ms covers most \
-                 trailing words.",
-            ),
+                 trailing words."),
         ],
         Field::PauseMedia => vec![text(
             "Pauses music and video players while you record and resumes them \

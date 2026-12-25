@@ -120,7 +120,11 @@ mod imp {
             }
         }
 
-        debug!("Resumed {}/{} media player(s)", resumed.len(), players.len());
+        debug!(
+            "Resumed {}/{} media player(s)",
+            resumed.len(),
+            players.len()
+        );
 
         // Bluetooth headsets take ~1-2s to switch back from HFP to A2DP after
         // mic capture closes; an immediate Play can hit a transport error and
@@ -592,9 +596,7 @@ mod imp {
                 .and_then(Value::as_str)
                 .is_some_and(|s| !s.trim().is_empty())
         };
-        is_truthy("node.virtual")
-            || is_truthy("stream.monitor")
-            || has_non_empty("node.link-group")
+        is_truthy("node.virtual") || is_truthy("stream.monitor") || has_non_empty("node.link-group")
     }
 
     /// Whether a sink input is played by voxtype itself.

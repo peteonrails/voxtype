@@ -560,8 +560,14 @@ mod tests {
 
     #[test]
     fn join_delta_boundary_separates_adjacent_ascii_words() {
-        assert_eq!(join_delta_boundary("do for", "your country"), " your country");
-        assert_eq!(join_delta_boundary("do for", " your country"), " your country");
+        assert_eq!(
+            join_delta_boundary("do for", "your country"),
+            " your country"
+        );
+        assert_eq!(
+            join_delta_boundary("do for", " your country"),
+            " your country"
+        );
         assert_eq!(join_delta_boundary("", "hello"), "hello");
         assert_eq!(join_delta_boundary("你好", "世界"), "世界");
     }

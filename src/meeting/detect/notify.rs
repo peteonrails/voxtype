@@ -57,7 +57,10 @@ pub struct BusNotifier {
 /// Returns `None` if the call failed (for example, the server had not claimed
 /// `org.freedesktop.Notifications` yet at login).
 async fn probe_actions_supported(proxy: &Proxy<'static>) -> Option<bool> {
-    match proxy.call::<_, _, Vec<String>>("GetCapabilities", &()).await {
+    match proxy
+        .call::<_, _, Vec<String>>("GetCapabilities", &())
+        .await
+    {
         Ok(caps) => Some(caps.iter().any(|c| c == "actions")),
         Err(e) => {
             tracing::debug!(

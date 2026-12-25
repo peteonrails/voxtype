@@ -68,6 +68,7 @@ impl CpalCapture {
 /// - Full cpal device names: "alsa_input.pci-0000_00_1f.3.analog-stereo"
 /// - PipeWire/PulseAudio short names: "vox_buffer"
 /// - Partial device names: "analog-stereo"
+///
 /// Select the best matching audio device index from collected device names.
 ///
 /// Matching priority:
@@ -80,17 +81,14 @@ fn select_device_index(
 ) -> Option<(usize, &'static str)> {
     let search_lower = device_name.to_lowercase();
 
-    if let Some(idx) = names
-        .iter()
-        .position(|n| n.as_deref() == Some(device_name))
-    {
+    if let Some(idx) = names.iter().position(|n| n.as_deref() == Some(device_name)) {
         return Some((idx, "exact"));
     }
 
-    if let Some(idx) = names
-        .iter()
-        .position(|n| n.as_deref().is_some_and(|s| s.to_lowercase() == search_lower))
-    {
+    if let Some(idx) = names.iter().position(|n| {
+        n.as_deref()
+            .is_some_and(|s| s.to_lowercase() == search_lower)
+    }) {
         return Some((idx, "case-insensitive"));
     }
 

@@ -961,6 +961,7 @@ mod tests {
             child,
             stdin: Some(stdin),
             stdout,
+            backend: "cpu".to_string(),
         };
         drop(worker);
         assert_eq!(

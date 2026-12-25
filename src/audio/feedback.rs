@@ -433,8 +433,10 @@ mod tests {
         // #1246: mechanical clicks must carry audible low/mid-band energy
         // rather than a 22.05 kHz Nyquist +/-1 alternating wave.
         let pcm: Vec<i16> = mechanical.start[44..]
-            .chunks_exact(2)
-            .map(|b| i16::from_le_bytes([b[0], b[1]]))
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|&b| i16::from_le_bytes(b))
             .collect();
         let peak = pcm.iter().map(|s| s.unsigned_abs()).max().unwrap_or(0);
         assert!(peak > 10_000, "mechanical click peak too quiet: {peak}");

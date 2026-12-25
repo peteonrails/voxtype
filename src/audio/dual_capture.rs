@@ -398,11 +398,8 @@ impl DualCapture {
         // Bluetooth headset picked in Teams/Meet while speakers stay default, #1208).
         let call_sink = Self::find_active_call_sink(default_sink.as_deref());
         let preferred_sink = call_sink.as_deref().or(default_sink.as_deref());
-        pick_monitor_source(
-            preferred_sink,
-            &String::from_utf8_lossy(&sources.stdout),
-        )
-        .ok_or(LoopbackIssue::NoMonitorSource)
+        pick_monitor_source(preferred_sink, &String::from_utf8_lossy(&sources.stdout))
+            .ok_or(LoopbackIssue::NoMonitorSource)
     }
 
     /// Ask pactl whether an active (uncorked) call stream is playing to a
@@ -607,21 +604,8 @@ fn pick_call_sink(default_sink: Option<&str>, sink_inputs: &str, sinks: &str) ->
         .collect();
 
     const CALL_APP_HINTS: &[&str] = &[
-        "teams",
-        "zoom",
-        "slack",
-        "discord",
-        "vesktop",
-        "meet",
-        "webex",
-        "signal",
-        "telegram",
-        "chromium",
-        "chrome",
-        "brave",
-        "firefox",
-        "vivaldi",
-        "edge",
+        "teams", "zoom", "slack", "discord", "vesktop", "meet", "webex", "signal", "telegram",
+        "chromium", "chrome", "brave", "firefox", "vivaldi", "edge",
     ];
 
     let mut non_default_match: Option<String> = None;

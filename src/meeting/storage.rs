@@ -417,7 +417,10 @@ impl MeetingStorage {
 
     /// Create a unique, private directory under `self.config.storage_path`
     /// without reusing an existing meeting's folder (#1216).
-    fn create_unique_meeting_dir(&self, metadata: &MeetingMetadata) -> Result<PathBuf, StorageError> {
+    fn create_unique_meeting_dir(
+        &self,
+        metadata: &MeetingMetadata,
+    ) -> Result<PathBuf, StorageError> {
         crate::history::store::ensure_private_dir(&self.config.storage_path)?;
 
         let base = metadata.storage_dir_name();
@@ -3946,9 +3949,10 @@ mod tests {
         assert!(first_dir.join("metadata.json").exists());
         assert!(second_dir.join("metadata.json").exists());
 
-        let loaded_first: MeetingMetadata =
-            serde_json::from_str(&std::fs::read_to_string(first_dir.join("metadata.json")).unwrap())
-                .unwrap();
+        let loaded_first: MeetingMetadata = serde_json::from_str(
+            &std::fs::read_to_string(first_dir.join("metadata.json")).unwrap(),
+        )
+        .unwrap();
         let loaded_second: MeetingMetadata = serde_json::from_str(
             &std::fs::read_to_string(second_dir.join("metadata.json")).unwrap(),
         )
