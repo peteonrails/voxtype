@@ -1129,6 +1129,38 @@ fn count_words(text: &str) -> usize {
     text.split_whitespace().count()
 }
 
+/// The OSD outcome and notification text for text that ended up on the
+/// clipboard because the input method found nowhere to type it. `None` for
+/// an ordinary delivery.
+fn copied_outcome(delivery: output::Delivery) -> Option<(osd::session::OutcomeKind, &'static str)> {
+    match delivery {
+        output::Delivery::Delivered => None,
+        output::Delivery::CopiedNoTextField => Some((
+            osd::session::OutcomeKind::CopiedNoTextField,
+            "No text field had focus.",
+        )),
+        output::Delivery::CopiedPasswordField => Some((
+            osd::session::OutcomeKind::CopiedPasswordField,
+            "Not typed into a password field.",
+        )),
+    }
+}
+
+/// Whether the OSD will show a copied-to-clipboard outcome itself, so no
+/// notification is needed. Only the Quickshell frontend reads `outcome.json`,
+/// and it needs the state file (where `outcome.json` lives) and an OSD that
+/// isn't suppressed for this session.
+fn osd_shows_copied_outcome(
+    osd: &osd::config::OsdConfig,
+    has_state_file: bool,
+    suppressed: bool,
+) -> bool {
+    osd.enabled
+        && osd.frontend == osd::config::OsdFrontend::Quickshell
+        && has_state_file
+        && !suppressed
+}
+
 /// Path of the completion sidecar for a transcript.
 pub fn result_sidecar_path(transcript: &std::path::Path) -> std::path::PathBuf {
     let mut sidecar = transcript.as_os_str().to_os_string();
@@ -1771,7 +1803,17 @@ impl Daemon {
             );
         }
 
-        if config.streaming_active() && config.output.post_process.is_some() {
+        if config.streaming_active() && !output::supports_streaming(&config.output) {
+            tracing::warn!(
+                "Streaming is enabled, but the fcitx5 output driver can't stream. \
+                 Dictation runs in batch mode: text is committed when you finish."
+            );
+        }
+
+        if config.streaming_active()
+            && output::supports_streaming(&config.output)
+            && config.output.post_process.is_some()
+        {
             // [text] rules no longer belong in this warning: since the #669
             // fix they are applied when a streaming segment is committed, and
             // warning that a working setting is ignored is worse than not
@@ -2403,7 +2445,9 @@ impl Daemon {
             use crate::history::Outcome;
             use osd::session::OutcomeKind;
             let decided = match outcome {
-                OutcomeKind::Ok => Outcome::Delivered,
+                OutcomeKind::Ok
+                | OutcomeKind::CopiedNoTextField
+                | OutcomeKind::CopiedPasswordField => Outcome::Delivered,
                 OutcomeKind::NoSpeech => Outcome::NoSpeech,
                 OutcomeKind::TooShort => Outcome::TooShort,
                 OutcomeKind::Empty => Outcome::Empty,
@@ -2675,6 +2719,10 @@ impl Daemon {
             ) {
                 return false;
             }
+        }
+        // The fcitx5 driver can't stream (see output::supports_streaming).
+        if !output::supports_streaming(&self.config.output) {
+            return false;
         }
         // Clone out of the field so the borrow doesn't overlap the
         // `&mut self` capture start below.
@@ -7101,39 +7149,65 @@ impl Daemon {
                 }
             });
         }
-        if let Err(e) = delivery {
-            tracing::error!("Output failed: {}", e);
-            if osd {
-                self.publish_osd_outcome(osd::session::OutcomeKind::OutputFailed, 0);
+        match delivery {
+            Err(e) => {
+                tracing::error!("Output failed: {}", e);
+                if osd {
+                    self.publish_osd_outcome(osd::session::OutcomeKind::OutputFailed, 0);
+                }
+                // Nothing typed or copied: keep the text recoverable,
+                // unless [output] keep_undelivered_text is off.
+                output::fallback::notify_failed(
+                    &report,
+                    &e,
+                    final_text,
+                    self.config.output.keep_undelivered_text,
+                )
+                .await;
             }
-            // Nothing typed or copied: keep the text recoverable,
-            // unless [output] keep_undelivered_text is off.
-            output::fallback::notify_failed(
-                &report,
-                &e,
-                final_text,
-                self.config.output.keep_undelivered_text,
-            )
-            .await;
-        } else {
-            if osd {
-                self.publish_osd_text_outcome(final_text);
+            Ok(delivered) => {
+                let copied = copied_outcome(delivered.delivery);
+                if osd {
+                    match copied {
+                        Some((kind, _)) => {
+                            self.publish_osd_outcome(kind, final_text.chars().count())
+                        }
+                        None => self.publish_osd_text_outcome(final_text),
+                    }
+                }
+                self.play_feedback(SoundEvent::TranscriptionComplete);
+                let osd_shows_result = osd
+                    && osd_shows_copied_outcome(
+                        &self.config.osd,
+                        self.state_file_path.is_some(),
+                        self.osd_session_suppressed
+                            .load(std::sync::atomic::Ordering::Relaxed),
+                    );
+                if let Some((_, why)) = copied.filter(|_| !osd_shows_result) {
+                    crate::notification::send_status(
+                        "Copied to clipboard",
+                        &format!("{} Paste it where you want it.", why),
+                        &self.config.output.notification.urgency,
+                        crate::notification::Lifetime::Millis(4000),
+                    )
+                    .await;
+                } else if copied.is_none() {
+                    // Says "copied to clipboard" (and why, once) when
+                    // typing fell back to the clipboard.
+                    output::fallback::notify_delivered(
+                        &report,
+                        final_text,
+                        self.config
+                            .output
+                            .notification
+                            .show_edits
+                            .then_some(original),
+                        &self.config.output.notification,
+                        self.config.engine,
+                    )
+                    .await;
+                }
             }
-            self.play_feedback(SoundEvent::TranscriptionComplete);
-            // Says "copied to clipboard" (and why, once) when
-            // typing fell back to the clipboard.
-            output::fallback::notify_delivered(
-                &report,
-                final_text,
-                self.config
-                    .output
-                    .notification
-                    .show_edits
-                    .then_some(original),
-                &self.config.output.notification,
-                self.config.engine,
-            )
-            .await;
         }
         // After the "Transcribed" notification, which would
         // otherwise replace a post-process or hook failure notice.
@@ -8399,6 +8473,7 @@ impl Daemon {
         // The user's config file is left untouched; this override only applies
         // to the running daemon.
         if self.config.streaming_requires_toggle_activation()
+            && output::supports_streaming(&self.config.output)
             && self.config.hotkey.mode == crate::config::ActivationMode::PushToTalk
         {
             tracing::warn!(
@@ -12358,6 +12433,53 @@ mod tests {
             "the quick brown fox"
         );
         assert!(!staged.exists(), "staging file must not survive the write");
+    }
+
+    #[test]
+    fn clipboard_redirects_get_their_own_outcome() {
+        use osd::session::OutcomeKind;
+        assert_eq!(copied_outcome(output::Delivery::Delivered), None);
+        assert_eq!(
+            copied_outcome(output::Delivery::CopiedNoTextField).map(|(k, _)| k),
+            Some(OutcomeKind::CopiedNoTextField)
+        );
+        assert_eq!(
+            copied_outcome(output::Delivery::CopiedPasswordField).map(|(k, _)| k),
+            Some(OutcomeKind::CopiedPasswordField)
+        );
+    }
+
+    #[test]
+    fn only_the_quickshell_osd_shows_copied_outcomes() {
+        use osd::config::{OsdConfig, OsdFrontend};
+        let quickshell = OsdConfig {
+            enabled: true,
+            frontend: OsdFrontend::Quickshell,
+            ..Default::default()
+        };
+        assert!(osd_shows_copied_outcome(&quickshell, true, false));
+        assert!(!osd_shows_copied_outcome(&quickshell, false, false));
+        assert!(!osd_shows_copied_outcome(&quickshell, true, true));
+        let disabled = OsdConfig {
+            enabled: false,
+            ..quickshell.clone()
+        };
+        assert!(!osd_shows_copied_outcome(&disabled, true, false));
+        for frontend in [OsdFrontend::Gtk4, OsdFrontend::Native] {
+            let other = OsdConfig {
+                frontend,
+                ..quickshell.clone()
+            };
+            assert!(
+                !osd_shows_copied_outcome(&other, true, false),
+                "{frontend:?}"
+            );
+        }
+        assert!(!osd_shows_copied_outcome(
+            &OsdConfig::default(),
+            true,
+            false
+        ));
     }
 
     #[test]

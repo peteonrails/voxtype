@@ -12,7 +12,7 @@
 //! system and post the notification.
 
 use super::session::DisplaySession;
-use super::{is_keystroke_method, Delivered, TextOutput};
+use super::{is_clipboard_method, is_keystroke_method, Delivered, Delivery, TextOutput};
 use crate::config::{NotificationConfig, TranscriptionEngine};
 use crate::error::OutputError;
 use std::collections::HashSet;
@@ -513,6 +513,7 @@ pub(super) async fn run_chain(
         ..Default::default()
     };
     let mut result = Err(OutputError::AllMethodsFailed);
+    let mut refusal: Option<Delivery> = None;
     for (position, output) in chain.iter().enumerate() {
         if skip_keystroke_methods && is_keystroke_method(output.name()) {
             tracing::debug!(
@@ -554,15 +555,25 @@ pub(super) async fn run_chain(
             Ok(()) => {
                 tracing::debug!("Text output via {}", output.name());
                 report.delivered_by = Some(output.name());
+                let delivery = match refusal {
+                    Some(copied) if is_clipboard_method(output.name()) => copied,
+                    _ => Delivery::Delivered,
+                };
                 result = Ok(Delivered {
                     driver: output.name().to_string(),
                     fell_back: position > 0,
                     text: text.to_string(),
+                    delivery,
                 });
                 break;
             }
             Err(e) => {
-                tracing::warn!("{} failed: {}, trying next", output.name(), e);
+                if let Some(copied) = Delivery::after_refusal(&e) {
+                    tracing::info!("{}: {}, trying next", output.name(), e);
+                    refusal = Some(copied);
+                } else {
+                    tracing::warn!("{} failed: {}, trying next", output.name(), e);
+                }
                 report.skipped.push(SkippedMethod {
                     name: output.name(),
                     reason: SkipReason::Failed(e.to_string()),
