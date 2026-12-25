@@ -620,11 +620,25 @@ fn resume_visibility_timer(state: &SharedState) {
 /// registered above the user priority, since GTK's cascade puts provider
 /// priority before selector specificity and a user rule on the bare `window`
 /// node would otherwise still win. The rule only matches this window.
+fn transparent_window_css(gtk_major: u32, gtk_minor: u32) -> &'static str {
+    // GTK 4.22 added `backdrop-filter` (used by global glass/blur themes like
+    // Omarchy's `window { backdrop-filter: blur(20px); }`). Gate it on 4.22+
+    // so older GTK4 releases do not emit a CSS parser warning.
+    if (gtk_major, gtk_minor) >= (4, 22) {
+        "window.voxtype-osd { background: none; box-shadow: none; backdrop-filter: none; }"
+    } else {
+        "window.voxtype-osd { background: none; box-shadow: none; }"
+    }
+}
+
 fn install_transparent_background(window: &ApplicationWindow) {
     window.remove_css_class("background");
     window.add_css_class("voxtype-osd");
     let provider = gtk4::CssProvider::new();
-    provider.load_from_data("window.voxtype-osd { background: none; box-shadow: none; }");
+    provider.load_from_data(transparent_window_css(
+        gtk4::major_version(),
+        gtk4::minor_version(),
+    ));
     gtk4::style_context_add_provider_for_display(
         &WidgetExt::display(window),
         &provider,
@@ -900,5 +914,13 @@ mod tests {
         let state = SharedState::new(20.0, 1.0);
         assert!(state.since_last_frame() > IDLE_TIMEOUT_SECS);
         assert!(state.polling.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn transparent_window_css_clears_backdrop_filter_on_gtk_4_22_plus() {
+        assert!(transparent_window_css(4, 22).contains("backdrop-filter: none"));
+        assert!(transparent_window_css(4, 24).contains("backdrop-filter: none"));
+        assert!(!transparent_window_css(4, 20).contains("backdrop-filter"));
+        assert!(!transparent_window_css(4, 14).contains("backdrop-filter"));
     }
 }
