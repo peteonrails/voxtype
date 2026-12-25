@@ -1396,6 +1396,33 @@ Raise it if your GPU appears late in boot. Set it to `0` to skip the check entir
 gpu_wait_secs = 15  # slow dGPU bind on this machine
 ```
 
+### gpu_required
+
+**Type:** Boolean
+**Default:** `false`
+**Required:** No
+
+Refuse to load the Whisper model on the CPU when no GPU is available.
+
+When the GPU backend enumerates no device, Whisper loads the model on the CPU and says nothing. That happens when the driver fails to initialize, an external GPU drops off the bus, or the Vulkan loader picks an ICD with no working device. A model that takes half a second per dictation on the GPU can then take minutes. With `gpu_required = true`, Voxtype checks GPU availability before loading the model (in both the native VoxASR engine and legacy whisper.cpp) and refuses CPU fallback instead.
+
+What happens when there is no GPU:
+
+- The daemon checks when it starts, with or without `on_demand_loading`. Without a GPU it logs a warning, skips loading the model and keeps running. When you start a dictation, it shows a notification and exits with an error instead of recording. Under the systemd unit (`Restart=on-failure`) it starts again 5 seconds later and picks the GPU up if it is back
+- With `gpu_isolation = true`, each recording loads the model in a new worker process, and the worker does the check. When it fails, Voxtype shows the notification and discards the recording when it stops
+
+The notification is always critical, like the streaming error notification, and follows `show_engine_icon` from `[output.notification]`.
+
+It only applies to local Whisper (`mode = "local"`). On legacy whisper.cpp, a CPU-only build can never meet it and always fails the check. Other engines don't check it.
+
+Environment variable: `VOXTYPE_GPU_REQUIRED`. CLI flag: `--gpu-required`.
+
+**Example:**
+```toml
+[whisper]
+gpu_required = true  # never transcribe on the CPU
+```
+
 ### context_window_optimization
 
 **Type:** Boolean
@@ -6844,6 +6871,7 @@ Any config file setting can be overridden via environment variable. These are ap
 | `VOXTYPE_THREADS` | integer | `whisper.threads` |
 | `VOXTYPE_GPU_ISOLATION` | bool | `whisper.gpu_isolation` |
 | `VOXTYPE_GPU_DEVICE` | integer | `whisper.gpu_device` |
+| `VOXTYPE_GPU_REQUIRED` | bool | `whisper.gpu_required` |
 | `VOXTYPE_ON_DEMAND_LOADING` | bool | `whisper.on_demand_loading` |
 | `VOXTYPE_REMOTE_ENDPOINT` | string | `whisper.remote_endpoint` |
 | `VOXTYPE_REMOTE_PATH` | string | `whisper.remote_path` |
