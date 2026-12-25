@@ -367,7 +367,7 @@ this model returned lowercase text without punctuation.
 runtime boundaries. A model with “streaming” in its upstream name can still be
 selected for honest batch/offline inference; Voxtype does not claim native
 streaming for it. `gguf_backend` accepts `auto`, `cpu`, `cpu_accel`, `vulkan`,
-`metal`, `cuda`, or `rocm`. An explicitly requested unavailable backend is an
+`metal`, `cuda`, `rocm`, or `hexagon`. An explicitly requested unavailable backend is an
 error and never rewrites the config.
 
 Every setting is also available as `VOXTYPE_GGUF_MODEL`,

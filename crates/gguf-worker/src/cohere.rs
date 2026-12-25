@@ -62,7 +62,11 @@ mod tests {
     fn validates_backend_and_model_header() {
         assert_eq!(
             gguf::parse_backend("VULKAN", "cohere").unwrap(),
-            Backend::Vulkan
+            gguf::RequestedBackend::Transcribe(Backend::Vulkan)
+        );
+        assert_eq!(
+            gguf::parse_backend("HEXAGON", "cohere").unwrap(),
+            gguf::RequestedBackend::Hexagon
         );
         assert!(gguf::parse_backend("bogus", "cohere").is_err());
         let dir = tempfile::tempdir().unwrap();
