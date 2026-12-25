@@ -2015,6 +2015,33 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         "Post-process reasoning effort",
         "Sent to the openai backend as reasoning_effort, e.g. none, minimal or low. Unset sends nothing and the server's default applies; reasoning models think first by default, which slows every dictation.",
     ),
+    spec(
+        "output.uinput_xkb_layout",
+        "output",
+        "uinput_xkb_layout",
+        KeyType::String,
+        "Output",
+        "Native keyboard layout",
+        "Required for native output: the single XKB layout assigned to the Voxtype virtual keyboard.",
+    ),
+    spec(
+        "output.uinput_xkb_variant",
+        "output",
+        "uinput_xkb_variant",
+        KeyType::String,
+        "Output",
+        "Native keyboard variant",
+        "XKB variant assigned to the Voxtype virtual keyboard; defaults to the base variant.",
+    ),
+    spec(
+        "output.uinput_ready_command",
+        "output",
+        "uinput_ready_command",
+        KeyType::String,
+        "Output",
+        "Native keyboard readiness hook",
+        "Optional command to prepare only the virtual keyboard before each burst; compiled XKB map on stdin, three-second timeout, failure stops output.",
+    ),
     // -- Text ---------------------------------------------------------------
     spec(
         "text.lard_disfluency",
@@ -4585,6 +4612,9 @@ pub fn resolve(key: &str, cfg: &Config) -> Option<Json> {
         "audio.feedback.volume" => f32_json(cfg.audio.feedback.volume),
 
         "output.mode" => serde_json::to_value(cfg.output.mode.clone()).ok()?,
+        "output.uinput_xkb_layout" => opt_str(cfg.output.uinput_xkb_layout.as_ref()),
+        "output.uinput_xkb_variant" => opt_str(cfg.output.uinput_xkb_variant.as_ref()),
+        "output.uinput_ready_command" => opt_str(cfg.output.uinput_ready_command.as_ref()),
         "output.fallback_to_clipboard" => json!(cfg.output.fallback_to_clipboard),
         "output.keep_undelivered_text" => json!(cfg.output.keep_undelivered_text),
         "output.streaming_commit" => json!(cfg.output.streaming_commit),

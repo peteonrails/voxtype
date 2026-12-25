@@ -622,6 +622,9 @@ pub fn configured_primary_method(
             OutputDriver::Clipboard => status.wl_copy.available,
             OutputDriver::Xclip => status.xclip.available,
             OutputDriver::Fcitx5 => status.fcitx5.available,
+            // Native delivery needs no installed binary; the daemon checks
+            // device readiness at each dictation instead.
+            OutputDriver::Uinput => cfg!(target_os = "linux"),
             // Paste-only; type mode skips it.
             OutputDriver::Hyprland => false,
         };
@@ -1714,6 +1717,15 @@ mod tests {
         assert_eq!(
             configured_primary_method(&wayland_status(false), &cfg).as_deref(),
             Some("dotool")
+        );
+    }
+
+    #[test]
+    fn primary_method_names_the_native_driver_when_configured() {
+        let cfg = output(OutputMode::Type, Some(vec![OutputDriver::Uinput]));
+        assert_eq!(
+            configured_primary_method(&wayland_status(false), &cfg).as_deref(),
+            Some("uinput")
         );
     }
 

@@ -1590,7 +1590,10 @@ fn parse_prefixed_keycode(s: &str) -> Result<Option<Key>, HotkeyError> {
 /// CPU. See issue #445.
 fn is_injection_keyboard(name: &str) -> bool {
     let n = name.to_ascii_lowercase();
-    n.contains("dotool") || n.contains("wtype") || n.contains("xdotool")
+    n.contains("dotool")
+        || n.contains("wtype")
+        || n.contains("xdotool")
+        || name == "Voxtype virtual keyboard"
 }
 
 /// Return true if `fd` is hung up, errored, or invalid according to poll().
@@ -1916,6 +1919,7 @@ mod tests {
         assert!(is_injection_keyboard("ydotool virtual keyboard"));
         assert!(is_injection_keyboard("wtype"));
         assert!(is_injection_keyboard("xdotool"));
+        assert!(is_injection_keyboard("Voxtype virtual keyboard"));
         // case-insensitive
         assert!(is_injection_keyboard("YDOTOOL Virtual Device"));
     }

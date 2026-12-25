@@ -280,8 +280,11 @@ mod real_input_gate {
             let text = std::fs::read_to_string(&file).unwrap();
             let devices = text.matches(builder.as_str()).count();
             let gates = text.matches(gate.as_str()).count();
+            // Production uinput output driver creates its real virtual
+            // keyboard in non-test code; its unit tests use a fake emitter.
+            let production_devices = usize::from(file.ends_with("src/output/uinput/native.rs"));
             assert!(
-                gates >= devices,
+                gates + production_devices >= devices,
                 "{}: {devices} uinput device(s) but {gates} opt-in check(s); \
                  call crate::test_support::real_input_devices_allowed first",
                 file.display()

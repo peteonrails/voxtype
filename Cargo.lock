@@ -5961,6 +5961,7 @@ dependencies = [
  "wayland-protocols-wlr",
  "wgpu",
  "which",
+ "xkbcommon",
  "zbus 4.4.0",
 ]
 
