@@ -510,6 +510,9 @@ pub enum OutputDriver {
     Wtype,
     /// eitype - Wayland via libei/EI protocol, works on GNOME/KDE
     Eitype,
+    /// portal - persistent XDG RemoteDesktop session (NotifyKeyboardKeysym)
+    #[cfg(feature = "portal")]
+    Portal,
     /// dotool - Works on X11/Wayland/TTY, supports keyboard layouts
     Dotool,
     /// xdotool - X11 via XTEST, no daemon required
@@ -540,6 +543,8 @@ impl std::fmt::Display for OutputDriver {
         match self {
             OutputDriver::Wtype => write!(f, "wtype"),
             OutputDriver::Eitype => write!(f, "eitype"),
+            #[cfg(feature = "portal")]
+            OutputDriver::Portal => write!(f, "portal"),
             OutputDriver::Dotool => write!(f, "dotool"),
             OutputDriver::Xdotool => write!(f, "xdotool"),
             OutputDriver::Kwtype => write!(f, "kwtype"),
@@ -558,6 +563,8 @@ impl std::str::FromStr for OutputDriver {
         match s.to_lowercase().as_str() {
             "wtype" => Ok(OutputDriver::Wtype),
             "eitype" => Ok(OutputDriver::Eitype),
+            #[cfg(feature = "portal")]
+            "portal" => Ok(OutputDriver::Portal),
             "dotool" => Ok(OutputDriver::Dotool),
             "xdotool" => Ok(OutputDriver::Xdotool),
             "kwtype" => Ok(OutputDriver::Kwtype),
