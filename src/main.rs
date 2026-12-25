@@ -11,12 +11,11 @@
 
 mod app;
 
-use app::{exit, sigpipe};
+use app::{exit, rtkit, sigpipe};
 use clap::Parser;
 use voxtype::{config, cpu, Cli, Commands};
 
-#[tokio::main]
-async fn main() -> anyhow::Result<()> {
+fn main() -> anyhow::Result<()> {
     // Install SIGILL handler early to catch illegal instruction crashes
     // and provide a helpful error message instead of core dumping
     cpu::install_sigill_handler();
@@ -25,6 +24,18 @@ async fn main() -> anyhow::Result<()> {
     // when output is piped through commands like `head` that close the pipe early
     sigpipe::reset_sigpipe();
 
+    // Disable PipeWire realtime scheduling before spawning Tokio worker threads
+    // so rtkit cannot apply an RLIMIT_RTTIME cap that SIGKILLs the daemon under
+    // memory pressure (#635).
+    rtkit::disable_realtime_scheduling();
+
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()?
+        .block_on(async_main())
+}
+
+async fn async_main() -> anyhow::Result<()> {
     let cli = Cli::parse();
 
     // Import, retranscribe, the sound check and the waveform print their
