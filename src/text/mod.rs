@@ -69,6 +69,9 @@ pub struct TextProcessor {
     /// Pre-compiled regex matching sentence punctuation before whitespace or
     /// the end. Punctuation inside a token ("3.5", "10:30") is left alone.
     model_punctuation_re: Regex,
+    /// Pre-compiled regex matching every spoken punctuation phrase together
+    /// with the punctuation an engine may have added around it.
+    spoken_re: Regex,
 }
 
 /// Default filler entries that are ordinary vocabulary in a given language.
@@ -251,6 +254,8 @@ impl TextProcessor {
         );
         let model_punctuation_re = Regex::new(r"[.,?!;:…]+(\s|$)")
             .expect("BUG: model punctuation regex is a compile-time constant and must be valid");
+        let spoken_re = Regex::new(&spoken_punctuation_pattern())
+            .expect("BUG: spoken punctuation regex is a compile-time constant and must be valid");
 
         // Fail open: a stage that cannot run leaves the text alone. The same
         // `Problem` drives `voxtype doctor` and the startup notification, so
@@ -308,6 +313,7 @@ impl TextProcessor {
             filler_connector_before_term_re,
             strip_model_punctuation: config.strip_model_punctuation,
             model_punctuation_re,
+            spoken_re,
         }
     }
 
@@ -456,72 +462,10 @@ impl TextProcessor {
 
     /// Apply spoken punctuation conversions
     fn apply_spoken_punctuation(&self, text: &str) -> String {
-        let mut result = text.to_string();
-
-        // Order matters: longer phrases first to avoid partial matches
-        // Using word boundaries to avoid replacing parts of words.
-        // Spoken clause/terminal punctuation carries a private-use sentinel
-        // so we can strip surrounding commas/periods Whisper added around
-        // the spoken word ("Hello, period, period, period, lol." ->
-        // "Hello... lol.") without touching ordinary engine punctuation (#1138).
-        let punctuation_map: &[(&str, &str)] = &[
-            // Multi-word phrases first
-            ("question mark", "\u{e009}?"),
-            ("exclamation mark", "\u{e009}!"),
-            ("exclamation point", "\u{e009}!"),
-            ("open parenthesis", ATTACH_OPEN_PAREN),
-            ("close parenthesis", ATTACH_CLOSE_PAREN),
-            ("open paren", ATTACH_OPEN_PAREN),
-            ("close paren", ATTACH_CLOSE_PAREN),
-            ("open bracket", ATTACH_OPEN_BRACKET),
-            ("close bracket", ATTACH_CLOSE_BRACKET),
-            ("open brace", ATTACH_OPEN_BRACE),
-            ("close brace", ATTACH_CLOSE_BRACE),
-            ("at sign", ATTACH_AT),
-            ("at symbol", ATTACH_AT),
-            ("dollar sign", ATTACH_DOLLAR),
-            ("percent sign", "%"),
-            ("plus sign", "+"),
-            ("equals sign", "="),
-            ("forward slash", "/"),
-            ("single quote", "'"),
-            ("double quote", "\""),
-            ("new paragraph", "\n\n"),
-            ("new line", "\n"),
-            // Single words
-            ("period", "\u{e009}."),
-            ("comma", "\u{e009},"),
-            ("colon", "\u{e009}:"),
-            ("semicolon", "\u{e009};"),
-            ("dash", "-"),
-            ("hyphen", "-"),
-            ("underscore", "_"),
-            ("hash", ATTACH_HASH),
-            ("hashtag", ATTACH_HASH),
-            ("percent", "%"),
-            ("ampersand", "&"),
-            ("asterisk", "*"),
-            ("plus", "+"),
-            ("equals", "="),
-            ("slash", "/"),
-            ("backslash", "\\"),
-            ("pipe", "|"),
-            ("tilde", "~"),
-            ("backtick", "`"),
-            ("tab", "\t"),
-        ];
-
-        for (phrase, symbol) in punctuation_map {
-            result = replace_phrase_case_insensitive(&result, phrase, symbol);
-        }
-
-        // Strip Whisper-inserted commas/periods wrapped around spoken punctuation (#1138).
-        result = clean_spoken_punctuation_surroundings(&result, self.tight_punctuation);
-
-        // Clean up spacing around punctuation
-        result = clean_punctuation_spacing(&result, self.tight_punctuation);
-
-        result
+        clean_punctuation_spacing(
+            &self.convert_spoken_punctuation(text),
+            self.tight_punctuation,
+        )
     }
 
     /// Remove filler words and clean up the punctuation/whitespace they leave
@@ -861,6 +805,171 @@ fn remove_disfluencies(text: &str, tokens: &[disfluency::TaggedToken]) -> String
     format!("{leading}{}{trailing}", remove_filler_runs(&marked).trim())
 }
 
+/// Where a converted symbol sits in relation to the words around it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Attachment {
+    /// `clean_punctuation_spacing` decides the spacing.
+    Free,
+    /// Attaches to the word that follows, like an opening bracket.
+    Opening,
+    /// Attaches to the word before, like a closing bracket or a comma.
+    Closing,
+    /// Ends a sentence: attaches to the word before, and the next letter is
+    /// capitalised.
+    Terminator,
+}
+
+/// Spoken phrases and the symbols they convert to.
+///
+/// The phrases become one regex alternation, which matches its branches in
+/// order. Where one phrase is a prefix of another, the longer phrase must come
+/// first, or only its prefix is matched.
+const PUNCTUATION_MAP: &[(&str, &str, Attachment)] = {
+    use Attachment::{Closing, Free, Opening, Terminator};
+
+    &[
+        // Multi-word phrases first
+        ("full stop", ".", Terminator),
+        ("question mark", "?", Terminator),
+        ("exclamation mark", "!", Terminator),
+        ("exclamation point", "!", Terminator),
+        ("open parenthesis", ATTACH_OPEN_PAREN, Opening),
+        ("close parenthesis", ATTACH_CLOSE_PAREN, Closing),
+        ("open paren", ATTACH_OPEN_PAREN, Opening),
+        ("close paren", ATTACH_CLOSE_PAREN, Closing),
+        ("open bracket", ATTACH_OPEN_BRACKET, Opening),
+        ("close bracket", ATTACH_CLOSE_BRACKET, Closing),
+        ("open brace", ATTACH_OPEN_BRACE, Opening),
+        ("close brace", ATTACH_CLOSE_BRACE, Closing),
+        ("at sign", ATTACH_AT, Free),
+        ("at symbol", ATTACH_AT, Free),
+        ("dollar sign", ATTACH_DOLLAR, Free),
+        ("percent sign", "%", Free),
+        ("plus sign", "+", Free),
+        ("equals sign", "=", Free),
+        ("forward slash", "/", Free),
+        ("single quote", "'", Free),
+        ("double quote", "\"", Free),
+        ("new paragraph", "\n\n", Free),
+        ("new line", "\n", Free),
+        // Single words
+        ("period", ".", Terminator),
+        ("comma", ",", Closing),
+        ("colon", ":", Closing),
+        ("semicolon", ";", Closing),
+        ("dash", "-", Free),
+        ("hyphen", "-", Free),
+        ("underscore", "_", Free),
+        ("hash", ATTACH_HASH, Free),
+        ("hashtag", ATTACH_HASH, Free),
+        ("percent", "%", Free),
+        ("ampersand", "&", Free),
+        ("asterisk", "*", Free),
+        ("plus", "+", Free),
+        ("equals", "=", Free),
+        ("slash", "/", Free),
+        ("backslash", "\\", Free),
+        ("pipe", "|", Free),
+        ("tilde", "~", Free),
+        ("backtick", "`", Free),
+        ("tab", "\t", Free),
+    ]
+};
+
+/// Characters a sentence can open with before its first letter.
+const SENTENCE_OPENERS: [char; 5] = ['"', '\'', '(', '[', '{'];
+
+/// The pattern that finds every spoken phrase in one pass, together with the
+/// punctuation an engine may have added around it.
+///
+/// The punctuation around a phrase is captured rather than baked in, so one
+/// pattern serves every attachment and the caller decides what to keep.
+fn spoken_punctuation_pattern() -> String {
+    let phrases = PUNCTUATION_MAP
+        .iter()
+        .map(|(phrase, _, _)| regex::escape(phrase))
+        .collect::<Vec<_>>()
+        .join("|");
+
+    format!(r"(?i)(?P<lead>[.,;:!?]?[ \t]*)\b(?P<phrase>{phrases})\b[.,!?;:]?(?P<trail>[ \t]*)")
+}
+
+/// Push `text`, capitalising its first letter when a dictated terminator
+/// precedes it.
+///
+/// Whitespace and opening symbols are passed over, so the letter after
+/// `. "` or `. (` is the one capitalised. Any other character ends the search,
+/// whether or not it has an upper-case form.
+fn push_capitalising(result: &mut String, capitalise_next: &mut bool, text: &str) {
+    if *capitalise_next {
+        for (offset, character) in text.char_indices() {
+            if character.is_whitespace() || SENTENCE_OPENERS.contains(&character) {
+                continue;
+            }
+
+            *capitalise_next = false;
+            result.push_str(&text[..offset]);
+            result.extend(character.to_uppercase());
+            result.push_str(&text[offset + character.len_utf8()..]);
+            return;
+        }
+    }
+
+    result.push_str(text);
+}
+
+impl TextProcessor {
+    /// Convert phrases in one pass so a later conversion cannot consume an
+    /// inserted symbol as engine-added punctuation.
+    fn convert_spoken_punctuation(&self, text: &str) -> String {
+        let mut result = String::with_capacity(text.len());
+        let mut capitalise_next = false;
+        let mut converted_to = 0;
+        let mut trailing_spacing = 0;
+
+        for captures in self.spoken_re.captures_iter(text) {
+            let (Some(whole), Some(phrase)) = (captures.get(0), captures.name("phrase")) else {
+                continue;
+            };
+            let Some((_, symbol, attachment)) = PUNCTUATION_MAP
+                .iter()
+                .find(|(spoken, _, _)| spoken.eq_ignore_ascii_case(phrase.as_str()))
+            else {
+                continue;
+            };
+
+            if whole.start() == converted_to
+                && matches!(attachment, Attachment::Closing | Attachment::Terminator)
+            {
+                result.truncate(result.len() - trailing_spacing);
+            }
+            push_capitalising(
+                &mut result,
+                &mut capitalise_next,
+                &text[converted_to..whole.start()],
+            );
+            if !matches!(attachment, Attachment::Closing | Attachment::Terminator) {
+                let lead = captures.name("lead").map_or("", |lead| lead.as_str());
+                push_capitalising(&mut result, &mut capitalise_next, lead);
+            }
+            push_capitalising(&mut result, &mut capitalise_next, symbol);
+            if matches!(attachment, Attachment::Terminator) {
+                capitalise_next = true;
+            }
+            trailing_spacing = 0;
+            if !matches!(attachment, Attachment::Opening) {
+                let trail = captures.name("trail").map_or("", |trail| trail.as_str());
+                push_capitalising(&mut result, &mut capitalise_next, trail);
+                trailing_spacing = trail.len();
+            }
+            converted_to = whole.end();
+        }
+        push_capitalising(&mut result, &mut capitalise_next, &text[converted_to..]);
+
+        result
+    }
+}
+
 /// Replace a word/phrase case-insensitively using regex for proper word boundaries
 fn replace_phrase_case_insensitive(text: &str, from: &str, to: &str) -> String {
     // Escape regex special characters in the search phrase
@@ -923,56 +1032,6 @@ fn glue_attached_symbols(text: &str) -> String {
         result = result.replace(&s, "");
     }
     result
-}
-
-/// Remove Whisper-inserted commas and trailing periods around spoken
-/// punctuation marks tagged with `\u{e009}` (#1138).
-fn clean_spoken_punctuation_surroundings(text: &str, tight: &[char]) -> String {
-    const SPOKEN_MARK: char = '\u{e009}';
-    if !text.contains(SPOKEN_MARK) {
-        return text.to_string();
-    }
-
-    let chars: Vec<char> = text.chars().collect();
-    let mut out: Vec<char> = Vec::with_capacity(chars.len());
-    let mut i = 0;
-
-    while i < chars.len() {
-        if chars[i] == SPOKEN_MARK && i + 1 < chars.len() {
-            let punct = chars[i + 1];
-            // Trim Whisper-inserted spaces and commas immediately before a
-            // spoken punctuation mark (e.g. "Hello, period" -> "Hello.").
-            if tight.contains(&punct) {
-                while let Some(&last) = out.last() {
-                    if last == ' ' || last == ',' || last == ';' || last == ':' {
-                        out.pop();
-                    } else {
-                        break;
-                    }
-                }
-            }
-            out.push(punct);
-            i += 2;
-
-            // Drop a Whisper-inserted trailing comma right after spoken
-            // punctuation (e.g. "period, lol" -> ". lol"), and drop a
-            // redundant Whisper trailing period right after spoken terminal
-            // punctuation (e.g. "question mark." -> "?", "period." -> ".").
-            // Adjacent spoken punctuation starts with SPOKEN_MARK so it is
-            // preserved ("period, period, period" -> "...").
-            if i < chars.len() {
-                let next = chars[i];
-                if next == ',' || (matches!(punct, '.' | '?' | '!') && next == '.') {
-                    i += 1;
-                }
-            }
-        } else {
-            out.push(chars[i]);
-            i += 1;
-        }
-    }
-
-    out.into_iter().collect()
 }
 
 /// Clean up spacing around punctuation marks
@@ -2215,7 +2274,7 @@ mod tests {
 
         assert_eq!(
             processor.process("Hello, period, period, period, lol."),
-            "Hello... lol."
+            "Hello... Lol."
         );
         assert_eq!(
             processor.process("Hello, comma, world, period."),
@@ -2264,5 +2323,111 @@ mod tests {
     fn model_punctuation_is_kept_by_default() {
         let tp = TextProcessor::new(&make_config(false, &[]));
         assert_eq!(tp.process("Hello, world."), "Hello, world.");
+    }
+
+    #[test]
+    fn test_spoken_punctuation_absorbs_engine_punctuation() {
+        let config = make_config(true, &[]);
+        let processor = TextProcessor::new(&config);
+
+        assert_eq!(
+            processor.process(
+                "Hello World Full Stop. This is a really lovely piece of software. Full stop."
+            ),
+            "Hello World. This is a really lovely piece of software."
+        );
+    }
+
+    #[test]
+    fn test_spoken_punctuation_absorbs_a_connector_before_a_terminator() {
+        let config = make_config(true, &[]);
+        let processor = TextProcessor::new(&config);
+
+        assert_eq!(
+            processor.process(
+                "Hello world, full stop. this is a really lovely piece of software, full stop."
+            ),
+            "Hello world. This is a really lovely piece of software."
+        );
+    }
+
+    #[test]
+    fn test_spoken_terminator_capitalises_the_next_sentence() {
+        let config = make_config(true, &[]);
+        let processor = TextProcessor::new(&config);
+
+        assert_eq!(
+            processor.process("one thing period another thing"),
+            "one thing. Another thing"
+        );
+        // An opening symbol between the terminator and the next word is
+        // passed over.
+        assert_eq!(
+            processor.process("one thing full stop \"another thing\""),
+            "one thing. \"Another thing\""
+        );
+        // Casing elsewhere in the engine's text is left alone.
+        assert_eq!(
+            processor.process("one thing. another thing"),
+            "one thing. another thing"
+        );
+    }
+
+    #[test]
+    fn test_spoken_punctuation_period_absorbs_engine_punctuation() {
+        let config = make_config(true, &[]);
+        let processor = TextProcessor::new(&config);
+
+        assert_eq!(processor.process("Stop period. Next"), "Stop. Next");
+    }
+
+    #[test]
+    fn test_spoken_punctuation_words_in_sequence_keep_both_symbols() {
+        let config = make_config(true, &[]);
+        let processor = TextProcessor::new(&config);
+
+        // Each phrase absorbs only the character touching it, so dictating two
+        // punctuation words in a row still produces both symbols.
+        assert_eq!(processor.process("full stop comma"), ".,");
+        assert_eq!(processor.process("Full stop. Comma."), ".,");
+    }
+
+    #[test]
+    fn test_bare_quote_and_unquote_are_not_converted() {
+        let config = make_config(true, &[]);
+        let processor = TextProcessor::new(&config);
+
+        assert_eq!(
+            processor.process("get a quote for the job"),
+            "get a quote for the job"
+        );
+        assert_eq!(processor.process("unquote"), "unquote");
+        // "double quote" still converts on its own.
+        assert_eq!(processor.process("a double quote b"), "a \" b");
+    }
+
+    #[test]
+    fn test_spoken_punctuation_absorbs_decoration_around_each_phrase() {
+        let config = make_config(true, &[]);
+        let processor = TextProcessor::new(&config);
+
+        // (raw engine output, typed text)
+        let cases = [
+            // The engine ended the sentence before the dictated terminator.
+            ("Hello world. Full stop.", "Hello world."),
+            // A connector before a symbol that attaches to the word before it.
+            ("world, comma next", "world, next"),
+            ("world, colon next", "world: next"),
+            ("close paren.", ")"),
+            // A free-standing symbol drops only the decoration after it.
+            ("new line.", "\n"),
+            ("hash.", "#"),
+            // The engine's own sentence end survives before a free-standing
+            // symbol.
+            ("Hello world. New line", "Hello world.\n"),
+        ];
+        for (input, expected) in cases {
+            assert_eq!(processor.process(input), expected, "input: {input:?}");
+        }
     }
 }
