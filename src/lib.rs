@@ -116,6 +116,7 @@ pub mod tray;
 pub mod trigger_watch;
 pub mod tui;
 pub mod vad;
+pub mod window;
 
 pub use cli::{
     AssistantAction, CalendarAction, Cli, CloudAction, Commands, CompositorType, ConfigAction,
