@@ -9164,9 +9164,26 @@ impl Daemon {
                             }
                         }
 
-                        // === CANCEL KEY (works in both modes) ===
-                        (HotkeyEvent::Cancel, _) => {
-                            tracing::debug!("Received HotkeyEvent::Cancel");
+                        // === CANCEL KEY (both modes) and min_hold tap ===
+                        // A too-short tap discards a recording like the cancel
+                        // key, but must NOT abort an in-flight transcription of
+                        // a previous dictation; the guard arm below swallows it.
+                        (HotkeyEvent::TooShort, _)
+                            if matches!(state, State::Transcribing { .. }) =>
+                        {
+                            self.hotkey_down = false;
+                            if !held_events.is_empty() {
+                                held_events.clear();
+                            }
+                            self.flush_deferred_output().await;
+                            tracing::trace!(
+                                "Too-short tap during transcription: ignored \
+                                 (does not abort the in-flight result)"
+                            );
+                        }
+
+                        (cancel_or_tap @ (HotkeyEvent::Cancel | HotkeyEvent::TooShort), _) => {
+                            tracing::debug!("Received hotkey event: {:?}", cancel_or_tap);
                             self.hotkey_down = false;
                             // Cancelling a recording queued behind a
                             // transcription drops that recording, not the
