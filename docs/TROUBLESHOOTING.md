@@ -1795,6 +1795,8 @@ This prefixes each wtype command with a Shift key press and release (`-P Shift_L
 
 You can also enable it via CLI flag (`--wtype-shift-prefix`) or environment variable (`VOXTYPE_WTYPE_SHIFT_PREFIX=true`).
 
+For longer CJK or Unicode dictations, voxtype automatically splits `wtype` calls to at most 12 unique characters per invocation to avoid upstream `wtype`'s temporary keymap assigning characters to BackSpace, Tab, Enter, or modifier keycodes. If a specific application still misbehaves with `wtype` direct typing, switch to `[output] mode = "paste"`.
+
 ### Characters dropped or garbled
 
 **Cause:** Typing too fast for the application.
