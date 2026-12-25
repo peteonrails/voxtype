@@ -182,6 +182,53 @@ impl EngineSection for VoxtypeCloudConfig {
     }
 }
 
+impl VoxtypeCloudConfig {
+    /// Apply `VOXTYPE_CLOUD_*` environment overrides to this section. The
+    /// license key has its own lookup (`VOXTYPE_CLOUD_LICENSE_KEY`) in the
+    /// credentials module.
+    pub(crate) fn apply_env(slot: &mut Option<Self>, env: &crate::config::load::Env) {
+        let endpoint = env.var("VOXTYPE_CLOUD_ENDPOINT");
+        let model = env.var("VOXTYPE_CLOUD_MODEL");
+        let language = env.var("VOXTYPE_CLOUD_LANGUAGE");
+        let timeout =
+            env.var("VOXTYPE_CLOUD_TIMEOUT_SECS")
+                .and_then(|v| match v.trim().parse::<u64>() {
+                    Ok(secs) => Some(secs),
+                    Err(_) => {
+                        tracing::warn!(
+                            "Ignoring VOXTYPE_CLOUD_TIMEOUT_SECS={v}: not a number of seconds"
+                        );
+                        None
+                    }
+                });
+        let allow_custom_endpoint = env.var("VOXTYPE_CLOUD_ALLOW_CUSTOM_ENDPOINT");
+        if endpoint.is_none()
+            && model.is_none()
+            && language.is_none()
+            && timeout.is_none()
+            && allow_custom_endpoint.is_none()
+        {
+            return;
+        }
+        let cloud = slot.get_or_insert_with(Self::default);
+        if let Some(endpoint) = endpoint {
+            cloud.endpoint = Some(endpoint).filter(|e| !e.trim().is_empty());
+        }
+        if let Some(model) = model.filter(|m| !m.trim().is_empty()) {
+            cloud.model = model.trim().to_string();
+        }
+        if let Some(language) = language {
+            cloud.language = Some(language).filter(|l| !l.trim().is_empty());
+        }
+        if let Some(secs) = timeout {
+            cloud.timeout_secs = Some(secs);
+        }
+        if let Some(val) = allow_custom_endpoint {
+            cloud.allow_custom_endpoint = crate::config::load::parse_bool_env(&val);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

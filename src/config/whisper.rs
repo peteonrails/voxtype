@@ -550,6 +550,93 @@ fn default_whisper_model() -> String {
     "base.en".to_string()
 }
 
+impl WhisperConfig {
+    /// Apply `VOXTYPE_*` environment overrides to this section.
+    pub(crate) fn apply_env(&mut self, env: &crate::config::load::Env) {
+        if let Some(model) = env.var("VOXTYPE_MODEL") {
+            self.model = model;
+        }
+        if let Some(val) = env.var("VOXTYPE_TRANSLATE") {
+            self.translate = crate::config::load::parse_bool_env(&val);
+        }
+        if let Some(val) = env.var("VOXTYPE_THREADS") {
+            if let Ok(n) = val.parse::<usize>() {
+                self.threads = Some(n);
+            }
+        }
+        if let Some(val) = env.var("VOXTYPE_GPU_ISOLATION") {
+            self.gpu_isolation = crate::config::load::parse_bool_env(&val);
+        }
+        if let Some(val) = env.var("VOXTYPE_GPU_REQUIRED") {
+            self.gpu_required = crate::config::load::parse_bool_env(&val);
+        }
+        if let Some(val) = env.var("VOXTYPE_GPU_DEVICE") {
+            if let Ok(n) = val.parse::<i32>() {
+                self.gpu_device = Some(n);
+            }
+        }
+        if let Some(val) = env.var("VOXTYPE_FLASH_ATTENTION") {
+            self.flash_attention = crate::config::load::parse_bool_env(&val);
+        }
+        if let Some(val) = env.var("VOXTYPE_ON_DEMAND_LOADING") {
+            self.on_demand_loading = crate::config::load::parse_bool_env(&val);
+        }
+
+        // Remote whisper
+        if let Some(endpoint) = env.var("VOXTYPE_REMOTE_ENDPOINT") {
+            self.remote_endpoint = Some(endpoint);
+        }
+        if let Some(path) = env.var("VOXTYPE_REMOTE_PATH") {
+            self.remote_path = Some(path);
+        }
+        if let Some(provider) = env.var("VOXTYPE_REMOTE_PROVIDER") {
+            self.remote_provider = Some(provider);
+        }
+        if let Some(file) = env.var("VOXTYPE_REMOTE_API_KEY_FILE") {
+            self.remote_api_key_file = Some(file);
+        }
+        if let Some(model) = env.var("VOXTYPE_REMOTE_MODEL") {
+            self.remote_model = Some(model);
+        }
+        if let Some(val) = env.var("VOXTYPE_REMOTE_TIMEOUT_SECS") {
+            match val.trim().parse::<u64>() {
+                Ok(secs) => self.remote_timeout_secs = Some(secs),
+                Err(_) => tracing::warn!(
+                    "VOXTYPE_REMOTE_TIMEOUT_SECS is ignored: {:?} is not a whole number of seconds",
+                    val
+                ),
+            }
+        }
+        if let Some(val) = env.var("VOXTYPE_REMOTE_FALLBACK") {
+            self.remote_fallback = crate::config::load::parse_bool_env(&val);
+        }
+        if let Some(val) = env.var("VOXTYPE_REMOTE_SEND_AUTO_LANGUAGE") {
+            self.remote_send_auto_language = crate::config::load::parse_bool_env(&val);
+        }
+        if let Some(key) = env.var("VOXTYPE_WHISPER_API_KEY") {
+            self.remote_api_key = Some(key);
+        }
+        if let Some(format) = env.var("VOXTYPE_REMOTE_AUDIO_FORMAT") {
+            match crate::config::load::parse_remote_audio_format_env(&format) {
+                Some(format) => self.remote_audio_format = format,
+                None => tracing::warn!(
+                    "VOXTYPE_REMOTE_AUDIO_FORMAT must be wav or opus, ignoring {:?}",
+                    format
+                ),
+            }
+        }
+        if let Some(bitrate) = env.var("VOXTYPE_REMOTE_OPUS_BITRATE_KBPS") {
+            match crate::config::load::parse_remote_opus_bitrate_env(&bitrate) {
+                Some(kbps) => self.remote_opus_bitrate_kbps = kbps,
+                None => tracing::warn!(
+                    "VOXTYPE_REMOTE_OPUS_BITRATE_KBPS must be a whole number from 6 to 300, ignoring {:?}",
+                    bitrate
+                ),
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
