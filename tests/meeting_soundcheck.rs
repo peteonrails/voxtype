@@ -131,8 +131,15 @@ fn assert_two_second_check(events: &[serde_json::Value]) {
     let last = levels.last().unwrap();
     assert_eq!(last["soundcheck"], true);
     assert!(last["meeting_id"].is_null());
-    assert_eq!(last["mic"], -23.0);
-    assert_eq!(last["loopback"], -9.0);
+    // The two captures can report their levels in different events.
+    assert!(
+        levels.iter().any(|event| event["mic"] == -23.0),
+        "{levels:?}"
+    );
+    assert!(
+        levels.iter().any(|event| event["loopback"] == -9.0),
+        "{levels:?}"
+    );
 
     let end = events.last().unwrap();
     assert_eq!(end["event"], "soundcheck");
