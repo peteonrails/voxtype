@@ -522,6 +522,11 @@ pub(super) async fn run_chain(
             continue;
         }
 
+        if !text.is_ascii() && matches!(output.name(), "dotool" | "xdotool" | "ydotool") {
+            tracing::debug!("{} skipped for non-ASCII text", output.name());
+            continue;
+        }
+
         let probed = std::time::Instant::now();
         let available = output.is_available().await;
         tracing::debug!(
