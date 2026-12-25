@@ -11,8 +11,50 @@
 
 use super::TextOutput;
 use crate::error::OutputError;
+use std::collections::HashSet;
 use std::process::Stdio;
 use tokio::process::Command;
+
+/// Maximum unique characters per `wtype` invocation for non-ASCII text (#695).
+///
+/// Upstream `wtype` (atx/wtype#71) builds a temporary XKB keymap by assigning
+/// each unique character in one invocation to sequential evdev keycodes
+/// starting at 1 (XKB keycode 9). Clients that inspect physical keycodes
+/// instead of keysyms interpret keycode 14 (XKB 22) as BackSpace, 15 (XKB 23)
+/// as Tab, and higher keycodes as Enter, modifiers, or function keys. Leaving
+/// one slot for `Shift_L` when `shift_prefix` is enabled caps safe unique
+/// characters per call at 12.
+const WTYPE_MAX_UNIQUE_CHARS: usize = 12;
+
+/// Split non-ASCII text into slices whose unique character count stays within
+/// `max_unique`, so `wtype`'s temporary keymap never reaches BackSpace/Tab or
+/// modifier keycodes. Pure ASCII text is returned as a single slice.
+fn chunk_for_wtype_keymap(text: &str, max_unique: usize) -> Vec<&str> {
+    if text.is_empty() {
+        return Vec::new();
+    }
+    if text.is_ascii() || max_unique == 0 {
+        return vec![text];
+    }
+
+    let mut chunks = Vec::new();
+    let mut seen = HashSet::with_capacity(max_unique);
+    let mut chunk_start = 0;
+
+    for (idx, ch) in text.char_indices() {
+        if !seen.contains(&ch) && seen.len() == max_unique {
+            chunks.push(&text[chunk_start..idx]);
+            chunk_start = idx;
+            seen.clear();
+        }
+        seen.insert(ch);
+    }
+
+    if chunk_start < text.len() {
+        chunks.push(&text[chunk_start..]);
+    }
+    chunks
+}
 
 /// wtype-based text output
 pub struct WtypeOutput {
@@ -50,8 +92,18 @@ impl WtypeOutput {
         }
     }
 
-    /// Type a string of text using wtype
+    /// Type a string of text using wtype, chunking non-ASCII text to avoid
+    /// wtype's temporary keymap overflowing into BackSpace/Tab/modifier
+    /// keycodes (#695).
     async fn type_text(&self, text: &str) -> Result<(), OutputError> {
+        for chunk in chunk_for_wtype_keymap(text, WTYPE_MAX_UNIQUE_CHARS) {
+            self.type_text_chunk(chunk).await?;
+        }
+        Ok(())
+    }
+
+    /// Type a single chunk in one wtype invocation
+    async fn type_text_chunk(&self, text: &str) -> Result<(), OutputError> {
         if text.is_empty() {
             return Ok(());
         }
@@ -248,5 +300,63 @@ mod tests {
     fn test_new_with_shift_prefix() {
         let output = WtypeOutput::new(false, None, 0, 0, false, true);
         assert!(output.shift_prefix);
+    }
+
+    #[test]
+    fn chunk_for_wtype_keymap_leaves_ascii_unchanged() {
+        let ascii = "The quick brown fox jumps over the lazy dog 0123456789!";
+        assert_eq!(
+            chunk_for_wtype_keymap(ascii, WTYPE_MAX_UNIQUE_CHARS),
+            vec![ascii]
+        );
+    }
+
+    #[test]
+    fn chunk_for_wtype_keymap_keeps_short_and_repeated_cjk_in_one_chunk() {
+        assert!(chunk_for_wtype_keymap("", WTYPE_MAX_UNIQUE_CHARS).is_empty());
+        assert_eq!(
+            chunk_for_wtype_keymap("日本語", WTYPE_MAX_UNIQUE_CHARS),
+            vec!["日本語"]
+        );
+        let repeated = "日本語日本語日本語日本語日本語";
+        assert_eq!(
+            chunk_for_wtype_keymap(repeated, WTYPE_MAX_UNIQUE_CHARS),
+            vec![repeated]
+        );
+    }
+
+    #[test]
+    fn chunk_for_wtype_keymap_caps_unique_chars_in_long_cjk() {
+        let text =
+            "今日は良い天気ですね。明日は東京に行って友達と美味しいラーメンを食べる予定です。";
+        let chunks = chunk_for_wtype_keymap(text, WTYPE_MAX_UNIQUE_CHARS);
+        assert!(
+            chunks.len() > 1,
+            "expected multiple chunks, got {:?}",
+            chunks
+        );
+        assert_eq!(chunks.concat(), text);
+        for chunk in &chunks {
+            let unique: HashSet<char> = chunk.chars().collect();
+            assert!(
+                unique.len() <= WTYPE_MAX_UNIQUE_CHARS,
+                "chunk {:?} had {} unique chars (max {})",
+                chunk,
+                unique.len(),
+                WTYPE_MAX_UNIQUE_CHARS
+            );
+        }
+    }
+
+    #[test]
+    fn chunk_for_wtype_keymap_handles_mixed_ascii_and_cjk() {
+        let text = "Voxtypeを使って長い日本語の文章を正確に入力できるかテストします。";
+        let chunks = chunk_for_wtype_keymap(text, WTYPE_MAX_UNIQUE_CHARS);
+        assert!(chunks.len() > 1);
+        assert_eq!(chunks.concat(), text);
+        for chunk in &chunks {
+            let unique: HashSet<char> = chunk.chars().collect();
+            assert!(unique.len() <= WTYPE_MAX_UNIQUE_CHARS);
+        }
     }
 }
