@@ -2619,7 +2619,7 @@ mod tests {
         storage.update_meeting(&metadata).unwrap();
 
         let retrieved_path = storage.get_meeting_path(&id).unwrap();
-        assert_eq!(retrieved_path, path);
+        assert_eq!(retrieved_path, path.canonicalize().unwrap());
     }
 
     #[test]

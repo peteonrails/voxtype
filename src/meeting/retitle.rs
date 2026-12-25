@@ -166,7 +166,10 @@ mod tests {
         assert!(json.contains("Pete <> Chad Bi-Weekly"));
         let md = std::fs::read_to_string(folder.join("transcript.md")).unwrap();
         assert!(md.starts_with("# Pete <> Chad Bi-Weekly"), "{md}");
-        assert_eq!(storage.get_meeting_path(&metadata.id).unwrap(), folder);
+        assert_eq!(
+            storage.get_meeting_path(&metadata.id).unwrap(),
+            folder.canonicalize().unwrap()
+        );
 
         // A link the meeting already has is kept.
         let again =
