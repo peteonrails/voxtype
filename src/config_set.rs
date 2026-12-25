@@ -162,6 +162,25 @@ pub fn engine_feature_compiled(name: &str) -> bool {
     engine.info().compiled
 }
 
+/// Engines compiled into this binary, in canonical display order.
+pub fn compiled_engines() -> Vec<TranscriptionEngine> {
+    ENGINE_NAMES
+        .iter()
+        .filter_map(|name| parse_engine(name))
+        .filter(|engine| engine.info().compiled)
+        .collect()
+}
+
+/// Model configured for `config.engine`, falling back to that engine's default
+/// when its table is omitted from `config.toml`.
+pub fn active_engine_model(config: &crate::config::Config) -> String {
+    let mut probe = config.clone();
+    let Ok(model) = probe.update_section(config.engine, |section| {
+        Ok::<_, std::convert::Infallible>(section.model().to_string())
+    });
+    model
+}
+
 /// Set the active engine in the config file at `path`.
 ///
 /// Validates the name and the compiled-feature gate before touching disk.
@@ -2245,6 +2264,44 @@ type_delay_ms = 5
             let cfg = crate::config::load_config(Some(&path)).unwrap();
             assert_eq!(cfg.engine.name(), *name);
         }
+    }
+
+    #[test]
+    fn compiled_engines_matches_feature_flags_and_excludes_uncompiled() {
+        let engines = compiled_engines();
+        assert!(engines.contains(&TranscriptionEngine::Whisper));
+        for engine in &engines {
+            assert!(
+                engine.info().compiled,
+                "compiled_engines() returned uncompiled engine {:?}",
+                engine
+            );
+        }
+        assert_eq!(
+            engines.contains(&TranscriptionEngine::Cohere),
+            engine_feature_compiled("cohere"),
+            "Cohere presence in compiled_engines() must match feature flag"
+        );
+    }
+
+    #[test]
+    fn active_engine_model_returns_cohere_model_not_whisper() {
+        let mut config = crate::config::Config {
+            engine: TranscriptionEngine::Cohere,
+            cohere: Some(crate::config::CohereConfig {
+                model: "cohere-transcribe-q4f16".to_string(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        config.whisper.model = "large-v3-turbo".to_string();
+        assert_eq!(active_engine_model(&config), "cohere-transcribe-q4f16");
+
+        config.cohere = None;
+        assert_eq!(
+            active_engine_model(&config),
+            crate::config::CohereConfig::default().model
+        );
     }
 
     /// The format-update transaction generalized `select-model` to parakeet

@@ -3,7 +3,7 @@
 //! Provides a system tray icon showing voxtype status with a context menu
 //! for controlling recording and configuring settings.
 
-use crate::config::{ActivationMode, Config, OutputMode, TranscriptionEngine};
+use crate::config::{ActivationMode, Config, EngineLocation, OutputMode, TranscriptionEngine};
 use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use pidlock::Pidlock;
 use std::path::PathBuf;
@@ -61,9 +61,8 @@ mod menu_ids {
     pub const TOGGLE: &str = "toggle";
     pub const CANCEL: &str = "cancel";
 
-    // Engine selection
-    pub const ENGINE_PARAKEET: &str = "engine_parakeet";
-    pub const ENGINE_WHISPER: &str = "engine_whisper";
+    // Engine selection (actual ID will be engine_<name>)
+    pub const ENGINE_PREFIX: &str = "engine_";
 
     // Hotkey mode
     pub const HOTKEY_PTT: &str = "hotkey_ptt";
@@ -145,41 +144,6 @@ fn is_autostart_enabled() -> bool {
     plist.exists()
 }
 
-/// Get list of downloaded models (both Whisper and Parakeet)
-fn get_downloaded_models() -> Vec<(String, bool)> {
-    let mut models = Vec::new();
-    let models_dir = Config::models_dir();
-
-    if let Ok(entries) = std::fs::read_dir(&models_dir) {
-        for entry in entries.flatten() {
-            let name = entry.file_name().to_string_lossy().to_string();
-            let path = entry.path();
-
-            // Check for Whisper models (ggml-*.bin files)
-            if name.starts_with("ggml-") && name.ends_with(".bin") {
-                // Extract model name from filename (e.g., "ggml-base.en.bin" -> "base.en")
-                let model_name = name
-                    .strip_prefix("ggml-")
-                    .and_then(|s| s.strip_suffix(".bin"))
-                    .unwrap_or(&name)
-                    .to_string();
-                models.push((model_name, false)); // false = Whisper
-            }
-
-            // Check for Parakeet models (directories with encoder-model.onnx)
-            if path.is_dir()
-                && name.contains("parakeet")
-                && path.join("encoder-model.onnx").exists()
-            {
-                models.push((name, true)); // true = Parakeet
-            }
-        }
-    }
-
-    models.sort();
-    models
-}
-
 /// Update config file with new engine
 fn set_engine(engine: TranscriptionEngine) -> bool {
     let path = match Config::default_path() {
@@ -258,13 +222,9 @@ fn set_hotkey_mode(mode: ActivationMode) -> bool {
     set_config_key("hotkey.mode", mode_str)
 }
 
-/// Update config to use a specific model
-fn set_model(model_name: &str, is_parakeet: bool) -> bool {
-    if is_parakeet {
-        voxtype_cmd_wait(&["setup", "parakeet", "--set", model_name])
-    } else {
-        voxtype_cmd_wait(&["setup", "model", "--set", model_name])
-    }
+/// Update config to use a specific model for an engine
+fn set_model(engine_name: &str, model_name: &str) -> bool {
+    set_config_key(&format!("{}.model", engine_name), model_name)
 }
 
 /// Resolve the current user's numeric UID for `launchctl gui/<uid>/...`.
@@ -333,61 +293,55 @@ fn build_menu(config: &Config) -> (Menu, MenuItem) {
     menu.append(&cancel_item).unwrap();
     menu.append(&PredefinedMenuItem::separator()).unwrap();
 
-    // Engine submenu
+    // Engine submenu: list every engine compiled into this binary and check
+    // only the active one (never assume non-Parakeet means Whisper, #674).
     let engine_menu = Submenu::new("Engine", true);
-    let is_parakeet = config.engine == TranscriptionEngine::Parakeet;
-
-    #[cfg(feature = "parakeet")]
-    {
-        let parakeet_item = CheckMenuItem::with_id(
-            menu_ids::ENGINE_PARAKEET,
-            "🦜 Parakeet (Fast)",
+    let mut compiled_engines = crate::config_set::compiled_engines();
+    if config.engine.info().compiled && !compiled_engines.contains(&config.engine) {
+        compiled_engines.push(config.engine);
+    }
+    for engine in compiled_engines {
+        let info = engine.info();
+        let item = CheckMenuItem::with_id(
+            format!("{}{}", menu_ids::ENGINE_PREFIX, engine.name()),
+            info.display_name,
             true,
-            is_parakeet,
+            engine == config.engine,
             None,
         );
-        engine_menu.append(&parakeet_item).unwrap();
+        engine_menu.append(&item).unwrap();
     }
-
-    let whisper_item = CheckMenuItem::with_id(
-        menu_ids::ENGINE_WHISPER,
-        "🗣️ Whisper",
-        true,
-        !is_parakeet,
-        None,
-    );
-    engine_menu.append(&whisper_item).unwrap();
     menu.append(&engine_menu).unwrap();
 
-    // Model submenu
+    // Model submenu: scoped to the active engine's own models.
     let model_menu = Submenu::new("Model", true);
-    let downloaded_models = get_downloaded_models();
-    let current_model = if is_parakeet {
-        config
-            .parakeet
-            .as_ref()
-            .map(|p| p.model.clone())
-            .unwrap_or_default()
-    } else {
-        config.whisper.model.clone()
-    };
+    let active_engine_name = config.engine.name();
+    let current_model = crate::config_set::active_engine_model(config);
 
-    if downloaded_models.is_empty() {
-        let no_models = MenuItem::new("No models downloaded", false, None);
-        model_menu.append(&no_models).unwrap();
+    if config.engine.info().location == EngineLocation::Cloud {
+        let label = if current_model.is_empty() {
+            "Cloud engine".to_string()
+        } else {
+            format!("Cloud model: {}", current_model)
+        };
+        let cloud_item = MenuItem::new(label, false, None);
+        model_menu.append(&cloud_item).unwrap();
     } else {
-        for (model_name, model_is_parakeet) in &downloaded_models {
-            // Show models for the current engine
-            if *model_is_parakeet == is_parakeet {
+        let downloaded_models = crate::model_catalog::installed_models_for(active_engine_name);
+        if downloaded_models.is_empty() {
+            let no_models = MenuItem::new("No models downloaded", false, None);
+            model_menu.append(&no_models).unwrap();
+        } else {
+            for model_name in &downloaded_models {
                 let is_current = model_name == &current_model;
-                let display_name = if *model_is_parakeet {
-                    format!("🦜 {}", model_name)
-                } else {
-                    model_name.clone()
-                };
                 let item = CheckMenuItem::with_id(
-                    format!("{}{}", menu_ids::MODEL_PREFIX, model_name),
-                    display_name,
+                    format!(
+                        "{}{}:{}",
+                        menu_ids::MODEL_PREFIX,
+                        active_engine_name,
+                        model_name
+                    ),
+                    model_name,
                     true,
                     is_current,
                     None,
@@ -611,21 +565,19 @@ pub fn run(state_file: PathBuf) -> ! {
                     voxtype_cmd(&["record", "cancel"]);
                 }
 
-                // Engine selection
-                menu_ids::ENGINE_PARAKEET => {
-                    if set_engine(TranscriptionEngine::Parakeet) {
-                        notify(
-                            "Voxtype",
-                            "Switched to Parakeet engine. Restart daemon to apply.",
-                        );
-                    }
-                }
-                menu_ids::ENGINE_WHISPER => {
-                    if set_engine(TranscriptionEngine::Whisper) {
-                        notify(
-                            "Voxtype",
-                            "Switched to Whisper engine. Restart daemon to apply.",
-                        );
+                // Engine selection (dynamic IDs)
+                _ if id.starts_with(menu_ids::ENGINE_PREFIX) => {
+                    let engine_name = id.strip_prefix(menu_ids::ENGINE_PREFIX).unwrap_or("");
+                    if let Some(engine) = crate::config_set::parse_engine(engine_name) {
+                        if set_engine(engine) {
+                            notify(
+                                "Voxtype",
+                                &format!(
+                                    "Switched to {} engine. Restart daemon to apply.",
+                                    engine.info().display_name
+                                ),
+                            );
+                        }
                     }
                 }
 
@@ -712,12 +664,14 @@ pub fn run(state_file: PathBuf) -> ! {
                     *control_flow = ControlFlow::Exit;
                 }
 
-                // Model selection (dynamic IDs)
+                // Model selection (dynamic IDs: model_<engine>:<model>)
                 _ if id.starts_with(menu_ids::MODEL_PREFIX) => {
-                    let model_name = id.strip_prefix(menu_ids::MODEL_PREFIX).unwrap_or("");
-                    let is_parakeet = model_name.contains("parakeet");
-                    if set_model(model_name, is_parakeet) {
-                        notify("Voxtype", &format!("Switched to model: {}", model_name));
+                    if let Some(rest) = id.strip_prefix(menu_ids::MODEL_PREFIX) {
+                        if let Some((engine_name, model_name)) = rest.split_once(':') {
+                            if set_model(engine_name, model_name) {
+                                notify("Voxtype", &format!("Switched to model: {}", model_name));
+                            }
+                        }
                     }
                 }
 
