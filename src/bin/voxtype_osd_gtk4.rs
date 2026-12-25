@@ -189,9 +189,11 @@ impl SharedState {
 
 /// What the visibility timer works on. Lives on the GTK main thread.
 struct Surface {
+    app: Application,
     window: ApplicationWindow,
     drawing_area: DrawingArea,
     state: Arc<SharedState>,
+    surface_lost: Arc<AtomicBool>,
     /// Tracks GTK visibility.
     visible: Cell<bool>,
     /// The frame-clock redraw, present while the surface shows.
@@ -316,16 +318,27 @@ fn main() -> anyhow::Result<()> {
 
     // GTK application owns the main thread.
     let app = Application::builder().application_id(APP_ID).build();
+    let surface_lost = Arc::new(AtomicBool::new(false));
 
     let cfg = osd_cfg.clone();
     let state_for_activate = state.clone();
+    let lost_for_activate = surface_lost.clone();
     app.connect_activate(move |app| {
-        build_window(app, &cfg, palette, state_for_activate.clone());
+        build_window(
+            app,
+            &cfg,
+            palette,
+            state_for_activate.clone(),
+            lost_for_activate.clone(),
+        );
     });
 
     // GTK's run() consumes argv; we've already parsed via clap, so feed
     // it an empty vector to keep it from re-parsing.
     let exit = app.run_with_args::<&str>(&[]);
+    if surface_lost.load(Ordering::Acquire) {
+        anyhow::bail!("Wayland layer surface lost; exiting for respawn");
+    }
     let code: u8 = exit.into();
     if code != 0 {
         anyhow::bail!("GTK application exited with status {}", code);
@@ -408,7 +421,13 @@ fn spawn_ipc_worker(
 
 /// Build the GTK window, attach layer-shell config, mount the DrawingArea,
 /// and start the redraw tick.
-fn build_window(app: &Application, cfg: &OsdConfig, palette: Palette, state: Arc<SharedState>) {
+fn build_window(
+    app: &Application,
+    cfg: &OsdConfig,
+    palette: Palette,
+    state: Arc<SharedState>,
+    surface_lost: Arc<AtomicBool>,
+) {
     let window = ApplicationWindow::builder()
         .application(app)
         .default_width(cfg.width_px as i32)
@@ -500,11 +519,45 @@ fn build_window(app: &Application, cfg: &OsdConfig, palette: Palette, state: Arc
     window.set_child(Some(&overlay));
 
     // Click-through: install an empty input region on the window's surface
-    // once it's realized. Until then `realize` hasn't allocated a surface.
+    // on realize and map so re-mapped surfaces never intercept clicks.
     {
         let window_ref = window.clone();
         window.connect_realize(move |_| {
             apply_click_through(&window_ref);
+        });
+    }
+    {
+        let window_ref = window.clone();
+        window.connect_map(move |_| {
+            apply_click_through(&window_ref);
+        });
+    }
+
+    // Exit when the compositor disconnects or closes the layer surface
+    // (compositor restart, display reconfiguration, output removal) so the
+    // daemon's OSD supervisor or systemd can respawn us with a fresh surface
+    // instead of silently logging show/hide on a dead connection (#745).
+    {
+        let app_ref = app.clone();
+        let lost_ref = surface_lost.clone();
+        WidgetExt::display(&window).connect_closed(move |_display, is_error| {
+            let reason = if is_error {
+                "Wayland display connection lost (compositor restarted?)"
+            } else {
+                "Wayland display closed"
+            };
+            exit_on_surface_loss(&app_ref, &lost_ref, reason);
+        });
+    }
+    {
+        let app_ref = app.clone();
+        let lost_ref = surface_lost.clone();
+        window.connect_destroy(move |_| {
+            exit_on_surface_loss(
+                &app_ref,
+                &lost_ref,
+                "OSD layer surface closed by compositor",
+            );
         });
     }
 
@@ -514,9 +567,11 @@ fn build_window(app: &Application, cfg: &OsdConfig, palette: Palette, state: Arc
     // Starts visible because `window.present()` below maps the surface; the
     // first tick's idle check then hides it.
     let surface = Rc::new(Surface {
+        app: app.clone(),
         window: window.clone(),
         drawing_area: drawing_area.clone(),
         state: state.clone(),
+        surface_lost,
         visible: Cell::new(true),
         redraw: RefCell::new(None),
     });
@@ -588,15 +643,46 @@ fn start_visibility_timer(surface: Rc<Surface>) {
         }
 
         if !surface.visible.get() {
+            if WidgetExt::display(&surface.window).is_closed() {
+                exit_on_surface_loss(
+                    &surface.app,
+                    &surface.surface_lost,
+                    "Wayland display is closed",
+                );
+                return glib::ControlFlow::Break;
+            }
             let cur_seq = state.last_seq.lock().map(|s| *s).unwrap_or(0);
             tracing::info!("showing (frame seq={}, last_at={:.3}s ago)", cur_seq, since);
             surface.window.set_visible(true);
+            if surface.window.surface().is_none() {
+                exit_on_surface_loss(
+                    &surface.app,
+                    &surface.surface_lost,
+                    "OSD window has no Wayland surface after show",
+                );
+                return glib::ControlFlow::Break;
+            }
             surface.visible.set(true);
             surface.start_redraw();
         }
 
         glib::ControlFlow::Continue
     });
+}
+
+/// Tear down the local surface handle and quit the GTK main loop with
+/// `surface_lost` set so `main()` exits non-zero and the supervisor (or
+/// systemd) respawns a fresh OSD process.
+fn exit_on_surface_loss(app: &Application, surface_lost: &AtomicBool, reason: &str) {
+    if !surface_lost.swap(true, Ordering::AcqRel) {
+        tracing::warn!("{reason}; exiting so supervisor can respawn");
+    }
+    SURFACE.with(|s| {
+        if let Some(surface) = s.borrow_mut().take() {
+            surface.stop_redraw();
+        }
+    });
+    app.quit();
 }
 
 /// On the main loop, from the IPC worker: a frame arrived while the
