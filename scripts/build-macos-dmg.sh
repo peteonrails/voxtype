@@ -119,12 +119,6 @@ if [[ -n "$ORT_DYLIB" ]]; then
         "$APP_DIR/Contents/MacOS/voxtype-bin" 2>/dev/null || true
     install_name_tool -add_rpath "@executable_path/../Frameworks" \
         "$APP_DIR/Contents/MacOS/voxtype-bin"
-
-    # install_name_tool invalidates the existing linker signature; re-sign
-    # adhoc so Gatekeeper sees a valid (if untrusted) signature. The
-    # outer .app gets signed with Developer ID by sign-macos.sh later, if
-    # available.
-    codesign --force --sign - "$APP_DIR/Contents/MacOS/voxtype-bin"
 fi
 
 # Copy VoxtypeMenubar.app
@@ -181,6 +175,21 @@ cat > "$APP_DIR/Contents/Info.plist" << EOF
 </dict>
 </plist>
 EOF
+
+# Ad-hoc sign inside-out so the bundle has a valid signature tied to
+# CFBundleIdentifier (io.voxtype.daemon) when no Developer ID certificate
+# is available; otherwise macOS TCC cannot match saved Microphone and
+# Accessibility grants and re-prompts on every recording. Sign without
+# --deep on the outer bundle so VoxtypeSetup.app keeps its entitlements.
+# When CI has a Developer ID certificate, the Sign app bundle step re-signs
+# over this with --force before VOXTYPE_SKIP_APP=1 packages the DMG.
+echo -e "${YELLOW}Ad-hoc signing Voxtype.app...${NC}"
+if [[ -n "$ORT_DYLIB" ]]; then
+    codesign --force --sign - "$APP_DIR/Contents/Frameworks/$(basename "$ORT_DYLIB")"
+fi
+codesign --force --sign - "$APP_DIR/Contents/MacOS/voxtype-bin"
+codesign --force --sign - "$APP_DIR"
+codesign --verify --deep --strict "$APP_DIR"
 
 echo -e "${GREEN}App bundle created:${NC}"
 echo "  $APP_DIR"
