@@ -443,8 +443,9 @@ fn build_window(
     // Refuse to map a normal window when layer-shell is unavailable.
     if !gtk4_layer_shell::is_supported() {
         tracing::warn!(
-            "Wayland compositor does not support wlr-layer-shell; disabling GTK4 OSD \
-             so an ordinary window does not steal keyboard focus (#1240)"
+            "OSD disabled: compositor does not support wlr-layer-shell (e.g. GNOME/Mutter); \
+             refusing to map an ordinary window that would steal keyboard focus (#1240). \
+             Set [osd] enabled = false to silence this."
         );
         return;
     }
