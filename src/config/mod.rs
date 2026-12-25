@@ -30,6 +30,7 @@ mod streaming;
 pub(crate) mod text;
 mod vad;
 mod whisper;
+mod xkb_hint;
 
 pub use api::{ApiConfig, ApiOverrides, DEFAULT_API_PORT};
 pub use audio::{AudioConfig, AudioFeedbackConfig, DeadInputConfig};
@@ -76,8 +77,7 @@ pub use meeting_detect::{
 };
 pub use notification::NotificationConfig;
 pub use output::{
-    default_language_to_layout, AppliedLanguageXkbHint, FileMode, OutputConfig, OutputDriver,
-    OutputMode, StreamingCommit, STREAMING_COMMIT_CHOICES,
+    FileMode, OutputConfig, OutputDriver, OutputMode, StreamingCommit, STREAMING_COMMIT_CHOICES,
 };
 pub(crate) use parse::parse_config_salvaging;
 pub use profile::{PostProcessConfig, Profile, VocabularyConfig};
@@ -90,6 +90,7 @@ pub use streaming::{StreamingConfig, StreamingRecoveryConfig};
 pub use text::TextConfig;
 pub use vad::{VadBackend, VadConfig};
 pub use whisper::{RemoteAudioFormat, WhisperConfig, WhisperMode};
+pub use xkb_hint::{default_language_to_layout, AppliedLanguageXkbHint};
 
 pub(super) fn default_true() -> bool {
     true
