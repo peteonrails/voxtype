@@ -21,6 +21,60 @@ use regex::Regex;
 use std::collections::HashMap;
 use vocabulary::Vocabulary;
 
+/// Spoken phrases and the symbols they become, longest phrases first so
+/// "question mark" is replaced before anything shorter can match inside it.
+/// Word boundaries keep "comma" from matching inside "commander".
+/// Spoken clause/terminal punctuation carries a private-use sentinel
+/// so we can strip surrounding commas/periods Whisper added around
+/// the spoken word ("Hello, period, period, period, lol." ->
+/// "Hello... lol.") without touching ordinary engine punctuation (#1138).
+const SPOKEN_PUNCTUATION: &[(&str, &str)] = &[
+    // Multi-word phrases first
+    ("question mark", "\u{e009}?"),
+    ("exclamation mark", "\u{e009}!"),
+    ("exclamation point", "\u{e009}!"),
+    ("open parenthesis", ATTACH_OPEN_PAREN),
+    ("close parenthesis", ATTACH_CLOSE_PAREN),
+    ("open paren", ATTACH_OPEN_PAREN),
+    ("close paren", ATTACH_CLOSE_PAREN),
+    ("open bracket", ATTACH_OPEN_BRACKET),
+    ("close bracket", ATTACH_CLOSE_BRACKET),
+    ("open brace", ATTACH_OPEN_BRACE),
+    ("close brace", ATTACH_CLOSE_BRACE),
+    ("at sign", ATTACH_AT),
+    ("at symbol", ATTACH_AT),
+    ("dollar sign", ATTACH_DOLLAR),
+    ("percent sign", "%"),
+    ("plus sign", "+"),
+    ("equals sign", "="),
+    ("forward slash", "/"),
+    ("single quote", "'"),
+    ("double quote", "\""),
+    ("new paragraph", "\n\n"),
+    ("new line", "\n"),
+    // Single words
+    ("period", "\u{e009}."),
+    ("comma", "\u{e009},"),
+    ("colon", "\u{e009}:"),
+    ("semicolon", "\u{e009};"),
+    ("dash", "-"),
+    ("hyphen", "-"),
+    ("underscore", "_"),
+    ("hash", ATTACH_HASH),
+    ("hashtag", ATTACH_HASH),
+    ("percent", "%"),
+    ("ampersand", "&"),
+    ("asterisk", "*"),
+    ("plus", "+"),
+    ("equals", "="),
+    ("slash", "/"),
+    ("backslash", "\\"),
+    ("pipe", "|"),
+    ("tilde", "~"),
+    ("backtick", "`"),
+    ("tab", "\t"),
+];
+
 /// Text processor that applies transformations to transcribed text
 pub struct TextProcessor {
     disfluency_tagger: Option<disfluency::DisfluencyTagger>,
@@ -31,8 +85,13 @@ pub struct TextProcessor {
     spoken_punctuation: bool,
     /// Marks that take no space before them, for the active language
     tight_punctuation: &'static [char],
-    /// Custom word replacements (lowercase key → replacement value)
-    replacements: HashMap<String, String>,
+    /// Custom word replacements: a word-bounded, case-insensitive regex for
+    /// each key, and its replacement. Compiled once, since streaming runs
+    /// the processor on every chunk.
+    replacements: Vec<(Regex, String)>,
+    /// Spoken punctuation phrases, compiled the same way. Empty when
+    /// spoken punctuation is off.
+    spoken_punctuation_res: Vec<(Regex, &'static str)>,
     /// Whether smart auto-submit is enabled
     smart_auto_submit: bool,
     /// Pre-compiled regex for submit trigger detection
@@ -73,6 +132,13 @@ pub struct TextProcessor {
     /// Pre-compiled regex matching every spoken punctuation phrase together
     /// with the punctuation an engine may have added around it.
     spoken_re: Regex,
+    /// Lowercase phrases that streamed text may still be growing into:
+    /// replacement keys, spoken punctuation phrases and filler words, each
+    /// only when its feature is on. See [`stable_prefix_len`](Self::stable_prefix_len).
+    hold_keys: Vec<String>,
+    /// The same phrases as one word-bounded alternation, `None` when there
+    /// are none. Finds whole matches that a cut must not split.
+    hold_key_re: Option<Regex>,
 }
 
 /// Default filler entries that are ordinary vocabulary in a given language.
@@ -195,7 +261,7 @@ impl TextProcessor {
         }
 
         // Normalize replacement keys to lowercase for case-insensitive matching
-        let replacements = config
+        let replacements: HashMap<String, String> = config
             .replacements
             .iter()
             .map(|(k, v)| (k.to_lowercase(), v.clone()))
@@ -290,6 +356,48 @@ impl TextProcessor {
             None
         };
 
+        let mut hold_keys: Vec<String> = replacements.keys().cloned().collect();
+        if config.spoken_punctuation {
+            hold_keys.extend(
+                SPOKEN_PUNCTUATION
+                    .iter()
+                    .map(|(phrase, _)| phrase.to_string()),
+            );
+        }
+        if filler_re.is_some() {
+            hold_keys.extend(
+                effective_fillers
+                    .iter()
+                    .map(|w| w.trim().to_lowercase())
+                    .filter(|w| !w.is_empty()),
+            );
+        }
+        hold_keys.sort_by_key(|k| std::cmp::Reverse(k.len()));
+        hold_keys.dedup();
+        let hold_key_re = if hold_keys.is_empty() {
+            None
+        } else {
+            let alternation = hold_keys
+                .iter()
+                .map(|k| regex::escape(k))
+                .collect::<Vec<_>>()
+                .join("|");
+            Regex::new(&format!(r"(?i)\b(?:{})\b", alternation)).ok()
+        };
+
+        let spoken_punctuation_res = if config.spoken_punctuation {
+            SPOKEN_PUNCTUATION
+                .iter()
+                .filter_map(|(phrase, symbol)| Some((phrase_regex(phrase)?, *symbol)))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let replacements = replacements
+            .into_iter()
+            .filter_map(|(from, to)| Some((phrase_regex(&from)?, to)))
+            .collect();
+
         Self {
             disfluency_tagger,
             #[cfg(feature = "punctuation-casing")]
@@ -301,6 +409,7 @@ impl TextProcessor {
             spoken_punctuation: config.spoken_punctuation,
             tight_punctuation: tight_punctuation(language),
             replacements,
+            spoken_punctuation_res,
             smart_auto_submit: config.smart_auto_submit,
             submit_re,
             filter_filler_words: config.filter_filler_words,
@@ -315,6 +424,8 @@ impl TextProcessor {
             strip_model_punctuation: config.strip_model_punctuation,
             model_punctuation_re,
             spoken_re,
+            hold_keys,
+            hold_key_re,
         }
     }
 
@@ -430,6 +541,56 @@ impl TextProcessor {
         result
     }
 
+    /// Length in bytes of the longest prefix of `text` that can be processed
+    /// now and come out the same as it will once more text follows.
+    ///
+    /// Streaming engines deliver text a few words at a time, so a phrase can
+    /// arrive split across chunks: "question" now and " mark" next, or even
+    /// "com" then "ma". The tail that could still grow into a replacement
+    /// key, a spoken punctuation phrase or a filler word is held back, with
+    /// the whitespace before it, and so is any whole match the cut would
+    /// split. Once the stream ends, process all of it.
+    pub fn stable_prefix_len(&self, text: &str) -> usize {
+        let Some(longest) = self.hold_keys.first().map(|k| k.len()) else {
+            return text.len();
+        };
+
+        // The earliest word start whose remaining text is the beginning of
+        // a key. A tail longer than the longest key can't be, so only look
+        // that far back (4 bytes per char covers any UTF-8).
+        let mut window = text.len().saturating_sub(longest * 4);
+        while !text.is_char_boundary(window) {
+            window += 1;
+        }
+        let mut cut = text.len();
+        for (offset, c) in text[window..].char_indices() {
+            let i = window + offset;
+            let word_start =
+                is_word_char(c) && !text[..i].chars().next_back().is_some_and(is_word_char);
+            if !word_start {
+                continue;
+            }
+            let tail = text[i..].to_lowercase();
+            if self.hold_keys.iter().any(|k| k.starts_with(&tail)) {
+                cut = i;
+                break;
+            }
+        }
+
+        // A whole match that starts before the cut and ends after it would
+        // be processed in two halves. Move the cut to its start.
+        if let Some(re) = &self.hold_key_re {
+            while let Some(m) = re
+                .find_iter(text)
+                .find(|m| m.start() < cut && m.end() > cut)
+            {
+                cut = m.start();
+            }
+        }
+
+        text[..cut].trim_end_matches(char::is_whitespace).len()
+    }
+
     /// Check if text ends with the submit trigger word.
     ///
     /// Returns `(stripped_text, should_submit)`. Handles trailing punctuation (e.g.,
@@ -543,12 +704,25 @@ impl TextProcessor {
     fn apply_replacements(&self, text: &str) -> String {
         let mut result = text.to_string();
 
-        for (word, replacement) in &self.replacements {
-            result = replace_phrase_case_insensitive(&result, word, replacement);
+        for (re, replacement) in &self.replacements {
+            result = re
+                .replace_all(&result, regex::NoExpand(replacement.as_str()))
+                .into_owned();
         }
 
         result
     }
+}
+
+/// A character that `\b` in a regex treats as part of a word.
+fn is_word_char(c: char) -> bool {
+    c.is_alphanumeric() || c == '_'
+}
+
+/// A case-insensitive regex matching `phrase` on word boundaries. `None` if it
+/// can't compile; that phrase is then skipped, as it always has been.
+fn phrase_regex(phrase: &str) -> Option<Regex> {
+    Regex::new(&format!(r"(?i)\b{}\b", regex::escape(phrase))).ok()
 }
 
 #[cfg(feature = "punctuation-casing")]
@@ -985,7 +1159,6 @@ fn replace_phrase_case_insensitive(text: &str, from: &str, to: &str) -> String {
         Err(_) => text.to_string(),
     }
 }
-
 /// Punctuation that takes no space before it, which is language-specific.
 ///
 /// English closes up against `? ! : ;`. French does not: it requires a
@@ -2429,6 +2602,109 @@ mod tests {
         ];
         for (input, expected) in cases {
             assert_eq!(processor.process(input), expected, "input: {input:?}");
+        }
+    }
+
+    /// Feed `deltas` the way a streaming session does: process the stable
+    /// prefix after each one, then everything at the end. Fails if text
+    /// already at the cursor would have to be taken back.
+    fn stream_through(tp: &TextProcessor, deltas: &[&str]) -> String {
+        let mut source = String::new();
+        let mut typed = String::new();
+        for delta in deltas {
+            source.push_str(delta);
+            let wanted = tp.process(&source[..tp.stable_prefix_len(&source)]);
+            assert!(
+                wanted.starts_with(&typed),
+                "{deltas:?}: typed {typed:?}, then processing wanted {wanted:?}"
+            );
+            typed = wanted;
+        }
+        let all = tp.process(&source);
+        assert!(
+            all.starts_with(&typed),
+            "{deltas:?}: typed {typed:?}, but the whole transcript is {all:?}"
+        );
+        all
+    }
+
+    #[test]
+    fn stable_prefix_is_everything_when_nothing_could_match() {
+        let config = TextConfig {
+            filter_filler_words: false,
+            ..make_config(false, &[])
+        };
+        let tp = TextProcessor::new(&config);
+        assert_eq!(tp.stable_prefix_len("Hello com"), "Hello com".len());
+    }
+
+    #[test]
+    fn stable_prefix_holds_back_a_phrase_still_arriving() {
+        let tp = TextProcessor::new(&make_config(true, &[("fox type", "voxtype")]));
+        let held = |text: &'static str| &text[tp.stable_prefix_len(text)..];
+
+        assert_eq!(held("Hello com"), " com");
+        assert_eq!(held("Hello comma"), " comma"); // could still be "commas"
+        assert_eq!(held("Is it done question"), " question");
+        assert_eq!(held("I use fox"), " fox");
+        assert_eq!(held("Hello world"), "");
+        assert_eq!(held("The command"), "");
+        assert_eq!(held("Hello comma how"), "");
+    }
+
+    #[test]
+    fn stable_prefix_does_not_split_a_whole_match() {
+        // "sign of" might become the replacement "sign off", but cutting
+        // there would split "dollar sign" from its first word.
+        let tp = TextProcessor::new(&make_config(true, &[("sign off", "bye")]));
+        let text = "pay dollar sign of";
+        assert_eq!(&text[..tp.stable_prefix_len(text)], "pay");
+    }
+
+    #[test]
+    fn streamed_phrases_split_across_chunks_still_convert() {
+        let tp = TextProcessor::new(&make_config(true, &[("fox type", "voxtype")]));
+
+        assert_eq!(
+            stream_through(
+                &tp,
+                &["Hello", " com", "ma how", " are you", " question", " mark"]
+            ),
+            "Hello, how are you?"
+        );
+        assert_eq!(
+            stream_through(&tp, &["I use fox", " type", " daily period"]),
+            "I use voxtype daily."
+        );
+        assert_eq!(
+            stream_through(&tp, &["um", " so new", " line next"]),
+            "so\nnext"
+        );
+        assert_eq!(
+            stream_through(&tp, &["The command", " works"]),
+            "The command works"
+        );
+    }
+
+    /// Every way of splitting a transcript into two or three chunks must
+    /// type the same text as batch processing, without taking any back.
+    #[test]
+    fn streaming_matches_batch_for_every_split() {
+        let tp = TextProcessor::new(&make_config(true, &[("fox type", "voxtype")]));
+        for transcript in [
+            "Hello comma how are you question mark",
+            "um I use fox type at sign home new line Thanks, Pat.",
+        ] {
+            let batch = tp.process(transcript);
+            let cuts: Vec<usize> = transcript.char_indices().map(|(i, _)| i).skip(1).collect();
+            for (n, &a) in cuts.iter().enumerate() {
+                let (first, rest) = transcript.split_at(a);
+                assert_eq!(stream_through(&tp, &[first, rest]), batch);
+                for &b in &cuts[n + 1..] {
+                    let (second, third) = rest.split_at(b - a);
+                    assert_eq!(stream_through(&tp, &[first, second, third]), batch);
+                }
+            }
         }
     }
 }

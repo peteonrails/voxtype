@@ -2757,6 +2757,7 @@ impl Daemon {
         };
 
         let streaming = transcriber.as_streaming().expect("checked above");
+        let partials_are_final = streaming.partials_are_final();
         let handle = match streaming.start_stream(samples_rx) {
             Ok(h) => h,
             Err(e) => {
@@ -2822,8 +2823,12 @@ impl Daemon {
         self.begin_osd_session(state);
         self.active_transcriber = Some(transcriber);
         self.history_note(|pending| pending.transcribing(0));
-        *streaming_session =
-            Some(StreamingSession::new().with_history_context(self.history_context()));
+        let session = if partials_are_final {
+            StreamingSession::processing_partials()
+        } else {
+            StreamingSession::new()
+        };
+        *streaming_session = Some(session.with_history_context(self.history_context()));
         self.play_feedback(SoundEvent::RecordingStart);
 
         if let Some(cmd) = &self.config.output.pre_recording_command {
@@ -3105,18 +3110,31 @@ impl Daemon {
                     if file_output {
                         s.observe_partial_delta(&text);
                     } else if let Some(chain) = streaming_chain.as_ref() {
-                        if let Err(e) = s
-                            .type_partial_delta(
+                        let typed = if s.processes_partials() {
+                            let profile = self.recording_profile();
+                            let vocabulary = profile
+                                .as_ref()
+                                .and_then(|name| self.profile_vocabularies.get(name));
+                            let pre = self.config.output.pre_output_command.as_deref();
+                            let post = self.config.output.post_output_command.as_deref();
+                            s.type_processed_delta(
                                 chain,
-                                text,
-                                self.config.output.pre_output_command.as_deref(),
-                                self.config.output.post_output_command.as_deref(),
+                                &text,
+                                (&self.text_processor, vocabulary),
+                                false,
+                                pre,
+                                post,
                             )
                             .await
-                        {
+                        } else {
+                            let pre = self.config.output.pre_output_command.as_deref();
+                            let post = self.config.output.post_output_command.as_deref();
+                            s.type_partial_delta(chain, text, pre, post).await
+                        };
+                        if let Err(e) = typed {
                             tracing::warn!("Streaming partial delta type failed: {}", e);
                             partial_error = Some(e.to_string());
-                        } else if !s.partial_at_cursor() {
+                        } else if !s.processes_partials() && !s.partial_at_cursor() {
                             partial_error =
                                 Some("the text went to the clipboard instead".to_string());
                         }
@@ -3158,16 +3176,29 @@ impl Daemon {
                         let vocabulary = profile
                             .as_ref()
                             .and_then(|name| self.profile_vocabularies.get(name));
-                        if let Err(e) = s
-                            .commit_segment(
+                        let pre = self.config.output.pre_output_command.as_deref();
+                        let post = self.config.output.post_output_command.as_deref();
+                        let committed = if s.processes_partials() {
+                            s.type_processed_delta(
+                                chain,
+                                &text,
+                                (&self.text_processor, vocabulary),
+                                true,
+                                pre,
+                                post,
+                            )
+                            .await
+                        } else {
+                            s.commit_segment(
                                 chain,
                                 &text,
                                 Some((&self.text_processor, vocabulary)),
-                                self.config.output.pre_output_command.as_deref(),
-                                self.config.output.post_output_command.as_deref(),
+                                pre,
+                                post,
                             )
                             .await
-                        {
+                        };
+                        if let Err(e) = committed {
                             tracing::error!("Streaming commit_segment failed: {}", e);
                         }
                     } else {
@@ -3435,6 +3466,54 @@ impl Daemon {
         if let Some(session) = streaming_session.as_mut() {
             session.finalize_pending_partial();
         }
+        let file_output_path = match &*state {
+            State::Streaming {
+                file_output_path, ..
+            } => file_output_path.clone(),
+            _ => None,
+        };
+        // Flush any text a partial-processing session held back in case a
+        // spoken phrase continued (see `TextProcessor::stable_prefix_len`),
+        // including deltas that arrived while draining after a stop.
+        if file_output_path.is_none() {
+            let disowned = streaming_chain.is_none();
+            if let (Some(chain), Some(session)) = (
+                streaming_chain.as_deref().or(disowned_chain.as_deref()),
+                streaming_session.as_mut(),
+            ) {
+                if session.has_processed_source() {
+                    if disowned {
+                        self.restore_start_window().await;
+                    }
+                    let profile = self.recording_profile();
+                    let vocabulary = profile
+                        .as_ref()
+                        .and_then(|name| self.profile_vocabularies.get(name));
+                    let output = &self.config.output;
+                    let wait_for_modifier_release = disowned && output.wait_for_modifier_release;
+                    let modifier_release_timeout = if disowned {
+                        Duration::from_millis(output.modifier_release_timeout_ms)
+                    } else {
+                        Duration::from_millis(0)
+                    };
+                    if let Err(e) = session
+                        .type_processed_delta_with_options(
+                            chain,
+                            "",
+                            (&self.text_processor, vocabulary),
+                            true,
+                            output.pre_output_command.as_deref(),
+                            output.post_output_command.as_deref(),
+                            wait_for_modifier_release,
+                            modifier_release_timeout,
+                        )
+                        .await
+                    {
+                        tracing::error!("Streaming text flush failed: {}", e);
+                    }
+                }
+            }
+        }
         let typed_chars = streaming_session
             .as_ref()
             .map_or(0, StreamingSession::typed_chars);
@@ -3442,12 +3521,6 @@ impl Daemon {
             .as_ref()
             .map(|s| s.finalized_text().to_string())
             .unwrap_or_default();
-        let file_output_path = match &*state {
-            State::Streaming {
-                file_output_path, ..
-            } => file_output_path.clone(),
-            _ => None,
-        };
 
         let failure = match &reason {
             StreamingEndReason::Failed(error) => Some(error.clone()),
