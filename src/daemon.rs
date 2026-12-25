@@ -2823,10 +2823,11 @@ impl Daemon {
         self.begin_osd_session(state);
         self.active_transcriber = Some(transcriber);
         self.history_note(|pending| pending.transcribing(0));
+        let type_delay_ms = self.config.output.type_delay_ms;
         let session = if partials_are_final {
-            StreamingSession::processing_partials()
+            StreamingSession::processing_partials(type_delay_ms)
         } else {
-            StreamingSession::new()
+            StreamingSession::new(type_delay_ms)
         };
         *streaming_session = Some(session.with_history_context(self.history_context()));
         self.play_feedback(SoundEvent::RecordingStart);
@@ -11081,7 +11082,7 @@ while True:
             cli_names_profile("calendar");
             daemon.prepare_for_recording(None);
             let mut state = streaming_state(None);
-            let mut session = StreamingSession::new();
+            let mut session = StreamingSession::new(0);
             // The event pump looks the vocabulary up for each final segment.
             for segment in ["pipe wire starts", "pipe wire stops"] {
                 let profile = daemon.recording_profile();
@@ -11131,7 +11132,7 @@ while True:
             cli_names_profile("calendar");
             daemon.prepare_for_recording(None);
             let mut state = streaming_state(Some(target.clone()));
-            let mut session = StreamingSession::new();
+            let mut session = StreamingSession::new(0);
             session.commit_segment_silent("pipe wire works");
             daemon
                 .end_streaming(
@@ -11854,7 +11855,7 @@ while True:
         if mode == "streaming" {
             let chain = output::create_output_chain(&daemon.config.output);
             let mut session =
-                StreamingSession::new().with_history_context(daemon.history_context());
+                StreamingSession::new(0).with_history_context(daemon.history_context());
             session
                 .commit_segment(
                     &chain,
@@ -13403,7 +13404,7 @@ while True:
         };
         let mut capture: Option<Box<dyn AudioCapture>> =
             Some(Box::new(FakeCapture(Some(recovery_samples()))));
-        let mut streaming_session = Some(StreamingSession::new());
+        let mut streaming_session = Some(StreamingSession::new(0));
         let mut streaming_chain = Some(Vec::new());
 
         daemon
@@ -13442,7 +13443,7 @@ while True:
         };
         let mut capture: Option<Box<dyn AudioCapture>> =
             Some(Box::new(FakeCapture(Some(recovery_samples()))));
-        let mut session = Some(StreamingSession::new());
+        let mut session = Some(StreamingSession::new(0));
         let mut chain = Some(Vec::new());
 
         daemon
@@ -13481,7 +13482,7 @@ while True:
         };
         let mut capture: Option<Box<dyn AudioCapture>> =
             Some(Box::new(FakeCapture(Some(vec![-0.21; 16_000]))));
-        let mut session = Some(StreamingSession::new());
+        let mut session = Some(StreamingSession::new(0));
         let mut chain = Some(Vec::new());
 
         daemon
@@ -13570,7 +13571,7 @@ while True:
         };
         let mut capture: Option<Box<dyn AudioCapture>> =
             Some(Box::new(FakeCapture(Some(recovery_samples()))));
-        let mut streaming_session = Some(StreamingSession::new());
+        let mut streaming_session = Some(StreamingSession::new(0));
         let mut streaming_chain = Some(Vec::new());
 
         daemon
@@ -13623,7 +13624,7 @@ while True:
             file_output_path: Some(output.clone()),
         };
         let mut capture = None;
-        let mut streaming_session = Some(StreamingSession::new());
+        let mut streaming_session = Some(StreamingSession::new(0));
         streaming_session
             .as_mut()
             .unwrap()
@@ -13673,7 +13674,7 @@ while True:
         });
         let mut daemon = recovery_test_daemon(fake, &dir.path().join("out.txt"));
         let mut state = non_file_streaming_state();
-        let mut session = Some(StreamingSession::new());
+        let mut session = Some(StreamingSession::new(0));
         session
             .as_mut()
             .unwrap()
@@ -13712,7 +13713,7 @@ while True:
         });
         let mut daemon = recovery_test_daemon(fake, &dir.path().join("out.txt"));
         let mut state = non_file_streaming_state();
-        let mut session = Some(StreamingSession::new());
+        let mut session = Some(StreamingSession::new(0));
         session
             .as_mut()
             .unwrap()
@@ -13763,7 +13764,7 @@ while True:
                     got: typed.clone(),
                     succeed: true,
                 })]);
-            let mut session = Some(StreamingSession::new());
+            let mut session = Some(StreamingSession::new(0));
             session
                 .as_mut()
                 .unwrap()
@@ -13789,7 +13790,7 @@ while True:
             // Cancelled after its stop: nothing was delivered to time.
             let mut state = non_file_streaming_state();
             let mut chain: Option<Vec<Box<dyn TextOutput>>> = Some(Vec::new());
-            let mut session = Some(StreamingSession::new());
+            let mut session = Some(StreamingSession::new(0));
             daemon
                 .request_streaming_stop(&mut None, &mut chain, true)
                 .await;
@@ -13862,7 +13863,7 @@ while True:
             got: typed.clone(),
             succeed: true,
         })]);
-        let mut session = Some(StreamingSession::new());
+        let mut session = Some(StreamingSession::new(0));
         session
             .as_mut()
             .unwrap()

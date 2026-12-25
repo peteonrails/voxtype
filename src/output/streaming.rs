@@ -96,11 +96,21 @@ pub struct StreamingSession {
     processed_source: String,
     /// Processed text currently at the cursor, for sessions that process partials.
     processed_typed: String,
+    /// Inter-key delay (ms) applied to backspace bursts, mirroring the
+    /// type path's `type_delay_ms`. Without it, revision backspaces fire
+    /// with dotool's default `keydelay` 2ms / `keyhold` 8ms — under one
+    /// display frame — so KWin coalesces them and drops events. That
+    /// corrupts self-corrections two ways: a dropped backspace leaves a
+    /// stray character, and the un-spaced last backspace lets the
+    /// following retype's leading character (often a space) coalesce too.
+    type_delay_ms: u32,
 }
 
 impl StreamingSession {
-    /// Create a new empty session.
-    pub fn new() -> Self {
+    /// Create a new empty session. `type_delay_ms` is the configured
+    /// inter-key delay; it is applied to backspace bursts so they match
+    /// the type path's compositor-safe pacing.
+    pub fn new(type_delay_ms: u32) -> Self {
         Self {
             finalized_text: String::new(),
             typed_chars: 0,
@@ -117,6 +127,7 @@ impl StreamingSession {
             processes_partials: false,
             processed_source: String::new(),
             processed_typed: String::new(),
+            type_delay_ms,
         }
     }
 
@@ -124,10 +135,10 @@ impl StreamingSession {
     /// ([`StreamingTranscriber::partials_are_final`](crate::transcribe::StreamingTranscriber::partials_are_final)).
     /// Its partials and final tail go through [`type_processed_delta`](Self::type_processed_delta),
     /// so `[text]` processing applies to everything typed (#581).
-    pub fn processing_partials() -> Self {
+    pub fn processing_partials(type_delay_ms: u32) -> Self {
         Self {
             processes_partials: true,
-            ..Self::new()
+            ..Self::new(type_delay_ms)
         }
     }
 
@@ -335,7 +346,7 @@ impl StreamingSession {
         let (backspace, mut append) = cursor_edit(&self.processed_typed, &wanted);
 
         if backspace > 0 {
-            if emit_backspaces(backspace).await == backspace {
+            if emit_backspaces(backspace, self.type_delay_ms).await == backspace {
                 let keep = self.processed_typed.chars().count() - backspace;
                 self.processed_typed = self.processed_typed.chars().take(keep).collect();
                 self.typed_chars = self.typed_chars.saturating_sub(backspace);
@@ -397,7 +408,7 @@ impl StreamingSession {
         debug_assert!(self.held.is_empty(), "typed output after text was held");
         let count = backspace.min(self.partial.chars().count());
         if count > 0 {
-            let emitted = emit_backspaces_for_chain(chain, count).await?;
+            let emitted = emit_backspaces_for_chain(chain, count, self.type_delay_ms).await?;
             if emitted == 0 {
                 return Err(OutputError::AllMethodsFailed);
             }
@@ -555,7 +566,8 @@ impl StreamingSession {
                 if processed != raw {
                     let provisional_chars = self.partial.chars().count();
                     if self.partial_at_cursor()
-                        && emit_backspaces_for_chain(chain, provisional_chars).await?
+                        && emit_backspaces_for_chain(chain, provisional_chars, self.type_delay_ms)
+                            .await?
                             == provisional_chars
                     {
                         let history_context = self.history_context.clone();
@@ -782,7 +794,7 @@ impl StreamingSession {
             // correct the transcript and only append at the cursor.
             self.truncate_partial(backspace);
         } else if n > 0 {
-            let emitted = emit_backspaces_for_chain(chain, n).await?;
+            let emitted = emit_backspaces_for_chain(chain, n, self.type_delay_ms).await?;
             if emitted == 0 {
                 // No backspace-capable backend ran. The cursor still
                 // shows the old partial — DO NOT touch our bookkeeping,
@@ -874,7 +886,7 @@ impl StreamingSession {
             return Ok(());
         }
 
-        if emit_backspaces_for_chain(chain, count).await? > 0 {
+        if emit_backspaces_for_chain(chain, count, self.type_delay_ms).await? > 0 {
             self.typed_chars = 0;
             return Ok(());
         }
@@ -898,12 +910,6 @@ fn provisional_text_not_at_cursor() -> OutputError {
     )
 }
 
-impl Default for StreamingSession {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 /// How to turn `typed` into `wanted` at the cursor: the number of chars to
 /// backspace off the end of `typed`, then the text to type. Counts are
 /// Unicode scalars, like `typed_chars`.
@@ -918,24 +924,26 @@ fn cursor_edit(typed: &str, wanted: &str) -> (usize, String) {
 }
 
 /// Backspace `count` chars using the first available method.
-/// Returns the actual number of backspaces emitted.
+/// Returns the actual number of backspaces emitted. `type_delay_ms`
+/// paces the key events so the compositor doesn't coalesce them (see
+/// [`StreamingSession::type_delay_ms`]).
 async fn emit_backspaces_for_chain(
     chain: &[Box<dyn TextOutput>],
     count: usize,
+    type_delay_ms: u32,
 ) -> Result<usize, OutputError> {
     for output in chain {
         if let Some(result) = output.backspace(count).await {
             return result;
         }
     }
-    Ok(emit_backspaces(count).await)
+    Ok(emit_backspaces(count, type_delay_ms).await)
 }
-
 // Unit tests exercise bookkeeping with an in-memory output, never the real
 // focused application. Treat backspaces as successful in that test surface,
 // unless a test asks for them to fail.
 #[cfg(test)]
-async fn emit_backspaces(count: usize) -> usize {
+async fn emit_backspaces(count: usize, _type_delay_ms: u32) -> usize {
     if tests::FAIL_BACKSPACES.with(std::cell::Cell::get) {
         return 0;
     }
@@ -944,36 +952,52 @@ async fn emit_backspaces(count: usize) -> usize {
 }
 
 #[cfg(not(test))]
-async fn emit_backspaces(count: usize) -> usize {
+async fn emit_backspaces(count: usize, type_delay_ms: u32) -> usize {
     if count == 0 {
         return 0;
     }
-    if try_wtype_backspaces(count).await {
+    if try_wtype_backspaces(count, type_delay_ms).await {
         return count;
     }
-    if try_dotool_backspaces(count).await {
+    if try_dotool_backspaces(count, type_delay_ms).await {
         return count;
     }
-    if try_ydotool_backspaces(count).await {
+    if try_ydotool_backspaces(count, type_delay_ms).await {
         return count;
     }
     0
 }
 
 #[cfg(not(test))]
-async fn try_wtype_backspaces(count: usize) -> bool {
-    // wtype invocation: `wtype -k BackSpace` repeated. Build args
-    // dynamically to send N keypresses in a single subprocess.
+async fn try_wtype_backspaces(count: usize, type_delay_ms: u32) -> bool {
+    // wtype invocation: `wtype -k BackSpace` repeated, sent as a single
+    // subprocess. See `build_wtype_backspace_args` for the `-d` pacing.
     let mut cmd = Command::new("wtype");
-    for _ in 0..count {
-        cmd.arg("-k").arg("BackSpace");
-    }
+    cmd.args(build_wtype_backspace_args(count, type_delay_ms));
     cmd.stdout(Stdio::null()).stderr(Stdio::null());
     matches!(cmd.status().await, Ok(s) if s.success())
 }
 
+/// Build the wtype argument list for `count` backspaces.
+///
+/// wtype's `-d` sets the sleep after each key of every following text or
+/// `-k` option, so one `-d` before the `-k` list spaces every BackSpace,
+/// the last one included, exactly like the type path's `-d`.
+fn build_wtype_backspace_args(count: usize, type_delay_ms: u32) -> Vec<String> {
+    let mut args = Vec::with_capacity(count * 2 + 2);
+    if type_delay_ms > 0 {
+        args.push("-d".to_string());
+        args.push(type_delay_ms.to_string());
+    }
+    for _ in 0..count {
+        args.push("-k".to_string());
+        args.push("BackSpace".to_string());
+    }
+    args
+}
+
 #[cfg(not(test))]
-async fn try_dotool_backspaces(count: usize) -> bool {
+async fn try_dotool_backspaces(count: usize, type_delay_ms: u32) -> bool {
     // Prefer `dotoolc` whenever dotoold is actually accepting input.
     // Spawning raw `dotool` creates a *new* uinput keyboard per call;
     // KDE Plasma can drop events on the typing keyboard while these
@@ -996,10 +1020,7 @@ async fn try_dotool_backspaces(count: usize) -> bool {
         Err(_) => return false,
     };
     if let Some(mut stdin) = child.stdin.take() {
-        let mut buf = String::with_capacity(count * "key backspace\n".len());
-        for _ in 0..count {
-            buf.push_str("key backspace\n");
-        }
+        let buf = build_dotool_backspace_commands(count, type_delay_ms);
         if stdin.write_all(buf.as_bytes()).await.is_err() {
             return false;
         }
@@ -1008,17 +1029,66 @@ async fn try_dotool_backspaces(count: usize) -> bool {
     matches!(child.wait().await, Ok(s) if s.success())
 }
 
+/// Build the dotool command stream for `count` backspaces.
+///
+/// `key` events obey dotool's `keydelay`/`keyhold` (NOT `typedelay`/
+/// `typehold`, which only apply to `type`). The defaults (2ms delay, 8ms
+/// hold) are below one display frame, so without pacing KWin coalesces the
+/// backspaces and drops some — leaving a stray character after a
+/// self-correction. Match the type path's `type_delay_ms`.
+///
+/// Settings sent through `dotoolc` persist in the shared `dotoold`, so a
+/// paced burst restores dotool's defaults afterwards; the user's other
+/// `key` commands, and a later `type_delay_ms = 0`, keep the stock timing.
+fn build_dotool_backspace_commands(count: usize, type_delay_ms: u32) -> String {
+    let mut buf = String::with_capacity(count * "key backspace\n".len() + 64);
+    if type_delay_ms > 0 {
+        buf.push_str(&format!("keydelay {}\n", type_delay_ms));
+        buf.push_str(&format!("keyhold {}\n", type_delay_ms));
+    }
+    for _ in 0..count {
+        buf.push_str("key backspace\n");
+    }
+    if type_delay_ms > 0 {
+        buf.push_str(&format!(
+            "keydelay {DOTOOL_DEFAULT_KEY_DELAY_MS}\nkeyhold {DOTOOL_DEFAULT_KEY_HOLD_MS}\n"
+        ));
+    }
+    buf
+}
+
+/// dotool's documented `keydelay`/`keyhold` defaults (`man dotool`).
+const DOTOOL_DEFAULT_KEY_DELAY_MS: u32 = 2;
+const DOTOOL_DEFAULT_KEY_HOLD_MS: u32 = 8;
+
 #[cfg(not(test))]
-async fn try_ydotool_backspaces(count: usize) -> bool {
+async fn try_ydotool_backspaces(count: usize, type_delay_ms: u32) -> bool {
     // ydotool key 14:1 14:0 sends BackSpace press+release. Linux key
     // codes: BackSpace = 14.
     let mut cmd = Command::new("ydotool");
-    cmd.arg("key");
-    for _ in 0..count {
-        cmd.arg("14:1").arg("14:0");
-    }
+    cmd.args(build_ydotool_backspace_args(count, type_delay_ms));
     cmd.stdout(Stdio::null()).stderr(Stdio::null());
     matches!(cmd.status().await, Ok(s) if s.success())
+}
+
+/// ydotool's own `key` delay between events when `-d` is not given.
+const YDOTOOL_DEFAULT_KEY_DELAY_MS: u32 = 12;
+
+/// Build the ydotool argument list for `count` backspaces. A configured
+/// delay only ever slows ydotool down: below its 12ms default, `-d` would
+/// fire backspaces faster than an unconfigured install does.
+fn build_ydotool_backspace_args(count: usize, type_delay_ms: u32) -> Vec<String> {
+    let mut args = Vec::with_capacity(count * 2 + 3);
+    args.push("key".to_string());
+    if type_delay_ms > YDOTOOL_DEFAULT_KEY_DELAY_MS {
+        args.push("-d".to_string());
+        args.push(type_delay_ms.to_string());
+    }
+    for _ in 0..count {
+        args.push("14:1".to_string());
+        args.push("14:0".to_string());
+    }
+    args
 }
 
 #[cfg(test)]
@@ -1027,7 +1097,7 @@ mod tests {
 
     #[test]
     fn live_text_is_the_finalized_text_and_the_open_partial() {
-        let mut session = StreamingSession::new();
+        let mut session = StreamingSession::new(0);
         assert_eq!(session.live_text(), "");
         session.observe_partial_delta(" Open blue");
         assert_eq!(session.live_text(), "Open blue");
@@ -1098,7 +1168,7 @@ mod tests {
     async fn commits_segment_and_tracks_typed_chars() {
         let rec = std::sync::Arc::new(RecordingOutput::new());
         let chain = chain_with(rec.clone());
-        let mut session = StreamingSession::new();
+        let mut session = StreamingSession::new(0);
 
         session
             .commit_segment(&chain, "hello", None, None, None)
@@ -1121,7 +1191,7 @@ mod tests {
         let tp = TextProcessor::new(&crate::config::TextConfig::default());
         let rec = std::sync::Arc::new(RecordingOutput::new());
         let chain = chain_with(rec.clone());
-        let mut session = StreamingSession::new();
+        let mut session = StreamingSession::new(0);
         for delta in ["hello", " world"] {
             session
                 .commit_segment(&chain, delta, Some((&tp, None)), None, None)
@@ -1144,7 +1214,7 @@ mod tests {
         ] {
             let rec = std::sync::Arc::new(RecordingOutput::new());
             let chain = chain_with(rec.clone());
-            let mut session = StreamingSession::new();
+            let mut session = StreamingSession::new(0);
             for delta in &deltas {
                 session
                     .commit_segment(&chain, delta, Some((&tp, None)), None, None)
@@ -1180,7 +1250,7 @@ mod tests {
             BACKSPACES.with(|counts| counts.borrow_mut().clear());
             let rec = std::sync::Arc::new(RecordingOutput::new());
             let chain = chain_with(rec.clone());
-            let mut session = StreamingSession::new();
+            let mut session = StreamingSession::new(0);
             session
                 .commit_segment(&chain, "hello", Some((&tp, None)), None, None)
                 .await
@@ -1225,7 +1295,7 @@ mod tests {
 
         let rec = std::sync::Arc::new(RecordingOutput::new());
         let chain = chain_with(rec.clone());
-        let mut session = StreamingSession::new();
+        let mut session = StreamingSession::new(0);
         session
             .commit_segment(
                 &chain,
@@ -1242,7 +1312,7 @@ mod tests {
 
         // Replace commits are finals too: the correction text is processed,
         // while the backspace count still refers to the raw partial tail.
-        let mut session = StreamingSession::new();
+        let mut session = StreamingSession::new(0);
         session
             .type_partial_delta(&chain, "raw tail".into(), None, None)
             .await
@@ -1271,7 +1341,7 @@ mod tests {
         let tp = TextProcessor::new(&config);
         let rec = std::sync::Arc::new(RecordingOutput::new());
         let chain = chain_with(rec.clone());
-        let mut session = StreamingSession::new();
+        let mut session = StreamingSession::new(0);
 
         session
             .type_partial_delta(&chain, "draft ".into(), None, None)
@@ -1281,7 +1351,7 @@ mod tests {
 
         // A separate final segment is corrected. The provisional call above
         // deliberately had no processor/vocabulary input and stayed raw.
-        let mut session = StreamingSession::new();
+        let mut session = StreamingSession::new(0);
         session
             .commit_segment(
                 &chain,
@@ -1312,7 +1382,7 @@ mod tests {
         );
         let rec = std::sync::Arc::new(RecordingOutput::new());
         let chain = chain_with(rec.clone());
-        let mut session = StreamingSession::new();
+        let mut session = StreamingSession::new(0);
         session
             .type_partial_delta(
                 &chain,
@@ -1341,7 +1411,7 @@ mod tests {
         let tp = TextProcessor::new(&crate::config::TextConfig::default());
         let rec = std::sync::Arc::new(RecordingOutput::new());
         let chain = chain_with(rec.clone());
-        let mut session = StreamingSession::new();
+        let mut session = StreamingSession::new(0);
         session
             .commit_segment(&chain, "previous. ", None, None, None)
             .await
@@ -1376,7 +1446,7 @@ mod tests {
         let tp = TextProcessor::new(&crate::config::TextConfig::default());
         let rec = std::sync::Arc::new(RecordingOutput::new());
         let chain = chain_with(rec);
-        let mut session = StreamingSession::new();
+        let mut session = StreamingSession::new(0);
         session
             .commit_segment(&chain, "previous. ", None, None, None)
             .await
@@ -1400,7 +1470,7 @@ mod tests {
         // must use scalars to send one BackSpace per visible char.
         let rec = std::sync::Arc::new(RecordingOutput::new());
         let chain = chain_with(rec.clone());
-        let mut session = StreamingSession::new();
+        let mut session = StreamingSession::new(0);
         session
             .commit_segment(&chain, "你好世", None, None, None)
             .await
@@ -1412,7 +1482,7 @@ mod tests {
     async fn empty_segment_is_noop() {
         let rec = std::sync::Arc::new(RecordingOutput::new());
         let chain = chain_with(rec.clone());
-        let mut session = StreamingSession::new();
+        let mut session = StreamingSession::new(0);
         session
             .commit_segment(&chain, "", None, None, None)
             .await
@@ -1430,7 +1500,7 @@ mod tests {
     async fn held_text_is_what_was_never_typed() {
         let rec = std::sync::Arc::new(RecordingOutput::new());
         let chain = chain_with(rec.clone());
-        let mut session = StreamingSession::new();
+        let mut session = StreamingSession::new(0);
         session
             .commit_segment(&chain, "Hello.", None, None, None)
             .await
@@ -1462,7 +1532,7 @@ mod tests {
         );
         assert_eq!(session.held_text(), "");
 
-        let mut silent_only = StreamingSession::new();
+        let mut silent_only = StreamingSession::new(0);
         silent_only.commit_segment_silent("file output");
         assert_eq!(silent_only.held_text(), "");
     }
@@ -1476,7 +1546,7 @@ mod tests {
     async fn a_held_revision_of_typed_text_types_nothing() {
         let rec = std::sync::Arc::new(RecordingOutput::new());
         let chain = chain_with(rec.clone());
-        let mut session = StreamingSession::new();
+        let mut session = StreamingSession::new(0);
         session
             .type_partial_delta(&chain, " hello wor".into(), None, None)
             .await
@@ -1499,7 +1569,7 @@ mod tests {
 
         let rec = std::sync::Arc::new(RecordingOutput::new());
         let chain = chain_with(rec.clone());
-        let mut session = StreamingSession::new();
+        let mut session = StreamingSession::new(0);
         session
             .commit_segment(&chain, "Hello.", None, None, None)
             .await
@@ -1515,7 +1585,7 @@ mod tests {
 
     #[tokio::test]
     async fn partial_buffer_is_replaced_not_appended() {
-        let mut session = StreamingSession::new();
+        let mut session = StreamingSession::new(0);
         session.observe_partial("hel".into());
         assert_eq!(session.partial(), "hel");
         session.observe_partial("hell".into());
@@ -1531,7 +1601,7 @@ mod tests {
     async fn finalize_clears_partial() {
         let rec = std::sync::Arc::new(RecordingOutput::new());
         let chain = chain_with(rec.clone());
-        let mut session = StreamingSession::new();
+        let mut session = StreamingSession::new(0);
         session.observe_partial("hel".into());
         session
             .commit_segment(&chain, "hello", None, None, None)
@@ -1549,7 +1619,7 @@ mod tests {
         // file-output session that only ever calls `commit_segment_silent`
         // on a Final event would strand that text in `partial` forever and
         // write an empty file despite a correct transcription.
-        let mut session = StreamingSession::new();
+        let mut session = StreamingSession::new(0);
         session.observe_partial_delta("turn on Sophie's room.");
         assert_eq!(session.finalized_text(), "");
 
@@ -1561,7 +1631,7 @@ mod tests {
 
     #[test]
     fn finalize_pending_partial_is_noop_when_already_final() {
-        let mut session = StreamingSession::new();
+        let mut session = StreamingSession::new(0);
         session.commit_segment_silent("hello");
         session.finalize_pending_partial();
         assert_eq!(session.finalized_text(), "hello");
@@ -1571,7 +1641,7 @@ mod tests {
     async fn empty_final_commits_provisional_text_without_reprocessing_it() {
         let rec = std::sync::Arc::new(RecordingOutput::new());
         let chain = chain_with(rec.clone());
-        let mut session = StreamingSession::new();
+        let mut session = StreamingSession::new(0);
         session
             .type_partial_delta(&chain, "already typed".into(), None, None)
             .await
@@ -1596,7 +1666,7 @@ mod tests {
         // then a Replace{backspace: 8, text: " bubbles."} correcting
         // "button." (7 chars) + its leading space (1) must produce
         // "Open blue bubbles.", not "Open blue button. bubbles.".
-        let mut session = StreamingSession::new();
+        let mut session = StreamingSession::new(0);
         session.observe_partial_delta("Open blue button.");
         session.replace_and_commit_silent(8, " bubbles.");
         assert_eq!(session.finalized_text(), "Open blue bubbles.");
@@ -1604,7 +1674,7 @@ mod tests {
 
     #[test]
     fn replace_and_commit_silent_zero_backspace_is_a_plain_append() {
-        let mut session = StreamingSession::new();
+        let mut session = StreamingSession::new(0);
         session.observe_partial_delta("hello");
         session.replace_and_commit_silent(0, " world");
         assert_eq!(session.finalized_text(), "hello world");
@@ -1617,7 +1687,7 @@ mod tests {
         // text — same invariant `replace_and_commit` (the live-typing
         // counterpart) relies on: corrections only ever touch the
         // still-open partial tail, never truly-finalized content.
-        let mut session = StreamingSession::new();
+        let mut session = StreamingSession::new(0);
         session.commit_segment_silent("hello");
         session.observe_partial_delta(" wor");
         session.replace_and_commit_silent(999, "world");
@@ -1644,7 +1714,7 @@ mod tests {
     async fn text_that_fell_back_to_the_clipboard_is_never_backspaced() {
         BACKSPACES.with(|counts| counts.borrow_mut().clear());
         let chain: Vec<Box<dyn TextOutput>> = vec![Box::new(ClipboardOutput)];
-        let mut session = StreamingSession::new();
+        let mut session = StreamingSession::new(0);
 
         session
             .commit_segment(&chain, "done ", None, None, None)
@@ -1681,7 +1751,7 @@ mod tests {
             replacements: [("teh".to_string(), "the".to_string())].into(),
             ..Default::default()
         });
-        let mut session = StreamingSession::new();
+        let mut session = StreamingSession::new(0);
 
         session
             .type_partial_delta(&typing, "fix ".into(), None, None)
@@ -1723,7 +1793,7 @@ mod tests {
         let rec = std::sync::Arc::new(RecordingOutput::new());
         let typing = chain_with(rec.clone());
         let clipboard: Vec<Box<dyn TextOutput>> = vec![Box::new(ClipboardOutput)];
-        let mut session = StreamingSession::new();
+        let mut session = StreamingSession::new(0);
 
         session
             .type_partial_delta(&clipboard, "pick ".into(), None, None)
@@ -1746,13 +1816,13 @@ mod tests {
 
     #[test]
     fn a_buffered_partial_folds_into_the_final() {
-        let mut session = StreamingSession::new();
+        let mut session = StreamingSession::new(0);
         session.observe_partial_delta("first");
         session.commit_segment_silent(" second");
         session.finalize_pending_partial();
         assert_eq!(session.finalized_text(), "first second");
 
-        let mut session = StreamingSession::new();
+        let mut session = StreamingSession::new(0);
         session.observe_partial_delta("first");
         session.observe_partial_delta(" second");
         session.finalize_pending_partial();
@@ -1766,7 +1836,7 @@ mod tests {
     async fn a_silent_partial_revision_edits_the_held_text() {
         let rec = std::sync::Arc::new(RecordingOutput::new());
         let chain = chain_with(rec.clone());
-        let mut session = StreamingSession::new();
+        let mut session = StreamingSession::new(0);
         session
             .commit_segment(&chain, "Hello.", None, None, None)
             .await
@@ -1794,7 +1864,7 @@ mod tests {
         BACKSPACES.with(|counts| counts.borrow_mut().clear());
         let rec = std::sync::Arc::new(RecordingOutput::new());
         let chain = chain_with(rec.clone());
-        let mut session = StreamingSession::new();
+        let mut session = StreamingSession::new(0);
         session
             .type_partial_delta(&chain, "please open".into(), None, None)
             .await
@@ -1816,7 +1886,7 @@ mod tests {
     /// must not drop it, as the typing path's `commit_segment` already knows.
     #[test]
     fn empty_silent_final_commits_the_held_partial() {
-        let mut session = StreamingSession::new();
+        let mut session = StreamingSession::new(0);
         session.commit_segment_silent("Hello.");
         session.observe_partial_delta(" How are you?");
         session.commit_segment_silent("");
@@ -1827,7 +1897,7 @@ mod tests {
     /// A revision with no new text still confirms the trimmed partial.
     #[test]
     fn empty_silent_replace_commits_the_trimmed_partial() {
-        let mut session = StreamingSession::new();
+        let mut session = StreamingSession::new(0);
         session.observe_partial_delta("Hello world,");
         session.replace_and_commit_silent(1, "");
         assert_eq!(session.finalized_text(), "Hello world");
@@ -1840,7 +1910,7 @@ mod tests {
     async fn a_held_partial_confirmed_by_an_empty_final_is_typed() {
         let rec = std::sync::Arc::new(RecordingOutput::new());
         let chain = chain_with(rec.clone());
-        let mut session = StreamingSession::new();
+        let mut session = StreamingSession::new(0);
         session
             .type_partial_delta(&chain, "How ar".into(), None, None)
             .await
@@ -1858,7 +1928,7 @@ mod tests {
 
     #[tokio::test]
     async fn rewind_with_zero_chars_is_ok() {
-        let mut session = StreamingSession::new();
+        let mut session = StreamingSession::new(0);
         // Should succeed without spawning anything.
         session.rewind(&[]).await.unwrap();
         assert_eq!(session.typed_chars(), 0);
@@ -1868,7 +1938,7 @@ mod tests {
     async fn partial_revision_changes_only_the_provisional_tail() {
         let rec = std::sync::Arc::new(RecordingOutput::new());
         let chain = chain_with(rec.clone());
-        let mut session = StreamingSession::new();
+        let mut session = StreamingSession::new(0);
         session
             .commit_segment(&chain, "done ", None, None, None)
             .await
@@ -1894,7 +1964,7 @@ mod tests {
     async fn empty_final_commits_a_revised_partial_without_retyping_it() {
         let rec = std::sync::Arc::new(RecordingOutput::new());
         let chain = chain_with(rec.clone());
-        let mut session = StreamingSession::new();
+        let mut session = StreamingSession::new(0);
         session
             .type_partial_delta(&chain, "This is difficult.".into(), None, None)
             .await
@@ -1918,7 +1988,7 @@ mod tests {
     async fn partial_revision_cannot_backspace_finalized_text() {
         let rec = std::sync::Arc::new(RecordingOutput::new());
         let chain = chain_with(rec);
-        let mut session = StreamingSession::new();
+        let mut session = StreamingSession::new(0);
         session
             .commit_segment(&chain, "done ", None, None, None)
             .await
@@ -1943,7 +2013,7 @@ mod tests {
     async fn partial_revision_without_backspace_fails_and_keeps_state() {
         let rec = std::sync::Arc::new(RecordingOutput::new());
         let chain = chain_with(rec.clone());
-        let mut session = StreamingSession::new();
+        let mut session = StreamingSession::new(0);
         session
             .type_partial_delta(&chain, "hello wurld".into(), None, None)
             .await
@@ -1963,7 +2033,7 @@ mod tests {
     async fn failed_revision_output_accounts_for_the_deleted_tail() {
         let rec = std::sync::Arc::new(RecordingOutput::new());
         let chain = chain_with(rec);
-        let mut session = StreamingSession::new();
+        let mut session = StreamingSession::new(0);
         session
             .type_partial_delta(&chain, "hello wurld".into(), None, None)
             .await
@@ -1980,7 +2050,7 @@ mod tests {
 
     #[test]
     fn silent_partial_revision_edits_the_accumulated_tail() {
-        let mut session = StreamingSession::new();
+        let mut session = StreamingSession::new(0);
         session.commit_segment_silent("done ");
         session.observe_partial_delta("hello wurld");
         session.revise_partial_silent(99, "hello world");
@@ -2000,7 +2070,7 @@ mod tests {
         let tp = TextProcessor::new(&config);
         let rec = std::sync::Arc::new(RecordingOutput::new());
         let chain = chain_with(rec.clone());
-        let mut session = StreamingSession::processing_partials();
+        let mut session = StreamingSession::processing_partials(0);
         assert!(session.processes_partials());
 
         for delta in ["Hello", " com", "ma how", " are you question"] {
@@ -2037,6 +2107,56 @@ mod tests {
 
     #[test]
     fn plain_sessions_do_not_process_partials() {
-        assert!(!StreamingSession::new().processes_partials());
+        assert!(!StreamingSession::new(0).processes_partials());
+    }
+
+    #[test]
+    fn dotool_backspaces_set_keydelay_and_keyhold_not_typedelay() {
+        // `key backspace` is paced by keydelay/keyhold; typedelay only
+        // affects `type`. Setting the wrong knob would leave backspaces
+        // at dotool's 2ms/8ms defaults and let KWin coalesce them.
+        let cmds = build_dotool_backspace_commands(3, 17);
+        assert_eq!(
+            cmds,
+            "keydelay 17\nkeyhold 17\nkey backspace\nkey backspace\nkey backspace\nkeydelay 2\nkeyhold 8\n"
+        );
+        assert!(!cmds.contains("typedelay"));
+        assert!(!cmds.contains("typehold"));
+    }
+
+    #[test]
+    fn dotool_backspaces_omit_pacing_when_delay_is_zero() {
+        // type_delay_ms == 0 means the user opted out of delays (e.g. a
+        // compositor without the coalescing bug); don't force any.
+        let cmds = build_dotool_backspace_commands(2, 0);
+        assert_eq!(cmds, "key backspace\nkey backspace\n");
+    }
+
+    #[test]
+    fn wtype_backspaces_set_delay_once_before_keys() {
+        let args = build_wtype_backspace_args(2, 17);
+        assert_eq!(args, vec!["-d", "17", "-k", "BackSpace", "-k", "BackSpace"]);
+    }
+
+    #[test]
+    fn wtype_backspaces_omit_delay_when_zero() {
+        let args = build_wtype_backspace_args(2, 0);
+        assert_eq!(args, vec!["-k", "BackSpace", "-k", "BackSpace"]);
+    }
+
+    #[test]
+    fn ydotool_backspaces_never_pace_faster_than_ydotool_default() {
+        // ydotool already spaces key events 12ms apart; a smaller
+        // configured delay must not speed backspaces up.
+        for delay in [0, 5, 12] {
+            assert_eq!(
+                build_ydotool_backspace_args(1, delay),
+                vec!["key", "14:1", "14:0"]
+            );
+        }
+        assert_eq!(
+            build_ydotool_backspace_args(1, 19),
+            vec!["key", "-d", "19", "14:1", "14:0"]
+        );
     }
 }
