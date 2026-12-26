@@ -41,10 +41,7 @@ pub fn is_gguf(model: &str) -> bool {
 }
 
 /// Do not silently turn an explicit streaming request into batch inference.
-pub fn validate_mode(engine: &str, model: &str, streaming: bool) -> Result<(), String> {
-    if engine == "parakeet" && is_gguf(model) && streaming {
-        return Err("Parakeet GGUF (including Ultra) is batch-only; streaming = true requires a supported legacy streaming checkpoint. Keep that selection, or explicitly disable parakeet.streaming before choosing GGUF. Config unchanged.".into());
-    }
+pub fn validate_mode(engine: &str, _model: &str, streaming: bool) -> Result<(), String> {
     if engine == "gguf" && streaming {
         return Err("Generic GGUF checkpoints run offline only; streaming = true is not implemented. Set gguf.streaming = false or keep the existing engine. Config unchanged.".into());
     }

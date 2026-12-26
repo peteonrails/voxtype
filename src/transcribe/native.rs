@@ -301,6 +301,7 @@ struct Stop {
 pub struct NativeTranscriber {
     inner: Arc<Inner>,
     short_clips_are_cheap: bool,
+    parakeet_stream: Option<voxasr::ParakeetStreamConfig>,
     reaper: Option<Arc<Stop>>,
 }
 
@@ -319,14 +320,19 @@ impl NativeTranscriber {
         config: &ParakeetConfig,
         inference: &InferenceConfig,
     ) -> Result<Self, TranscribeError> {
-        if config.streaming {
-            return Err(TranscribeError::ConfigError(
-                "[parakeet] streaming = true needs an ONNX streaming model; GGUF models \
-                 run in batch mode only. Set streaming = false, or use an ONNX model \
-                 such as parakeet-unified-en-0.6b"
-                    .to_string(),
-            ));
-        }
+        let parakeet_stream = if config.streaming {
+            Some(
+                voxasr::ParakeetStreamConfig {
+                    chunk_secs: config.streaming_chunk_secs,
+                    left_context_secs: config.streaming_left_context_secs,
+                    right_context_secs: config.streaming_right_context_secs,
+                }
+                .validate()
+                .map_err(|e| TranscribeError::ConfigError(format!("Invalid Parakeet streaming config: {e}")))?,
+            )
+        } else {
+            None
+        };
         let path = resolve_model(&config.model)?;
         let info = voxasr::Runtime::inspect(&path).map_err(|e| {
             TranscribeError::InitFailed(format!("Cannot read {path} as a GGUF model: {e}"))
@@ -353,7 +359,8 @@ impl NativeTranscriber {
             runtime: registry().runtime(threads)?,
             state: Mutex::new(State::default()),
         };
-        let this = Self::start(inner, true);
+        let mut this = Self::start(inner, true);
+        this.parakeet_stream = parakeet_stream;
         // Load now, like the other engines: a bad file fails at startup
         // rather than mid-recording.
         this.inner.ensure_loaded(&mut lock(&this.inner.state))?;
@@ -488,6 +495,7 @@ impl NativeTranscriber {
             // Parakeet's encoder runs on the clip's own length (no 30 s
             // padding), so a short clip costs proportionally less.
             short_clips_are_cheap,
+            parakeet_stream: None,
             reaper,
         }
     }
@@ -910,8 +918,139 @@ impl Transcriber for NativeTranscriber {
         }
     }
 
+    fn as_streaming(&self) -> Option<&dyn super::StreamingTranscriber> {
+        self.parakeet_stream
+            .is_some()
+            .then_some(self as &dyn super::StreamingTranscriber)
+    }
+
     fn runtime_metadata(&self) -> RuntimeMetadata {
         lock(&self.inner.state).metadata.clone()
+    }
+}
+
+/// Diff two cumulative transcripts and return `(backspace_chars, suffix)` for
+/// streaming revision/delta emission.
+fn diff_cumulative(prev: &str, next: &str) -> (usize, String) {
+    let common_bytes = prev
+        .char_indices()
+        .zip(next.char_indices())
+        .take_while(|((_, a), (_, b))| a == b)
+        .last()
+        .map(|((idx, ch), _)| idx + ch.len_utf8())
+        .unwrap_or(0);
+    let backspace = prev[common_bytes..].chars().count();
+    let suffix = next[common_bytes..].to_string();
+    (backspace, suffix)
+}
+
+impl super::StreamingTranscriber for NativeTranscriber {
+    fn start_stream(
+        &self,
+        mut samples_rx: tokio::sync::mpsc::Receiver<Vec<f32>>,
+    ) -> Result<super::StreamHandle, TranscribeError> {
+        let stream_cfg = self.parakeet_stream.ok_or_else(|| {
+            TranscribeError::ConfigError("Streaming is not enabled on this transcriber".into())
+        })?;
+        let model = {
+            let mut state = lock(&self.inner.state);
+            self.inner.ensure_loaded(&mut state)?;
+            state.last_use = Some(Instant::now());
+            state.loaded.as_ref().expect("loaded above").model.clone()
+        };
+        let mut stream = model
+            .parakeet_stream(stream_cfg)
+            .map_err(|e| TranscribeError::InitFailed(format!("Failed to start Parakeet stream: {e}")))?;
+        if let Some(ref lang) = self.inner.language {
+            stream
+                .set_language(Some(lang))
+                .map_err(|e| TranscribeError::ConfigError(format!("Invalid stream language: {e}")))?;
+        }
+
+        let (events_tx, events_rx) = tokio::sync::mpsc::channel(64);
+        let (cancel_tx, mut cancel_rx) = tokio::sync::oneshot::channel();
+        let inner = self.inner.clone();
+
+        let task = tokio::task::spawn_blocking(move || {
+            let mut emitted = String::new();
+            let mut cancelled = false;
+            while let Some(chunk) = samples_rx.blocking_recv() {
+                if cancel_rx.try_recv().is_ok() {
+                    cancelled = true;
+                    break;
+                }
+                match stream.feed(&chunk) {
+                    Ok(Some(cumulative)) => {
+                        let (bs, suffix) = diff_cumulative(&emitted, &cumulative);
+                        if bs > 0 || !suffix.is_empty() {
+                            let ev = if bs == 0 {
+                                super::StreamingEvent::Partial {
+                                    text: suffix,
+                                    segment_id: 1,
+                                }
+                            } else {
+                                super::StreamingEvent::RevisePartial {
+                                    backspace: bs,
+                                    text: suffix,
+                                    segment_id: 1,
+                                }
+                            };
+                            emitted = cumulative;
+                            if events_tx.blocking_send(ev).is_err() {
+                                break;
+                            }
+                        }
+                    }
+                    Ok(None) => {}
+                    Err(e) => {
+                        let _ = events_tx.blocking_send(super::StreamingEvent::Error(
+                            TranscribeError::InferenceFailed(e.to_string()),
+                        ));
+                        let _ = events_tx.blocking_send(super::StreamingEvent::Ended);
+                        return Err(TranscribeError::InferenceFailed(e.to_string()));
+                    }
+                }
+            }
+            if !cancelled {
+                match stream.flush() {
+                    Ok(tr) => {
+                        let final_text = tr.text.trim().to_string();
+                        let (bs, suffix) = diff_cumulative(&emitted, &final_text);
+                        let ev = if bs == 0 {
+                            super::StreamingEvent::Final {
+                                text: suffix,
+                                segment_id: 1,
+                            }
+                        } else {
+                            super::StreamingEvent::Replace {
+                                backspace: bs,
+                                text: suffix,
+                                segment_id: 1,
+                            }
+                        };
+                        let _ = events_tx.blocking_send(ev);
+                    }
+                    Err(e) => {
+                        let _ = events_tx.blocking_send(super::StreamingEvent::Error(
+                            TranscribeError::InferenceFailed(e.to_string()),
+                        ));
+                    }
+                }
+            }
+            lock(&inner.state).last_use = Some(Instant::now());
+            let _ = events_tx.blocking_send(super::StreamingEvent::Ended);
+            Ok(())
+        });
+
+        Ok(super::StreamHandle {
+            events: events_rx,
+            cancel: cancel_tx,
+            task,
+        })
+    }
+
+    fn revises_typed_partials(&self) -> Option<&'static str> {
+        Some("[parakeet] streaming = false")
     }
 }
 
@@ -1580,15 +1719,39 @@ mod tests {
     }
 
     #[test]
-    fn streaming_is_a_config_error() {
-        let cfg = ParakeetConfig {
+    fn parakeet_streaming_validates_config_and_resolves_model() {
+        let valid = ParakeetConfig {
             model: "/nonexistent/x.gguf".into(),
             streaming: true,
             ..Default::default()
         };
-        let err = NativeTranscriber::parakeet(&cfg, &InferenceConfig::default())
+        let err = NativeTranscriber::parakeet(&valid, &InferenceConfig::default())
+            .err()
+            .unwrap();
+        assert!(matches!(err, TranscribeError::ModelNotFound(_)), "{err}");
+
+        let invalid = ParakeetConfig {
+            model: "/nonexistent/x.gguf".into(),
+            streaming: true,
+            streaming_chunk_secs: 0.0,
+            ..Default::default()
+        };
+        let err = NativeTranscriber::parakeet(&invalid, &InferenceConfig::default())
             .err()
             .unwrap();
         assert!(matches!(err, TranscribeError::ConfigError(_)), "{err}");
+    }
+
+    #[test]
+    fn diff_cumulative_handles_append_and_revision() {
+        assert_eq!(diff_cumulative("", "Hello"), (0, "Hello".to_string()));
+        assert_eq!(
+            diff_cumulative("Hello", "Hello world"),
+            (0, " world".to_string())
+        );
+        assert_eq!(
+            diff_cumulative("Hello wrld", "Hello world"),
+            (3, "orld".to_string())
+        );
     }
 }

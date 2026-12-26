@@ -1,31 +1,83 @@
-//! Whisper Silero VAD stub for the 2.0 single-binary baseline.
+//! Native Silero VAD implementation backed by `voxasr::silero_vad`.
 //!
-//! Previously backed by `whisper-rs`. Native Silero VAD in `voxasr` will
-//! replace this stub; until then `[vad] backend = "auto"` falls back to
-//! `EnergyVad`.
+//! Loads whisper.cpp's `ggml-silero-vad.bin` directly in pure Rust (CPU,
+//! zero external C++ or ONNX dependencies) and computes speech duration,
+//! speech ratio, and RMS energy for pre-transcription silence filtering.
 
 use super::{VadResult, VoiceActivityDetector};
 use crate::config::VadConfig;
 use crate::error::VadError;
 use std::path::Path;
+use voxasr::silero_vad::{SegmentParams, SileroVad};
 
-/// Whisper Silero VAD placeholder until native Silero VAD lands in `voxasr`.
-pub struct WhisperVad;
+/// Native Silero VAD backed by `voxasr`.
+pub struct WhisperVad {
+    model: SileroVad,
+    threshold: f32,
+    min_speech_duration_ms: u32,
+}
 
 impl WhisperVad {
-    /// Create a new Whisper VAD instance.
-    pub fn new(_model_path: &Path, _config: &VadConfig) -> Result<Self, VadError> {
-        Err(VadError::InitFailed(
-            "Whisper Silero VAD is not yet ported to the native voxasr engine in 2.0 alpha; use backend = \"auto\" or \"energy\""
-                .to_string(),
-        ))
+    /// Load a `ggml-silero-vad.bin` model file.
+    pub fn new(model_path: &Path, config: &VadConfig) -> Result<Self, VadError> {
+        tracing::debug!("Loading native Silero VAD model from {:?}", model_path);
+        let bytes = std::fs::read(model_path)
+            .map_err(|e| VadError::InitFailed(format!("Failed to read VAD model: {e}")))?;
+        let model = SileroVad::from_bytes(&bytes)
+            .map_err(|e| VadError::InitFailed(format!("Failed to load VAD model: {e}")))?;
+        tracing::info!("Native Silero VAD model loaded successfully");
+        Ok(Self {
+            model,
+            threshold: config.threshold.clamp(0.0, 1.0),
+            min_speech_duration_ms: config.min_speech_duration_ms,
+        })
     }
 }
 
 impl VoiceActivityDetector for WhisperVad {
-    fn detect(&self, _samples: &[f32]) -> Result<VadResult, VadError> {
-        Err(VadError::DetectionFailed(
-            "Whisper Silero VAD is not yet ported to voxasr".to_string(),
-        ))
+    fn detect(&self, samples: &[f32]) -> Result<VadResult, VadError> {
+        let started = std::time::Instant::now();
+        let params = SegmentParams {
+            threshold: self.threshold,
+            min_speech_ms: self.min_speech_duration_ms,
+            ..Default::default()
+        };
+        let segments = self.model.segments(samples, params);
+        let speech_duration_secs: f32 = segments
+            .iter()
+            .map(|s| (s.end_secs - s.start_secs).max(0.0))
+            .sum();
+        let total_duration_secs = samples.len() as f32 / 16000.0;
+        let speech_ratio = if total_duration_secs > 0.0 {
+            (speech_duration_secs / total_duration_secs).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let rms_energy = if samples.is_empty() {
+            0.0
+        } else {
+            let sum_sq: f32 = samples.iter().map(|&s| s * s).sum();
+            (sum_sq / samples.len() as f32).sqrt()
+        };
+        let min_speech_secs = self.min_speech_duration_ms as f32 / 1000.0;
+        let has_speech = !segments.is_empty() && speech_duration_secs >= min_speech_secs;
+
+        tracing::debug!(
+            "Silero VAD completed in {:.1}ms: has_speech={}, speech={:.2}s/{:.2}s ({:.0}%), segments={}, rms={:.4}",
+            started.elapsed().as_secs_f32() * 1000.0,
+            has_speech,
+            speech_duration_secs,
+            total_duration_secs,
+            speech_ratio * 100.0,
+            segments.len(),
+            rms_energy
+        );
+
+        Ok(VadResult {
+            has_speech,
+            speech_duration_secs,
+            speech_ratio,
+            rms_energy,
+        })
     }
 }

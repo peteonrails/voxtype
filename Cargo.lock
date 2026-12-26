@@ -5754,7 +5754,7 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 [[package]]
 name = "voxasr"
 version = "0.1.0"
-source = "git+https://github.com/peteonrails/voxasr?rev=745b9243fc968a3cb9b083d1fa3d88741d427e28#745b9243fc968a3cb9b083d1fa3d88741d427e28"
+source = "git+https://github.com/peteonrails/voxasr?rev=a35156945d1417395e6bbf10b8c4d41c902f6003#a35156945d1417395e6bbf10b8c4d41c902f6003"
 dependencies = [
  "voxasr-arm",
  "voxasr-core",
@@ -5765,7 +5765,7 @@ dependencies = [
 [[package]]
 name = "voxasr-arm"
 version = "0.1.0"
-source = "git+https://github.com/peteonrails/voxasr?rev=745b9243fc968a3cb9b083d1fa3d88741d427e28#745b9243fc968a3cb9b083d1fa3d88741d427e28"
+source = "git+https://github.com/peteonrails/voxasr?rev=a35156945d1417395e6bbf10b8c4d41c902f6003#a35156945d1417395e6bbf10b8c4d41c902f6003"
 dependencies = [
  "voxasr-core",
 ]
@@ -5773,12 +5773,12 @@ dependencies = [
 [[package]]
 name = "voxasr-core"
 version = "0.1.0"
-source = "git+https://github.com/peteonrails/voxasr?rev=745b9243fc968a3cb9b083d1fa3d88741d427e28#745b9243fc968a3cb9b083d1fa3d88741d427e28"
+source = "git+https://github.com/peteonrails/voxasr?rev=a35156945d1417395e6bbf10b8c4d41c902f6003#a35156945d1417395e6bbf10b8c4d41c902f6003"
 
 [[package]]
 name = "voxasr-vk"
 version = "0.1.0"
-source = "git+https://github.com/peteonrails/voxasr?rev=745b9243fc968a3cb9b083d1fa3d88741d427e28#745b9243fc968a3cb9b083d1fa3d88741d427e28"
+source = "git+https://github.com/peteonrails/voxasr?rev=a35156945d1417395e6bbf10b8c4d41c902f6003#a35156945d1417395e6bbf10b8c4d41c902f6003"
 dependencies = [
  "ash",
  "voxasr-core",
@@ -5787,7 +5787,7 @@ dependencies = [
 [[package]]
 name = "voxasr-x86"
 version = "0.1.0"
-source = "git+https://github.com/peteonrails/voxasr?rev=745b9243fc968a3cb9b083d1fa3d88741d427e28#745b9243fc968a3cb9b083d1fa3d88741d427e28"
+source = "git+https://github.com/peteonrails/voxasr?rev=a35156945d1417395e6bbf10b8c4d41c902f6003#a35156945d1417395e6bbf10b8c4d41c902f6003"
 dependencies = [
  "voxasr-core",
 ]
