@@ -10,7 +10,8 @@ pub trait SpeakerEmbedder: Send {
 }
 
 /// The ECAPA GGUF voxtype's own engine loads.
-pub const DEFAULT_ECAPA_GGUF: &str = "spkrec-ecapa-voxceleb-F16.gguf";
+pub const DEFAULT_ECAPA_GGUF: &str = "ecapa-tdnn-f16.gguf";
+const LEGACY_ECAPA_GGUF: &str = "spkrec-ecapa-voxceleb-F16.gguf";
 
 /// ECAPA-TDNN on `voxasr`, from a GGUF. Runs on CPU and returns raw vectors
 /// (`normalize = false`), matching the legacy ONNX model.
@@ -39,10 +40,16 @@ impl NativeEcapa {
     /// directory.
     pub fn path(configured: Option<&str>) -> String {
         configured.map(str::to_string).unwrap_or_else(|| {
-            crate::config::Config::models_dir()
-                .join(DEFAULT_ECAPA_GGUF)
-                .to_string_lossy()
-                .into_owned()
+            let models_dir = crate::config::Config::models_dir();
+            let preferred = models_dir.join(DEFAULT_ECAPA_GGUF);
+            if preferred.exists() {
+                return preferred.to_string_lossy().into_owned();
+            }
+            let legacy = models_dir.join(LEGACY_ECAPA_GGUF);
+            if legacy.exists() {
+                return legacy.to_string_lossy().into_owned();
+            }
+            preferred.to_string_lossy().into_owned()
         })
     }
 }

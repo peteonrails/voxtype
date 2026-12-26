@@ -53,6 +53,7 @@ pub fn model_catalog(engine: &str) -> Vec<&'static str> {
         }
         "gguf" => model::handy_gguf_models()
             .iter()
+            .chain(model::voxtype_gguf_models())
             .map(|entry| entry.name)
             .collect(),
         "openvino" => model::valid_openvino_model_names(),

@@ -506,11 +506,9 @@ const OMNILINGUAL_MODELS: &[OmnilingualModelInfo] = &[OmnilingualModelInfo {
 struct PunctuationModelInfo;
 
 const PUNCTUATION_MODEL: PunctuationModelInfo = PunctuationModelInfo;
-const PUNCTUATION_MODEL_NAME: &str = "xlm-roberta-punctuation-fullstop-truecase";
+const PUNCTUATION_MODEL_NAME: &str = "xlm-roberta-punctuation-fullstop-truecase-q8_0-gguf";
+const PUNCTUATION_MODEL_FILENAME: &str = "xlm-roberta-punctuation-fullstop-truecase-Q8_0.gguf";
 const PUNCTUATION_UPSTREAM: &str = "1-800-BAD-CODE/xlm-roberta_punctuation_fullstop_truecase";
-const PUNCTUATION_UPSTREAM_REVISION: &str = "d1769a597ce8dfaa070d436bc67d4ee761f58884";
-const PUNCTUATION_TOKENIZER_UPSTREAM: &str = "FacebookAI/xlm-roberta-base";
-const PUNCTUATION_TOKENIZER_REVISION: &str = "e73636d4f797dec63c3081bb6ed5c7b0bb3f2089";
 
 // =============================================================================
 // Cohere Transcribe Model Definitions
@@ -1119,6 +1117,154 @@ static HANDY_GGUF_MODELS: &[GgufModelInfo] = &[
     },
 ];
 
+/// Voxtype 2.0 GGUF models converted and quantized with `voxasr-engine` and
+/// hosted on `models.voxtype.io`.
+static VOXTYPE_GGUF_MODELS: &[GgufModelInfo] = &[
+    GgufModelInfo {
+        engine: "gguf",
+        name: "canary-1b-v2-Q8_0.gguf",
+        r2_dir: "canary-1b-v2-q8_0-gguf",
+        upstream_url: None,
+        size: 1_032_091_616,
+        sha256: "a792d55377aed5108c495c61f291318d51c289138b191a0bbbc894ebc9be3102",
+        license: "CC-BY-4.0",
+        description: "NVIDIA Canary 1B v2 Q8_0, 25 European languages + speech translation",
+        decoder: GgufDecoder::Transformer,
+    },
+    GgufModelInfo {
+        engine: "gguf",
+        name: "canary-1b-v2-Q4_K_M.gguf",
+        r2_dir: "canary-1b-v2-q4_k_m-gguf",
+        upstream_url: None,
+        size: 610_236_384,
+        sha256: "00af9086ac72e3544908f491d76fb17dc5e613659f732a73dd4a8a1028ddcb8c",
+        license: "CC-BY-4.0",
+        description: "NVIDIA Canary 1B v2 Q4_K_M, compact 25 European languages + translation",
+        decoder: GgufDecoder::Transformer,
+    },
+    GgufModelInfo {
+        engine: "gguf",
+        name: "kyutai-stt-1b-Q8_0.gguf",
+        r2_dir: "kyutai-stt-1b-q8_0-gguf",
+        upstream_url: None,
+        size: 1_115_693_472,
+        sha256: "b3d04963d179043f80e13816e4fbe7763b7d59eaf22f0f214d07db60677c4dba",
+        license: "CC-BY-4.0",
+        description: "Kyutai STT 1B Q8_0, English and French delayed-streams LM",
+        decoder: GgufDecoder::Transformer,
+    },
+    GgufModelInfo {
+        engine: "gguf",
+        name: "kyutai-stt-1b-Q4_K_M.gguf",
+        r2_dir: "kyutai-stt-1b-q4_k_m-gguf",
+        upstream_url: None,
+        size: 632_854_464,
+        sha256: "2b8f23adf1b0b0689d141ff5d5fc5a40daaf7c0771a6eaf3db2897095ecfadd3",
+        license: "CC-BY-4.0",
+        description: "Kyutai STT 1B Q4_K_M, compact English and French",
+        decoder: GgufDecoder::Transformer,
+    },
+    GgufModelInfo {
+        engine: "gguf",
+        name: "voxtral-mini-3b-Q4_K_M.gguf",
+        r2_dir: "voxtral-mini-3b-q4_k_m-gguf",
+        upstream_url: None,
+        size: 2_851_110_496,
+        sha256: "5980921310d369f75678e22e9466c4c12f157b6e7d624a890e1bb2a2e00b9cbf",
+        license: "Apache-2.0",
+        description: "Mistral Voxtral Mini 3B Q4_K_M, multilingual",
+        decoder: GgufDecoder::Transformer,
+    },
+    GgufModelInfo {
+        engine: "gguf",
+        name: "voxtral-mini-3b-Q8_0.gguf",
+        r2_dir: "voxtral-mini-3b-q8_0-gguf",
+        upstream_url: None,
+        size: 4_978_087_616,
+        sha256: "89c5827f28294bd9a6e186791a608bc851bc52f045a63a62f9dfbbc61d7c59e0",
+        license: "Apache-2.0",
+        description: "Mistral Voxtral Mini 3B Q8_0, full-quality multilingual",
+        decoder: GgufDecoder::Transformer,
+    },
+    GgufModelInfo {
+        engine: "gguf",
+        name: "qwen3-asr-0.6b-Q4_K_M.gguf",
+        r2_dir: "qwen3-asr-0.6b-q4_k_m-gguf",
+        upstream_url: None,
+        size: 580_512_160,
+        sha256: "cde3d522e432545a1c0b5f390c8c6d324dff860e3fbc0a1e24bcbe27dbf85710",
+        license: "Apache-2.0",
+        description: "Qwen3 ASR 0.6B Q4_K_M, compact multilingual",
+        decoder: GgufDecoder::Llm,
+    },
+    GgufModelInfo {
+        engine: "gguf",
+        name: "paraformer-en-Q8_0.gguf",
+        r2_dir: "paraformer-en-q8_0-gguf",
+        upstream_url: None,
+        size: 230_548_896,
+        sha256: "d86b0111edf01ca5f5a04744e174559a7de7543b1fc3b7ef65bef3bb899dbd5e",
+        license: "MIT",
+        description: "Paraformer English Q8_0, fast non-autoregressive",
+        decoder: GgufDecoder::Ctc,
+    },
+    GgufModelInfo {
+        engine: "gguf",
+        name: "paraformer-zh-Q8_0.gguf",
+        r2_dir: "paraformer-zh-q8_0-gguf",
+        upstream_url: None,
+        size: 232_889_984,
+        sha256: "db382a2c375960fbcc73d82b267ab12992966c9a7cddaf72ac1e6f59c0900210",
+        license: "MIT",
+        description: "Paraformer Chinese/English Q8_0, fast non-autoregressive",
+        decoder: GgufDecoder::Ctc,
+    },
+    GgufModelInfo {
+        engine: "gguf",
+        name: "moonshine-tiny-Q8_0.gguf",
+        r2_dir: "moonshine-tiny-q8_0-gguf",
+        upstream_url: None,
+        size: 29_487_392,
+        sha256: "8401eaf94ccb8d83f140079ac71ab1a73d9d1876689313382b18e5fc41995beb",
+        license: "MIT",
+        description: "Moonshine Tiny Q8_0, ultra-compact English",
+        decoder: GgufDecoder::Transformer,
+    },
+    GgufModelInfo {
+        engine: "gguf",
+        name: "moonshine-base-Q8_0.gguf",
+        r2_dir: "moonshine-base-q8_0-gguf",
+        upstream_url: None,
+        size: 66_202_848,
+        sha256: "7e69e4b1d8ca1dfae4bf10c5b2e43400f4e485943d3fc8dc4adb10c750c32871",
+        license: "MIT",
+        description: "Moonshine Base Q8_0, compact English",
+        decoder: GgufDecoder::Transformer,
+    },
+    GgufModelInfo {
+        engine: "gguf",
+        name: "omnilingual-300m-Q8_0.gguf",
+        r2_dir: "omnilingual-300m-q8_0-gguf",
+        upstream_url: None,
+        size: 346_995_200,
+        sha256: "baa62d33e283ec4221988263c114744030d9667cbed02745bc338a3ad8432a76",
+        license: "Apache-2.0",
+        description: "Omnilingual 300M Q8_0, 1,600+ languages",
+        decoder: GgufDecoder::Ctc,
+    },
+    GgufModelInfo {
+        engine: "gguf",
+        name: "dolphin-base-Q8_0.gguf",
+        r2_dir: "dolphin-base-q8_0-gguf",
+        upstream_url: None,
+        size: 80_798_976,
+        sha256: "bccb00f1eb15d3bb7e6209da523f9fd39dcc691f8a777228cb2e93ce526a9fe3",
+        license: "Apache-2.0",
+        description: "Dolphin Base Q8_0, 40 Asian languages",
+        decoder: GgufDecoder::Ctc,
+    },
+];
+
 pub(crate) fn cohere_gguf_models() -> &'static [GgufModelInfo] {
     COHERE_GGUF_MODELS
 }
@@ -1131,12 +1277,17 @@ pub(crate) fn handy_gguf_models() -> &'static [GgufModelInfo] {
     HANDY_GGUF_MODELS
 }
 
+pub(crate) fn voxtype_gguf_models() -> &'static [GgufModelInfo] {
+    VOXTYPE_GGUF_MODELS
+}
+
 /// A curated GGUF of any engine, by file name.
 pub(crate) fn find_gguf_model(name: &str) -> Option<&'static GgufModelInfo> {
     COHERE_GGUF_MODELS
         .iter()
         .chain(PARAKEET_GGUF_MODELS)
         .chain(HANDY_GGUF_MODELS)
+        .chain(VOXTYPE_GGUF_MODELS)
         .find(|model| model.name == name)
 }
 
@@ -1381,16 +1532,10 @@ impl ModelArtifact for PunctuationModelInfo {
         PUNCTUATION_UPSTREAM
     }
     fn expected_files(&self) -> Vec<ExpectedFile> {
-        vec![
-            ExpectedFile {
-                path: "model.onnx".to_string(),
-                size: 1_112_481_438,
-            },
-            ExpectedFile {
-                path: "tokenizer.json".to_string(),
-                size: 9_096_718,
-            },
-        ]
+        vec![ExpectedFile {
+            path: PUNCTUATION_MODEL_FILENAME.to_string(),
+            size: 304_294_144,
+        }]
     }
 }
 
@@ -1588,18 +1733,11 @@ pub fn registry_snapshot() -> Vec<RegistryEntry> {
         engine_prefix: "punctuation",
         name: PUNCTUATION_MODEL_NAME.to_string(),
         upstream_repo: PUNCTUATION_UPSTREAM.to_string(),
-        files: vec![
-            RegistryFile {
-                upstream_path: format!("resolve/{PUNCTUATION_UPSTREAM_REVISION}/model.onnx"),
-                local_path: "model.onnx".to_string(),
-                upstream_repo: None,
-            },
-            RegistryFile {
-                upstream_path: format!("resolve/{PUNCTUATION_TOKENIZER_REVISION}/tokenizer.json"),
-                local_path: "tokenizer.json".to_string(),
-                upstream_repo: Some(PUNCTUATION_TOKENIZER_UPSTREAM.to_string()),
-            },
-        ],
+        files: vec![RegistryFile {
+            upstream_path: PUNCTUATION_MODEL_FILENAME.to_string(),
+            local_path: PUNCTUATION_MODEL_FILENAME.to_string(),
+            upstream_repo: None,
+        }],
     });
     out
 }
@@ -1629,6 +1767,7 @@ pub fn gguf_registry_snapshot() -> Vec<GgufRegistryEntry> {
         .iter()
         .chain(PARAKEET_GGUF_MODELS)
         .chain(HANDY_GGUF_MODELS)
+        .chain(VOXTYPE_GGUF_MODELS)
     {
         if out.iter().any(|entry| entry.name == model.name) {
             continue;
@@ -2535,7 +2674,7 @@ pub async fn interactive_select() -> anyhow::Result<()> {
     let cohere_count = COHERE_MODELS.len();
     let cohere_gguf_count = COHERE_GGUF_MODELS.len();
     let parakeet_gguf_count = PARAKEET_GGUF_MODELS.len();
-    let gguf_count = HANDY_GGUF_MODELS.len();
+    let gguf_count = HANDY_GGUF_MODELS.len() + VOXTYPE_GGUF_MODELS.len();
     let openvino_count = OPENVINO_MODELS.len();
 
     let available_count = |available: bool, count: usize| if available { count } else { 0 };
@@ -2848,6 +2987,12 @@ pub async fn interactive_select() -> anyhow::Result<()> {
         gguf_offset,
         is_gguf_engine.then_some(current_gguf_model).flatten(),
     );
+    print_gguf_section(
+        VOXTYPE_GGUF_MODELS,
+        gguf_available,
+        gguf_offset + HANDY_GGUF_MODELS.len(),
+        is_gguf_engine.then_some(current_gguf_model).flatten(),
+    );
 
     // --- OpenVINO Section ---
     let openvino_offset = gguf_offset + available_count(gguf_available, gguf_count);
@@ -2940,7 +3085,11 @@ pub async fn interactive_select() -> anyhow::Result<()> {
         handle_gguf_selection(PARAKEET_GGUF_MODELS, idx).await
     } else if gguf_available && selection <= gguf_offset + gguf_count {
         let idx = selection - gguf_offset;
-        handle_gguf_selection(HANDY_GGUF_MODELS, idx).await
+        if idx <= HANDY_GGUF_MODELS.len() {
+            handle_gguf_selection(HANDY_GGUF_MODELS, idx).await
+        } else {
+            handle_gguf_selection(VOXTYPE_GGUF_MODELS, idx - HANDY_GGUF_MODELS.len()).await
+        }
     } else if openvino_available && selection <= openvino_offset + openvino_count {
         let idx = selection - openvino_offset;
         handle_openvino_selection(idx, &config).await
@@ -3325,12 +3474,12 @@ pub fn download_model(model_name: &str) -> anyhow::Result<()> {
 }
 
 /// GTCRN speech enhancement model, used by meeting-mode echo cancellation.
-const GTCRN_MODEL_FILENAME: &str = "gtcrn_simple.onnx";
+const GTCRN_MODEL_FILENAME: &str = "gtcrn_simple.gguf";
 
 fn gtcrn_mirror_file() -> MirroredFile {
     MirroredFile {
         engine: "enhancement",
-        model: "gtcrn-simple".to_string(),
+        model: "gtcrn-simple-gguf".to_string(),
         file: GTCRN_MODEL_FILENAME.to_string(),
         upstream_repo: "k2-fsa/sherpa-onnx",
     }
@@ -3342,19 +3491,21 @@ pub fn gtcrn_download_command() -> String {
     format!(
         "curl -fL {} -o {}",
         gtcrn_mirror_file().url(),
-        Config::models_dir().join(crate::audio::echo_cancel::GTCRN_MODEL_FILE).display()
+        Config::models_dir()
+            .join(crate::audio::echo_cancel::GTCRN_MODEL_FILE)
+            .display()
     )
 }
 
 /// ECAPA-TDNN speaker embedding model, used by ML diarization.
-const ECAPA_MODEL_FILENAME: &str = "ecapa_tdnn.onnx";
+const ECAPA_MODEL_FILENAME: &str = "ecapa-tdnn-f16.gguf";
 
 fn ecapa_mirror_file() -> MirroredFile {
     MirroredFile {
         engine: "diarization",
-        model: "ecapa-tdnn".to_string(),
+        model: "ecapa-tdnn-f16-gguf".to_string(),
         file: ECAPA_MODEL_FILENAME.to_string(),
-        upstream_repo: "pranjal-pravesh/ecapa_tdnn_onnx",
+        upstream_repo: "speechbrain/spkrec-ecapa-voxceleb",
     }
 }
 
@@ -3374,7 +3525,7 @@ pub fn ensure_gtcrn_model() -> Option<std::path::PathBuf> {
         return None;
     }
 
-    println!("Downloading GTCRN speech enhancement model (536 KB)...");
+    println!("Downloading GTCRN speech enhancement model (194 KB)...");
 
     // These `ensure_*` helpers treat "the file exists" as "the model is
     // installed" and never re-download, so a partial file here is permanent.
@@ -3408,7 +3559,7 @@ pub fn ensure_ecapa_model() -> Option<std::path::PathBuf> {
         return None;
     }
 
-    println!("Downloading ECAPA-TDNN speaker embedding model (84 MB)...");
+    println!("Downloading ECAPA-TDNN speaker embedding model (40 MB)...");
 
     match download_mirrored_file(&ecapa_mirror_file(), &model_path, "ecapa-tdnn") {
         Ok(()) => {
@@ -6509,9 +6660,20 @@ mode = "type"
                 GgufDecoder::Tdt
             }
             n if n.starts_with("gigaam-") || n.starts_with("nemotron-") => GgufDecoder::Rnnt,
-            n if n.starts_with("SenseVoice") => GgufDecoder::Ctc,
-            n if n.starts_with("Qwen3-ASR-") => GgufDecoder::Llm,
-            n if n.starts_with("cohere-") || n.starts_with("moonshine-") => {
+            n if n.starts_with("SenseVoice")
+                || n.starts_with("paraformer-")
+                || n.starts_with("omnilingual-")
+                || n.starts_with("dolphin-") =>
+            {
+                GgufDecoder::Ctc
+            }
+            n if n.starts_with("Qwen3-ASR-") || n.starts_with("qwen3-asr-") => GgufDecoder::Llm,
+            n if n.starts_with("cohere-")
+                || n.starts_with("moonshine-")
+                || n.starts_with("canary-")
+                || n.starts_with("kyutai-")
+                || n.starts_with("voxtral-") =>
+            {
                 GgufDecoder::Transformer
             }
             other => panic!("no expected decoder for {other}"),
@@ -6520,6 +6682,7 @@ mode = "type"
             .iter()
             .chain(PARAKEET_GGUF_MODELS)
             .chain(HANDY_GGUF_MODELS)
+            .chain(VOXTYPE_GGUF_MODELS)
         {
             assert_eq!(model.decoder, expect(model.name), "{}", model.name);
             assert_eq!(gguf_decoder(model.name), Some(model.decoder));
@@ -6610,6 +6773,7 @@ mode = "type"
             .iter()
             .chain(PARAKEET_GGUF_MODELS)
             .chain(HANDY_GGUF_MODELS)
+            .chain(VOXTYPE_GGUF_MODELS)
         {
             assert!(names.contains(&model.name), "{} missing", model.name);
         }
@@ -6865,11 +7029,11 @@ mode = "type"
 
         assert_eq!(
             gtcrn_mirror_file().url(),
-            "https://models.voxtype.io/enhancement/gtcrn-simple/gtcrn_simple.onnx"
+            "https://models.voxtype.io/enhancement/gtcrn-simple-gguf/gtcrn_simple.gguf"
         );
         assert_eq!(
             ecapa_mirror_file().url(),
-            "https://models.voxtype.io/diarization/ecapa-tdnn/ecapa_tdnn.onnx"
+            "https://models.voxtype.io/diarization/ecapa-tdnn-f16-gguf/ecapa-tdnn-f16.gguf"
         );
     }
 

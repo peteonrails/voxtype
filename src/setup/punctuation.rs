@@ -2,9 +2,14 @@
 
 use super::{model, print_info, print_success, print_warning};
 
+fn is_installed(path: &std::path::Path) -> bool {
+    path.join(crate::text::punctuation::MODEL_GGUF_NAME)
+        .exists()
+}
+
 pub fn download_model() -> anyhow::Result<()> {
     let path = model::punctuation_model_path();
-    if path.join("model.onnx").exists() && path.join("tokenizer.json").exists() {
+    if is_installed(&path) {
         print_success(&format!(
             "Punctuation/casing model already installed: {}",
             path.display()
@@ -12,7 +17,7 @@ pub fn download_model() -> anyhow::Result<()> {
         return Ok(());
     }
 
-    println!("Downloading punctuation/casing model (about 1.1 GB)...");
+    println!("Downloading punctuation/casing model (about 290 MB)...");
     model::download_punctuation_model()?;
     print_success("Punctuation/casing model installed.");
     print_info("Enable with: voxtype config set text.punctuation_casing true");
@@ -21,7 +26,7 @@ pub fn download_model() -> anyhow::Result<()> {
 
 pub fn show_status() {
     let path = model::punctuation_model_path();
-    if path.join("model.onnx").exists() && path.join("tokenizer.json").exists() {
+    if is_installed(&path) {
         print_success(&format!(
             "Punctuation/casing model installed: {}",
             path.display()

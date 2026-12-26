@@ -387,7 +387,9 @@ impl MlDiarizer {
     /// Get or create default model path
     pub fn default_model_path() -> PathBuf {
         let data_dir = crate::config::Config::data_dir();
-        data_dir.join("models").join("ecapa_tdnn.onnx")
+        data_dir
+            .join("models")
+            .join(super::embedder::DEFAULT_ECAPA_GGUF)
     }
 
     /// Check if the model file exists
@@ -659,7 +661,7 @@ mod tests {
     #[test]
     fn test_default_model_path() {
         let path = MlDiarizer::default_model_path();
-        assert!(path.ends_with("ecapa_tdnn.onnx"));
+        assert!(path.ends_with(super::super::embedder::DEFAULT_ECAPA_GGUF));
     }
 
     /// Unit vectors standing in for ECAPA embeddings: `voice(a)` and

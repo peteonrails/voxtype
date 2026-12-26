@@ -9,8 +9,10 @@ use std::sync::{Arc, Mutex};
 use voxasr::device::Choice;
 use voxasr::{Model, Punctuator, Runtime, RuntimeOptions};
 
-pub const MODEL_DIR: &str = "xlm-roberta-punctuation-fullstop-truecase";
-pub const MODEL_GGUF_NAME: &str = "xlm-roberta-punctuation-fullstop-truecase.gguf";
+pub const MODEL_DIR: &str = "xlm-roberta-punctuation-fullstop-truecase-q8_0-gguf";
+pub const LEGACY_MODEL_DIR: &str = "xlm-roberta-punctuation-fullstop-truecase";
+pub const MODEL_GGUF_NAME: &str = "xlm-roberta-punctuation-fullstop-truecase-Q8_0.gguf";
+pub const LEGACY_MODEL_GGUF_NAME: &str = "xlm-roberta-punctuation-fullstop-truecase.gguf";
 pub const SUPPORTED_LANGUAGES: &[&str] = &[
     "af", "am", "ar", "bg", "bn", "de", "el", "en", "es", "et", "fa", "fi", "fr", "gu", "hi", "hr",
     "hu", "id", "is", "it", "ja", "kk", "kn", "ko", "ky", "lt", "lv", "mk", "ml", "mr", "nl", "or",
@@ -29,11 +31,18 @@ fn resolve_model_file(path: &Path) -> Option<PathBuf> {
     if path.is_file() {
         return Some(path.to_path_buf());
     }
-    let candidates = [
-        path.join("model.gguf"),
+    let mut candidates = vec![
         path.join(MODEL_GGUF_NAME),
+        path.join(LEGACY_MODEL_GGUF_NAME),
+        path.join("model.gguf"),
         path.with_extension("gguf"),
     ];
+    if let Some(parent) = path.parent() {
+        let legacy_dir = parent.join(LEGACY_MODEL_DIR);
+        candidates.push(legacy_dir.join(MODEL_GGUF_NAME));
+        candidates.push(legacy_dir.join(LEGACY_MODEL_GGUF_NAME));
+        candidates.push(legacy_dir.join("model.gguf"));
+    }
     candidates.into_iter().find(|p| p.is_file())
 }
 
