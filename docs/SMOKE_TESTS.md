@@ -98,6 +98,14 @@ verification.
 |------|----------------|
 | [Meeting Mode](smoke_tests/meeting-mode.md) | A 15-minute pass for 1.3.0: the detection prompt on a Meet call, recording into the live view, minimize and move, renaming, moving, editing and deleting lines, notes, Ask, stopping and the summary, past meetings, export, kept audio and playback, the tray offer on a fresh config, and the standalone Quickshell host |
 
+## v1.4.2 release verification
+
+Tests for bug fixes and features introduced in v1.4.2.
+
+| Test | Issues / PRs |
+|------|--------------|
+| [v1.4.2 Release Verification](smoke_tests/v142/release-verification.md) | #635, #825, #668, #655, #1118, #718, #497, #1120, #966, #617, #964, #823, #695, #770, #534, #1081, #847, #1201, #745, #807, #945, #969, #1096 |
+
 ## v0.7.6 release verification
 
 Tests for bug fixes and tweaks introduced in v0.7.6.
