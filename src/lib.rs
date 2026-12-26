@@ -116,6 +116,7 @@ pub mod tray;
 pub mod trigger_watch;
 pub mod tui;
 pub mod vad;
+pub mod window;
 
 pub use cli::{
     AssistantAction, CalendarAction, Cli, CloudAction, Commands, CompositorType, ConfigAction,
@@ -123,5 +124,8 @@ pub use cli::{
     SetupAction, TodoistAction,
 };
 pub use config::Config;
+// At the crate root so `src/cli/` names it as `crate::TranscriptionEngine`,
+// which also resolves when build.rs and xtask include that module alone.
+pub use config::TranscriptionEngine;
 pub use daemon::Daemon;
 pub use error::{Result, VoxtypeError};

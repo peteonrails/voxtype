@@ -5,8 +5,20 @@ use serde::{Deserialize, Serialize};
 use super::{default_on_demand_loading, LanguageConfig};
 
 /// Whisper execution mode (how whisper runs)
-#[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq, Default)]
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    Deserialize,
+    Serialize,
+    PartialEq,
+    Eq,
+    Default,
+    strum::EnumString,
+    strum::VariantNames,
+)]
 #[serde(rename_all = "lowercase")]
+#[strum(serialize_all = "lowercase", ascii_case_insensitive)]
 pub enum WhisperMode {
     /// Local transcription using whisper.cpp FFI
     #[default]
@@ -93,6 +105,21 @@ pub struct WhisperConfig {
     /// whose GPU is already up pays nothing. Set to 0 to disable.
     #[serde(default = "default_gpu_wait_secs")]
     pub gpu_wait_secs: u64,
+
+    /// Refuse to load the model when a GPU build finds no GPU (default: false).
+    ///
+    /// whisper.cpp falls back to the CPU without an error when its GPU
+    /// backend enumerates no device, for example after a driver failed to
+    /// initialize or an external GPU dropped off the bus. A large model that
+    /// transcribes in under a second on the GPU then takes minutes per
+    /// dictation. With this set, loading the model fails instead, and the
+    /// daemon says why.
+    ///
+    /// Only applies to local Whisper in a build with a GPU feature
+    /// (gpu-vulkan, gpu-cuda, gpu-hipblas, gpu-metal). A CPU-only build can
+    /// never meet it, so it always fails the check.
+    #[serde(default)]
+    pub gpu_required: bool,
 
     /// Enable flash attention for GPU inference (default: false)
     /// Reduces memory bandwidth pressure in the attention layers.
@@ -316,6 +343,7 @@ impl std::fmt::Debug for WhisperConfig {
             gpu_isolation,
             gpu_device,
             gpu_wait_secs,
+            gpu_required,
             flash_attention,
             context_window_optimization,
             eager_processing,
@@ -359,6 +387,7 @@ impl std::fmt::Debug for WhisperConfig {
             .field("gpu_isolation", gpu_isolation)
             .field("gpu_device", gpu_device)
             .field("gpu_wait_secs", gpu_wait_secs)
+            .field("gpu_required", gpu_required)
             .field("flash_attention", flash_attention)
             .field("context_window_optimization", context_window_optimization)
             .field("eager_processing", eager_processing)
@@ -438,6 +467,7 @@ impl Default for WhisperConfig {
             gpu_isolation: false,
             gpu_device: None,
             gpu_wait_secs: default_gpu_wait_secs(),
+            gpu_required: false,
             flash_attention: false,
             context_window_optimization: default_context_window_optimization(),
             eager_processing: false,
@@ -532,10 +562,118 @@ fn default_whisper_model() -> String {
     "base.en".to_string()
 }
 
+impl WhisperConfig {
+    /// Apply `VOXTYPE_*` environment overrides to this section.
+    pub(crate) fn apply_env(&mut self, env: &crate::config::load::Env) {
+        if let Some(model) = env.var("VOXTYPE_MODEL") {
+            self.model = model;
+        }
+        if let Some(val) = env.var("VOXTYPE_TRANSLATE") {
+            self.translate = crate::config::load::parse_bool_env(&val);
+        }
+        if let Some(val) = env.var("VOXTYPE_THREADS") {
+            if let Ok(n) = val.parse::<usize>() {
+                self.threads = Some(n);
+            }
+        }
+        if let Some(val) = env.var("VOXTYPE_GPU_ISOLATION") {
+            self.gpu_isolation = crate::config::load::parse_bool_env(&val);
+        }
+        if let Some(val) = env.var("VOXTYPE_GPU_REQUIRED") {
+            self.gpu_required = crate::config::load::parse_bool_env(&val);
+        }
+        if let Some(val) = env.var("VOXTYPE_GPU_DEVICE") {
+            if let Ok(n) = val.parse::<i32>() {
+                self.gpu_device = Some(n);
+            }
+        }
+        if let Some(val) = env.var("VOXTYPE_FLASH_ATTENTION") {
+            self.flash_attention = crate::config::load::parse_bool_env(&val);
+        }
+        if let Some(val) = env.var("VOXTYPE_ON_DEMAND_LOADING") {
+            self.on_demand_loading = crate::config::load::parse_bool_env(&val);
+        }
+
+        // Remote whisper
+        if let Some(endpoint) = env.var("VOXTYPE_REMOTE_ENDPOINT") {
+            self.remote_endpoint = Some(endpoint);
+        }
+        if let Some(path) = env.var("VOXTYPE_REMOTE_PATH") {
+            self.remote_path = Some(path);
+        }
+        if let Some(provider) = env.var("VOXTYPE_REMOTE_PROVIDER") {
+            self.remote_provider = Some(provider);
+        }
+        if let Some(file) = env.var("VOXTYPE_REMOTE_API_KEY_FILE") {
+            self.remote_api_key_file = Some(file);
+        }
+        if let Some(model) = env.var("VOXTYPE_REMOTE_MODEL") {
+            self.remote_model = Some(model);
+        }
+        if let Some(val) = env.var("VOXTYPE_REMOTE_TIMEOUT_SECS") {
+            match val.trim().parse::<u64>() {
+                Ok(secs) => self.remote_timeout_secs = Some(secs),
+                Err(_) => tracing::warn!(
+                    "VOXTYPE_REMOTE_TIMEOUT_SECS is ignored: {:?} is not a whole number of seconds",
+                    val
+                ),
+            }
+        }
+        if let Some(val) = env.var("VOXTYPE_REMOTE_FALLBACK") {
+            self.remote_fallback = crate::config::load::parse_bool_env(&val);
+        }
+        if let Some(val) = env.var("VOXTYPE_REMOTE_SEND_AUTO_LANGUAGE") {
+            self.remote_send_auto_language = crate::config::load::parse_bool_env(&val);
+        }
+        if let Some(key) = env.var("VOXTYPE_WHISPER_API_KEY") {
+            self.remote_api_key = Some(key);
+        }
+        if let Some(format) = env.var("VOXTYPE_REMOTE_AUDIO_FORMAT") {
+            match crate::config::load::parse_remote_audio_format_env(&format) {
+                Some(format) => self.remote_audio_format = format,
+                None => tracing::warn!(
+                    "VOXTYPE_REMOTE_AUDIO_FORMAT must be wav or opus, ignoring {:?}",
+                    format
+                ),
+            }
+        }
+        if let Some(bitrate) = env.var("VOXTYPE_REMOTE_OPUS_BITRATE_KBPS") {
+            match crate::config::load::parse_remote_opus_bitrate_env(&bitrate) {
+                Some(kbps) => self.remote_opus_bitrate_kbps = kbps,
+                None => tracing::warn!(
+                    "VOXTYPE_REMOTE_OPUS_BITRATE_KBPS must be a whole number from 6 to 300, ignoring {:?}",
+                    bitrate
+                ),
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::config::{Config, TranscriptionEngine};
+
+    /// `--whisper-mode` parses through `FromStr` and lists `VARIANTS` in its
+    /// error, so this pins both the accepted spellings and the message text.
+    #[test]
+    fn whisper_mode_parses_case_insensitively_and_lists_its_variants() {
+        use strum::VariantNames;
+        assert_eq!("local".parse::<WhisperMode>(), Ok(WhisperMode::Local));
+        assert_eq!("REMOTE".parse::<WhisperMode>(), Ok(WhisperMode::Remote));
+        assert_eq!("Cli".parse::<WhisperMode>(), Ok(WhisperMode::Cli));
+        assert!("bogus".parse::<WhisperMode>().is_err());
+        assert_eq!(WhisperMode::VARIANTS.join(", "), "local, remote, cli");
+    }
+
+    #[test]
+    fn gpu_required_is_off_unless_set() {
+        assert!(!Config::default().whisper.gpu_required);
+        let config: Config = toml::from_str("[whisper]\nmodel = \"base.en\"\n").unwrap();
+        assert!(!config.whisper.gpu_required);
+        let config: Config = toml::from_str("[whisper]\ngpu_required = true\n").unwrap();
+        assert!(config.whisper.gpu_required);
+    }
 
     #[test]
     fn test_context_window_optimization_default_false() {

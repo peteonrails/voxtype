@@ -162,6 +162,25 @@ pub fn engine_feature_compiled(name: &str) -> bool {
     engine.info().compiled
 }
 
+/// Engines compiled into this binary, in canonical display order.
+pub fn compiled_engines() -> Vec<TranscriptionEngine> {
+    ENGINE_NAMES
+        .iter()
+        .filter_map(|name| parse_engine(name))
+        .filter(|engine| engine.info().compiled)
+        .collect()
+}
+
+/// Model configured for `config.engine`, falling back to that engine's default
+/// when its table is omitted from `config.toml`.
+pub fn active_engine_model(config: &crate::config::Config) -> String {
+    let mut probe = config.clone();
+    let Ok(model) = probe.update_section(config.engine, |section| {
+        Ok::<_, std::convert::Infallible>(section.model().to_string())
+    });
+    model
+}
+
 /// Set the active engine in the config file at `path`.
 ///
 /// Validates the name and the compiled-feature gate before touching disk.
@@ -185,7 +204,8 @@ fn set_engine_with_models(
         return Err(ConfigSetError::UnknownEngine(name.to_string()));
     }
     if !engine_feature_compiled(name) {
-        return Err(ConfigSetError::FeatureNotCompiled(name.to_string()));
+        return Err(macos_engine_missing(name)
+            .unwrap_or_else(|| ConfigSetError::FeatureNotCompiled(name.to_string())));
     }
 
     let mut editor = ConfigEditor::load_from_path(path)?;
@@ -435,6 +455,16 @@ fn write_warning(
     }
 }
 
+/// On macOS, the refusal for an engine this binary lacks. The macOS release
+/// has no variant that has it and no supported rebuild, so it names the
+/// engines it has instead (#632). `None` elsewhere.
+fn macos_engine_missing(engine: &str) -> Option<ConfigSetError> {
+    cfg!(target_os = "macos").then(|| ConfigSetError::EngineNotCompiled {
+        engine: engine.to_string(),
+        hint: crate::setup::install_hint::Hint::MacosLinuxOnly.to_string(),
+    })
+}
+
 /// The LARD problem of the config an editor holds, before it is edited.
 fn lard_problem(editor: &ConfigEditor) -> Option<crate::setup::lard::Problem> {
     crate::setup::lard::problem(&editor.candidate_config().ok()?)
@@ -447,10 +477,12 @@ fn lookup(key: &str) -> Result<Found, ConfigSetError> {
     let spec = found.spec();
     if let Some(feature) = spec.requires_feature {
         if !schema::feature_compiled(feature) {
-            return Err(ConfigSetError::KeyFeatureNotCompiled {
-                key: spec.key,
-                feature,
-            });
+            return Err(macos_engine_missing(feature).unwrap_or(
+                ConfigSetError::KeyFeatureNotCompiled {
+                    key: spec.key,
+                    feature,
+                },
+            ));
         }
     }
     Ok(found)
@@ -811,6 +843,28 @@ pub fn unset_key(path: PathBuf, key: &str) -> Result<SetOutcome, ConfigSetError>
         },
         changed,
     })
+}
+
+/// Merge `(from, to)` pairs into `[text.replacements]`, overwriting existing
+/// keys with the same spoken form. Writes once and preserves comments.
+pub fn merge_replacements(
+    path: PathBuf,
+    pairs: &[(String, String)],
+) -> Result<PathBuf, ConfigSetError> {
+    let spec = schema::CONFIG_KEYS
+        .iter()
+        .find(|s| s.table == schema::REPLACEMENTS_TABLE)
+        .expect("text.replacements is in the schema allowlist");
+    let mut editor = ConfigEditor::load_from_path(path)?;
+    for (from, to) in pairs {
+        let found = schema::Found::MapEntry {
+            spec,
+            entry: from.clone(),
+        };
+        schema::apply(&mut editor, &found, &schema::TypedValue::Str(to.clone()));
+    }
+    editor.save()?;
+    Ok(editor.path().to_path_buf())
 }
 
 #[cfg(test)]
@@ -1421,9 +1475,30 @@ gguf_backend = "cpu"
         let (_dir, path) = temp_config("");
         let err = set_engine(path, name).unwrap_err();
         match err {
-            ConfigSetError::FeatureNotCompiled(n) => assert_eq!(n, name),
-            other => panic!("expected FeatureNotCompiled, got {:?}", other),
+            ConfigSetError::FeatureNotCompiled(n) if !cfg!(target_os = "macos") => {
+                assert_eq!(n, name)
+            }
+            ConfigSetError::EngineNotCompiled { engine, .. } if cfg!(target_os = "macos") => {
+                assert_eq!(engine, name)
+            }
+            other => panic!("unexpected error for {name}: {:?}", other),
         }
+    }
+
+    /// #632: the macOS release refuses an engine it lacks by naming the
+    /// engines it has, not with a Cargo rebuild or a Linux variant switch.
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn macos_refusal_names_the_macos_engines() {
+        let (_dir, path) = temp_config("");
+        let message = set_engine(path, "moonshine").unwrap_err().to_string();
+        assert!(
+            message.contains("Whisper, Parakeet, and the cloud engines"),
+            "{message}"
+        );
+        assert!(message.contains("Linux-only for now"), "{message}");
+        assert!(!message.contains("--features"), "{message}");
+        assert!(!message.contains("voxtype info variants"), "{message}");
     }
 
     // ---------------------------------------------------------------------
@@ -1613,11 +1688,14 @@ gguf_backend = "cpu"
         let (_dir, path) = full_config();
         let key = format!("{}.on_demand_loading", engine);
         let err = set_key(path, &key, "true").unwrap_err();
-        match err {
-            ConfigSetError::KeyFeatureNotCompiled { feature, .. } => {
-                assert_eq!(feature, *engine)
+        match &err {
+            ConfigSetError::KeyFeatureNotCompiled { feature, .. } if !cfg!(target_os = "macos") => {
+                assert_eq!(feature, engine)
             }
-            other => panic!("expected KeyFeatureNotCompiled, got {:?}", other),
+            ConfigSetError::EngineNotCompiled { engine: e, .. } if cfg!(target_os = "macos") => {
+                assert_eq!(e, engine)
+            }
+            other => panic!("unexpected error for {engine}: {:?}", other),
         }
         assert_eq!(err.exit_code(), 2);
     }
@@ -2261,6 +2339,44 @@ type_delay_ms = 5
         }
     }
 
+    #[test]
+    fn compiled_engines_matches_feature_flags_and_excludes_uncompiled() {
+        let engines = compiled_engines();
+        assert!(engines.contains(&TranscriptionEngine::Whisper));
+        for engine in &engines {
+            assert!(
+                engine.info().compiled,
+                "compiled_engines() returned uncompiled engine {:?}",
+                engine
+            );
+        }
+        assert_eq!(
+            engines.contains(&TranscriptionEngine::Cohere),
+            engine_feature_compiled("cohere"),
+            "Cohere presence in compiled_engines() must match feature flag"
+        );
+    }
+
+    #[test]
+    fn active_engine_model_returns_cohere_model_not_whisper() {
+        let mut config = crate::config::Config {
+            engine: TranscriptionEngine::Cohere,
+            cohere: Some(crate::config::CohereConfig {
+                model: "cohere-transcribe-q4f16".to_string(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        config.whisper.model = "large-v3-turbo".to_string();
+        assert_eq!(active_engine_model(&config), "cohere-transcribe-q4f16");
+
+        config.cohere = None;
+        assert_eq!(
+            active_engine_model(&config),
+            crate::config::CohereConfig::default().model
+        );
+    }
+
     /// The format-update transaction generalized `select-model` to parakeet
     /// and cohere. Every refusal must leave the file byte-identical.
     #[test]
@@ -2465,5 +2581,46 @@ type_delay_ms = 5
         let config = reload(&path);
         assert_eq!(config.engine.name(), "whisper");
         assert_eq!(config.whisper.model, custom);
+    }
+
+    #[test]
+    fn merge_replacements_overwrites_existing_and_preserves_comments() {
+        let mut base = crate::config::default_config_content();
+        base.push_str(
+            "\n# keep this replacements comment\n[text.replacements]\n\"omaar gielen\" = \"old value\"\n\"btw\" = \"by the way\"\n",
+        );
+        let (_dir, path) = temp_config(&base);
+        merge_replacements(
+            path.clone(),
+            &[
+                ("omaar gielen".to_string(), "Omarchy menu".to_string()),
+                ("oh marky".to_string(), "Omarchy".to_string()),
+            ],
+        )
+        .unwrap();
+
+        let cfg = reload(&path);
+        assert_eq!(
+            cfg.text
+                .replacements
+                .get("omaar gielen")
+                .map(String::as_str),
+            Some("Omarchy menu"),
+            "existing key must be overwritten"
+        );
+        assert_eq!(
+            cfg.text.replacements.get("oh marky").map(String::as_str),
+            Some("Omarchy")
+        );
+        assert_eq!(
+            cfg.text.replacements.get("btw").map(String::as_str),
+            Some("by the way"),
+            "unrelated entries must survive"
+        );
+        let after = fs::read_to_string(&path).unwrap();
+        assert!(
+            after.contains("# keep this replacements comment"),
+            "comment lost: {after}"
+        );
     }
 }

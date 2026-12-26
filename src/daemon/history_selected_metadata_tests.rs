@@ -28,7 +28,7 @@ async fn selected_metadata_case(name: &str, eager: bool, fail: bool, cancel: boo
         } else {
             // Same empty/error completion path as stop_active_recording.
             daemon.publish_osd_outcome(osd::session::OutcomeKind::Empty, 0);
-            daemon.reset_to_idle(&mut state).await;
+            daemon.reset_to_idle(&mut state, output::PostOutputOutcome::Empty).await;
         }
     } else {
         let adapter = crate::transcribe::SlidingWindowStreamingTranscriber::new(selected.clone(), crate::transcribe::SlidingWindowConfig { interval_s: 0.02, min_audio_s: 0.0, min_speech_rms: 0.0, ..Default::default() });

@@ -98,6 +98,7 @@ impl VoiceActivityDetector for EnergyVad {
                 speech_duration_secs: 0.0,
                 speech_ratio: 0.0,
                 rms_energy: 0.0,
+                last_speech_end_secs: None,
             });
         }
 
@@ -159,6 +160,7 @@ impl VoiceActivityDetector for EnergyVad {
             speech_duration_secs,
             speech_ratio,
             rms_energy: avg_rms,
+            last_speech_end_secs: None,
         })
     }
 }

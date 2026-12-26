@@ -118,6 +118,9 @@ impl OsdProbe for Environment {
     fn wayland_session(&self) -> bool {
         !matches!(self.layer_shell, LayerShell::NoWayland)
     }
+    fn layer_shell_supported(&self) -> bool {
+        !matches!(self.layer_shell, LayerShell::Absent)
+    }
     fn display_present(&self) -> bool {
         self.wayland_session()
     }

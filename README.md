@@ -248,6 +248,8 @@ Voxtype can post-process transcribed text with word replacements and spoken punc
 replacements = { "vox type" = "voxtype", "oh marky" = "Omarchy" }
 ```
 
+Or grow the table from a real correction: fix the typed text, select it, and run `voxtype learn --from-selection`.
+
 **Spoken punctuation** (opt-in) converts spoken words to symbols - useful for developers:
 
 ```toml
@@ -368,6 +370,8 @@ With GPU acceleration, `large-v3` achieves sub-second inference while supporting
 ## Supported Engines
 
 Voxtype ships separate binaries for Whisper and ONNX engines. Use `voxtype setup onnx --enable` to switch to the ONNX binary, or `--disable` to switch back.
+
+**macOS:** the macOS build includes Whisper, Parakeet, and the cloud engines. The other local engines (ONNX, GGUF worker, OpenVINO) are Linux-only for now, and `voxtype setup onnx` does not apply there. See [INSTALL_MACOS.md](docs/INSTALL_MACOS.md#available-engines).
 
 | Engine | Languages | Architecture | Best For |
 |--------|-----------|-------------|----------|
@@ -739,6 +743,7 @@ We want to hear from you! Voxtype is a young project and your feedback helps mak
 - [Sami Jawhar](https://github.com/sjawhar) - Eager input processing wiring
 - [KaiStarkk](https://github.com/KaiStarkk) - Post-process trim and fallback_on_empty options
 - [graysky](https://github.com/graysky2) - Flash attention config fix
+- [deaiafdeling](https://github.com/deaiafdeling) - `voxtype learn` to teach text replacements from an edited dictation
 - [OldJobobo](https://github.com/OldJobobo) - Quickshell OSD theming, Omarchy theme state path support, configurable media ducking, degenerate Whisper transcript retry; co-owns `quickshell/`
 - [Matthias Breddin](https://github.com/lunetics) - IBus non-ASCII reordering troubleshooting, Rust 1.98 clippy fix, media ducking fade, cubic-scale ducking volume correction
 - [Franklinyung](https://github.com/Franklinyung) - Simplified Chinese README, troubleshooting docs for conda-linked binaries that fail to start audio

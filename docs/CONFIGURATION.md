@@ -159,6 +159,8 @@ Selects which speech-to-text engine to use for transcription.
 - `assemblyai` - AssemblyAI's Dictation API in the cloud, with your own AssemblyAI API key (see [`[assemblyai]`](#assemblyai))
 - `elevenlabs` - ElevenLabs Scribe in the cloud: realtime WebSocket streaming, live partials, or a finished recording, with your own ElevenLabs API key (see [`[elevenlabs]`](#elevenlabs))
 
+**macOS:** the macOS build includes Whisper, Parakeet, and the cloud engines. The other local engines (ONNX, GGUF worker, OpenVINO) are Linux-only for now, and `voxtype setup onnx` does not apply there. See [INSTALL_MACOS.md](INSTALL_MACOS.md#available-engines).
+
 **Example:**
 ```toml
 engine = "whisper"
@@ -529,6 +531,34 @@ key = "SCROLLLOCK"
 mode = "toggle"  # Press to start, press again to stop
 ```
 
+### min_hold_ms
+
+**Type:** Integer (milliseconds)
+**Default:** `0` (every release transcribes)
+**Required:** No
+
+Minimum hold time for a push-to-talk press to count as dictation. When the
+hotkey is released before this duration, the recording is discarded instead
+of transcribed, so accidental short taps of the hotkey produce no transcript
+and no output. (Streaming/eager engines may still have shipped audio while
+the key was held; the tap only suppresses the result.) A too-short tap never
+aborts an in-flight transcription of a previous dictation, unlike the cancel
+key. Only applies in `push_to_talk` mode; in `toggle` mode a short press is
+the intended start action and the setting is ignored. Like the other evdev
+hotkey options, this only applies when using evdev hotkey detection (Linux);
+the macOS listener always treats a release as a transcription trigger.
+
+Useful when the hotkey is a key that also gets tapped incidentally, e.g. a
+repurposed CapsLock (paired with an xkb option like `caps:none`) or a shared
+modifier key.
+
+**Example:**
+```toml
+[hotkey]
+key = "CAPSLOCK"
+min_hold_ms = 1500  # taps shorter than 1.5s are discarded
+```
+
 ### enabled
 
 **Type:** Boolean
@@ -741,6 +771,31 @@ post_process_command = "my-script.sh --formal"
 
 **Note:** This only applies when using evdev hotkey detection (`enabled = true`). When using compositor keybindings, use `voxtype record start --profile <name>` instead. Avoid using the same key in both `modifiers` and `profile_modifiers` -- every hotkey press would always activate that profile.
 
+### [hotkey.language_modifiers]
+
+**Type:** Table (key = modifier name, value = Whisper language code)
+**Default:** Empty (disabled)
+**Required:** No
+
+Maps modifier keys to languages. Hold a language modifier when the hotkey goes down, or press it at any point before the recording stops, and Whisper transcribes that recording in that language, skipping `[whisper] language` and auto-detection. The next recording goes back to the configured language unless the modifier is held again.
+
+Pressing it during the recording is the useful part for bilingual users: start talking with the hotkey alone, realise it's going to be Portuguese, tap Right Shift.
+
+**Example:**
+```toml
+[whisper]
+language = "en"
+
+[hotkey]
+key = "RIGHTCTRL"
+
+[hotkey.language_modifiers]
+RIGHTSHIFT = "pt"
+RIGHTALT = "de"
+```
+
+**Note:** evdev hotkey detection only, and only the Whisper engine reads it. Other engines ignore it.
+
 ---
 
 ## [audio]
@@ -946,6 +1001,26 @@ behaviour. Durations shorter than one 20 ms step are treated as `0`.
 duck_media = true
 duck_media_volume_percent = 34
 duck_media_fade_ms = 150
+```
+
+### wait_for_device
+
+**Type:** Boolean
+**Default:** `true`
+**Required:** No
+
+Wait for the input device to deliver real audio before playing the recording-start cue and showing the OSD (up to 1.5 seconds).
+
+Audio sources resuming from idle suspend (PipeWire suspends them after a few seconds without use) produce roughly half a second of digital silence before real samples flow. Anything spoken into that window is never captured. With this gate enabled, the "listening" signals only appear once the device is actually delivering audio, so speaking as soon as you see or hear the cue is safe.
+
+Disable this if your input source emits exact digital silence when the room is quiet (for example, some noise-suppression filters); with such sources the cue would otherwise always lag by the 1.5-second timeout.
+
+Also available as `--no-wait-for-device` (and `--wait-for-device` to override a config that turns it off) or `VOXTYPE_WAIT_FOR_DEVICE=false`.
+
+**Example:**
+```toml
+[audio]
+wait_for_device = false  # Signal recording start immediately
 ```
 
 ---
@@ -1191,6 +1266,8 @@ VOXTYPE_ENGINE=cohere VOXTYPE_LANGUAGE=de voxtype config get cohere.language   #
 
 Earlier releases set only `whisper.language` (and `gguf.language` for GGUF), so with another engine these did nothing.
 
+For one recording only, pass the language to `record start` or `record toggle` instead: `voxtype record start --language en`. The next recording uses the configured language again. See the user manual's [Language override](USER_MANUAL.md#voxtype-record) for how the daemon serves it.
+
 ### translate
 
 **Type:** Boolean
@@ -1337,6 +1414,33 @@ Raise it if your GPU appears late in boot. Set it to `0` to skip the check entir
 ```toml
 [whisper]
 gpu_wait_secs = 15  # slow dGPU bind on this machine
+```
+
+### gpu_required
+
+**Type:** Boolean
+**Default:** `false`
+**Required:** No
+
+Refuse to load the Whisper model on the CPU when no GPU is available.
+
+When the GPU backend enumerates no device, Whisper loads the model on the CPU and says nothing. That happens when the driver fails to initialize, an external GPU drops off the bus, or the Vulkan loader picks an ICD with no working device. A model that takes half a second per dictation on the GPU can then take minutes. With `gpu_required = true`, Voxtype checks GPU availability before loading the model (in both the native VoxASR engine and legacy whisper.cpp) and refuses CPU fallback instead.
+
+What happens when there is no GPU:
+
+- The daemon checks when it starts, with or without `on_demand_loading`. Without a GPU it logs a warning, skips loading the model and keeps running. When you start a dictation, it shows a notification and exits with an error instead of recording. Under the systemd unit (`Restart=on-failure`) it starts again 5 seconds later and picks the GPU up if it is back
+- With `gpu_isolation = true`, each recording loads the model in a new worker process, and the worker does the check. When it fails, Voxtype shows the notification and discards the recording when it stops
+
+The notification is always critical, like the streaming error notification, and follows `show_engine_icon` from `[output.notification]`.
+
+It only applies to local Whisper (`mode = "local"`). On legacy whisper.cpp, a CPU-only build can never meet it and always fails the check. Other engines don't check it.
+
+Environment variable: `VOXTYPE_GPU_REQUIRED`. CLI flag: `--gpu-required`.
+
+**Example:**
+```toml
+[whisper]
+gpu_required = true  # never transcribe on the CPU
 ```
 
 ### context_window_optimization
@@ -2024,6 +2128,7 @@ This section is entirely optional. Omitting it falls back to each engine's own d
 |--------|------|---------|-------------|
 | `interval_secs` | Float | `0.8` | Seconds between re-transcriptions of the rolling buffer. Lower = more responsive partials, higher CPU/NPU cost |
 | `max_buffer_secs` | Float | `29.0` | Max buffered audio (seconds) before the window slides (drops old samples to respect the model's context limit) |
+| `commit_on_pause_secs` | Float | `0` | Close the sentence after a pause this long (seconds): it gets one last pass, is never revised again, and the next sentence starts from an empty buffer. Keeps long dictations out of sliding mode, where each pass starts mid-sentence and the tail keeps being retyped. `0` disables it; about `0.6` suits dictation |
 | `min_speech_rms` | Float | `0.005` | Skip transcription while whole-buffer RMS is below this |
 | `min_audio_secs` | Float | `1.0` | Min buffered audio (seconds) before the first partial is attempted |
 | `partial_min_words` | Integer | `1` | Min new stable words before a delta is committed/typed |
@@ -2823,10 +2928,10 @@ region = "eu"
 ### model
 
 **Type:** String
-**Default:** `"stt-rt-v6"`
+**Default:** unset (auto-selected per mode)
 **Required:** No
 
-Soniox model identifier. The current realtime model is `stt-rt-v6`.
+Soniox model identifier. Leave it unset (the default) and voxtype picks the model for the active mode: `stt-rt-v6` for the realtime WebSocket, or `stt-async-v6` when `async_api = true` (including meeting mode, which always uses the async API). Set an explicit value to override. An explicit `model` is used verbatim in both modes, so only pin it if you want that exact model in whichever mode runs. The one exception keeps older configs working: a pinned `stt-rt-v4` or `stt-rt-v6`, the former defaults, still becomes `stt-async-v6` under `async_api` and in meeting mode.
 
 ### language_hints
 
@@ -2928,12 +3033,12 @@ terms_file = "/home/me/dotfiles/voxtype-terms.json"
 **Default:** `false`
 **Required:** No
 
-Use the Soniox **async transcription API** (file upload + poll) instead of the realtime WebSocket. Different model (`stt-async-v6`), different accuracy profile, batch only — no live partials, no flicker, push-to-talk compatible.
+Use the Soniox **async transcription API** (file upload + poll) instead of the realtime WebSocket. Different model (`stt-async-v6` by default, unless `model` is set explicitly), different accuracy profile, batch only: no live partials, no flicker, push-to-talk compatible.
 
 When `true`:
 - Audio buffered while recording. On release, voxtype uploads the WAV to `https://api.soniox.com/v1/files`, creates a transcription job, polls until complete, fetches the transcript, then types it at the cursor in one shot.
 - `streaming` and `type_partials` are ignored.
-- `model` defaults to `stt-async-v6` (override only if you know what you're doing).
+- `model` resolves to `stt-async-v6` when left unset; an explicit `model` is used verbatim, except that a pinned `stt-rt-v4` or `stt-rt-v6` becomes `stt-async-v6`.
 - Push-to-talk is **not** auto-promoted to toggle (no live cursor typing means no compositor-state clobbering).
 
 Latency: typical 15s recording → ~1s upload + 2-5s processing = 3-6s total wait after release. Compare to realtime which streams partials as you speak.
@@ -2954,7 +3059,7 @@ Maximum total wait time (seconds) for an async API job to complete. If exceeded,
 |--------|----------|---------------------|---------|-------------|
 | `api_key` | `--soniox-api-key` | `SONIOX_API_KEY` | none (required) | Soniox API key |
 | `region` | `--soniox-region` | `VOXTYPE_SONIOX_REGION` | `"us"` | Data-residency region of the key's project (`us`, `eu`, `jp`, `in`) |
-| `model` | - | - | `"stt-rt-v6"` | Soniox model (`stt-async-v6` when `async_api = true`) |
+| `model` | - | - | unset → realtime `stt-rt-v6`, async `stt-async-v6` | Explicit value used verbatim in both modes, except a pinned `stt-rt-v4` or `stt-rt-v6` under async |
 | `language_hints` | `--language` | `VOXTYPE_LANGUAGE` | `["hu", "en"]` | Language preference (`en,de` sets two hints, `auto` clears them) |
 | `language_hints_strict` | - | - | `true` | Restrict output to hinted languages (ignored if empty) |
 | `streaming` | - | - | `true` | Live WebSocket vs batch-on-release (realtime only) |
@@ -3597,6 +3702,10 @@ Also available as `--streaming-final-pass` (and `--streaming-final-pass=false` t
 
 ### driver_order
 
+For experimental clipboard-free Linux keyboard delivery, see
+[Native keyboard output](NATIVE_KEYBOARD_OUTPUT.md). It requires an explicit
+matching device keymap and an exclusive `driver_order = ["uinput"]`.
+
 **Type:** Array of strings
 **Default:** `["wtype", "eitype", "dotool", "ydotool", "clipboard", "xclip"]`
 **Required:** No
@@ -3607,13 +3716,15 @@ Custom order of output drivers to try when `mode = "type"`. Each driver is tried
 
 **Available drivers:**
 - `wtype` - Wayland virtual keyboard protocol (best CJK/Unicode support, wlroots compositors only)
-- `eitype` - Wayland via libei/EI protocol (works on GNOME, KDE, and compositors with libei support). On KDE Plasma 6, each invocation briefly registers via the XDG RemoteDesktop portal, which can cause a system-tray icon to flicker during streaming dictation (many fast typing calls). Prefer `dotool` for streaming if you're on KDE.
+- `eitype` - Wayland via libei/EI protocol (works on GNOME, KDE, and compositors with libei support). On KDE Plasma 6, each invocation briefly registers via the XDG RemoteDesktop portal, which can cause a system-tray icon to flicker during streaming dictation (many fast typing calls). Prefer `portal` or `dotool` for streaming if you're on KDE.
+- `portal` - persistent XDG RemoteDesktop portal session (e.g. KDE Plasma 6, GNOME, wlroots). Like `eitype` it needs no uinput or `input` group, but it holds ONE portal session for the life of the daemon instead of re-registering per call, so it avoids the eitype tray flicker and per-call latency during streaming dictation on KDE. Layout-independent: it sends Unicode keysyms directly and ignores the `*_xkb_layout`/`*_xkb_variant` hints. First use shows a one-time consent dialog; the grant persists via a restore token cached under `$XDG_CACHE_HOME/voxtype/`. Never in the default chain: name it in `driver_order` to use it.
 - `dotool` - uinput-based typing (supports keyboard layouts, works on X11/Wayland/TTY). For streaming backends (Parakeet, Soniox), run `dotoold` to make this **much** faster when no per-call layout or variant hint is needed — see [Streaming performance: dotoold fast path](#streaming-performance-dotoold-fast-path) below.
 - `xdotool` - X11 typing through the XTEST extension, no daemon needed. Needs an X display (`DISPLAY` set). Under Wayland it only reaches X11 (XWayland) windows, so pick it for an X11 session or an X11-only app. Never in the default chain: name it in `driver_order` to use it.
 - `kwtype` - KDE Plasma on Wayland, through KWin's Fake Input protocol. Needs [kwtype](https://github.com/Sporif/KWtype) installed with the `kwtype.desktop` file its install ships, since KWin only grants Fake Input to programs that desktop file names. Types characters mapped in any of your configured XKB layouts (for characters absent from all configured layouts, kwtype falls back to `Ctrl+Shift+U` hex input, which only works in apps/input methods that support it; use `clipboard` or `mode = "paste"` for arbitrary Unicode). No daemon or uinput access needed. Reports itself unavailable outside a Plasma Wayland session, so the next driver in the order runs. Never in the default chain: name it in `driver_order` to use it.
 - `ydotool` - uinput-based typing (requires `ydotoold` daemon, X11/Wayland/TTY). Fast spawn, but **does not support keyboard layouts** — sends raw US keycodes. Wrong output on non-US layouts (e.g. Hungarian Z/Y swap).
 - `clipboard` - Wayland clipboard via wl-copy
 - `xclip` - X11 clipboard via xclip
+- `fcitx5` - Commits text into the focused text field through the fcitx5 input method, using the separate [fcitx5-dictation](https://github.com/charlielockyer-rice/fcitx5-dictation) add-on, which serves D-Bus `org.fcitx.Fcitx5.Dictation1` at `/dictation`. No key presses and no clipboard, so modifier keys and keyboard layouts don't matter. Not in the default order; add it yourself. It needs Hyprland, Sway or niri to confirm which window has focus; on other compositors it fails like any unavailable driver and the next driver takes the text. When no text field has focus, or it's a password field, it types nothing and the next driver (normally `clipboard`) takes the text. The session then ends with a `copied_no_text_field` or `copied_password_field` outcome, which the Quickshell OSD shows as "Copied to clipboard". A "Copied to clipboard" notification is sent instead only when the OSD can't show it. Ignores `auto_submit` (it can't press Enter). With `fcitx5` in the order, streaming engines run in batch mode. See [Typing Through fcitx5](USER_MANUAL.md#typing-through-fcitx5-no-key-presses).
 - `hyprland` - Hyprland's own shortcut dispatcher, through `hyprctl`. **Paste mode only, opt-in.** See [Hyprland-native paste](#hyprland-native-paste) below.
 
 **Default behavior (no driver_order set):**
@@ -3987,12 +4098,16 @@ Controls desktop notifications at various stages.
 **Default:** `false`
 **Required:** No
 
-When `true`, shows a notification when recording starts (hotkey pressed).
+When `true`, shows a notification when recording starts (hotkey pressed). It
+is posted once the microphone is open, so a slow notification server does not
+delay the recording, and it is not posted when the microphone cannot be opened.
 
-This notification has no timeout: it stays on screen for as long as the
-recording runs, and is replaced or dismissed when the recording ends. A banner
-that expired after a couple of seconds would leave the microphone live with
-nothing on screen to say so.
+When a recording does not stream live, this notification has no timeout: it
+stays on screen for as long as the recording runs, and is replaced or dismissed
+when the recording ends. A banner that expired after a couple of seconds would
+leave the microphone live with nothing on screen to say so. When a recording
+streams live, the notification is "Streaming Active", posted once the stream is
+open, and it closes after 2 seconds.
 
 ### on_recording_stop
 
@@ -4069,6 +4184,9 @@ urgency = "normal"  # "low" | "normal" | "critical"
 
 Delay in milliseconds between each typed character. Increase if characters are being dropped.
 
+During streaming dictation the same delay paces the backspaces that revise
+not-yet-final text, so a correction or a cancel takes `count × delay` longer.
+
 On KDE Plasma, the `eitype` driver applies an effective minimum of 1 ms when
 this value is `0`. KWin can otherwise accept a zero-delay event burst while
 silently dropping the tail of a long dictation. Explicit nonzero values are
@@ -4111,6 +4229,30 @@ auto_submit = true  # Press Enter after transcription
 ```
 
 **Note:** This works with all output modes (`type`, `paste`) but has no effect in `clipboard` mode since clipboard-only output doesn't simulate keypresses.
+
+### auto_submit_apps
+
+**Type:** Table of String to Boolean
+**Default:** Empty (no per-app rules)
+**Required:** No
+
+Per-application overrides for `auto_submit`. Each key is a window pattern and each value says whether to press Enter after dictating into a matching window. Patterns are case-insensitive substrings matched against the focused window's class (for example `Slack`, `kitty`) or title. When several patterns match, the longest one wins, so `neovim` beats `kitty`. When nothing matches, the global `auto_submit` setting applies. An empty pattern `""` matches every window and can serve as a catch-all.
+
+**Example:**
+```toml
+[output]
+auto_submit = false
+
+[output.auto_submit_apps]
+Slack = true       # chat: submit after every dictation
+discord = true
+"config.toml" = false   # title match: never submit while editing this file
+kitty = false      # terminals: never submit
+```
+
+The focused window is queried at output time from the compositor: `hyprctl` on Hyprland, `swaymsg` on Sway, `niri msg` on Niri, or the frontmost application name on macOS. The query is skipped entirely when no rules are configured, and a 750ms timeout guards against a hung compositor socket. If the compositor is unsupported or the query fails, the global `auto_submit` applies.
+
+**Note:** Rules sit between the config default and the per-dictation controls: the `--auto-submit` / `--no-auto-submit` record flags and the `smart_auto_submit` keyword still win for a single dictation. Class patterns are safer than title patterns, since a title such as "Slack outage postmortem" in a browser tab would also match `Slack`. This table is only configurable through the config file (or the `voxtype configure` TUI), not through `voxtype config set`. If the daemon runs as a systemd user service and the rules never apply, see [Troubleshooting](TROUBLESHOOTING.md#per-app-auto-submit-rules-never-apply).
 
 ### append_text
 
@@ -4216,7 +4358,20 @@ pre_output_command = "hyprctl dispatch submap voxtype_suppress"
 **Default:** None (disabled)
 **Required:** No
 
-Shell command to execute immediately after typing output completes.
+Shell command to execute immediately after typing output completes. It also runs when a recording is cancelled, produces no output (too short, rejected by VAD, or empty transcription), or fails, so compositor submaps entered by `pre_recording_command` are always reset.
+
+Voxtype sets the `VOXTYPE_OUTPUT` environment variable when running `post_output_command`:
+- `done`: Output was delivered
+- `cancelled`: Recording or transcription was cancelled
+- `empty`: Nothing to output (recording too short, VAD found no speech, or empty transcription)
+- `error`: Recording, transcription, or output delivery failed
+
+Hooks that should only act when new output was actually produced can check `$VOXTYPE_OUTPUT`:
+
+```toml
+[output]
+post_output_command = '[ "$VOXTYPE_OUTPUT" = "done" ] && notify-send "Done"'
+```
 
 **Primary use case:** Compositor integration to restore normal modifier behavior after typing.
 
@@ -5012,7 +5167,7 @@ When `true`, converts spoken punctuation words into their symbol equivalents. Us
 
 | Spoken | Symbol |
 |--------|--------|
-| `period` | `.` |
+| `period` / `full stop` | `.` |
 | `comma` | `,` |
 | `question mark` | `?` |
 | `exclamation mark` / `exclamation point` | `!` |
@@ -5052,6 +5207,37 @@ spoken_punctuation = true
 ```
 
 With this enabled, saying "function open paren close paren" produces `function()`.
+
+**Engines that punctuate for themselves**
+
+Parakeet and other auto-punctuating engines add punctuation and capitalisation
+to the whole transcription, including to the command words themselves: saying
+"full stop" reaches voxtype as "Full stop.", as "world, full stop." when the
+engine reads the dictated pause as a clause boundary, or as "world. Full stop."
+when it has already ended the sentence. The conversion absorbs that decoration.
+It takes in one punctuation character after the phrase, and one punctuation
+character before a symbol that attaches to the word before it: a sentence
+terminator, a closing bracket, or a comma, colon or semicolon. So you get `.`
+rather than `..` or `,.`, and "world, comma next" gives `world, next`. A
+free-standing symbol such as `new line` or `hash` keeps what comes before it,
+so "world. New line" gives `world.` followed by the newline. Each phrase
+absorbs only the characters touching it, so dictating "full stop comma" still
+produces `.,`.
+
+Voxtype capitalises the first letter after a dictated sentence terminator,
+skipping any opening quote or bracket. Casing elsewhere in the engine's text
+is left alone.
+
+The absorption and the capitalisation apply whichever engine produced the
+text. Whisper also punctuates, so its users gain from it too: "Hello world,
+period." previously produced `Hello world,.` and now produces `Hello world.`.
+
+This absorption applies to the conversions in the table above. A custom entry
+in [`replacements`][spoken-punctuation-replacements] that maps a spoken word to
+a punctuation character does not absorb the decoration, so prefer the built-in
+words on an auto-punctuating engine.
+
+[spoken-punctuation-replacements]: #replacements
 
 ### replacements
 
@@ -5095,6 +5281,14 @@ voxtype config unset 'text.replacements."vox type"'
 
 `config unset` on an entry that isn't there prints that it is not set and
 leaves the file alone.
+
+You can also grow this table from a real correction instead of editing TOML by hand. After dictation, fix the typed text, select it, and run:
+
+```bash
+voxtype learn --from-selection
+```
+
+That diffs the selection against the last transcript, writes only word/phrase replacements (inserts and deletes are ignored), and restarts the daemon. A random selection that barely resembles the last transcript is refused. See [`voxtype learn`](USER_MANUAL.md#voxtype-learn).
 
 ### smart_auto_submit
 
@@ -5274,6 +5468,39 @@ filler_words = ["uh", "um", "er", "like", "you know"]
 ```
 
 Multi-word entries like "you know" are matched as a single phrase. Adding aggressive entries (such as "like") may strip legitimate uses of the word; keep the list conservative or disable the filter for technical writing.
+
+### strip_model_punctuation
+
+**Type:** Boolean
+**Default:** `false`
+**Required:** No
+
+When `true`, removes the punctuation the transcription model adds on its own: `.` `,` `?` `!` `;` `:` and `…` before a space or at the end of the text. Run it with `spoken_punctuation = true` to punctuate only by voice: you get a comma where you say "comma", and nowhere else. Punctuation inside a token is kept, so "3.5" and "10:30" survive.
+
+Stripping runs first, so the symbols that `spoken_punctuation` and `replacements` produce are kept. Capitalization is left as the model wrote it.
+
+**Example:**
+
+```toml
+[text]
+spoken_punctuation = true
+strip_model_punctuation = true
+```
+
+With this enabled, if the model hears "Hello comma how are you question mark" as "Hello, comma, how are you? Question mark.", Voxtype types "Hello, how are you?".
+
+**CLI flag:**
+
+```bash
+voxtype --strip-model-punctuation       # force on (overrides config)
+voxtype --no-strip-model-punctuation    # force off (overrides config)
+```
+
+**Environment variable:**
+
+```bash
+VOXTYPE_STRIP_MODEL_PUNCTUATION=true voxtype
+```
 
 ---
 
@@ -6683,6 +6910,7 @@ Any config file setting can be overridden via environment variable. These are ap
 | `VOXTYPE_THREADS` | integer | `whisper.threads` |
 | `VOXTYPE_GPU_ISOLATION` | bool | `whisper.gpu_isolation` |
 | `VOXTYPE_GPU_DEVICE` | integer | `whisper.gpu_device` |
+| `VOXTYPE_GPU_REQUIRED` | bool | `whisper.gpu_required` |
 | `VOXTYPE_ON_DEMAND_LOADING` | bool | `whisper.on_demand_loading` |
 | `VOXTYPE_REMOTE_ENDPOINT` | string | `whisper.remote_endpoint` |
 | `VOXTYPE_REMOTE_PATH` | string | `whisper.remote_path` |
@@ -6740,6 +6968,7 @@ Any config file setting can be overridden via environment variable. These are ap
 | `VOXTYPE_DEAD_INPUT_DETECTION` | bool | `audio.dead_input.enabled` |
 | `VOXTYPE_DEAD_INPUT_WINDOW_MS` | integer | `audio.dead_input.window_ms` |
 | `VOXTYPE_DEAD_INPUT_THRESHOLD_DBFS` | float | `audio.dead_input.threshold_dbfs` |
+| `VOXTYPE_WAIT_FOR_DEVICE` | bool | `audio.wait_for_device` |
 
 **Output:**
 
@@ -6773,6 +7002,7 @@ Any config file setting can be overridden via environment variable. These are ap
 | `VOXTYPE_PUNCTUATION_CASING` | bool | `text.punctuation_casing` |
 | `VOXTYPE_SMART_AUTO_SUBMIT` | bool | `text.smart_auto_submit` |
 | `VOXTYPE_FILTER_FILLERS` | bool | `text.filter_filler_words` |
+| `VOXTYPE_STRIP_MODEL_PUNCTUATION` | bool | `text.strip_model_punctuation` |
 | `VOXTYPE_COLLAPSE_RESTARTS` | bool | `text.collapse_restarts` |
 | `VOXTYPE_REPAIR_SENTENCE_BREAKS` | bool | `text.repair_sentence_breaks` |
 | `VOXTYPE_FORMAT_NUMBERS` | bool | `text.format_numbers` |
@@ -7342,10 +7572,10 @@ until the daemon returns to idle:
 
 | Field | Meaning |
 |-------|---------|
-| `outcome` | `ok`, `no_speech`, `too_short`, `empty`, `cancelled`, `error`, or `output_failed` |
+| `outcome` | `ok`, `no_speech`, `no_input`, `too_short`, `empty`, `cancelled`, `error`, `output_failed`, `copied_no_text_field`, or `copied_password_field` |
 | `session_started_at_ms` | Matches the recording's `started_at_ms`; reject results belonging to an older session |
 | `suppressed` | Durable `--no-osd` policy; never display a result when true, including after a frontend restart |
-| `chars` | Characters delivered; `0` unless `outcome` is `ok` |
+| `chars` | Characters delivered; `0` unless `outcome` is `ok` or `copied_*` |
 | `limit_reached` | `true` when `max_duration_secs` ended the session rather than the user |
 | `at_ms` | When the session ended, Unix milliseconds; tells a fresh outcome from an old one |
 

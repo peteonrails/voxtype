@@ -7,17 +7,10 @@ cask "voxtype" do
   desc "Push-to-talk voice-to-text"
   homepage "https://voxtype.io"
 
-  depends_on macos: ">= :ventura"
+  depends_on macos: :ventura
 
   app "Voxtype.app"
-
-  postflight do
-    # Ensure CLI is accessible from PATH
-    binary = "#{appdir}/Voxtype.app/Contents/MacOS/voxtype-bin"
-    if File.exist?(binary)
-      FileUtils.ln_sf(binary, "/usr/local/bin/voxtype")
-    end
-  end
+  binary "#{appdir}/Voxtype.app/Contents/MacOS/voxtype-bin", target: "voxtype"
 
   uninstall quit: "io.voxtype.daemon",
             login_item: "Voxtype"

@@ -1090,13 +1090,41 @@ impl MeetingDaemon {
             .await
     }
 
+    /// Whether `samples` pass this meeting's energy gate (the same check
+    /// `process_chunk_with_source` applies). Used to gate a mic chunk on its
+    /// raw audio before speech enhancement lowers its level.
+    pub fn contains_speech(&self, samples: &[f32]) -> bool {
+        VoiceActivityDetector::new(
+            self.config.vad_threshold,
+            ChunkConfig::default().sample_rate,
+        )
+        .contains_speech(samples)
+    }
+
     /// Process a chunk of audio with a specific source label
     pub async fn process_chunk_with_source(
         &mut self,
         samples: Vec<f32>,
         source: AudioSource,
     ) -> Result<Option<Vec<TranscriptSegment>>> {
-        let Some(chunk) = self.transcribe_track(samples, source).await? else {
+        self.process_chunk_with_source_checked(samples, source, false)
+            .await
+    }
+
+    /// Process a chunk of audio with a specific source label. With
+    /// `speech_checked`, the caller already found speech in the chunk's raw
+    /// audio (`contains_speech`) and the energy gate is not applied again to
+    /// these (enhanced) samples.
+    pub async fn process_chunk_with_source_checked(
+        &mut self,
+        samples: Vec<f32>,
+        source: AudioSource,
+        speech_checked: bool,
+    ) -> Result<Option<Vec<TranscriptSegment>>> {
+        let Some(chunk) = self
+            .transcribe_track(samples, source, speech_checked)
+            .await?
+        else {
             return Ok(None);
         };
         let mut done = [chunk];
@@ -1120,6 +1148,19 @@ impl MeetingDaemon {
     /// the other still processed; the first such error is returned, so the
     /// caller can tell the user that part of the transcript is missing.
     pub async fn process_pair(&mut self, mic: Vec<f32>, loopback: Vec<f32>) -> Option<String> {
+        self.process_pair_checked(mic, loopback, false).await
+    }
+
+    /// Process one chunk of each track covering the same stretch of time.
+    /// With `mic_speech_checked`, the caller already found speech in the mic
+    /// chunk's raw audio (`contains_speech`) before enhancement lowered its
+    /// level, so the energy gate is not applied again to the mic track.
+    pub async fn process_pair_checked(
+        &mut self,
+        mic: Vec<f32>,
+        loopback: Vec<f32>,
+        mic_speech_checked: bool,
+    ) -> Option<String> {
         // Counted whatever becomes of the pair (paused, failed), so the
         // checkpoint written below says how much of the spool it covers.
         self.consumed_mic += mic.len() as u64;
@@ -1168,14 +1209,14 @@ impl MeetingDaemon {
         });
         let mut done = Vec::new();
         let mut first_error: Option<String> = None;
-        for (samples, source) in [
-            (mic, AudioSource::Microphone),
-            (loopback, AudioSource::Loopback),
+        for (samples, source, speech_checked) in [
+            (mic, AudioSource::Microphone, mic_speech_checked),
+            (loopback, AudioSource::Loopback, false),
         ] {
             if samples.is_empty() {
                 continue;
             }
-            match self.transcribe_track(samples, source).await {
+            match self.transcribe_track(samples, source, speech_checked).await {
                 Ok(Some(chunk)) => done.push(chunk),
                 Ok(None) => {}
                 Err(e) => {
@@ -1957,6 +1998,7 @@ impl MeetingDaemon {
         &mut self,
         samples: Vec<f32>,
         source: AudioSource,
+        speech_checked: bool,
     ) -> Result<Option<(u32, Vec<TranscriptSegment>)>> {
         // When this chunk was captured: its samples follow the ones before
         // it, paused ones included, from the first sample captured.
@@ -2012,6 +2054,9 @@ impl MeetingDaemon {
             .with_first_segment_id(self.next_segment_id);
         let mut buffer = processor.new_buffer(chunk_id, source, start_offset_ms);
         buffer.add_samples(&samples);
+        if speech_checked {
+            buffer.mark_speech_checked();
+        }
 
         let mut result = processor
             .process_chunk(buffer)

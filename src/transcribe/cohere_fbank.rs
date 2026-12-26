@@ -30,10 +30,9 @@ const NUM_MELS: usize = 128;
 const FRAME_LENGTH: usize = 400;
 const FRAME_SHIFT: usize = 160;
 const PREEMPH: f32 = 0.97;
-/// Floor for `log` so silent frames don't blow up to -inf.
-const LOG_FLOOR: f32 = 1.0e-10;
-/// Stability epsilon added to per-feature stddev before division.
+const LOG_ZERO_GUARD: f32 = 1.0 / 16_777_216.0;
 const NORM_EPS: f32 = 1.0e-5;
+const WIN_OFFSET: usize = (FFT_SIZE - FRAME_LENGTH) / 2;
 
 /// Pre-computed mel filterbank shared across calls. 128 banks × 257 FFT bins.
 pub struct CohereFbank {
@@ -67,27 +66,19 @@ impl CohereFbank {
         NUM_MELS
     }
 
-    /// Extract log-mel features then apply per-feature CMVN.
-    /// Output: `[num_frames, 128]`. Caller adds the batch dim.
     pub fn extract(&self, samples: &[f32]) -> Array2<f32> {
-        // Pre-emphasis on the whole signal before framing.
-        let mut emphasized = Vec::with_capacity(samples.len());
-        if !samples.is_empty() {
-            emphasized.push(samples[0]);
-            for i in 1..samples.len() {
-                emphasized.push(samples[i] - PREEMPH * samples[i - 1]);
-            }
-        }
-
-        let num_frames = if emphasized.len() >= FRAME_LENGTH {
-            (emphasized.len() - FRAME_LENGTH) / FRAME_SHIFT + 1
-        } else {
-            0
-        };
-
-        if num_frames == 0 {
+        if samples.is_empty() {
             return Array2::zeros((0, NUM_MELS));
         }
+
+        let pad = FFT_SIZE / 2;
+        let mut padded = vec![0.0_f32; samples.len() + FFT_SIZE];
+        padded[pad] = samples[0];
+        for i in 1..samples.len() {
+            padded[pad + i] = samples[i] - PREEMPH * samples[i - 1];
+        }
+
+        let num_frames = samples.len() / FRAME_SHIFT + 1;
 
         let mut planner = FftPlanner::<f32>::new();
         let fft = planner.plan_fft_forward(FFT_SIZE);
@@ -95,30 +86,32 @@ impl CohereFbank {
 
         let mut features = Array2::<f32>::zeros((num_frames, NUM_MELS));
         let mut fft_buf: Vec<Complex<f32>> = vec![Complex::new(0.0, 0.0); FFT_SIZE];
+        let mut power = vec![0.0_f32; num_bins];
 
         for frame_idx in 0..num_frames {
             let start = frame_idx * FRAME_SHIFT;
 
-            for i in 0..FFT_SIZE {
-                fft_buf[i] = if i < FRAME_LENGTH {
-                    Complex::new(emphasized[start + i] * self.hann[i], 0.0)
-                } else {
-                    Complex::new(0.0, 0.0)
-                };
+            fft_buf[..WIN_OFFSET].fill(Complex::new(0.0, 0.0));
+            for i in 0..FRAME_LENGTH {
+                fft_buf[WIN_OFFSET + i] =
+                    Complex::new(padded[start + WIN_OFFSET + i] * self.hann[i], 0.0);
             }
+            fft_buf[WIN_OFFSET + FRAME_LENGTH..].fill(Complex::new(0.0, 0.0));
             fft.process(&mut fft_buf);
 
-            // Power spectrum (first num_bins bins).
+            for (p, c) in power.iter_mut().zip(fft_buf.iter().take(num_bins)) {
+                *p = c.norm_sqr();
+            }
+
             for mel_idx in 0..NUM_MELS {
                 let mut energy = 0.0_f32;
                 let bank = &self.mel_filterbank[mel_idx];
-                for (b, &w) in bank.iter().enumerate().take(num_bins) {
-                    if w == 0.0 {
-                        continue;
+                for (&w, &p) in bank.iter().zip(power.iter()) {
+                    if w != 0.0 {
+                        energy += w * p;
                     }
-                    energy += w * fft_buf[b].norm_sqr();
                 }
-                features[[frame_idx, mel_idx]] = energy.max(LOG_FLOOR).ln();
+                features[[frame_idx, mel_idx]] = (energy + LOG_ZERO_GUARD).ln();
             }
         }
 
@@ -159,7 +152,11 @@ fn per_feature_normalize(features: &mut Array2<f32>) {
             let d = features[[frame, mel]] - mean;
             var_sum += d * d;
         }
-        let std = (var_sum / n).sqrt();
+        let std = if num_frames > 1 {
+            (var_sum / (n - 1.0)).sqrt()
+        } else {
+            0.0
+        };
         let inv = 1.0 / (std + NORM_EPS);
         for frame in 0..num_frames {
             features[[frame, mel]] = (features[[frame, mel]] - mean) * inv;
@@ -167,27 +164,41 @@ fn per_feature_normalize(features: &mut Array2<f32>) {
     }
 }
 
-/// Slaney-scale mel filterbank, fmin=0, fmax=sample_rate/2.
-/// Returns `num_mels` banks each of length `fft_size/2 + 1`.
 fn compute_mel_filterbank(num_mels: usize, fft_size: usize, sample_rate: f32) -> Vec<Vec<f32>> {
     let num_bins = fft_size / 2 + 1;
-    let fmin = 0.0_f32;
-    let fmax = sample_rate / 2.0;
+    let sr = sample_rate as f64;
+    let fmin = 0.0_f64;
+    let fmax = sr / 2.0;
 
-    let hz_to_mel = |hz: f32| 2595.0 * (1.0 + hz / 700.0).log10();
-    let mel_to_hz = |mel: f32| 700.0 * (10.0_f32.powf(mel / 2595.0) - 1.0);
+    const F_SP: f64 = 200.0 / 3.0;
+    const MIN_LOG_HZ: f64 = 1000.0;
+    const MIN_LOG_MEL: f64 = MIN_LOG_HZ / F_SP;
+    let logstep = 6.4_f64.ln() / 27.0;
+
+    let hz_to_mel = |hz: f64| -> f64 {
+        if hz < MIN_LOG_HZ {
+            hz / F_SP
+        } else {
+            MIN_LOG_MEL + (hz / MIN_LOG_HZ).ln() / logstep
+        }
+    };
+    let mel_to_hz = |mel: f64| -> f64 {
+        if mel < MIN_LOG_MEL {
+            F_SP * mel
+        } else {
+            MIN_LOG_HZ * (logstep * (mel - MIN_LOG_MEL)).exp()
+        }
+    };
 
     let mel_min = hz_to_mel(fmin);
     let mel_max = hz_to_mel(fmax);
 
-    // num_mels + 2 mel-spaced points (left edge, peaks, right edge).
-    let mel_points: Vec<f32> = (0..=num_mels + 1)
-        .map(|i| mel_min + (mel_max - mel_min) * i as f32 / (num_mels + 1) as f32)
+    let hz_points: Vec<f64> = (0..=num_mels + 1)
+        .map(|i| mel_to_hz(mel_min + (mel_max - mel_min) * i as f64 / (num_mels + 1) as f64))
         .collect();
-    let hz_points: Vec<f32> = mel_points.iter().map(|&m| mel_to_hz(m)).collect();
 
-    let bin_freq: Vec<f32> = (0..num_bins)
-        .map(|b| sample_rate * b as f32 / fft_size as f32)
+    let bin_freq: Vec<f64> = (0..num_bins)
+        .map(|b| sr * b as f64 / fft_size as f64)
         .collect();
 
     let mut banks = vec![vec![0.0_f32; num_bins]; num_mels];
@@ -195,15 +206,12 @@ fn compute_mel_filterbank(num_mels: usize, fft_size: usize, sample_rate: f32) ->
         let f_left = hz_points[m];
         let f_center = hz_points[m + 1];
         let f_right = hz_points[m + 2];
+        let enorm = 2.0 / (f_right - f_left);
         for (b, &f) in bin_freq.iter().enumerate() {
-            let weight = if f < f_left || f > f_right {
-                0.0
-            } else if f <= f_center {
-                (f - f_left) / (f_center - f_left)
-            } else {
-                (f_right - f) / (f_right - f_center)
-            };
-            banks[m][b] = weight;
+            let lower = (f - f_left) / (f_center - f_left);
+            let upper = (f_right - f) / (f_right - f_center);
+            let weight = lower.min(upper).max(0.0) * enorm;
+            banks[m][b] = weight as f32;
         }
     }
     banks
@@ -216,15 +224,50 @@ mod tests {
     #[test]
     fn fbank_shape_one_second() {
         let extractor = CohereFbank::new();
-        let samples = vec![0.0_f32; SAMPLE_RATE]; // 1 second of silence
+        let samples = vec![0.0_f32; SAMPLE_RATE];
         let f = extractor.extract(&samples);
         assert_eq!(f.ncols(), NUM_MELS);
-        // 1s @ 16kHz, frame 25ms, hop 10ms -> ~98 frames
+        assert_eq!(f.nrows(), SAMPLE_RATE / FRAME_SHIFT + 1);
+    }
+
+    #[test]
+    fn fbank_handles_empty_and_short_inputs() {
+        let extractor = CohereFbank::new();
+        assert_eq!(extractor.extract(&[]).nrows(), 0);
+        let short = vec![0.01_f32; 100];
+        let f = extractor.extract(&short);
+        assert_eq!(f.nrows(), 1);
+        assert_eq!(f.ncols(), NUM_MELS);
+    }
+
+    #[test]
+    fn mel_filterbank_uses_slaney_scale_and_area_normalization() {
+        let banks = compute_mel_filterbank(NUM_MELS, FFT_SIZE, SAMPLE_RATE as f32);
+        let bin_hz = SAMPLE_RATE as f32 / FFT_SIZE as f32;
+
+        // Slaney puts 1000 Hz at mel 15.0 / 45.24 ≈ bin 42 (HTK puts it at ~45).
+        let peak_bin = |m: usize| -> usize {
+            banks[m]
+                .iter()
+                .enumerate()
+                .max_by(|a, b| a.1.total_cmp(b.1))
+                .unwrap()
+                .0
+        };
+        let hz_at_42 = peak_bin(42) as f32 * bin_hz;
         assert!(
-            f.nrows() >= 95 && f.nrows() <= 100,
-            "got {} frames",
-            f.nrows()
+            (hz_at_42 - 1000.0).abs() <= bin_hz * 1.5,
+            "mel 42 peak should sit near 1000 Hz on Slaney scale, got {hz_at_42} Hz"
         );
+
+        // Slaney area normalization scales every triangle to ~unit area in Hz.
+        for (m, bank) in banks.iter().enumerate().take(NUM_MELS - 2).skip(40) {
+            let area: f32 = bank.iter().sum::<f32>() * bin_hz;
+            assert!(
+                (area - 1.0).abs() < 0.25,
+                "mel {m} area {area} not Slaney-normalized"
+            );
+        }
     }
 
     #[test]

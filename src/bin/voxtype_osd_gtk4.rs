@@ -189,9 +189,11 @@ impl SharedState {
 
 /// What the visibility timer works on. Lives on the GTK main thread.
 struct Surface {
+    app: Application,
     window: ApplicationWindow,
     drawing_area: DrawingArea,
     state: Arc<SharedState>,
+    surface_lost: Arc<AtomicBool>,
     /// Tracks GTK visibility.
     visible: Cell<bool>,
     /// The frame-clock redraw, present while the surface shows.
@@ -316,16 +318,27 @@ fn main() -> anyhow::Result<()> {
 
     // GTK application owns the main thread.
     let app = Application::builder().application_id(APP_ID).build();
+    let surface_lost = Arc::new(AtomicBool::new(false));
 
     let cfg = osd_cfg.clone();
     let state_for_activate = state.clone();
+    let lost_for_activate = surface_lost.clone();
     app.connect_activate(move |app| {
-        build_window(app, &cfg, palette, state_for_activate.clone());
+        build_window(
+            app,
+            &cfg,
+            palette,
+            state_for_activate.clone(),
+            lost_for_activate.clone(),
+        );
     });
 
     // GTK's run() consumes argv; we've already parsed via clap, so feed
     // it an empty vector to keep it from re-parsing.
     let exit = app.run_with_args::<&str>(&[]);
+    if surface_lost.load(Ordering::Acquire) {
+        anyhow::bail!("Wayland layer surface lost; exiting for respawn");
+    }
     let code: u8 = exit.into();
     if code != 0 {
         anyhow::bail!("GTK application exited with status {}", code);
@@ -408,7 +421,13 @@ fn spawn_ipc_worker(
 
 /// Build the GTK window, attach layer-shell config, mount the DrawingArea,
 /// and start the redraw tick.
-fn build_window(app: &Application, cfg: &OsdConfig, palette: Palette, state: Arc<SharedState>) {
+fn build_window(
+    app: &Application,
+    cfg: &OsdConfig,
+    palette: Palette,
+    state: Arc<SharedState>,
+    surface_lost: Arc<AtomicBool>,
+) {
     let window = ApplicationWindow::builder()
         .application(app)
         .default_width(cfg.width_px as i32)
@@ -424,8 +443,9 @@ fn build_window(app: &Application, cfg: &OsdConfig, palette: Palette, state: Arc
     // Refuse to map a normal window when layer-shell is unavailable.
     if !gtk4_layer_shell::is_supported() {
         tracing::warn!(
-            "Wayland compositor does not support wlr-layer-shell; disabling GTK4 OSD \
-             so an ordinary window does not steal keyboard focus (#1240)"
+            "OSD disabled: compositor does not support wlr-layer-shell (e.g. GNOME/Mutter); \
+             refusing to map an ordinary window that would steal keyboard focus (#1240). \
+             Set [osd] enabled = false to silence this."
         );
         return;
     }
@@ -500,11 +520,45 @@ fn build_window(app: &Application, cfg: &OsdConfig, palette: Palette, state: Arc
     window.set_child(Some(&overlay));
 
     // Click-through: install an empty input region on the window's surface
-    // once it's realized. Until then `realize` hasn't allocated a surface.
+    // on realize and map so re-mapped surfaces never intercept clicks.
     {
         let window_ref = window.clone();
         window.connect_realize(move |_| {
             apply_click_through(&window_ref);
+        });
+    }
+    {
+        let window_ref = window.clone();
+        window.connect_map(move |_| {
+            apply_click_through(&window_ref);
+        });
+    }
+
+    // Exit when the compositor disconnects or closes the layer surface
+    // (compositor restart, display reconfiguration, output removal) so the
+    // daemon's OSD supervisor or systemd can respawn us with a fresh surface
+    // instead of silently logging show/hide on a dead connection (#745).
+    {
+        let app_ref = app.clone();
+        let lost_ref = surface_lost.clone();
+        WidgetExt::display(&window).connect_closed(move |_display, is_error| {
+            let reason = if is_error {
+                "Wayland display connection lost (compositor restarted?)"
+            } else {
+                "Wayland display closed"
+            };
+            exit_on_surface_loss(&app_ref, &lost_ref, reason);
+        });
+    }
+    {
+        let app_ref = app.clone();
+        let lost_ref = surface_lost.clone();
+        window.connect_destroy(move |_| {
+            exit_on_surface_loss(
+                &app_ref,
+                &lost_ref,
+                "OSD layer surface closed by compositor",
+            );
         });
     }
 
@@ -514,9 +568,11 @@ fn build_window(app: &Application, cfg: &OsdConfig, palette: Palette, state: Arc
     // Starts visible because `window.present()` below maps the surface; the
     // first tick's idle check then hides it.
     let surface = Rc::new(Surface {
+        app: app.clone(),
         window: window.clone(),
         drawing_area: drawing_area.clone(),
         state: state.clone(),
+        surface_lost,
         visible: Cell::new(true),
         redraw: RefCell::new(None),
     });
@@ -588,15 +644,46 @@ fn start_visibility_timer(surface: Rc<Surface>) {
         }
 
         if !surface.visible.get() {
+            if WidgetExt::display(&surface.window).is_closed() {
+                exit_on_surface_loss(
+                    &surface.app,
+                    &surface.surface_lost,
+                    "Wayland display is closed",
+                );
+                return glib::ControlFlow::Break;
+            }
             let cur_seq = state.last_seq.lock().map(|s| *s).unwrap_or(0);
             tracing::info!("showing (frame seq={}, last_at={:.3}s ago)", cur_seq, since);
             surface.window.set_visible(true);
+            if surface.window.surface().is_none() {
+                exit_on_surface_loss(
+                    &surface.app,
+                    &surface.surface_lost,
+                    "OSD window has no Wayland surface after show",
+                );
+                return glib::ControlFlow::Break;
+            }
             surface.visible.set(true);
             surface.start_redraw();
         }
 
         glib::ControlFlow::Continue
     });
+}
+
+/// Tear down the local surface handle and quit the GTK main loop with
+/// `surface_lost` set so `main()` exits non-zero and the supervisor (or
+/// systemd) respawns a fresh OSD process.
+fn exit_on_surface_loss(app: &Application, surface_lost: &AtomicBool, reason: &str) {
+    if !surface_lost.swap(true, Ordering::AcqRel) {
+        tracing::warn!("{reason}; exiting so supervisor can respawn");
+    }
+    SURFACE.with(|s| {
+        if let Some(surface) = s.borrow_mut().take() {
+            surface.stop_redraw();
+        }
+    });
+    app.quit();
 }
 
 /// On the main loop, from the IPC worker: a frame arrived while the
@@ -620,11 +707,25 @@ fn resume_visibility_timer(state: &SharedState) {
 /// registered above the user priority, since GTK's cascade puts provider
 /// priority before selector specificity and a user rule on the bare `window`
 /// node would otherwise still win. The rule only matches this window.
+fn transparent_window_css(gtk_major: u32, gtk_minor: u32) -> &'static str {
+    // GTK 4.22 added `backdrop-filter` (used by global glass/blur themes like
+    // Omarchy's `window { backdrop-filter: blur(20px); }`). Gate it on 4.22+
+    // so older GTK4 releases do not emit a CSS parser warning.
+    if (gtk_major, gtk_minor) >= (4, 22) {
+        "window.voxtype-osd { background: none; box-shadow: none; backdrop-filter: none; }"
+    } else {
+        "window.voxtype-osd { background: none; box-shadow: none; }"
+    }
+}
+
 fn install_transparent_background(window: &ApplicationWindow) {
     window.remove_css_class("background");
     window.add_css_class("voxtype-osd");
     let provider = gtk4::CssProvider::new();
-    provider.load_from_data("window.voxtype-osd { background: none; box-shadow: none; }");
+    provider.load_from_data(transparent_window_css(
+        gtk4::major_version(),
+        gtk4::minor_version(),
+    ));
     gtk4::style_context_add_provider_for_display(
         &WidgetExt::display(window),
         &provider,
@@ -900,5 +1001,13 @@ mod tests {
         let state = SharedState::new(20.0, 1.0);
         assert!(state.since_last_frame() > IDLE_TIMEOUT_SECS);
         assert!(state.polling.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn transparent_window_css_clears_backdrop_filter_on_gtk_4_22_plus() {
+        assert!(transparent_window_css(4, 22).contains("backdrop-filter: none"));
+        assert!(transparent_window_css(4, 24).contains("backdrop-filter: none"));
+        assert!(!transparent_window_css(4, 20).contains("backdrop-filter"));
+        assert!(!transparent_window_css(4, 14).contains("backdrop-filter"));
     }
 }

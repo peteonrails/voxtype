@@ -82,7 +82,9 @@ no selectable language hint for Parakeet. No translation or streaming is added.
 ## "not available" next to an engine in `voxtype setup model`
 
 The binary you are running was built without that engine. Voxtype prints the
-fix for your install:
+fix for your install, here and when `voxtype setup --model <name>` names a
+model of that engine ("needs the '<feature>' feature, which this voxtype binary
+was built without"):
 
 - **`run sudo voxtype setup onnx --enable`**: the ONNX build is already
   installed. This switches to it; switch back with `sudo voxtype setup onnx --disable`.
@@ -92,8 +94,13 @@ fix for your install:
   `VOXTYPE_VARIANTS=<variant> makepkg -si` from a clone of the AUR repo.
 - **`reinstall the voxtype package`**: the package is missing a file it should
   have. Reinstall it with your package manager.
+- **`install the voxtype flake's <package> package`**: you installed voxtype
+  with Nix. Each flake package is one fixed build; set
+  `programs.voxtype.package` to the named package (`onnx` for the ONNX
+  engines, `vulkan` for Whisper on a GPU), or run
+  `nix profile install github:peteonrails/voxtype#<package>`.
 - **`rebuild with --features <name>`**: you built voxtype from source. Rebuild
-  with that Cargo feature.
+  with that Cargo feature. Only source builds get this advice.
 
 Whisper builds since 1.2.0 run Parakeet and Cohere as GGUF models with no ONNX
 build at all. `voxtype setup model` lists them under "Parakeet GGUF" and
@@ -112,6 +119,23 @@ without `voxtype-`), then `sudo voxtype setup onnx --enable` or
 If `voxtype setup onnx --enable` (or `setup gpu --enable`) says the variant is
 not installed, check `/usr/lib/voxtype/package-variants` and rebuild with the
 one you need, for example `VOXTYPE_VARIANTS=onnx-cuda-13 yay -S --rebuild voxtype-bin`.
+
+## `setup gpu --enable` on NixOS says there is nothing to switch
+
+`voxtype setup gpu --enable`, `setup gpu --disable`, `setup onnx --enable`,
+`setup onnx --disable` and `setup variant` switch between the binaries a deb,
+rpm or AUR package installs in `/usr/lib/voxtype`. A Nix install has no such
+directory: each flake package is one fixed build in the Nix store. On Nix these
+commands change nothing and name the flake package to install instead, for
+example:
+
+```nix
+programs.voxtype.package = voxtype.packages.${system}.vulkan;
+```
+
+or `nix profile install github:peteonrails/voxtype#vulkan`. `voxtype setup gpu`
+on Nix lists the flake packages (`default`, `vulkan`, `rocm`, `onnx`,
+`onnx-cuda`, `onnx-migraphx`) and marks the one you are running.
 
 ## "Illegal CPU instruction (SIGILL)" from voxtype, the OSD or the audio bridge
 
@@ -859,6 +883,24 @@ The notification is shown whatever `[meeting] status_notifications` is set to, l
 
 The notification does not cover a track with no sound at all: a muted or wrong microphone, a loopback that records nothing, or an echo canceller that delivers silence. Check those with `voxtype meeting soundcheck`.
 
+### First word missing when dictation starts
+
+**Symptom:** The first word (or first syllable) of an utterance is lost, but only when you start dictating after a few seconds of not using the microphone. Dictating again right away works fine.
+
+**Cause:** The audio server suspends idle capture devices to save power (PipeWire/WirePlumber does this after about 5 seconds by default). A resuming device delivers around half a second of digital silence before real samples flow, so speech in that window is never captured.
+
+Voxtype works around this with the `wait_for_device` gate (enabled by default): the recording-start sound, notification, and OSD are held back until the device delivers real audio. Wait for the cue before speaking and nothing is lost.
+
+**If you still lose the first word:**
+- Make sure `wait_for_device` has not been disabled in your config
+- Wait for the start cue (sound or OSD) before speaking; enable audio feedback with `[audio.feedback] enabled = true` if you have no visible indicator
+
+**If the start cue feels delayed instead:** your source may emit exact digital silence when the room is quiet (some noise-suppression filters do), which makes the gate wait its full 1.5-second timeout. Disable it:
+```toml
+[audio]
+wait_for_device = false
+```
+
 ### "Failed to start audio" on a binary built with a conda toolchain
 
 **Symptoms:** The hotkey is detected and recording starts, but the daemon immediately
@@ -954,6 +996,17 @@ or model change. Download the named model first with
 the same Voxtype build. `streaming = true` is intentionally unsupported. An
 explicit `vulkan` backend also fails when no hardware Vulkan device is visible;
 use `auto` or `cpu` only when that is the backend you intend.
+
+A curated checkpoint also refuses a language it was not trained on. The error
+names the languages it has and both ways out, for example for the Japanese
+Moonshine model with `gguf.language = "en"`: set `voxtype config set
+gguf.language ja` (or `auto`), or switch to a model that supports English,
+such as `voxtype config set gguf.model Qwen3-ASR-0.6B-Q8_0.gguf`.
+
+`voxtype models` and `voxtype setup model` list each GGUF model's decoder
+(TDT, RNN-T, CTC, transformer or LLM). It is information only: Parakeet's
+**Decoder type** setting (`parakeet.model_type`) applies to ONNX models and is
+hidden for a `.gguf` file, which carries its own architecture.
 
 ### GGUF worker selection
 
@@ -1387,6 +1440,10 @@ Look for log messages about speech detection to understand what VAD is doing wit
 
 ## Output Problems
 
+For experimental clipboard-free Linux keyboard delivery, see
+[Native keyboard output](NATIVE_KEYBOARD_OUTPUT.md). It requires an explicit
+matching device keymap and an exclusive `driver_order = ["uinput"]`.
+
 ### wtype not working on KDE Plasma or GNOME Wayland
 
 **Symptom:** wtype fails with "Compositor does not support the virtual keyboard protocol"
@@ -1778,6 +1835,16 @@ Some applications (terminals, games) may block simulated input.
 mode = "clipboard"
 ```
 
+### fcitx5 driver copies instead of typing
+
+With `driver_order = ["fcitx5", ...]`, "Copied to clipboard" means fcitx5 found no text field of the focused app with input focus, or the focused field is a password field, which dictation never types into. The text is on the clipboard either way.
+
+If it happens in a text field you're looking at:
+
+- **The app doesn't use the input method.** Check that fcitx5 is active in that app (its candidate window or indicator shows up when you type). Electron and Chromium apps on Wayland need `--enable-wayland-ime`. To have voxtype type key by key in those apps instead, put a keystroke driver after fcitx5: `driver_order = ["fcitx5", "wtype", "clipboard"]`.
+- **fcitx5 knows the app by another name.** voxtype passes the window's app id, class and program name. Run `voxtype -vv` and look for `fcitx5: focused window goes by [...]`.
+- **The add-on isn't running.** `busctl --user introspect org.fcitx.Fcitx5 /dictation` should list `CommitTo`. If it doesn't, the fcitx5 driver fails (voxtype logs why) and the next driver takes over.
+
 ### First CJK character dropped (wtype)
 
 **Symptom:** When using wtype, the first Chinese, Japanese, or Korean character is missing from the output. This happens in some apps like Discord.
@@ -1794,6 +1861,8 @@ wtype_shift_prefix = true
 This prefixes each wtype command with a Shift key press and release (`-P Shift_L -p Shift_L`), which prevents the first character from being dropped. It only affects the wtype driver and has no visible effect on the output text.
 
 You can also enable it via CLI flag (`--wtype-shift-prefix`) or environment variable (`VOXTYPE_WTYPE_SHIFT_PREFIX=true`).
+
+For longer CJK or Unicode dictations, voxtype automatically splits `wtype` calls to at most 12 unique characters per invocation to avoid upstream `wtype`'s temporary keymap assigning characters to BackSpace, Tab, Enter, or modifier keycodes. If a specific application still misbehaves with `wtype` direct typing, switch to `[output] mode = "paste"`.
 
 ### Characters dropped or garbled
 
@@ -2035,6 +2104,36 @@ Use `voxtype -vv` to see why Voxtype rejected the response. Tighten the LLM
 prompt or script so it prints no text outside the JSON array. If the same target
 appears more than once, have the command return a larger, unique `find` string.
 
+### Per-app auto-submit rules never apply
+
+**Symptom:** `[output.auto_submit_apps]` is configured, but every dictation still follows the global `auto_submit` setting.
+
+**Cause:** Voxtype finds the focused window through the compositor's IPC socket, located via `HYPRLAND_INSTANCE_SIGNATURE` (Hyprland), `SWAYSOCK` (Sway), or `NIRI_SOCKET` (Niri). A systemd user service only sees those variables if the compositor exported them to systemd. Without them the daemon logs a warning at startup and the rules are skipped.
+
+**Solution:**
+
+1. Check the daemon log for the warning:
+```bash
+journalctl --user -u voxtype | grep auto_submit_apps
+```
+
+2. Export the variable from your compositor config, then restart the service:
+```
+# Hyprland (~/.config/hypr/hyprland.conf)
+exec-once = systemctl --user import-environment HYPRLAND_INSTANCE_SIGNATURE
+
+# Sway (~/.config/sway/config)
+exec systemctl --user import-environment SWAYSOCK
+
+# Niri (~/.config/niri/config.kdl)
+spawn-at-startup "systemctl" "--user" "import-environment" "NIRI_SOCKET"
+```
+```bash
+systemctl --user restart voxtype
+```
+
+Compositors other than Hyprland, Sway, and Niri are not supported; the global `auto_submit` applies there.
+
 ---
 
 ## Performance Issues
@@ -2185,6 +2284,21 @@ GGML_VK_VISIBLE_DEVICES=1 voxtype
 ```
 
 **How to find the right GPU:** Run `voxtype setup gpu` to see detected GPUs, or `vulkaninfo --summary` to see the Vulkan device list and their indices.
+
+### Transcription suddenly takes minutes (GPU build running on the CPU)
+
+**Cause:** the GPU backend found no device, so whisper.cpp loaded the model on the CPU. The log shows `devices = 1` and `CPU total size = ...` where a working start shows `devices = 2` and `Vulkan0 total size = ...` (or `CUDA0`). Common triggers are a driver that failed to initialize, an external GPU that disconnected, and a Vulkan loader pointed at the wrong ICD.
+
+**Solutions:**
+
+1. Fix the driver, then restart the daemon: `systemctl --user restart voxtype`. `vulkaninfo --summary` should list the GPU.
+
+2. To stop Voxtype from running on the CPU at all, set:
+```toml
+[whisper]
+gpu_required = true
+```
+Voxtype then refuses to load the model without a GPU. When you start a dictation it shows a notification and exits, and systemd restarts it to look for the GPU again. See [gpu_required](CONFIGURATION.md#gpu_required).
 
 ### High CPU usage
 

@@ -123,6 +123,29 @@ impl EngineSection for XaiConfig {
     }
 }
 
+impl XaiConfig {
+    /// Apply `VOXTYPE_XAI_*` environment overrides to this section.
+    pub(crate) fn apply_env(slot: &mut Option<Self>, env: &crate::config::load::Env) {
+        if let Some(path) = env.var("VOXTYPE_XAI_API_KEY_FILE") {
+            slot.get_or_insert_with(Self::default).api_key_file = Some(path);
+        }
+        if let Some(endpoint) = env.var("VOXTYPE_XAI_ENDPOINT") {
+            slot.get_or_insert_with(Self::default).endpoint = Some(endpoint);
+        }
+        if let Some(val) = env.var("VOXTYPE_XAI_FORMAT") {
+            slot.get_or_insert_with(Self::default).format =
+                crate::config::load::parse_bool_env(&val);
+        }
+        if let Some(val) = env.var("VOXTYPE_XAI_TIMEOUT_SECS") {
+            if let Ok(secs) = val.parse::<u64>() {
+                slot.get_or_insert_with(Self::default).timeout_secs = Some(secs);
+            } else {
+                tracing::warn!("Invalid VOXTYPE_XAI_TIMEOUT_SECS value: {}", val);
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

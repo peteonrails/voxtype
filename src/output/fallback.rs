@@ -12,7 +12,7 @@
 //! system and post the notification.
 
 use super::session::DisplaySession;
-use super::{is_keystroke_method, Delivered, TextOutput};
+use super::{is_clipboard_method, is_keystroke_method, Delivered, Delivery, TextOutput};
 use crate::config::{NotificationConfig, TranscriptionEngine};
 use crate::error::OutputError;
 use std::collections::HashSet;
@@ -512,13 +512,21 @@ pub(super) async fn run_chain(
         modifier_skip: skip_keystroke_methods,
         ..Default::default()
     };
+    // Legacy command-line typing tools need ASCII quotes; native output does not.
+    let normalized = super::normalize_quotes(text);
     let mut result = Err(OutputError::AllMethodsFailed);
+    let mut refusal: Option<Delivery> = None;
     for (position, output) in chain.iter().enumerate() {
         if skip_keystroke_methods && is_keystroke_method(output.name()) {
             tracing::debug!(
                 "{} skipped (modifier still held), trying next",
                 output.name()
             );
+            continue;
+        }
+
+        if !text.is_ascii() && matches!(output.name(), "dotool" | "xdotool" | "ydotool") {
+            tracing::debug!("{} skipped for non-ASCII text", output.name());
             continue;
         }
 
@@ -541,6 +549,11 @@ pub(super) async fn run_chain(
         if let Some(context) = history_context {
             context.capture().await;
         }
+        let text = if output.normalize_quotes() {
+            normalized.as_ref()
+        } else {
+            text
+        };
         let attempt = output.output(text).await;
         if let Some(context) = history_context {
             context.capture().await;
@@ -549,15 +562,33 @@ pub(super) async fn run_chain(
             Ok(()) => {
                 tracing::debug!("Text output via {}", output.name());
                 report.delivered_by = Some(output.name());
+                let delivery = match refusal {
+                    Some(copied) if is_clipboard_method(output.name()) => copied,
+                    _ => Delivery::Delivered,
+                };
                 result = Ok(Delivered {
                     driver: output.name().to_string(),
                     fell_back: position > 0,
                     text: text.to_string(),
+                    delivery,
                 });
                 break;
             }
+            Err(e @ OutputError::KeyboardStopped(_)) => {
+                report.skipped.push(SkippedMethod {
+                    name: output.name(),
+                    reason: SkipReason::Failed(e.to_string()),
+                });
+                result = Err(e);
+                break;
+            }
             Err(e) => {
-                tracing::warn!("{} failed: {}, trying next", output.name(), e);
+                if let Some(copied) = Delivery::after_refusal(&e) {
+                    tracing::info!("{}: {}, trying next", output.name(), e);
+                    refusal = Some(copied);
+                } else {
+                    tracing::warn!("{} failed: {}, trying next", output.name(), e);
+                }
                 report.skipped.push(SkippedMethod {
                     name: output.name(),
                     reason: SkipReason::Failed(e.to_string()),

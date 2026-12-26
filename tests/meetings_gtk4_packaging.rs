@@ -74,7 +74,7 @@ fn every_release_channel_carries_the_meetings_window() {
             ],
         ),
         (
-            "flake.nix",
+            "nix/packages.nix",
             &[
                 "buildFeatures = [ \"meetings-gtk4\" ];",
                 "\"--bin\" \"voxtype-meetings-gtk4\"",

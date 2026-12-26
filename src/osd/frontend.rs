@@ -38,6 +38,12 @@ pub trait OsdProbe {
     fn on_path(&self, name: &str) -> bool;
     /// Whether a Wayland compositor is reachable.
     fn wayland_session(&self) -> bool;
+    /// Whether the Wayland compositor advertises `zwlr_layer_shell_v1`.
+    /// Only meaningful when `wayland_session()` is true. Defaults to `true`
+    /// when not probed (e.g. fakes that don't model compositor protocols).
+    fn layer_shell_supported(&self) -> bool {
+        true
+    }
     /// Whether any display (Wayland or X11) is reachable.
     fn display_present(&self) -> bool;
     /// Shared libraries `binary` needs that the dynamic loader can't find.
@@ -111,6 +117,31 @@ impl OsdProbe for SystemProbe {
             std::env::var_os("WAYLAND_DISPLAY").as_deref(),
             std::env::var_os("XDG_RUNTIME_DIR").as_deref(),
         )
+    }
+
+    fn layer_shell_supported(&self) -> bool {
+        let socket = std::env::var_os("WAYLAND_DISPLAY")
+            .filter(|d| !d.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| {
+                std::env::var_os("XDG_RUNTIME_DIR")
+                    .and_then(|d| wayland_socket_in(Path::new(&d)))
+                    .map(PathBuf::from)
+            })
+            .and_then(|display| {
+                if display.is_absolute() {
+                    Some(display)
+                } else {
+                    std::env::var_os("XDG_RUNTIME_DIR").map(|dir| PathBuf::from(dir).join(display))
+                }
+            });
+        match socket {
+            Some(path) => !matches!(
+                super::probe::probe_layer_shell_at(&path),
+                super::probe::LayerShell::Absent
+            ),
+            None => true,
+        }
     }
 
     fn display_present(&self) -> bool {
@@ -279,6 +310,14 @@ fn resolve_auto(probe: &dyn OsdProbe) -> Resolution {
         reason: format!("auto: {reason}"),
     };
 
+    if probe.wayland_session() && !probe.layer_shell_supported() {
+        return done(
+            None,
+            None,
+            "compositor does not support wlr-layer-shell (e.g. GNOME/Mutter)".into(),
+        );
+    }
+
     let qs_blocker = match quickshell_blocker(probe) {
         None => {
             return done(
@@ -331,6 +370,16 @@ fn fallback_chain(preferred: OsdFrontend) -> [OsdFrontend; 3] {
 
 fn resolve_explicit(configured: OsdFrontend, probe: &dyn OsdProbe) -> Resolution {
     let name = configured.as_str();
+    if probe.wayland_session() && !probe.layer_shell_supported() {
+        return Resolution {
+            configured,
+            active: None,
+            path: None,
+            reason: format!(
+                "configured {name}, but compositor does not support wlr-layer-shell (e.g. GNOME/Mutter)"
+            ),
+        };
+    }
     // Why `f` can't be launched, or its binary when it can. The Quickshell
     // launcher exits at once without `qs`, which used to make the
     // supervisor give up and leave no OSD at all, so it falls back too.
@@ -510,7 +559,8 @@ pub struct OsdStatus {
 impl OsdStatus {
     pub fn build(configured: OsdFrontend, probe: &dyn OsdProbe, offer_dismissed: bool) -> Self {
         let resolution = resolve(configured, probe);
-        let quickshell_available = quickshell_available(probe);
+        let quickshell_available = quickshell_available(probe)
+            && (!probe.wayland_session() || probe.layer_shell_supported());
         let offer = matches!(configured, OsdFrontend::Gtk4 | OsdFrontend::Native)
             && quickshell_available
             && !offer_dismissed;
@@ -558,6 +608,7 @@ mod tests {
         binaries: HashSet<&'static str>,
         programs: HashSet<&'static str>,
         wayland: bool,
+        layer_shell: bool,
         x11: bool,
         missing_libs: Vec<String>,
     }
@@ -568,6 +619,7 @@ mod tests {
                 binaries: binaries.iter().copied().collect(),
                 programs: programs.iter().copied().collect(),
                 wayland,
+                layer_shell: true,
                 x11: false,
                 missing_libs: Vec::new(),
             }
@@ -585,6 +637,9 @@ mod tests {
         }
         fn wayland_session(&self) -> bool {
             self.wayland
+        }
+        fn layer_shell_supported(&self) -> bool {
+            self.layer_shell
         }
         fn display_present(&self) -> bool {
             self.wayland || self.x11
@@ -948,5 +1003,31 @@ mod tests {
         assert_eq!(read_published(dir.path()).as_deref(), Some("quickshell"));
         std::fs::write(active_file_path(dir.path()), "bogus").unwrap();
         assert_eq!(read_published(dir.path()), None);
+    }
+
+    #[test]
+    fn wayland_without_layer_shell_disables_all_osd_frontends_cleanly() {
+        let mut fake = Fake::with(&ALL, &["qs"], true);
+        fake.layer_shell = false;
+
+        let r = auto(&fake);
+        assert_eq!(r.active, None);
+        assert!(r.reason.contains("wlr-layer-shell"), "{}", r.reason);
+        assert!(r.reason.contains("GNOME/Mutter"), "{}", r.reason);
+
+        for f in [
+            OsdFrontend::Gtk4,
+            OsdFrontend::Quickshell,
+            OsdFrontend::Native,
+        ] {
+            let r = resolve(f, &fake);
+            assert_eq!(r.active, None, "{f:?}");
+            assert!(r.reason.contains("wlr-layer-shell"), "{}", r.reason);
+        }
+
+        let status = OsdStatus::build(OsdFrontend::Gtk4, &fake, false);
+        assert_eq!(status.active, "none");
+        assert!(!status.quickshell_available);
+        assert!(!status.offer);
     }
 }

@@ -6,6 +6,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 
 use super::default_true;
+use super::xkb_hint::default_language_to_layout;
 use super::{NotificationConfig, PostProcessConfig};
 
 fn default_restore_clipboard_delay() -> u32 {
@@ -105,6 +106,14 @@ pub struct OutputConfig {
     #[serde(default)]
     pub auto_submit: bool,
 
+    /// Per-application auto-submit overrides: window pattern -> whether
+    /// auto_submit applies in that app. Patterns are case-insensitive
+    /// substrings matched against the focused window's class (e.g. "Slack",
+    /// "kitty") or title; the longest matching pattern wins. When no pattern
+    /// matches, the global `auto_submit` setting applies.
+    #[serde(default)]
+    pub auto_submit_apps: HashMap<String, bool>,
+
     /// Text to append after each transcription (e.g., " " for a space)
     /// Appended after the transcription but before auto_submit
     /// Useful for separating sentences when dictating paragraphs incrementally
@@ -162,6 +171,18 @@ pub struct OutputConfig {
     /// Keyboard layout variant for dotool (e.g., "nodeadkeys")
     #[serde(default)]
     pub dotool_xkb_variant: Option<String>,
+
+    /// Layout assigned to the dedicated Voxtype uinput keyboard (required).
+    #[serde(default)]
+    pub uinput_xkb_layout: Option<String>,
+
+    /// Variant assigned to the dedicated Voxtype uinput keyboard.
+    #[serde(default)]
+    pub uinput_xkb_variant: Option<String>,
+
+    /// Optional device readiness hook; receives the compiled XKB map on stdin.
+    #[serde(default)]
+    pub uinput_ready_command: Option<String>,
 
     /// Keyboard layout for eitype (e.g., "de" for German, "ru" for Russian).
     /// Passed to eitype as `-l <layout>`. Overrides the system XKB layout
@@ -280,6 +301,7 @@ impl Default for OutputConfig {
             pre_type_delay_ms_explicit: false,
             wtype_delay_ms: 0,
             auto_submit: false,
+            auto_submit_apps: HashMap::new(),
             append_text: None,
             shift_enter_newlines: false,
             wtype_shift_prefix: false,
@@ -291,6 +313,9 @@ impl Default for OutputConfig {
             paste_keys_terminal: None,
             dotool_xkb_layout: None,
             dotool_xkb_variant: None,
+            uinput_xkb_layout: None,
+            uinput_xkb_variant: None,
+            uinput_ready_command: None,
             eitype_xkb_layout: None,
             eitype_xkb_variant: None,
             language_to_layout: default_language_to_layout(),
@@ -311,102 +336,41 @@ fn default_modifier_release_timeout_ms() -> u64 {
     750
 }
 
-/// Result of applying a per-language XKB layout/variant hint to output config.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct AppliedLanguageXkbHint {
-    /// Layout found in `language_to_layout`, if any.
-    pub layout: Option<String>,
-    /// Variant found in `language_to_variant`, if any.
-    pub variant: Option<String>,
-    /// Whether the layout was applied to eitype for this transcription.
-    pub eitype_layout_applied: bool,
-    /// Whether the layout was applied to dotool for this transcription.
-    pub dotool_layout_applied: bool,
-    /// Whether the variant was applied to eitype for this transcription.
-    pub eitype_variant_applied: bool,
-    /// Whether the variant was applied to dotool for this transcription.
-    pub dotool_variant_applied: bool,
-}
-
-impl AppliedLanguageXkbHint {
-    pub fn is_empty(&self) -> bool {
-        self.layout.is_none() && self.variant.is_none()
-    }
-}
-
-/// Built-in mapping from two-letter ISO 639-1 language codes to XKB layout
-/// codes. Used when the transcriber reports a detected language and the user
-/// has not set an explicit `eitype_xkb_layout` / `dotool_xkb_layout`.
-///
-/// Covers the most common cases where layout code matches language code
-/// (en→us is the notable exception). Users can extend or override this map
-/// in config under `[output] language_to_layout`. To disable automatic
-/// layout selection entirely, set `language_to_layout = {}` in config.
-pub fn default_language_to_layout() -> std::collections::HashMap<String, String> {
-    let mut m = std::collections::HashMap::new();
-    // English uses "us" by convention, not "en".
-    m.insert("en".to_string(), "us".to_string());
-    // Other common languages where layout name matches ISO 639-1.
-    for code in [
-        "ru", "de", "fr", "es", "it", "pl", "uk", "cs", "sk", "sv", "no", "fi", "da", "nl", "pt",
-        "tr", "gr", "hu", "ro", "bg", "hr", "sr", "sl", "lt", "lv", "et", "is", "ca", "eu",
-    ] {
-        m.insert(code.to_string(), code.to_string());
-    }
-    // Greek uses "gr" not "el".
-    m.insert("el".to_string(), "gr".to_string());
-    // Japanese, Korean, Chinese typically need IMEs rather than XKB layouts,
-    // but voxtype passes the hint through so users can map them as they wish.
-    m.insert("ja".to_string(), "jp".to_string());
-    m.insert("ko".to_string(), "kr".to_string());
-    m
-}
-
 impl OutputConfig {
+    /// Resolve the per-app auto-submit override for a focused window.
+    ///
+    /// Patterns are case-insensitive substrings matched against the window
+    /// class or title; the longest matching pattern wins so specific rules
+    /// beat broad ones (e.g. "neovim" beats "kitty"). On equal length a
+    /// class match beats a title-only match, then lexical order decides, so
+    /// the result never depends on HashMap iteration order. Returns `None`
+    /// when no pattern matches, in which case the global `auto_submit`
+    /// applies.
+    pub fn resolve_auto_submit_apps(&self, class: &str, title: &str) -> Option<bool> {
+        let lower_class = class.to_lowercase();
+        let lower_title = title.to_lowercase();
+        self.auto_submit_apps
+            .iter()
+            .filter_map(|(pattern, submit)| {
+                let lower = pattern.to_lowercase();
+                let class_hit = lower_class.contains(&lower);
+                let title_hit = lower_title.contains(&lower);
+                (class_hit || title_hit).then_some((pattern, class_hit, *submit))
+            })
+            .max_by(|(a, a_class, _), (b, b_class, _)| {
+                a.len()
+                    .cmp(&b.len())
+                    .then(a_class.cmp(b_class))
+                    .then(b.cmp(a))
+            })
+            .map(|(_, _, submit)| submit)
+    }
+
     /// The post-process table, when it names a command to run or a model
     /// backend. A table with an empty command and the default backend is
     /// only holding options, and post-processing is off.
     pub fn active_post_process(&self) -> Option<&PostProcessConfig> {
         self.post_process.as_ref().filter(|p| p.is_active())
-    }
-
-    /// Apply per-language XKB layout/variant hints to eitype and dotool.
-    ///
-    /// Explicit driver-specific settings win independently per field:
-    /// `dotool_xkb_layout` prevents only the automatic dotool layout, while
-    /// `dotool_xkb_variant` prevents only the automatic dotool variant.
-    pub fn apply_language_xkb_hint(&mut self, lang: &str) -> AppliedLanguageXkbHint {
-        let layout = self.language_to_layout.get(lang).cloned();
-        let variant = self.language_to_variant.get(lang).cloned();
-        let mut applied = AppliedLanguageXkbHint {
-            layout,
-            variant,
-            ..AppliedLanguageXkbHint::default()
-        };
-
-        if let Some(ref layout) = applied.layout {
-            if self.eitype_xkb_layout.is_none() {
-                self.eitype_xkb_layout = Some(layout.clone());
-                applied.eitype_layout_applied = true;
-            }
-            if self.dotool_xkb_layout.is_none() {
-                self.dotool_xkb_layout = Some(layout.clone());
-                applied.dotool_layout_applied = true;
-            }
-        }
-
-        if let Some(ref variant) = applied.variant {
-            if self.eitype_xkb_variant.is_none() {
-                self.eitype_xkb_variant = Some(variant.clone());
-                applied.eitype_variant_applied = true;
-            }
-            if self.dotool_xkb_variant.is_none() {
-                self.dotool_xkb_variant = Some(variant.clone());
-                applied.dotool_variant_applied = true;
-            }
-        }
-
-        applied
     }
 
     /// Get the effective pre-type delay, handling deprecated wtype_delay_ms
@@ -465,10 +429,15 @@ pub enum OutputMode {
 #[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum OutputDriver {
+    /// Native Linux virtual keyboard; exclusive and never uses the clipboard.
+    Uinput,
     /// wtype - Wayland-native via virtual-keyboard protocol, best Unicode/CJK support
     Wtype,
     /// eitype - Wayland via libei/EI protocol, works on GNOME/KDE
     Eitype,
+    /// portal - persistent XDG RemoteDesktop session (NotifyKeyboardKeysym)
+    #[cfg(feature = "portal")]
+    Portal,
     /// dotool - Works on X11/Wayland/TTY, supports keyboard layouts
     Dotool,
     /// xdotool - X11 via XTEST, no daemon required
@@ -485,6 +454,9 @@ pub enum OutputDriver {
     /// only: it sends the paste keystroke and the auto-submit Enter, never
     /// text. Opt-in; never part of a default order.
     Hyprland,
+    /// fcitx5 input method via the fcitx5-dictation add-on (D-Bus); commits text
+    /// without key presses. Opt-in: not in the default order.
+    Fcitx5,
 }
 
 impl OutputDriver {
@@ -497,8 +469,11 @@ impl OutputDriver {
 impl std::fmt::Display for OutputDriver {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            OutputDriver::Uinput => write!(f, "uinput"),
             OutputDriver::Wtype => write!(f, "wtype"),
             OutputDriver::Eitype => write!(f, "eitype"),
+            #[cfg(feature = "portal")]
+            OutputDriver::Portal => write!(f, "portal"),
             OutputDriver::Dotool => write!(f, "dotool"),
             OutputDriver::Xdotool => write!(f, "xdotool"),
             OutputDriver::Kwtype => write!(f, "kwtype"),
@@ -506,6 +481,7 @@ impl std::fmt::Display for OutputDriver {
             OutputDriver::Clipboard => write!(f, "clipboard"),
             OutputDriver::Xclip => write!(f, "xclip"),
             OutputDriver::Hyprland => write!(f, "hyprland"),
+            OutputDriver::Fcitx5 => write!(f, "fcitx5"),
         }
     }
 }
@@ -515,8 +491,11 @@ impl std::str::FromStr for OutputDriver {
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         match s.to_lowercase().as_str() {
+            "uinput" => Ok(OutputDriver::Uinput),
             "wtype" => Ok(OutputDriver::Wtype),
             "eitype" => Ok(OutputDriver::Eitype),
+            #[cfg(feature = "portal")]
+            "portal" => Ok(OutputDriver::Portal),
             "dotool" => Ok(OutputDriver::Dotool),
             "xdotool" => Ok(OutputDriver::Xdotool),
             "kwtype" => Ok(OutputDriver::Kwtype),
@@ -524,8 +503,9 @@ impl std::str::FromStr for OutputDriver {
             "clipboard" => Ok(OutputDriver::Clipboard),
             "xclip" => Ok(OutputDriver::Xclip),
             "hyprland" => Ok(OutputDriver::Hyprland),
+            "fcitx5" => Ok(OutputDriver::Fcitx5),
             _ => Err(format!(
-                "Unknown driver '{}'. Valid options: wtype, eitype, dotool, xdotool, kwtype, ydotool, clipboard, xclip, hyprland",
+                "Unknown driver '{}'. Valid options: uinput, wtype, eitype, portal, dotool, xdotool, kwtype, ydotool, clipboard, xclip, hyprland, fcitx5",
                 s
             )),
         }
@@ -575,8 +555,19 @@ impl StreamingCommit {
 }
 
 /// File write mode when using file output
-#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq, Default)]
+#[derive(
+    Debug,
+    Clone,
+    Deserialize,
+    Serialize,
+    PartialEq,
+    Eq,
+    Default,
+    strum::EnumString,
+    strum::VariantNames,
+)]
 #[serde(rename_all = "lowercase")]
+#[strum(serialize_all = "lowercase", ascii_case_insensitive)]
 pub enum FileMode {
     /// Overwrite the file on each transcription (default)
     #[default]
@@ -585,10 +576,123 @@ pub enum FileMode {
     Append,
 }
 
+impl OutputConfig {
+    /// Apply `VOXTYPE_*` environment overrides to this section.
+    pub(crate) fn apply_env(&mut self, env: &crate::config::load::Env) {
+        if let Some(value) = env.var("VOXTYPE_STREAMING_COMMIT") {
+            match StreamingCommit::parse(&value) {
+                Some(commit) => self.streaming_commit = commit,
+                None => tracing::warn!(
+                    "Ignoring VOXTYPE_STREAMING_COMMIT={value:?}: expected \"live\" or \"on_stop\""
+                ),
+            }
+        }
+        if let Some(path) = env.var("VOXTYPE_STREAMING_PREVIEW_FILE") {
+            self.streaming_preview_file = Some(path);
+        }
+        if let Some(value) = env.var("VOXTYPE_STREAMING_FINAL_PASS") {
+            self.streaming_final_pass = crate::config::load::parse_bool_env(&value);
+        }
+        if let Some(layout) = env.var("VOXTYPE_UINPUT_XKB_LAYOUT") {
+            self.uinput_xkb_layout = Some(layout);
+        }
+        if let Some(variant) = env.var("VOXTYPE_UINPUT_XKB_VARIANT") {
+            self.uinput_xkb_variant = Some(variant);
+        }
+        if let Some(command) = env.var("VOXTYPE_UINPUT_READY_COMMAND") {
+            self.uinput_ready_command = Some(command);
+        }
+        if let Some(mode) = env.var("VOXTYPE_OUTPUT_MODE") {
+            self.mode = match mode.to_lowercase().as_str() {
+                "clipboard" => OutputMode::Clipboard,
+                "paste" => OutputMode::Paste,
+                "file" => OutputMode::File,
+                _ => OutputMode::Type,
+            };
+        }
+        if let Some(append_text) = env.var("VOXTYPE_APPEND_TEXT") {
+            self.append_text = Some(append_text);
+        }
+        if env
+            .var("VOXTYPE_WTYPE_SHIFT_PREFIX")
+            .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+            .unwrap_or(false)
+        {
+            self.wtype_shift_prefix = true;
+        }
+        if let Some(val) = env.var("VOXTYPE_AUTO_SUBMIT") {
+            self.auto_submit = crate::config::load::parse_bool_env(&val);
+        }
+        if let Some(val) = env.var("VOXTYPE_SHIFT_ENTER_NEWLINES") {
+            self.shift_enter_newlines = crate::config::load::parse_bool_env(&val);
+        }
+        if let Some(val) = env.var("VOXTYPE_PRE_TYPE_DELAY") {
+            if let Ok(n) = val.parse::<u32>() {
+                self.pre_type_delay_ms = n;
+                self.pre_type_delay_ms_explicit = true;
+            }
+        }
+        if let Some(val) = env.var("VOXTYPE_TYPE_DELAY") {
+            if let Ok(n) = val.parse::<u32>() {
+                self.type_delay_ms = n;
+            }
+        }
+        if let Some(val) = env.var("VOXTYPE_FALLBACK_TO_CLIPBOARD") {
+            self.fallback_to_clipboard = crate::config::load::parse_bool_env(&val);
+        }
+        if let Some(val) = env.var("VOXTYPE_KEEP_UNDELIVERED_TEXT") {
+            self.keep_undelivered_text = crate::config::load::parse_bool_env(&val);
+        }
+        if let Some(value) = env.var("VOXTYPE_DRIVER_ORDER") {
+            match crate::config::load::parse_driver_order_env(&value) {
+                Ok(order) => self.driver_order = Some(order),
+                Err(e) => tracing::warn!("VOXTYPE_DRIVER_ORDER is ignored: {}", e),
+            }
+        }
+        if let Some(keys) = env.var("VOXTYPE_PASTE_KEYS") {
+            self.paste_keys = Some(keys);
+        }
+        if let Some(keys) = env.var("VOXTYPE_PASTE_KEYS_TERMINAL") {
+            self.paste_keys_terminal = Some(keys);
+        }
+        if let Some(layout) = env.var("VOXTYPE_DOTOOL_XKB_LAYOUT") {
+            self.dotool_xkb_layout = Some(layout);
+        }
+        if let Some(variant) = env.var("VOXTYPE_DOTOOL_XKB_VARIANT") {
+            self.dotool_xkb_variant = Some(variant);
+        }
+        if let Some(layout) = env.var("VOXTYPE_EITYPE_XKB_LAYOUT") {
+            self.eitype_xkb_layout = Some(layout);
+        }
+        if let Some(variant) = env.var("VOXTYPE_EITYPE_XKB_VARIANT") {
+            self.eitype_xkb_variant = Some(variant);
+        }
+        if let Some(val) = env.var("VOXTYPE_RESTORE_CLIPBOARD") {
+            self.restore_clipboard = crate::config::load::parse_bool_env(&val);
+        }
+        if let Some(val) = env.var("VOXTYPE_RESTORE_CLIPBOARD_DELAY_MS") {
+            if let Ok(ms) = val.parse::<u32>() {
+                self.restore_clipboard_delay_ms = ms;
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::config::Config;
+
+    /// `--file-mode` parses through `FromStr` and lists `VARIANTS` in its
+    /// error, so this pins both the accepted spellings and the message text.
+    #[test]
+    fn file_mode_parses_case_insensitively_and_lists_its_variants() {
+        use strum::VariantNames;
+        assert_eq!("overwrite".parse::<FileMode>(), Ok(FileMode::Overwrite));
+        assert_eq!("APPEND".parse::<FileMode>(), Ok(FileMode::Append));
+        assert!("bogus".parse::<FileMode>().is_err());
+        assert_eq!(FileMode::VARIANTS.join(", "), "overwrite, append");
+    }
 
     #[test]
     fn streaming_preview_file_resolves_auto_paths_and_off() {
@@ -650,6 +754,117 @@ mod tests {
         let cfg: Config =
             toml::from_str("[output.post_process]\ncommand = \"cat\"\ntrim = false\n").unwrap();
         assert_eq!(cfg.output.active_post_process().unwrap().command, "cat");
+    }
+
+    #[test]
+    fn test_parse_auto_submit_apps() {
+        let toml_str = r#"
+            [output]
+            mode = "type"
+
+            [output.auto_submit_apps]
+            Slack = true
+            kitty = false
+        "#;
+
+        let config: Config = toml::from_str(toml_str).unwrap();
+        assert_eq!(config.output.auto_submit_apps.len(), 2);
+        assert!(config.output.auto_submit_apps["Slack"]);
+        assert!(!config.output.auto_submit_apps["kitty"]);
+    }
+
+    #[test]
+    fn test_auto_submit_apps_defaults_empty() {
+        let config: Config = toml::from_str(
+            r#"
+            [output]
+            mode = "type"
+        "#,
+        )
+        .unwrap();
+        assert!(config.output.auto_submit_apps.is_empty());
+    }
+
+    #[test]
+    fn test_resolve_auto_submit_apps_no_match() {
+        let cfg = OutputConfig {
+            auto_submit_apps: HashMap::from([("Slack".to_string(), true)]),
+            ..OutputConfig::default()
+        };
+        assert_eq!(cfg.resolve_auto_submit_apps("kitty", "zsh"), None);
+    }
+
+    #[test]
+    fn test_resolve_auto_submit_apps_class_match() {
+        let cfg = OutputConfig {
+            auto_submit_apps: HashMap::from([
+                ("Slack".to_string(), true),
+                ("kitty".to_string(), false),
+            ]),
+            ..OutputConfig::default()
+        };
+        assert_eq!(cfg.resolve_auto_submit_apps("Slack", "channel"), Some(true));
+        assert_eq!(cfg.resolve_auto_submit_apps("kitty", "zsh"), Some(false));
+    }
+
+    #[test]
+    fn test_resolve_auto_submit_apps_case_insensitive() {
+        let cfg = OutputConfig {
+            auto_submit_apps: HashMap::from([("slack".to_string(), true)]),
+            ..OutputConfig::default()
+        };
+        assert_eq!(cfg.resolve_auto_submit_apps("SLACK", ""), Some(true));
+    }
+
+    #[test]
+    fn test_resolve_auto_submit_apps_title_match() {
+        let cfg = OutputConfig {
+            auto_submit_apps: HashMap::from([("todo.md".to_string(), false)]),
+            ..OutputConfig::default()
+        };
+        assert_eq!(
+            cfg.resolve_auto_submit_apps("kitty", "TODO.md - nvim"),
+            Some(false)
+        );
+    }
+
+    #[test]
+    fn test_resolve_auto_submit_apps_longest_pattern_wins() {
+        let cfg = OutputConfig {
+            auto_submit_apps: HashMap::from([
+                ("kitty".to_string(), false),
+                ("config.toml".to_string(), true),
+            ]),
+            ..OutputConfig::default()
+        };
+        assert_eq!(
+            cfg.resolve_auto_submit_apps("kitty", "config.toml - nvim"),
+            Some(true)
+        );
+        assert_eq!(cfg.resolve_auto_submit_apps("kitty", "zsh"), Some(false));
+    }
+
+    #[test]
+    fn test_resolve_auto_submit_apps_tie_break_is_deterministic() {
+        let cfg = OutputConfig {
+            auto_submit_apps: HashMap::from([
+                ("discord".to_string(), true),
+                ("firefox".to_string(), false),
+            ]),
+            ..OutputConfig::default()
+        };
+        assert_eq!(
+            cfg.resolve_auto_submit_apps("firefox", "Discord | #general"),
+            Some(false)
+        );
+
+        let cfg = OutputConfig {
+            auto_submit_apps: HashMap::from([("ab".to_string(), true), ("ac".to_string(), false)]),
+            ..OutputConfig::default()
+        };
+        for _ in 0..20 {
+            assert_eq!(cfg.resolve_auto_submit_apps("abac", ""), Some(true));
+        }
     }
 
     #[test]
@@ -954,199 +1169,6 @@ mod tests {
         let driver_order = config.output.driver_order.unwrap();
         assert_eq!(driver_order.len(), 1);
         assert_eq!(driver_order[0], OutputDriver::Ydotool);
-    }
-
-    #[test]
-    fn test_default_language_to_layout_common_cases() {
-        let map = default_language_to_layout();
-        // English maps to "us", the XKB convention.
-        assert_eq!(map.get("en"), Some(&"us".to_string()));
-        // Russian, German, French, Spanish are direct passthroughs.
-        assert_eq!(map.get("ru"), Some(&"ru".to_string()));
-        assert_eq!(map.get("de"), Some(&"de".to_string()));
-        assert_eq!(map.get("fr"), Some(&"fr".to_string()));
-        assert_eq!(map.get("es"), Some(&"es".to_string()));
-        // Greek uses "gr", not "el".
-        assert_eq!(map.get("el"), Some(&"gr".to_string()));
-        // Japanese / Korean map to common XKB names.
-        assert_eq!(map.get("ja"), Some(&"jp".to_string()));
-        assert_eq!(map.get("ko"), Some(&"kr".to_string()));
-    }
-
-    #[test]
-    fn test_output_config_default_includes_language_layout_map() {
-        let cfg = Config::default();
-        assert!(!cfg.output.language_to_layout.is_empty());
-        assert_eq!(
-            cfg.output.language_to_layout.get("en"),
-            Some(&"us".to_string())
-        );
-        assert!(cfg.output.language_to_variant.is_empty());
-        // New eitype layout fields are unset by default; the layout is
-        // inferred from the detected language only when both fields are
-        // empty (see daemon::handle_transcription_result).
-        assert!(cfg.output.eitype_xkb_layout.is_none());
-        assert!(cfg.output.eitype_xkb_variant.is_none());
-    }
-
-    #[test]
-    fn test_parse_eitype_layout_from_toml() {
-        let toml_str = r#"
-            [hotkey]
-            key = "PAUSE"
-
-            [audio]
-            device = "default"
-            sample_rate = 16000
-            max_duration_secs = 60
-
-            [whisper]
-            model = "base.en"
-            language = "en"
-
-            [output]
-            mode = "type"
-            eitype_xkb_layout = "ru"
-            eitype_xkb_variant = "phonetic"
-        "#;
-        let config: Config = toml::from_str(toml_str).unwrap();
-        assert_eq!(config.output.eitype_xkb_layout, Some("ru".to_string()));
-        assert_eq!(
-            config.output.eitype_xkb_variant,
-            Some("phonetic".to_string())
-        );
-    }
-
-    #[test]
-    fn test_parse_language_to_layout_override() {
-        // User can override individual mappings (e.g. Brazilian Portuguese
-        // typically needs the `br` layout, not `pt`). Providing the field
-        // replaces the built-in defaults; users are expected to copy
-        // entries they want to keep (documented in CONFIGURATION.md).
-        let toml_str = r#"
-            [hotkey]
-            key = "PAUSE"
-
-            [audio]
-            device = "default"
-            sample_rate = 16000
-            max_duration_secs = 60
-
-            [whisper]
-            model = "base.en"
-            language = "en"
-
-            [output]
-            mode = "type"
-
-            [output.language_to_layout]
-            pt = "br"
-            en = "dvorak"
-        "#;
-        let config: Config = toml::from_str(toml_str).unwrap();
-        assert_eq!(
-            config.output.language_to_layout.get("pt"),
-            Some(&"br".to_string())
-        );
-        assert_eq!(
-            config.output.language_to_layout.get("en"),
-            Some(&"dvorak".to_string())
-        );
-    }
-
-    #[test]
-    fn test_parse_language_to_variant() {
-        let toml_str = r#"
-            [hotkey]
-            key = "PAUSE"
-
-            [audio]
-            device = "default"
-            sample_rate = 16000
-            max_duration_secs = 60
-
-            [whisper]
-            model = "base.en"
-            language = ["en", "ru"]
-
-            [output]
-            mode = "type"
-
-            [output.language_to_layout]
-            en = "us"
-            ru = "ru"
-
-            [output.language_to_variant]
-            ru = "phonetic"
-        "#;
-        let config: Config = toml::from_str(toml_str).unwrap();
-        assert_eq!(
-            config.output.language_to_variant.get("ru"),
-            Some(&"phonetic".to_string())
-        );
-        assert!(!config.output.language_to_variant.contains_key("en"));
-    }
-
-    #[test]
-    fn test_apply_language_xkb_hint_applies_layout_and_variant() {
-        let mut output = Config::default().output;
-        output
-            .language_to_variant
-            .insert("ru".to_string(), "phonetic".to_string());
-
-        let applied = output.apply_language_xkb_hint("ru");
-
-        assert_eq!(applied.layout, Some("ru".to_string()));
-        assert_eq!(applied.variant, Some("phonetic".to_string()));
-        assert!(applied.eitype_layout_applied);
-        assert!(applied.dotool_layout_applied);
-        assert!(applied.eitype_variant_applied);
-        assert!(applied.dotool_variant_applied);
-        assert_eq!(output.eitype_xkb_layout, Some("ru".to_string()));
-        assert_eq!(output.dotool_xkb_layout, Some("ru".to_string()));
-        assert_eq!(output.eitype_xkb_variant, Some("phonetic".to_string()));
-        assert_eq!(output.dotool_xkb_variant, Some("phonetic".to_string()));
-    }
-
-    #[test]
-    fn test_apply_language_xkb_hint_does_not_leak_variant_between_languages() {
-        let mut output = Config::default().output;
-        output
-            .language_to_variant
-            .insert("ru".to_string(), "phonetic".to_string());
-
-        let applied = output.apply_language_xkb_hint("en");
-
-        assert_eq!(applied.layout, Some("us".to_string()));
-        assert_eq!(applied.variant, None);
-        assert_eq!(output.eitype_xkb_layout, Some("us".to_string()));
-        assert_eq!(output.dotool_xkb_layout, Some("us".to_string()));
-        assert_eq!(output.eitype_xkb_variant, None);
-        assert_eq!(output.dotool_xkb_variant, None);
-    }
-
-    #[test]
-    fn test_apply_language_xkb_hint_preserves_explicit_variant() {
-        let mut output = Config::default().output;
-        output.eitype_xkb_variant = Some("explicit-eitype".to_string());
-        output.dotool_xkb_variant = Some("explicit-dotool".to_string());
-        output
-            .language_to_variant
-            .insert("ru".to_string(), "phonetic".to_string());
-
-        let applied = output.apply_language_xkb_hint("ru");
-
-        assert_eq!(applied.variant, Some("phonetic".to_string()));
-        assert!(!applied.eitype_variant_applied);
-        assert!(!applied.dotool_variant_applied);
-        assert_eq!(
-            output.eitype_xkb_variant,
-            Some("explicit-eitype".to_string())
-        );
-        assert_eq!(
-            output.dotool_xkb_variant,
-            Some("explicit-dotool".to_string())
-        );
     }
 
     #[test]

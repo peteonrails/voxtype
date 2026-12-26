@@ -17,17 +17,36 @@ use std::path::{Path, PathBuf};
 pub use energy::EnergyVad;
 pub use whisper_vad::WhisperVad;
 
-/// Result of voice activity detection
 #[derive(Debug, Clone)]
 pub struct VadResult {
-    /// Whether speech was detected in the audio
     pub has_speech: bool,
-    /// Estimated duration of speech in seconds
     pub speech_duration_secs: f32,
-    /// Ratio of speech to total audio duration (0.0 - 1.0)
     pub speech_ratio: f32,
-    /// RMS energy level of the audio (for debugging)
     pub rms_energy: f32,
+    pub last_speech_end_secs: Option<f32>,
+}
+
+const VAD_SAMPLE_RATE: usize = 16_000;
+const TRAILING_SILENCE_MARGIN_SECS: f32 = 0.25;
+
+pub fn trim_trailing_silence(samples: &mut Vec<f32>, result: &VadResult) -> bool {
+    if !result.has_speech {
+        return false;
+    }
+    let Some(end_secs) = result.last_speech_end_secs else {
+        return false;
+    };
+    if !end_secs.is_finite() || end_secs <= 0.0 {
+        return false;
+    }
+    let keep_samples =
+        ((end_secs + TRAILING_SILENCE_MARGIN_SECS) * VAD_SAMPLE_RATE as f32).ceil() as usize;
+    if keep_samples < samples.len() {
+        samples.truncate(keep_samples);
+        true
+    } else {
+        false
+    }
 }
 
 /// Trait for voice activity detection implementations
@@ -211,10 +230,80 @@ mod tests {
             speech_duration_secs: 0.0,
             speech_ratio: 0.0,
             rms_energy: 0.0,
+            last_speech_end_secs: None,
         };
         assert!(!result.has_speech);
         assert_eq!(result.speech_duration_secs, 0.0);
         assert_eq!(result.speech_ratio, 0.0);
+        assert_eq!(result.last_speech_end_secs, None);
+    }
+
+    #[test]
+    fn trim_trailing_silence_truncates_past_last_speech_plus_margin() {
+        let mut samples = vec![0.0_f32; 30 * VAD_SAMPLE_RATE + 4_800]; // 30.3s
+        let result = VadResult {
+            has_speech: true,
+            speech_duration_secs: 25.0,
+            speech_ratio: 0.82,
+            rms_energy: 0.0,
+            last_speech_end_secs: Some(29.28),
+        };
+        assert!(trim_trailing_silence(&mut samples, &result));
+        let expected =
+            ((29.28 + TRAILING_SILENCE_MARGIN_SECS) * VAD_SAMPLE_RATE as f32).ceil() as usize;
+        assert_eq!(samples.len(), expected);
+        assert!(samples.len() < 30 * VAD_SAMPLE_RATE);
+    }
+
+    #[test]
+    fn trim_trailing_silence_leaves_speech_near_end_unchanged() {
+        let orig_len = 10 * VAD_SAMPLE_RATE;
+        let mut samples = vec![0.1_f32; orig_len];
+        let result = VadResult {
+            has_speech: true,
+            speech_duration_secs: 9.8,
+            speech_ratio: 0.98,
+            rms_energy: 0.1,
+            last_speech_end_secs: Some(9.9),
+        };
+        assert!(!trim_trailing_silence(&mut samples, &result));
+        assert_eq!(samples.len(), orig_len);
+    }
+
+    #[test]
+    fn trim_trailing_silence_leaves_no_speech_or_missing_end_unchanged() {
+        let orig_len = 5 * VAD_SAMPLE_RATE;
+        let mut samples = vec![0.0_f32; orig_len];
+
+        let no_end = VadResult {
+            has_speech: true,
+            speech_duration_secs: 2.0,
+            speech_ratio: 0.4,
+            rms_energy: 0.05,
+            last_speech_end_secs: None,
+        };
+        assert!(!trim_trailing_silence(&mut samples, &no_end));
+        assert_eq!(samples.len(), orig_len);
+
+        let no_speech = VadResult {
+            has_speech: false,
+            speech_duration_secs: 0.0,
+            speech_ratio: 0.0,
+            rms_energy: 0.0,
+            last_speech_end_secs: Some(1.0),
+        };
+        assert!(!trim_trailing_silence(&mut samples, &no_speech));
+        assert_eq!(samples.len(), orig_len);
+
+        let bad_end = VadResult {
+            has_speech: true,
+            speech_duration_secs: 2.0,
+            speech_ratio: 0.4,
+            rms_energy: 0.05,
+            last_speech_end_secs: Some(f32::NAN),
+        };
+        assert!(!trim_trailing_silence(&mut samples, &bad_end));
+        assert_eq!(samples.len(), orig_len);
     }
 
     #[test]

@@ -27,6 +27,42 @@ fn short_tempdir() -> tempfile::TempDir {
         .unwrap()
 }
 
+/// An isolated copy (or hard link) of the `voxtype` binary in a private
+/// directory with no sibling `voxtype-osd-*` binaries.
+///
+/// `SystemProbe::find_voxtype_binary` checks `current_exe()`'s directory and
+/// its parent before falling back to `$PATH`. When `cargo test` builds all
+/// binaries together, `CARGO_BIN_EXE_voxtype` sits in `target/debug/` next to
+/// the real `voxtype-osd-*` binaries, which would otherwise shadow the test's
+/// stand-in frontends on `$PATH` (#1272).
+struct IsolatedExe {
+    _dir: tempfile::TempDir,
+    path: PathBuf,
+}
+
+impl IsolatedExe {
+    fn new() -> Self {
+        let base = option_env!("CARGO_TARGET_TMPDIR")
+            .map(PathBuf::from)
+            .filter(|p| p.is_dir())
+            .unwrap_or_else(std::env::temp_dir);
+        let dir = tempfile::Builder::new()
+            .prefix("vxp-exe")
+            .tempdir_in(base)
+            .unwrap();
+        // Nest one level so both ancestors checked by `packaged_binary`
+        // (`dir/bin` and `dir`) stay inside this empty temp directory.
+        let bin_dir = dir.path().join("bin");
+        std::fs::create_dir_all(&bin_dir).unwrap();
+        let path = bin_dir.join("voxtype");
+        let src = Path::new(env!("CARGO_BIN_EXE_voxtype"));
+        if std::fs::hard_link(src, &path).is_err() {
+            std::fs::copy(src, &path).unwrap();
+        }
+        Self { _dir: dir, path }
+    }
+}
+
 /// A PATH holding only `bin_dir`, with the few tools the stand-in frontends
 /// use linked into it. Never the system directories: a host with Voxtype
 /// installed has real OSD frontends in /usr/bin, and a test must only ever
@@ -124,8 +160,9 @@ fn preview_runs_hermetically_and_cleans_up() {
     .unwrap();
     std::fs::set_permissions(&frontend, std::fs::Permissions::from_mode(0o755)).unwrap();
 
+    let exe = IsolatedExe::new();
     let path = sandbox_path(&bin_dir);
-    let mut child = Command::new(env!("CARGO_BIN_EXE_voxtype"))
+    let mut child = Command::new(&exe.path)
         .args([
             "osd",
             "preview",
@@ -290,7 +327,8 @@ fn preview_names_the_missing_frontend_instead_of_substituting_one() {
     )
     .unwrap();
 
-    let output = Command::new(env!("CARGO_BIN_EXE_voxtype"))
+    let exe = IsolatedExe::new();
+    let output = Command::new(&exe.path)
         .args(["osd", "preview", "--frontend", "gtk4", "--duration", "5"])
         .env_clear()
         .env("PATH", sandbox_path(&bin_dir))
@@ -310,13 +348,14 @@ fn preview_names_the_missing_frontend_instead_of_substituting_one() {
 
 #[test]
 fn preview_rejects_bad_values_before_starting_anything() {
+    let exe = IsolatedExe::new();
     for (flag, value) in [
         ("--layout", "round"),
         ("--position", "middle"),
         ("--palette", "neon"),
         ("--frontend", "x11"),
     ] {
-        let output = Command::new(env!("CARGO_BIN_EXE_voxtype"))
+        let output = Command::new(&exe.path)
             .args(["osd", "preview", flag, value])
             .env_clear()
             .env("PATH", "/nonexistent")
@@ -327,7 +366,7 @@ fn preview_rejects_bad_values_before_starting_anything() {
         assert!(stderr.contains("possible values"), "{flag}: {stderr}");
     }
 
-    let output = Command::new(env!("CARGO_BIN_EXE_voxtype"))
+    let output = Command::new(&exe.path)
         .args(["osd", "preview", "--opacity", "1.5", "--duration", "1"])
         .env_clear()
         .env("PATH", "/nonexistent")
@@ -341,6 +380,7 @@ fn preview_rejects_bad_values_before_starting_anything() {
 /// frontend that records its PID and then sleeps.
 struct Sandbox {
     root: tempfile::TempDir,
+    exe: IsolatedExe,
 }
 
 impl Sandbox {
@@ -364,7 +404,10 @@ impl Sandbox {
         )
         .unwrap();
         std::fs::set_permissions(&frontend, std::fs::Permissions::from_mode(0o755)).unwrap();
-        Self { root }
+        Self {
+            root,
+            exe: IsolatedExe::new(),
+        }
     }
 
     fn path(&self, rel: &str) -> PathBuf {
@@ -372,7 +415,7 @@ impl Sandbox {
     }
 
     fn command(&self, args: &[&str]) -> Command {
-        let mut cmd = Command::new(env!("CARGO_BIN_EXE_voxtype"));
+        let mut cmd = Command::new(&self.exe.path);
         cmd.args(args)
             .env_clear()
             .env("PATH", sandbox_path(&self.path("bin")))
