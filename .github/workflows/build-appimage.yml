@@ -47,7 +47,7 @@ jobs:
       (github.event.workflow_run.conclusion == 'success' &&
        startsWith(github.event.workflow_run.head_branch, 'v'))
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Resolve version and tag
         id: version
@@ -161,7 +161,7 @@ jobs:
           echo "Uploaded: ${files[*]}"
 
       - name: Upload build artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: voxtype-${{ steps.version.outputs.version }}-appimages
           path: releases/${{ steps.version.outputs.version }}/*.AppImage*
