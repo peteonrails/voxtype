@@ -843,6 +843,18 @@ const HANDY_PENDING_GGUF_MODELS: &[PendingGgufModelInfo] = &[
         languages: &["auto", "ru"],
     },
     PendingGgufModelInfo {
+        name: "gigaam-v4-e2e-rnnt-Q8_0.gguf",
+        arch: "gigaam",
+        origin_repo: "handy-computer/gigaam-v4-e2e-rnnt-gguf",
+        origin_revision: "442d9ac7b0e71f6db48ad8021600a51bf48509c8",
+        size: 255_076_352,
+        sha256: "debd6179b9948beba5c60c0944285e577f732610dd50dee1233884e4b46e3e29",
+        r2_dir: Some("gigaam-v4-e2e-rnnt-q8_0-442d9ac7b0e71f6db48ad8021600a51bf48509c8"),
+        runnable: true,
+        license_gated: false,
+        languages: &["auto", "ru", "en"],
+    },
+    PendingGgufModelInfo {
         name: "nemotron-3.5-asr-streaming-0.6b-Q8_0.gguf",
         arch: "parakeet",
         origin_repo: "handy-computer/nemotron-3.5-asr-streaming-0.6b-gguf",
@@ -930,6 +942,28 @@ static COHERE_GGUF_MODELS: &[GgufModelInfo] = &[
         sha256: "931916663432fd895423a4291a8400221802b288967ca2d435fc5e3141c9e71e",
         license: "Apache-2.0",
         description: "Q8_0, larger reference quantization",
+        decoder: GgufDecoder::Transformer,
+    },
+    GgufModelInfo {
+        engine: "cohere",
+        name: "cohere-transcribe-2.0-nano-Q8_0.gguf",
+        r2_dir: "cohere-transcribe-2.0-nano-q8_0-gguf",
+        upstream_url: None,
+        size: 527_797_280,
+        sha256: "2afb16bce03e75f2c25aefc3dbc0eaba8734a98a6ddb3bba50147d6b6fcbcd89",
+        license: "Apache-2.0",
+        description: "Transcribe 2.0 Nano Q8_0, compact multilingual model",
+        decoder: GgufDecoder::Transformer,
+    },
+    GgufModelInfo {
+        engine: "cohere",
+        name: "cohere-transcribe-2.0-Q8_0.gguf",
+        r2_dir: "cohere-transcribe-2.0-q8_0-gguf",
+        upstream_url: None,
+        size: 2_352_361_856,
+        sha256: "5541edf296d1c2eac72aa299d653ad750dc1161c8986e1a3df560c3f1507d9ca",
+        license: "Apache-2.0",
+        description: "Transcribe 2.0 Q8_0, full 2B multilingual model",
         decoder: GgufDecoder::Transformer,
     },
 ];
@@ -1044,6 +1078,17 @@ static HANDY_GGUF_MODELS: &[GgufModelInfo] = &[
         sha256: "78d63b47723b7f8d78c6113a6ef983b5a86e2a86f6c273e1f5cb6967b1c4467a",
         license: "MIT",
         description: "GigaAM v3 Q8, Russian only",
+        decoder: GgufDecoder::Rnnt,
+    },
+    GgufModelInfo {
+        engine: "gguf",
+        name: "gigaam-v4-e2e-rnnt-Q8_0.gguf",
+        r2_dir: "gigaam-v4-e2e-rnnt-q8_0-442d9ac7b0e71f6db48ad8021600a51bf48509c8",
+        upstream_url: None,
+        size: 255_076_352,
+        sha256: "debd6179b9948beba5c60c0944285e577f732610dd50dee1233884e4b46e3e29",
+        license: "MIT",
+        description: "GigaAM v4 Q8, Russian and English",
         decoder: GgufDecoder::Rnnt,
     },
     GgufModelInfo {
@@ -7000,7 +7045,7 @@ on_demand_loading = false
     #[test]
     fn handy_conversions_keep_publication_and_license_readiness_explicit() {
         let models = handy_pending_gguf_models();
-        assert_eq!(models.len(), 7);
+        assert_eq!(models.len(), 8);
         assert_eq!(
             models.iter().map(|model| model.arch).collect::<Vec<_>>(),
             [
@@ -7010,10 +7055,11 @@ on_demand_loading = false
                 "sensevoice",
                 "moonshine_streaming",
                 "gigaam",
+                "gigaam",
                 "parakeet",
             ]
         );
-        assert_eq!(models.iter().filter(|model| model.runnable).count(), 7);
+        assert_eq!(models.iter().filter(|model| model.runnable).count(), 8);
         assert!(models
             .iter()
             .filter(|model| model.runnable)
@@ -7022,12 +7068,13 @@ on_demand_loading = false
             .iter()
             .filter(|model| model.license_gated)
             .all(|model| !model.runnable && model.r2_dir.is_none()));
-        assert_eq!(handy_gguf_models().len(), 7);
+        assert_eq!(handy_gguf_models().len(), 8);
         let expected_urls = [
             "https://models.voxtype.io/gguf/qwen3-asr-0.6b-q8_0-7e7c69a577fa2725dfedbe34b5e999336e30a19b/Qwen3-ASR-0.6B-Q8_0.gguf",
             "https://models.voxtype.io/gguf/qwen3-asr-1.7b-q8_0-0e0a596e3959c3f3f2ab7d443a5b6f0f4a4bba6f/Qwen3-ASR-1.7B-Q8_0.gguf",
             "https://models.voxtype.io/gguf/moonshine-streaming-small-q8_0-e53f28b0cb90308390c852068b950a1aadd238b0/moonshine-streaming-small-Q8_0.gguf",
             "https://models.voxtype.io/gguf/gigaam-v3-e2e-rnnt-q8_0-3efd5b39882ceadca5570a8fb9fa1a2c801d6d6d/gigaam-v3-e2e-rnnt-Q8_0.gguf",
+            "https://models.voxtype.io/gguf/gigaam-v4-e2e-rnnt-q8_0-442d9ac7b0e71f6db48ad8021600a51bf48509c8/gigaam-v4-e2e-rnnt-Q8_0.gguf",
             "https://models.voxtype.io/gguf/nemotron-3.5-asr-streaming-0.6b-q8_0-53ce288f69326b415aeef030cfcb02a08a8096dd/nemotron-3.5-asr-streaming-0.6b-Q8_0.gguf",
             "https://models.voxtype.io/gguf/moonshine-base-ja-q8_0-1674f5f93b7655000951d25d496dcfac947b3968/moonshine-base-ja-Q8_0.gguf",
             "https://models.voxtype.io/gguf/sensevoicesmall-q8_0-ff8f085a8fa2e5ccae0e849ef19ebc6dc18e608b/SenseVoiceSmall-Q8_0.gguf",
@@ -7129,11 +7176,11 @@ on_demand_loading = false
 --- Parakeet (NVIDIA FastConformer, English) ---
 
   This binary runs Parakeet as GGUF. Pick one of these, also listed under Parakeet GGUF below:
-    [13] parakeet-tdt-0.6b-v3-F16.gguf
-    [14] parakeet-tdt-0.6b-v3-Q8_0.gguf
-    [15] parakeet-ultra-F16.gguf
-    [16] parakeet-ultra-Q8_0.gguf
-    [17] parakeet-ultra-Q4_K_M.gguf
+    [15] parakeet-tdt-0.6b-v3-F16.gguf
+    [16] parakeet-tdt-0.6b-v3-Q8_0.gguf
+    [17] parakeet-ultra-F16.gguf
+    [18] parakeet-ultra-Q8_0.gguf
+    [19] parakeet-ultra-Q4_K_M.gguf
   (ONNX Parakeet models: {fix})
 
 --- Moonshine (Moonshine AI, encoder-decoder ASR) ---

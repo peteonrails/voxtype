@@ -36,11 +36,11 @@ let
       "openvino-genai-0.11.0" = "sha256-nQWeHNdLlRk+owh3B6VpArAG2dr66HeBI2RHfDhyvvU=";
       "openvino-genai-sys-0.11.0" = "sha256-nQWeHNdLlRk+owh3B6VpArAG2dr66HeBI2RHfDhyvvU=";
       "openvino-sys-0.11.0" = "sha256-nQWeHNdLlRk+owh3B6VpArAG2dr66HeBI2RHfDhyvvU=";
-      "voxasr-0.1.0" = "sha256-uPI+LQZ7mVHlUn6AZYM8/qMPkCAYodAVw5VfUSASOlM=";
-      "voxasr-arm-0.1.0" = "sha256-uPI+LQZ7mVHlUn6AZYM8/qMPkCAYodAVw5VfUSASOlM=";
-      "voxasr-core-0.1.0" = "sha256-uPI+LQZ7mVHlUn6AZYM8/qMPkCAYodAVw5VfUSASOlM=";
-      "voxasr-vk-0.1.0" = "sha256-uPI+LQZ7mVHlUn6AZYM8/qMPkCAYodAVw5VfUSASOlM=";
-      "voxasr-x86-0.1.0" = "sha256-uPI+LQZ7mVHlUn6AZYM8/qMPkCAYodAVw5VfUSASOlM=";
+      "voxasr-0.1.0" = "sha256-JwS9pJEi6fq9zchgEQ14mfOSyQ/+pc/VRLH4Za8xXRQ=";
+      "voxasr-arm-0.1.0" = "sha256-JwS9pJEi6fq9zchgEQ14mfOSyQ/+pc/VRLH4Za8xXRQ=";
+      "voxasr-core-0.1.0" = "sha256-JwS9pJEi6fq9zchgEQ14mfOSyQ/+pc/VRLH4Za8xXRQ=";
+      "voxasr-vk-0.1.0" = "sha256-JwS9pJEi6fq9zchgEQ14mfOSyQ/+pc/VRLH4Za8xXRQ=";
+      "voxasr-x86-0.1.0" = "sha256-JwS9pJEi6fq9zchgEQ14mfOSyQ/+pc/VRLH4Za8xXRQ=";
     };
   };
 
