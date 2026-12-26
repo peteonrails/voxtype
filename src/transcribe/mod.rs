@@ -315,22 +315,121 @@ pub fn create_engine_transcriber(config: &Config) -> Result<Box<dyn Transcriber>
                     .to_string(),
             ))
         }
-        TranscriptionEngine::Moonshine => Err(TranscribeError::InitFailed(
-            "Moonshine is not yet ported to the native voxasr engine in 2.0 alpha".to_string(),
-        )),
-        TranscriptionEngine::SenseVoice => Err(TranscribeError::InitFailed(
-            "SenseVoice ONNX was removed in 2.0; use the SenseVoice GGUF model under [gguf]"
-                .to_string(),
-        )),
-        TranscriptionEngine::Paraformer => Err(TranscribeError::InitFailed(
-            "Paraformer is not yet ported to the native voxasr engine in 2.0 alpha".to_string(),
-        )),
-        TranscriptionEngine::Dolphin => Err(TranscribeError::InitFailed(
-            "Dolphin is not yet ported to the native voxasr engine in 2.0 alpha".to_string(),
-        )),
-        TranscriptionEngine::Omnilingual => Err(TranscribeError::InitFailed(
-            "Omnilingual is not yet ported to the native voxasr engine in 2.0 alpha".to_string(),
-        )),
+        TranscriptionEngine::Moonshine => {
+            let cfg = config.moonshine.as_ref().ok_or_else(|| {
+                TranscribeError::InitFailed(
+                    "Moonshine engine selected but [moonshine] config section is missing"
+                        .to_string(),
+                )
+            })?;
+            if is_gguf_model(&cfg.model) {
+                let gguf_cfg = crate::config::GgufConfig {
+                    model: cfg.model.clone(),
+                    threads: cfg.threads,
+                    ..Default::default()
+                };
+                return Ok(Box::new(native::NativeTranscriber::gguf(
+                    &gguf_cfg,
+                    &config.inference,
+                )?));
+            }
+            Err(TranscribeError::InitFailed(
+                "Moonshine ONNX models were removed in 2.0; switch to a Moonshine GGUF model"
+                    .to_string(),
+            ))
+        }
+        TranscriptionEngine::SenseVoice => {
+            let cfg = config.sensevoice.as_ref().ok_or_else(|| {
+                TranscribeError::InitFailed(
+                    "SenseVoice engine selected but [sensevoice] config section is missing"
+                        .to_string(),
+                )
+            })?;
+            if is_gguf_model(&cfg.model) {
+                let gguf_cfg = crate::config::GgufConfig {
+                    model: cfg.model.clone(),
+                    language: cfg.language.clone(),
+                    threads: cfg.threads,
+                    ..Default::default()
+                };
+                return Ok(Box::new(native::NativeTranscriber::gguf(
+                    &gguf_cfg,
+                    &config.inference,
+                )?));
+            }
+            Err(TranscribeError::InitFailed(
+                "SenseVoice ONNX models were removed in 2.0; switch to a SenseVoice GGUF model"
+                    .to_string(),
+            ))
+        }
+        TranscriptionEngine::Paraformer => {
+            let cfg = config.paraformer.as_ref().ok_or_else(|| {
+                TranscribeError::InitFailed(
+                    "Paraformer engine selected but [paraformer] config section is missing"
+                        .to_string(),
+                )
+            })?;
+            if is_gguf_model(&cfg.model) {
+                let gguf_cfg = crate::config::GgufConfig {
+                    model: cfg.model.clone(),
+                    threads: cfg.threads,
+                    ..Default::default()
+                };
+                return Ok(Box::new(native::NativeTranscriber::gguf(
+                    &gguf_cfg,
+                    &config.inference,
+                )?));
+            }
+            Err(TranscribeError::InitFailed(
+                "Paraformer ONNX models were removed in 2.0; switch to a Paraformer GGUF model"
+                    .to_string(),
+            ))
+        }
+        TranscriptionEngine::Dolphin => {
+            let cfg = config.dolphin.as_ref().ok_or_else(|| {
+                TranscribeError::InitFailed(
+                    "Dolphin engine selected but [dolphin] config section is missing".to_string(),
+                )
+            })?;
+            if is_gguf_model(&cfg.model) {
+                let gguf_cfg = crate::config::GgufConfig {
+                    model: cfg.model.clone(),
+                    threads: cfg.threads,
+                    ..Default::default()
+                };
+                return Ok(Box::new(native::NativeTranscriber::gguf(
+                    &gguf_cfg,
+                    &config.inference,
+                )?));
+            }
+            Err(TranscribeError::InitFailed(
+                "Dolphin ONNX models were removed in 2.0; switch to a Dolphin GGUF model"
+                    .to_string(),
+            ))
+        }
+        TranscriptionEngine::Omnilingual => {
+            let cfg = config.omnilingual.as_ref().ok_or_else(|| {
+                TranscribeError::InitFailed(
+                    "Omnilingual engine selected but [omnilingual] config section is missing"
+                        .to_string(),
+                )
+            })?;
+            if is_gguf_model(&cfg.model) {
+                let gguf_cfg = crate::config::GgufConfig {
+                    model: cfg.model.clone(),
+                    threads: cfg.threads,
+                    ..Default::default()
+                };
+                return Ok(Box::new(native::NativeTranscriber::gguf(
+                    &gguf_cfg,
+                    &config.inference,
+                )?));
+            }
+            Err(TranscribeError::InitFailed(
+                "Omnilingual ONNX models were removed in 2.0; switch to an Omnilingual GGUF model"
+                    .to_string(),
+            ))
+        }
         TranscriptionEngine::Cohere => {
             let cfg = config.cohere.as_ref().ok_or_else(|| {
                 TranscribeError::InitFailed(

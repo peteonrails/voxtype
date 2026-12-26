@@ -156,6 +156,7 @@ pub(crate) fn shared_model(
     let (device, pinned) = match &selected {
         Selected::Cpu => ("cpu".to_string(), Choice::Cpu),
         Selected::Vulkan(d) => (format!("vulkan:{}", d.index), Choice::Vulkan(Some(d.index))),
+        Selected::Hexagon(_) => ("hexagon".to_string(), Choice::Hexagon),
     };
     let key = ModelKey {
         path: path.to_string(),
@@ -171,7 +172,7 @@ pub(crate) fn shared_model(
             &format!("vulkan:{} ({})", d.index, d.name),
             "load",
         )),
-        Selected::Cpu => None,
+        Selected::Cpu | Selected::Hexagon(_) => None,
     };
     let model = runtime
         .load(path, &pinned)
@@ -600,6 +601,7 @@ impl Inner {
                 format!("vulkan:{}", d.index),
                 Some(format!("vulkan:{} ({})", d.index, d.name)),
             ),
+            Selected::Hexagon(_) => ("hexagon".to_string(), None),
         };
         let key = ModelKey {
             path: self.path.clone(),
@@ -613,6 +615,7 @@ impl Inner {
                 let pinned = match &selected {
                     Selected::Cpu => Choice::Cpu,
                     Selected::Vulkan(d) => Choice::Vulkan(Some(d.index)),
+                    Selected::Hexagon(_) => Choice::Hexagon,
                 };
                 let _phase = gpu
                     .as_deref()
@@ -1559,11 +1562,14 @@ fn unix_now() -> u64 {
 /// or `None` when a Vulkan GPU was selected.
 fn native_cpu_fallback_reason(choice: &Choice, selected: &Selected) -> Option<String> {
     match selected {
-        Selected::Vulkan(_) => None,
+        Selected::Vulkan(_) | Selected::Hexagon(_) => None,
         Selected::Cpu => Some(match choice {
             Choice::Cpu => "Device selection resolved to CPU (no Vulkan GPU selected)".to_string(),
             Choice::Vulkan(Some(index)) => {
                 format!("GPU device {index} not found: Vulkan backend selected CPU")
+            }
+            Choice::Hexagon => {
+                "Hexagon NPU selected, but backend fell back to CPU".to_string()
             }
             Choice::Auto | Choice::Vulkan(None) => {
                 "No GPU found: the native engine Vulkan backend enumerated no usable GPU"
