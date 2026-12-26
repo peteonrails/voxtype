@@ -958,6 +958,11 @@ impl NativeWhisper {
     /// engine honours every setting voxtype's whisper-rs path does except
     /// these.
     pub fn unsupported(config: &WhisperConfig) -> Option<String> {
+        // The engine falls back to the CPU on its own (after a lost device,
+        // for one), and the gpu_required check reads whisper.cpp's devices.
+        if config.gpu_required {
+            return Some("gpu_required is set".to_string());
+        }
         let path = match super::whisper::resolve_model_path_in(&Config::models_dir(), &config.model)
         {
             Ok(p) => p,
@@ -1526,6 +1531,19 @@ mod tests {
         assert!(NativeWhisper::unsupported(&q5)
             .unwrap()
             .contains("weight type 8"));
+    }
+
+    #[test]
+    fn gpu_required_stays_on_whisper_cpp() {
+        let t = tempfile::tempdir().unwrap();
+        let cfg = WhisperConfig {
+            model: ggml_header(&t, 1),
+            gpu_required: true,
+            ..Default::default()
+        };
+        assert!(NativeWhisper::unsupported(&cfg)
+            .unwrap()
+            .contains("gpu_required"));
     }
 
     #[test]
