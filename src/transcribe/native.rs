@@ -1228,7 +1228,9 @@ impl NativeWhisper {
                 }
                 Ok(())
             }
-            Err(_) => super::whisper::WhisperTranscriber::check_gpu(config),
+            Err(why) => Err(TranscribeError::GpuUnavailable(format!(
+                "native engine: {why}"
+            ))),
         }
     }
 

@@ -269,21 +269,9 @@ pub fn nix_package_for_feature(feature: &'static str) -> Option<&'static str> {
     nix_package(Need::Feature(feature))
 }
 
-/// The flake package this binary was built as, read from its features.
+/// The flake package this binary was built as.
 pub fn running_nix_package() -> &'static str {
-    if cfg!(feature = "parakeet-cuda") {
-        "onnx-cuda"
-    } else if cfg!(feature = "parakeet-migraphx") {
-        "onnx-migraphx"
-    } else if cfg!(feature = "parakeet") {
-        "onnx"
-    } else if cfg!(feature = "gpu-vulkan") {
-        "vulkan"
-    } else if cfg!(feature = "gpu-hipblas") {
-        "rocm"
-    } else {
-        "default"
-    }
+    "vulkan"
 }
 
 /// The flake packages, with what each one runs, for status output.
@@ -363,13 +351,7 @@ fn nix_gpu_target_for(enable: bool, onnx_build: bool, onnx_pick: Variant) -> Var
 
 /// [`nix_gpu_target_for`] on this machine.
 pub fn nix_gpu_target(enable: bool) -> Variant {
-    let onnx_build = cfg!(feature = "parakeet");
-    let pick = if enable && onnx_build {
-        system_onnx_pick()
-    } else {
-        Variant::OnnxAvx2
-    };
-    nix_gpu_target_for(enable, onnx_build, pick)
+    nix_gpu_target_for(enable, false, Variant::OnnxAvx2)
 }
 
 /// The ONNX build for this machine's hardware, as `setup onnx --enable`
