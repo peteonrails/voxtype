@@ -3214,6 +3214,16 @@ fn gtcrn_mirror_file() -> MirroredFile {
     }
 }
 
+/// Command that installs the GTCRN echo-cancellation model by hand, for
+/// when the automatic download failed.
+pub fn gtcrn_download_command() -> String {
+    format!(
+        "curl -fL {} -o {}",
+        gtcrn_mirror_file().url(),
+        Config::models_dir().join(crate::audio::echo_cancel::GTCRN_MODEL_FILE).display()
+    )
+}
+
 /// ECAPA-TDNN speaker embedding model, used by ML diarization.
 const ECAPA_MODEL_FILENAME: &str = "ecapa_tdnn.onnx";
 

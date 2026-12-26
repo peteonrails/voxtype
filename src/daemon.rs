@@ -1589,9 +1589,10 @@ pub struct Daemon {
     meeting_notices_shown: std::collections::HashSet<String>,
     // Whether this meeting's first transcription error was already notified
     meeting_error_notified: bool,
-    // Whether the running meeting's mic goes through GTCRN (restored once
-    // GTCRN is ported to voxasr).
-    #[allow(dead_code)]
+    // GTCRN speech enhancer for mic echo cancellation
+    speech_enhancer: Option<std::sync::Arc<audio::enhance::GtcrnEnhancer>>,
+    // Whether the running meeting's mic goes through GTCRN. The enhancer
+    // stays loaded between meetings; a meeting on the echo canceller skips it.
     meeting_gtcrn: bool,
     // PipeWire's echo canceller, while a meeting on speakers runs
     meeting_echo_canceller: Option<audio::echo_cancel::EchoCanceller>,
@@ -1896,6 +1897,7 @@ impl Daemon {
             meeting_capture_started: None,
             meeting_notices_shown: std::collections::HashSet::new(),
             meeting_error_notified: false,
+            speech_enhancer: None,
             meeting_gtcrn: false,
             meeting_echo_canceller: None,
             meeting_aec_liveness: None,
@@ -6160,10 +6162,47 @@ impl Daemon {
         &mut self,
         path: audio::echo_cancel::EchoPath,
     ) -> (audio::echo_cancel::EchoPath, Option<String>) {
-        // GTCRN is temporarily disabled on the 2.0 alpha baseline until ported
-        // to voxasr.
-        let gtcrn_loaded = false;
-        (path.effective(gtcrn_loaded), None)
+        // Why GTCRN was wanted but is off, once per daemon run: the model
+        // stays missing until the user fetches it.
+        let mut notice: Option<String> = None;
+
+        // Load GTCRN speech enhancer for echo cancellation
+        if self.speech_enhancer.is_none() && path == audio::echo_cancel::EchoPath::Gtcrn {
+            let model_path = Config::models_dir().join(audio::echo_cancel::GTCRN_MODEL_FILE);
+            if model_path.exists() {
+                match audio::enhance::GtcrnEnhancer::load(&model_path) {
+                    Ok(enhancer) => {
+                        self.speech_enhancer = Some(std::sync::Arc::new(enhancer));
+                        tracing::info!(
+                            "GTCRN speech enhancer loaded for meeting echo cancellation"
+                        );
+                    }
+                    Err(e) => {
+                        tracing::warn!("Failed to load GTCRN enhancer, continuing without: {}", e);
+                        notice = Some(format!(
+                            "Echo cancellation is off: the GTCRN model failed to load ({}). \
+                             Delete it and download it again with: {}",
+                            e,
+                            crate::setup::model::gtcrn_download_command()
+                        ));
+                    }
+                }
+            } else {
+                tracing::warn!(
+                    "GTCRN model not found at {:?}, skipping speech enhancement",
+                    model_path
+                );
+                notice = Some(format!(
+                    "Echo cancellation is off: the GTCRN model is missing. Download it \
+                     with: {} (or set [meeting.audio] echo_cancel = \"disabled\")",
+                    crate::setup::model::gtcrn_download_command()
+                ));
+            }
+        }
+        let notice = notice.filter(|n| self.meeting_notices_shown.insert(n.clone()));
+
+        let gtcrn_loaded = self.speech_enhancer.is_some();
+        (path.effective(gtcrn_loaded), notice)
     }
 
     /// A track of the meeting has sound but no lines, or got its lines
@@ -6281,10 +6320,17 @@ impl Daemon {
     /// A pair of chunks for the meeting worker, with the mic cleanup the
     /// meeting uses as the pair is cut.
     fn meeting_pair(&self, mic: Vec<f32>, loopback: Vec<f32>) -> MeetingPair {
+        let enhancer = self
+            .speech_enhancer
+            .clone()
+            .filter(|_| self.meeting_gtcrn)
+            .map(|enhancer| -> meeting::worker::Enhancer {
+                Arc::new(move |samples: &[f32]| enhancer.enhance(samples))
+            });
         MeetingPair {
             mic,
             loopback,
-            enhancer: None,
+            enhancer,
         }
     }
 

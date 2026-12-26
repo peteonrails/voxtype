@@ -8,6 +8,7 @@ pub mod diff;
 pub mod disfluency;
 #[cfg(feature = "itn")]
 pub mod itn;
+pub mod punctuation;
 pub mod restarts;
 pub mod sentences;
 pub mod vocabulary;
@@ -20,6 +21,8 @@ use vocabulary::Vocabulary;
 /// Text processor that applies transformations to transcribed text
 pub struct TextProcessor {
     disfluency_tagger: Option<disfluency::DisfluencyTagger>,
+    /// Resident classifier used only for engines with plain CTC output.
+    punctuation_caser: Option<punctuation::PunctuationCaser>,
     /// Whether spoken punctuation is enabled
     spoken_punctuation: bool,
     /// Marks that take no space before them, for the active language
@@ -171,12 +174,6 @@ impl TextProcessor {
         engine_needs_punctuation: bool,
         root: Option<&crate::config::Config>,
     ) -> Self {
-        if config.punctuation_casing && engine_needs_punctuation {
-            tracing::warn!(
-                "Punctuation/casing was requested, but learned punctuation is not yet ported \
-                 to voxasr on the 2.0 alpha baseline; keeping engine output unchanged"
-            );
-        }
 
         // Normalize replacement keys to lowercase for case-insensitive matching
         let replacements = config
@@ -272,6 +269,11 @@ impl TextProcessor {
 
         Self {
             disfluency_tagger,
+            punctuation_caser: load_punctuation_caser(
+                config.punctuation_casing,
+                engine_needs_punctuation,
+                language,
+            ),
             spoken_punctuation: config.spoken_punctuation,
             tight_punctuation: tight_punctuation(language),
             replacements,
@@ -352,6 +354,18 @@ impl TextProcessor {
 
         if self.collapse_restarts {
             result = restarts::collapse_restarts(&result);
+        }
+
+        // Plain CTC engines emit lowercase words without sentence marks. The
+        // model is loaded only for those engines, so native punctuation from
+        // Whisper, Parakeet TDT, Cohere, and remote APIs is never discarded.
+        if let Some(model) = &self.punctuation_caser {
+            match model.restore(&result) {
+                Ok(restored) => result = restored,
+                Err(error) => tracing::warn!(
+                    "Punctuation/casing failed; keeping the engine transcript unchanged: {error}"
+                ),
+            }
         }
 
         // Boundary repair runs after disfluency removal, so a restart that
@@ -558,6 +572,31 @@ impl TextProcessor {
         }
 
         result
+    }
+}
+
+fn load_punctuation_caser(
+    enabled: bool,
+    engine_needs_punctuation: bool,
+    language: Option<&str>,
+) -> Option<punctuation::PunctuationCaser> {
+    if !enabled || !engine_needs_punctuation {
+        return None;
+    }
+    if !punctuation::supports_language(language) {
+        tracing::warn!(
+            language = language.unwrap_or("unknown"),
+            "Punctuation/casing is not available for this language; keeping engine output"
+        );
+        return None;
+    }
+    let model_dir = crate::config::Config::models_dir().join(punctuation::MODEL_DIR);
+    match punctuation::PunctuationCaser::from_dir(&model_dir) {
+        Ok(model) => Some(model),
+        Err(error) => {
+            tracing::warn!("Punctuation/casing disabled: {error}");
+            None
+        }
     }
 }
 

@@ -7,6 +7,7 @@ pub mod cpal_capture;
 pub mod devices;
 pub mod dual_capture;
 pub mod echo_cancel;
+pub mod enhance;
 pub mod feedback;
 pub mod input_guard;
 pub mod levels;

@@ -177,12 +177,13 @@ impl EchoPath {
 }
 
 /// The GTCRN model's file name in the models directory.
-pub const GTCRN_MODEL_FILE: &str = "gtcrn_simple.onnx";
+pub const GTCRN_MODEL_FILE: &str = "gtcrn_simple.gguf";
 
-/// Whether a meeting started now could run GTCRN. Temporarily unavailable on
-/// the 2.0 alpha baseline until GTCRN is ported to `voxasr`.
+/// Whether a meeting started now could run GTCRN: its GGUF model is installed.
 pub fn gtcrn_available() -> bool {
-    false
+    crate::config::Config::models_dir()
+        .join(GTCRN_MODEL_FILE)
+        .exists()
 }
 
 /// The meeting mic, as the canceller would capture it.
