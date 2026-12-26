@@ -8,23 +8,23 @@
 
     <!-- Latest release -->
     <item>
-      <title>Version 0.5.0</title>
-      <sparkle:version>0.5.0</sparkle:version>
-      <sparkle:shortVersionString>0.5.0</sparkle:shortVersionString>
-      <sparkle:minimumSystemVersion>11.0</sparkle:minimumSystemVersion>
-      <pubDate>Mon, 20 Jan 2026 00:00:00 +0000</pubDate>
+      <title>Version 2.0.0</title>
+      <sparkle:version>2.0.0</sparkle:version>
+      <sparkle:shortVersionString>2.0.0</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>13.0</sparkle:minimumSystemVersion>
+      <pubDate>Sat, 26 Dec 2026 00:00:00 +0000</pubDate>
       <description><![CDATA[
-        <h2>Voxtype 0.5.0 - macOS Release</h2>
-        <p>First official macOS release of Voxtype!</p>
+        <h2>Voxtype 2.0.0</h2>
+        <p>Single unified binary backed by voxasr with native GGUF engines and Voxtype Cloud plans.</p>
         <ul>
-          <li>Universal binary (Intel + Apple Silicon)</li>
-          <li>Metal GPU acceleration for fast transcription</li>
-          <li>LaunchAgent for automatic startup</li>
+          <li>Native GGUF inference via voxasr for Whisper, Parakeet, Cohere, Canary-1B-v2, Qwen3-ASR, Voxtral Mini, Kyutai STT, and more</li>
+          <li>Universal binary for Apple Silicon and Intel</li>
+          <li>Zero ONNX Runtime companion libraries</li>
         </ul>
-        <p>For more details, visit <a href="https://voxtype.io/news">voxtype.io/news</a></p>
+        <p>For full release notes, visit <a href="https://voxtype.io/news">voxtype.io/news</a></p>
       ]]></description>
       <enclosure
-        url="https://github.com/peteonrails/voxtype/releases/download/v0.5.0/voxtype-0.5.0-macos-universal.dmg"
+        url="https://github.com/peteonrails/voxtype/releases/download/v2.0.0/voxtype-2.0.0-macos-universal.dmg"
         sparkle:edSignature="PLACEHOLDER_SIGNATURE"
         length="15000000"
         type="application/octet-stream"/>

@@ -189,14 +189,15 @@ config changes; restart it with `systemctl --user restart voxtype` for the
 new engine to take effect.
 
 **Notes:**
-- First selection through `config set engine`, the TUI, or a schema-backed settings client seeds the compiled model default only when no model was saved. Existing explicit ONNX model names/paths and other settings are not migrated. The top-level default engine remains Whisper; this is not a global switch to Cohere.
-- Whisper, Remote Whisper and the cloud engines (Soniox, Deepgram, xAI, AssemblyAI, ElevenLabs) run in every binary. Shared GGUF, Cohere GGUF, and Parakeet GGUF need their GGUF client features and a matching `voxtype-gguf-worker`; `gpu-vulkan` enables all three clients. Their ONNX models and the other ONNX engines require an ONNX-enabled binary (`voxtype-*-onnx-*`).
-- Each ONNX engine reads its own `[<engine>]` section (e.g. `[parakeet]`, `[cohere]`)
-- The cloud engines need their provider's API key; see [Cloud engine API keys](#cloud-engine-api-keys). A missing `[deepgram]`, `[xai]`, `[assemblyai]` or `[elevenlabs]` section runs on its defaults.
-- See [PARAKEET.md](PARAKEET.md) for detailed Parakeet setup instructions
-- See [MOONSHINE.md](MOONSHINE.md) for detailed Moonshine setup instructions
-- See [DEEPGRAM.md](DEEPGRAM.md) for Deepgram credentials, privacy, and request behavior
-- Cohere Transcribe is the largest model voxtype ships (~3 GB int8); use `voxtype setup model` to download it
+- First selection through `config set engine`, the TUI, or a schema-backed settings client seeds the default GGUF model when no model was saved. The top-level default engine remains Whisper.
+- Every local engine (Whisper, Parakeet, Cohere, Moonshine, SenseVoice, Paraformer, Dolphin, Omnilingual, and shared `[gguf]` models like Canary-1B-v2, Qwen3-ASR, Voxtral Mini, Kyutai STT, and GigaAM v3/v4) runs in-process in the single unified 2.0 binary via `voxasr` on native GGUF weights. No ONNX Runtime companion libraries and no `voxtype-gguf-worker` helper process are needed.
+- Cloud engines (Voxtype Cloud, Soniox, Deepgram, xAI, AssemblyAI, ElevenLabs) also ship in the same binary. Run `voxtype cloud plans` to inspect Voxtype Cloud plans (Free / Early Tester now, Pro and Enterprise coming soon).
+- Each engine reads its own `[<engine>]` section (e.g. `[parakeet]`, `[cohere]`, `[gguf]`).
+- The third-party cloud engines need their provider's API key. See [Cloud engine API keys](#cloud-engine-api-keys). A missing `[deepgram]`, `[xai]`, `[assemblyai]` or `[elevenlabs]` section runs on its defaults.
+- See [PARAKEET.md](PARAKEET.md) for detailed Parakeet setup instructions.
+- See [MOONSHINE.md](MOONSHINE.md) for detailed Moonshine setup instructions.
+- See [DEEPGRAM.md](DEEPGRAM.md) for Deepgram credentials, privacy, and request behavior.
+- See [VOXTYPE_CLOUD.md](VOXTYPE_CLOUD.md) for Voxtype Cloud plans and early-tester key setup.
 - With a `[dictation]` table, `engine` follows the local or cloud setup in use. See [\[dictation\]](#dictation).
 
 ---
@@ -337,9 +338,9 @@ is no local model on disk and no cloud engine (see
 
 ## [gguf]
 
-The shared `gguf` engine runs curated transcribe.cpp checkpoints from several
-model families through the isolated `voxtype-gguf-worker`. It does not replace
-the existing Parakeet, Cohere, ONNX, or MIGraphX selections.
+The shared `gguf` engine runs curated GGUF checkpoints in-process via `voxasr`
+with runtime CPU SIMD, `dlopen` Vulkan GPU, and Snapdragon X Hexagon NPU
+support. No separate worker process is required.
 
 ```toml
 engine = "gguf"
@@ -353,9 +354,10 @@ streaming = false
 ```
 
 Curated model selection saves `model`, `architecture`, and a compatible
-language together. The downloadable catalog contains Qwen3 ASR 0.6B and 1.7B,
-Moonshine Streaming Small (offline inference only), GigaAM v3 (Russian),
-Nemotron 3.5 ASR, Moonshine Base Japanese, and SenseVoice Small.
+language together. The 2.0 native GGUF lineup includes NVIDIA Canary-1B-v2
+(25 European languages with speech translation), Qwen3-ASR 0.6B and 1.7B,
+Voxtral Mini, Kyutai STT, GigaAM v3/v4, Parakeet TDT/Ultra/Nemotron,
+Cohere v1/v2, Paraformer, Moonshine, SenseVoice, Dolphin, and Omnilingual.
 
 SenseVoice Small applies its own inverse text normalization, so its output
 is cased and punctuated, and numbers come out as digits ("9点", "25 to 30
@@ -1390,7 +1392,7 @@ Use `gpu_device` when you need precise index-level control, such as when both GP
 gpu_device = 1  # Use discrete GPU (skip integrated GPU at index 0)
 ```
 
-**How to find your GPU index:** Run `voxtype setup gpu` to see detected GPUs, or `vulkaninfo --summary` for Vulkan device indices.
+**How to find your GPU index:** Run `voxtype info accel` to see detected devices, or `vulkaninfo --summary` for Vulkan device indices.
 
 **Note:** `gpu_device` counts devices the way whisper.cpp does, which is not always the `vulkaninfo` order: whisper.cpp skips software renderers such as llvmpipe, lists a GPU only once when two drivers expose it, and honours `GGML_VK_VISIBLE_DEVICES`. Prefer [`[inference] device`](#inference) where your engine reads it: `device = "vulkan:N"` uses the `vulkaninfo` index, means the same thing for every engine, and takes precedence over `gpu_device` when both are set. Voxtype's native engine reads both and picks the same GPU whisper.cpp would for a given `gpu_device`, and, when `gpu_device` is unset, for the vendor `VOXTYPE_VULKAN_DEVICE` names.
 
@@ -2255,9 +2257,9 @@ threads = 12
 **Default:** `"auto"`
 **Required:** No
 
-The transcribe.cpp compute backend for GGUF models. Ignored for ONNX models. Accepts the same values as `[cohere] gguf_backend`: `auto`, `cpu`, `cpu_accel`, `vulkan`, `metal`, `cuda`, `rocm`.
+The compute backend for native GGUF models (`auto`, `cpu`, `vulkan`, `hexagon`).
 
-`"vulkan"` requires a hardware Vulkan device and reports an error if transcribe.cpp would run on a software renderer such as llvmpipe; `"auto"` lets transcribe.cpp choose. `--features parakeet-gguf` (included in `gpu-vulkan` and in every release binary) lets voxtype use GGUF models; transcribe.cpp itself runs in `voxtype-gguf-worker`, and the backends available are the ones that worker was built with (`--features vulkan` for Vulkan). GGUF models do not support `streaming = true`. See [PARAKEET.md](PARAKEET.md#gguf-on-vulkan-transcribecpp) for timings.
+`"vulkan"` requires a hardware Vulkan device and reports an error if no Vulkan GPU is available. `"auto"` lets `voxasr` pick Vulkan when available (or Hexagon NPU on Snapdragon X), falling back to runtime-dispatched CPU SIMD. All GGUF models run in-process inside the single unified 2.0 binary with no separate worker process. See [PARAKEET.md](PARAKEET.md) for timings.
 
 ### on_demand_loading
 
@@ -2482,37 +2484,17 @@ The Cohere model to use. ONNX models use a model name (looked up in `~/.local/sh
 |-------|--------------|------|-------|
 | `cohere-transcribe-q4f16` | int4 weights, FP16 KV | ~1.5 GB | Recommended; smallest download, fastest CPU |
 | `cohere-transcribe-q4` | int4 weights, FP32 KV | ~2.0 GB | Same accuracy as q4f16, larger memory |
-| `cohere-transcribe-int8` | int8 | ~2.9 GB | Quality reference for quantized models |
-| `cohere-transcribe-fp16` | FP16 | ~3.9 GB | Highest accuracy, largest ONNX download |
-| `cohere-transcribe-03-2026-Q4_K_M.gguf` | Q4_K_M GGUF | 1.56 GB | transcribe.cpp, tested on Intel Vulkan |
-| `cohere-transcribe-03-2026-Q8_0.gguf` | Q8_0 GGUF | 2.41 GB | transcribe.cpp reference quantization |
+| `cohere-transcribe-03-2026-Q4_K_M.gguf` | Q4_K_M GGUF | 1.56 GB | Native `voxasr` GGUF, fast CPU and Vulkan GPU |
+| `cohere-transcribe-03-2026-Q8_0.gguf` | Q8_0 GGUF | 2.41 GB | Native `voxasr` GGUF reference quantization |
 
-The first four variants are HuggingFace Optimum ONNX exports. The GGUF variants are published for transcribe.cpp by handy-computer. Download either format via `voxtype setup model` (interactive), or pass its exact name to `voxtype setup --download --model <name>`. Setup verifies GGUF downloads against the publisher's SHA-256 before installing them.
+Download Cohere GGUF models via `voxtype setup model` (interactive), or pass the exact name to `voxtype setup --download --model <name>`. Setup verifies GGUF downloads against the published SHA-256 before installing them.
 
-**Performance (warm CPU, voxtype 0.7.0, dictation-length audio):**
-
-| Variant | Realtime factor | Notes |
-|---------|-----------------|-------|
-| q4f16 | 9-11× | Best CPU throughput |
-| q4 | 9-11× | Same speed as q4f16 |
-| int8 | 2-3× | Slowest CPU path |
-| fp16 | 7-8× | |
-
-**GPU acceleration (CUDA):** The `voxtype-onnx-cuda-12` and `voxtype-onnx-cuda-13` binaries register the CUDA execution provider on the encoder. The decoder is pinned to CPU because ORT's CUDA `GroupQueryAttention` kernel does not yet accept the `attention_bias` input that the HF Optimum decoder export uses. Encoder-on-GPU is where weight matmuls dominate, so this hybrid is most of the win.
-
-GPU speedup is hardware- and length-dependent. On a GTX 1660 Ti + i9-9900KF with q4f16:
-
-| Audio length | CPU only | Encoder GPU + Decoder CPU |
-|--------------|----------|---------------------------|
-| 4.75s | 5.0× realtime | 4.6× realtime |
-| 28.5s | 5.9× realtime | 8.2× realtime (~28% faster) |
-
-The fixed CUDA setup cost dominates short clips; longer utterances and faster GPUs (RTX 30/40 series) pull further ahead. Once ORT lands the missing GQA kernel, the decoder will move to the GPU automatically without a config change.
+**Hardware acceleration:** Voxtype 2.0 runs Cohere Transcribe in-process via `voxasr` with automatic `dlopen` Vulkan GPU acceleration across AMD, NVIDIA, and Intel, plus runtime-dispatched AVX-512, AVX2, and ARM64 NEON/DotProd/I8MM kernels on CPU. No ONNX Runtime or CUDA companion libraries are needed.
 
 **Example:**
 ```toml
 [cohere]
-model = "cohere-transcribe-int8"
+model = "cohere-transcribe-03-2026-Q4_K_M.gguf"
 ```
 
 ### language
@@ -2600,21 +2582,13 @@ on_demand_loading = false
 
 ### Building from Source
 
-Source builds need the `cohere` Cargo feature. Optional GPU acceleration via `cohere-cuda` or `cohere-tensorrt`:
+Cohere native GGUF inference via `voxasr` is built into the standard `cargo build --release` binary with no extra Cargo features required.
 
-```bash
-cargo build --release --features cohere           # CPU
-cargo build --release --features cohere-cuda      # NVIDIA GPU
-cargo build --release --features cohere-tensorrt  # NVIDIA + TensorRT EP
-```
+### GGUF with Vulkan and CPU
 
-The prebuilt `voxtype-*-onnx-*` release binaries already include `cohere`, so users installing via AUR/.deb/.rpm don't need to rebuild.
+In Voxtype 2.0, Cohere GGUF models run in-process via `voxasr` with no separate `voxtype-gguf-worker` helper process and no ONNX Runtime. The model stays loaded across recordings when `on_demand_loading = false`.
 
-### GGUF with Vulkan
-
-GGUF models use [transcribe.cpp](https://github.com/handy-computer/transcribe.cpp) through its Rust binding, in a helper process, `voxtype-gguf-worker`, that voxtype starts and keeps running. It is separate because transcribe.cpp and Whisper each bundle their own copy of ggml, and the two cannot share one process. The model stays loaded across recordings when `on_demand_loading = false`. This is the same `cohere` engine in Voxtype, with a different inference runtime selected by the `.gguf` extension. The ONNX model directory and GGUF file are distinct formats.
-
-Build Voxtype with `--features gpu-vulkan` and the worker with `cargo build --release -p voxtype-gguf-worker --features vulkan` (release packages include both), then run `voxtype setup model` and choose a Cohere GGUF variant. To download without activating it:
+Run `voxtype setup model` and choose a Cohere GGUF variant, or download without activating it:
 
 ```sh
 voxtype setup --download --model cohere-transcribe-03-2026-Q4_K_M.gguf
@@ -2631,7 +2605,7 @@ gguf_backend = "vulkan"
 language = "en"
 ```
 
-`gguf_backend = "vulkan"` requires a hardware Vulkan device and reports an error if none is selected; `"auto"` lets transcribe.cpp select the backend. `--features cohere-gguf` lets voxtype use GGUF models, and `--features cohere` includes it; the backend comes from how `voxtype-gguf-worker` was built, CPU unless built with `--features vulkan`. Release packages ship a Vulkan-capable worker beside the `vulkan` and x86_64 ONNX binaries and a CPU worker beside the others. Building the worker compiles transcribe.cpp from source and needs CMake and a C++ compiler; Vulkan builds also need Vulkan and SPIR-V headers plus `glslc`. Setup downloads Q4_K_M and Q8_0 from Voxtype's model mirror, checked against the SHA-256 of a pinned revision of the [official transcribe.cpp Cohere GGUF repository](https://huggingface.co/handy-computer/cohere-transcribe-03-2026-gguf); the other published quantizations remain usable by absolute path.
+`gguf_backend = "vulkan"` requires a hardware Vulkan device and reports an error if none is selected. `"auto"` lets `voxasr` pick Vulkan when available and fall back to runtime-dispatched CPU SIMD otherwise. Setup downloads Q4_K_M and Q8_0 from Voxtype's model mirror and verifies the SHA-256 checksum. Other published GGUF quantizations work by absolute path.
 
 ---
 

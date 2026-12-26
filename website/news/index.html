@@ -9,16 +9,16 @@
     <!-- Open Graph / Social Media -->
     <meta property="og:type" content="website">
     <meta property="og:url" content="https://voxtype.io/news/">
-    <meta property="og:title" content="Voxtype v1.4.0: Native Engine, Local and Cloud Dictation, Voxtype Cloud">
-    <meta property="og:description" content="Plain-Rust native speech inference (voxasr) enabled by default across Linux x86_64 and ARM64, Local and Cloud dictation setups, Voxtype Cloud free tier, faster paste defaults, four new providers, and a local OpenAI-compatible STT API.">
+    <meta property="og:title" content="Voxtype v2.0.0: One Unified Binary, Native GGUF Engines, Voxtype Cloud Plans">
+    <meta property="og:description" content="One unified binary per architecture backed by voxasr with runtime CPU SIMD, dlopen Vulkan GPU, and Snapdragon X Hexagon NPU detection. Zero ONNX Runtime, CUDA, or ROCm companion libraries. Adds Canary-1B-v2, Qwen3-ASR, Voxtral Mini, Kyutai STT, and Voxtype Cloud Pro/Enterprise previews.">
     <meta property="og:image" content="https://voxtype.io/images/gpu-isolation.png">
     <meta property="og:image:width" content="1200">
     <meta property="og:image:height" content="630">
 
     <!-- Twitter Card -->
     <meta name="twitter:card" content="summary_large_image">
-    <meta name="twitter:title" content="Voxtype v1.4.0: Native Engine, Local and Cloud Dictation, Voxtype Cloud">
-    <meta name="twitter:description" content="Plain-Rust native speech inference (voxasr) enabled by default across Linux x86_64 and ARM64, Local and Cloud dictation setups, Voxtype Cloud free tier, faster paste defaults, four new providers, and a local OpenAI-compatible STT API.">
+    <meta name="twitter:title" content="Voxtype v2.0.0: One Unified Binary, Native GGUF Engines, Voxtype Cloud Plans">
+    <meta name="twitter:description" content="One unified binary per architecture backed by voxasr with runtime CPU SIMD, dlopen Vulkan GPU, and Snapdragon X Hexagon NPU detection. Zero ONNX Runtime, CUDA, or ROCm companion libraries. Adds Canary-1B-v2, Qwen3-ASR, Voxtral Mini, Kyutai STT, and Voxtype Cloud Pro/Enterprise previews.">
     <meta name="twitter:image" content="https://voxtype.io/images/gpu-isolation.png">
 
     <title>News & Updates | Voxtype</title>
@@ -74,6 +74,38 @@
     <!-- News Articles -->
     <main class="news-content">
         <div class="container">
+
+            <article class="news-article" id="v200">
+                <div class="article-meta">
+                    <time datetime="2026-12-26">December 26, 2026</time>
+                    <span class="article-tag">Release</span>
+                </div>
+                <h2>v2.0.0: One Unified Binary, Native GGUF Engines, Voxtype Cloud Plans</h2>
+                <div class="article-body">
+                    <p>Voxtype 2.0.0 is out. It replaces the 1.x multi-variant binary matrix with one unified binary per architecture backed by <a href="https://github.com/peteonrails/voxasr">voxasr</a>.</p>
+                    <p>Grab <code>voxtype-2.0.0-linux-x86_64</code>, <code>voxtype-2.0.0-linux-aarch64</code>, <code>voxtype_2.0.0-1_amd64.deb</code>, <code>voxtype_2.0.0-1_arm64.deb</code>, <code>voxtype-2.0.0-1.x86_64.rpm</code>, or <code>voxtype-2.0.0-1.aarch64.rpm</code> on <a href="https://github.com/peteonrails/voxtype/releases/tag/v2.0.0">GitHub Releases</a>.</p>
+
+                    <h3>One unified binary</h3>
+                    <p>No more picking between <code>avx2</code>, <code>avx512</code>, <code>vulkan</code>, <code>onnx-cuda</code>, or <code>onnx-migraphx</code>. No more <code>voxtype-gguf-worker</code> helper process. No ONNX Runtime, CUDA, or ROCm companion libraries.</p>
+                    <ul>
+                        <li><strong>Runtime CPU SIMD dispatch</strong> picks AVX-512, AVX2, or ARM64 NEON/DotProd/I8MM automatically at startup.</li>
+                        <li><strong><code>dlopen</code> Vulkan GPU acceleration</strong> loads <code>libvulkan</code> when present on AMD, NVIDIA, and Intel GPUs across both <code>x86_64</code> and <code>aarch64</code>.</li>
+                        <li><strong>Hexagon NPU detection</strong> on Snapdragon X laptops.</li>
+                        <li>Run <code>voxtype info accel</code> to see what your machine picked.</li>
+                    </ul>
+
+                    <h3>Full native GGUF engine lineup</h3>
+                    <p>Every local speech engine now runs in-process on <code>voxasr</code> GGUF weights:</p>
+                    <ul>
+                        <li><strong>New in 2.0:</strong> NVIDIA Canary-1B-v2 (25 European languages with speech translation), Qwen3-ASR, Voxtral Mini, and Kyutai STT.</li>
+                        <li><strong>Native GGUF ports:</strong> Paraformer, Moonshine, Omnilingual, and Dolphin join Whisper, Parakeet TDT/Ultra/Nemotron streaming, Cohere v1/v2, SenseVoice, and GigaAM v3/v4.</li>
+                        <li><strong>Native audio pipeline:</strong> Sortformer + ECAPA diarization, GTCRN denoising, XLM-R punctuation, and Silero VAD all run natively in-process.</li>
+                    </ul>
+
+                    <h3>Voxtype Cloud plans</h3>
+                    <p>The Free / Early Tester tier (160 min/month, 60 min/day, no account) is active today via <code>voxtype cloud trial</code>. Voxtype Cloud Pro and Voxtype Enterprise are coming soon. Run <code>voxtype cloud plans</code> to inspect the lineup and configure an issued early-tester license key.</p>
+                </div>
+            </article>
 
             <article class="news-article" id="v140">
                 <div class="article-meta">

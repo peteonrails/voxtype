@@ -6,35 +6,36 @@
 
 **[voxtype.io](https://voxtype.io)**
 
-Voice-to-text for Linux. 9-11× realtime on your CPU. Local by default.
+Voice-to-text for Linux and macOS. One unified binary backed by `voxasr`. Local by default.
 
-Hold a hotkey (default: ScrollLock) while speaking, release to transcribe and output the text at your cursor position. Voxtype runs Cohere Transcribe (#1 on the Open ASR Leaderboard) faster than realtime on a plain Zen 4 CPU. Parakeet, Whisper, and six more engines if you want them. No cloud by default, no subscription, no telemetry; Deepgram and Soniox are optional cloud engines.
+Hold a hotkey (default: ScrollLock) while speaking, release to transcribe and output the text at your cursor position. Voxtype 2.0 runs every local speech model in-process as native GGUF via `voxasr` with runtime-dispatched CPU SIMD, `dlopen` Vulkan GPU acceleration on `x86_64` and `aarch64`, and Hexagon NPU detection on Snapdragon X. No ONNX Runtime, CUDA, or ROCm companion libraries. No cloud by default, no subscription, no telemetry. Optional Voxtype Cloud (Free / Early Tester today, Pro and Enterprise coming soon), Deepgram, Soniox, ElevenLabs, AssemblyAI, and xAI are built in when you want them.
 
 ## Features
 
 ### Speed and engines
 
-- **Cohere Transcribe at 9-11× realtime — on your CPU.** Quantized to 1.5 GB (q4f16). Punctuation, capitalization, and inverse text normalization out of the box. Sits at #1 on the Open ASR Leaderboard. *(New in 0.7.0)*
-- **Parakeet on AMD and NVIDIA GPUs.** MIGraphX 7.2 for Radeon, separate CUDA 12 and CUDA 13 binaries for every NVIDIA driver generation, Vulkan for Whisper across vendors. *(MIGraphX new in 0.7.0)*
-- **OpenVINO Whisper on Intel NPU, CPU, or GPU.** Run Whisper models through OpenVINO IR with Intel NPU acceleration on Lunar Lake machines, plus CPU/GPU fallback on other Intel systems.
-- **Text processing built in.** Spoken punctuation (`"comma"` → `,`), per-user replacement tables for common mistranscriptions, and an optional post-processing pipe through any LLM or shell script. Fix domain terms, drop filler words, polish grammar — all without leaving voxtype.
-- **Dynamic per-engine model loading.** Configure all 9 engines, pay memory only for the active one. Models load on first use and unload when idle.
-- **Local and cloud transcription engines.** Whisper, Parakeet, Moonshine, SenseVoice, Paraformer, Dolphin, Omnilingual, Cohere, and OpenVINO Whisper run locally; Deepgram and Soniox are built-in cloud options with live streaming. Switch with `voxtype configure` or one config line. CJK and 1600+ languages covered by the multilingual engines.
-- **Meeting mode.** Continuous transcription with chunked processing, speaker attribution, and export to Markdown, JSON, SRT, or VTT.
+- **One unified binary per architecture.** `voxtype-2.0.0-linux-x86_64` and `voxtype-2.0.0-linux-aarch64` auto-detect AVX-512, AVX2, ARM64 NEON/DotProd/I8MM, `dlopen` Vulkan GPUs across AMD, NVIDIA, and Intel, and Hexagon NPU on Snapdragon X. Zero ONNX Runtime, CUDA, or ROCm companion libraries, and no separate GGUF worker process.
+- **Cohere Transcribe at 9-11× realtime on CPU.** Native GGUF quantization with punctuation, capitalization, and inverse text normalization out of the box. Runs faster than realtime on Zen 4 and Snapdragon X.
+- **Full native GGUF engine lineup.** Whisper, Parakeet (TDT, Ultra, and Nemotron streaming), Cohere v1/v2, NVIDIA Canary-1B-v2 (with speech translation), Qwen3-ASR, Voxtral Mini, Kyutai STT, Paraformer, Moonshine, SenseVoice, GigaAM v3/v4, Omnilingual (1600+ languages), and Dolphin. Plus native Sortformer + ECAPA diarization, GTCRN denoising, XLM-R punctuation, and Silero VAD.
+- **OpenVINO Whisper on Intel NPU, CPU, or GPU.** Optional OpenVINO IR backend for Intel Lunar Lake NPU and Intel GPUs.
+- **Optional cloud engines and Voxtype Cloud.** Voxtype Cloud offers a Free / Early Tester tier today via `voxtype cloud trial` (160 min/mo, no account), with Voxtype Cloud Pro and Voxtype Enterprise coming soon (`voxtype cloud plans`). Deepgram, Soniox, ElevenLabs, AssemblyAI, and xAI are also built in.
+- **Text processing built in.** Spoken punctuation (`"comma"` → `,`), per-user replacement tables for common mistranscriptions (`voxtype learn`), and an optional post-processing pipe through any LLM or shell script.
+- **Dynamic per-engine model loading.** Configure any engine and pay memory only for the active one. Models load on first use and unload when idle.
+- **Meeting mode.** Continuous transcription with chunked processing, Sortformer + ECAPA speaker diarization, GTCRN denoising, and export to Markdown, JSON, SRT, or VTT.
 
 ### Native Linux integration
 
 - **Hyprland, Niri, Sway, River, GNOME, KDE.** Compositor keybindings everywhere, evdev fallback for X11, Wayland-first typing via wtype with full CJK support. Falls back through dotool → ydotool → clipboard if any layer is unavailable.
 - **Pauses your music.** Auto-pauses Spotify, Plasma media players, anything that speaks MPRIS the moment you start dictating. Resumes on release.
-- **Floating waveform OSD.** Matches your swayosd band by default — same vertical position as volume and brightness — so the level meter sits where you already look for system feedback.
-- **Interactive TUI configure.** `voxtype configure` (also surfaces in Walker / fuzzel / rofi) edits every option in `~/.config/voxtype/config.toml` for you — no hand-editing TOML. Auto-downloads missing models, swaps GPU binaries via pkexec, restarts the daemon when needed.
+- **Floating waveform OSD.** Matches your swayosd band by default - same vertical position as volume and brightness - so the level meter sits where you already look for system feedback.
+- **Interactive TUI configure.** `voxtype configure` (also surfaces in Walker / fuzzel / rofi) edits every option in `~/.config/voxtype/config.toml` for you without hand-editing TOML. Auto-downloads missing models, configures Local and Cloud setups, and restarts the daemon when needed.
 - **Push-to-talk or toggle.** Hold to record, or press once to start/stop. Optional audio cues when recording starts/stops.
 - **Dictation lands where you started.** Optional `return_to_start_window` hands focus back to the window you pressed record in before the text is typed, so you can wander off to other windows or desktops mid-sentence without losing your place. Hyprland, sway, i3, X11 and macOS. Elsewhere it stays inactive.
 
 ### Trust
 
-- **Local by default. No cloud. No subscription. No telemetry.** Optional remote Whisper servers when you want them. Your audio stays on your machine until you choose otherwise.
-- **MIT licensed.** AUR (`voxtype`, `voxtype-bin`, plus `voxtype-bin-rc` for testers who want pre-release builds — see [docs/INSTALL.md](docs/INSTALL.md#arch-linux)), `.deb`, `.rpm`, Homebrew on macOS. Signed release binaries from a reproducible Docker pipeline.
+- **Local by default. No cloud. No subscription. No telemetry.** Optional Voxtype Cloud or remote Whisper servers when you want them. Your audio stays on your machine until you choose otherwise.
+- **MIT licensed.** AUR (`voxtype`, `voxtype-bin`, plus `voxtype-bin-rc` for testers who want pre-release builds - see [docs/INSTALL.md](docs/INSTALL.md#arch-linux)), `.deb` (`amd64`, `arm64`), `.rpm` (`x86_64`, `aarch64`), Homebrew on macOS. Signed release binaries from a reproducible Docker pipeline.
 
 ## Quick Start
 
@@ -284,19 +285,25 @@ Commands:
   daemon      Run as background daemon (default)
   transcribe  Transcribe an audio file
   setup       Setup and installation utilities
-  config      Show current configuration
+  config      Show or update configuration
+  configure   Interactive TUI configuration
+  cloud       Manage Voxtype Cloud (trial, status, plans)
+  info        Inspect runtime hardware acceleration (`voxtype info accel`)
   status      Show daemon status (for Waybar/polybar integration)
   record      Control recording from external sources (compositor keybindings, scripts)
   meeting     Meeting transcription (start, stop, export, summarize)
 
 Setup subcommands:
   voxtype setup              Run basic dependency checks (default)
-  voxtype setup --download   Download the configured Whisper model
+  voxtype setup --download   Download the configured model
   voxtype setup systemd      Install/manage systemd user service
   voxtype setup waybar       Generate Waybar module configuration
   voxtype setup model        Interactive model selection and download
-  voxtype setup gpu          Manage GPU acceleration (switch CPU/Vulkan)
-  voxtype setup onnx         Switch between Whisper and ONNX engines
+
+Cloud subcommands:
+  voxtype cloud trial        Start the free tier (160 min/mo, no account)
+  voxtype cloud status       Show cloud key status (`--online` for usage)
+  voxtype cloud plans        Show Voxtype Cloud plan lineup (Free / Early Tester, Pro, Enterprise)
 
 Status options:
   voxtype status --format json       Output as JSON (for Waybar)
@@ -369,82 +376,55 @@ With GPU acceleration, `large-v3` achieves sub-second inference while supporting
 
 ## Supported Engines
 
-Voxtype ships separate binaries for Whisper and ONNX engines. Use `voxtype setup onnx --enable` to switch to the ONNX binary, or `--disable` to switch back.
+Voxtype 2.0 ships one unified binary per architecture backed by `voxasr`. Every local engine runs in-process on native GGUF weights with zero ONNX Runtime, CUDA, or ROCm companion libraries.
 
 | Engine | Languages | Architecture | Best For |
 |--------|-----------|-------------|----------|
-| **Whisper** (default) | 99 languages | Encoder-decoder (whisper.cpp) | General use, multilingual |
-| **Parakeet** | English | FastConformer TDT (ONNX) | Fast English transcription |
-| **Moonshine** | English | Encoder-decoder (ONNX) | Edge devices, low memory |
-| **SenseVoice** | zh, en, ja, ko, yue | CTC encoder (ONNX) | Chinese, Japanese, Korean |
-| **Paraformer** | zh+en, zh+yue+en | Non-autoregressive (ONNX) | Chinese-English bilingual |
-| **Dolphin** | 40 languages + 22 Chinese dialects | CTC E-Branchformer (ONNX) | Eastern languages (no English) |
-| **Omnilingual** | 1600+ languages | wav2vec2 CTC (ONNX) | Low-resource and rare languages |
-| **Cohere Transcribe** | 14 languages | Encoder-decoder (ONNX) | Fast CPU dictation with punctuation |
-| **OpenVINO Whisper** | 99 languages | Encoder-decoder (OpenVINO) | Intel NPU (Lunar Lake), CPU/GPU fallback |
-| **Deepgram** (cloud) | Multilingual | Streaming WebSocket / batch HTTPS API | Low-power computers, formatted dictation |
-| **Soniox** (cloud) | 60+ languages | Streaming/REST API | Live cloud partials |
+| **Whisper** (default) | 99 languages | Encoder-decoder (native GGUF) | General use, multilingual |
+| **Parakeet** | English / 25 EU languages | FastConformer TDT / Ultra / Nemotron streaming (GGUF) | Fast dictation and live streaming |
+| **Cohere Transcribe** | 14 languages (v1/v2) | Encoder-decoder (native GGUF) | 9-11× realtime CPU dictation with punctuation |
+| **NVIDIA Canary-1B-v2** | 25 European languages | Encoder-decoder (native GGUF) | Multilingual ASR and speech translation |
+| **Qwen3-ASR** | Multilingual | LLM-backed ASR (native GGUF) | High-accuracy multilingual dictation |
+| **Voxtral Mini** | Multilingual | Mistral speech model (native GGUF) | Multilingual and long-form speech |
+| **Kyutai STT** | English, French | Streaming speech model (native GGUF) | Low-latency dictation |
+| **Moonshine** | English | Encoder-decoder (native GGUF) | Edge devices, low memory |
+| **SenseVoice** | zh, en, ja, ko, yue | CTC encoder (native GGUF) | Chinese, Japanese, Korean |
+| **Paraformer** | zh+en, zh+yue+en | Non-autoregressive (native GGUF) | Chinese-English bilingual |
+| **GigaAM v3 / v4** | Russian, English | Conformer CTC/RNNT (native GGUF) | Compact short-form dictation |
+| **Dolphin** | 40 languages + 22 Chinese dialects | CTC E-Branchformer (native GGUF) | Eastern languages |
+| **Omnilingual** | 1600+ languages | wav2vec2 CTC (native GGUF) | Low-resource and rare languages |
+| **OpenVINO Whisper** | 99 languages | Encoder-decoder (OpenVINO IR) | Intel NPU (Lunar Lake), Intel GPU |
+| **Voxtype Cloud** | ~100 languages | Hosted HTTPS API | Free / Early Tester tier now, Pro and Enterprise coming soon |
+| **Deepgram / Soniox / ElevenLabs / AssemblyAI / xAI** | Multilingual | Cloud streaming / batch APIs | Optional bring-your-own-key cloud providers |
+
+Supporting audio pipelines also run natively via `voxasr`: Sortformer + ECAPA speaker diarization, GTCRN speech denoising, XLM-R punctuation restoration, and Silero VAD.
 
 To set the engine in your config:
 
 ```toml
-engine = "sensevoice"  # or: whisper, parakeet, moonshine, paraformer, dolphin, omnilingual, cohere, openvino, deepgram, soniox
+engine = "cohere"  # or: whisper, parakeet, gguf, moonshine, sensevoice, paraformer, dolphin, omnilingual, openvino, voxtype-cloud, deepgram, soniox, elevenlabs, assemblyai, xai
 ```
 
-Deepgram ships in every binary. See [Deepgram setup and privacy notes](docs/DEEPGRAM.md).
+Curated GGUF models like Canary-1B-v2, Qwen3-ASR, Voxtral Mini, Kyutai STT, and GigaAM v3/v4 run under `engine = "gguf"` or directly via `voxtype setup model`. See [Voxtype Cloud](docs/VOXTYPE_CLOUD.md) (`voxtype cloud plans`) and [Deepgram setup](docs/DEEPGRAM.md) for hosted options.
 
 Or override on the command line:
 
 ```bash
-voxtype --engine sensevoice
+voxtype --engine cohere
 ```
 
-## GPU Acceleration
+## Hardware Acceleration
 
-Voxtype supports optional GPU acceleration for significantly faster inference. With GPU acceleration, even the `large-v3` model can achieve sub-second inference times.
+Voxtype 2.0 auto-detects hardware acceleration at runtime inside the single unified binary. No wrapper switching and no separate GPU binary variants.
 
-### Vulkan (AMD, NVIDIA, Intel)
+- **Vulkan GPU (AMD, NVIDIA, Intel):** `voxasr` loads `libvulkan` at runtime via `dlopen` on both `x86_64` and `aarch64`. Install your distro's Vulkan loader if it is not already present (`vulkan-icd-loader` on Arch, `libvulkan1` on Ubuntu/Debian, `vulkan-loader` on Fedora).
+- **CPU SIMD:** Runtime dispatch selects AVX-512, AVX2, or ARM64 NEON / `FEAT_DotProd` / `FEAT_I8MM` automatically.
+- **Snapdragon X Hexagon NPU:** Detected automatically on `aarch64` Snapdragon X laptops.
 
-Packages include a Vulkan binary. To enable GPU acceleration:
+Check what your machine selected:
 
 ```bash
-# Install Vulkan runtime (if not already installed)
-# Arch:
-sudo pacman -S vulkan-icd-loader
-
-# Ubuntu/Debian:
-sudo apt install libvulkan1
-
-# Fedora:
-sudo dnf install vulkan-loader
-
-# Enable GPU acceleration
-sudo voxtype setup gpu --enable
-
-# Check status
-voxtype setup gpu
-```
-
-To switch back to CPU: `sudo voxtype setup gpu --disable`
-
-### Building from Source (CUDA, Metal, ROCm)
-
-For other GPU backends, build from source with the appropriate feature flag:
-
-**CUDA (NVIDIA)**
-```bash
-# Install CUDA toolkit first, then:
-cargo build --release --features gpu-cuda
-```
-
-**Metal (macOS/Apple Silicon)**
-```bash
-cargo build --release --features gpu-metal
-```
-
-**HIP/ROCm (AMD alternative)**
-```bash
-cargo build --release --features gpu-hipblas
+voxtype info accel
 ```
 
 ### Intel NPU (Lunar Lake, Arrow Lake, Meteor Lake)
@@ -477,11 +457,9 @@ Every device also requires `libopenvino_genai_c.so` from Intel's
 [version-matched OpenVINO GenAI C/C++ SDK archive](https://storage.openvinotoolkit.org/repositories/openvino_genai/packages/).
 The `openvino-genai` pip wheel and `openvino-genai-bin` package do not ship this
 C API library. Extract the SDK and set `openvino_dir` to its root (or add
-`runtime/lib/intel64` to `LD_LIBRARY_PATH`). The OpenVINO-enabled release binary
-loads this runtime only when `engine = "openvino"`, so other engines do not
-require any OpenVINO packages.
+`runtime/lib/intel64` to `LD_LIBRARY_PATH`).
 
-The NPU driver requires a reboot; verify it with `ls /dev/accel/accel*`. For an
+The NPU driver requires a reboot. Verify it with `ls /dev/accel/accel*`. For an
 Intel GPU, verify a render node with `ls /dev/dri/renderD*`. Set `device = "CPU"`
 for CPU-only inference, which needs no device-specific driver.
 
@@ -544,21 +522,13 @@ sudo dnf install alsa-lib-devel
 # Ubuntu:
 sudo apt install libasound2-dev
 
-# Build (Whisper engine only)
+# Build (includes all native voxasr GGUF engines, CPU SIMD, and runtime Vulkan)
 cargo build --release
-
-# Build with ONNX engines (Parakeet, Moonshine, SenseVoice, etc.)
-cargo build --release --features parakeet,moonshine,sensevoice,paraformer,dolphin
-
-# Or just the engine you need
-cargo build --release --features parakeet
 
 # Binary is at: target/release/voxtype
 ```
 
-ONNX engines require the corresponding Cargo feature at build time. Without it, setting
-`engine = "parakeet"` in your config will fail with an error. The prebuilt release binaries
-(`-onnx-avx2`, `-onnx-cuda`, etc.) include all ONNX engines.
+A standard `cargo build --release` builds the unified 2.0 binary with all native `voxasr` GGUF engines, runtime CPU SIMD dispatch, and `dlopen` Vulkan support. No ONNX Runtime or separate worker build is needed.
 
 ## AppImage
 
@@ -681,17 +651,12 @@ flowchart LR
     end
     subgraph Transcription
         Audio --> Engine{Engine?}
-        Engine -->|whisper| WhisperBackend{Backend?}
-        Engine -->|onnx| ONNX["ONNX Engine<br/>(Parakeet, Moonshine,<br/>SenseVoice, Paraformer,<br/>Dolphin, Omnilingual)"]
-        WhisperBackend -->|local| Whisper["Whisper<br/>(whisper-rs)"]
-        WhisperBackend -->|cli| CLI["whisper-cli<br/>(subprocess)"]
-        WhisperBackend -->|remote| Remote["Remote Server<br/>(HTTP API)"]
+        Engine -->|local| VoxASR["voxasr Native GGUF<br/>(Whisper, Parakeet, Cohere,<br/>Canary-1B-v2, Qwen3-ASR,<br/>Voxtral Mini, Kyutai, ...)"]
+        Engine -->|cloud| Cloud["Cloud / Remote<br/>(Voxtype Cloud, Deepgram,<br/>Soniox, ElevenLabs, xAI,<br/>Remote Whisper)"]
     end
     subgraph Output
-        Whisper --> PostProcess["Post-Process<br/>(optional)"]
-        CLI --> PostProcess
-        Remote --> PostProcess
-        ONNX --> PostProcess
+        VoxASR --> PostProcess["Post-Process<br/>(optional)"]
+        Cloud --> PostProcess
         PostProcess --> PreHook["Pre-Output Hook"]
         PreHook --> TextOutput["Output<br/>(wtype/dotool/ydotool)"]
         TextOutput --> PostHook["Post-Output Hook"]
@@ -700,9 +665,7 @@ flowchart LR
     end
 ```
 
-**Multiple transcription engines.** Voxtype supports 7 transcription engines across two runtime backends:
-- **Whisper** (default): OpenAI's Whisper model via whisper.cpp. Supports local in-process, CLI subprocess, and remote HTTP backends. 99 languages.
-- **ONNX engines** (via ONNX Runtime): Parakeet (English), Moonshine (English), SenseVoice (zh/en/ja/ko/yue), Paraformer (zh+en bilingual), Dolphin (40 languages + Chinese dialects, no English), Omnilingual (1600+ languages). Switch engines with `voxtype setup onnx`.
+**Unified `voxasr` runtime.** Voxtype 2.0 runs every local speech engine in-process through `voxasr` on native GGUF weights: Whisper, Parakeet (TDT, Ultra, Nemotron streaming), Cohere v1/v2, Canary-1B-v2, Qwen3-ASR, Voxtral Mini, Kyutai STT, Paraformer, Moonshine, SenseVoice, GigaAM v3/v4, Omnilingual, and Dolphin, plus Sortformer + ECAPA diarization, GTCRN denoising, XLM-R punctuation, and Silero VAD. CPU SIMD, `dlopen` Vulkan GPU, and Snapdragon X Hexagon NPU are detected automatically at startup.
 
 **Why compositor keybindings?** Wayland compositors like Hyprland, Sway, and River support key-release events, enabling push-to-talk without special permissions. Voxtype's `record start/stop` commands integrate directly with your compositor's keybinding system.
 

@@ -81,28 +81,11 @@ OR (independently of language):
 
 ---
 
-## Standard vs ONNX Binary
+## One Unified Binary (Voxtype 2.0)
 
-Voxtype ships two binary variants:
+Voxtype 2.0 ships one unified binary per architecture (`x86_64` and `aarch64`) backed by `voxasr`. Every local engine runs in-process on native GGUF weights: Whisper, Parakeet (TDT, Ultra, Nemotron streaming), Cohere v1/v2, NVIDIA Canary-1B-v2 (with speech translation), Qwen3-ASR, Voxtral Mini, Kyutai STT, Moonshine, SenseVoice, Paraformer, GigaAM v3/v4, Dolphin, and Omnilingual. No binary switching and no ONNX Runtime companion libraries are needed.
 
-- **Standard binary** -- includes Whisper (whisper.cpp). This is the default.
-- **ONNX binary** -- includes Whisper plus all ONNX-based engines (Parakeet, Moonshine, SenseVoice, Paraformer, Dolphin, Omnilingual).
-
-The ONNX binary is larger because it bundles ONNX Runtime. If you only use Whisper, the standard binary is all you need.
-
-To switch to the ONNX binary:
-
-```bash
-sudo voxtype setup onnx --enable
-```
-
-To switch back to the standard binary:
-
-```bash
-sudo voxtype setup onnx --disable
-```
-
-The `setup onnx` command swaps the `/usr/local/bin/voxtype` symlink between the two binaries. Both binaries are installed by the `voxtype-bin` AUR package and the deb/rpm packages.
+Switch between any model with `voxtype setup model` or `voxtype configure`.
 
 ---
 
@@ -212,14 +195,13 @@ model = "parakeet-tdt-0.6b-v3-int8"
 - Best accuracy for English (~6% WER, top of HuggingFace ASR leaderboard)
 - Built-in punctuation and capitalization (TDT)
 - Fast even on CPU thanks to efficient FastConformer architecture
-- GPU acceleration via CUDA, MIGraphX, or TensorRT
+- GPU acceleration via `dlopen` Vulkan across AMD, NVIDIA, and Intel
 
 **Cons:**
 - Limited to 25 European languages (no CJK, Arabic, Hindi, etc.)
-- Requires ONNX binary
 - Only one model size (0.6B parameters)
 
-**GPU builds:** The ONNX binary variants include GPU support. `onnx-cuda` for NVIDIA, `onnx-migraphx` for AMD.
+**GPU acceleration:** Included in the single unified binary via `voxasr` Vulkan (`libvulkan`), with automatic CPU SIMD fallback.
 
 ---
 
@@ -561,12 +543,12 @@ on_demand_loading = true
 
 ## Troubleshooting
 
-### "Engine requested but voxtype was not compiled with --features ..."
+### "ONNX models were removed in 2.0"
 
-You are running the standard (Whisper-only) binary and selected an ONNX engine. Switch to the ONNX binary:
+Voxtype 2.0 runs all local models natively as GGUF via `voxasr`. Download the matching GGUF model with:
 
 ```bash
-sudo voxtype setup onnx --enable
+voxtype setup model
 ```
 
 ### "My transcription is slow"

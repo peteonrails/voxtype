@@ -44,20 +44,13 @@ explicit streaming request is rejected instead of silently downgraded. GigaAM
 is Russian-only. Japanese Moonshine Base and SenseVoice conversions are held
 out of public downloads until their separate license gates are cleared.
 
-## Switching Parakeet or Cohere backends
+## Switching engines and models
 
-The graphical and terminal model pickers offer checkpoints supported by the
-current binary. GGUF checkpoints require the matching `voxtype-gguf-worker`.
-An old ONNX model can remain in a per-engine table after switching away from
-that engine. Switching back validates the pair before saving: a compatible
-installed model is required, and nothing is downloaded automatically. In the
-terminal Engine section, choose the model before saving if the retained choice
-is incompatible. A missing model produces a download/selection requirement,
-not a successful setup or an engine-only restart.
+Voxtype 2.0 ships one unified binary per architecture backed by `voxasr`. Every local engine runs in-process on native GGUF weights, with zero ONNX Runtime companion libraries and no separate GGUF worker process.
 
-Working explicit ONNX/MIGraphX setups stay unchanged in legacy-capable builds.
-Save operations preserve unrelated settings and comments. Finish the current
-dictation or meeting before explicitly restarting to apply an engine change.
+The graphical and terminal model pickers offer all native GGUF checkpoints supported by `voxasr`: Whisper, Parakeet (TDT, Ultra, Nemotron streaming), Cohere v1/v2, NVIDIA Canary-1B-v2 (with speech translation), Qwen3-ASR, Voxtral Mini, Kyutai STT, Paraformer, Moonshine, SenseVoice, GigaAM v3/v4, Omnilingual, and Dolphin.
+
+Save operations preserve unrelated settings and comments. Finish the current dictation or meeting before restarting to apply an engine change.
 
 ## Model upgrade offers
 
@@ -480,7 +473,7 @@ voxtype setup              # Check dependencies only
 voxtype setup --download   # Download default model (base.en)
 voxtype setup model        # Interactive model selection
 voxtype setup vad          # Download the Silero VAD model
-voxtype setup onnx         # Switch between Whisper and ONNX engines
+voxtype cloud plans        # Show Voxtype Cloud plan lineup
 ```
 
 ### `voxtype doctor`
@@ -903,35 +896,24 @@ dictation is unbounded — its duration and word count accrue incrementally, so
 a per-dictation WPM figure is not meaningful. Only standard (PTT/eager)
 dictations are counted.
 
-### `voxtype setup gpu`
+### Hardware acceleration and GPU crash quarantine
 
-Manage GPU acceleration backends.
+Voxtype 2.0 auto-detects Vulkan GPU acceleration (`libvulkan` via `dlopen`), runtime-dispatched CPU SIMD (AVX-512, AVX2, ARM64 NEON/DotProd/I8MM), and Snapdragon X Hexagon NPU inside the single unified binary. No wrapper switching is required.
 
 ```bash
-voxtype setup gpu            # Show current backend status
-voxtype setup gpu --enable   # Switch to Vulkan GPU backend (requires sudo)
-voxtype setup gpu --disable  # Switch back to CPU backend (requires sudo)
-voxtype setup gpu --retry    # Use the GPU again after a crash turned it off
+voxtype info accel          # Show active acceleration backend and device
+voxtype info accel --json   # Machine-readable acceleration report
 ```
 
 If the GPU driver crashes Voxtype (a segfault or abort while loading a model,
 transcribing or freeing it), systemd restarts the daemon within a second and
 it transcribes on the CPU for the next 10 minutes. You get a notification
-saying so, and `voxtype setup gpu` and `voxtype status --format json
+saying so, and `voxtype info accel` and `voxtype status --format json
 --extended` (the `gpu_quarantine` field and the tooltip) show why. A second
 crash within 24 hours on the same driver keeps the GPU off until the driver
-changes (a kernel, Mesa or NVIDIA update) or you run `voxtype setup gpu
---retry` and restart the daemon. The same applies to the GGUF worker on
-Vulkan: when it crashes, its next start uses the CPU. See
+changes (a kernel, Mesa or NVIDIA update) or you reset the quarantine and
+restart the daemon. See
 [TROUBLESHOOTING.md](TROUBLESHOOTING.md#voxtype-switched-to-the-cpu-after-a-gpu-crash).
-
-A GGUF model (Cohere or Parakeet with a `.gguf` file, or `engine = "gguf"`)
-runs in `voxtype-gguf-worker` on `<engine>.gguf_backend` rather than on the
-binary variant. For those, `voxtype setup gpu` says so and suggests
-`voxtype config set <engine>.gguf_backend vulkan` (or `cpu`). The variant
-still decides which worker runs: the Vulkan and ONNX variants ship one that can
-use Vulkan, the CPU variants one that cannot. `voxtype info accel` shows the
-backend and device the worker bound.
 
 ### `voxtype setup dms`
 
@@ -1991,57 +1973,37 @@ voxtype --engine omnilingual daemon
 voxtype --engine cohere daemon
 ```
 
-Valid `--engine` values: `whisper`, `parakeet`, `moonshine`, `sensevoice`, `paraformer`, `dolphin`, `omnilingual`, `cohere`.
+Valid `--engine` values: `whisper`, `parakeet`, `gguf`, `moonshine`, `sensevoice`, `paraformer`, `dolphin`, `omnilingual`, `cohere`, `openvino`, `voxtype-cloud`, `deepgram`, `soniox`, `elevenlabs`, `assemblyai`, `xai`.
 
-### Switching to an ONNX Engine
+### Native GGUF Engines (Voxtype 2.0)
 
-All engines except Whisper require an ONNX binary variant. Use the setup command to switch:
+Every local engine ships in the single unified binary via `voxasr` on native GGUF weights. No binary switching and no ONNX Runtime companion libraries are needed. Use `voxtype setup model` or `voxtype configure` to download and activate any model.
 
-```bash
-voxtype setup onnx --enable    # Switch to ONNX binary
-voxtype setup onnx --disable   # Switch back to Whisper binary
-voxtype setup onnx --status    # Show current backend
-```
+New in 2.0: NVIDIA Canary-1B-v2 (25 European languages with speech translation), Qwen3-ASR, Voxtral Mini, and Kyutai STT, alongside native GGUF ports of Paraformer, Moonshine, Omnilingual, and Dolphin, plus Sortformer + ECAPA diarization, GTCRN denoising, XLM-R punctuation, and Silero VAD.
 
 ### Whisper (Default)
 
-Whisper is OpenAI's speech recognition model, running locally via whisper.cpp. It offers:
+Whisper is OpenAI's speech recognition model, running locally in-process via `voxasr`. It offers:
 
-- Excellent accuracy across many languages
-- Multiple model sizes (tiny to large)
-- GPU acceleration via Vulkan (AMD/Intel) or CUDA (NVIDIA)
-- Active community and frequent updates
-
-This is the recommended engine for most users.
+- Accuracy across 99 languages
+- Multiple model sizes (tiny to large-v3-turbo)
+- Automatic `dlopen` Vulkan GPU acceleration across AMD, NVIDIA, and Intel
+- Runtime-dispatched CPU SIMD fallback
 
 ### Parakeet
 
-On GGUF-capable builds, first selecting Parakeet uses
-`parakeet-tdt-0.6b-v3-Q8_0.gguf`; first selecting Cohere uses
-`cohere-transcribe-03-2026-Q4_K_M.gguf`. The CLI (`voxtype config set engine
-parakeet` or `cohere`), TUI, and schema-backed settings agree on these defaults.
-Download the selected model with `voxtype setup model` or
-`voxtype setup --download --model <name>`. GGUF inference requires the matching
-`voxtype-gguf-worker`, with Vulkan support for GPU use.
+Parakeet (TDT, Ultra, and Nemotron streaming) runs natively in-process via `voxasr` on GGUF weights. First selecting Parakeet uses `parakeet-tdt-0.6b-v3-Q8_0.gguf`. First selecting Cohere uses `cohere-transcribe-03-2026-Q4_K_M.gguf`. Download any model with `voxtype setup model` or `voxtype setup --download --model <name>`.
 
-Existing explicit ONNX models, including Parakeet MIGraphX and streaming
-configurations, remain unchanged. Selecting an engine again does not replace
-its saved model. Migrating to GGUF requires deliberately selecting a GGUF
-model; Parakeet GGUF does not support `streaming = true`. Builds without the
-corresponding GGUF feature keep the legacy model default. The initial default
-engine remains Whisper.
+Parakeet offers:
 
-Parakeet is NVIDIA's FastConformer-based ASR model. It offers:
-
-- Very fast CPU inference (30x realtime on AVX-512)
-- Good accuracy for English dictation
-- Proper punctuation and capitalization
-- No GPU required (though CUDA acceleration available)
+- Fast CPU inference (30x realtime on AVX-512, 14-15x on Snapdragon X)
+- Automatic Vulkan GPU acceleration
+- Built-in punctuation and capitalization
+- Live streaming with Nemotron
 
 **Requirements:**
-- An ONNX-enabled binary (`voxtype-*-onnx-*`)
-- The Parakeet model downloaded (~600MB)
-- English-only use case
+- The standard Voxtype 2.0 binary
+- A Parakeet GGUF model downloaded (~600 MB to 1.3 GB)
 
 **Configuration:**
 
