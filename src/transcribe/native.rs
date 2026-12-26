@@ -387,7 +387,10 @@ impl NativeTranscriber {
         let info = voxasr::Runtime::inspect(&path).map_err(|e| {
             TranscribeError::InitFailed(format!("Cannot read {path} as a GGUF model: {e}"))
         })?;
-        if info.architecture != "cohere_asr" {
+        if !matches!(
+            info.architecture.as_str(),
+            "cohere_asr" | "cohere_v2" | "cohere_asr_v2"
+        ) {
             return Err(TranscribeError::InitFailed(format!(
                 "{path} is a '{}' GGUF, not a Cohere Transcribe model",
                 info.architecture
