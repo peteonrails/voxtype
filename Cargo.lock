@@ -1341,7 +1341,7 @@ version = "0.5.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ab8ecd87370524b461f8557c119c405552c396ed91fc0a8eec68679eab26f94a"
 dependencies = [
- "libloading 0.8.9",
+ "libloading 0.7.4",
 ]
 
 [[package]]
@@ -6423,7 +6423,7 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 [[package]]
 name = "voxasr"
 version = "0.1.0"
-source = "git+https://github.com/peteonrails/voxasr?rev=f8a0ecf7d9df401fac177251d306908f7667e93b#f8a0ecf7d9df401fac177251d306908f7667e93b"
+source = "git+https://github.com/peteonrails/voxasr?rev=745b9243fc968a3cb9b083d1fa3d88741d427e28#745b9243fc968a3cb9b083d1fa3d88741d427e28"
 dependencies = [
  "voxasr-arm",
  "voxasr-core",
@@ -6434,7 +6434,7 @@ dependencies = [
 [[package]]
 name = "voxasr-arm"
 version = "0.1.0"
-source = "git+https://github.com/peteonrails/voxasr?rev=f8a0ecf7d9df401fac177251d306908f7667e93b#f8a0ecf7d9df401fac177251d306908f7667e93b"
+source = "git+https://github.com/peteonrails/voxasr?rev=745b9243fc968a3cb9b083d1fa3d88741d427e28#745b9243fc968a3cb9b083d1fa3d88741d427e28"
 dependencies = [
  "voxasr-core",
 ]
@@ -6442,12 +6442,12 @@ dependencies = [
 [[package]]
 name = "voxasr-core"
 version = "0.1.0"
-source = "git+https://github.com/peteonrails/voxasr?rev=f8a0ecf7d9df401fac177251d306908f7667e93b#f8a0ecf7d9df401fac177251d306908f7667e93b"
+source = "git+https://github.com/peteonrails/voxasr?rev=745b9243fc968a3cb9b083d1fa3d88741d427e28#745b9243fc968a3cb9b083d1fa3d88741d427e28"
 
 [[package]]
 name = "voxasr-vk"
 version = "0.1.0"
-source = "git+https://github.com/peteonrails/voxasr?rev=f8a0ecf7d9df401fac177251d306908f7667e93b#f8a0ecf7d9df401fac177251d306908f7667e93b"
+source = "git+https://github.com/peteonrails/voxasr?rev=745b9243fc968a3cb9b083d1fa3d88741d427e28#745b9243fc968a3cb9b083d1fa3d88741d427e28"
 dependencies = [
  "ash",
  "voxasr-core",
@@ -6456,14 +6456,14 @@ dependencies = [
 [[package]]
 name = "voxasr-x86"
 version = "0.1.0"
-source = "git+https://github.com/peteonrails/voxasr?rev=f8a0ecf7d9df401fac177251d306908f7667e93b#f8a0ecf7d9df401fac177251d306908f7667e93b"
+source = "git+https://github.com/peteonrails/voxasr?rev=745b9243fc968a3cb9b083d1fa3d88741d427e28#745b9243fc968a3cb9b083d1fa3d88741d427e28"
 dependencies = [
  "voxasr-core",
 ]
 
 [[package]]
 name = "voxtype"
-version = "1.4.1"
+version = "1.4.2-rc2"
 dependencies = [
  "anyhow",
  "async-trait",
