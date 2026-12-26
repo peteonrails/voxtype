@@ -63,20 +63,8 @@ impl Hardware {
     }
 }
 
-/// A GPU build on a machine with a GPU it can run on. A Vulkan build on a
-/// machine without one runs on the CPU, where large-v3-turbo is too slow
-/// for a first model. Metal is every Apple Silicon Mac's GPU.
+/// Whether this machine has a GPU that `voxasr` Vulkan can run on.
 fn usable_whisper_gpu() -> bool {
-    if cfg!(feature = "gpu-metal") {
-        return true;
-    }
-    if !cfg!(any(
-        feature = "gpu-vulkan",
-        feature = "gpu-cuda",
-        feature = "gpu-hipblas"
-    )) {
-        return false;
-    }
     let gpus = crate::setup::binary::detect_gpus();
     gpus.nvidia || gpus.amd || gpus.intel
 }

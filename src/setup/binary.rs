@@ -962,53 +962,17 @@ fn variant_gpu_available(v: Variant, g: &Gpus) -> bool {
 /// that was actually compiled in (#383).
 pub fn compiled_features() -> Vec<&'static str> {
     let mut f = Vec::new();
-    // ASR engines. Whisper is unconditional and not a Cargo feature, so
-    // it never appears here; only optional engines are listed.
-    if cfg!(any(feature = "parakeet", feature = "parakeet-gguf")) {
-        f.push("parakeet");
-    }
-    if cfg!(feature = "moonshine") {
-        f.push("moonshine");
-    }
-    if cfg!(feature = "sensevoice") {
-        f.push("sensevoice");
-    }
-    if cfg!(feature = "paraformer") {
-        f.push("paraformer");
-    }
-    if cfg!(feature = "dolphin") {
-        f.push("dolphin");
-    }
-    if cfg!(feature = "omnilingual") {
-        f.push("omnilingual");
-    }
-    if cfg!(any(feature = "cohere", feature = "cohere-gguf")) {
-        f.push("cohere");
-    }
-    if cfg!(feature = "gguf") {
-        f.push("gguf");
-    }
+    // Native voxasr engines are always compiled in.
+    f.push("parakeet");
+    f.push("cohere");
+    f.push("gguf");
     if cfg!(feature = "openvino-whisper") {
         f.push("openvino");
     }
-    // Meeting-mode capability: ML-based speaker diarization (ECAPA-TDNN).
-    // When absent, meeting mode falls back to source-based attribution.
-    if cfg!(feature = "ml-diarization") {
-        f.push("ml-diarization");
-    }
-    // GPU acceleration backends
-    if cfg!(feature = "gpu-vulkan") {
-        f.push("gpu-vulkan");
-    }
-    if cfg!(feature = "gpu-cuda") {
-        f.push("gpu-cuda");
-    }
-    if cfg!(feature = "gpu-hipblas") {
-        f.push("gpu-hipblas");
-    }
-    if cfg!(feature = "gpu-metal") {
-        f.push("gpu-metal");
-    }
+    // Meeting-mode capability: ML-based speaker diarization (ECAPA-TDNN + Sortformer).
+    f.push("ml-diarization");
+    // Unified Vulkan + CPU via voxasr.
+    f.push("gpu-vulkan");
     // OSD frontends. Affects whether `voxtype-osd-gtk4` and
     // `voxtype-osd-native` are present in the build. (The Quickshell
     // launcher binary is unconditional and has no Cargo feature.)
@@ -1521,21 +1485,15 @@ mod tests {
                 }
             };
         }
-        require_feature_listed!("parakeet");
-        require_feature_listed!("moonshine");
-        require_feature_listed!("sensevoice");
-        require_feature_listed!("paraformer");
-        require_feature_listed!("dolphin");
-        require_feature_listed!("omnilingual");
-        require_feature_listed!("cohere");
+        for always in ["parakeet", "cohere", "gguf", "ml-diarization", "gpu-vulkan"] {
+            assert!(
+                f.contains(&always),
+                "compiled_features() omitted unified 2.0 capability `{always}`"
+            );
+        }
         if cfg!(feature = "openvino-whisper") {
             assert!(f.contains(&"openvino"));
         }
-        require_feature_listed!("ml-diarization");
-        require_feature_listed!("gpu-vulkan");
-        require_feature_listed!("gpu-cuda");
-        require_feature_listed!("gpu-hipblas");
-        require_feature_listed!("gpu-metal");
         require_feature_listed!("osd-native");
         require_feature_listed!("osd-gtk4");
     }

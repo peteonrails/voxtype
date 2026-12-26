@@ -10,17 +10,14 @@
 //!   remote side into Remote 1, Remote 2, ...
 
 /// Crowded meetings: a fixed-ECAPA shadow that takes over from L2.
-#[cfg(feature = "native-engine")]
 pub mod crowd;
 pub mod embedder;
 pub mod hybrid;
 /// ECAPA slot identity over Sortformer's slots.
-#[cfg(feature = "native-engine")]
 pub mod l2;
 pub mod ml;
 pub mod simple;
 /// Sortformer stream diarization (voxtype's own engine).
-#[cfg(feature = "native-engine")]
 pub mod sortformer;
 
 use crate::meeting::data::AudioSource;
@@ -287,9 +284,7 @@ impl Default for DiarizationConfig {
 /// in for it, the second value says why and how to fix it, so the daemon can
 /// tell the user instead of quietly producing coarser speaker labels.
 pub fn create_diarizer(config: &DiarizationConfig) -> (Box<dyn Diarizer>, Option<String>) {
-    #[cfg(feature = "native-engine")]
     let mut sortformer_notice = None;
-    #[cfg(feature = "native-engine")]
     if config.native.sortformer && matches!(config.backend.as_str(), "ml" | "hybrid") {
         match load_sortformer(config) {
             Ok((diarizer, notice)) => {
@@ -310,7 +305,6 @@ pub fn create_diarizer(config: &DiarizationConfig) -> (Box<dyn Diarizer>, Option
             }
         }
     }
-    #[cfg(feature = "native-engine")]
     if let Some(notice) = sortformer_notice {
         let (diarizer, fallback) = create_clustering_diarizer(config);
         return (
@@ -323,7 +317,6 @@ pub fn create_diarizer(config: &DiarizationConfig) -> (Box<dyn Diarizer>, Option
 
 /// Sortformer on the remote side, with ECAPA slot identity when an embedder
 /// can load. The second value says what is missing when it cannot.
-#[cfg(feature = "native-engine")]
 fn load_sortformer(
     config: &DiarizationConfig,
 ) -> Result<(Box<dyn Diarizer>, Option<String>), String> {
@@ -379,45 +372,16 @@ fn load_sortformer(
 }
 
 /// The ECAPA embedder `config` asks for.
-#[cfg(feature = "native-engine")]
 fn speaker_embedder(
     config: &DiarizationConfig,
 ) -> Result<Box<dyn embedder::SpeakerEmbedder>, String> {
-    if config.native.runtime == crate::config::EngineRuntime::Native {
-        let path = embedder::NativeEcapa::path(config.native.embedder_model.as_deref());
-        return Ok(Box::new(embedder::NativeEcapa::load(&path)?));
-    }
-    #[cfg(feature = "ml-diarization")]
-    {
-        if !ml::MlDiarizer::default_model_path().exists() && config.model_path.is_none() {
-            crate::setup::model::ensure_ecapa_model();
-        }
-        let path = config
-            .model_path
-            .as_ref()
-            .map(std::path::PathBuf::from)
-            .unwrap_or_else(ml::MlDiarizer::default_model_path);
-        Ok(Box::new(embedder::OnnxEcapa::load(&path)?))
-    }
-    #[cfg(not(feature = "ml-diarization"))]
-    {
-        let _ = config;
-        Err(
-            "this build has no ONNX ECAPA embedder; set [meeting.diarization] \
-             runtime = \"native\" for voxtype's own"
-                .to_string(),
-        )
-    }
+    let path = embedder::NativeEcapa::path(config.native.embedder_model.as_deref());
+    Ok(Box::new(embedder::NativeEcapa::load(&path)?))
 }
 
 /// What computes speaker embeddings, for the log.
-fn embedding_runtime(config: &DiarizationConfig) -> &'static str {
-    #[cfg(feature = "native-engine")]
-    if config.native.runtime == crate::config::EngineRuntime::Native {
-        return "voxtype's own engine";
-    }
-    let _ = config;
-    "ONNX Runtime"
+fn embedding_runtime(_config: &DiarizationConfig) -> &'static str {
+    "voxasr"
 }
 
 /// The ECAPA clustering backends, or `simple` with the reason.
@@ -475,72 +439,28 @@ fn create_clustering_diarizer(config: &DiarizationConfig) -> (Box<dyn Diarizer>,
 /// `ml-diarization` feature, or the model is missing or cannot be loaded),
 /// worded to follow "Speaker labels fall back to ...: " and name the fix.
 fn load_ml_diarizer(config: &DiarizationConfig) -> Result<Box<dyn Diarizer>, String> {
-    #[cfg(feature = "native-engine")]
-    if config.native.runtime == crate::config::EngineRuntime::Native {
-        let path = embedder::NativeEcapa::path(config.native.embedder_model.as_deref());
-        let embedder = embedder::NativeEcapa::load(&path)?;
-        return Ok(Box::new(ml::MlDiarizer::with_embedder(
-            config,
-            Box::new(embedder),
-        )));
-    }
-    #[cfg(feature = "ml-diarization")]
-    {
-        // Auto-download model if missing
-        if !ml::MlDiarizer::default_model_path().exists() {
-            tracing::info!("Speaker embedding model not found, attempting download...");
-            crate::setup::model::ensure_ecapa_model();
-        }
-
-        let mut diarizer = ml::MlDiarizer::new(config);
-        if !diarizer.model_exists() {
-            let fix = match config.model_path.as_deref() {
-                Some(path) => format!(
-                    "[meeting.diarization] model_path points to {}, which does not exist.",
-                    path
-                ),
-                None => format!(
-                    "Download it with: {}",
-                    crate::setup::model::ecapa_download_command()
-                ),
-            };
-            return Err(format!("the ML diarization model is missing. {}", fix));
-        }
-        if let Err(e) = diarizer.load_model() {
-            return Err(format!(
-                "the ML diarization model failed to load ({}). Delete it and download it \
-                 again with: {}",
-                e,
-                crate::setup::model::ecapa_download_command()
-            ));
-        }
-        Ok(Box::new(diarizer))
-    }
-    #[cfg(not(feature = "ml-diarization"))]
-    {
-        let _ = config;
-        Err(
-            "this voxtype binary was built without ML diarization. Install an ONNX build \
-             (voxtype-onnx-*) or set [meeting.diarization] backend = \"simple\"."
-                .to_string(),
-        )
-    }
+    let path = embedder::NativeEcapa::path(config.native.embedder_model.as_deref());
+    let embedder = embedder::NativeEcapa::load(&path)?;
+    Ok(Box::new(ml::MlDiarizer::with_embedder(
+        config,
+        Box::new(embedder),
+    )))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// Without the ml-diarization feature both clustering backends fall
-    /// back to source-based labels rather than failing the meeting.
+    /// With a missing ECAPA model both clustering backends fall back to
+    /// source-based labels rather than failing the meeting.
     #[test]
-    #[cfg(not(feature = "ml-diarization"))]
-    fn hybrid_and_ml_fall_back_to_simple_without_the_feature() {
+    fn hybrid_and_ml_fall_back_to_simple_when_model_missing() {
         for backend in ["ml", "hybrid"] {
-            let config = DiarizationConfig {
+            let mut config = DiarizationConfig {
                 backend: backend.to_string(),
                 ..Default::default()
             };
+            config.native.embedder_model = Some("/nonexistent/voxtype/ecapa.gguf".into());
             assert_eq!(create_diarizer(&config).0.name(), "simple", "{backend}");
         }
     }
@@ -646,22 +566,24 @@ mod tests {
         }
     }
 
-    #[cfg(not(feature = "ml-diarization"))]
     #[test]
-    fn ml_backend_without_feature_falls_back_with_notice() {
-        let (diarizer, notice) = create_diarizer(&config_with_backend("ml"));
+    fn ml_backend_with_missing_model_falls_back_with_notice() {
+        let mut cfg = config_with_backend("ml");
+        cfg.native.embedder_model = Some("/nonexistent/voxtype/ecapa.gguf".into());
+        let (diarizer, notice) = create_diarizer(&cfg);
         assert_eq!(diarizer.name(), "simple");
-        assert!(notice.unwrap().contains("voxtype-onnx"));
+        assert!(notice.unwrap().contains("missing"));
     }
 
-    #[cfg(not(feature = "ml-diarization"))]
     #[test]
-    fn hybrid_backend_without_feature_falls_back_with_notice() {
-        let (diarizer, notice) = create_diarizer(&config_with_backend("hybrid"));
+    fn hybrid_backend_with_missing_model_falls_back_with_notice() {
+        let mut cfg = config_with_backend("hybrid");
+        cfg.native.embedder_model = Some("/nonexistent/voxtype/ecapa.gguf".into());
+        let (diarizer, notice) = create_diarizer(&cfg);
         assert_eq!(diarizer.name(), "simple");
         let notice = notice.expect("fallback must be explained");
         assert!(notice.contains("You and Remote"));
-        assert!(notice.contains("voxtype-onnx"));
+        assert!(notice.contains("missing"));
     }
 
     #[test]

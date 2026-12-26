@@ -304,37 +304,10 @@ pub fn detect_gguf_backend_mismatch(
     })
 }
 
-/// [`detect_gguf_backend_mismatch`] for the worker this process would spawn.
-/// A build without the GGUF client has no worker to ask about.
-pub fn gguf_backend_mismatch(config: &Config) -> Option<GgufBackendMismatch> {
-    #[cfg(feature = "native-engine")]
-    {
-        let runtime = match config.engine {
-            crate::config::TranscriptionEngine::Parakeet => {
-                config.parakeet.as_ref().and_then(|c| c.runtime)
-            }
-            crate::config::TranscriptionEngine::Cohere => {
-                config.cohere.as_ref().and_then(|c| c.runtime)
-            }
-            crate::config::TranscriptionEngine::Gguf => {
-                config.gguf.as_ref().and_then(|c| c.runtime)
-            }
-            _ => None,
-        };
-        if crate::config::EngineRuntime::effective(runtime) == crate::config::EngineRuntime::Native
-        {
-            return None;
-        }
-    }
-    #[cfg(any(feature = "cohere-gguf", feature = "parakeet-gguf", feature = "gguf"))]
-    {
-        detect_gguf_backend_mismatch(config, &crate::transcribe::gguf_subprocess::worker_path())
-    }
-    #[cfg(not(any(feature = "cohere-gguf", feature = "parakeet-gguf", feature = "gguf")))]
-    {
-        let _ = config;
-        None
-    }
+/// GGUF models run in-process via `voxasr` (CPU + Vulkan), so there is no
+/// external worker backend mismatch.
+pub fn gguf_backend_mismatch(_config: &Config) -> Option<GgufBackendMismatch> {
+    None
 }
 
 #[cfg(test)]

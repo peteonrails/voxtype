@@ -76,15 +76,13 @@ pub fn supported_model_catalog(engine: &str) -> Vec<&'static str> {
 pub const fn default_model(engine: &str) -> &'static str {
     match engine.as_bytes() {
         b"whisper" => "base.en",
-        b"parakeet" if cfg!(feature = "parakeet-gguf") => "parakeet-ultra-Q8_0.gguf",
-        b"parakeet" => "parakeet-tdt-0.6b-v3",
+        b"parakeet" => "parakeet-ultra-Q8_0.gguf",
         b"moonshine" => "base",
         b"sensevoice" => "sensevoice-small",
         b"paraformer" => "paraformer-zh",
         b"dolphin" => "dolphin-base",
         b"omnilingual" => "omnilingual-300m",
-        b"cohere" if cfg!(feature = "cohere-gguf") => "cohere-transcribe-03-2026-Q4_K_M.gguf",
-        b"cohere" => "cohere-transcribe-q4f16",
+        b"cohere" => "cohere-transcribe-03-2026-Q4_K_M.gguf",
         b"gguf" => "Qwen3-ASR-0.6B-Q8_0.gguf",
         b"openvino" => "base.en-int8",
         _ => "",
@@ -762,21 +760,10 @@ mod tests {
 
     #[test]
     fn fresh_engine_defaults_match_compiled_backends() {
-        for (engine, gguf_enabled, gguf, legacy) in [
-            (
-                "cohere",
-                cfg!(feature = "cohere-gguf"),
-                "cohere-transcribe-03-2026-Q4_K_M.gguf",
-                "cohere-transcribe-q4f16",
-            ),
-            (
-                "parakeet",
-                cfg!(feature = "parakeet-gguf"),
-                "parakeet-ultra-Q8_0.gguf",
-                "parakeet-tdt-0.6b-v3",
-            ),
+        for (engine, expected) in [
+            ("cohere", "cohere-transcribe-03-2026-Q4_K_M.gguf"),
+            ("parakeet", "parakeet-ultra-Q8_0.gguf"),
         ] {
-            let expected = if gguf_enabled { gguf } else { legacy };
             assert_eq!(default_model(engine), expected, "{engine}");
         }
     }

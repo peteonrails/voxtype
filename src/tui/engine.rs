@@ -1982,11 +1982,8 @@ const AMD_CPU_ONLY_ENGINES: &[&str] = &[
 ];
 
 fn engine_value_for_display(engine: &str) -> String {
-    if cfg!(feature = "onnx-migraphx-enabled") && AMD_CPU_ONLY_ENGINES.contains(&engine) {
-        format!("{}  (CPU on AMD GPU)", display_engine(engine))
-    } else {
-        display_engine(engine).to_string()
-    }
+    let _ = AMD_CPU_ONLY_ENGINES;
+    display_engine(engine).to_string()
 }
 
 /// The config key each engine row edits.
@@ -3308,13 +3305,16 @@ mod tests {
 
     #[test]
     fn fresh_gguf_selection_does_not_request_an_onnx_binary() {
-        for (engine, compiled) in [
-            ("cohere", cfg!(feature = "cohere-gguf")),
-            ("parakeet", cfg!(feature = "parakeet-gguf")),
-        ] {
-            if !compiled {
-                continue;
-            }
+        let scratch = tempfile::tempdir().unwrap();
+        if !crate::test_support::own_process(
+            "tui::engine::tests::fresh_gguf_selection_does_not_request_an_onnx_binary",
+            |cmd| {
+                cmd.env("XDG_DATA_HOME", scratch.path().join("data"));
+            },
+        ) {
+            return;
+        }
+        for engine in ["cohere", "parakeet"] {
             let dir = tempfile::tempdir().unwrap();
             let path = dir.path().join("config.toml");
             let mut ed = ConfigEditor::load_from_path(path.clone()).unwrap();
@@ -3344,7 +3344,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg(all(feature = "cohere-gguf", feature = "parakeet-gguf"))]
     fn cycling_model_refreshes_binary_compatibility() {
         let dir = tempfile::tempdir().unwrap();
         let ed = ConfigEditor::load_from_path(dir.path().join("config.toml")).unwrap();
@@ -3369,13 +3368,7 @@ mod tests {
         inv.install_kind = InstallKind::Package;
         inv.active_variant = Some(Variant::WhisperVulkan);
         inv.variants.clear(); // No ONNX variant is installed.
-        for (engine, compiled) in [
-            ("cohere", cfg!(feature = "cohere-gguf")),
-            ("parakeet", cfg!(feature = "parakeet-gguf")),
-        ] {
-            if !compiled {
-                continue;
-            }
+        for engine in ["cohere", "parakeet"] {
             state.engine = engine.to_string();
             state.refresh_binary_match_with_inventory(&inv);
             assert!(

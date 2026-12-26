@@ -14,9 +14,6 @@ use std::process::Command;
 /// Omnilingual). Only shown on the AMD-targeted binary so users picking a
 /// model see at a glance which engines stay on CPU even with their GPU
 /// installed. NVIDIA/CPU binaries don't print this.
-#[cfg(feature = "onnx-migraphx-enabled")]
-const AMD_CPU_ONLY_TAG: &str = " \x1b[33m[CPU on AMD GPU]\x1b[0m";
-#[cfg(not(feature = "onnx-migraphx-enabled"))]
 const AMD_CPU_ONLY_TAG: &str = "";
 
 /// Model information for display
@@ -838,11 +835,7 @@ impl GgufModelInfo {
     // as a `matches!`; the per-engine arms are the point.
     #[allow(clippy::match_like_matches_macro)]
     pub(crate) fn compiled(&self) -> bool {
-        match self.engine {
-            "parakeet" => cfg!(feature = "parakeet-gguf"),
-            "gguf" => cfg!(feature = "gguf"),
-            _ => cfg!(feature = "cohere-gguf"),
-        }
+        true
     }
 }
 
@@ -2186,16 +2179,16 @@ struct PickerAvailability {
 impl PickerAvailability {
     const fn compiled() -> Self {
         Self {
-            parakeet: cfg!(feature = "parakeet"),
-            moonshine: cfg!(feature = "moonshine"),
-            sensevoice: cfg!(feature = "sensevoice"),
-            paraformer: cfg!(feature = "paraformer"),
-            dolphin: cfg!(feature = "dolphin"),
-            omnilingual: cfg!(feature = "omnilingual"),
-            cohere: cfg!(feature = "cohere"),
-            cohere_gguf: cfg!(feature = "cohere-gguf"),
-            parakeet_gguf: cfg!(feature = "parakeet-gguf"),
-            gguf: cfg!(feature = "gguf"),
+            parakeet: false,
+            moonshine: false,
+            sensevoice: false,
+            paraformer: false,
+            dolphin: false,
+            omnilingual: false,
+            cohere: false,
+            cohere_gguf: true,
+            parakeet_gguf: true,
+            gguf: true,
             openvino: cfg!(feature = "openvino-whisper"),
         }
     }
@@ -3231,30 +3224,6 @@ fn ecapa_mirror_file() -> MirroredFile {
         file: ECAPA_MODEL_FILENAME.to_string(),
         upstream_repo: "pranjal-pravesh/ecapa_tdnn_onnx",
     }
-}
-
-/// Shell command that downloads a model file into the models directory.
-#[cfg(any(feature = "onnx-common", feature = "ml-diarization"))]
-fn model_download_command(url: String, filename: &str) -> String {
-    format!(
-        "curl -L --create-dirs -o '{}' {}",
-        Config::models_dir().join(filename).display(),
-        url
-    )
-}
-
-/// Command that installs the GTCRN echo-cancellation model by hand, for
-/// when the automatic download failed.
-#[cfg(feature = "onnx-common")]
-pub fn gtcrn_download_command() -> String {
-    model_download_command(gtcrn_mirror_file().url(), GTCRN_MODEL_FILENAME)
-}
-
-/// Command that installs the ECAPA-TDNN speaker model by hand, for when
-/// the automatic download failed.
-#[cfg(feature = "ml-diarization")]
-pub fn ecapa_download_command() -> String {
-    model_download_command(ecapa_mirror_file().url(), ECAPA_MODEL_FILENAME)
 }
 
 /// Ensure the GTCRN speech enhancement model is downloaded.

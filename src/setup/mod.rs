@@ -878,7 +878,7 @@ fn onnx_setup_route(kind: ModelKind) -> Option<OnnxSetupRoute> {
             display: "Moonshine",
             engine: "moonshine",
             feature: "moonshine",
-            enabled: cfg!(feature = "moonshine"),
+            enabled: false,
             dir_name: model::moonshine_dir_name,
             config_value: model::moonshine_config_name,
             validate: model::validate_moonshine_model,
@@ -888,7 +888,7 @@ fn onnx_setup_route(kind: ModelKind) -> Option<OnnxSetupRoute> {
             display: "Paraformer",
             engine: "paraformer",
             feature: "paraformer",
-            enabled: cfg!(feature = "paraformer"),
+            enabled: false,
             dir_name: model::paraformer_dir_name,
             config_value: model::paraformer_dir_name,
             validate: model::validate_onnx_ctc_model,
@@ -898,7 +898,7 @@ fn onnx_setup_route(kind: ModelKind) -> Option<OnnxSetupRoute> {
             display: "Dolphin",
             engine: "dolphin",
             feature: "dolphin",
-            enabled: cfg!(feature = "dolphin"),
+            enabled: false,
             dir_name: model::dolphin_dir_name,
             config_value: model::dolphin_dir_name,
             validate: model::validate_onnx_ctc_model,
@@ -908,7 +908,7 @@ fn onnx_setup_route(kind: ModelKind) -> Option<OnnxSetupRoute> {
             display: "Omnilingual",
             engine: "omnilingual",
             feature: "omnilingual",
-            enabled: cfg!(feature = "omnilingual"),
+            enabled: false,
             dir_name: model::omnilingual_dir_name,
             config_value: model::omnilingual_dir_name,
             validate: model::validate_onnx_ctc_model,
@@ -918,7 +918,7 @@ fn onnx_setup_route(kind: ModelKind) -> Option<OnnxSetupRoute> {
             display: "Cohere Transcribe",
             engine: "cohere",
             feature: "cohere",
-            enabled: cfg!(feature = "cohere"),
+            enabled: false,
             dir_name: model::cohere_dir_name,
             config_value: model::cohere_dir_name,
             validate: model::validate_cohere_model,
@@ -1214,45 +1214,12 @@ pub async fn run_setup(
             println!("\nSenseVoice model...");
         }
 
-        #[cfg(not(feature = "sensevoice"))]
         {
             print_failure(&format!(
-                "SenseVoice model '{}' requires the 'sensevoice' feature",
+                "SenseVoice ONNX model '{}' was removed in 2.0; use the SenseVoice GGUF model instead",
                 model_name
             ));
-            println!("       Rebuild with: cargo build --features sensevoice");
-            anyhow::bail!("SenseVoice feature not enabled");
-        }
-
-        #[cfg(feature = "sensevoice")]
-        {
-            let dir_name = model::sensevoice_dir_name(model_name).unwrap();
-            let model_path = models_dir.join(dir_name);
-            let model_valid =
-                model_path.exists() && model::validate_sensevoice_model(&model_path).is_ok();
-
-            if model_valid {
-                if !quiet {
-                    let size = std::fs::read_dir(&model_path)
-                        .map(|entries| {
-                            entries
-                                .flatten()
-                                .filter_map(|e| e.metadata().ok())
-                                .map(|m| m.len() as f64 / 1024.0 / 1024.0)
-                                .sum::<f64>()
-                        })
-                        .unwrap_or(0.0);
-                    print_success(&format!("Model ready: {} ({:.0} MB)", model_name, size));
-                }
-            } else if download {
-                model::download_sensevoice_model(model_name)?;
-            } else if !quiet {
-                print_info(&format!("Model '{}' not downloaded yet", model_name));
-                println!(
-                    "       Run: voxtype setup --download --model {}",
-                    model_name
-                );
-            }
+            anyhow::bail!("SenseVoice ONNX was removed in 2.0");
         }
     } else if is_parakeet {
         // Handle Parakeet model
@@ -1263,63 +1230,12 @@ pub async fn run_setup(
             println!("\nParakeet model...");
         }
 
-        // Check if parakeet feature is enabled
-        #[cfg(not(feature = "parakeet"))]
         {
             print_failure(&format!(
-                "Parakeet model '{}' requires the 'parakeet' feature",
+                "Parakeet ONNX model '{}' was removed in 2.0; use a Parakeet GGUF model (e.g. parakeet-ultra-Q8_0.gguf)",
                 model_name
             ));
-            println!("       Rebuild with: cargo build --features parakeet");
-            anyhow::bail!("Parakeet feature not enabled");
-        }
-
-        #[cfg(feature = "parakeet")]
-        {
-            let model_path = models_dir.join(model_name);
-            let model_valid =
-                model_path.exists() && model::validate_parakeet_model(&model_path).is_ok();
-
-            if model_valid {
-                if !quiet {
-                    let size = std::fs::read_dir(&model_path)
-                        .map(|entries| {
-                            entries
-                                .flatten()
-                                .filter_map(|e| e.metadata().ok())
-                                .map(|m| m.len() as f64 / 1024.0 / 1024.0)
-                                .sum::<f64>()
-                        })
-                        .unwrap_or(0.0);
-                    print_success(&format!("Model ready: {} ({:.0} MB)", model_name, size));
-                }
-                if activate {
-                    model::set_parakeet_config(model_name)?;
-                    if !quiet {
-                        print_success(&format!(
-                            "Config updated: engine = \"parakeet\", model = \"{}\"",
-                            model_name
-                        ));
-                    }
-                }
-            } else if download {
-                model::download_parakeet_model(model_name)?;
-                if activate {
-                    model::set_parakeet_config(model_name)?;
-                    if !quiet {
-                        print_success(&format!(
-                            "Config updated: engine = \"parakeet\", model = \"{}\"",
-                            model_name
-                        ));
-                    }
-                }
-            } else if !quiet {
-                print_info(&format!("Model '{}' not downloaded yet", model_name));
-                println!(
-                    "       Run: voxtype setup --download --model {}",
-                    model_name
-                );
-            }
+            anyhow::bail!("Parakeet ONNX was removed in 2.0");
         }
     } else {
         // Handle Whisper model

@@ -200,15 +200,7 @@ pub fn is_parakeet_binary_active() -> bool {
             }
         }
     }
-    // If we can't read the symlink, check if parakeet feature is enabled
-    #[cfg(feature = "parakeet")]
-    {
-        true
-    }
-    #[cfg(not(feature = "parakeet"))]
-    {
-        false
-    }
+    true
 }
 
 /// Get the engine icon for notifications based on configured engine

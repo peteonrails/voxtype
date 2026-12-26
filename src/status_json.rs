@@ -478,9 +478,6 @@ fn native_backend_label(
             }
         }
     }
-    if !cfg!(feature = "native-engine") {
-        return None;
-    }
     let runtime = match active.section {
         "parakeet" => config.parakeet.as_ref().and_then(|p| p.runtime),
         "cohere" => config.cohere.as_ref().and_then(|c| c.runtime),
@@ -1548,7 +1545,6 @@ mod tests {
         assert_eq!(native_label("cpu (portable)"), "Native CPU (portable)");
     }
 
-    #[cfg(feature = "native-engine")]
     #[test]
     fn native_runtime_from_config_without_a_daemon() {
         if std::env::var(config::EngineRuntime::ENV).is_ok() {

@@ -1533,12 +1533,12 @@ pub async fn run(config: &Config, config_path: Option<&Path>, scope: Scope) -> R
         }
 
         if linux {
-            // What `/usr/bin/voxtype` dispatches to. Source builds have no
-            // dispatcher; only their Vulkan feature is detectable.
+            // What `/usr/bin/voxtype` dispatches to. Unified 2.0 binaries always
+            // include Vulkan support via `voxasr`.
             let variant = inventory
                 .active_variant
                 .map(|v| v.binary_name().to_string())
-                .or_else(|| cfg!(feature = "gpu-vulkan").then(|| "voxtype-vulkan".to_string()));
+                .or_else(|| Some("voxtype-vulkan".to_string()));
             let provider_missing = variant
                 .as_deref()
                 .filter(|v| v.starts_with("voxtype-onnx-"))

@@ -378,9 +378,6 @@ impl TextState {
             3 => self.repair_sentence_breaks = !self.repair_sentence_breaks,
             4 => self.format_numbers = !self.format_numbers,
             5 => self.lard_disfluency = !self.lard_disfluency,
-            6 if cfg!(feature = "punctuation-casing") => {
-                self.punctuation_casing = !self.punctuation_casing
-            }
             6 => {
                 self.feedback = Some((
                     FeedbackLevel::Err,
@@ -558,7 +555,7 @@ pub fn rows(state: &TextState) -> Vec<FormRowSpec> {
         state.editing.as_ref().map(|e| e.target),
         Some(EditTarget::New)
     );
-    let casing_compiled = cfg!(feature = "punctuation-casing");
+    let casing_compiled = false;
 
     let switches = state.switches();
     let switch_row = |i: usize| {
@@ -696,11 +693,7 @@ fn guidance(state: &TextState) -> Vec<Line<'static>> {
                 "A separate model that adds punctuation and capitals to engines \
                  that write neither. Engines that already punctuate are left alone.",
             ),
-            dim(if cfg!(feature = "punctuation-casing") {
-                "Set its model up separately; this page doesn't check it."
-            } else {
-                "This build doesn't include it, so the switch can't change here."
-            }),
+            dim("This build doesn't include it, so the switch can't change here."),
         ],
         7 => vec![
             text(
@@ -885,8 +878,7 @@ mod tests {
             let saved = std::fs::read_to_string(&path).unwrap();
             let doc: toml::Value = saved.parse().unwrap();
             for key in keys {
-                let expected =
-                    key == *changed && (row != 6 || cfg!(feature = "punctuation-casing"));
+                let expected = key == *changed && row != 6;
                 assert_eq!(
                     doc["text"][key].as_bool(),
                     Some(expected),

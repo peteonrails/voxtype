@@ -1343,6 +1343,7 @@ fn lines(text: &str, words: &[TimedWord], duration_secs: f32) -> Vec<TimedSegmen
 /// Whether the native engine transcribes `model` (a `[gguf]` model name or
 /// path): its architecture and head are ones voxasr has. An unreadable file
 /// is not, so it goes where it went before, the GGUF worker.
+#[cfg(test)]
 pub(crate) fn transcribes(model: &str) -> bool {
     resolve_model(model)
         .ok()
@@ -1549,16 +1550,13 @@ mod tests {
         );
     }
 
-    /// voxtype's language menu and constrained detection use whisper-rs's
-    /// table; the engine's must give every code and name the same id.
+    /// Every code and name in voxasr's Whisper language table resolves cleanly.
     #[test]
-    fn whisper_language_table_matches_whisper_rs() {
-        for id in 0..=whisper_rs::get_lang_max_id() {
-            let code = whisper_rs::get_lang_str(id).unwrap();
-            let name = whisper_rs::get_lang_str_full(id).unwrap();
-            assert_eq!(voxasr::whisper::lang_id(code), Some(id as usize), "{code}");
-            assert_eq!(voxasr::whisper::lang_id(name), Some(id as usize), "{name}");
-            assert_eq!(voxasr::whisper::lang_str(id as usize), Some(code));
+    fn whisper_language_table_roundtrips() {
+        for &(code, id, name) in voxasr::whisper_model::LANGUAGES.iter() {
+            assert_eq!(voxasr::whisper::lang_id(code), Some(id), "{code}");
+            assert_eq!(voxasr::whisper::lang_id(name), Some(id), "{name}");
+            assert_eq!(voxasr::whisper::lang_str(id), Some(code));
         }
         assert_eq!(voxasr::whisper::lang_id("xx"), None);
     }

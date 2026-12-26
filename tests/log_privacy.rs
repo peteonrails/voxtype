@@ -24,7 +24,7 @@
 use regex::Regex;
 use std::path::{Path, PathBuf};
 
-const SOURCE_ROOTS: &[&str] = &["src", "crates/gguf-worker/src"];
+const SOURCE_ROOTS: &[&str] = &["src"];
 
 /// Names this code base gives to bindings and fields that hold what the
 /// user said, at any stage between the engine and the output.

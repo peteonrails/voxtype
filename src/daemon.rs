@@ -1589,12 +1589,9 @@ pub struct Daemon {
     meeting_notices_shown: std::collections::HashSet<String>,
     // Whether this meeting's first transcription error was already notified
     meeting_error_notified: bool,
-    // GTCRN speech enhancer for mic echo cancellation
-    #[cfg(feature = "onnx-common")]
-    speech_enhancer: Option<std::sync::Arc<audio::enhance::GtcrnEnhancer>>,
-    // Whether the running meeting's mic goes through GTCRN. The enhancer
-    // stays loaded between meetings; a meeting on the echo canceller skips it.
-    #[cfg_attr(not(feature = "onnx-common"), allow(dead_code))]
+    // Whether the running meeting's mic goes through GTCRN (restored once
+    // GTCRN is ported to voxasr).
+    #[allow(dead_code)]
     meeting_gtcrn: bool,
     // PipeWire's echo canceller, while a meeting on speakers runs
     meeting_echo_canceller: Option<audio::echo_cancel::EchoCanceller>,
@@ -1899,8 +1896,6 @@ impl Daemon {
             meeting_capture_started: None,
             meeting_notices_shown: std::collections::HashSet::new(),
             meeting_error_notified: false,
-            #[cfg(feature = "onnx-common")]
-            speech_enhancer: None,
             meeting_gtcrn: false,
             meeting_echo_canceller: None,
             meeting_aec_liveness: None,
@@ -6165,54 +6160,10 @@ impl Daemon {
         &mut self,
         path: audio::echo_cancel::EchoPath,
     ) -> (audio::echo_cancel::EchoPath, Option<String>) {
-        // Why GTCRN was wanted but is off, once per daemon run: the model
-        // stays missing until the user fetches it.
-        #[cfg_attr(not(feature = "onnx-common"), allow(unused_mut))]
-        let mut notice: Option<String> = None;
-
-        // Load GTCRN speech enhancer for echo cancellation
-        #[cfg(feature = "onnx-common")]
-        if self.speech_enhancer.is_none() && path == audio::echo_cancel::EchoPath::Gtcrn {
-            let model_path = Config::models_dir().join(audio::echo_cancel::GTCRN_MODEL_FILE);
-            if model_path.exists() {
-                match audio::enhance::GtcrnEnhancer::load(&model_path) {
-                    Ok(enhancer) => {
-                        self.speech_enhancer = Some(std::sync::Arc::new(enhancer));
-                        tracing::info!(
-                            "GTCRN speech enhancer loaded for meeting echo cancellation"
-                        );
-                    }
-                    Err(e) => {
-                        tracing::warn!("Failed to load GTCRN enhancer, continuing without: {}", e);
-                        notice = Some(format!(
-                            "Echo cancellation is off: the GTCRN model failed to load ({}). \
-                             Delete it and download it again with: {}",
-                            e,
-                            crate::setup::model::gtcrn_download_command()
-                        ));
-                    }
-                }
-            } else {
-                tracing::warn!(
-                    "GTCRN model not found at {:?}, skipping speech enhancement",
-                    model_path
-                );
-                notice = Some(format!(
-                    "Echo cancellation is off: the GTCRN model is missing. Download it \
-                     with: {} (or set [meeting.audio] echo_cancel = \"disabled\")",
-                    crate::setup::model::gtcrn_download_command()
-                ));
-            }
-        }
-        let notice = notice.filter(|n| self.meeting_notices_shown.insert(n.clone()));
-
-        // What the meeting really uses: GTCRN only if its
-        // model loaded (and this build has it).
-        #[cfg(feature = "onnx-common")]
-        let gtcrn_loaded = self.speech_enhancer.is_some();
-        #[cfg(not(feature = "onnx-common"))]
+        // GTCRN is temporarily disabled on the 2.0 alpha baseline until ported
+        // to voxasr.
         let gtcrn_loaded = false;
-        (path.effective(gtcrn_loaded), notice)
+        (path.effective(gtcrn_loaded), None)
     }
 
     /// A track of the meeting has sound but no lines, or got its lines
@@ -6330,20 +6281,10 @@ impl Daemon {
     /// A pair of chunks for the meeting worker, with the mic cleanup the
     /// meeting uses as the pair is cut.
     fn meeting_pair(&self, mic: Vec<f32>, loopback: Vec<f32>) -> MeetingPair {
-        #[cfg(feature = "onnx-common")]
-        let enhancer = self
-            .speech_enhancer
-            .clone()
-            .filter(|_| self.meeting_gtcrn)
-            .map(|enhancer| -> meeting::worker::Enhancer {
-                Arc::new(move |samples: &[f32]| enhancer.enhance(samples))
-            });
-        #[cfg(not(feature = "onnx-common"))]
-        let enhancer = None;
         MeetingPair {
             mic,
             loopback,
-            enhancer,
+            enhancer: None,
         }
     }
 
@@ -9875,73 +9816,6 @@ mod tests {
         include!("daemon/history_contract_tests.rs");
     }
 
-    #[cfg(all(target_os = "linux", feature = "cohere-gguf"))]
-    #[tokio::test]
-    async fn tray_language_next_backend_receives_hint_resident_and_on_demand() {
-        if std::env::var_os("VOXTYPE_LANGUAGE_BACKEND_CHILD").is_none() {
-            let fixture = tempfile::tempdir().unwrap();
-            let worker = fixture.path().join("worker.py");
-            let python = std::process::Command::new("python3")
-                .args(["-c", "import sys; print(sys.executable)"])
-                .output()
-                .expect("python3 is required for the isolated protocol fixture");
-            assert!(python.status.success());
-            crate::test_support::write_script(
-                &worker,
-                &format!(
-                    "#!{}\n{}",
-                    String::from_utf8(python.stdout).unwrap().trim(),
-                    r#"import sys,json,struct
-config=json.loads(sys.argv[sys.argv.index('--config-json')+1])
-print('READY',flush=True)
-while True:
-    count=sys.stdin.buffer.read(4)
-    if not count: break
-    size=struct.unpack('<I',count)[0]*4
-    data=b''
-    while len(data)<size: data+=sys.stdin.buffer.read(size-len(data))
-    print(json.dumps({'ok':True,'text':'CONFIG_HINT:'+config['language']}),flush=True)
-"#
-                ),
-            );
-
-            let status = std::process::Command::new(std::env::current_exe().unwrap())
-                .args(["--exact", "daemon::tests::tray_language_next_backend_receives_hint_resident_and_on_demand", "--nocapture"])
-                .env("VOXTYPE_LANGUAGE_BACKEND_CHILD", "1")
-                .env("VOXTYPE_RUNTIME", "legacy")
-                .env("VOXTYPE_GGUF_WORKER", &worker).status().unwrap();
-            assert!(status.success());
-            return;
-        }
-        for on_demand in [false, true] {
-            let dir = tempfile::tempdir().unwrap();
-            let model = dir.path().join("cohere-transcribe-03-2026-Q4_K_M.gguf");
-            std::fs::write(&model, b"protocol fixture, not a model").unwrap();
-            let mut cfg = crate::config::Config::default();
-            cfg.set_model_for(
-                crate::config::TranscriptionEngine::Cohere,
-                model.to_str().unwrap(),
-            );
-            cfg.cohere.as_mut().unwrap().on_demand_loading = on_demand;
-            cfg.audio.feedback.enabled = false;
-            let path = dir.path().join("config.toml");
-            std::fs::write(&path, toml::to_string(&cfg).unwrap()).unwrap();
-            let mut daemon = super::Daemon::new(cfg, Some(path));
-            daemon.prepare_for_recording(None);
-            let old = daemon.get_transcriber_for_recording(None).await.unwrap();
-            assert_eq!(old.transcribe(&[0.0; 16]).unwrap(), "CONFIG_HINT:en");
-            daemon.queue_language("fr").unwrap();
-            assert!(!daemon.apply_pending_language(false));
-            assert_eq!(old.transcribe(&[0.0; 16]).unwrap(), "CONFIG_HINT:en");
-            assert!(daemon.apply_pending_language(true));
-            daemon.prepare_for_recording(None);
-            let next = daemon.get_transcriber_for_recording(None).await.unwrap();
-            assert_eq!(next.transcribe(&[0.0; 16]).unwrap(), "CONFIG_HINT:fr");
-            assert_eq!(old.transcribe(&[0.0; 16]).unwrap(), "CONFIG_HINT:en");
-        }
-        println!("BACKEND_HINT_PASS: real daemon construction + GGUF client/protocol, resident/on-demand, in-flight immutable; fixture worker, not inference");
-    }
-
     #[test]
     fn tray_language_is_deferred_and_rebuilds_cached_runtime_only_at_idle() {
         let dir = tempfile::tempdir().unwrap();
@@ -10090,82 +9964,6 @@ while True:
             super::tray_state_for("transcribing", true),
             TrayState::Transcribing
         );
-    }
-
-    /// After a failed startup preload, the first recording loads the model
-    /// again, so a model fixed since then works without a restart, and the
-    /// startup marker is cleared so the next startup failure notifies.
-    #[cfg(all(target_os = "linux", feature = "cohere-gguf"))]
-    #[tokio::test]
-    async fn a_model_that_failed_at_startup_loads_on_the_next_recording() {
-        if std::env::var_os("VOXTYPE_PRELOAD_RECOVERY_CHILD").is_none() {
-            let fixture = tempfile::tempdir().unwrap();
-            let worker = fixture.path().join("worker.py");
-            let python = std::process::Command::new("python3")
-                .args(["-c", "import sys; print(sys.executable)"])
-                .output()
-                .expect("python3 is required for the isolated protocol fixture");
-            assert!(python.status.success());
-            crate::test_support::write_script(
-                &worker,
-                &format!(
-                    "#!{}\n{}",
-                    String::from_utf8(python.stdout).unwrap().trim(),
-                    r#"import sys,json,struct
-print('READY',flush=True)
-while True:
-    count=sys.stdin.buffer.read(4)
-    if not count: break
-    size=struct.unpack('<I',count)[0]*4
-    data=b''
-    while len(data)<size: data+=sys.stdin.buffer.read(size-len(data))
-    print(json.dumps({'ok':True,'text':'RECOVERED'}),flush=True)
-"#
-                ),
-            );
-            let runtime = fixture.path().join("runtime");
-            std::fs::create_dir_all(&runtime).unwrap();
-            let status = std::process::Command::new(std::env::current_exe().unwrap())
-                .args([
-                    "--exact",
-                    "daemon::tests::a_model_that_failed_at_startup_loads_on_the_next_recording",
-                    "--nocapture",
-                ])
-                .env("VOXTYPE_PRELOAD_RECOVERY_CHILD", "1")
-                .env("VOXTYPE_RUNTIME", "legacy")
-                .env("VOXTYPE_GGUF_WORKER", &worker)
-                .env("XDG_RUNTIME_DIR", &runtime)
-                .status()
-                .unwrap();
-            assert!(status.success());
-            return;
-        }
-        let dir = tempfile::tempdir().unwrap();
-        let model = dir.path().join("cohere-transcribe-03-2026-Q4_K_M.gguf");
-        let mut cfg = crate::config::Config::default();
-        cfg.set_model_for(
-            crate::config::TranscriptionEngine::Cohere,
-            model.to_str().unwrap(),
-        );
-        cfg.cohere.as_mut().unwrap().on_demand_loading = false;
-        cfg.audio.feedback.enabled = false;
-        let marker = Config::runtime_dir().join(super::STARTUP_FAILURE_MARKER);
-        std::fs::create_dir_all(marker.parent().unwrap()).unwrap();
-        std::fs::write(&marker, "earlier failure").unwrap();
-
-        let mut daemon = super::Daemon::new(cfg.clone(), None);
-        let mut manager = ModelManager::new(&cfg.whisper, None);
-        // The model file does not exist yet.
-        daemon.preload_at_startup(&mut manager, true).await;
-        assert!(daemon.model_failed_at_startup);
-        assert!(daemon.transcriber_preloaded.is_none());
-
-        std::fs::write(&model, b"protocol fixture, not a model").unwrap();
-        daemon.prepare_for_recording(None);
-        let transcriber = daemon.get_transcriber_for_recording(None).await.unwrap();
-        assert_eq!(transcriber.transcribe(&[0.0; 16]).unwrap(), "RECOVERED");
-        assert!(!daemon.model_failed_at_startup);
-        assert!(!marker.exists());
     }
 
     use super::*;

@@ -16,11 +16,11 @@ pub struct BackendCapabilities {
 impl BackendCapabilities {
     pub const fn compiled() -> Self {
         Self {
-            parakeet_onnx: cfg!(feature = "parakeet"),
-            parakeet_gguf: cfg!(feature = "parakeet-gguf"),
-            cohere_onnx: cfg!(feature = "cohere"),
-            cohere_gguf: cfg!(feature = "cohere-gguf"),
-            gguf: cfg!(feature = "gguf"),
+            parakeet_onnx: false,
+            parakeet_gguf: true,
+            cohere_onnx: false,
+            cohere_gguf: true,
+            gguf: true,
         }
     }
 
@@ -172,26 +172,8 @@ pub fn validate_ready(engine: &str, model: &str) -> Result<(), String> {
     validate_worker(engine, model)
 }
 
-/// A GGUF checkpoint runs in the companion worker unless the native engine
-/// handles it in-process, so selecting one without the worker installed would
-/// leave the daemon unable to load it.
-pub fn validate_worker(engine: &str, model: &str) -> Result<(), String> {
-    #[cfg(feature = "native-engine")]
-    if matches!(engine, "parakeet" | "cohere" | "gguf")
-        && is_gguf(model)
-        && crate::config::EngineRuntime::effective(None) == crate::config::EngineRuntime::Native
-    {
-        return Ok(());
-    }
-    #[cfg(any(feature = "parakeet-gguf", feature = "cohere-gguf", feature = "gguf"))]
-    if matches!(engine, "parakeet" | "cohere" | "gguf") && is_gguf(model) {
-        let worker = crate::transcribe::gguf_subprocess::worker_path();
-        if which::which(&worker).is_err() {
-            return Err(format!("Matching GGUF worker '{}' is missing or not executable. Install the worker packaged with this application, or set VOXTYPE_GGUF_WORKER to a compatible executable. Config unchanged.", worker.display()));
-        }
-    }
-    #[cfg(not(any(feature = "parakeet-gguf", feature = "cohere-gguf", feature = "gguf")))]
-    let _ = (engine, model);
+/// GGUF checkpoints run in-process via `voxasr`, so no external worker is needed.
+pub fn validate_worker(_engine: &str, _model: &str) -> Result<(), String> {
     Ok(())
 }
 

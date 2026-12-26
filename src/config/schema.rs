@@ -226,14 +226,8 @@ impl KeySpec {
 #[allow(clippy::match_like_matches_macro)]
 pub fn feature_compiled(feature: &str) -> bool {
     match feature {
-        "parakeet" => cfg!(any(feature = "parakeet", feature = "parakeet-gguf")),
-        "moonshine" => cfg!(feature = "moonshine"),
-        "sensevoice" => cfg!(feature = "sensevoice"),
-        "paraformer" => cfg!(feature = "paraformer"),
-        "dolphin" => cfg!(feature = "dolphin"),
-        "omnilingual" => cfg!(feature = "omnilingual"),
-        "cohere" => cfg!(any(feature = "cohere", feature = "cohere-gguf")),
-        "gguf" => cfg!(feature = "gguf"),
+        "parakeet" | "cohere" | "gguf" => true,
+        "moonshine" | "sensevoice" | "paraformer" | "dolphin" | "omnilingual" => false,
         "openvino" => cfg!(feature = "openvino-whisper"),
         _ => false,
     }

@@ -413,16 +413,14 @@ pub fn binary_variant_and_backend() -> (Option<String>, Option<String>) {
 
 fn backend_for(variant: Option<&str>) -> &'static str {
     let v = variant.unwrap_or_default();
-    if v.contains("cuda") || cfg!(feature = "gpu-cuda") {
+    if v.contains("cuda") {
         "cuda"
     } else if v.contains("migraphx") {
         "migraphx"
-    } else if v.contains("rocm") || cfg!(feature = "gpu-hipblas") {
+    } else if v.contains("rocm") {
         "rocm"
-    } else if v.contains("vulkan") || cfg!(feature = "gpu-vulkan") {
+    } else if v.contains("vulkan") {
         "vulkan"
-    } else if cfg!(feature = "gpu-metal") {
-        "metal"
     } else {
         "cpu"
     }
@@ -659,14 +657,6 @@ mod tests {
 
     #[test]
     fn backends_follow_the_variant_name() {
-        if cfg!(any(
-            feature = "gpu-cuda",
-            feature = "gpu-hipblas",
-            feature = "gpu-vulkan",
-            feature = "gpu-metal"
-        )) {
-            return;
-        }
         assert_eq!(backend_for(Some("onnx-cuda-13")), "cuda");
         assert_eq!(backend_for(Some("onnx-migraphx")), "migraphx");
         assert_eq!(backend_for(Some("vulkan")), "vulkan");

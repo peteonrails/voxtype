@@ -223,17 +223,9 @@ impl<'a> Inputs<'a> {
     }
 }
 
-/// Whether this binary can start a GGUF worker. Without any GGUF feature
-/// there is nothing to start, and no GGUF offer is made anyway.
+/// GGUF models run natively in-process via `voxasr`.
 pub fn gguf_worker_available() -> bool {
-    #[cfg(any(feature = "cohere-gguf", feature = "parakeet-gguf", feature = "gguf"))]
-    {
-        crate::transcribe::gguf_subprocess::worker_available()
-    }
-    #[cfg(not(any(feature = "cohere-gguf", feature = "parakeet-gguf", feature = "gguf")))]
-    {
-        false
-    }
+    true
 }
 
 /// The capabilities an offer may rely on: the compiled GGUF backends count

@@ -851,7 +851,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg(feature = "gguf")]
     fn generic_gguf_streaming_rejection_preserves_config_bytes() {
         let original = r#"# keep this exact comment
 engine = "gguf"
@@ -869,7 +868,6 @@ streaming = false # offline is intentional
     }
 
     #[test]
-    #[cfg(feature = "gguf")]
     fn generic_gguf_missing_weights_preserve_config_bytes() {
         let original = r#"# explicit legacy choice stays untouched
 engine = "whisper"
@@ -890,7 +888,6 @@ language = "en"
     }
 
     #[test]
-    #[cfg(feature = "gguf")]
     fn generic_gguf_unsupported_backend_preserves_config_bytes() {
         let original = r#"engine = "whisper"
 [whisper]
@@ -950,21 +947,10 @@ gguf_backend = "cpu"
 
     #[test]
     fn explicit_unsupported_checkpoint_is_rejected_without_writing() {
-        for (engine, legacy, gguf_only) in [
-            (
-                "parakeet",
-                "parakeet-tdt-0.6b-v2",
-                cfg!(feature = "parakeet-gguf") && !cfg!(feature = "parakeet"),
-            ),
-            (
-                "cohere",
-                "cohere-transcribe-int8",
-                cfg!(feature = "cohere-gguf") && !cfg!(feature = "cohere"),
-            ),
+        for (engine, legacy) in [
+            ("parakeet", "parakeet-tdt-0.6b-v2"),
+            ("cohere", "cohere-transcribe-int8"),
         ] {
-            if !gguf_only {
-                continue;
-            }
             let source = "# preserve\nengine = \"whisper\"\n";
             let (_dir, path) = temp_config(source);
             let result = set_key(path.clone(), &format!("{engine}.model"), legacy);

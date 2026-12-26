@@ -78,11 +78,16 @@ fn round(secs: f32) -> f64 {
 /// verbose_json names the language in English, lowercase ("english"), as
 /// Whisper does.
 fn language_name(code: Option<&str>) -> String {
-    code.and_then(whisper_rs::get_lang_id)
-        .and_then(whisper_rs::get_lang_str_full)
-        .map(str::to_string)
-        .or_else(|| code.map(str::to_string))
-        .unwrap_or_else(|| "unknown".to_string())
+    code.and_then(|c| {
+        let id = voxasr::whisper_model::lang_id(c)?;
+        voxasr::whisper_model::LANGUAGES
+            .iter()
+            .find(|&&(_, i, _)| i == id)
+            .map(|&(_, _, full)| full)
+    })
+    .map(str::to_string)
+    .or_else(|| code.map(str::to_string))
+    .unwrap_or_else(|| "unknown".to_string())
 }
 
 fn srt(segments: &[TimedSegment]) -> String {

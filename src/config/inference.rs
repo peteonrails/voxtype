@@ -52,11 +52,7 @@ impl EngineRuntime {
     }
 
     pub const fn default_for_build() -> Self {
-        if cfg!(feature = "native-engine") {
-            Self::Native
-        } else {
-            Self::Legacy
-        }
+        Self::Native
     }
 
     /// The runtime for a family: `VOXTYPE_RUNTIME` when set to a known
