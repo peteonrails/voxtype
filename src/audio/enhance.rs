@@ -59,6 +59,24 @@ mod tests {
     }
 
     #[test]
+    fn load_rejects_empty_and_corrupt_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let empty = dir.path().join("empty.gguf");
+        std::fs::write(&empty, b"").unwrap();
+        let err = GtcrnEnhancer::load(&empty)
+            .err()
+            .expect("empty file should fail");
+        assert!(err.contains("Failed to parse GTCRN GGUF"), "{err}");
+
+        let garbage = dir.path().join("garbage.gguf");
+        std::fs::write(&garbage, b"not a valid gguf file at all").unwrap();
+        let err = GtcrnEnhancer::load(&garbage)
+            .err()
+            .expect("garbage file should fail");
+        assert!(err.contains("Failed to parse GTCRN GGUF"), "{err}");
+    }
+
+    #[test]
     #[ignore = "needs converted gtcrn_simple.gguf; set VOXTYPE_GTCRN_GGUF"]
     fn enhances_real_gguf() {
         let path = std::env::var("VOXTYPE_GTCRN_GGUF").expect("VOXTYPE_GTCRN_GGUF");

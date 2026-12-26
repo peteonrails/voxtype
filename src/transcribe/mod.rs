@@ -829,6 +829,144 @@ mod tests {
         }
     }
 
+    #[test]
+    fn new_v2_native_engines_route_gguf_and_reject_legacy_onnx() {
+        let cases: Vec<(TranscriptionEngine, &str, Config, Config)> = vec![
+            (
+                TranscriptionEngine::Moonshine,
+                "Moonshine",
+                Config {
+                    engine: TranscriptionEngine::Moonshine,
+                    moonshine: Some(crate::config::MoonshineConfig {
+                        model: "/nonexistent/voxtype/moonshine.gguf".into(),
+                        ..Default::default()
+                    }),
+                    ..Config::default()
+                },
+                Config {
+                    engine: TranscriptionEngine::Moonshine,
+                    moonshine: Some(crate::config::MoonshineConfig {
+                        model: "moonshine-base".into(),
+                        ..Default::default()
+                    }),
+                    ..Config::default()
+                },
+            ),
+            (
+                TranscriptionEngine::SenseVoice,
+                "SenseVoice",
+                Config {
+                    engine: TranscriptionEngine::SenseVoice,
+                    sensevoice: Some(crate::config::SenseVoiceConfig {
+                        model: "/nonexistent/voxtype/sensevoice.gguf".into(),
+                        ..Default::default()
+                    }),
+                    ..Config::default()
+                },
+                Config {
+                    engine: TranscriptionEngine::SenseVoice,
+                    sensevoice: Some(crate::config::SenseVoiceConfig {
+                        model: "sensevoice-small".into(),
+                        ..Default::default()
+                    }),
+                    ..Config::default()
+                },
+            ),
+            (
+                TranscriptionEngine::Paraformer,
+                "Paraformer",
+                Config {
+                    engine: TranscriptionEngine::Paraformer,
+                    paraformer: Some(crate::config::ParaformerConfig {
+                        model: "/nonexistent/voxtype/paraformer.gguf".into(),
+                        ..Default::default()
+                    }),
+                    ..Config::default()
+                },
+                Config {
+                    engine: TranscriptionEngine::Paraformer,
+                    paraformer: Some(crate::config::ParaformerConfig {
+                        model: "paraformer-zh".into(),
+                        ..Default::default()
+                    }),
+                    ..Config::default()
+                },
+            ),
+            (
+                TranscriptionEngine::Dolphin,
+                "Dolphin",
+                Config {
+                    engine: TranscriptionEngine::Dolphin,
+                    dolphin: Some(crate::config::DolphinConfig {
+                        model: "/nonexistent/voxtype/dolphin.gguf".into(),
+                        ..Default::default()
+                    }),
+                    ..Config::default()
+                },
+                Config {
+                    engine: TranscriptionEngine::Dolphin,
+                    dolphin: Some(crate::config::DolphinConfig {
+                        model: "dolphin-base".into(),
+                        ..Default::default()
+                    }),
+                    ..Config::default()
+                },
+            ),
+            (
+                TranscriptionEngine::Omnilingual,
+                "Omnilingual",
+                Config {
+                    engine: TranscriptionEngine::Omnilingual,
+                    omnilingual: Some(crate::config::OmnilingualConfig {
+                        model: "/nonexistent/voxtype/omnilingual.gguf".into(),
+                        ..Default::default()
+                    }),
+                    ..Config::default()
+                },
+                Config {
+                    engine: TranscriptionEngine::Omnilingual,
+                    omnilingual: Some(crate::config::OmnilingualConfig {
+                        model: "omnilingual-300m".into(),
+                        ..Default::default()
+                    }),
+                    ..Config::default()
+                },
+            ),
+        ];
+
+        for (engine, label, gguf_cfg, onnx_cfg) in cases {
+            let gguf_err = init_error(&gguf_cfg);
+            assert!(
+                gguf_err.contains(".gguf"),
+                "{engine:?} GGUF should dispatch to native engine and report path, got: {gguf_err}"
+            );
+            assert!(
+                !gguf_err.contains("ONNX models were removed"),
+                "{engine:?} GGUF must not hit ONNX rejection: {gguf_err}"
+            );
+
+            let onnx_err = init_error(&onnx_cfg);
+            assert!(
+                onnx_err.contains(&format!("{label} ONNX models were removed in 2.0")),
+                "{engine:?} ONNX rejection should mention removal: {onnx_err}"
+            );
+            assert!(
+                onnx_err.contains("GGUF"),
+                "{engine:?} ONNX rejection should point to GGUF: {onnx_err}"
+            );
+
+            let missing_section = Config {
+                engine,
+                ..Config::default()
+            };
+            let section_err = init_error(&missing_section);
+            assert!(
+                section_err.contains("config section is missing"),
+                "{engine:?} missing section should report cleanly: {section_err}"
+            );
+        }
+    }
+
     /// An old-style config.toml — no `[streaming]` section at all, just the
     /// per-engine `streaming_*` fields that predate it — must resolve to
     /// exactly the same `SlidingWindowConfig` it always did. This is the

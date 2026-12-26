@@ -916,13 +916,56 @@ mod tests {
         state.selected = 0;
         app.cloud = Some(state);
 
-        handle_key(
-            &mut app,
-            KeyEvent::from(KeyCode::Char('e')),
-        );
+        handle_key(&mut app, KeyEvent::from(KeyCode::Char('e')));
+        assert_eq!(app.cloud.as_ref().unwrap().editing_key.as_deref(), Some(""));
+
+        handle_key(&mut app, KeyEvent::from(KeyCode::Char('v')));
+        handle_key(&mut app, KeyEvent::from(KeyCode::Char('x')));
+        handle_key(&mut app, KeyEvent::from(KeyCode::Backspace));
         assert_eq!(
             app.cloud.as_ref().unwrap().editing_key.as_deref(),
-            Some("")
+            Some("v")
         );
+
+        handle_key(&mut app, KeyEvent::from(KeyCode::Esc));
+        assert_eq!(app.cloud.as_ref().unwrap().editing_key, None);
+    }
+
+    #[test]
+    fn render_displays_cloud_plans_and_availability_labels() {
+        let dir = tempfile::tempdir().unwrap();
+        let ed = ConfigEditor::load_from_path(dir.path().join("config.toml")).unwrap();
+        let mut app = App::new(false);
+        let mut state = CloudState::from_editor(ed);
+        state.enable_hosted(HostedStatus::default());
+        state.cursor = 0;
+        state.selected = 0;
+        app.cloud = Some(state);
+
+        let backend = ratatui::backend::TestBackend::new(100, 40);
+        let mut terminal = ratatui::Terminal::new(backend).unwrap();
+        terminal
+            .draw(|f| render(f, f.area(), &app))
+            .expect("render cloud page");
+
+        let rendered: String = terminal
+            .backend()
+            .buffer()
+            .content
+            .iter()
+            .map(|c| c.symbol())
+            .collect();
+        for plan in crate::cloud::CLOUD_PLANS {
+            assert!(
+                rendered.contains(plan.name),
+                "Cloud page should render plan {:?}",
+                plan.name
+            );
+            assert!(
+                rendered.contains(plan.availability.label()),
+                "Cloud page should render availability {:?}",
+                plan.availability.label()
+            );
+        }
     }
 }

@@ -36,6 +36,15 @@ impl WhisperVad {
 
 impl VoiceActivityDetector for WhisperVad {
     fn detect(&self, samples: &[f32]) -> Result<VadResult, VadError> {
+        if samples.is_empty() {
+            return Ok(VadResult {
+                has_speech: false,
+                speech_duration_secs: 0.0,
+                speech_ratio: 0.0,
+                rms_energy: 0.0,
+                last_speech_end_secs: None,
+            });
+        }
         let started = std::time::Instant::now();
         let params = SegmentParams {
             threshold: self.threshold,
@@ -81,5 +90,29 @@ impl VoiceActivityDetector for WhisperVad {
             rms_energy,
             last_speech_end_secs,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn new_rejects_missing_and_corrupt_model_files() {
+        let cfg = VadConfig::default();
+        let missing = WhisperVad::new(Path::new("/nonexistent/ggml-silero-vad.bin"), &cfg)
+            .err()
+            .expect("missing model should fail");
+        assert!(matches!(missing, VadError::InitFailed(_)), "{missing}");
+        assert!(missing.to_string().contains("Failed to read VAD model"));
+
+        let dir = tempfile::tempdir().unwrap();
+        let corrupt = dir.path().join("corrupt-vad.bin");
+        std::fs::write(&corrupt, b"not a silero vad model").unwrap();
+        let err = WhisperVad::new(&corrupt, &cfg)
+            .err()
+            .expect("corrupt model should fail");
+        assert!(matches!(err, VadError::InitFailed(_)), "{err}");
+        assert!(err.to_string().contains("Failed to load VAD model"));
     }
 }

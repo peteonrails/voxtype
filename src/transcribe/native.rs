@@ -201,7 +201,7 @@ fn device_choice(family_backend: &str, inference: &InferenceConfig) -> Choice {
     voxasr::device::parse_choice(value).unwrap_or_else(|_| {
         tracing::warn!(
             "{source} = {raw:?} is not a device the native engine has (auto, cpu, gpu, \
-             vulkan, vulkan:N); picking the best one"
+             vulkan, vulkan:N, hexagon, npu); picking the best one"
         );
         Choice::Auto
     })
@@ -435,7 +435,7 @@ impl NativeTranscriber {
         let info = voxasr::Runtime::inspect(&path).map_err(|e| {
             TranscribeError::InitFailed(format!("Cannot read {path} as a GGUF model: {e}"))
         })?;
-        if info.architecture != config.architecture {
+        if !config.architecture.trim().is_empty() && info.architecture != config.architecture {
             return Err(TranscribeError::InitFailed(format!(
                 "{path} is a '{}' GGUF, not the configured '{}' architecture",
                 info.architecture, config.architecture
@@ -457,6 +457,14 @@ impl NativeTranscriber {
                 "gigaam" => "GigaAM",
                 "parakeet" => "Nemotron",
                 "sensevoice" => "SenseVoice",
+                "moonshine" | "moonshine_streaming" => "Moonshine",
+                "paraformer" => "Paraformer",
+                "dolphin" => "Dolphin",
+                "omnilingual" => "Omnilingual",
+                "qwen3_asr" => "Qwen3-ASR",
+                "canary" => "Canary",
+                "voxtral" => "Voxtral",
+                "kyutai" => "Kyutai",
                 _ => "GGUF",
             },
             path,
@@ -645,7 +653,7 @@ impl Inner {
             self.name,
             &model.device,
             state.quarantined,
-            matches!(self.choice, Choice::Vulkan(_)),
+            matches!(self.choice, Choice::Vulkan(_) | Choice::Hexagon),
         );
         state.self_segments = model.self_segments().is_some();
         state.metadata = RuntimeMetadata {
@@ -1832,6 +1840,95 @@ mod tests {
         assert_eq!(
             diff_cumulative("Hello wrld", "Hello world"),
             (3, "orld".to_string())
+        );
+    }
+
+    #[test]
+    fn diff_cumulative_handles_empty_identical_shrink_and_multibyte_utf8() {
+        assert_eq!(diff_cumulative("", ""), (0, String::new()));
+        assert_eq!(diff_cumulative("Hello", "Hello"), (0, String::new()));
+        assert_eq!(diff_cumulative("Hello", ""), (5, String::new()));
+        // Multi-byte Latin: "é" is 2 bytes, 1 char.
+        assert_eq!(
+            diff_cumulative("café", "café latte"),
+            (0, " latte".to_string())
+        );
+        assert_eq!(diff_cumulative("café", "cafe"), (1, "e".to_string()));
+        // CJK: 3-byte chars, backspace count must be chars, not bytes.
+        assert_eq!(
+            diff_cumulative("日本語テスト", "日本語です"),
+            (3, "です".to_string())
+        );
+        // 4-byte emoji:
+        assert_eq!(
+            diff_cumulative("hi 👋 world", "hi 🎉 world"),
+            (7, "🎉 world".to_string())
+        );
+    }
+
+    #[test]
+    fn device_choice_parses_hexagon_and_npu() {
+        assert_eq!(
+            device_choice("auto", &inference(Some("hexagon"))),
+            Choice::Hexagon
+        );
+        assert_eq!(
+            device_choice("auto", &inference(Some("NPU"))),
+            Choice::Hexagon
+        );
+        assert_eq!(device_choice("hexagon", &inference(None)), Choice::Hexagon);
+    }
+
+    #[test]
+    fn hexagon_selected_satisfies_gpu_required_and_cpu_fallback_reports_reason() {
+        let hex = Selected::Hexagon(voxasr::device::HexagonDevice {
+            name: "Qualcomm Hexagon NPU".to_string(),
+            soc: Some("Snapdragon X Elite".to_string()),
+            caps: voxasr::device::HexagonCaps::default(),
+            missing: None,
+        });
+        assert_eq!(native_cpu_fallback_reason(&Choice::Hexagon, &hex), None);
+        assert_eq!(native_cpu_fallback_reason(&Choice::Auto, &hex), None);
+
+        let fallback = native_cpu_fallback_reason(&Choice::Hexagon, &Selected::Cpu)
+            .expect("Hexagon fallback to CPU must be reported");
+        assert!(fallback.contains("Hexagon NPU"), "{fallback}");
+    }
+
+    #[test]
+    fn gguf_with_empty_architecture_does_not_reject_valid_gguf_header_on_arch_mismatch() {
+        // Minimal GGUF v3 header with general.architecture = "sensevoice".
+        // Previously, empty GgufConfig.architecture ("") caused an immediate
+        // "is a 'sensevoice' GGUF, not the configured '' architecture" error.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sensevoice-stub.gguf");
+        let mut buf = Vec::new();
+        buf.extend_from_slice(b"GGUF");
+        buf.extend_from_slice(&3u32.to_le_bytes()); // version 3
+        buf.extend_from_slice(&0u64.to_le_bytes()); // n_tensors = 0
+        buf.extend_from_slice(&1u64.to_le_bytes()); // n_kv = 1
+        // key: "general.architecture"
+        let key = b"general.architecture";
+        buf.extend_from_slice(&(key.len() as u64).to_le_bytes());
+        buf.extend_from_slice(key);
+        buf.extend_from_slice(&8u32.to_le_bytes()); // GGUF_TYPE_STRING
+        let val = b"sensevoice";
+        buf.extend_from_slice(&(val.len() as u64).to_le_bytes());
+        buf.extend_from_slice(val);
+        std::fs::write(&path, &buf).unwrap();
+
+        let cfg = GgufConfig {
+            model: path.to_string_lossy().into_owned(),
+            architecture: String::new(),
+            ..Default::default()
+        };
+        let err = NativeTranscriber::gguf(&cfg, &InferenceConfig::default())
+            .err()
+            .expect("stub GGUF without weights cannot load")
+            .to_string();
+        assert!(
+            !err.contains("not the configured '' architecture"),
+            "empty architecture should accept file's own arch, got: {err}"
         );
     }
 

@@ -728,6 +728,7 @@ pub fn check_vulkan_runtime() -> bool {
         "/usr/lib/libvulkan.so.1",
         "/usr/lib64/libvulkan.so.1",
         "/usr/lib/x86_64-linux-gnu/libvulkan.so.1",
+        "/usr/lib/aarch64-linux-gnu/libvulkan.so.1",
     ];
 
     vulkan_paths.iter().any(|p| Path::new(p).exists())
@@ -1357,7 +1358,12 @@ pub(crate) fn gguf_status_hint(
         "cpu" | "cpu_accel"
     );
     let mut lines = vec![format!(
-        "GGUF model: the {section} engine runs in voxtype-gguf-worker with {key} = \"{}\".",
+        "GGUF model: the {section} engine runs {} with {key} = \"{}\".",
+        if worker_has_vulkan {
+            "natively via voxasr"
+        } else {
+            "in voxtype-gguf-worker"
+        },
         active.backend
     )];
     if worker_has_vulkan {

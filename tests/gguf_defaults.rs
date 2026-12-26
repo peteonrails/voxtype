@@ -110,11 +110,14 @@ fn streaming_intent_is_not_silently_downgraded_to_batch_gguf() {
     let model = dir.path().join("custom.gguf");
     std::fs::write(&model, b"GGUFfixture for selection, never inference").unwrap();
     let path = dir.path().join("config.toml");
-    let source = format!("# keep streaming intent\nengine = \"whisper\"\n[parakeet]\nmodel = {:?}\nstreaming = true\n", model.to_str().unwrap());
+    let source = format!(
+        "# keep streaming intent\nengine = \"whisper\"\n[gguf]\nmodel = {:?}\narchitecture = \"gigaam\"\nstreaming = true\n",
+        model.to_str().unwrap()
+    );
     std::fs::write(&path, &source).unwrap();
     for args in [
-        vec!["config", "set", "engine", "parakeet"],
-        vec!["config", "set", "parakeet.model", model.to_str().unwrap()],
+        vec!["config", "set", "engine", "gguf"],
+        vec!["config", "set", "gguf.model", model.to_str().unwrap()],
     ] {
         let result = invoke(dir.path(), &args);
         assert!(
@@ -133,7 +136,7 @@ fn validate_selection_rejects_streaming_gguf_even_without_restart_flag() {
     std::fs::write(&model, b"GGUFfixture for selection, never inference").unwrap();
     let path = dir.path().join("config.toml");
     let source = format!(
-        "engine = \"parakeet\"\n[parakeet]\nmodel = {:?}\nstreaming = true\n",
+        "engine = \"gguf\"\n[gguf]\nmodel = {:?}\narchitecture = \"gigaam\"\nstreaming = true\n",
         model.to_str().unwrap()
     );
     std::fs::write(&path, &source).unwrap();
@@ -144,6 +147,25 @@ fn validate_selection_rejects_streaming_gguf_even_without_restart_flag() {
     );
     assert!(String::from_utf8_lossy(&result.stderr).contains("streaming"));
     assert_eq!(std::fs::read_to_string(&path).unwrap(), source);
+}
+
+#[test]
+fn parakeet_gguf_accepts_native_streaming_in_v2() {
+    let dir = tempfile::tempdir().unwrap();
+    let model = dir.path().join("custom.gguf");
+    std::fs::write(&model, b"GGUFfixture for selection, never inference").unwrap();
+    let path = dir.path().join("config.toml");
+    let source = format!(
+        "engine = \"parakeet\"\n[parakeet]\nmodel = {:?}\nstreaming = true\n",
+        model.to_str().unwrap()
+    );
+    std::fs::write(&path, &source).unwrap();
+    let result = invoke(dir.path(), &["config", "validate-selection"]);
+    assert!(
+        result.status.success(),
+        "2.0 native Parakeet GGUF streaming must validate cleanly: {}",
+        String::from_utf8_lossy(&result.stderr)
+    );
 }
 
 /// voxtype-bin-rc left /usr/bin/voxtype on voxtype-avx512, whose worker has
