@@ -320,6 +320,12 @@ impl PauseLimiter {
 }
 
 impl StreamingTranscriber for ParakeetStreamingTranscriber {
+    /// `ParakeetUnified::transcribe_chunk` decodes each chunk once and never
+    /// revisits it, so every delta is final.
+    fn partials_are_final(&self) -> bool {
+        true
+    }
+
     fn start_stream(
         &self,
         mut samples_rx: mpsc::Receiver<Vec<f32>>,
@@ -340,7 +346,6 @@ impl StreamingTranscriber for ParakeetStreamingTranscriber {
         let (cancel_tx, mut cancel_rx) = oneshot::channel::<()>();
 
         let task = tokio::task::spawn_blocking(move || -> Result<(), TranscribeError> {
-            let mut last_text = String::new();
             let mut emitted = String::new();
             let segment_id: u64 = 0;
             let runtime = tokio::runtime::Handle::current();
@@ -385,12 +390,11 @@ impl StreamingTranscriber for ParakeetStreamingTranscriber {
                     }
                 };
 
-                if !text.is_empty() && text != last_text {
-                    last_text = text.clone();
-                    let text = join_delta_boundary(&emitted, &text);
-                    emitted.push_str(&text);
-                    let _ = runtime
-                        .block_on(events_tx.send(StreamingEvent::Partial { text, segment_id }));
+                if let Some(delta) = append_chunk_delta(&mut emitted, &text) {
+                    let _ = runtime.block_on(events_tx.send(StreamingEvent::Partial {
+                        text: delta,
+                        segment_id,
+                    }));
                 }
             }
 
@@ -435,6 +439,15 @@ impl StreamingTranscriber for ParakeetStreamingTranscriber {
             task,
         })
     }
+}
+
+fn append_chunk_delta(emitted: &mut String, delta: &str) -> Option<String> {
+    if delta.is_empty() {
+        return None;
+    }
+    let joined = join_delta_boundary(emitted, delta);
+    emitted.push_str(&joined);
+    Some(joined)
 }
 
 /// Prepend a space when two consecutive streaming deltas meet on ASCII word
@@ -570,5 +583,24 @@ mod tests {
         );
         assert_eq!(join_delta_boundary("", "hello"), "hello");
         assert_eq!(join_delta_boundary("你好", "世界"), "世界");
+    }
+
+    #[test]
+    fn append_chunk_delta_keeps_repeated_consecutive_words() {
+        let mut emitted = String::new();
+        assert_eq!(
+            append_chunk_delta(&mut emitted, "no"),
+            Some("no".to_string())
+        );
+        assert_eq!(
+            append_chunk_delta(&mut emitted, "no"),
+            Some(" no".to_string())
+        );
+        assert_eq!(
+            append_chunk_delta(&mut emitted, " no"),
+            Some(" no".to_string())
+        );
+        assert_eq!(append_chunk_delta(&mut emitted, ""), None);
+        assert_eq!(emitted, "no no no");
     }
 }

@@ -321,17 +321,32 @@ fn process(shared: &Shared, runtime: &tokio::runtime::Runtime, pair: Pair) -> Pa
         loopback,
         enhancer,
     } = pair;
-    // Echo and noise come off the microphone before it is transcribed.
+    let mut mic_speech_checked = false;
+    // Enhance mic audio with GTCRN if available (removes noise). The
+    // energy gate is applied to the raw chunk first: enhancement can
+    // lower a normal mic's level by several times, under the gate's
+    // absolute RMS threshold, and whole chunks of speech were then
+    // skipped. A chunk without speech is left as it is (and skipped by
+    // the gate), which also saves its enhancement.
     if let Some(enhance) = enhancer.filter(|_| !mic.is_empty()) {
-        match enhance(&mic) {
-            Ok(mut enhanced) => {
-                tracing::debug!("GTCRN enhanced mic chunk ({} samples)", enhanced.len());
-                // The timeline advances by the samples handed over, so the
-                // cleaned track keeps the length it came in with.
-                enhanced.resize(mic.len(), 0.0);
-                mic = enhanced;
+        let has_speech = {
+            let guard = shared.daemon.blocking_lock();
+            guard
+                .as_ref()
+                .is_some_and(|daemon| daemon.contains_speech(&mic))
+        };
+        if has_speech {
+            match enhance(&mic) {
+                Ok(mut enhanced) => {
+                    tracing::debug!("GTCRN enhanced mic chunk ({} samples)", enhanced.len());
+                    // The timeline advances by the samples handed over, so the
+                    // cleaned track keeps the length it came in with.
+                    enhanced.resize(mic.len(), 0.0);
+                    mic = enhanced;
+                    mic_speech_checked = true;
+                }
+                Err(e) => tracing::warn!("GTCRN enhancement failed, using raw mic: {}", e),
             }
-            Err(e) => tracing::warn!("GTCRN enhancement failed, using raw mic: {}", e),
         }
     }
 
@@ -350,7 +365,7 @@ fn process(shared: &Shared, runtime: &tokio::runtime::Runtime, pair: Pair) -> Pa
             speaker_names_status: None,
         };
     };
-    let error = runtime.block_on(daemon.process_pair(mic, loopback));
+    let error = runtime.block_on(daemon.process_pair_checked(mic, loopback, mic_speech_checked));
     let outcome = PairOutcome {
         error,
         track_changes: daemon.take_track_changes(),

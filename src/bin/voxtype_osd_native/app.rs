@@ -190,8 +190,10 @@ pub fn run(
 
     let compositor_state =
         CompositorState::bind(&globals, &qh).context("compositor protocol unavailable")?;
-    let layer_shell =
-        LayerShell::bind(&globals, &qh).context("wlr-layer-shell protocol unavailable")?;
+    let layer_shell = LayerShell::bind(&globals, &qh).context(
+        "OSD disabled: compositor does not support wlr-layer-shell (e.g. GNOME/Mutter). \
+         Set [osd] enabled = false to silence this.",
+    )?;
     let output_state = OutputState::new(&globals, &qh);
     let registry_state = RegistryState::new(&globals);
     let fractional_scale_manager = globals.bind(&qh, 1..=1, ()).ok();

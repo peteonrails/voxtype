@@ -92,6 +92,9 @@ pub enum TranscribeError {
     #[error("Transcriber initialization failed: {0}")]
     InitFailed(String),
 
+    #[error("{0}\n  [whisper] gpu_required is set, so Voxtype will not transcribe on the CPU. Check that the GPU driver works with vulkaninfo --summary or nvidia-smi.")]
+    GpuUnavailable(String),
+
     #[error("Transcription failed: {0}")]
     InferenceFailed(String),
 
@@ -127,6 +130,10 @@ pub enum VadError {
 /// Errors related to text output
 #[derive(Error, Debug)]
 pub enum OutputError {
+    #[error(
+        "Keyboard output stopped: {0}. No fallback was attempted; native output did not access the clipboard."
+    )]
+    KeyboardStopped(String),
     #[error("ydotool daemon not running.\n  Start with: systemctl --user start ydotool\n  Enable at boot: systemctl --user enable ydotool")]
     YdotoolNotRunning,
 
@@ -169,8 +176,23 @@ pub enum OutputError {
     #[error("Text injection failed: {0}")]
     InjectionFailed(String),
 
+    #[cfg(feature = "portal")]
+    #[error("Portal typing failed: {0}")]
+    PortalFailed(String),
+
     #[error("Ctrl+V simulation failed: {0}")]
     CtrlVFailed(String),
+
+    /// The input method reported that no text field has focus, so there is
+    /// nowhere to type. The chain falls through (normally to the clipboard)
+    /// and the session reports that distinct outcome.
+    #[error("No text field has focus")]
+    NoTextField,
+
+    /// The focused field is a password or other sensitive field, which
+    /// dictation never types into.
+    #[error("The focused field in {0} is a password field")]
+    PasswordField(String),
 
     #[error(
         "All output methods failed. Ensure wtype, dotool, ydotool, wl-copy, or xclip is available."

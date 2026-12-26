@@ -68,6 +68,13 @@ pub struct TextConfig {
     #[serde(default = "default_filler_words")]
     pub filler_words: Vec<String>,
 
+    /// Remove the punctuation the speech model adds on its own (". , ? ! ; :"
+    /// and "…" before a space or the end), so text is punctuated only by
+    /// what you say (`spoken_punctuation`) and by `replacements`. Defaults to
+    /// false.
+    #[serde(default)]
+    pub strip_model_punctuation: bool,
+
     /// The language you dictate in, for text cleanup: a code such as "en",
     /// "en-US" or "pt-BR", or "auto" (the default) to declare nothing.
     ///
@@ -170,6 +177,7 @@ impl Default for TextConfig {
             repair_sentence_breaks: false,
             format_numbers: false,
             filler_words: default_filler_words(),
+            strip_model_punctuation: false,
             language: default_text_language(),
         }
     }
@@ -190,6 +198,47 @@ pub(crate) fn default_filler_words() -> Vec<String> {
         "mm".to_string(),
         "mhm".to_string(),
     ]
+}
+
+impl TextConfig {
+    /// Apply `VOXTYPE_*` environment overrides to this section.
+    pub(crate) fn apply_env(&mut self, env: &crate::config::load::Env) {
+        if let Some(val) = env.var("VOXTYPE_SPOKEN_PUNCTUATION") {
+            self.spoken_punctuation = crate::config::load::parse_bool_env(&val);
+        }
+        if let Some(val) = env.var("VOXTYPE_STRIP_MODEL_PUNCTUATION") {
+            self.strip_model_punctuation = crate::config::load::parse_bool_env(&val);
+        }
+        if let Some(val) = env.var("VOXTYPE_LARD_DISFLUENCY") {
+            self.lard_disfluency = crate::config::load::parse_bool_env(&val);
+        }
+        if let Some(path) = env.var_os("VOXTYPE_LARD_MODEL_PATH") {
+            self.lard_model_path = Some(path.into());
+        }
+        if let Some(language) = env.var("VOXTYPE_TEXT_LANGUAGE") {
+            if let Err(message) = self.set_language(&language) {
+                tracing::warn!("VOXTYPE_TEXT_LANGUAGE is ignored: {message}");
+            }
+        }
+        if let Some(val) = env.var("VOXTYPE_PUNCTUATION_CASING") {
+            self.punctuation_casing = crate::config::load::parse_bool_env(&val);
+        }
+        if let Some(val) = env.var("VOXTYPE_SMART_AUTO_SUBMIT") {
+            self.smart_auto_submit = crate::config::load::parse_bool_env(&val);
+        }
+        if let Some(val) = env.var("VOXTYPE_FILTER_FILLERS") {
+            self.filter_filler_words = crate::config::load::parse_bool_env(&val);
+        }
+        if let Some(val) = env.var("VOXTYPE_COLLAPSE_RESTARTS") {
+            self.collapse_restarts = crate::config::load::parse_bool_env(&val);
+        }
+        if let Some(val) = env.var("VOXTYPE_REPAIR_SENTENCE_BREAKS") {
+            self.repair_sentence_breaks = crate::config::load::parse_bool_env(&val);
+        }
+        if let Some(val) = env.var("VOXTYPE_FORMAT_NUMBERS") {
+            self.format_numbers = crate::config::load::parse_bool_env(&val);
+        }
+    }
 }
 
 #[cfg(test)]

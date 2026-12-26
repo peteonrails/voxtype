@@ -93,6 +93,8 @@ use std::time::Duration;
 use tokio::sync::{mpsc, oneshot};
 use tokio::time::{interval, MissedTickBehavior};
 
+mod pause_commit;
+
 /// Whisper silence-hallucination phrases. When Whisper is fed silence or
 /// noise it frequently emits one of these; drop the result entirely.
 const HALLUCINATION_PATTERNS: &[&str] = &[
@@ -189,6 +191,10 @@ pub struct SlidingWindowConfig {
     /// Maximum buffered audio before the window starts sliding (drops old
     /// samples). Hard-coded to 29.0 s in nova (Whisper context limit).
     pub max_buffer_s: f32,
+    /// Close the sentence after a pause this long (seconds) and start the
+    /// next one from an empty buffer, so settled text is never revised
+    /// again. `0` (default) disables it. See `pause_commit`.
+    pub commit_on_pause_s: f32,
     /// Assumed sample rate (16 kHz mono for whisper).
     pub sample_rate: u32,
     /// Skip transcription while whole-buffer RMS is below this.
@@ -215,6 +221,7 @@ impl Default for SlidingWindowConfig {
         Self {
             interval_s: 0.8,
             max_buffer_s: 29.0,
+            commit_on_pause_s: 0.0,
             sample_rate: 16_000,
             min_speech_rms: MIN_SPEECH_RMS,
             min_audio_s: 1.0,
@@ -347,8 +354,9 @@ impl StreamingTranscriber for SlidingWindowStreamingTranscriber {
 
         let task = tokio::task::spawn_blocking(move || -> Result<(), TranscribeError> {
             let runtime = tokio::runtime::Handle::current();
-            let mut session = Session::new(base, config);
+            let mut session = Session::new(Arc::clone(&base), config);
             session.measurements = Some((measurements, generation));
+            let mut join = pause_commit::SentenceJoin::default();
 
             // Skip the interval's immediate first tick so we don't
             // re-transcribe an empty buffer.
@@ -399,7 +407,7 @@ impl StreamingTranscriber for SlidingWindowStreamingTranscriber {
                         // Graceful end: one last flush so no audio is lost.
                         match session.final_flush() {
                             Ok(Some(tail)) => {
-                                let event = delta_to_event(tail, config.type_partials);
+                                let event = delta_to_event(join.apply(tail), config.type_partials);
                                 let _ = runtime.block_on(events_tx.send(event));
                             }
                             Ok(None) => {}
@@ -411,10 +419,28 @@ impl StreamingTranscriber for SlidingWindowStreamingTranscriber {
                         let _ = runtime.block_on(events_tx.send(StreamingEvent::Ended));
                         return Ok(());
                     }
+                    Outcome::Tick if pause_commit::sentence_end(&session).is_some() => {
+                        // Close the sentence with the same settling pass as
+                        // the end of a recording, then start the next one.
+                        match pause_commit::close_sentence(&mut session, &base) {
+                            Ok(Some(tail)) => {
+                                let event = delta_to_event(join.apply(tail), config.type_partials);
+                                let _ = runtime.block_on(events_tx.send(event));
+                            }
+                            Ok(None) => {}
+                            Err(err) => {
+                                let _ =
+                                    runtime.block_on(events_tx.send(StreamingEvent::Error(err)));
+                                let _ = runtime.block_on(events_tx.send(StreamingEvent::Ended));
+                                return Ok(());
+                            }
+                        }
+                        join.next_sentence();
+                    }
                     Outcome::Tick => match session.on_tick() {
                         Ok(deltas) => {
                             for delta in deltas {
-                                let event = delta_to_event(delta, config.type_partials);
+                                let event = delta_to_event(join.apply(delta), config.type_partials);
                                 let _ = runtime.block_on(events_tx.send(event));
                             }
                         }
@@ -1633,6 +1659,7 @@ mod tests {
         SlidingWindowConfig {
             interval_s: 0.02,
             max_buffer_s: 29.0,
+            commit_on_pause_s: 0.0,
             sample_rate: 16_000,
             min_speech_rms: 0.004,
             min_audio_s: 1.0,
@@ -1884,5 +1911,87 @@ mod tests {
             dedupe_against_emitted("The big question is.", "Is there a way we can"),
             "Is there a way we can"
         );
+    }
+
+    /// Fake backend for long sessions: every 0.5 s chunk carries its own
+    /// amplitude, and the transcript is one word per amplitude run still
+    /// in the window, so a trimmed buffer transcribes to only the words
+    /// it still holds, as Whisper would.
+    struct WindowWordsTranscriber;
+
+    const WORD_CHUNK_SAMPLES: usize = 8_000;
+
+    fn word_chunk(id: usize) -> Vec<f32> {
+        let amplitude = 0.02 + id as f32 * 0.001;
+        (0..WORD_CHUNK_SAMPLES)
+            .map(|i| if i % 2 == 0 { amplitude } else { -amplitude })
+            .collect()
+    }
+
+    impl Transcriber for WindowWordsTranscriber {
+        fn transcribe(&self, samples: &[f32]) -> Result<String, TranscribeError> {
+            let mut words = Vec::new();
+            let mut run_start = 0;
+            for i in 1..=samples.len() {
+                let boundary = i == samples.len()
+                    || (samples[i].abs() - samples[run_start].abs()).abs() > 0.0004;
+                if boundary {
+                    // A sliver of a word trimmed off the window's head is
+                    // not heard; most of one is.
+                    if i - run_start >= WORD_CHUNK_SAMPLES / 4 {
+                        let id = ((samples[run_start].abs() - 0.02) / 0.001).round() as usize;
+                        words.push(format!("w{id}"));
+                    }
+                    run_start = i;
+                }
+            }
+            Ok(words.join(" "))
+        }
+    }
+
+    async fn run_long_session(type_partials: bool, words: usize) -> Vec<StreamingEvent> {
+        let config = SlidingWindowConfig {
+            max_buffer_s: 3.0,
+            type_partials,
+            ..streaming_config()
+        };
+        let engine =
+            SlidingWindowStreamingTranscriber::new(Arc::new(WindowWordsTranscriber), config);
+        let (tx, rx) = mpsc::channel::<Vec<f32>>(32);
+        let mut handle = engine.start_stream(rx).expect("start stream");
+        for id in 0..words {
+            tx.send(word_chunk(id)).await.unwrap();
+            tokio::time::sleep(Duration::from_millis(60)).await;
+        }
+        drop(tx);
+        let mut events = Vec::new();
+        while let Some(ev) = handle.events.recv().await {
+            events.push(ev);
+            if matches!(events.last(), Some(StreamingEvent::Ended)) {
+                break;
+            }
+        }
+        handle.task.await.unwrap().expect("task ok");
+        events
+    }
+
+    /// #498: a long streaming dictation, stopped at EOF the way the
+    /// `max_duration_secs` cap stops it, was reported to retype everything
+    /// already typed. Runs far past `max_buffer_s` so the window trims many
+    /// times, then checks the screen holds every word exactly once.
+    #[tokio::test]
+    async fn long_session_past_buffer_trims_types_each_word_once() {
+        for type_partials in [true, false] {
+            let words = 24; // 12 s of audio against a 3 s window
+            let events = run_long_session(type_partials, words).await;
+            assert!(matches!(events.last(), Some(StreamingEvent::Ended)));
+            let screen = reconstruct_typed_text(&events);
+            let expected: Vec<String> = (0..words).map(|id| format!("w{id}")).collect();
+            let typed: Vec<&str> = screen.split_whitespace().collect();
+            assert_eq!(
+                typed, expected,
+                "type_partials={type_partials}: every word once, in order; screen: {screen:?}"
+            );
+        }
     }
 }

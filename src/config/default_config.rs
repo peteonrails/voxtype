@@ -58,6 +58,13 @@ max_duration_secs = 60
 # write nothing; a dictation whose transcription fails is then lost.
 # keep_failed_recordings = true
 
+# Wait for the input device to deliver real audio before playing the
+# recording-start cue and showing the OSD (up to 1.5s). Input devices
+# resuming from idle suspend produce ~0.5s of silence; speaking into that
+# window loses the first word. Disable if your source emits exact digital
+# silence when quiet (e.g. some noise suppressors) and the cue feels late.
+# wait_for_device = true
+
 # Keep recording after the hotkey is released until the microphone goes quiet,
 # for at most this many milliseconds, so a word still being spoken isn't cut
 # off. Stops at once when it's already quiet. 0 disables it.
@@ -163,6 +170,11 @@ translate = false
 # NVIDIA dGPU), use VOXTYPE_VULKAN_DEVICE=nvidia instead (simpler).
 # Use gpu_device for same-vendor GPUs or precise index control.
 # gpu_device = 1
+
+# Fail instead of falling back to the CPU when a GPU build finds no GPU
+# (default: false). Without it, whisper.cpp loads the model on the CPU and a
+# dictation can take minutes. A CPU-only build always fails this check.
+# gpu_required = false
 
 # Enable flash attention for GPU inference (default: false)
 # Reduces memory usage (~75%) and improves speed (~10%) on CUDA/Vulkan.
@@ -352,7 +364,11 @@ fallback_to_clipboard = true
 # Custom driver order for type mode (optional)
 # Default order: wtype -> dotool -> ydotool -> clipboard
 # Customize to prefer a specific driver or change the fallback order.
-# Available drivers: wtype, dotool, ydotool, clipboard
+# Available drivers: wtype, eitype, portal, dotool, xdotool, kwtype, ydotool, clipboard, xclip, fcitx5
+# fcitx5 (opt-in) commits text through the fcitx5 input method and the
+# separate fcitx5-dictation add-on, without key presses; with no text field
+# focused, the next driver (clipboard) takes the text:
+#   driver_order = ["fcitx5", "clipboard"]
 # Example: prefer ydotool over dotool:
 #   driver_order = ["wtype", "ydotool", "dotool", "clipboard"]
 # Example: use only ydotool, no fallback:
@@ -378,6 +394,22 @@ type_delay_ms = 0
 # Useful for chat applications, command lines, or forms where you want
 # to auto-submit after dictation
 # auto_submit = true
+
+# Per-application auto-submit overrides. Maps a window pattern to whether
+# auto_submit applies in that app. Patterns are case-insensitive substrings
+# matched against the focused window's class (e.g. "Slack", "kitty") or
+# title; the longest matching pattern wins. When no pattern matches, the
+# global auto_submit setting above applies. An empty pattern ("") matches
+# every window and can act as a catch-all.
+# The focused window is queried from the compositor (hyprctl, swaymsg, or
+# niri msg; on macOS the frontmost app name). On unsupported compositors
+# the global setting applies.
+#
+# [output.auto_submit_apps]
+# Slack = true    # chat: submit after every dictation
+# discord = true
+# obsidian = false
+# kitty = false   # terminal running neovim: never submit
 
 # Convert newlines to Shift+Enter instead of regular Enter
 # Useful for applications where Enter submits (e.g., Cursor IDE, Slack, Discord)
@@ -508,6 +540,7 @@ spoken_punctuation = false
 #
 # Custom word replacements (case-insensitive)
 # replacements = { "vox type" = "voxtype" }
+# Or grow this table from a real correction: voxtype learn --from-selection
 #
 # Smart auto-submit: say "submit" at the end of dictation to press Enter.
 # The word "submit" is stripped from the output text and Enter is pressed.
@@ -519,6 +552,10 @@ spoken_punctuation = false
 # the word list via filler_words.
 filter_filler_words = true
 # filler_words = ["uh", "um", "er", "ah", "eh", "hmm", "hm", "mm", "mhm"]
+#
+# Remove the punctuation the speech model adds, so the only punctuation is
+# what you say. Pair with spoken_punctuation = true.
+# strip_model_punctuation = false
 #
 # Collapse restart disfluencies: a phrase you interrupt and restart by
 # repeating a word ("the independent tool. the independent booking tool"),

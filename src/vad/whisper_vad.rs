@@ -69,9 +69,8 @@ impl VoiceActivityDetector for WhisperVad {
             .segments_from_samples(params, samples)
             .map_err(|e| VadError::DetectionFailed(format!("VAD detection failed: {}", e)))?;
 
-        // Calculate total speech duration from segments
-        // Timestamps are in centiseconds (10ms units)
         let mut total_speech_centiseconds = 0.0f32;
+        let mut last_speech_end_centiseconds: Option<f32> = None;
         let num_segments = segments.num_segments();
 
         for i in 0..num_segments {
@@ -80,24 +79,22 @@ impl VoiceActivityDetector for WhisperVad {
                 segments.get_segment_end_timestamp(i),
             ) {
                 total_speech_centiseconds += end - start;
+                last_speech_end_centiseconds =
+                    Some(last_speech_end_centiseconds.map_or(end, |prev| prev.max(end)));
             }
         }
 
-        // Convert centiseconds to seconds
         let speech_duration_secs = total_speech_centiseconds / 100.0;
+        let last_speech_end_secs = last_speech_end_centiseconds.map(|cs| cs / 100.0);
 
-        // Calculate total audio duration (samples at 16kHz)
         let total_duration_secs = samples.len() as f32 / 16000.0;
 
-        // Calculate speech ratio
         let speech_ratio = if total_duration_secs > 0.0 {
             (speech_duration_secs / total_duration_secs).clamp(0.0, 1.0)
         } else {
             0.0
         };
 
-        // Determine if speech was detected
-        // Has speech if any segments were found AND total speech meets minimum duration
         let min_speech_secs = self.min_speech_duration_ms as f32 / 1000.0;
         let has_speech = num_segments > 0 && speech_duration_secs >= min_speech_secs;
 
@@ -114,7 +111,8 @@ impl VoiceActivityDetector for WhisperVad {
             has_speech,
             speech_duration_secs,
             speech_ratio,
-            rms_energy: 0.0, // Not available from Whisper VAD
+            rms_energy: 0.0,
+            last_speech_end_secs,
         })
     }
 }

@@ -857,7 +857,7 @@ impl EngineState {
                 Some(has("gguf") && has("cohere"))
             }
             "parakeet" if self.fields.pk_model.to_ascii_lowercase().ends_with(".gguf") => {
-                Some(has("gguf") && has("parakeet"))
+                Some((has("gguf") || has("native-engine")) && has("parakeet"))
             }
             "gguf" => Some(has("gguf")),
             _ => None,
@@ -899,12 +899,20 @@ impl EngineState {
                 _ => inv.compiled_features.contains(&self.engine.as_str()),
             };
             if !supported {
-                self.binary_switch_blocked = Some(format!(
-                    "This voxtype was built without {}. Rebuild it with: \
-                     cargo build --release --features {}",
-                    display_engine(&self.engine),
-                    self.engine
-                ));
+                self.binary_switch_blocked = Some(
+                    if crate::setup::install_hint::is_nix_store_path(&inv.binary_path) {
+                        "Nix install: set programs.voxtype.package to the voxtype \
+                         flake's onnx package (or onnx-cuda, onnx-migraphx) for this engine."
+                            .to_string()
+                    } else {
+                        format!(
+                            "This voxtype was built without {}. Rebuild it with: \
+                             cargo build --release --features {}",
+                            display_engine(&self.engine),
+                            self.engine
+                        )
+                    },
+                );
             }
             return;
         }

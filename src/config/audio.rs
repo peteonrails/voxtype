@@ -60,6 +60,13 @@ pub struct AudioConfig {
     #[serde(default)]
     pub dead_input: DeadInputConfig,
 
+    /// Wait for the input device to deliver real audio before playing the
+    /// recording-start cue and showing the OSD. Devices resuming from idle
+    /// suspend produce ~0.5s of digital silence; without this gate, users
+    /// who speak as soon as they see/hear the cue lose their first word.
+    #[serde(default = "default_true")]
+    pub wait_for_device: bool,
+
     /// Audio feedback settings
     #[serde(default)]
     pub feedback: AudioFeedbackConfig,
@@ -117,6 +124,7 @@ impl Default for AudioConfig {
             duck_media: false,
             duck_media_volume_percent: default_duck_media_volume_percent(),
             duck_media_fade_ms: default_duck_media_fade_ms(),
+            wait_for_device: true,
             feedback: AudioFeedbackConfig::default(),
             external_trigger_silence_timeout_secs: None,
             external_trigger_speech_threshold_dbfs: default_external_trigger_speech_threshold_dbfs(
@@ -226,5 +234,76 @@ impl Default for AudioFeedbackConfig {
             theme: default_sound_theme(),
             volume: default_volume(),
         }
+    }
+}
+
+impl AudioConfig {
+    /// Apply `VOXTYPE_*` environment overrides to this section.
+    pub(crate) fn apply_env(&mut self, env: &crate::config::load::Env) {
+        if let Some(device) = env.var("VOXTYPE_AUDIO_DEVICE") {
+            self.device = device;
+        }
+        if let Some(val) = env.var("VOXTYPE_MAX_DURATION_SECS") {
+            if let Ok(n) = val.parse::<u32>() {
+                self.max_duration_secs = n;
+            }
+        }
+        if let Some(val) = env.var("VOXTYPE_AUDIO_FEEDBACK") {
+            self.feedback.enabled = crate::config::load::parse_bool_env(&val);
+        }
+        if let Some(val) = env.var("VOXTYPE_KEEP_FAILED_RECORDINGS") {
+            self.keep_failed_recordings = crate::config::load::parse_bool_env(&val);
+        }
+        if let Some(val) = env.var("VOXTYPE_WAIT_FOR_DEVICE") {
+            self.wait_for_device = crate::config::load::parse_bool_env(&val);
+        }
+        if let Some(val) = env.var("VOXTYPE_PAUSE_MEDIA") {
+            self.pause_media = crate::config::load::parse_bool_env(&val);
+        }
+        if let Some(val) = env.var("VOXTYPE_DUCK_MEDIA") {
+            self.duck_media = crate::config::load::parse_bool_env(&val);
+        }
+        if let Some(val) = env.var("VOXTYPE_DUCK_MEDIA_VOLUME_PERCENT") {
+            if let Ok(n) = val.parse::<u8>() {
+                self.duck_media_volume_percent = n.min(150);
+            }
+        }
+        if let Some(val) = env.var("VOXTYPE_DUCK_MEDIA_FADE_MS") {
+            if let Ok(n) = val.parse::<u32>() {
+                self.duck_media_fade_ms = n;
+            }
+        }
+        if let Some(val) = env.var("VOXTYPE_DEAD_INPUT_DETECTION") {
+            self.dead_input.enabled = crate::config::load::parse_bool_env(&val);
+        }
+        if let Some(val) = env.var("VOXTYPE_DEAD_INPUT_WINDOW_MS") {
+            if let Ok(window_ms) = val.parse::<u32>() {
+                self.dead_input.window_ms = window_ms;
+            }
+        }
+        if let Some(val) = env.var("VOXTYPE_DEAD_INPUT_THRESHOLD_DBFS") {
+            if let Ok(threshold) = val.parse::<f32>() {
+                self.dead_input.threshold_dbfs = threshold;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wait_for_device_defaults_to_true() {
+        assert!(AudioConfig::default().wait_for_device);
+        // Old configs without the field must keep the default
+        let cfg: AudioConfig = toml::from_str("").unwrap();
+        assert!(cfg.wait_for_device);
+    }
+
+    #[test]
+    fn wait_for_device_can_be_disabled() {
+        let cfg: AudioConfig = toml::from_str("wait_for_device = false").unwrap();
+        assert!(!cfg.wait_for_device);
     }
 }

@@ -297,6 +297,79 @@ where
     Ok(value.as_deref().and_then(normalize_language_code))
 }
 
+impl ElevenLabsConfig {
+    /// Apply `VOXTYPE_ELEVENLABS_*` environment overrides to this section.
+    pub(crate) fn apply_env(slot: &mut Option<Self>, env: &crate::config::load::Env) {
+        const ELEVENLABS_ENV_VARS: [&str; 9] = [
+            "VOXTYPE_ELEVENLABS_API_KEY_FILE",
+            "VOXTYPE_ELEVENLABS_REGION",
+            "VOXTYPE_ELEVENLABS_LANGUAGE",
+            "VOXTYPE_ELEVENLABS_MODE",
+            "VOXTYPE_ELEVENLABS_MODEL",
+            "VOXTYPE_ELEVENLABS_REALTIME_MODEL",
+            "VOXTYPE_ELEVENLABS_COMMIT_STRATEGY",
+            "VOXTYPE_ELEVENLABS_NO_VERBATIM",
+            "VOXTYPE_ELEVENLABS_VAD_SILENCE_THRESHOLD_SECS",
+        ];
+        if !ELEVENLABS_ENV_VARS
+            .iter()
+            .any(|name| env.var_os(name).is_some())
+        {
+            return;
+        }
+        let elevenlabs = slot.get_or_insert_with(Self::default);
+        if let Some(path) = env.var("VOXTYPE_ELEVENLABS_API_KEY_FILE") {
+            elevenlabs.api_key_file = Some(path);
+        }
+        if let Some(region) = env.var("VOXTYPE_ELEVENLABS_REGION") {
+            match region.parse::<ElevenLabsRegion>() {
+                Ok(region) => elevenlabs.region = region,
+                Err(_) => tracing::warn!("Unknown VOXTYPE_ELEVENLABS_REGION value: {}", region),
+            }
+        }
+        if let Some(language) = env.var("VOXTYPE_ELEVENLABS_LANGUAGE") {
+            elevenlabs.set_language_code(&language);
+        }
+        if let Some(mode) = env.var("VOXTYPE_ELEVENLABS_MODE") {
+            match mode.parse::<ElevenLabsMode>() {
+                Ok(mode) => elevenlabs.mode = mode,
+                Err(_) => tracing::warn!("Unknown VOXTYPE_ELEVENLABS_MODE value: {}", mode),
+            }
+        }
+        if let Some(model) = env.var("VOXTYPE_ELEVENLABS_MODEL") {
+            elevenlabs.model = model;
+        }
+        if let Some(model) = env.var("VOXTYPE_ELEVENLABS_REALTIME_MODEL") {
+            elevenlabs.realtime_model = model;
+        }
+        if let Some(strategy) = env.var("VOXTYPE_ELEVENLABS_COMMIT_STRATEGY") {
+            match strategy.parse::<ElevenLabsCommitStrategy>() {
+                Ok(strategy) => elevenlabs.commit_strategy = strategy,
+                Err(_) => tracing::warn!(
+                    "Unknown VOXTYPE_ELEVENLABS_COMMIT_STRATEGY value: {}",
+                    strategy
+                ),
+            }
+        }
+        if let Some(value) = env.var("VOXTYPE_ELEVENLABS_NO_VERBATIM") {
+            elevenlabs.no_verbatim = crate::config::load::parse_bool_env(&value);
+        }
+        if let Some(value) = env.var("VOXTYPE_ELEVENLABS_VAD_SILENCE_THRESHOLD_SECS") {
+            match value.parse::<f32>() {
+                Ok(value) => {
+                    if let Err(error) = elevenlabs.set_vad_silence_threshold_secs(value) {
+                        tracing::warn!("{error}");
+                    }
+                }
+                Err(_) => tracing::warn!(
+                    "Invalid VOXTYPE_ELEVENLABS_VAD_SILENCE_THRESHOLD_SECS value: {}",
+                    value
+                ),
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

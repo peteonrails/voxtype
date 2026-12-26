@@ -278,6 +278,7 @@ struct Inner {
     /// whose transcribe.cpp (0.2.3) runs it off. Other models ignore it.
     text_normalization: bool,
     choice: Choice,
+    gpu_required: bool,
     threads: usize,
     release: GpuRelease,
     idle: Duration,
@@ -344,6 +345,7 @@ impl NativeTranscriber {
             language: None,
             text_normalization: false,
             choice: device_choice(&config.gguf_backend, inference),
+            gpu_required: false,
             threads,
             release: gpu_release(inference),
             idle: Duration::from_secs(inference.gpu_idle_secs.max(1)),
@@ -377,7 +379,10 @@ impl NativeTranscriber {
         let info = voxasr::Runtime::inspect(&path).map_err(|e| {
             TranscribeError::InitFailed(format!("Cannot read {path} as a GGUF model: {e}"))
         })?;
-        if info.architecture != "cohere_asr" {
+        if !matches!(
+            info.architecture.as_str(),
+            "cohere_asr" | "cohere_v2" | "cohere_asr_v2"
+        ) {
             return Err(TranscribeError::InitFailed(format!(
                 "{path} is a '{}' GGUF, not a Cohere Transcribe model",
                 info.architecture
@@ -389,6 +394,7 @@ impl NativeTranscriber {
             path,
             text_normalization: false,
             choice: device_choice(&config.gguf_backend, inference),
+            gpu_required: false,
             threads,
             release: gpu_release(inference),
             idle: Duration::from_secs(inference.gpu_idle_secs.max(1)),
@@ -449,6 +455,7 @@ impl NativeTranscriber {
             text_normalization: false,
             chunking: None,
             choice: device_choice(&config.gguf_backend, inference),
+            gpu_required: false,
             threads,
             release: gpu_release(inference),
             idle: Duration::from_secs(inference.gpu_idle_secs.max(1)),
@@ -556,6 +563,9 @@ impl Inner {
         state.quarantined = false;
         if choice != Choice::Cpu {
             if let Some(reason) = crate::gpu_quarantine::cpu_reason() {
+                if self.gpu_required {
+                    return Err(TranscribeError::GpuUnavailable(reason));
+                }
                 tracing::warn!("{reason}; loading the {} model on the CPU", self.name);
                 choice = Choice::Cpu;
                 state.quarantined = true;
@@ -567,10 +577,18 @@ impl Inner {
     fn load(&self, state: &mut State, choice: &Choice) -> Result<(), TranscribeError> {
         // One Vulkan instance for the listing and the load.
         let _instance = (*choice != Choice::Cpu).then(|| self.runtime.hold_instance());
-        let selected = self
-            .runtime
-            .select(choice)
-            .map_err(|e| TranscribeError::InitFailed(format!("native engine: {e}")))?;
+        let selected = self.runtime.select(choice).map_err(|e| {
+            if self.gpu_required {
+                TranscribeError::GpuUnavailable(format!("native engine: {e}"))
+            } else {
+                TranscribeError::InitFailed(format!("native engine: {e}"))
+            }
+        })?;
+        if self.gpu_required {
+            if let Some(reason) = native_cpu_fallback_reason(choice, &selected) {
+                return Err(TranscribeError::GpuUnavailable(reason));
+            }
+        }
         let (device, gpu) = match &selected {
             Selected::Cpu => ("cpu".to_string(), None),
             Selected::Vulkan(d) => (
@@ -1050,6 +1068,34 @@ impl NativeWhisper {
         Ok(choice)
     }
 
+    /// Fail if `[whisper] gpu_required` is set and loading Whisper on the
+    /// native engine would put it on the CPU. Loads nothing.
+    pub fn check_gpu(
+        config: &WhisperConfig,
+        inference: &InferenceConfig,
+    ) -> Result<(), TranscribeError> {
+        if !config.gpu_required {
+            return Ok(());
+        }
+        if let Some(reason) = crate::gpu_quarantine::cpu_reason() {
+            return Err(TranscribeError::GpuUnavailable(reason));
+        }
+        let runtime = Self::runtime(Self::threads(config, inference))?;
+        let _hold = runtime.hold_instance();
+        match Self::device(config, inference, &runtime) {
+            Ok(choice) => {
+                let selected = runtime
+                    .select(&choice)
+                    .map_err(|e| TranscribeError::GpuUnavailable(format!("native engine: {e}")))?;
+                if let Some(reason) = native_cpu_fallback_reason(&choice, &selected) {
+                    return Err(TranscribeError::GpuUnavailable(reason));
+                }
+                Ok(())
+            }
+            Err(_) => super::whisper::WhisperTranscriber::check_gpu(config),
+        }
+    }
+
     pub fn new(
         config: &WhisperConfig,
         inference: &InferenceConfig,
@@ -1067,6 +1113,7 @@ impl NativeWhisper {
             name: "Whisper",
             path,
             choice,
+            gpu_required: config.gpu_required,
             threads,
             release: gpu_release(inference),
             idle: Duration::from_secs(inference.gpu_idle_secs.max(1)),
@@ -1103,7 +1150,7 @@ impl NativeWhisper {
     }
 
     /// Run `f` on a session; on a lost GPU, record a strike, reload on the
-    /// CPU and run it once more there.
+    /// CPU and run it once more there (unless `gpu_required` forbids CPU fallback).
     fn with_session<R>(
         &self,
         f: impl Fn(&mut voxasr::WhisperSession) -> Result<R, voxasr::Error>,
@@ -1111,6 +1158,11 @@ impl NativeWhisper {
         match self.with_session_once(&f) {
             Err(Lost { device, error }) => {
                 self.inner.device_lost(&device, &error);
+                if self.inner.gpu_required {
+                    return Err(TranscribeError::GpuUnavailable(format!(
+                        "GPU {device} was lost: {error}"
+                    )));
+                }
                 self.with_session_once(&f).map_err(|l| {
                     TranscribeError::InferenceFailed(format!(
                         "native engine: Whisper failed on the CPU after losing the GPU: {}",
@@ -1364,6 +1416,24 @@ fn unix_now() -> u64 {
         .unwrap_or(0)
 }
 
+/// Why the native engine's selected device fails `[whisper] gpu_required`,
+/// or `None` when a Vulkan GPU was selected.
+fn native_cpu_fallback_reason(choice: &Choice, selected: &Selected) -> Option<String> {
+    match selected {
+        Selected::Vulkan(_) => None,
+        Selected::Cpu => Some(match choice {
+            Choice::Cpu => "Device selection resolved to CPU (no Vulkan GPU selected)".to_string(),
+            Choice::Vulkan(Some(index)) => {
+                format!("GPU device {index} not found: Vulkan backend selected CPU")
+            }
+            Choice::Auto | Choice::Vulkan(None) => {
+                "No GPU found: the native engine Vulkan backend enumerated no usable GPU"
+                    .to_string()
+            }
+        }),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1592,5 +1662,37 @@ mod tests {
             .err()
             .unwrap();
         assert!(matches!(err, TranscribeError::ConfigError(_)), "{err}");
+    }
+
+    #[test]
+    fn native_gpu_required_rejects_cpu_selection() {
+        let auto_reason = native_cpu_fallback_reason(&Choice::Auto, &Selected::Cpu)
+            .expect("CPU fallback must be rejected");
+        assert!(auto_reason.contains("No GPU found"), "{auto_reason}");
+
+        let explicit_reason = native_cpu_fallback_reason(&Choice::Vulkan(Some(2)), &Selected::Cpu)
+            .expect("missing Vulkan index must be rejected");
+        assert!(
+            explicit_reason.contains("GPU device 2 not found"),
+            "{explicit_reason}"
+        );
+
+        let cpu_reason = native_cpu_fallback_reason(&Choice::Cpu, &Selected::Cpu)
+            .expect("explicit CPU choice must be rejected when gpu_required");
+        assert!(cpu_reason.contains("CPU"), "{cpu_reason}");
+    }
+
+    #[test]
+    fn native_check_gpu_refuses_explicit_cpu_device_when_required() {
+        let config = WhisperConfig {
+            gpu_required: true,
+            ..Default::default()
+        };
+        let inference = InferenceConfig {
+            device: Some("cpu".into()),
+            ..Default::default()
+        };
+        let err = NativeWhisper::check_gpu(&config, &inference).unwrap_err();
+        assert!(matches!(err, TranscribeError::GpuUnavailable(_)), "{err}");
     }
 }

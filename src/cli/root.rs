@@ -7,8 +7,8 @@
 
 use clap::Parser;
 
+use super::engine_names_csv;
 use super::Commands;
-use super::ENGINE_NAMES_CSV;
 
 fn parse_positive_f32(value: &str) -> Result<f32, String> {
     let parsed = value
@@ -109,7 +109,7 @@ pub struct Cli {
         long,
         value_name = "ENGINE",
         help_heading = "Transcription",
-        long_help = format!("Override transcription engine: {}", ENGINE_NAMES_CSV),
+        long_help = format!("Override transcription engine: {}", engine_names_csv()),
     )]
     pub engine: Option<String>,
 
@@ -286,6 +286,10 @@ pub struct Cli {
         hide_short_help = true
     )]
     pub gpu_device: Option<i32>,
+
+    /// Fail instead of transcribing on the CPU when a GPU build finds no GPU
+    #[arg(long, help_heading = "Transcription", hide_short_help = true)]
+    pub gpu_required: bool,
 
     /// Load model on-demand when recording starts instead of keeping it loaded
     #[arg(long, help_heading = "Transcription", hide_short_help = true)]
@@ -827,6 +831,23 @@ pub struct Cli {
     )]
     pub dead_input_threshold: Option<f32>,
 
+    /// Wait for input device warm-up before signaling recording start (overrides a config that disables it; on by default)
+    #[arg(long, help_heading = "Audio", hide_short_help = true)]
+    pub wait_for_device: bool,
+
+    /// Start immediately without waiting for input device warm-up
+    #[arg(
+        long,
+        help_heading = "Audio",
+        hide_short_help = true,
+        conflicts_with = "wait_for_device",
+        long_help = "Start immediately without waiting for input device warm-up.\n\
+        By default, voxtype delays the recording-start cue (sound, OSD, notification)\n\
+        until the input device delivers real audio, because devices resuming from\n\
+        idle suspend produce ~0.5s of silence in which speech is lost."
+    )]
+    pub no_wait_for_device: bool,
+
     // -- Output (delivery, timing, file output, hooks) --
     /// Force clipboard mode (don't try to type)
     #[arg(long, help_heading = "Output")]
@@ -860,10 +881,12 @@ pub struct Cli {
         value_name = "DRIVERS",
         help_heading = "Output",
         long_help = "Output driver order (comma-separated).\n\
-        Available: wtype, eitype, dotool, xdotool, kwtype, ydotool, clipboard, xclip, hyprland.\n\
+        Available: uinput, wtype, eitype, portal, dotool, xdotool, kwtype, ydotool, clipboard, xclip, hyprland, fcitx5.\n\
         Paste mode uses the keystroke drivers in this order (wtype, eitype,\n\
         ydotool, hyprland). hyprland sends the paste keystroke through\n\
         Hyprland's own dispatcher; it is paste-only and opt-in.\n\
+        uinput is an exclusive Linux type-mode driver (requires the uinput\n\
+        build feature); it never uses the clipboard.\n\
         Env: VOXTYPE_DRIVER_ORDER\n\
         Example: --driver=ydotool,wtype,clipboard\n\
         Example: --paste --driver=hyprland,wtype"
@@ -1003,6 +1026,18 @@ pub struct Cli {
         hide_short_help = true
     )]
     pub dotool_xkb_variant: Option<String>,
+
+    /// Layout assigned to the Voxtype virtual keyboard (native uinput driver)
+    #[arg(long, value_name = "LAYOUT", help_heading = "Output")]
+    pub uinput_xkb_layout: Option<String>,
+
+    /// Variant assigned to the Voxtype virtual keyboard (native uinput driver)
+    #[arg(long, value_name = "VARIANT", help_heading = "Output")]
+    pub uinput_xkb_variant: Option<String>,
+
+    /// Device readiness hook; receives the compiled native XKB keymap on stdin
+    #[arg(long, value_name = "COMMAND", help_heading = "Output")]
+    pub uinput_ready_command: Option<String>,
 
     /// Keyboard layout for eitype (e.g., de, ru, us). Passed as `-l <LAYOUT>`.
     /// Overrides any layout derived from the transcribed language.
@@ -1219,6 +1254,19 @@ pub struct Cli {
         hide_short_help = true
     )]
     pub no_filter_fillers: bool,
+
+    /// Remove the punctuation the model adds, keeping spoken punctuation
+    #[arg(long, help_heading = "Text Processing")]
+    pub strip_model_punctuation: bool,
+
+    /// Keep the punctuation the model adds (overrides config)
+    #[arg(
+        long,
+        conflicts_with = "strip_model_punctuation",
+        help_heading = "Text Processing",
+        hide_short_help = true
+    )]
+    pub no_strip_model_punctuation: bool,
 
     /// Text to append after each transcription (e.g., " " for trailing space)
     #[arg(
@@ -1916,6 +1964,32 @@ mod tests {
                 Cli::try_parse_from(["voxtype", "--streaming-stop-timeout-secs", value]).is_err(),
                 "--streaming-stop-timeout-secs {value} was accepted"
             );
+        }
+    }
+
+    #[test]
+    fn test_learn_default_is_selection() {
+        let cli = Cli::parse_from(["voxtype", "learn"]);
+        match cli.command {
+            Some(Commands::Learn {
+                from_selection,
+                from_clipboard,
+                from_stdin,
+            }) => {
+                assert!(!from_selection);
+                assert!(!from_clipboard);
+                assert!(!from_stdin);
+            }
+            _ => panic!("Expected Learn command"),
+        }
+    }
+
+    #[test]
+    fn test_learn_from_stdin() {
+        let cli = Cli::parse_from(["voxtype", "learn", "--from-stdin"]);
+        match cli.command {
+            Some(Commands::Learn { from_stdin, .. }) => assert!(from_stdin),
+            _ => panic!("Expected Learn command"),
         }
     }
 }

@@ -314,6 +314,20 @@ fn fix_build_lines(app: &App) -> Vec<Line<'static>> {
              cargo build --release --features {}",
             engine, feature
         ))],
+        Remediation::NixPackage { feature } => {
+            match crate::setup::install_hint::nix_package_for_feature(feature) {
+                Some(package) => vec![Line::from(format!(
+                    "This Nix build doesn't include {}. Set programs.voxtype.package \
+                     to the voxtype flake's {} package.",
+                    engine, package
+                ))],
+                None => vec![Line::from(format!(
+                    "This Nix build doesn't include {} and no flake package has it. \
+                     Build from source with --features {}.",
+                    engine, feature
+                ))],
+            }
+        }
     }
 }
 

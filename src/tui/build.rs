@@ -146,17 +146,28 @@ fn render_source_build(f: &mut Frame, area: Rect, app: &App) {
     } else {
         app.inventory.compiled_features.join(", ")
     };
+    let nix = crate::setup::install_hint::is_nix_store_path(&app.inventory.binary_path);
+    let (label, guidance) = if nix {
+        (
+            "Nix package with  ",
+            "Each voxtype flake package is one fixed build. To change engine or backend, \
+             set programs.voxtype.package to another flake package (vulkan, onnx, \
+             onnx-cuda, onnx-migraphx).",
+        )
+    } else {
+        (
+            "Built from source with  ",
+            "There is no other build to switch to. To run another engine, rebuild with it, \
+             for example: cargo build --release --features parakeet",
+        )
+    };
     let lines = vec![
         Line::from(vec![
-            Span::styled("Built from source with  ", theme::muted()),
+            Span::styled(label, theme::muted()),
             Span::raw(features),
         ]),
         Line::from(""),
-        Line::from(Span::styled(
-            "There is no other build to switch to. To run another engine, rebuild with it, \
-             for example: cargo build --release --features parakeet",
-            theme::muted(),
-        )),
+        Line::from(Span::styled(guidance, theme::muted())),
     ];
     f.render_widget(Paragraph::new(lines).wrap(Wrap { trim: true }), inner);
 }

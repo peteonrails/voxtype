@@ -17,6 +17,10 @@ use whisper_rs::{
     FullParams, SamplingStrategy, WhisperContext, WhisperContextParameters, WhisperState,
 };
 
+/// Language for the next transcription, set by the hotkey listener from
+/// `hotkey.language_modifiers`. Takes precedence over the configured language.
+pub static LANGUAGE_OVERRIDE: Mutex<Option<String>> = Mutex::new(None);
+
 /// What one Whisper decode asks for, as voxtype sets whisper.cpp's
 /// parameters: built once by [`WhisperFlow`] and mapped one to one onto
 /// each implementation's own parameters, so whisper-rs and the native
@@ -212,9 +216,13 @@ impl WhisperFlow {
             }
             known
         });
+        let override_language = LANGUAGE_OVERRIDE.lock().ok().and_then(|g| g.clone());
         let selected_language: Option<String> = if let Some(code) = requested {
             tracing::debug!("Using the language the request asked for: {}", code);
             Some(code.to_string())
+        } else if let Some(lang) = override_language {
+            tracing::info!("Using language from hotkey modifier: {}", lang);
+            Some(lang)
         } else if self.language.is_auto() {
             // Unconstrained auto-detection: let Whisper detect from all languages
             tracing::debug!("Using unconstrained language auto-detection");
@@ -544,36 +552,13 @@ impl WhisperTranscriber {
         let start = std::time::Instant::now();
 
         let mut ctx_params = WhisperContextParameters::default();
-        // An explicit gpu_device always wins. Otherwise, if the user asked for
-        // a vendor with VOXTYPE_VULKAN_DEVICE, resolve that to an index and
-        // set it: the loader hint alone has been observed not to take effect,
-        // leaving a hybrid machine on its iGPU while reporting otherwise
-        // (#577).
-        let device_index = config.gpu_device.or_else(|| {
-            let (vendor, index) = crate::setup::gpu::vendor_gpu_device()?;
-            match index {
-                Some(idx) => {
-                    tracing::info!(
-                        "VOXTYPE_VULKAN_DEVICE={:?} resolved to Vulkan device index {}",
-                        vendor,
-                        idx
-                    );
-                    Some(idx)
-                }
-                None => {
-                    tracing::warn!(
-                        "VOXTYPE_VULKAN_DEVICE={:?} could not be matched to a Vulkan \
-                         device (is vulkan-tools installed?); leaving device selection \
-                         to the loader. Set [whisper] gpu_device to pick one directly.",
-                        vendor
-                    );
-                    None
-                }
-            }
-        });
+        let device_index = gpu_device_index(config);
         if let Some(device) = device_index {
             tracing::info!("Using GPU device index {}", device);
             ctx_params.gpu_device(device);
+        }
+        if config.gpu_required {
+            Self::check_gpu_with_index(device_index.unwrap_or(0))?;
         }
         ctx_params.flash_attn(config.flash_attention);
         if config.flash_attention {
@@ -632,6 +617,26 @@ impl WhisperTranscriber {
             gpu_device,
             gpu_unload: None,
         })
+    }
+
+    /// Fail if `[whisper] gpu_required` is set and loading the model now
+    /// would put it on the CPU. Loads nothing.
+    pub fn check_gpu(config: &WhisperConfig) -> Result<(), TranscribeError> {
+        if !config.gpu_required {
+            return Ok(());
+        }
+        Self::check_gpu_with_index(gpu_device_index(config).unwrap_or(0))
+    }
+
+    fn check_gpu_with_index(gpu_device: i32) -> Result<(), TranscribeError> {
+        if let Some(reason) = crate::gpu_quarantine::cpu_reason() {
+            return Err(TranscribeError::GpuUnavailable(reason));
+        }
+        let devices = ggml_gpu_devices();
+        match cpu_fallback_reason(GPU_BACKEND.is_some(), &devices, gpu_device) {
+            Some(reason) => Err(TranscribeError::GpuUnavailable(reason)),
+            None => Ok(()),
+        }
     }
 
     /// Mark GPU work of `phase` in progress while the returned value lives.
@@ -1153,6 +1158,57 @@ fn ggml_gpu_devices() -> Vec<String> {
 )))]
 fn ggml_gpu_devices() -> Vec<String> {
     Vec::new()
+}
+
+/// The GPU index to ask whisper.cpp for, if any.
+///
+/// An explicit gpu_device always wins. Otherwise, if the user asked for a
+/// vendor with VOXTYPE_VULKAN_DEVICE, resolve that to an index and set it:
+/// the loader hint alone has been observed not to take effect, leaving a
+/// hybrid machine on its iGPU while reporting otherwise (#577).
+fn gpu_device_index(config: &WhisperConfig) -> Option<i32> {
+    config.gpu_device.or_else(|| {
+        let (vendor, index) = crate::setup::gpu::vendor_gpu_device()?;
+        match index {
+            Some(idx) => {
+                tracing::info!(
+                    "VOXTYPE_VULKAN_DEVICE={:?} resolved to Vulkan device index {}",
+                    vendor,
+                    idx
+                );
+                Some(idx)
+            }
+            None => {
+                tracing::warn!(
+                    "VOXTYPE_VULKAN_DEVICE={:?} could not be matched to a Vulkan \
+                     device (is vulkan-tools installed?); leaving device selection \
+                     to the loader. Set [whisper] gpu_device to pick one directly.",
+                    vendor
+                );
+                None
+            }
+        }
+    })
+}
+
+/// Why whisper.cpp would load the model on the CPU with these GPU devices, or
+/// `None` if it finds the GPU it is asked for.
+fn cpu_fallback_reason(gpu_build: bool, devices: &[String], gpu_device: i32) -> Option<String> {
+    if !gpu_build {
+        return Some(
+            "This build has no GPU backend (gpu-vulkan, gpu-cuda, gpu-hipblas or gpu-metal)"
+                .to_string(),
+        );
+    }
+    match gpu_outcome(devices, gpu_device) {
+        GpuOutcome::Gpu(_) => None,
+        GpuOutcome::NoGpu => {
+            Some("No GPU found: the GPU backend enumerated no devices".to_string())
+        }
+        GpuOutcome::BadIndex { requested, found } => Some(format!(
+            "GPU device {requested} not found: the GPU backend enumerated {found} GPU(s)"
+        )),
+    }
 }
 
 /// What a model load on a GPU build actually got.
@@ -1686,5 +1742,29 @@ mod tests {
         assert!(!is_degenerate_transcript("- Implement phase 1"));
         assert!(!is_degenerate_transcript("hello"));
         assert!(!is_degenerate_transcript("123"));
+    }
+
+    #[test]
+    fn a_build_without_a_gpu_backend_always_falls_back() {
+        let gpus = vec!["Vulkan0".to_string()];
+        let reason = cpu_fallback_reason(false, &gpus, 0).expect("CPU-only build");
+        assert!(reason.contains("no GPU backend"), "{reason}");
+    }
+
+    #[test]
+    fn empty_gpu_device_list_is_a_cpu_fallback() {
+        let reason = cpu_fallback_reason(true, &[], 0).expect("no GPU");
+        assert!(reason.contains("No GPU found"), "{reason}");
+    }
+
+    #[test]
+    fn gpu_device_index_selects_among_enumerated_gpus() {
+        let gpus = vec!["GPU0".to_string(), "GPU1".to_string()];
+        assert_eq!(cpu_fallback_reason(true, &gpus, 0), None);
+        assert_eq!(cpu_fallback_reason(true, &gpus, 1), None);
+        let reason = cpu_fallback_reason(true, &gpus, 2).expect("only two GPUs");
+        assert!(reason.contains("GPU device 2 not found"), "{reason}");
+        assert!(reason.contains("2 GPU(s)"), "{reason}");
+        assert!(cpu_fallback_reason(true, &gpus, -1).is_some());
     }
 }

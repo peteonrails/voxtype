@@ -84,6 +84,8 @@ pub struct OutputToolStatus {
 #[derive(Debug)]
 pub struct OutputChainStatus {
     pub display_server: DisplayServer,
+    /// Opt-in only, never in the default chain; persistent XDG RemoteDesktop portal.
+    pub portal: OutputToolStatus,
     pub wtype: OutputToolStatus,
     pub eitype: OutputToolStatus,
     /// dotool sits third in the runtime fallback chain but was absent here,
@@ -97,6 +99,9 @@ pub struct OutputChainStatus {
     pub ydotool_daemon: bool,
     pub wl_copy: OutputToolStatus,
     pub xclip: OutputToolStatus,
+    /// The fcitx5-dictation add-on, answering on the session bus. Opt-in via
+    /// `driver_order`, so it is only shown when present.
+    pub fcitx5: OutputToolStatus,
     // macOS-specific
     pub osascript: OutputToolStatus,
     pub pbcopy: OutputToolStatus,
@@ -287,12 +292,24 @@ pub async fn detect_output_chain() -> OutputChainStatus {
     } else {
         false
     };
-    build_output_chain(
+    let mut status = build_output_chain(
         detect_display_server(),
         compositor_supports_virtual_keyboard(),
         |tool| paths.get(tool).cloned().flatten(),
         ydotool_daemon,
-    )
+    );
+    #[cfg(all(feature = "portal", not(target_os = "macos")))]
+    {
+        let portal_available = crate::output::portal::probe_available().await;
+        status.portal.available = portal_available;
+        status.portal.note = (!portal_available)
+            .then(|| "no RemoteDesktop portal with keyboard support".to_string());
+    }
+    let fcitx5_available = crate::output::fcitx5::add_on_reachable().await;
+    status.fcitx5.installed = fcitx5_available;
+    status.fcitx5.available = fcitx5_available;
+    status.fcitx5.path = fcitx5_available.then(|| "fcitx5-dictation add-on on D-Bus".to_string());
+    status
 }
 
 /// Output chain status without spawning anything: PATH lookups in-process,
@@ -456,8 +473,22 @@ pub fn build_output_chain(
         None
     };
 
+    let portal_installed = cfg!(all(feature = "portal", not(target_os = "macos")));
+    let portal_note = if !portal_installed {
+        Some("enable the `portal` cargo feature".to_string())
+    } else {
+        None
+    };
+
     OutputChainStatus {
         display_server,
+        portal: OutputToolStatus {
+            name: "portal",
+            installed: portal_installed,
+            available: false,
+            path: None,
+            note: portal_note,
+        },
         wtype: OutputToolStatus {
             name: "wtype",
             installed: wtype_installed,
@@ -514,6 +545,13 @@ pub fn build_output_chain(
             available: xclip_available,
             path: xclip_path,
             note: xclip_note,
+        },
+        fcitx5: OutputToolStatus {
+            name: "fcitx5",
+            installed: false,
+            available: false,
+            path: None,
+            note: None,
         },
         osascript: OutputToolStatus {
             name: "osascript",
@@ -575,12 +613,18 @@ pub fn configured_primary_method(
         let available = match driver {
             OutputDriver::Wtype => status.wtype.available,
             OutputDriver::Eitype => status.eitype.available,
+            #[cfg(feature = "portal")]
+            OutputDriver::Portal => status.portal.available,
             OutputDriver::Dotool => status.dotool.available,
             OutputDriver::Xdotool => status.xdotool.available,
             OutputDriver::Kwtype => status.kwtype.available,
             OutputDriver::Ydotool => status.ydotool.available,
             OutputDriver::Clipboard => status.wl_copy.available,
             OutputDriver::Xclip => status.xclip.available,
+            OutputDriver::Fcitx5 => status.fcitx5.available,
+            // Native delivery needs no installed binary; the daemon checks
+            // device readiness at each dictation instead.
+            OutputDriver::Uinput => cfg!(target_os = "linux"),
             // Paste-only; type mode skips it.
             OutputDriver::Hyprland => false,
         };
@@ -647,6 +691,30 @@ pub fn print_output_chain_status(status: &OutputChainStatus) {
             print_tool_status(&status.kwtype, true);
         }
 
+        // portal (compiled-in feature, opt-in through driver_order)
+        {
+            let pad = " ".repeat(14 - "portal".len());
+            if !status.portal.installed {
+                println!("  portal:{}  \x1b[90m- not built in\x1b[0m", pad);
+            } else if status.portal.available {
+                println!(
+                    "  portal:{}  \x1b[32m✓\x1b[0m built in, RemoteDesktop portal available",
+                    pad
+                );
+            } else {
+                let note = status
+                    .portal
+                    .note
+                    .as_deref()
+                    .map(|n| format!(" ({})", n))
+                    .unwrap_or_default();
+                println!(
+                    "  portal:{}  \x1b[33m⚠\x1b[0m built in, portal unavailable{}",
+                    pad, note
+                );
+            }
+        }
+
         // ydotool
         if status.ydotool.installed {
             let daemon_status = if status.ydotool_daemon {
@@ -681,6 +749,11 @@ pub fn print_output_chain_status(status: &OutputChainStatus) {
         if status.display_server == DisplayServer::X11 || status.xclip.installed {
             print_tool_status(&status.xclip, status.display_server == DisplayServer::X11);
         }
+
+        // fcitx5 (opt-in; only shown when the fcitx5-dictation add-on answers)
+        if status.fcitx5.available {
+            print_tool_status(&status.fcitx5, true);
+        }
     }
 
     // Summary
@@ -689,6 +762,7 @@ pub fn print_output_chain_status(status: &OutputChainStatus) {
         let method_desc = match method.as_str() {
             "osascript" => "osascript (AppleScript/System Events)",
             "pbcopy" => "pbcopy (clipboard, requires manual paste)",
+            "portal" => "portal (RemoteDesktop, persistent session)",
             "wtype" => "wtype (CJK supported)",
             "eitype" => "eitype (libei, GNOME/KDE native)",
             "dotool" => "dotool (keyboard layouts via dotool_xkb_layout)",
@@ -696,6 +770,7 @@ pub fn print_output_chain_status(status: &OutputChainStatus) {
             "kwtype" => "kwtype (KDE Plasma Wayland via KWin)",
             "ydotool" => "ydotool (CJK not supported)",
             "clipboard" => "clipboard (requires manual paste)",
+            "fcitx5" => "fcitx5 (input method, no key presses)",
             _ => method.as_str(),
         };
         match method.as_str() {
@@ -851,6 +926,36 @@ pub(crate) fn classify_model_override(name: &str) -> anyhow::Result<ModelKind> {
 /// the interactive picker (#687): the same registry lookup, R2 download, and
 /// post-download validator, addressed by function pointer so one branch
 /// serves every such engine.
+/// The problem and the fix `voxtype setup --model` prints when this binary
+/// was built without the engine a model needs. The fix comes from
+/// [`install_hint`]: switch to an installed variant, add one to an AUR
+/// build, reinstall a package, install another Nix flake package, or, only
+/// for a source build, rebuild with the feature.
+fn missing_engine_lines(
+    display: &str,
+    model: &str,
+    feature: &str,
+    hint: &install_hint::Hint,
+) -> (String, String) {
+    (
+        format!(
+            "{display} model '{model}' needs the '{feature}' feature, \
+             which this voxtype binary was built without"
+        ),
+        format!("       To fix this, {hint}."),
+    )
+}
+
+/// Print [`missing_engine_lines`] for this machine's install and return the
+/// error that ends the setup run.
+fn report_missing_engine(display: &str, model: &str, feature: &'static str) -> anyhow::Error {
+    let hint = install_hint::hint(install_hint::Need::Feature(feature));
+    let (problem, fix) = missing_engine_lines(display, model, feature, &hint);
+    print_failure(&problem);
+    println!("{fix}");
+    anyhow::anyhow!("{feature} feature not enabled")
+}
+
 struct OnnxSetupRoute {
     /// Name shown in status lines.
     display: &'static str,
@@ -1027,15 +1132,11 @@ pub async fn run_setup(
         }
 
         if !route.enabled {
-            print_failure(&format!(
-                "{} model '{}' requires the '{}' feature",
-                route.display, model_name, route.feature
+            return Err(report_missing_engine(
+                route.display,
+                model_name,
+                route.feature,
             ));
-            println!(
-                "       Rebuild with: cargo build --features {}",
-                route.feature
-            );
-            anyhow::bail!("{} feature not enabled", route.feature);
         }
 
         let dir_name = (route.dir_name)(model_name).unwrap(); // Safe: classifier matched
@@ -1089,11 +1190,9 @@ pub async fn run_setup(
         let model = model::find_gguf_model(name).unwrap();
         let path = models_dir.join(model.name);
         if !model.compiled() {
-            anyhow::bail!(
-                "GGUF model '{}' requires the '{}' feature",
-                name,
-                model.feature()
-            );
+            let hint = install_hint::hint(install_hint::Need::Feature(model.feature()));
+            let (problem, fix) = missing_engine_lines("GGUF", name, model.feature(), &hint);
+            anyhow::bail!("{problem}.\n{}", fix.trim_start());
         }
         let verification = model::verify_gguf_model(&path, model);
         match &verification {
@@ -1141,12 +1240,11 @@ pub async fn run_setup(
 
         #[cfg(not(feature = "openvino-whisper"))]
         {
-            print_failure(&format!(
-                "OpenVINO model '{}' requires the 'openvino-whisper' feature",
-                model_name
+            return Err(report_missing_engine(
+                "OpenVINO",
+                model_name,
+                "openvino-whisper",
             ));
-            println!("       Rebuild with: cargo build --features openvino-whisper");
-            anyhow::bail!("openvino-whisper feature not enabled");
         }
 
         #[cfg(feature = "openvino-whisper")]
@@ -1216,12 +1314,11 @@ pub async fn run_setup(
 
         #[cfg(not(feature = "sensevoice"))]
         {
-            print_failure(&format!(
-                "SenseVoice model '{}' requires the 'sensevoice' feature",
-                model_name
+            return Err(report_missing_engine(
+                "SenseVoice",
+                model_name,
+                "sensevoice",
             ));
-            println!("       Rebuild with: cargo build --features sensevoice");
-            anyhow::bail!("SenseVoice feature not enabled");
         }
 
         #[cfg(feature = "sensevoice")]
@@ -1266,12 +1363,7 @@ pub async fn run_setup(
         // Check if parakeet feature is enabled
         #[cfg(not(feature = "parakeet"))]
         {
-            print_failure(&format!(
-                "Parakeet model '{}' requires the 'parakeet' feature",
-                model_name
-            ));
-            println!("       Rebuild with: cargo build --features parakeet");
-            anyhow::bail!("Parakeet feature not enabled");
+            return Err(report_missing_engine("Parakeet", model_name, "parakeet"));
         }
 
         #[cfg(feature = "parakeet")]
@@ -1499,6 +1591,106 @@ pub async fn run_checks(
 #[cfg(test)]
 mod tests {
 
+    mod missing_engine {
+        use super::super::{install_hint::Hint, missing_engine_lines};
+        use crate::model_upgrade::InstallMethod;
+
+        fn lines(hint: Hint) -> (String, String) {
+            missing_engine_lines("Parakeet", "parakeet-tdt-0.6b-v3", "parakeet", &hint)
+        }
+
+        #[test]
+        fn names_the_engine_and_the_feature() {
+            let (problem, _) = lines(Hint::Rebuild {
+                feature: Some("parakeet"),
+            });
+            assert_eq!(
+                problem,
+                "Parakeet model 'parakeet-tdt-0.6b-v3' needs the 'parakeet' feature, \
+                 which this voxtype binary was built without"
+            );
+        }
+
+        #[test]
+        fn installed_variant_is_switched_to() {
+            let (_, fix) = lines(Hint::Switch {
+                command: "sudo voxtype setup onnx --enable",
+            });
+            assert_eq!(
+                fix,
+                "       To fix this, run `sudo voxtype setup onnx --enable`."
+            );
+        }
+
+        #[test]
+        fn aur_build_adds_the_variant() {
+            let (_, fix) = lines(Hint::AurVariant {
+                token: "onnx-avx2".into(),
+            });
+            assert!(
+                fix.contains("VOXTYPE_VARIANTS=onnx-avx2 yay -S --rebuild voxtype-bin"),
+                "{fix}"
+            );
+            assert!(!fix.contains("cargo"), "{fix}");
+        }
+
+        #[test]
+        fn deb_and_rpm_reinstall_the_package() {
+            let (_, fix) = lines(Hint::Reinstall {
+                method: InstallMethod::Dpkg("voxtype".into()),
+            });
+            assert_eq!(
+                fix,
+                "       To fix this, reinstall the voxtype package \
+                 (`sudo apt install --reinstall voxtype`)."
+            );
+            let (_, fix) = lines(Hint::Reinstall {
+                method: InstallMethod::Rpm("voxtype".into()),
+            });
+            assert!(fix.contains("sudo dnf reinstall voxtype"), "{fix}");
+        }
+
+        #[test]
+        fn nix_installs_another_flake_package() {
+            let (_, fix) = lines(Hint::Nix {
+                package: Some("onnx"),
+                feature: Some("parakeet"),
+            });
+            assert!(fix.contains("voxtype.packages.${system}.onnx"), "{fix}");
+            assert!(
+                fix.contains("nix profile install github:peteonrails/voxtype#onnx"),
+                "{fix}"
+            );
+            assert!(!fix.contains("cargo"), "{fix}");
+        }
+
+        #[test]
+        fn only_a_source_build_is_told_to_rebuild() {
+            let (_, fix) = lines(Hint::Rebuild {
+                feature: Some("parakeet"),
+            });
+            assert_eq!(fix, "       To fix this, rebuild with --features parakeet.");
+            for hint in [
+                Hint::Switch {
+                    command: "sudo voxtype setup onnx --enable",
+                },
+                Hint::AurVariant {
+                    token: "onnx-avx2".into(),
+                },
+                Hint::Reinstall {
+                    method: InstallMethod::Pacman("voxtype-bin".into()),
+                },
+                Hint::Nix {
+                    package: Some("onnx"),
+                    feature: Some("parakeet"),
+                },
+            ] {
+                let (_, fix) = lines(hint);
+                assert!(!fix.contains("--features"), "{fix}");
+            }
+        }
+    }
+
     /// #507/#650: wtype needs zwp_virtual_keyboard_manager_v1, which KWin and
     /// Mutter do not implement, so being on Wayland is not enough.
     #[test]
@@ -1554,6 +1746,7 @@ mod tests {
     fn wayland_status(wtype: bool) -> OutputChainStatus {
         OutputChainStatus {
             display_server: DisplayServer::Wayland,
+            portal: tool("portal", false),
             wtype: tool("wtype", wtype),
             eitype: tool("eitype", false),
             dotool: tool("dotool", true),
@@ -1563,6 +1756,7 @@ mod tests {
             ydotool_daemon: false,
             wl_copy: tool("wl-copy", true),
             xclip: tool("xclip", false),
+            fcitx5: tool("fcitx5", false),
             osascript: tool("osascript", false),
             pbcopy: tool("pbcopy", false),
             primary_method: Some(if wtype { "wtype" } else { "dotool" }.to_string()),
@@ -1601,6 +1795,15 @@ mod tests {
         assert_eq!(
             configured_primary_method(&wayland_status(false), &cfg).as_deref(),
             Some("dotool")
+        );
+    }
+
+    #[test]
+    fn primary_method_names_the_native_driver_when_configured() {
+        let cfg = output(OutputMode::Type, Some(vec![OutputDriver::Uinput]));
+        assert_eq!(
+            configured_primary_method(&wayland_status(false), &cfg).as_deref(),
+            Some("uinput")
         );
     }
 

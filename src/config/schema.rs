@@ -1283,7 +1283,7 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         KeyType::String,
         "Engine",
         "Model",
-        "Soniox model name.",
+        "Soniox model name. Unset picks stt-rt-v6 for live dictation and stt-async-v6 for the async API and meetings.",
     )
     .for_engine("soniox"),
     spec(
@@ -1609,6 +1609,15 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         "push_to_talk records while the key is held; toggle starts and stops on separate taps.",
     ),
     spec(
+        "hotkey.min_hold_ms",
+        "hotkey",
+        "min_hold_ms",
+        KeyType::Int { min: 0, max: 10_000 },
+        "Hotkey",
+        "Min hold time",
+        "Push-to-talk only: releases before this many milliseconds cancel the recording, so short accidental taps produce no text.",
+    ),
+    spec(
         "hotkey.cancel_key",
         "hotkey",
         "cancel_key",
@@ -1743,6 +1752,15 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         "Audio",
         "Fade",
         "Milliseconds to fade media volume down and back up. 0 is instant.",
+    ),
+    spec(
+        "audio.wait_for_device",
+        "audio",
+        "wait_for_device",
+        KeyType::Bool,
+        "Audio",
+        "Wait for device warm-up",
+        "Hold the start cue and OSD until the microphone delivers real audio, up to 1.5 s, so the first word is not lost.",
     ),
     spec(
         "audio.dead_input.enabled",
@@ -2012,6 +2030,33 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         "Post-process reasoning effort",
         "Sent to the openai backend as reasoning_effort, e.g. none, minimal or low. Unset sends nothing and the server's default applies; reasoning models think first by default, which slows every dictation.",
     ),
+    spec(
+        "output.uinput_xkb_layout",
+        "output",
+        "uinput_xkb_layout",
+        KeyType::String,
+        "Output",
+        "Native keyboard layout",
+        "Required for native output: the single XKB layout assigned to the Voxtype virtual keyboard.",
+    ),
+    spec(
+        "output.uinput_xkb_variant",
+        "output",
+        "uinput_xkb_variant",
+        KeyType::String,
+        "Output",
+        "Native keyboard variant",
+        "XKB variant assigned to the Voxtype virtual keyboard; defaults to the base variant.",
+    ),
+    spec(
+        "output.uinput_ready_command",
+        "output",
+        "uinput_ready_command",
+        KeyType::String,
+        "Output",
+        "Native keyboard readiness hook",
+        "Optional command to prepare only the virtual keyboard before each burst; compiled XKB map on stdin, three-second timeout, failure stops output.",
+    ),
     // -- Text ---------------------------------------------------------------
     spec(
         "text.lard_disfluency",
@@ -2075,6 +2120,15 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         "Text cleanup",
         "Remove filler words",
         "Remove \"uh\", \"um\" and the rest of text.filler_words from the output.",
+    ),
+    spec(
+        "text.strip_model_punctuation",
+        "text",
+        "strip_model_punctuation",
+        KeyType::Bool,
+        "Text cleanup",
+        "Drop the model's punctuation",
+        "Remove the punctuation the speech model adds, so only spoken punctuation and replacements punctuate the text.",
     ),
     spec(
         "text.collapse_restarts",
@@ -2594,6 +2648,17 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
     )
     .for_engine("whisper"),
     spec(
+        "whisper.gpu_required",
+        "whisper",
+        "gpu_required",
+        KeyType::Bool,
+        "Advanced",
+        "Require a GPU",
+        "Fail to load the model instead of falling back to the CPU when no GPU \
+         is available.",
+    )
+    .for_engine("whisper"),
+    spec(
         "parakeet.max_window_secs",
         "parakeet",
         "max_window_secs",
@@ -3039,6 +3104,15 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         "Advanced",
         "Revision mode",
         "Experimental: type the best guess at once and correct it later with backspace.",
+    ),
+    spec(
+        "streaming.commit_on_pause_secs",
+        "streaming",
+        "commit_on_pause_secs",
+        KeyType::Float { min: 0.0, max: 5.0 },
+        "Advanced",
+        "Commit on pause",
+        "Close the sentence after a pause this long (s) so its text is not revised again. 0 = off.",
     ),
     spec(
         "streaming_recovery.enabled",
@@ -4380,6 +4454,7 @@ pub fn resolve(key: &str, cfg: &Config) -> Option<Json> {
             None => Json::Null,
         },
         "whisper.gpu_wait_secs" => json!(cfg.whisper.gpu_wait_secs),
+        "whisper.gpu_required" => json!(cfg.whisper.gpu_required),
 
         "deepgram.api_key_file" => opt_str(dg().api_key_file.as_ref()),
         "deepgram.model" => json!(dg().model),
@@ -4494,7 +4569,9 @@ pub fn resolve(key: &str, cfg: &Config) -> Option<Json> {
 
         "soniox.api_key" => opt_str(so().api_key.as_ref()),
         "soniox.region" => json!(so().region),
-        "soniox.model" => json!(so().model),
+        // Unset resolves per mode, so report the model the daemon would
+        // send rather than null.
+        "soniox.model" => json!(so().resolved_model()),
         "soniox.language_hints_strict" => json!(so().language_hints_strict),
         "soniox.streaming" => json!(so().streaming),
         "soniox.type_partials" => json!(so().type_partials),
@@ -4534,6 +4611,7 @@ pub fn resolve(key: &str, cfg: &Config) -> Option<Json> {
             ActivationMode::PushToTalk => "push_to_talk",
             ActivationMode::Toggle => "toggle",
         }),
+        "hotkey.min_hold_ms" => json!(cfg.hotkey.min_hold_ms),
         "hotkey.cancel_key" => opt_str(cfg.hotkey.cancel_key.as_ref()),
         "hotkey.paste_last_key" => opt_str(cfg.hotkey.paste_last_key.as_ref()),
         "hotkey.model_modifier" => opt_str(cfg.hotkey.model_modifier.as_ref()),
@@ -4550,6 +4628,7 @@ pub fn resolve(key: &str, cfg: &Config) -> Option<Json> {
         "audio.duck_media" => json!(cfg.audio.duck_media),
         "audio.duck_media_volume_percent" => json!(cfg.audio.duck_media_volume_percent),
         "audio.duck_media_fade_ms" => json!(cfg.audio.duck_media_fade_ms),
+        "audio.wait_for_device" => json!(cfg.audio.wait_for_device),
         "audio.dead_input.enabled" => json!(cfg.audio.dead_input.enabled),
         "audio.dead_input.window_ms" => json!(cfg.audio.dead_input.window_ms),
         "audio.dead_input.threshold_dbfs" => f32_json(cfg.audio.dead_input.threshold_dbfs),
@@ -4558,6 +4637,9 @@ pub fn resolve(key: &str, cfg: &Config) -> Option<Json> {
         "audio.feedback.volume" => f32_json(cfg.audio.feedback.volume),
 
         "output.mode" => serde_json::to_value(cfg.output.mode.clone()).ok()?,
+        "output.uinput_xkb_layout" => opt_str(cfg.output.uinput_xkb_layout.as_ref()),
+        "output.uinput_xkb_variant" => opt_str(cfg.output.uinput_xkb_variant.as_ref()),
+        "output.uinput_ready_command" => opt_str(cfg.output.uinput_ready_command.as_ref()),
         "output.fallback_to_clipboard" => json!(cfg.output.fallback_to_clipboard),
         "output.keep_undelivered_text" => json!(cfg.output.keep_undelivered_text),
         "output.streaming_commit" => json!(cfg.output.streaming_commit),
@@ -4591,6 +4673,7 @@ pub fn resolve(key: &str, cfg: &Config) -> Option<Json> {
         "text.spoken_punctuation" => json!(cfg.text.spoken_punctuation),
         "text.smart_auto_submit" => json!(cfg.text.smart_auto_submit),
         "text.filter_filler_words" => json!(cfg.text.filter_filler_words),
+        "text.strip_model_punctuation" => json!(cfg.text.strip_model_punctuation),
         "text.collapse_restarts" => json!(cfg.text.collapse_restarts),
         "text.repair_sentence_breaks" => json!(cfg.text.repair_sentence_breaks),
         "text.format_numbers" => json!(cfg.text.format_numbers),
@@ -4720,6 +4803,9 @@ pub fn resolve(key: &str, cfg: &Config) -> Option<Json> {
         }
         "streaming.type_partials" => json!(cfg.streaming.unwrap_or_default().type_partials),
         "streaming.revision_mode" => json!(cfg.streaming.unwrap_or_default().revision_mode),
+        "streaming.commit_on_pause_secs" => {
+            f32_json(cfg.streaming.unwrap_or_default().commit_on_pause_secs)
+        }
         "streaming_recovery.enabled" => {
             json!(cfg.streaming_recovery.unwrap_or_default().enabled)
         }
@@ -6026,5 +6112,23 @@ mod tests {
             missing.is_empty(),
             "config fields with no schema key: {missing:?}"
         );
+    }
+
+    #[test]
+    fn unset_soniox_model_resolves_to_the_model_for_the_mode() {
+        let mut cfg = Config::default();
+        assert_eq!(resolve("soniox.model", &cfg), Some(json!("stt-rt-v6")));
+
+        cfg.soniox = Some(crate::config::SonioxConfig {
+            async_api: true,
+            ..Default::default()
+        });
+        assert_eq!(resolve("soniox.model", &cfg), Some(json!("stt-async-v6")));
+
+        cfg.soniox = Some(crate::config::SonioxConfig {
+            model: Some("stt-rt-preview".into()),
+            ..Default::default()
+        });
+        assert_eq!(resolve("soniox.model", &cfg), Some(json!("stt-rt-preview")));
     }
 }

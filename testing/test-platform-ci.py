@@ -10,7 +10,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 class PlatformCiTests(unittest.TestCase):
     def test_macos_notification_image_match_covers_every_engine(self):
-        engines = (ROOT / "src/config/engines/mod.rs").read_text()
+        engines = (ROOT / "src/config/engines/variants.rs").read_text()
         body = engines.split("pub enum TranscriptionEngine {", 1)[1].split("\n}", 1)[0]
         variants = set(re.findall(r"^    (\w+),$", body, re.M))
         source = (ROOT / "src/notification.rs").read_text()

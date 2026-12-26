@@ -58,6 +58,9 @@ pub struct RemoteTranscriber {
     /// Whether the server returns segments for `verbose_json`: unknown
     /// until the first timed request, then kept for the transcriber's life.
     verbose_json: Mutex<Option<bool>>,
+    /// Normalized ISO 639-1 language code from the most recent transcription,
+    /// exposed via [`Transcriber::last_detected_language`] for XKB layout hints (#495).
+    last_detected_language: Mutex<Option<String>>,
 }
 
 /// OpenAI's gpt-transcribe family takes `languages[]` instead of
@@ -500,6 +503,7 @@ impl std::fmt::Debug for RemoteTranscriber {
             remote_opus_bitrate_kbps,
             timeout,
             verbose_json,
+            last_detected_language,
         } = self;
         f.debug_struct("RemoteTranscriber")
             .field("endpoint", endpoint)
@@ -516,6 +520,7 @@ impl std::fmt::Debug for RemoteTranscriber {
             .field("remote_opus_bitrate_kbps", remote_opus_bitrate_kbps)
             .field("timeout", timeout)
             .field("verbose_json", verbose_json)
+            .field("last_detected_language", last_detected_language)
             .finish()
     }
 }
@@ -653,6 +658,7 @@ impl RemoteTranscriber {
             remote_opus_bitrate_kbps: config.remote_opus_bitrate_kbps.clamp(6, 300),
             timeout,
             verbose_json: Mutex::new(verbose_known),
+            last_detected_language: Mutex::new(None),
         })
     }
 
@@ -958,11 +964,67 @@ impl RemoteTranscriber {
             .to_string())
     }
 
-    /// A plain `json` request, the way dictation always asks.
+    /// Record the detected language from a JSON reply (falling back to an
+    /// explicit configured language when the server returns plain JSON without
+    /// a `language` field).
+    fn record_detected_language(&self, json: &serde_json::Value) {
+        let from_reply = json
+            .get("language")
+            .and_then(|v| v.as_str())
+            .and_then(normalize_detected_language);
+        let resolved = from_reply.or_else(|| {
+            if self.translate || self.language.is_auto() {
+                None
+            } else {
+                normalize_detected_language(self.language.primary())
+            }
+        });
+        if let Ok(mut guard) = self.last_detected_language.lock() {
+            *guard = resolved;
+        }
+    }
+
+    fn clear_detected_language(&self) {
+        if let Ok(mut guard) = self.last_detected_language.lock() {
+            *guard = None;
+        }
+    }
+
+    /// A plain `json` request, the way fixed-language dictation asks.
     fn transcribe_json(&self, samples: &[f32]) -> Result<String, RemoteFailure> {
         match self.request(samples, "json")? {
-            Reply::Json(json) => Ok(Self::reply_text(&json)?),
+            Reply::Json(json) => {
+                self.record_detected_language(&json);
+                Ok(Self::reply_text(&json)?)
+            }
             Reply::Rejected(message) => Err(TranscribeError::RemoteError(message).into()),
+        }
+    }
+
+    /// Auto-detect dictation asks for `verbose_json` so OpenAI/Groq-compatible
+    /// servers return the detected `language` field (#495). Falls back to plain
+    /// `json` and remembers unsupported servers so they are only probed once.
+    fn transcribe_auto_detect(&self, samples: &[f32]) -> Result<String, RemoteFailure> {
+        if self.verbose_supported() == Some(false) {
+            return self.transcribe_json(samples);
+        }
+
+        match self.request(samples, "verbose_json")? {
+            Reply::Json(json) => {
+                if json.get("language").is_none() && json.get("segments").is_none() {
+                    self.remember_verbose(false);
+                } else {
+                    self.remember_verbose(true);
+                }
+                self.record_detected_language(&json);
+                Ok(Self::reply_text(&json)?)
+            }
+            Reply::Rejected(message) => {
+                tracing::debug!("verbose_json rejected during dictation: {}", message);
+                let text = self.transcribe_json(samples)?;
+                self.remember_verbose(false);
+                Ok(text)
+            }
         }
     }
 
@@ -985,6 +1047,29 @@ impl RemoteTranscriber {
             *g = Some(supported);
         }
     }
+}
+
+/// Normalize a remote server's `language` value (English name like `"arabic"`,
+/// ISO 639-1 code like `"ar"`, or BCP-47 tag like `"ar-SA"`) to a lowercase
+/// ISO 639-1 code matching `[output.language_to_layout]` keys (#495).
+fn normalize_detected_language(raw: &str) -> Option<String> {
+    let lower = raw.trim().to_ascii_lowercase();
+    let candidate = lower.split(['-', '_']).next().unwrap_or("");
+    if candidate.is_empty() || candidate == "auto" || candidate == "unknown" {
+        return None;
+    }
+    // Deprecated ISO 639-1 code for Hebrew still returned by some Whisper servers.
+    let candidate = if candidate == "iw" { "he" } else { candidate };
+
+    if let Some(code) = whisper_rs::get_lang_id(candidate).and_then(whisper_rs::get_lang_str) {
+        return Some(if code == "iw" {
+            "he".to_string()
+        } else {
+            code.to_string()
+        });
+    }
+
+    Some(candidate.to_string())
 }
 
 fn opus_encode_error(error: opus_pure::Error) -> TranscribeError {
@@ -1032,6 +1117,7 @@ impl RemoteTranscriber {
     /// [`Transcriber::transcribe`], with the failure sorted for the local
     /// fallback.
     pub fn transcribe_reporting(&self, samples: &[f32]) -> Result<String, RemoteFailure> {
+        self.clear_detected_language();
         if samples.is_empty() {
             return Err(TranscribeError::AudioFormat("Empty audio buffer".into()).into());
         }
@@ -1045,7 +1131,11 @@ impl RemoteTranscriber {
 
         let start = std::time::Instant::now();
 
-        let text = self.transcribe_json(samples)?;
+        let text = if self.language.is_auto() && !self.translate {
+            self.transcribe_auto_detect(samples)?
+        } else {
+            self.transcribe_json(samples)?
+        };
 
         super::log_transcription("Remote transcription", start, &text);
 
@@ -1069,6 +1159,7 @@ impl RemoteTranscriber {
         samples: &[f32],
         retry_unavailable_4xx_as_json: bool,
     ) -> Result<Vec<TimedSegment>, RemoteFailure> {
+        self.clear_detected_language();
         if samples.is_empty() {
             return Err(TranscribeError::AudioFormat("Empty audio buffer".into()).into());
         }
@@ -1090,24 +1181,27 @@ impl RemoteTranscriber {
             Err(other) => return Err(other),
         };
         match reply {
-            Reply::Json(json) => match verbose_segments(&json, duration_secs) {
-                Some(segments) => {
-                    self.remember_verbose(true);
-                    tracing::info!(
-                        "Remote timed transcription of {:.2}s completed in {:.2}s: {} segment(s)",
-                        duration_secs,
-                        start.elapsed().as_secs_f32(),
-                        segments.len()
-                    );
-                    Ok(segments)
+            Reply::Json(json) => {
+                self.record_detected_language(&json);
+                match verbose_segments(&json, duration_secs) {
+                    Some(segments) => {
+                        self.remember_verbose(true);
+                        tracing::info!(
+                            "Remote timed transcription of {:.2}s completed in {:.2}s: {} segment(s)",
+                            duration_secs,
+                            start.elapsed().as_secs_f32(),
+                            segments.len()
+                        );
+                        Ok(segments)
+                    }
+                    None => {
+                        // Answered, just without segments: use the text, and ask
+                        // for plain json from now on.
+                        self.remember_verbose(false);
+                        Ok(one_segment(Self::reply_text(&json)?, duration_secs))
+                    }
                 }
-                None => {
-                    // Answered, just without segments: use the text, and ask
-                    // for plain json from now on.
-                    self.remember_verbose(false);
-                    Ok(one_segment(Self::reply_text(&json)?, duration_secs))
-                }
-            },
+            }
             Reply::Rejected(message) => {
                 tracing::debug!("verbose_json rejected: {}", message);
                 // Only a server that then takes plain json has shown the
@@ -1137,6 +1231,13 @@ impl Transcriber for RemoteTranscriber {
     fn transcribe_timed(&self, samples: &[f32]) -> Result<Vec<TimedSegment>, TranscribeError> {
         self.transcribe_timed_inner(samples, true)
             .map_err(RemoteFailure::into_error)
+    }
+
+    fn last_detected_language(&self) -> Option<String> {
+        self.last_detected_language
+            .lock()
+            .ok()
+            .and_then(|g| g.clone())
     }
 }
 
@@ -1461,6 +1562,52 @@ mod tests {
         let t = RemoteTranscriber::new(&config).unwrap();
         assert_eq!(t.transcribe(&[0.0; 16000]).unwrap(), "We ship. Agreed.");
         assert_eq!(server.join().unwrap(), vec!["json"]);
+        // Explicit configured language ("en") is propagated when the server
+        // returns plain JSON without a `language` field (#495).
+        assert_eq!(t.last_detected_language().as_deref(), Some("en"));
+    }
+
+    #[test]
+    fn auto_detect_dictation_uses_verbose_json_and_normalizes_detected_language() {
+        let (mut config, server) = scripted(vec![(
+            200,
+            r#"{"text":"السلام عليكم","language":"arabic","segments":[]}"#,
+        )]);
+        config.language = crate::config::LanguageConfig::Single("auto".into());
+        let t = RemoteTranscriber::new(&config).unwrap();
+        assert_eq!(t.transcribe(&[0.0; 16000]).unwrap(), "السلام عليكم");
+        assert_eq!(t.last_detected_language().as_deref(), Some("ar"));
+        assert_eq!(server.join().unwrap(), vec!["verbose_json"]);
+    }
+
+    #[test]
+    fn auto_detect_dictation_falls_back_to_json_when_verbose_rejected() {
+        let (mut config, server) = scripted(vec![
+            (400, r#"{"error":"unsupported response_format"}"#),
+            (200, PLAIN),
+            (200, PLAIN),
+        ]);
+        config.language = crate::config::LanguageConfig::Single("auto".into());
+        let t = RemoteTranscriber::new(&config).unwrap();
+        assert_eq!(t.transcribe(&[0.0; 16000]).unwrap(), "We ship. Agreed.");
+        assert_eq!(t.last_detected_language(), None);
+        assert_eq!(t.transcribe(&[0.0; 16000]).unwrap(), "We ship. Agreed.");
+        assert_eq!(server.join().unwrap(), vec!["verbose_json", "json", "json"]);
+    }
+
+    #[test]
+    fn normalize_detected_language_maps_names_and_tags_to_iso_codes() {
+        assert_eq!(normalize_detected_language("arabic").as_deref(), Some("ar"));
+        assert_eq!(normalize_detected_language("Arabic").as_deref(), Some("ar"));
+        assert_eq!(normalize_detected_language("ar-SA").as_deref(), Some("ar"));
+        assert_eq!(normalize_detected_language("hebrew").as_deref(), Some("he"));
+        assert_eq!(normalize_detected_language("iw").as_deref(), Some("he"));
+        assert_eq!(
+            normalize_detected_language("english").as_deref(),
+            Some("en")
+        );
+        assert_eq!(normalize_detected_language("auto"), None);
+        assert_eq!(normalize_detected_language(""), None);
     }
 
     /// A meeting chunk through a remote server with segments: one request,

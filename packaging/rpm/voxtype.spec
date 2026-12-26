@@ -1,5 +1,5 @@
 Name:           voxtype
-Version:        1.4.1
+Version:        1.4.2
 Release:        1%{?dist}
 Summary:        Push-to-talk voice-to-text for Linux
 
@@ -216,6 +216,10 @@ install -D -m 644 packaging/completions/voxtype.fish \
 # Install configuration TUI launcher (.desktop entry + terminal-picker script)
 install -D -m 644 packaging/voxtype-configure.desktop \
     %{buildroot}%{_datadir}/applications/voxtype-configure.desktop
+# Daemon desktop entry: gives the XDG portal an app-id ("voxtype") to name,
+# so consent dialogs show "Voxtype" instead of "some application".
+install -D -m 644 packaging/voxtype.desktop \
+    %{buildroot}%{_datadir}/applications/voxtype.desktop
 install -D -m 755 packaging/scripts/voxtype-configure-launcher \
     %{buildroot}%{_bindir}/voxtype-configure-launcher
 
@@ -358,6 +362,7 @@ fi
 %{_datadir}/zsh/site-functions/_voxtype
 %{_datadir}/fish/vendor_completions.d/voxtype.fish
 %{_datadir}/applications/voxtype-configure.desktop
+%{_datadir}/applications/voxtype.desktop
 %{_bindir}/voxtype-configure-launcher
 %{_datadir}/applications/voxtype-meetings.desktop
 %{_datadir}/icons/hicolor/scalable/apps/voxtype.svg
@@ -370,6 +375,15 @@ fi
 %{vt_libdir}/voxtype-meetings-gtk4
 
 %changelog
+* Sat Dec 26 2026 Peter Jackson <pete@peteonrails.com> - 1.4.2-1
+- Add native voxasr support for GigaAM-v4 and Cohere Transcribe 2.0 / 2.0 Nano
+- Fix Intel Vulkan SIMD8 transcription in voxasr
+- Stop Linux rtkit SIGKILL crashes with DISABLE_RTKIT=1 and RLIMIT_RTPRIO=0
+- Add voxtype learn, per-app auto-submit, per-recording --language, and
+  opt-in portal, fcitx5, and uinput output drivers
+- Fix spoken punctuation, start-cue warmup, GTK4 OSD glassy backdrop,
+  macOS signing/menubar, and Nix consumer overlay
+
 * Mon Nov 30 2026 Peter Jackson <pete@peteonrails.com> - 1.4.0-1
 - First-run setup, local and cloud dictation, and graphical settings.
 - New transcription providers, remote presets, and provider key management.

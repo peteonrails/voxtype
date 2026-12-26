@@ -407,10 +407,11 @@ impl Config {
         if matches!(cfg.engine, TranscriptionEngine::Soniox) {
             if let Some(ref mut sx) = cfg.soniox {
                 if !sx.async_api {
-                    tracing::info!(
-                        "Soniox meeting mode: routing to async API (stt-async-v6); dictation path unchanged"
-                    );
                     sx.async_api = true;
+                    tracing::info!(
+                        "Soniox meeting mode: routing to async API ({}); dictation path unchanged",
+                        sx.resolved_model()
+                    );
                 }
             }
         }
@@ -1033,6 +1034,66 @@ impl Config {
     /// List all available profile names
     pub fn profile_names(&self) -> Vec<&String> {
         self.profiles.keys().collect()
+    }
+}
+
+impl TrayConfig {
+    /// Apply `VOXTYPE_*` environment overrides to this section.
+    pub(crate) fn apply_env(&mut self, env: &crate::config::load::Env) {
+        if let Some(value) = env.var("VOXTYPE_TRAY_ENABLED") {
+            self.enabled = crate::config::load::parse_bool_env(&value);
+        }
+    }
+}
+
+impl OmarchyConfig {
+    /// Apply `VOXTYPE_*` environment overrides to this section.
+    pub(crate) fn apply_env(&mut self, env: &crate::config::load::Env) {
+        if let Some(value) = env.var("VOXTYPE_OMARCHY_LINK_SETTINGS_PLUGIN") {
+            self.link_settings_plugin = crate::config::load::parse_bool_env(&value);
+        }
+    }
+}
+
+impl Config {
+    /// Apply `VOXTYPE_LOCAL_ENGINE`, `VOXTYPE_CLOUD_ENGINE`, and
+    /// `VOXTYPE_DICTATION_SOURCE`. A value that does not fit is warned about
+    /// and ignored, like the other environment variables.
+    pub(crate) fn apply_dictation_env(&mut self, env: &crate::config::load::Env) {
+        use super::DictationSource;
+        if let Some(name) = env.var("VOXTYPE_LOCAL_ENGINE") {
+            if let Err(why) = self.set_setup_engine(DictationSource::Local, &name) {
+                tracing::warn!("VOXTYPE_LOCAL_ENGINE is ignored: {why}");
+            }
+        }
+        if let Some(name) = env.var("VOXTYPE_CLOUD_ENGINE") {
+            if let Err(why) = self.set_setup_engine(DictationSource::Cloud, &name) {
+                tracing::warn!("VOXTYPE_CLOUD_ENGINE is ignored: {why}");
+            }
+        }
+        if let Some(value) = env.var("VOXTYPE_DICTATION_SOURCE") {
+            match value.parse::<DictationSource>() {
+                Ok(source) => self.set_dictation_source(source),
+                Err(_) => tracing::warn!(
+                    "VOXTYPE_DICTATION_SOURCE is ignored: '{value}' is not local or cloud"
+                ),
+            }
+        }
+    }
+
+    /// Apply `VOXTYPE_ENGINE` and then `VOXTYPE_LANGUAGE`, which sets the
+    /// language of the engine chosen here. Runs before the engine-specific
+    /// variables so `VOXTYPE_GGUF_LANGUAGE` still wins for GGUF (#860).
+    pub(crate) fn apply_engine_env(&mut self, env: &crate::config::load::Env) {
+        if let Some(engine) = env.var("VOXTYPE_ENGINE") {
+            match engine.parse::<TranscriptionEngine>() {
+                Ok(e) => self.select_engine(e),
+                Err(_) => tracing::warn!("Unknown VOXTYPE_ENGINE value: {}", engine),
+            }
+        }
+        if let Some(lang) = env.var("VOXTYPE_LANGUAGE") {
+            self.apply_language_override(&lang, "VOXTYPE_LANGUAGE");
+        }
     }
 }
 

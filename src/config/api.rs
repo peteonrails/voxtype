@@ -157,6 +157,57 @@ impl ApiOverrides {
     }
 }
 
+impl ApiConfig {
+    /// Apply `VOXTYPE_API_*` environment overrides to this section.
+    pub(crate) fn apply_env(&mut self, env: &crate::config::load::Env) {
+        if let Some(value) = env.var("VOXTYPE_API_ENABLED") {
+            self.enabled = crate::config::load::parse_bool_env(&value);
+        }
+        if let Some(value) = env.var("VOXTYPE_API_HOST") {
+            self.host = value.trim().to_string();
+        }
+        if let Some(value) = env.var("VOXTYPE_API_PORT") {
+            match value.trim().parse() {
+                Ok(parsed) => self.port = parsed,
+                Err(_) => tracing::warn!(
+                    "VOXTYPE_API_PORT must be a whole number, ignoring {:?}",
+                    value
+                ),
+            }
+        }
+        if let Some(value) = env.var("VOXTYPE_API_MAX_UPLOAD_MB") {
+            match value.trim().parse() {
+                Ok(parsed) => self.max_upload_mb = parsed,
+                Err(_) => tracing::warn!(
+                    "VOXTYPE_API_MAX_UPLOAD_MB must be a whole number, ignoring {:?}",
+                    value
+                ),
+            }
+        }
+        if let Some(value) = env.var("VOXTYPE_API_MAX_AUDIO_SECS") {
+            match value.trim().parse() {
+                Ok(parsed) => self.max_audio_secs = parsed,
+                Err(_) => tracing::warn!(
+                    "VOXTYPE_API_MAX_AUDIO_SECS must be a whole number, ignoring {:?}",
+                    value
+                ),
+            }
+        }
+        if let Some(value) = env.var("VOXTYPE_API_KEY_FILE") {
+            self.api_key_file = Some(value.trim().to_string()).filter(|v| !v.is_empty());
+        }
+        if let Some(value) = env.var("VOXTYPE_API_MAX_QUEUED_REQUESTS") {
+            match value.trim().parse() {
+                Ok(parsed) => self.max_queued_requests = parsed,
+                Err(_) => tracing::warn!(
+                    "VOXTYPE_API_MAX_QUEUED_REQUESTS must be a whole number, ignoring {:?}",
+                    value
+                ),
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

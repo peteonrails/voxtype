@@ -1156,6 +1156,25 @@ The override works on any engine, and it can name another engine's model: with P
 
 With Whisper as your engine, a Whisper override must be configured as `model`, `secondary_model`, or listed in `available_models`. See [Multi-Model Configuration](CONFIGURATION.md#secondary_model) for setup.
 
+**Language override:** Use `--language` to transcribe one recording in another language. The next recording uses your configured language again:
+
+```bash
+voxtype record start --language en      # This recording in English
+voxtype record toggle --language de     # Works with toggle too
+voxtype record start --model large-v3-turbo --language fr   # Combines with --model
+```
+
+It sets the language of the engine the recording uses, the way the global `--language` does (see [Language from the command line](#language-from-the-command-line)): Whisper takes a code, `auto` or a set such as `en,fr`, Cohere one of its 14 codes, GGUF, SenseVoice and OpenVINO one code or `auto`, and Soniox reads it as its language hints. A language that cannot apply fails at once, before anything is recorded: an engine with no language setting (Parakeet, Moonshine, Paraformer, Dolphin, Omnilingual), a value the engine cannot take, or a language an English-only model such as `base.en` cannot write. `voxtype --language de record start` also applies to that one recording; there a language that cannot apply only prints a warning, since earlier versions accepted and ignored it.
+
+The recording is transcribed by a second instance of the model set to that language. The daemon starts loading it when the recording starts, so the load overlaps your speech, and keeps it next to your default model for the next recording in that language (unless `on_demand_loading` is set), so switching between your default language and one other language does not reload either. It shares the slot `--model` overrides use: an override in a third language, or another model, replaces it. Streaming engines transcribe a language override recording in one pass at stop rather than live.
+
+This suits compositor keybindings, for example a second binding that dictates in English while the default dictates in Spanish:
+
+```
+bind = SUPER, V, exec, voxtype record toggle
+bind = SUPER SHIFT, V, exec, voxtype record toggle --language en
+```
+
 **Output mode override:** Use `--type`, `--clipboard`, or `--paste` to override the output mode:
 
 ```bash
@@ -1173,6 +1192,32 @@ file_mode = "append"
 For persistent file output without the CLI flag, use `mode = "file"` with `file_path` in your config. See [Configuration Reference](CONFIGURATION.md) for details.
 
 This command is designed for use with compositor keybindings (Hyprland, Sway) instead of the built-in hotkey detection. See [Compositor Keybindings](#compositor-keybindings) for setup instructions.
+
+### `voxtype learn`
+
+Teach `[text.replacements]` from an edited dictation. Dictate, fix the typed
+text, select the correction, and run:
+
+```bash
+voxtype learn                     # primary selection, clipboard fallback
+voxtype learn --from-selection    # same, explicit
+voxtype learn --from-clipboard
+echo 'Het Omarchy menu doet het niet.' | voxtype learn --from-stdin
+```
+
+The command diffs the corrected text against the last transcript (the file the
+daemon writes to `$XDG_RUNTIME_DIR/voxtype/last-transcript`, or the last
+`Transcribed: "..."` line in `journalctl --user -u voxtype`), keeps only
+replace-opcode phrases, and merges them into the config file while preserving
+comments. Identical text and insert/delete-only diffs exit 0 with a message.
+An empty selection, a missing transcript, or similarity below 0.35 exits 1 so
+a random highlight cannot poison the dictionary.
+
+Hyprland example:
+
+```hyprlang
+bind = SUPER SHIFT, F12, exec, voxtype learn --from-selection
+```
 
 ### `voxtype meeting`
 
@@ -1281,7 +1326,7 @@ type_delay_ms = 0
 
 [output.notification]
 # Show notification when recording starts (hotkey pressed).
-# Stays on screen until the recording ends.
+# Stays on screen until the recording ends; a recording that streams live shows "Streaming Active" for 2 seconds instead.
 on_recording_start = false
 
 # Show notification when recording stops (transcription begins)
@@ -1903,6 +1948,8 @@ From the command line: `--source local|cloud`, `--local-engine` and
 ## Transcription Engines
 
 Voxtype supports seven speech-to-text engines. Whisper uses whisper.cpp and works with any binary variant. The other six engines run via ONNX Runtime and require an ONNX binary variant (`voxtype-*-onnx-*`).
+
+**macOS:** the macOS build includes Whisper, Parakeet, and the cloud engines. The other local engines (ONNX, GGUF worker, OpenVINO) are Linux-only for now, and `voxtype setup onnx` does not apply there. See [INSTALL_MACOS.md](INSTALL_MACOS.md#available-engines).
 
 | Engine | Best For | GPU Required | Languages |
 |--------|----------|--------------|-----------|
@@ -2728,6 +2775,10 @@ Then record for 10+ seconds. You should see log messages like:
 ---
 ## Output Modes
 
+For experimental clipboard-free Linux keyboard delivery, see
+[Native keyboard output](NATIVE_KEYBOARD_OUTPUT.md). It requires an explicit
+matching device keymap and an exclusive `driver_order = ["uinput"]`.
+
 ### Type Mode (Default)
 
 Simulates keyboard input, typing text directly at your cursor position.
@@ -2921,6 +2972,22 @@ voxtype --driver=ydotool,clipboard daemon
 
 When `driver_order` is set, `fallback_to_clipboard` is ignored—the driver list explicitly defines what's tried and in what order.
 
+### Typing Through fcitx5 (No Key Presses)
+
+If you run the [fcitx5](https://fcitx-im.org/) input method with the separate [fcitx5-dictation](https://github.com/charlielockyer-rice/fcitx5-dictation) add-on, which serves `org.fcitx.Fcitx5.Dictation1` at `/dictation` on the session bus, voxtype can hand the text straight to the focused text field, the way an input method commits a finished word. Nothing is typed key by key, so held modifier keys can't turn it into shortcuts, keyboard layouts don't matter, and the clipboard is left alone.
+
+```toml
+[output]
+mode = "type"
+driver_order = ["fcitx5", "clipboard"]
+```
+
+voxtype asks the compositor which window has focus (Hyprland via `hyprctl`, Sway via `swaymsg`, niri via `niri msg`) and fcitx5 types only into a text field of that app. On other compositors (GNOME, KDE and so on) it can't confirm focus, so the `fcitx5` driver fails like any unavailable driver, logs a warning once, and the next driver takes the text as usual.
+
+When the compositor says no window has focus, or the focused app has no focused text field, or the focused field is a password field, nothing is typed: the text goes to the next driver, normally the clipboard. The Quickshell OSD (`[osd] frontend = "quickshell"`) then says "Copied to clipboard". A notification says so instead only when the OSD can't show it: the OSD is disabled, its frontend is not `quickshell`, `state_file` is disabled, or the OSD is suppressed for the session with `--no-osd`.
+
+fcitx5 can't press Enter, so `auto_submit` has no effect with this driver. Streaming engines run in batch mode while `fcitx5` is in the driver order: streaming corrects partial text with BackSpace key presses, which this driver never sends.
+
 ### Typing Options
 
 Additional options for controlling how text is typed:
@@ -2933,6 +3000,16 @@ auto_submit = true  # Press Enter after transcription
 ```
 
 Useful for chat applications or command lines where you want to submit immediately after dictating.
+
+**Per-app auto-submit rules:**
+
+```toml
+[output.auto_submit_apps]
+Slack = true    # submit in chat apps
+kitty = false   # never submit in the terminal
+```
+
+Overrides `auto_submit` based on the focused window's class or title (case-insensitive substring match, longest pattern wins). Windows that match no rule use the global setting. Works on Hyprland, Sway, Niri, and macOS. See [auto_submit_apps](CONFIGURATION.md#auto_submit_apps) for details.
 
 **Smart auto-submit (say "submit" to press Enter):**
 
@@ -2999,6 +3076,23 @@ VOXTYPE_FILTER_FILLERS=true voxtype
 ```
 
 The filter runs before `replacements` and the `[post_process]` LLM hook, so any custom replacements still apply on top of filtered text.
+
+**Punctuate by voice only:**
+
+Models like Parakeet and Whisper add punctuation on their own. To get punctuation only where you say it, drop the model's and turn on spoken punctuation:
+
+```toml
+[text]
+spoken_punctuation = true
+strip_model_punctuation = true
+```
+
+```
+# You say:       "Hello comma how are you question mark"
+# Voxtype types: "Hello, how are you?"
+```
+
+Punctuation inside a token, such as "3.5" or "10:30", is kept. Also available as `--strip-model-punctuation` and `VOXTYPE_STRIP_MODEL_PUNCTUATION=true`.
 
 **Shift+Enter for newlines:**
 
@@ -3108,7 +3202,9 @@ Output hooks are generic shell commands—you can use them for any compositor or
 - **Sway**: Use `swaymsg` commands
 - **River**: Use `riverctl` commands
 - **Notifications**: `pre_output_command = "notify-send 'Typing...'"`
-- **Logging**: `post_output_command = "echo $(date) >> ~/voxtype.log"`
+- **Logging**: `post_output_command = "echo $(date) $VOXTYPE_OUTPUT >> ~/voxtype.log"`
+
+`post_output_command` also runs on cancelled, empty, and failed recordings so compositor submaps are always reset. Voxtype sets `VOXTYPE_OUTPUT` to `done`, `cancelled`, `empty`, or `error` so hooks that act on new output can guard with `[ "$VOXTYPE_OUTPUT" = "done" ] || exit 0`.
 
 ---
 

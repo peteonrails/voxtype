@@ -28,6 +28,7 @@ pub struct AudioState {
     pub duck_media: bool,
     pub duck_media_volume_percent: u8,
     pub duck_media_fade_ms: u32,
+    pub wait_for_device: bool,
     pub dead_input_enabled: bool,
     pub dead_input_window_ms: u32,
     pub dead_input_threshold_dbfs: f32,
@@ -83,6 +84,7 @@ pub enum Field {
     DuckMedia,
     DuckMediaVolume,
     DuckMediaFade,
+    WaitForDevice,
     DeadInputEnabled,
     DeadInputWindow,
     DeadInputThreshold,
@@ -101,6 +103,7 @@ impl Field {
         Field::DuckMedia,
         Field::DuckMediaVolume,
         Field::DuckMediaFade,
+        Field::WaitForDevice,
         Field::DeadInputEnabled,
         Field::DeadInputWindow,
         Field::DeadInputThreshold,
@@ -158,6 +161,9 @@ impl AudioState {
                 .get_int("audio", "duck_media_fade_ms")
                 .map(|n| n.clamp(0, DUCK_FADE_MAX as i64) as u32)
                 .unwrap_or_else(|| AudioConfig::default().duck_media_fade_ms),
+            wait_for_device: ed
+                .get_bool("audio", "wait_for_device")
+                .unwrap_or_else(|| AudioConfig::default().wait_for_device),
             dead_input_enabled: ed
                 .get_bool("audio.dead_input", "enabled")
                 .unwrap_or_else(|| AudioConfig::default().dead_input.enabled),
@@ -272,6 +278,7 @@ impl AudioState {
             "duck_media_fade_ms",
             self.duck_media_fade_ms as i64,
         );
+        ed.set_bool("audio", "wait_for_device", self.wait_for_device);
         ed.set_bool("audio.dead_input", "enabled", self.dead_input_enabled);
         ed.set_int(
             "audio.dead_input",
@@ -382,6 +389,9 @@ impl AudioState {
             Field::DuckMediaFade => {
                 let next = self.duck_media_fade_ms as i32 + delta * DUCK_FADE_STEP;
                 self.duck_media_fade_ms = next.clamp(0, DUCK_FADE_MAX as i32) as u32;
+            }
+            Field::WaitForDevice => {
+                self.wait_for_device = !self.wait_for_device;
             }
             Field::DeadInputEnabled => {
                 self.dead_input_enabled = !self.dead_input_enabled;
@@ -549,6 +559,11 @@ pub fn rows(state: &AudioState) -> Vec<FormRowSpec> {
         )
         .dimmed(!state.duck_media),
         FormRowSpec::setting(
+            state.field == Field::WaitForDevice,
+            "audio.wait_for_device",
+            yesno(state.wait_for_device),
+        ),
+        FormRowSpec::setting(
             state.field == Field::DeadInputEnabled,
             "audio.dead_input.enabled",
             yesno(state.dead_input_enabled),
@@ -686,6 +701,16 @@ fn guidance_for_field(state: &AudioState) -> Vec<Line<'_>> {
             "How long the volume takes to go down and come back. It never \
              delays the microphone.",
         )],
+        Field::WaitForDevice => vec![
+            text(
+                "Holds the start sound, notification and OSD until the \
+                 microphone delivers real audio. A microphone waking from \
+                 idle suspend gives about half a second of silence, and \
+                 words spoken into it are lost.",
+            ),
+            dim("Gives up after 1.5 s. Turn it off if your source emits \
+                 exact silence when the room is quiet and the cue feels late."),
+        ],
         Field::DeadInputEnabled => vec![
             text(
                 "Stops a recording whose microphone sends no sound at all, plays \
@@ -815,6 +840,7 @@ mod tests {
                 Field::DuckMedia => "audio.duck_media",
                 Field::DuckMediaVolume => "audio.duck_media_volume_percent",
                 Field::DuckMediaFade => "audio.duck_media_fade_ms",
+                Field::WaitForDevice => "audio.wait_for_device",
                 Field::DeadInputEnabled => "audio.dead_input.enabled",
                 Field::DeadInputWindow => "audio.dead_input.window_ms",
                 Field::DeadInputThreshold => "audio.dead_input.threshold_dbfs",

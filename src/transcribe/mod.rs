@@ -636,6 +636,7 @@ fn sliding_window_config(
     SlidingWindowConfig {
         interval_s: resolved.interval_secs as f64,
         max_buffer_s: resolved.max_buffer_secs,
+        commit_on_pause_s: resolved.commit_on_pause_secs,
         // Streaming audio arrives at the configured [audio] sample rate.
         sample_rate: config.audio.sample_rate,
         min_speech_rms: resolved.min_speech_rms,
@@ -658,6 +659,7 @@ fn sliding_window_config_from_whisper(config: &Config) -> SlidingWindowConfig {
         partial_min_words: config.whisper.streaming_partial_min_words,
         type_partials: config.whisper.streaming_type_partials,
         revision_mode: config.whisper.streaming_revision_mode,
+        ..StreamingConfig::default()
     };
     sliding_window_config(config, legacy, "whisper")
 }
@@ -678,6 +680,7 @@ fn sliding_window_config_from_openvino(
         partial_min_words: openvino.streaming_partial_min_words,
         type_partials: openvino.streaming_type_partials,
         revision_mode: openvino.streaming_revision_mode,
+        ..StreamingConfig::default()
     };
     sliding_window_config(config, legacy, "openvino")
 }
@@ -691,7 +694,39 @@ pub fn create_transcriber_with_config_path(
     create_transcriber_with_inference(config, config_path, None)
 }
 
-/// A local Whisper engine: voxtype's own (`[whisper] runtime = "native"` or
+/// Check `[whisper] gpu_required` when the daemon starts, before any model
+/// loads.
+///
+/// GPU backends list their devices once per process, so an in-process Whisper
+/// that finds no GPU now will not find one at the first dictation either. The
+/// daemon keeps the error and exits when someone tries to dictate, so the
+/// service manager retries in a fresh process.
+/// With gpu_isolation every recording loads in a new worker that does its
+/// own check, so there is nothing to decide here.
+pub fn check_whisper_gpu_at_startup(config: &Config) -> Result<(), TranscribeError> {
+    let whisper = &config.whisper;
+    if config.engine != TranscriptionEngine::Whisper
+        || !whisper.gpu_required
+        || whisper.effective_mode() != WhisperMode::Local
+        || whisper.gpu_isolation
+    {
+        return Ok(());
+    }
+    // The first device listing is the one the backend keeps (#611).
+    if cfg!(any(feature = "gpu-vulkan", feature = "native-engine")) {
+        gpu::wait_for_render_node(Duration::from_secs(whisper.gpu_wait_secs));
+    }
+    #[cfg(feature = "native-engine")]
+    if crate::config::EngineRuntime::effective(whisper.runtime)
+        == crate::config::EngineRuntime::Native
+        && native::NativeWhisper::unsupported(whisper).is_none()
+    {
+        return native::NativeWhisper::check_gpu(whisper, &config.inference);
+    }
+    whisper::WhisperTranscriber::check_gpu(whisper)
+}
+
+/// Local Whisper: the native engine (`voxasr`, unless `runtime = "legacy"` or
 /// `VOXTYPE_RUNTIME=native`) when it honours every setting in `config`,
 /// else whisper.cpp through whisper-rs. `inference` gives the native
 /// engine its device and GPU policy (defaults when `None`).
