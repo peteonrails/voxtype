@@ -33,8 +33,8 @@ pub const HOSTED_PROVIDER: CloudProvider = CloudProvider {
     engine: "voxtype-cloud",
     preset: None,
     group: ProviderGroup::Hosted,
-    summary: "Free: 160 min/mo, no key",
-    env_vars: &[],
+    summary: "Free: 160 min/mo, or early-tester key",
+    env_vars: &["VOXTYPE_CLOUD_LICENSE_KEY"],
 };
 
 const HOSTED_MODELS: [&str; 2] = ["whisper-large-v3-turbo", "gigaam-v4"];
@@ -560,13 +560,19 @@ pub fn handle_key(app: &mut App, key: KeyEvent) -> Action {
                 let value = std::mem::take(buf);
                 state.editing_key = None;
                 let id = state.selected_provider().id;
-                if id == HOSTED_PROVIDER.id {
-                    return Action::None;
-                }
                 let trimmed = value.trim();
                 if !trimmed.is_empty() {
                     match save_key_via_stdin(id, trimmed) {
-                        Ok(msg) => state.note = Some(msg),
+                        Ok(msg) => {
+                            if id == HOSTED_PROVIDER.id {
+                                if let Some(status) = fetch_hosted_status() {
+                                    state.hosted_status = status;
+                                } else {
+                                    state.hosted_status.started = true;
+                                }
+                            }
+                            state.note = Some(msg);
+                        }
                         Err(err) => state.note = Some(err),
                     }
                 }
@@ -620,12 +626,20 @@ pub fn handle_key(app: &mut App, key: KeyEvent) -> Action {
                 if state.hosted_bridge { "on" } else { "off" }
             ));
         }
+        KeyCode::Char('e') if state.cursor_provider().id == HOSTED_PROVIDER.id => {
+            state.selected = state.cursor;
+            state.editing_key = Some(String::new());
+            state.note = None;
+        }
         KeyCode::Enter => {
             state.selected = state.cursor;
             let p = state.selected_provider();
             if p.id == HOSTED_PROVIDER.id {
                 if state.hosted_status.started {
-                    state.note = Some("Voxtype Cloud free tier is already started.".to_string());
+                    state.note = Some(
+                        "Voxtype Cloud is ready. Press e to set or replace the license key."
+                            .to_string(),
+                    );
                 } else if let Some(err) = state.hosted_status.device_error.clone() {
                     state.note = Some(err);
                 } else {
@@ -766,6 +780,36 @@ pub fn render(f: &mut Frame, area: Rect, app: &App) {
                     format!("       {hint}"),
                     theme::muted(),
                 )));
+                if let Some(ref buf) = state.editing_key {
+                    let stars = "*".repeat(buf.chars().count());
+                    lines.push(Line::from(vec![
+                        Span::styled("       License key   ", theme::muted()),
+                        Span::styled(
+                            format!("[{stars}_]  Enter saves, Esc cancels"),
+                            theme::accent(),
+                        ),
+                    ]));
+                } else {
+                    let key_hint = if state.hosted_status.started || provider_ready(p) {
+                        "Saved   e replaces (or VOXTYPE_CLOUD_LICENSE_KEY)"
+                    } else {
+                        "e pastes early-tester key (or VOXTYPE_CLOUD_LICENSE_KEY)"
+                    };
+                    lines.push(Line::from(Span::styled(
+                        format!("       License key   {key_hint}"),
+                        theme::muted(),
+                    )));
+                }
+                for plan in crate::cloud::CLOUD_PLANS {
+                    let badge_style = match plan.availability {
+                        crate::cloud::PlanAvailability::Available => theme::ok(),
+                        crate::cloud::PlanAvailability::ComingSoon => theme::muted(),
+                    };
+                    lines.push(Line::from(vec![
+                        Span::styled(format!("       {:<20} ", plan.name), theme::muted()),
+                        Span::styled(plan.availability.label(), badge_style),
+                    ]));
+                }
             } else if let Some(ref buf) = state.editing_key {
                 let stars = "*".repeat(buf.chars().count());
                 lines.push(Line::from(vec![
@@ -858,6 +902,27 @@ mod tests {
         assert_eq!(
             offline.usage_line.as_deref(),
             Some("Free tier: started on this computer")
+        );
+    }
+
+    #[test]
+    fn hosted_provider_allows_pasting_license_key_with_e() {
+        let dir = tempfile::tempdir().unwrap();
+        let ed = ConfigEditor::load_from_path(dir.path().join("config.toml")).unwrap();
+        let mut app = App::new(false);
+        let mut state = CloudState::from_editor(ed);
+        state.enable_hosted(HostedStatus::default());
+        state.cursor = 0;
+        state.selected = 0;
+        app.cloud = Some(state);
+
+        handle_key(
+            &mut app,
+            KeyEvent::from(KeyCode::Char('e')),
+        );
+        assert_eq!(
+            app.cloud.as_ref().unwrap().editing_key.as_deref(),
+            Some("")
         );
     }
 }
