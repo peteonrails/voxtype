@@ -9,16 +9,16 @@
     <!-- Open Graph / Social Media -->
     <meta property="og:type" content="website">
     <meta property="og:url" content="https://voxtype.io/news/">
-    <meta property="og:title" content="Voxtype v1.4.0: Native Engine, Local and Cloud Dictation, Voxtype Cloud">
-    <meta property="og:description" content="Plain-Rust native speech inference (voxasr) enabled by default across Linux x86_64 and ARM64, Local and Cloud dictation setups, Voxtype Cloud free tier, faster paste defaults, four new providers, and a local OpenAI-compatible STT API.">
+    <meta property="og:title" content="Voxtype v1.4.2: GigaAM-v4, Cohere Transcribe 2.0, voxtype learn, and New Linux Output Drivers">
+    <meta property="og:description" content="Native voxasr support for GigaAM-v4 and Cohere Transcribe 2.0 / 2.0 Nano, Intel Vulkan SIMD8 fix, Linux rtkit SIGKILL protection, voxtype learn, three new opt-in Linux output drivers, and 34 contributor PRs.">
     <meta property="og:image" content="https://voxtype.io/images/gpu-isolation.png">
     <meta property="og:image:width" content="1200">
     <meta property="og:image:height" content="630">
 
     <!-- Twitter Card -->
     <meta name="twitter:card" content="summary_large_image">
-    <meta name="twitter:title" content="Voxtype v1.4.0: Native Engine, Local and Cloud Dictation, Voxtype Cloud">
-    <meta name="twitter:description" content="Plain-Rust native speech inference (voxasr) enabled by default across Linux x86_64 and ARM64, Local and Cloud dictation setups, Voxtype Cloud free tier, faster paste defaults, four new providers, and a local OpenAI-compatible STT API.">
+    <meta name="twitter:title" content="Voxtype v1.4.2: GigaAM-v4, Cohere Transcribe 2.0, voxtype learn, and New Linux Output Drivers">
+    <meta name="twitter:description" content="Native voxasr support for GigaAM-v4 and Cohere Transcribe 2.0 / 2.0 Nano, Intel Vulkan SIMD8 fix, Linux rtkit SIGKILL protection, voxtype learn, three new opt-in Linux output drivers, and 34 contributor PRs.">
     <meta name="twitter:image" content="https://voxtype.io/images/gpu-isolation.png">
 
     <title>News & Updates | Voxtype</title>
@@ -74,6 +74,47 @@
     <!-- News Articles -->
     <main class="news-content">
         <div class="container">
+
+            <article class="news-article" id="v142">
+                <div class="article-meta">
+                    <time datetime="2026-12-26">December 26, 2026</time>
+                    <span class="article-tag">Release</span>
+                </div>
+                <h2>v1.4.2: GigaAM-v4, Cohere Transcribe 2.0, voxtype learn, and New Linux Output Drivers</h2>
+                <div class="article-body">
+                    <p>Voxtype 1.4.2 adds native <code>voxasr</code> support for GigaAM-v4 and Cohere Transcribe 2.0 / 2.0 Nano, fixes Intel Vulkan SIMD8 transcription in <code>voxasr</code>, stops Linux <code>rtkit</code> SIGKILL crashes, adds <code>voxtype learn</code>, brings three new opt-in Linux output drivers (<code>portal</code>, <code>fcitx5</code>, <code>uinput</code>), and lands 34 contributor PRs and 32 bug fixes and enhancements across dictation, streaming, OSD, macOS, and Nix.</p>
+                    <p>Linux x86_64 and aarch64 binaries, DEB/RPM packages, AppImages, and GPG-signed checksums are attached on <a href="https://github.com/peteonrails/voxtype/releases/tag/v1.4.2">GitHub Releases</a>.</p>
+
+                    <h3>New native models in voxasr: GigaAM-v4 and Cohere Transcribe 2.0 / 2.0 Nano</h3>
+                    <p>Both new architectures run natively inside <code>voxasr</code> on CPU SIMD (AVX-512 / AVX2 / NEON) and Vulkan GPUs with zero external dependencies, and all three GGUF checkpoints are mirrored on <code>models.voxtype.io</code> with SHA-256 verification:</p>
+                    <ul>
+                        <li><strong>GigaAM-v4 (<code>gigaam-v4-e2e-rnnt-Q8_0.gguf</code>, 243 MB):</strong> Adds the ZapFormer encoder for fast Russian and English transcription under <code>[gguf]</code>.</li>
+                        <li><strong>Cohere Transcribe 2.0 Nano (<code>cohere-transcribe-2.0-nano-Q8_0.gguf</code>, 503 MB) and Cohere Transcribe 2.0 (<code>cohere-transcribe-2.0-Q8_0.gguf</code>, 2.2 GB):</strong> Adds the <code>cohere_v2</code> FastConformer architecture with 14-language support under <code>[cohere]</code>.</li>
+                    </ul>
+                    <p>Download any of them with <code>voxtype setup model</code> or <code>voxtype setup --download --model &lt;name&gt;</code>.</p>
+
+                    <h3>Intel Vulkan SIMD8 fix</h3>
+                    <p>On Intel Mesa ANV GPUs (such as Iris Xe and Iris Plus), shaders compiling at subgroup size 8 produced empty transcripts in 1.4.0 and 1.4.1. <code>voxasr</code> now pins <code>requiredSubgroupSize &gt;= 16</code> via <code>VK_EXT_subgroup_size_control</code> and falls back cleanly to CPU SIMD if a driver lacks subgroup size control.</p>
+
+                    <h3>Teach replacements with voxtype learn</h3>
+                    <p>Dictate a phrase, fix a misheard word in your editor, select the corrected sentence, and run <code>voxtype learn</code>. Voxtype diffs your edit against the last transcript and merges the replacement into <code>[text.replacements]</code> without stripping comments in your <code>config.toml</code>. Supports <code>--from-selection</code>, <code>--from-clipboard</code>, and <code>--from-stdin</code>.</p>
+
+                    <h3>Hotkeys, language switching, and start-cue warm-up</h3>
+                    <ul>
+                        <li><strong>Discard accidental short taps + evdev hotplug:</strong> <code>[hotkey] min_hold_ms</code> drops sub-threshold taps while working alongside <code>double_tap_latch</code>, and the evdev listener reopens keyboards on <code>/dev/input</code> changes.</li>
+                        <li><strong>Per-recording language override:</strong> Run <code>voxtype record start --language de</code> or hold a configured <code>[hotkey.language_modifiers]</code> key during push-to-talk.</li>
+                        <li><strong>Stop clipping the first word:</strong> Waits for the first non-zero audio frame after PipeWire mic suspend before firing the start beep, OSD, and notification (<code>[audio] wait_for_device = true</code>).</li>
+                    </ul>
+
+                    <h3>New opt-in Linux output drivers and stability fixes</h3>
+                    <ul>
+                        <li><strong>Three new opt-in drivers:</strong> XDG RemoteDesktop portal (<code>portal</code>), <code>fcitx5</code>, and clipboard-free <code>uinput</code>, plus per-app auto-submit rules in <code>[output.auto_submit_apps]</code>.</li>
+                        <li><strong>Stop rtkit SIGKILL crashes:</strong> Sets <code>DISABLE_RTKIT=1</code> and <code>RLIMIT_RTPRIO=0</code> at startup so PipeWire cannot trigger kernel <code>RLIMIT_RTTIME</code> kills under memory or swap pressure.</li>
+                        <li><strong>Spoken punctuation and quality:</strong> Adds <code>[text] strip_model_punctuation</code>, <code>[whisper] gpu_required</code>, Whisper trailing silence trimming before batch transcription, Parakeet repeated-word fix, and ONNX Cohere Slaney mel fix.</li>
+                        <li><strong>OSD, macOS, and Nix:</strong> Fixes GTK4 OSD backdrop-filter on glassy windows, compositor restart recovery, macOS <code>append_text</code> and ad-hoc DMG signing, SF Symbols menu bar icon, and a Nix consumer overlay (<code>overlays.default</code>).</li>
+                    </ul>
+                </div>
+            </article>
 
             <article class="news-article" id="v140">
                 <div class="article-meta">

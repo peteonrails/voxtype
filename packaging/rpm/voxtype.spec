@@ -375,6 +375,15 @@ fi
 %{vt_libdir}/voxtype-meetings-gtk4
 
 %changelog
+* Sat Dec 26 2026 Peter Jackson <pete@peteonrails.com> - 1.4.2-1
+- Add native voxasr support for GigaAM-v4 and Cohere Transcribe 2.0 / 2.0 Nano
+- Fix Intel Vulkan SIMD8 transcription in voxasr
+- Stop Linux rtkit SIGKILL crashes with DISABLE_RTKIT=1 and RLIMIT_RTPRIO=0
+- Add voxtype learn, per-app auto-submit, per-recording --language, and
+  opt-in portal, fcitx5, and uinput output drivers
+- Fix spoken punctuation, start-cue warmup, GTK4 OSD glassy backdrop,
+  macOS signing/menubar, and Nix consumer overlay
+
 * Mon Nov 30 2026 Peter Jackson <pete@peteonrails.com> - 1.4.0-1
 - First-run setup, local and cloud dictation, and graphical settings.
 - New transcription providers, remote presets, and provider key management.

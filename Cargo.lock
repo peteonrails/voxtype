@@ -6463,7 +6463,7 @@ dependencies = [
 
 [[package]]
 name = "voxtype"
-version = "1.4.2-rc3"
+version = "1.4.2"
 dependencies = [
  "anyhow",
  "async-trait",

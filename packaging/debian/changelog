@@ -1,11 +1,12 @@
 voxtype (1.4.2-1) unstable; urgency=medium
 
-  * Bugfix and feature release: Intel Vulkan SIMD8 fix (voxasr), rtkit
-    SIGKILL guard, voxtype learn, per-app auto-submit, RemoteDesktop portal
-    and fcitx5 output drivers, uinput output, per-recording --language,
-    start-cue warmup, spoken punctuation improvements, and macOS/OSD fixes.
+  * Native voxasr support for GigaAM-v4 and Cohere Transcribe 2.0 / 2.0 Nano,
+    Intel Vulkan SIMD8 fix, Linux rtkit SIGKILL guard, voxtype learn,
+    per-app auto-submit, opt-in RemoteDesktop portal, fcitx5, and uinput
+    output drivers, per-recording --language, start-cue warmup, spoken
+    punctuation improvements, and macOS/OSD/Nix fixes.
 
- -- Peter Jackson <pete@peteonrails.com>  Sat, 26 Dec 2026 10:35:00 -0500
+ -- Peter Jackson <pete@peteonrails.com>  Sat, 26 Dec 2026 18:25:00 -0500
 
 voxtype (1.4.1-1) unstable; urgency=medium
 
