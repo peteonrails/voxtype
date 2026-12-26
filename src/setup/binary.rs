@@ -988,6 +988,9 @@ pub fn compiled_features() -> Vec<&'static str> {
     if cfg!(feature = "gguf") {
         f.push("gguf");
     }
+    if cfg!(feature = "native-engine") {
+        f.push("native-engine");
+    }
     if cfg!(feature = "openvino-whisper") {
         f.push("openvino");
     }

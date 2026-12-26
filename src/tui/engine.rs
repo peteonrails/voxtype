@@ -857,7 +857,7 @@ impl EngineState {
                 Some(has("gguf") && has("cohere"))
             }
             "parakeet" if self.fields.pk_model.to_ascii_lowercase().ends_with(".gguf") => {
-                Some(has("gguf") && has("parakeet"))
+                Some((has("gguf") || has("native-engine")) && has("parakeet"))
             }
             "gguf" => Some(has("gguf")),
             _ => None,
