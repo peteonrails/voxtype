@@ -722,26 +722,148 @@ We want to hear from you! Voxtype is a young project and your feedback helps mak
 ## Contributors
 
 - [Peter Jackson](https://github.com/peteonrails) - Creator and maintainer
-- [jvantillo](https://github.com/jvantillo) - GPU acceleration patch, whisper-rs 0.15.1 compatibility
-- [materemias](https://github.com/materemias) - Paste output mode, on-demand model loading, single-instance safeguard, meeting mode post-processing, PKGBUILD fix
-- [Dan Heuckeroth](https://github.com/danheuck) - NixOS Home Manager module design
-- [Kevin Miller](https://github.com/digunix) - NixOS module enhancements, ROCm support
-- [reisset](https://github.com/reisset) - Testing and feedback on post-processing feature
-- [Goodroot](https://github.com/goodroot) - Testing, feedback, and documentation updates
-- [robzolkos](https://github.com/robzolkos) - Auto-submit feature for AI agent workflows
-- [konnsim](https://github.com/konnsim) - Modifier key interference bug report
-- [IgorWarzocha](https://github.com/IgorWarzocha) - Hyprland submap solution for modifier key fix
-- [Zubair](https://github.com/mzubair481) - dotool output driver with keyboard layout support
-- [ayoahha](https://github.com/ayoahha) - CLI backend for whisper-cli subprocess transcription
-- [Loki Coyote](https://github.com/lokkju) - eitype output driver for KDE/GNOME support, media keys and numeric keycode hotkey support
-- [Christopher Albert](https://github.com/krystophny) - macOS port foundation, CoreAudio capture, CGEvent output, Homebrew packaging
+- [Carmine Paolino](https://github.com/crmne) - Health diagnostics (`voxtype doctor`), D-Bus and failure notifications, GTK4 and native OSD rendering fixes, auto terminal paste keys, `voxtype-git` packaging, MPRIS timing, and CI lints
+- [Máté Rémiás](https://github.com/materemias) - Soniox cloud streaming STT backend, paste output mode, on-demand model loading, single-instance safeguard, meeting mode post-processing and diarization, dotoolc routing, hotkey profile modifiers, and PKGBUILD fixes
+- [Sami Jawhar](https://github.com/sjawhar) - Deepgram realtime WebSocket streaming, eager input processing wiring, streaming commit and silence recovery fixes, vocabulary correction, and Omarchy panel fixes
+- [Jacob Mink](https://github.com/jacob-vincent-mink) - OpenVINO Whisper support for Intel NPU/GPU/CPU, resident Vulkan Cohere GGUF transcription, quiet-boundary audio splitting, and curated GGUF model downloads
+- [Christopher Albert](https://github.com/krystophny) - macOS port foundation, CoreAudio capture, CGEvent output, app bundle setup with Login Items autostart, kqueue menubar watching, Fn/Globe hotkey support, XDG path handling, and Homebrew packaging
+- [OldJobobo](https://github.com/OldJobobo) - Quickshell OSD theming and style system, Omarchy theme state path support, configurable media ducking, degenerate Whisper transcript retry; co-owns `quickshell/`
+- [Jonathan Davies](https://github.com/jpds) - Cohere fbank CMVN and remote path fixes, `CACHEDIR.TAG` support for models directory, CI clippy enforcement, and compiler warning cleanup
+- [Hugo Sales](https://github.com/someonewithpc) - Whisper decoder loop retry and state reuse optimizations, double-tap hotkey latch, queued push-to-talk dictation, chord cancellation, and evdev `poll()` wait
+- [Manash Pratim Bhuyan](https://github.com/KitsuneKode) - Buffered and final-pass streaming output, live streaming preview file, Parakeet pause trimming and thread idle fix, media ducking stream recovery, and `notify-send` timeout
+- [André Silva](https://github.com/andresilva) - Nix flake ONNX Runtime, MIGraphX, and OSD packaging, Parakeet non-on-demand loading fix, and GTK4 OSD startup visibility fix
+- [tslove923](https://github.com/tslove923) - Sliding-window streaming architecture and experimental revision mode, OpenVINO streaming integration, and OpenVINO device fallback
+- [jvantillo](https://github.com/jvantillo) - GPU acceleration patch, whisper-rs 0.15.1 compatibility, and Arch PKGBUILD build dependency fixes
+- [graysky](https://github.com/graysky2) - Flash attention config wiring, quiet-mode systemd service, and xfce4-terminal TUI support
+- [benj9000](https://github.com/benj9000) - Parakeet model documentation, v3 model references, and dead link fixes
+- [mturilin](https://github.com/protobobr) - Daemon idle CPU and wake-up optimizations across evdev, file triggers, PipeWire meeting detection, and tray history
+- [Loki Coyote](https://github.com/lokkju) - eitype output driver for KDE/GNOME libei support, media keys, and numeric keycode hotkey support
+- [Zeus-Deus](https://github.com/Zeus-Deus) - Evdev stale file descriptor CPU spin fix, dropped event recovery, and hotkey regression tests
+- [Sebastian Jug](https://github.com/sjug) - Meeting audio capture, mic device honoring, buffer flushing on stop, configurable VAD threshold, and simple diarizer segment boundaries
+- [Matthias Breddin](https://github.com/lunetics) - IBus non-ASCII reordering troubleshooting, Rust 1.98 clippy fix, media ducking fade, and cubic-scale ducking volume correction
+- [Casey Link](https://github.com/Ramblurr) - ElevenLabs Scribe batch and realtime streaming engine with provisional text revision and documentation
+- [iacore](https://github.com/iacore) - xdotool output driver, on-demand model release on unused cycles, and paste-mode clipboard fallback
+- [M0tionl3ss](https://github.com/M0tionl3ss) - Per-user macOS runtime directory, menubar lock ordering, and background-session hotkey suppression
+- [Yusuke Hayashi](https://github.com/yhay81) - KDE Wayland `kwtype` output driver and eager processing engine-selection fix
+- [Goodroot](https://github.com/goodroot) - Testing, feedback, and hyprwhspr comparison documentation updates
+- [Andrew Denta](https://github.com/adenta) - Deepgram batch transcription, realtime WebSocket streaming, and Wayland paste clipboard preservation
+- [deaiafdeling](https://github.com/deaiafdeling) - Return focus to start window (`return_to_start_window`) feature and empty-transcription focus restore fix
+- [Adam Buchweitz](https://github.com/adambuchweitz) - Dictation WPM stats (`voxtype stats`), Quickshell OSD `card_scale` setting, and `shift_enter_newlines` in ydotool
+- [Alexander Bosu-Kellett](https://github.com/lypanov) - Context window optimization for short recordings and v0.5.0 multi-model/Parakeet contributions
+- [Florian R. Hölzlwimmer](https://github.com/Hoeze) - KDE notification stacking fix and persistent recording banner
+- [Erik](https://github.com/erik-balfe) - xAI Grok STT engine, API key handling, and documentation
+- [Paladin-Tier-2](https://github.com/Paladin-Tier-2) - Silent chunk filtering and silence threshold tuning for long Cohere recordings
+- [robzolkos](https://github.com/robzolkos) - Auto-submit feature (`auto_submit`) for AI agent workflows and documentation
+- [musingfox](https://github.com/musingfox) - Remote transcription path override, `remote_send_auto_language`, and remote CLI/env option exposure
+- [Phuoc Thinh Vu](https://github.com/kakapt) - Declarative Parakeet model management in Nix/Home Manager module and Nix flake CUDA consumer build fix
+- [Reverb](https://github.com/reverb256) - Fix one-shot command exit abort with CUDA static destructors
+- [Matteo Nizard](https://github.com/matleniz) - French subtitle-credit hallucination filter, streaming audio drop fix, and silence auto-stop timing fix
+- [jared](https://github.com/dayofdoom) - macOS F13-F20, PrintScreen, ScrollLock, and Pause hotkey support and CGEvent Fn modifier flag fix
+- [Jonathan Gotti](https://github.com/malko) - Installation documentation updates and `~/.local/bin` creation step
+- [Nutchanon Ninyawee](https://github.com/ninyawee) - wtype paste `logo` key mapping, opt-in Hyprland paste driver, and Soniox variant mismatch fix
+- [Kevin Miller](https://github.com/digunix) - NixOS module enhancements, ROCm support, and Cargo.toml package derivation in `flake.nix`
+- [Ulises Britos](https://github.com/repparw) - Enable Cohere in Nix ONNX packages and GPU driver wait before ggml backend selection
+- [Jan Lemata](https://github.com/DuskyElf) - Multi-GPU `gpu_device` selection and `LIBCLANG_PATH` for Nix devshell
+- [Charlie Lockyer](https://github.com/charlielockyer-rice) - Quickshell OSD frame-clock ticking and bounded off-loop paste clipboard restore
+- [Jiří Němec](https://github.com/jiri-one) - Ignore overlapping `record start` during output and bounded paste clipboard restore
+- [TechLuddite](https://github.com/TechLuddite) - Luddite OSD style package and GGUF worker stdin EOF shutdown fix
+- [Spencer Bull](https://github.com/spencerbull) - OpenVINO model discovery on Hugging Face and runtime directory library loading
+- [Franklinyung](https://github.com/Franklinyung) - Simplified Chinese README and troubleshooting docs for conda-linked binaries failing to start audio
 - [Umesh](https://github.com/radiorambo) - Documentation website
-- [Sami Jawhar](https://github.com/sjawhar) - Eager input processing wiring
-- [KaiStarkk](https://github.com/KaiStarkk) - Post-process trim and fallback_on_empty options
-- [graysky](https://github.com/graysky2) - Flash attention config fix
-- [OldJobobo](https://github.com/OldJobobo) - Quickshell OSD theming, Omarchy theme state path support, configurable media ducking, degenerate Whisper transcript retry; co-owns `quickshell/`
-- [Matthias Breddin](https://github.com/lunetics) - IBus non-ASCII reordering troubleshooting, Rust 1.98 clippy fix, media ducking fade, cubic-scale ducking volume correction
-- [Franklinyung](https://github.com/Franklinyung) - Simplified Chinese README, troubleshooting docs for conda-linked binaries that fail to start audio
+- [phdd](https://github.com/phdd) - GTK4 meetings window copy transcript, audio drag-and-drop, rename, and delete actions
+- [reisset](https://github.com/reisset) - Testing and feedback on post-processing feature
+- [Alex Czar](https://github.com/AlexCzar) - Per-language XKB keyboard layout variants for dotool
+- [Michael Siebert](https://github.com/siebertm) - Smart auto-submit feature
+- [Giuseppe Rota](https://github.com/grota) - Clipboard restoration after paste output
+- [Zubair](https://github.com/mzubair481) - dotool output driver with keyboard layout support
+- [murdawkmedia](https://github.com/murdawkmedia) - Preserve spoken punctuation words in number formatting and ordinary-speech phrases in text processing
+- [Antonio Zugaldia](https://github.com/zugaldia) - Speed of Sound comparison page entry
+- [Ryan Ronnander](https://github.com/ryan-ronnander) - PRINTSCREEN/SYSRQ hotkey names and hotkey release handling when modifiers release first
+- [LucasFrendorf](https://github.com/LucasFrendorf) - Audio feedback cue draining and per-sound output stream lifecycle
+- [Jacopo Luca Maria Latrofa](https://github.com/fralapo) - Hook/post-processing shell exit handling and OpenVINO auto language detection
+- [Jay Popat](https://github.com/jaypopat) - Website and INSTALL.md download version updates with CI guard
+- [Julian Kaiser](https://github.com/Julian194) - Compositor submap first-character drop fix and configurable `wtype_delay_ms`
+- [Ángel Cervera Claudio](https://github.com/angelcervera) - Preserve config symlinks when saving configuration changes
+- [Rinor Maloku](https://github.com/rinormaloku) - Parakeet v2 English-only TDT model definitions
+- [Kaibuchi Soma](https://github.com/Raptor-zip) - keyd modifier merging and Ctrl workaround documentation
+- [Semen Kamoza](https://github.com/hulakdar) - OpenVINO on-demand pipeline build during recording and auto language detection
+- [Joakim Repomaa](https://github.com/repomaa) - Home Manager module default settings merge
+- [Barrett Ruth](https://github.com/barrettruth) - Record subcommand spacing in CLI help text
+- [Ramon Dantas](https://github.com/ekisu) - Add dotool to Nix runtime dependencies
+- [erodriguezh](https://github.com/erodriguezh) - Fix deprecated Homebrew macOS dependency syntax
+- [Hamir](https://github.com/hirehamir) - Fix NodeJS 20 deprecation warning in Nix CI workflow
+- [Jordan Brough](https://github.com/jtbrough) - Fix installation command in documentation
+- [IgorWarzocha](https://github.com/IgorWarzocha) - Hyprland submap solution for modifier key interference fix
+- [konnsim](https://github.com/konnsim) - Modifier key interference bug report
+- [Daniel Ince](https://github.com/dan-ince-aai) - AssemblyAI Dictation engine
+- [Michal Przadka](https://github.com/przadka) - AssemblyAI Dictation engine
+- [Chmouel Boudjnah](https://github.com/chmouel) - File output mode with configuration support
+- [Jorge Mora Giménez](https://github.com/llyorshch) - Guard against enabling Vulkan GPU builds on unsupported hardware
+- [Dan Heuckeroth](https://github.com/danheuck) - NixOS Home Manager module design
+- [qubiqx](https://github.com/qubiqx) - Local model fallback when remote transcription server is unreachable
+- [Vilem Jelen](https://github.com/jelenv) - Keep local and cloud transcription setups ready in the daemon
+- [Simon Sun](https://github.com/simonsysun) - Buffered streaming output (`streaming_buffer_output`)
+- [agata](https://github.com/agata) - Opt-in Hyprland paste driver bypassing wtype's keymap
+- [ayoahha](https://github.com/ayoahha) - CLI backend for whisper-cli subprocess transcription
+- [rdbell](https://github.com/rdbell) - Optional pure-Rust Ogg Opus uploads for remote transcription
+- [Emanuel André Medina Araujo](https://github.com/EmanuelMedinaAraujo) - Route `--language` and `VOXTYPE_LANGUAGE` to the active engine
+- [nick-tgcs](https://github.com/nick-tgcs) - Native system tray implementation
+- [rneilson](https://github.com/rneilson) - Window long audio for Parakeet instead of dropping transcription
+- [Kohányi Róbert](https://github.com/kohanyirobert) - Soniox WebSocket handshake auth and `[soniox] region` support
+- [Mark R](https://github.com/picombinator) - Soniox WebSocket handshake auth and `[soniox] region` support
+- [Mark](https://github.com/mdsilvers) - Preserve recording profile across every stage of dictation
+- [software-atelier](https://github.com/software-atelier) - Reuse trailing `/v1` in remote Whisper base URLs
+- [ironbract](https://github.com/ironbract) - Constrain C++ baseline build target to x86-64-v2
+- [tleish](https://github.com/tleish) - Route macOS menu bar settings through validating config writer
+- [W4HO](https://github.com/W4HO-ham) - Stop idle wake-ups in hidden GTK4 OSD
+- [strafedog](https://github.com/strafedog) - Hidden GTK4 OSD idle wake-up fix
+- [Jan van Winsen](https://github.com/janarendvw) - Fix TUI freeze when opening the Audio section
+- [maherr](https://github.com/maherr) - Bound Cohere audio to the model's declared clip window
+- [LuxoreLLC](https://github.com/LuxoreLLC) - Stop theme follower when supervised Quickshell exits
+- [thiscris](https://github.com/thiscris) - Allow mouse buttons as hotkeys
+- [robertvbs](https://github.com/robertvbs) - Prevent filler filtering from removing non-English words
+- [amanmprojects](https://github.com/amanmprojects) - Route `setup model --set` by active engine
+- [kaizenagentdev](https://github.com/kaizenagentdev) - Release hotkey when input devices change mid-press
+- [sarankumar1325](https://github.com/sarankumar1325) - Prefer CUDA over MIGraphX for Parakeet on NVIDIA + AMD iGPU hosts
+- [Rafael Mejia](https://github.com/R-A-M) - Add `reasoning_effort` option for OpenAI post-processing backend
+- [juddey](https://github.com/juddey) - Report the active output driver chain in `voxtype setup`
+- [poommmes-del](https://github.com/poommmes-del) - Preserve configured remote Whisper model
+- [Haltarys](https://github.com/Haltarys) - Type multiline transcriptions through dotool
+- [KaiStarkk](https://github.com/KaiStarkk) - Post-process `trim` and `fallback_on_empty` options
+- [Ben Ashby](https://github.com/benashby) - Allow sliding-window streaming anchor to skip a reworded word
+- [Paolo Antinori](https://github.com/paoloantinori) - Feedback cue serialization and stream draining
+- [vonwerderc](https://github.com/vonwerderc) - Feedback cue serialization and stream draining
+- [Felipe Neves Ricardo](https://github.com/felipe-NR) - Whisper state-sharing performance analysis
+- [Osman Büyükçerçi](https://github.com/buyukcerci) - Parse comma-separated `whisper.language` values in `config.toml`
+- [godigi](https://github.com/godigi) - Pace ydotool output on KDE to prevent stuck modifiers
+- [Vaspyyy](https://github.com/Vaspyyy) - Pace zero-delay eitype output on KDE
+- [Liam Woodleigh-Hardinge](https://github.com/liamwh) - Paste-mode clipboard fallback diagnosis and fix
+- [Gericault](https://github.com/Gericault) - Wait for encoder close before measuring recovered meeting audio
+- [Stephan Schuster](https://github.com/stephanschuster) - Stop stacking status notifications
+- [grigio](https://github.com/grigio) - OpenVINO auto language detection
+- [Derek Zeng](https://github.com/derekszen) - Skip modifier guard for clipboard-only output
+- [Ivo Kosir](https://github.com/ivokosir) - Skip modifier guard for clipboard-only output
+- [Peder Bergan](https://github.com/pederbe) - Per-sound audio feedback output stream
+- [Thomas Kim Pham](https://github.com/thpham) - Per-sound audio feedback output stream
+- [Masaki Komagata](https://github.com/komagata) - Soniox engine variant mismatch fix
+- [Vladyslav](https://github.com/Vladkarok) - Move RC package upgrade hand-off file out of `/tmp`
+- [Syed Fazil Basheer](https://github.com/fazzledev) - Fix status command model and backend reporting for ONNX engines
+- [KuljeetSinghXDA](https://github.com/KuljeetSinghXDA) - Handle key repeat on wake from wireless RF sleep in evdev listener
+- [Per](https://github.com/worldsayshi) - Add build dependencies to README Quick Start
+- [Maddison Cohodas](https://github.com/b0o) - Use cached CUDA package set for ONNX Runtime in `flake.nix`
+- [sndsh404](https://github.com/sndsh404) - Preserve `$` characters in word replacement values
+- [Eric Fadeyev](https://github.com/arqitect) - Refactor empty-result handling in eager recordings
+- [Adam Hassan](https://github.com/Adamkadaban) - Pass `--` end-of-options separator to eitype
+- [newblacc](https://github.com/newblacc) - Stop macOS audio input stream before dropping it
+- [Matt Van Horn](https://github.com/mvanhorn) - Disable Quickshell hot reload to prevent breakage on package upgrades
+- [Toizi](https://github.com/Toizi) - Default `state_file` to `auto` and link default config in README
+- [tredondo](https://github.com/tredondo) - Document `--features parakeet` for building from source
+- [Ivan Čiš](https://github.com/ivancis1) - Keep macOS menu bar app out of the Dock
+- [Mees-Molenaar](https://github.com/Mees-Molenaar) - Consume stale cancel triggers at recording start
+- [perfektnacht](https://github.com/perfektnacht) - Consume stale cancel triggers at recording start
+- [Tim Richardson](https://github.com/timrichardson) - Declare GTK4 OSD runtime libraries in `.deb` and `.rpm` packages
+- [Kirill Zaborsky](https://github.com/qrilka) - Remove obsolete CLI flag
+- [SmallV](https://github.com/smallv-aaron) - Use `stdenv.hostPlatform.isDarwin` in `flake.nix`
 
 ## License
 
