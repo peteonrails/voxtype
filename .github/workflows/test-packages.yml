@@ -60,24 +60,12 @@ jobs:
             target
           key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
 
-      - name: Build tiered binaries
+      - name: Build unified 2.0 binary
         run: |
-          # Build AVX2 baseline (disable AVX-512 via compiler flags)
-          # Note: WHISPER_NO_AVX512=ON doesn't work with whisper-rs-sys 0.14.1
-          echo "Building AVX2 baseline..."
-          # Release binaries all compile the GGUF client; mirror that here.
-          CMAKE_C_FLAGS="-mno-avx512f" CMAKE_CXX_FLAGS="-mno-avx512f" cargo build --release --features gguf,cohere-gguf,parakeet-gguf
+          echo "Building unified 2.0 binary..."
+          cargo build --release --bin voxtype
           mkdir -p releases/test
-          cp target/release/voxtype releases/test/voxtype-test-linux-x86_64-avx2
-          cargo build --release -p voxtype-gguf-worker
-          cp target/release/voxtype-gguf-worker releases/test/voxtype-test-linux-x86_64-avx2.gguf-worker
-
-          # Build AVX-512 (on CI this produces same as AVX2 since runners lack AVX-512)
-          # Clean build cache to ensure whisper.cpp recompiles with different flags
-          echo "Building AVX-512 optimized..."
-          cargo clean
-          cargo build --release --features gguf,cohere-gguf,parakeet-gguf
-          cp target/release/voxtype releases/test/voxtype-test-linux-x86_64-avx512
+          cp target/release/voxtype releases/test/voxtype-test-linux-x86_64
 
       - name: Build packages with fpm
         run: |
@@ -86,16 +74,11 @@ jobs:
           STAGING="/tmp/voxtype-package"
 
           rm -rf "$STAGING"
-          # Note: Don't create usr/bin - the symlink is created by post-install script
-          # Including usr/bin would make the package "own" /usr/bin, conflicting with filesystem package
-          mkdir -p "$STAGING"/{usr/lib/voxtype,etc/voxtype,usr/lib/systemd/user,usr/share/doc/voxtype}
+          mkdir -p "$STAGING"/{usr/bin,etc/voxtype,usr/lib/systemd/user,usr/share/doc/voxtype}
           mkdir -p "$STAGING"/usr/share/{bash-completion/completions,zsh/site-functions,fish/vendor_completions.d}
 
-          # Copy tiered binaries
-          cp "$RELEASE_DIR/voxtype-test-linux-x86_64-avx2" "$STAGING/usr/lib/voxtype/voxtype-avx2"
-          cp "$RELEASE_DIR/voxtype-test-linux-x86_64-avx512" "$STAGING/usr/lib/voxtype/voxtype-avx512"
-          cp "$RELEASE_DIR/voxtype-test-linux-x86_64-avx2.gguf-worker" "$STAGING/usr/lib/voxtype/voxtype-gguf-worker"
-          chmod 755 "$STAGING/usr/lib/voxtype/"*
+          # Install unified 2.0 binary directly to /usr/bin/voxtype
+          install -Dm755 "$RELEASE_DIR/voxtype-test-linux-x86_64" "$STAGING/usr/bin/voxtype"
 
           # Copy other files
           cp config/default.toml "$STAGING/etc/voxtype/config.toml"
@@ -107,20 +90,17 @@ jobs:
 
           # Create post-install script
           cat > "$STAGING/postinstall.sh" << 'EOF'
-          #!/bin/bash
-          rm -f /usr/bin/voxtype
-          if grep -q avx512f /proc/cpuinfo 2>/dev/null; then
-              ln -sf /usr/lib/voxtype/voxtype-avx512 /usr/bin/voxtype
-          else
-              ln -sf /usr/lib/voxtype/voxtype-avx2 /usr/bin/voxtype
+          #!/bin/sh
+          if command -v restorecon >/dev/null 2>&1; then
+              restorecon /usr/bin/voxtype 2>/dev/null || true
           fi
           EOF
           chmod +x "$STAGING/postinstall.sh"
 
           # Create post-uninstall script
           cat > "$STAGING/postuninstall.sh" << 'EOF'
-          #!/bin/bash
-          rm -f /usr/bin/voxtype
+          #!/bin/sh
+          # Binary is removed with package
           EOF
           chmod +x "$STAGING/postuninstall.sh"
 

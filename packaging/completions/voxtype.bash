@@ -7594,7 +7594,7 @@ _voxtype() {
             return 0
             ;;
         voxtype__subcmd__record__subcmd__start)
-            opts="-h --type --clipboard --paste --file --model --language --profile --auto-submit --no-auto-submit --shift-enter-newlines --no-shift-enter-newlines --no-osd --smart-auto-submit --no-smart-auto-submit --help"
+            opts="-h --type --clipboard --paste --file --model --language --profile --auto-submit --no-auto-submit --shift-enter-newlines --no-shift-enter-newlines --no-osd --no-feedback --smart-auto-submit --no-smart-auto-submit --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -7646,7 +7646,7 @@ _voxtype() {
             return 0
             ;;
         voxtype__subcmd__record__subcmd__toggle)
-            opts="-h --type --clipboard --paste --file --model --language --profile --auto-submit --no-auto-submit --shift-enter-newlines --no-shift-enter-newlines --no-osd --smart-auto-submit --no-smart-auto-submit --help"
+            opts="-h --type --clipboard --paste --file --model --language --profile --auto-submit --no-auto-submit --shift-enter-newlines --no-shift-enter-newlines --no-osd --no-feedback --smart-auto-submit --no-smart-auto-submit --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -8400,13 +8400,17 @@ _voxtype() {
             return 0
             ;;
         voxtype__subcmd__setup__subcmd__migrate)
-            opts="-y -h --json --accept --decline --cleanup --yes --progress-format --help"
+            opts="-y -h --json --accept --profile --decline --cleanup --cleanup-binaries --yes --progress-format --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
             fi
             case "${prev}" in
                 --accept)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --profile)
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;

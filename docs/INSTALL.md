@@ -57,6 +57,7 @@ Older distros (Ubuntu 22.04, Debian Bookworm, Fedora 39) can [build from source]
 | PipeWire (with `pipewire-alsa`) or PulseAudio | Yes | Audio capture |
 | `input` group membership | No (only for the built-in evdev hotkey) | Lets voxtype read the keyboard itself. It lets every program read every keystroke, so prefer compositor keybindings ([trade-off](USER_MANUAL.md#the-input-group-trade-off)) |
 | `wtype` | Recommended (Wayland) | Best Unicode/CJK typing support |
+| `kwin-type` / `kwtype` | Optional (KDE Plasma Wayland) | Native KWin typing via `driver_order` (no uinput needed) |
 | `dotool` | Recommended (KDE/GNOME Wayland) | Typing on compositors that don't speak the virtual-keyboard protocol |
 | `ydotool` | Fallback (X11/TTY) | Requires a daemon |
 | `wl-clipboard` | Recommended | Clipboard fallback |
@@ -314,7 +315,6 @@ A default `cargo build --release` includes the full native `voxasr` GGUF engine 
 
 | Feature | What it adds |
 |---------|--------------|
-| `openvino-whisper` | Intel OpenVINO IR Whisper backend for Intel NPU / GPU |
 | `osd-gtk4` | GTK4 on-screen visualizer |
 | `osd-native` | wgpu + egui on-screen visualizer |
 | `meetings-gtk4` | GTK4 meetings window (`voxtype-meetings-gtk4`) |
@@ -347,8 +347,9 @@ Installing Voxtype does not automatically download a speech model. On first run 
 - **Use the cloud** (no download): start the **Voxtype Cloud** free tier with `voxtype cloud trial` or pick a provider in `voxtype settings` / `voxtype configure` under **Cloud**.
 
 ```bash
-# Inspect the recommended local model for this machine
-voxtype setup first-run
+# Inspect the recommended local model for a language and this machine's hardware
+voxtype info recommend --language en
+voxtype setup first-run --language en
 
 # Download the recommended model
 voxtype setup first-run --download
@@ -357,9 +358,12 @@ voxtype setup first-run --download
 voxtype settings
 voxtype configure
 
-# Or pick any model manually
+# Or pick any model manually, or calibrate installed models on your voice
 voxtype setup model
+voxtype setup calibrate
 ```
+
+Upgrading from Voxtype 1.x? Run `voxtype setup migrate` to map retired ONNX or deprecated Whisper quantizations (`Q4_0`, `Q4_1`, `Q5_0`, `Q5_1`, `Q6_K`) to 2.0 GGUF equivalents (existing model files are never auto-deleted) and `voxtype setup migrate --cleanup-binaries` to clean up leftover 1.x variant shims or systemd overrides.
 
 | Model | Size | Speed (CPU) | Best for |
 |-------|------|-------------|----------|
@@ -458,17 +462,18 @@ To force CPU or pick a specific Vulkan device, set `[inference]` in `~/.config/v
 ## Verifying the Install
 
 ```bash
-voxtype setup
+voxtype doctor
 ```
 
 Checks:
 
+- [x] Leftover 1.x multi-binary/shim/systemd artifacts and retired ONNX/quant models
 - [x] Keyboard access for the built-in hotkey (only if it is enabled)
 - [x] Audio source accessible
-- [x] Typing backend present (`wtype` / `dotool` / `ydotool` / clipboard)
-- [x] Whisper model downloaded
+- [x] Typing backend present (`wtype` / `kwin-type` / `dotool` / `ydotool` / clipboard)
+- [x] Configured speech model downloaded and valid
 - [x] Configuration parses cleanly
-- [x] GPU backend is registering (for variants with GPU support)
+- [x] Hardware acceleration status (CPU SIMD, Vulkan GPU, or Hexagon NPU)
 
 Test transcription against a WAV file:
 

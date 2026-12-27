@@ -183,7 +183,7 @@ rm -rf ~/Library/Logs/voxtype
 ```bash
 git clone https://github.com/peteonrails/voxtype.git
 cd voxtype
-cargo build --release --features parakeet
+cargo build --release
 ```
 
 ## Getting Help

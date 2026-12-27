@@ -1,30 +1,36 @@
 # Model Selection Guide
 
-This guide helps you choose the right transcription engine and model for voxtype. The choice depends on your language, hardware, and whether you want audio to stay on your machine or use a cloud service.
+This guide helps you choose the right transcription engine and model for Voxtype 2.0. The choice depends on your language, hardware, and whether you want audio to stay on your machine or use a cloud service.
 
-Voxtype includes local engines (which require downloading a model file once) plus cloud providers (which need no local model download: **Voxtype Cloud** uses a free-tier signup, while third-party providers use your own API key). Whisper, Remote Whisper, Voxtype Cloud, Deepgram, ElevenLabs, Soniox, AssemblyAI, and xAI ship in every binary; ONNX engines require an ONNX binary variant.
+Voxtype 2.0 ships **one unified binary per architecture** backed by `voxasr`: every local engine runs in-process on native GGUF or Whisper GGML (`F16`/`Q8_0`) weights, with runtime CPU SIMD dispatch and `dlopen` Vulkan GPU acceleration. There are no ONNX Runtime companion libraries, no separate worker processes, and no variant binaries to switch between.
+
+Need a personalized recommendation for your machine and language right away?
+
+```bash
+# Language-first hardware-matched recommendation
+voxtype info recommend --language en   # or fr, de, ru, zh, ja, auto
+
+# Or benchmark installed local models on your own microphone and voice
+voxtype setup calibrate
+```
 
 ---
 
 ## Quick Comparison
 
-| Engine | Mode | Languages | Model / Credentials | Speed (CPU) | Punctuation | Binary |
-|--------|------|-----------|---------------------|-------------|-------------|--------|
-| **Whisper** | Local batch | 99+ | 75 MB - 3.1 GB download | Moderate | No (use post-process) | Standard |
-| **Parakeet** | Local batch / stream | 25 European | 670 MB - 2.6 GB download | Fast | Yes (TDT) | GGUF / ONNX |
-| **Moonshine** | Local batch | en, ja, zh, ko, ar | 100 - 237 MB download | Fast | No | ONNX |
-| **SenseVoice** | Local batch | zh, en, ja, ko, yue | 239 - 938 MB download | Fast | Yes (ITN) | GGUF / ONNX |
-| **Paraformer** | Local batch | zh, en | 220 - 487 MB download | Fast | No | ONNX |
-| **Dolphin** | Local batch | 40+ langs, 22 Chinese dialects | 198 MB download | Fast | No | ONNX |
-| **Omnilingual** | Local batch | 1600+ | 3.9 GB download | Moderate | No | ONNX |
-| **Cohere** | Local batch | 14 | 1.5 - 3.9 GB download | Slow (CPU) | Yes | GGUF / ONNX |
-| **Voxtype Cloud** | Hosted batch | ~100 (`whisper-large-v3-turbo`) or en/ru (`gigaam-v4`) | Free tier (`voxtype cloud trial`), no account or key | Cloud-bound | Yes | Built-in |
-| **Deepgram** | Cloud realtime + batch | Multilingual | Own API key (`voxtype keys set deepgram`) | Cloud-bound | Yes | Built-in |
-| **ElevenLabs** | Cloud realtime + batch | Multilingual | Own API key (`voxtype keys set elevenlabs`) | Cloud-bound | Yes | Built-in |
-| **Soniox** | Cloud realtime + batch | 60+ | Own API key (`voxtype keys set soniox`) | Cloud-bound | Yes | Built-in |
-| **AssemblyAI** | Cloud batch (with cleanup) | 32 | Own API key (`voxtype keys set assemblyai`) | Cloud-bound | Yes | Built-in |
-| **xAI** | Cloud batch | Multilingual | Own API key (`voxtype keys set xai`) | Cloud-bound | Yes | Built-in |
-| **Remote Whisper** | Cloud or self-hosted batch | 99+ (provider-dependent) | Presets (`groq`, `openai`, `together`, `mistral`) via `voxtype keys set <preset>`, or custom server | Network-bound | Provider-dependent | Built-in |
+| Engine / Family | Config `engine` | Mode | Languages | Punctuation | Notes |
+|-----------------|-----------------|------|-----------|-------------|-------|
+| **Whisper** | `whisper` | Local batch / stream | 99+ | Minimal (use cleanup/LLM) | Widest coverage (`tiny`, `base`, `small`, `medium`, `large-v3`, `large-v3-turbo`) |
+| **Parakeet** | `parakeet` | Local batch / stream | 25 European | Yes | `parakeet-ultra-Q8_0.gguf`, `parakeet-tdt-0.6b-v3-Q8_0.gguf`, Nemotron streaming |
+| **Cohere Transcribe** | `cohere` | Local batch | 14 | Yes (with ITN) | `cohere-transcribe-03-2026-Q4_K_M.gguf`, `cohere-transcribe-2.0-Q8_0.gguf`, `transcript_mode = "clean" \| "verbatim"` |
+| **Curated GGUF** | `gguf` | Local batch | Varies | Model-dependent | Canary-1B-v2, Qwen3-ASR, Voxtral Mini, Kyutai STT, GigaAM v3/v4, Moonshine, SenseVoice, Paraformer, Dolphin, Omnilingual |
+| **Voxtype Cloud** | `voxtype-cloud` | Hosted batch | ~100 (`whisper-large-v3-turbo`) or en/ru (`gigaam-v4`) | Yes | Free tier (`voxtype cloud trial`), no account or key |
+| **Deepgram** | `deepgram` | Cloud realtime + batch | Multilingual | Yes | Own API key (`voxtype keys set deepgram`) |
+| **ElevenLabs** | `elevenlabs` | Cloud realtime + batch | Multilingual | Yes | Own API key (`voxtype keys set elevenlabs`) |
+| **Soniox** | `soniox` | Cloud realtime + batch | 60+ | Yes | Own API key (`voxtype keys set soniox`) |
+| **AssemblyAI** | `assemblyai` | Cloud batch (with cleanup) | 32 | Yes | Own API key (`voxtype keys set assemblyai`) |
+| **xAI** | `xai` | Cloud batch | Multilingual | Yes | Own API key (`voxtype keys set xai`) |
+| **Remote Whisper** | `whisper` (`remote_endpoint`) | Cloud or self-hosted batch | 99+ | Provider-dependent | Presets (`groq`, `openai`, `together`, `mistral`) via `voxtype keys set <preset>`, or custom server |
 
 Local engines download model files to disk and never send audio off your computer. Cloud providers need no local model download: **Voxtype Cloud** ([VOXTYPE_CLOUD.md](VOXTYPE_CLOUD.md)) offers a hosted free tier with no account or key, while **Deepgram** ([DEEPGRAM.md](DEEPGRAM.md)), **ElevenLabs** ([CONFIGURATION.md](CONFIGURATION.md#elevenlabs)), **Soniox** ([SONIOX.md](SONIOX.md)), **AssemblyAI** ([CONFIGURATION.md](CONFIGURATION.md#assemblyai)), **xAI** ([XAI.md](XAI.md)), and **Remote Whisper presets** ([CONFIGURATION.md](CONFIGURATION.md#remote-backend-settings)) use your own provider credentials.
 
@@ -32,48 +38,43 @@ Local engines download model files to disk and never send audio off your compute
 
 ## Which Engine Should I Use?
 
-Start here and follow the path that matches your situation.
+Run `voxtype info recommend --language <code >` for an evidence-backed choice tailored to your CPU, Vulkan GPU, and memory, or follow this quick decision tree:
 
 ```
 What language(s) do you speak?
 │
 ├─ English only
-│   ├─ Want best accuracy + punctuation? → Parakeet TDT (GGUF / ONNX)
-│   ├─ Want smallest/fastest model?      → Moonshine tiny (ONNX binary)
-│   ├─ Want simplest local setup?        → Whisper small.en (standard binary)
-│   ├─ Want zero-setup cloud free tier?  → Voxtype Cloud (hosted batch, no key)
-│   ├─ Want your own cloud provider?     → Deepgram / ElevenLabs (realtime or batch), AssemblyAI / xAI / Remote Whisper presets (batch)
-│   └─ On a laptop / saving battery?     → Whisper small.en + on_demand_loading
+│   ├─ Want best accuracy + speed + punctuation? → Parakeet Ultra (`parakeet-ultra-Q8_0.gguf`)
+│   ├─ Want 9-11× realtime CPU + ITN/clean?     → Cohere Transcribe (`cohere-transcribe-03-2026-Q4_K_M.gguf`)
+│   ├─ Want smallest/fastest local model?        → Moonshine GGUF (`moonshine-tiny-Q8_0.gguf` via `gguf`) or Whisper `small.en`
+│   ├─ Want zero-setup cloud free tier?          → Voxtype Cloud (hosted batch, no key)
+│   ├─ Want your own cloud provider?             → Deepgram / ElevenLabs (realtime or batch), AssemblyAI / xAI / Remote Whisper
+│   └─ On a laptop / saving battery?             → Whisper `small.en` or Parakeet Ultra + `on_demand_loading = true`
 │
-├─ Chinese (Mandarin or Cantonese)
-│   ├─ Chinese + English mixed?          → Paraformer zh or SenseVoice
-│   ├─ Chinese + Japanese/Korean?        → SenseVoice
-│   ├─ Cantonese specifically?           → SenseVoice (supports yue)
-│   └─ Chinese dialects?                 → Dolphin
+├─ European languages (German, French, Spanish, Polish, etc.)
+│   ├─ Want fast + punctuation?                  → Parakeet Ultra / v3 GGUF or Canary-1B-v2 (`gguf`)
+│   ├─ Want clean/verbatim + ITN (14 langs)?     → Cohere Transcribe (`cohere`)
+│   └─ Want broadest coverage?                   → Whisper `large-v3-turbo`
 │
-├─ Japanese or Korean
-│   ├─ Want a small, fast model?         → Moonshine (base-ja/tiny-ko) or SenseVoice
-│   └─ Want best quality?                → Whisper large-v3-turbo or SenseVoice
+├─ Chinese, Japanese, Korean, Cantonese
+│   ├─ Chinese + English or CJK multilingual?    → Qwen3-ASR (`gguf`), SenseVoice (`SenseVoiceSmall-Q8_0.gguf`), or Paraformer (`gguf`)
+│   ├─ Japanese lightweight?                     → Moonshine `moonshine-base-ja-Q8_0.gguf` (`gguf`) or Whisper `large-v3-turbo`
+│   └─ Chinese dialects / Southeast Asian?       → Dolphin (`dolphin-base-Q8_0.gguf` via `gguf`)
 │
-├─ European languages (German, French, Spanish, etc.)
-│   ├─ Want punctuation + fast?          → Parakeet TDT v3
-│   └─ Want broadest coverage?           → Whisper
+├─ Russian
+│   └─ Compact high-accuracy Russian?            → GigaAM v3/v4 (`gguf`) or Parakeet / Whisper `large-v3-turbo`
 │
-├─ Arabic, Hindi, Thai, Vietnamese, other Asian languages
-│   ├─ One of the 40 Dolphin languages?  → Dolphin (small, fast)
-│   └─ Otherwise                         → Whisper large-v3-turbo
-│
-└─ Rare or uncommon language
-    └─ → Omnilingual (1600+ languages) or Whisper
+└─ Rare or low-resource language
+    └─ → Omnilingual (`omnilingual-300m-Q8_0.gguf` via `gguf`, 1600+ languages) or Whisper `large-v3`
 
 OR (independently of language):
 
 ├─ Want sub-second live partials at the cursor?
-│   ├─ English + GPU available?           → Parakeet TDT (streaming, local)
-│   └─ Cloud streaming with own key?      → Deepgram, ElevenLabs, or Soniox
+│   ├─ Local English streaming?                  → Parakeet Nemotron streaming (`nemotron-3.5-asr-streaming-0.6b-Q8_0.gguf`)
+│   └─ Cloud streaming with own key?             → Deepgram, ElevenLabs, or Soniox
 │
 ├─ Want built-in cloud filler-word cleanup without a local LLM?
-│   └─ AssemblyAI Dictation (cloud batch)
+│   └─ AssemblyAI Dictation (cloud batch) or Cohere 2.0 `transcript_mode = "clean"` (local)
 │
 └─ Cannot send audio off-device (privacy-sensitive)?
     └─ Pick any *local* engine above (or a self-hosted Remote Whisper server).
@@ -81,98 +82,47 @@ OR (independently of language):
 
 ---
 
-## One Unified Binary (Voxtype 2.0)
-
-Voxtype 2.0 ships one unified binary per architecture (`x86_64` and `aarch64`) backed by `voxasr`. Every local engine runs in-process on native GGUF weights: Whisper, Parakeet (TDT, Ultra, Nemotron streaming), Cohere v1/v2, NVIDIA Canary-1B-v2 (with speech translation), Qwen3-ASR, Voxtral Mini, Kyutai STT, Moonshine, SenseVoice, Paraformer, GigaAM v3/v4, Dolphin, and Omnilingual. No binary switching and no ONNX Runtime companion libraries are needed.
-
-Switch between any model with `voxtype setup model` or `voxtype configure`.
-
----
-
 ## Engine Details
 
-### 1. Whisper
+### 1. Whisper (`engine = "whisper"`)
 
-OpenAI's Whisper via whisper.cpp. The default engine, included in every voxtype binary.
+OpenAI's Whisper running natively via `voxasr` on GGML `F16` and `Q8_0` checkpoints. Supports 99+ languages.
 
-**Languages:** 99+ (the widest coverage of any engine)
-
-**Available models:**
+**Available checkpoints:**
 
 | Model | Size | Speed | Languages |
 |-------|------|-------|-----------|
-| tiny | 75 MB | ~10x | 99+ |
-| tiny.en | 39 MB | ~10x | English only |
-| base | 142 MB | ~7x | 99+ |
-| base.en | 142 MB | ~7x | English only |
-| small | 466 MB | ~4x | 99+ |
-| small.en | 466 MB | ~4x | English only |
-| medium | 1.5 GB | ~2x | 99+ |
-| medium.en | 1.5 GB | ~2x | English only |
-| large-v3 | 3.1 GB | 1x | 99+ |
-| large-v3-turbo | 1.6 GB | ~8x | 99+ |
+| `tiny` / `tiny.en` | 75 MB / 39 MB | ~10x | 99+ / English only |
+| `base` / `base.en` | 142 MB | ~7x | 99+ / English only |
+| `small` / `small.en` | 466 MB | ~4x | 99+ / English only |
+| `medium` / `medium.en` | 1.5 GB | ~2x | 99+ / English only |
+| `large-v3` | 3.1 GB | 1x | 99+ |
+| `large-v3-turbo` | 1.6 GB | ~8x | 99+ |
 
-Speed is relative to large-v3 (1x baseline). Higher is faster.
-
-The `.en` models are English-only but faster and more accurate for English. Models without `.en` support 99+ languages. There are no `.en` variants for large-v3 or large-v3-turbo.
+> **1.x Whisper quantizations (`Q4_0`, `Q4_1`, `Q5_0`, `Q5_1`, `Q6_K`):** Voxtype 2.0 supports `F32`, `F16`, and `Q8_0` Whisper checkpoints. If you have an older 1.x quantized `.bin` file, run `voxtype setup migrate` to switch cleanly without auto-deleting your old file.
 
 **Config example:**
 
 ```toml
-# English-only, good CPU performance
+engine = "whisper"
+
 [whisper]
 model = "small.en"
 language = "en"
+# on_demand_loading = true  # Save RAM/VRAM on laptops
 ```
 
-```toml
-# Multilingual with GPU
-[whisper]
-model = "large-v3-turbo"
-language = "auto"    # or "ja", "zh", "ko", "ar", etc.
-```
+### 2. Parakeet (`engine = "parakeet"`)
 
-```toml
-# Battery-saving laptop mode
-[whisper]
-model = "small.en"
-language = "en"
-on_demand_loading = true
-gpu_isolation = true
-```
+NVIDIA's FastConformer models running natively via `voxasr` on GGUF weights. High accuracy for English and 25 European languages, with built-in punctuation and capitalization.
 
-**Pros:**
-- Widest language support (99+ languages)
-- Works with every voxtype binary (no ONNX needed)
-- Many model sizes to fit different hardware
-- GPU support via Vulkan, CUDA, or ROCm
-- Well-tested, mature codebase
-
-**Cons:**
-- Slower than Parakeet for equivalent accuracy
-- No built-in punctuation (use `[output.post_process]` or `[text] spoken_punctuation = true`)
-- Larger models need significant VRAM
-
-**GPU options:** Build with `--features gpu-vulkan` (AMD/Intel), `--features gpu-cuda` (NVIDIA), or `--features gpu-hipblas` (AMD ROCm).
-
----
-
-### 2. Parakeet
-
-NVIDIA's FastConformer model via the parakeet-rs crate. State-of-the-art accuracy for English and European languages, with built-in punctuation from the TDT decoder.
-
-**Languages:** 25 European languages -- English, German, French, Spanish, Italian, Dutch, Polish, Portuguese, Romanian, Czech, Hungarian, Slovak, Slovenian, Danish, Norwegian, Swedish, Finnish, Greek, Turkish, Ukrainian, Russian, Catalan, Galician, Basque.
-
-**If your language is not in this list, Parakeet will not work for you.**
-
-**Available models:**
+**Recommended GGUF models:**
 
 | Model | Size | Description |
 |-------|------|-------------|
-| parakeet-tdt-0.6b-v3 | 2.6 GB | TDT with punctuation (recommended) |
-| parakeet-tdt-0.6b-v3-int8 | 670 MB | Quantized, smaller and faster |
-
-**TDT vs CTC:** The TDT model includes punctuation and capitalization. The CTC variant is slightly faster but outputs raw text without punctuation. Use TDT unless you have a specific reason not to.
+| `parakeet-ultra-Q8_0.gguf` | ~0.7 GB | Recommended English/European GGUF checkpoint |
+| `parakeet-tdt-0.6b-v3-Q8_0.gguf` | ~0.74 GB | Parakeet TDT 0.6B v3 (25 European languages) |
+| `parakeet-tdt-0.6b-v3-F16.gguf` | ~1.26 GB | Full FP16 TDT v3 checkpoint |
 
 **Config example:**
 
@@ -180,422 +130,99 @@ NVIDIA's FastConformer model via the parakeet-rs crate. State-of-the-art accurac
 engine = "parakeet"
 
 [parakeet]
-model = "parakeet-tdt-0.6b-v3"
+model = "parakeet-ultra-Q8_0.gguf"
 ```
 
-```toml
-# Quantized for lower memory usage
-engine = "parakeet"
+### 3. Cohere Transcribe (`engine = "cohere"`)
 
-[parakeet]
-model = "parakeet-tdt-0.6b-v3-int8"
-```
+Cohere Labs' encoder-decoder ASR model running natively via `voxasr` on GGUF weights, with punctuation, capitalization, and inverse text normalization out of the box.
 
-**Pros:**
-- Best accuracy for English (~6% WER, top of HuggingFace ASR leaderboard)
-- Built-in punctuation and capitalization (TDT)
-- Fast even on CPU thanks to efficient FastConformer architecture
-- GPU acceleration via `dlopen` Vulkan across AMD, NVIDIA, and Intel
-
-**Cons:**
-- Limited to 25 European languages (no CJK, Arabic, Hindi, etc.)
-- Only one model size (0.6B parameters)
-
-**GPU acceleration:** Included in the single unified binary via `voxasr` Vulkan (`libvulkan`), with automatic CPU SIMD fallback.
-
----
-
-### 3. Moonshine
-
-Encoder-decoder transformer optimized for edge devices. Processes variable-length audio without the 30-second padding that Whisper requires.
-
-**Languages:** English (MIT license), plus Japanese, Chinese, Korean, Arabic (Moonshine Community License, non-commercial only).
+**Languages:** 14 (`ar`, `de`, `el`, `en`, `es`, `fr`, `it`, `ja`, `ko`, `nl`, `pl`, `pt`, `vi`, `zh`).
 
 **Available models:**
 
-| Model | Size | Language | License |
-|-------|------|----------|---------|
-| base | 237 MB | English | MIT |
-| tiny | 100 MB | English | MIT |
-| base-ja | 237 MB | Japanese | Community (non-commercial) |
-| base-zh | 237 MB | Chinese | Community (non-commercial) |
-| tiny-ko | 100 MB | Korean | Community (non-commercial) |
-| tiny-ar | 100 MB | Arabic | Community (non-commercial) |
+| Model | Size | Notes |
+|-------|------|-------|
+| `cohere-transcribe-03-2026-Q4_K_M.gguf` | 1.56 GB | Fast CPU and Vulkan GPU (recommended) |
+| `cohere-transcribe-03-2026-Q8_0.gguf` | 2.41 GB | Higher precision Q8_0 |
+| `cohere-transcribe-2.0-Q8_0.gguf` | — | Cohere 2.0 with `transcript_mode` (`"clean"` / `"verbatim"`) |
+| `cohere-transcribe-2.0-nano-Q8_0.gguf` | — | Compact Cohere 2.0 Nano checkpoint |
 
-**Config example:**
-
-```toml
-engine = "moonshine"
-
-[moonshine]
-model = "base"         # English, 237 MB
-# quantized = true     # Use quantized variant if available (default: true)
-# threads = 4          # CPU threads for ONNX Runtime
-```
-
-```toml
-# Japanese
-engine = "moonshine"
-
-[moonshine]
-model = "base-ja"
-```
-
-**Pros:**
-- Small model sizes (100-237 MB)
-- Fast inference, designed for edge devices
-- No 30-second padding overhead
-- English models are MIT licensed
-
-**Cons:**
-- No built-in punctuation
-- Non-English models are non-commercial only
-- Fewer language options than Whisper or SenseVoice
-- Requires ONNX binary
-
----
-
-### 4. SenseVoice
-
-Alibaba's FunAudioLLM encoder-only CTC model. Single forward pass (no autoregressive decoder loop), so inference is fast.
-
-**Languages:** Chinese (zh), English (en), Japanese (ja), Korean (ko), Cantonese (yue). Automatic language detection or explicit selection.
-
-**Available models:**
-
-| Model | Size | Description |
-|-------|------|-------------|
-| small | 239 MB | Quantized int8 (recommended) |
-| small-fp32 | 938 MB | Full precision, slightly better accuracy |
-
-**Config example:**
-
-```toml
-engine = "sensevoice"
-
-[sensevoice]
-model = "sensevoice-small"
-language = "auto"      # or "zh", "en", "ja", "ko", "yue"
-use_itn = true         # Inverse text normalization (adds punctuation)
-# threads = 4
-```
-
-**Pros:**
-- Good CJK support (Chinese, Japanese, Korean, Cantonese)
-- Fast single-pass inference (encoder-only, no decoder loop)
-- Inverse text normalization adds punctuation
-- Small quantized model (239 MB)
-- Automatic language detection
-
-**Cons:**
-- Limited to 5 languages
-- CJK output is character-based with no spaces between words (see note below)
-- Requires ONNX binary
-
----
-
-### 5. Paraformer
-
-Alibaba's non-autoregressive encoder-predictor-decoder model. Generates all output tokens in a single pass.
-
-**Languages:** Chinese + English (bilingual).
-
-**Available models:**
-
-| Model | Size | Languages | Description |
-|-------|------|-----------|-------------|
-| zh | 487 MB | Chinese + English | Bilingual, recommended |
-| en | 220 MB | English | English only |
-
-**Config example:**
-
-```toml
-engine = "paraformer"
-
-[paraformer]
-model = "paraformer-zh"    # Chinese + English
-# threads = 4
-```
-
-**Pros:**
-- Good Chinese + English bilingual support
-- Non-autoregressive: fast, single-pass decoding
-- Moderate model size
-
-**Cons:**
-- Only Chinese and English
-- No built-in punctuation
-- Chinese output is character-based with no spaces (see note below)
-- Requires ONNX binary
-
----
-
-### 6. Dolphin
-
-DataoceanAI's CTC E-Branchformer model optimized for Eastern languages. Covers 40 languages plus 22 Chinese dialects.
-
-**Languages:** Chinese (Mandarin + 22 dialects), Japanese, Korean, Thai, Vietnamese, Indonesian, Malay, Arabic, Hindi, Urdu, Bengali, Tamil, and more.
-
-**Available models:**
-
-| Model | Size | Languages | Description |
-|-------|------|-----------|-------------|
-| base | 198 MB | 40+ languages | Dictation-optimized, int8 quantized |
-
-**Config example:**
-
-```toml
-engine = "dolphin"
-
-[dolphin]
-model = "dolphin-base"
-# threads = 4
-```
-
-**Pros:**
-- Broad Eastern language coverage (40 languages + 22 Chinese dialects)
-- Small model size (198 MB)
-- Optimized for dictation use cases
-
-**Cons:**
-- CJK output is character-based with no spaces (see note below)
-- No built-in punctuation
-- Single model option
-- Requires ONNX binary
-
----
-
-### 7. Omnilingual
-
-Meta's Massively Multilingual Speech (MMS) wav2vec2 model. A single model that covers 1600+ languages with a character-level CTC tokenizer.
-
-**Languages:** 1600+ (language-agnostic, no language selection needed).
-
-**Available models:**
-
-| Model | Size | Parameters | Description |
-|-------|------|------------|-------------|
-| 300m | 3.9 GB | 300M | 1600+ languages |
-
-**Config example:**
-
-```toml
-engine = "omnilingual"
-
-[omnilingual]
-model = "omnilingual-large"
-# threads = 4
-```
-
-**Pros:**
-- Widest language coverage of any engine (1600+ languages)
-- Language-agnostic: no language selection needed, just speak
-- Single model covers everything
-
-**Cons:**
-- Large model (3.9 GB)
-- Character-level output (no word boundaries for many languages)
-- No built-in punctuation
-- Accuracy varies by language; less accurate than specialized models for common languages
-- Requires ONNX binary
-
----
-
-### 8. Cohere
-
-Cohere's encoder-decoder ASR model. The largest local option here, and the only one whose decoder currently runs on CPU even when the encoder is on a GPU.
-
-**Languages:** 14 — `ar`, `de`, `en`, `es`, `fr`, `hi`, `it`, `ja`, `ko`, `nl`, `pt`, `ru`, `tr`, `zh`.
-
-**Available models:**
-
-| Model | Size | Description |
-|-------|------|-------------|
-| cohere-transcribe-q4f16 | 1.5 GB | q4 weights, fp16 activations. Smallest, GPU-friendly |
-| cohere-transcribe-q4 | 2.0 GB | 4-bit weights. MIGraphX-compatible on AMD |
-| cohere-transcribe-int8 | 2.9 GB | 8-bit weights |
-| cohere-transcribe-fp16 | 3.9 GB | FP16 weights. Highest accuracy, GPU-friendly |
-
-**Config example:**
+**Clean vs. Verbatim mode:** On Cohere 2.0 models, `[cohere] transcript_mode = "clean"` strips filler words/disfluencies while `"verbatim"` preserves exact speech (`voxtype config set cohere.transcript_mode clean`).
 
 ```toml
 engine = "cohere"
 
 [cohere]
-model = "cohere-transcribe-int8"
+model = "cohere-transcribe-03-2026-Q4_K_M.gguf"
 language = "en"
-# threads = 4
+transcript_mode = "verbatim"
 ```
 
-Unsupported language codes are rejected at startup with a clear error rather than silently transcribing as English.
+### 4. Curated GGUF Models (`engine = "gguf"`)
 
-**Pros:**
-- Strong accuracy across its 14 languages
-- Punctuation without a post-processing step
-- Four quantizations, so it fits from 1.5 GB up
+Voxtype 2.0 runs additional ASR architectures natively through `[gguf]` (`voxtype info models --engine gguf`):
 
-**Cons:**
-- Largest local models here
-- Slow on CPU; wants a GPU to be comfortable
-- On CUDA the encoder runs on the GPU but the decoder stays on CPU, pending an ONNX Runtime kernel gap
-- Requires ONNX binary
-
----
-
-## Notes
-
-### Character-Based CJK Output
-
-SenseVoice, Paraformer, and Dolphin produce character-based output for Chinese, Japanese, and Korean. This means the transcribed text has no spaces between words:
-
-```
-English: "I went to the store"
-Chinese: "我去了商店"          (no spaces, which is correct for Chinese)
-Japanese: "お店に行きました"    (no spaces)
-```
-
-This is standard for CJK text and generally what you want. If your workflow requires word-segmented output, you would need external post-processing.
-
-### Downloading Models
-
-Use the interactive model selector to browse and download models for any engine:
-
-```bash
-voxtype setup model
-```
-
-This shows all available models across all engines, marks installed models, and handles downloads from Voxtype's model mirror at `models.voxtype.io`, checking each file's SHA-256.
-
-### On-Demand Loading
-
-All engines support `on_demand_loading = true`, which loads the model only when you start recording and unloads it after transcription. This saves memory and battery on laptops at the cost of a short delay before the first transcription.
-
-### Common Config Options
-
-Every ONNX engine supports these options:
-
-| Option | Default | Description |
-|--------|---------|-------------|
-| `model` | varies | Model name or path to model directory |
-| `threads` | auto | Number of CPU threads for ONNX Runtime |
-| `on_demand_loading` | false | Load model on demand to save memory |
-
-Whisper has additional options (`language`, `gpu_isolation`, `mode`, etc.) documented in the [Configuration Guide](CONFIGURATION.md).
-
----
-
-## Hardware Recommendations
-
-### VRAM Requirements
-
-| Engine / Model | Minimum VRAM |
-|----------------|-------------|
-| Whisper tiny/base | 1 GB |
-| Whisper small | 2 GB |
-| Whisper medium | 5 GB |
-| Whisper large-v3-turbo | 6 GB |
-| Whisper large-v3 | 10 GB |
-| Parakeet TDT 0.6B | 4 GB (GPU), works on CPU |
-| Parakeet TDT 0.6B int8 | 2 GB (GPU), works on CPU |
-| Moonshine / SenseVoice / Paraformer / Dolphin | CPU-friendly, no GPU needed |
-| Omnilingual 300M | 4+ GB (GPU), works on CPU |
-
-### CPU Performance (10 seconds of audio, modern CPU)
-
-| Engine / Model | Approx Time |
-|----------------|-------------|
-| Whisper tiny | 1-2s |
-| Whisper base | 2-3s |
-| Whisper small | 4-6s |
-| Whisper medium | 10-15s |
-| Parakeet TDT (CPU) | 2-4s |
-| Parakeet TDT (CUDA) | <1s |
-| Moonshine base | 1-2s |
-| SenseVoice small | 1-2s |
-| Paraformer zh | 1-3s |
-| Dolphin base | 1-2s |
-
-### Desktop with GPU
-
-Use the largest model your GPU can hold. For English, Parakeet TDT with CUDA is the fastest option. For multilingual, Whisper large-v3-turbo with Vulkan or CUDA.
-
-### Laptop on Battery
+- **NVIDIA Canary-1B-v2**: 25 European languages plus speech-to-English translation
+- **Qwen3-ASR (`qwen3-asr-0.6b-Q4_K_M.gguf`)**: strong multilingual and CJK/Arabic dictation
+- **Voxtral Mini / Kyutai STT**: Mistral and Kyutai low-latency speech models
+- **GigaAM v3 / v4**: compact high-accuracy Russian/English dictation
+- **Moonshine (`moonshine-tiny-Q8_0.gguf`, `moonshine-base-Q8_0.gguf`, `moonshine-base-ja-Q8_0.gguf`)**: lightweight variable-length inference (`architecture = "moonshine"`)
+- **SenseVoice (`SenseVoiceSmall-Q8_0.gguf`)**: fast CJK + English (`zh`, `en`, `ja`, `ko`, `yue`, `architecture = "sensevoice"`)
+- **Paraformer (`paraformer-zh-Q8_0.gguf`, `paraformer-en-Q8_0.gguf`)**: Chinese/English (`architecture = "paraformer"`)
+- **Dolphin (`dolphin-base-Q8_0.gguf`)**: 40 Eastern languages + 22 Chinese dialects (`architecture = "dolphin"`)
+- **Omnilingual (`omnilingual-300m-Q8_0.gguf`)**: 1600+ languages (`architecture = "omnilingual"`)
 
 ```toml
-[whisper]
-model = "small.en"
-language = "en"
-on_demand_loading = true
-gpu_isolation = true
-```
+engine = "gguf"
 
-Or for an ONNX engine:
-
-```toml
-engine = "moonshine"
-
-[moonshine]
-model = "tiny"
-on_demand_loading = true
-```
-
----
-
-## Troubleshooting
-
-### "ONNX models were removed in 2.0"
-
-Voxtype 2.0 runs all local models natively as GGUF via `voxasr`. Download the matching GGUF model with:
-
-```bash
-voxtype setup model
-```
-
-### "My transcription is slow"
-
-1. Try a smaller model (base instead of small, tiny instead of base).
-2. Enable GPU acceleration if available.
-3. For English, Parakeet on CPU is often faster than Whisper at similar accuracy.
-4. For CJK, SenseVoice and Dolphin are fast single-pass models.
-
-### "My transcription has errors"
-
-1. Try a larger model.
-2. Use an engine specialized for your language (SenseVoice for CJK, Parakeet for European).
-3. For Whisper, use the `.en` model if you only speak English.
-4. Check that `language` is set correctly.
-5. Try `[output.post_process]` for LLM-based cleanup.
-
-### "My language isn't supported by [engine]"
-
-Switch to an engine that supports your language. Whisper (99+ languages) and Omnilingual (1600+ languages) have the broadest coverage.
-
-```toml
-# Switch back to Whisper for unsupported languages
-engine = "whisper"
-
-[whisper]
-model = "large-v3-turbo"
+[gguf]
+model = "SenseVoiceSmall-Q8_0.gguf"
+architecture = "sensevoice"
 language = "auto"
 ```
 
-### "I need punctuation"
+---
 
-1. Use Parakeet TDT (European languages) or SenseVoice with `use_itn = true` (CJK + English).
-2. Enable spoken punctuation: `[text] spoken_punctuation = true`
-3. Configure LLM post-processing: `[output.post_process]`
+## Downloading and Managing Models
+
+```bash
+# Language-first hardware-matched recommendation
+voxtype info recommend --language en
+
+# Interactive model selector (browses and downloads all 2.0 GGUF/Whisper models)
+voxtype setup model
+
+# List installed and available models across all engines
+voxtype info models
+
+# Check or apply 1.x-to-2.0 model migrations (never auto-deletes old files)
+voxtype setup migrate
+```
+
+### On-Demand Loading
+
+All local engines support `on_demand_loading = true` to load the model only when recording starts and unload after transcription, saving RAM/VRAM on laptops.
+
+---
+
+## Migrating from 1.x ONNX or Deprecated Whisper Quantizations
+
+Voxtype 2.0 removed ONNX Runtime and deprecated Whisper quantizations (`Q4_0`, `Q4_1`, `Q5_0`, `Q5_1`, `Q6_K`). Run:
+
+```bash
+voxtype setup migrate
+```
+
+Voxtype inspects your top-level `engine`, `[dictation] local_engine`, `[profiles.*]`, and local `models_dir`, deterministically maps each retired 1.x model to its 2.0 GGUF/Whisper successor, and downloads/updates `config.toml` atomically on acceptance. Existing model files on disk are **never** deleted automatically; remove old files only when ready with `voxtype setup migrate --cleanup`.
 
 ---
 
 ## Further Reading
 
-- [Whisper Model Card](https://github.com/openai/whisper)
-- [Whisper Large V3 Turbo](https://huggingface.co/openai/whisper-large-v3-turbo)
-- [Parakeet TDT 0.6B v3](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3)
-- [Moonshine](https://huggingface.co/onnx-community/moonshine-base-ONNX)
-- [SenseVoice](https://github.com/FunAudioLLM/SenseVoice)
-- [Paraformer](https://github.com/modelscope/FunASR)
-- [Dolphin (DataoceanAI)](https://huggingface.co/csukuangfj/sherpa-onnx-dolphin-base-ctc-multi-lang-int8-2025-04-02)
-- [Meta MMS / Omnilingual](https://huggingface.co/facebook/mms-1b-all)
-- [HuggingFace Open ASR Leaderboard](https://huggingface.co/spaces/hf-audio/open_asr_leaderboard)
+- [User Manual](USER_MANUAL.md)
 - [Configuration Guide](CONFIGURATION.md)
+- [Troubleshooting Guide](TROUBLESHOOTING.md)
+- [Parakeet Backend](PARAKEET.md)
+- [Moonshine Backend](MOONSHINE.md)
+- [Voxtype Cloud](VOXTYPE_CLOUD.md)

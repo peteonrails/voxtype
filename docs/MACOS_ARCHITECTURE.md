@@ -145,10 +145,10 @@ Build scripts:
 
 ### Building Rust Binary
 
-**All macOS binaries must include Parakeet support:**
+A standard release build includes all native `voxasr` GGUF engines (Whisper, Parakeet, Cohere, and curated GGUF models):
 
 ```bash
-cargo build --release --features parakeet
+cargo build --release
 cp target/release/voxtype /Applications/Voxtype.app/Contents/MacOS/
 ```
 

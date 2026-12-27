@@ -10,6 +10,8 @@ All notable changes to Voxtype are documented in this file.
 - Ship per-architecture `.deb` (`voxtype_2.0.0-1_amd64.deb`, `voxtype_2.0.0-1_arm64.deb`) and `.rpm` (`voxtype-2.0.0-1.x86_64.rpm`, `voxtype-2.0.0-1.aarch64.rpm`) packages installing directly to `/usr/bin/voxtype`.
 - Drop the 1.x multi-variant binary matrix (`baseline`, `avx2`, `avx512`, `vulkan`, `onnx-avx2`, `onnx-avx512`, `onnx-cuda-12`, `onnx-cuda-13`, `onnx-migraphx`), the CPUID wrapper script, ONNX Runtime companion libraries, and the separate `voxtype-gguf-worker` helper process.
 - Auto-detect hardware acceleration at startup: runtime-dispatched CPU SIMD (AVX-512, AVX2, ARM64 NEON / `FEAT_DotProd` / `FEAT_I8MM`), `dlopen` Vulkan GPU across AMD, NVIDIA, and Intel on both `x86_64` and `aarch64`, and Hexagon NPU detection on Snapdragon X.
+- Detect and guide cleanup of leftover 1.x multi-binary/shim/systemd overrides (`voxtype doctor`, `voxtype setup migrate --cleanup-binaries`) without touching companion binaries (`voxtype-osd*`, `voxtype-audio-bridge`, `voxtype-meetings-gtk4`).
+- Detect retired 1.x ONNX/OpenVINO models and deprecated Whisper quantizations (`Q4_0`/`Q4_1`/`Q5_0`/`Q5_1`/`Q6_K`) across top-level config, `[dictation] local_engine`, `[profiles.*]`, and `models_dir`, offering deterministic GGUF migration (`voxtype setup migrate`) without auto-deleting existing model files on disk.
 
 ### Native GGUF engines and audio pipeline (`voxasr`)
 
@@ -26,6 +28,12 @@ All notable changes to Voxtype are documented in this file.
 
 ### Dictation, output, and UX
 
+- Add Configuration Advisor (`voxtype advise`, `review`, `apply`, `dismiss`, `undo`, `benchmark`) and surface Health recommendations in `voxtype configure` and graphical settings.
+- Add language-first hardware-matched model recommendations (`voxtype info recommend --language <lang>`, `voxtype setup first-run --language <lang>`).
+- Add Guided Voice Calibration (`voxtype setup calibrate`) to benchmark installed local models on your own microphone and voice.
+- Add `[cohere] transcript_mode` (`"clean"` or `"verbatim"`) for Cohere 2.0 disfluency control.
+- Add KDE Wayland `kwin-type` typing driver support, validated `output.driver_order` configuration, and `voxtype doctor` KDE Wayland diagnostics.
+- Add unified `[vocabulary]` (`terms`, `terms_file`, `VOXTYPE_VOCABULARY`) feeding all engines and profiles.
 - Add opt-in clipboard-free Linux `uinput`, `fcitx5`, and XDG Desktop Portal (`RemoteDesktop`) typing drivers, plus per-app auto-submit rules and non-ASCII paste fallback when keyboard typing fails.
 - Add `voxtype learn` to grow `[text] replacements` from edited dictations, `text.strip_model_punctuation`, and `[text]` processing on Parakeet streaming output.
 - Pace streaming revision backspaces with `type_delay_ms`, commit sliding-window streaming sentences on pause, and skip `max_duration` timeout for streaming sessions.

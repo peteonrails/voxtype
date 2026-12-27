@@ -4,11 +4,10 @@ Complete reference for all configuration options in Voxtype.
 
 ## Engine/model selection transactions
 
-For a new GGUF-capable Parakeet selection the default is
-`parakeet-ultra-Q8_0.gguf`. F16 and Q4_K_M are separate precision choices of the
-same Ultra checkpoint. This default is feature-aware: an ONNX-only build still
-uses `parakeet-tdt-0.6b-v3`, never a GGUF filename. Loaded explicit model paths,
-legacy provider settings and a working prior selection are not migrated.
+For a new Parakeet selection the default is `parakeet-ultra-Q8_0.gguf` (with
+`F16` and `Q4_K_M` as separate precision choices of the same Ultra checkpoint).
+Loaded explicit model paths and a working prior selection are preserved until
+you explicitly change or migrate them.
 
 ```toml
 engine = "parakeet"
@@ -24,19 +23,18 @@ An explicit `streaming = true` request is not silently downgraded: retain a
 supported streaming checkpoint, or deliberately disable streaming before selecting
 GGUF. The incompatible selection is refused before config persistence.
 
-Parakeet and Cohere each have separate GGUF and legacy ONNX backends. An engine
-being compiled does not imply support for both formats. `config set engine`
-preserves an installed compatible explicit model. When a retained model needs an
-unavailable backend, an intentional engine selection can choose an installed
-compatible catalog model in the same atomic save. With no compatible weights it
-fails without changing the config and prints an explicit download command.
-Explicit `config set parakeet.model` / `cohere.model` choices are never silently
-substituted. Existing configs are not migrated when loaded.
+`config set engine` preserves an installed compatible explicit model, or picks an
+installed compatible catalog model in the same atomic save. With no compatible
+weights it fails without changing the config and prints an explicit download
+command. Explicit `config set parakeet.model` / `cohere.model` choices are never
+silently substituted. Existing 1.x ONNX or deprecated Whisper quantization
+configs are never silently migrated on load; use `voxtype setup migrate` for
+guided migration.
 
-Use `voxtype config validate-selection` to check the selected backend, weights
-and worker without loading a model or recording audio. Settings restart actions
-also check the final selection and refuse when the daemon reports a busy state.
-Downloads require a separate explicit command or interactive consent.
+Use `voxtype config validate-selection` to check the selected backend and weights
+without loading a model or recording audio. Settings restart actions also check
+the final selection and refuse when the daemon reports a busy state. Downloads
+require a separate explicit command or interactive consent.
 
 ## Tray language changes
 
@@ -145,19 +143,17 @@ config written for a newer voxtype still loads on an older one.
 Selects which speech-to-text engine to use for transcription.
 
 **Values:**
-- `whisper` - OpenAI Whisper via whisper.cpp (default, recommended)
-- `parakeet` - NVIDIA Parakeet via transcribe.cpp/GGUF or legacy ONNX Runtime
-- `moonshine` - Moonshine encoder-decoder transformer via ONNX Runtime (experimental, requires special binary)
-- `sensevoice` - Alibaba SenseVoice CTC via ONNX Runtime (CJK + English)
-- `paraformer` - FunASR Paraformer CTC via ONNX Runtime (Chinese + English)
-- `dolphin` - Dictation-optimized CTC via ONNX Runtime (Chinese + English)
-- `omnilingual` - FunASR Omnilingual CTC via ONNX Runtime (50+ languages)
-- `cohere` - Cohere Transcribe via transcribe.cpp/GGUF or legacy ONNX Runtime (14 languages)
+- `whisper` - OpenAI Whisper via `voxasr` (`F16` / `Q8_0` checkpoints, default)
+- `parakeet` - NVIDIA Parakeet (TDT, Ultra, and Nemotron streaming) via `voxasr` GGUF
+- `cohere` - Cohere Transcribe v1/v2 (14 languages, Clean Verbatim support) via `voxasr` GGUF
+- `gguf` - Unified native GGUF runner (Canary-1B-v2, Qwen3-ASR, Voxtral Mini, Kyutai STT, GigaAM v3/v4, Moonshine, SenseVoice, Paraformer, Dolphin, Omnilingual)
+- `voxtype-cloud` - Voxtype Cloud hosted transcription (`voxtype cloud trial`)
 - `deepgram` - Deepgram cloud transcription: realtime WebSocket streaming or pre-recorded HTTPS (built in)
 - `soniox` - Soniox WebSocket/REST cloud transcription (built in)
 - `xai` - xAI Grok speech-to-text in the cloud, with your own xAI API key (see [`[xai]`](#xai))
 - `assemblyai` - AssemblyAI's Dictation API in the cloud, with your own AssemblyAI API key (see [`[assemblyai]`](#assemblyai))
 - `elevenlabs` - ElevenLabs Scribe in the cloud: realtime WebSocket streaming, live partials, or a finished recording, with your own ElevenLabs API key (see [`[elevenlabs]`](#elevenlabs))
+- `moonshine`, `sensevoice`, `paraformer`, `dolphin`, `omnilingual` - Retired 1.x ONNX engine names kept for backward-compatible config parsing and guided migration via `voxtype setup migrate`
 
 **Example:**
 ```toml
@@ -177,16 +173,14 @@ settings), use:
 ```bash
 voxtype config set engine whisper
 voxtype config set engine parakeet
+voxtype config set engine cohere
 voxtype config set engine gguf
 ```
 
-This is non-interactive equivalent of the `voxtype configure` TUI's engine
-picker. It validates that the requested engine is compiled into your binary
-(rebuild with `cargo build --features <engine>` or install a matching
-prebuilt variant if it isn't), updates `~/.config/voxtype/config.toml`
-atomically, and prints the restart hint. The daemon does not hot-reload
-config changes; restart it with `systemctl --user restart voxtype` for the
-new engine to take effect.
+This is the non-interactive equivalent of the `voxtype configure` TUI's engine
+picker. It validates the selection, updates `~/.config/voxtype/config.toml`
+atomically, and prints the restart hint. Restart the daemon with
+`systemctl --user restart voxtype` for the new engine to take effect.
 
 **Notes:**
 - First selection through `config set engine`, the TUI, or a schema-backed settings client seeds the default GGUF model when no model was saved. The top-level default engine remains Whisper.
@@ -237,8 +231,9 @@ A source never falls back to the other one:
 
 **Type:** String
 **Values:** an engine that runs on this machine: `whisper`, `parakeet`,
-`moonshine`, `sensevoice`, `paraformer`, `dolphin`, `omnilingual`, `cohere`,
-`gguf`, `openvino`
+`cohere`, `gguf` (retired 1.x names `moonshine`, `sensevoice`, `paraformer`,
+`dolphin`, `omnilingual`, `openvino` are detected for migration via
+`voxtype setup migrate`)
 **Default:** the `engine` key when that engine is local
 
 ### cloud_engine
@@ -2188,62 +2183,41 @@ See [PARAKEET.md](PARAKEET.md) for detailed setup instructions.
 ### model
 
 **Type:** String
-**Default:** `"parakeet-tdt-0.6b-v3-Q8_0.gguf"` when built with `parakeet-gguf` (including `gpu-vulkan`); otherwise `"parakeet-tdt-0.6b-v3"`.
+**Default:** `"parakeet-tdt-0.6b-v3-Q8_0.gguf"`
 **Required:** No
 
-The Parakeet model to use. Can be a model name (looked up in `~/.local/share/voxtype/models/`) or an absolute path to a model directory. A name or path ending in `.gguf` is a transcribe.cpp GGUF file instead of an ONNX model directory, and runs through transcribe.cpp (see [gguf_backend](#gguf_backend)).
+The Parakeet GGUF model to use (looked up in `~/.local/share/voxtype/models/` or given as an absolute `.gguf` path). In Voxtype 2.0, Parakeet runs natively in-process via `voxasr` on GGUF weights (no ONNX Runtime or separate worker process).
 
 **Example:**
 ```toml
 [parakeet]
-model = "parakeet-tdt-0.6b-v3"
+model = "parakeet-ultra-Q8_0.gguf"
 ```
 
-**Using absolute path:**
-```toml
-[parakeet]
-model = "/opt/models/parakeet-tdt-0.6b-v3"
-```
-
-Setup downloads two GGUF files, `parakeet-tdt-0.6b-v3-F16.gguf` (1.26 GB) and `parakeet-tdt-0.6b-v3-Q8_0.gguf` (0.74 GB), through `voxtype setup model` or `voxtype setup --download --model <name>`, and verifies them against the publisher's SHA-256.
+Setup downloads GGUF checkpoints such as `parakeet-ultra-Q8_0.gguf`, `parakeet-tdt-0.6b-v3-Q8_0.gguf` (0.74 GB), and `parakeet-tdt-0.6b-v3-F16.gguf` (1.26 GB) through `voxtype setup model` or `voxtype setup --download --model <name>`, verifying them against the publisher's SHA-256.
 
 **GGUF on a Vulkan GPU:**
 ```toml
 [parakeet]
-model = "parakeet-tdt-0.6b-v3-F16.gguf"
+model = "parakeet-ultra-Q8_0.gguf"
 gguf_backend = "vulkan"
 ```
 
 ### model_type
 
 **Type:** String
-**Default:** Auto-detected from model files
+**Default:** Auto-detected from model files (legacy 1.x ONNX compatibility key)
 **Required:** No
 
-The model architecture type. Usually auto-detected based on files present in the model directory.
-
-**Values:**
-- `tdt` - Token-Duration-Transducer (recommended, proper punctuation)
-- `ctc` - Connectionist Temporal Classification (faster, character-level)
-
-**Example:**
-```toml
-[parakeet]
-model = "parakeet-tdt-0.6b-v3"
-model_type = "tdt"
-```
+Retained only for backward-compatible parsing of 1.x configs (`"tdt"` or `"ctc"`). Native 2.0 GGUF models determine their architecture from GGUF metadata. If your config still references a 1.x Parakeet ONNX model, run `voxtype setup migrate`.
 
 ### threads
 
 **Type:** Integer (optional)
-**Default:** unset (4 threads)
+**Default:** unset (library default)
 **Required:** No
 
-Number of CPU threads for ONNX Runtime intra-op parallelism. Applies to the batch and streaming pipelines, and to the CPU part of a GPU run.
-
-Parakeet's wait after you stop talking grows with the length of the dictation, so this matters most for long recordings on the CPU. On a 12-core Ryzen AI 9 HX 370, 12 threads took a 3-minute dictation from 11.7 s to 8.6 s, and more threads than physical cores were slower again. Leave it unset on battery-sensitive laptops, or set it to your physical core count for the shortest wait.
-
-With a GGUF model, this is transcribe.cpp's CPU thread count instead, and unset leaves the library's default.
+Number of CPU threads for `voxasr` inference. Leave unset for automatic detection or set it to your physical core count for lower latency on CPU-only runs.
 
 **Example:**
 ```toml
@@ -2376,90 +2350,20 @@ on_demand_loading = false  # Keep model loaded for fast response
 
 ---
 
-## [moonshine]
+## [moonshine] (Legacy 1.x Section)
 
-Configuration for the Moonshine speech-to-text engine. This section is only used when `engine = "moonshine"`.
+In Voxtype 2.0, Moonshine runs natively in-process via `voxasr` as a GGUF checkpoint under `engine = "gguf"` (`[gguf] model = "moonshine-base-Q8_0.gguf"`, `architecture = "moonshine"`). See [MOONSHINE.md](MOONSHINE.md).
 
-> **Note:** Moonshine support is experimental. See [MOONSHINE.md](MOONSHINE.md) for detailed setup instructions.
-
-### model
-
-**Type:** String
-**Default:** `"base"`
-**Required:** No
-
-The Moonshine model to use. Can be a model name (looked up in `~/.local/share/voxtype/models/moonshine-{name}/`) or an absolute path to a model directory.
-
-**Available models:**
-
-| Model | Parameters | Size | Description |
-|-------|-----------|------|-------------|
-| `tiny` | 27M | 100MB | Fastest, English |
-| `base` | 61M | 237MB | Better accuracy, English |
-| `base-ja` | 61M | 237MB | Multilingual (Japanese) |
-| `base-zh` | 61M | 237MB | Multilingual (Mandarin) |
-| `tiny-ko` | 27M | 100MB | Multilingual (Korean) |
-| `tiny-ar` | 27M | 100MB | Multilingual (Arabic) |
-
-**Example:**
-```toml
-[moonshine]
-model = "base"
-```
-
-**Using absolute path:**
-```toml
-[moonshine]
-model = "/opt/models/moonshine-base"
-```
-
-### quantized
-
-**Type:** Boolean
-**Default:** `true`
-**Required:** No
-
-Use quantized model files if available. Quantized models are smaller and faster. Falls back to full precision if quantized files are not found.
-
-**Example:**
-```toml
-[moonshine]
-model = "base"
-quantized = true
-```
-
-### on_demand_loading
-
-**Type:** Boolean
-**Default:** `false`
-**Required:** No
-
-Same behavior as `[whisper].on_demand_loading`. When `true`, loads the model only when recording starts and unloads after transcription.
-
-**Example:**
-```toml
-[moonshine]
-model = "base"
-on_demand_loading = true  # Free memory when not transcribing
-```
-
-### Configuration Summary
-
-| Option | CLI Flag | Environment Variable | Default | Description |
-|--------|----------|---------------------|---------|-------------|
-| `model` | `--model` | `VOXTYPE_MODEL` | `"base"` | Moonshine model name or path |
-| `quantized` | - | - | `true` | Use quantized model files when available |
-| `on_demand_loading` | - | - | `false` | Load model only when recording starts |
-
-### Complete Example
+The `[moonshine]` table is retained so 1.x `config.toml` files deserialize cleanly and `voxtype setup migrate` can offer one-step conversion to `[gguf]`:
 
 ```toml
-engine = "moonshine"
+# Recommended 2.0 configuration (migrated automatically by `voxtype setup migrate`):
+engine = "gguf"
 
-[moonshine]
-model = "base"
-quantized = true
-on_demand_loading = false  # Keep model loaded for fast response
+[gguf]
+model = "moonshine-base-Q8_0.gguf"
+architecture = "moonshine"
+language = "en"
 ```
 
 ---
@@ -2473,21 +2377,21 @@ Cohere Transcribe is an encoder-decoder ASR model from Cohere Labs. It currently
 ### model
 
 **Type:** String
-**Default:** `"cohere-transcribe-03-2026-Q4_K_M.gguf"` when built with `cohere-gguf`; otherwise `"cohere-transcribe-q4f16"`.
+**Default:** `"cohere-transcribe-03-2026-Q4_K_M.gguf"`
 **Required:** No
 
-The Cohere model to use. ONNX models use a model name (looked up in `~/.local/share/voxtype/models/<name>/`) or a directory path. GGUF models use a `.gguf` file path, including `cohere-transcribe-03-2026-Q4_K_M.gguf`.
+The Cohere GGUF model to use (looked up in `~/.local/share/voxtype/models/` or given as an absolute `.gguf` path). In Voxtype 2.0, Cohere runs natively in-process via `voxasr` on GGUF weights (no ONNX Runtime or separate worker process).
 
 **Available models:**
 
 | Model | Quantization | Size | Notes |
 |-------|--------------|------|-------|
-| `cohere-transcribe-q4f16` | int4 weights, FP16 KV | ~1.5 GB | Recommended; smallest download, fastest CPU |
-| `cohere-transcribe-q4` | int4 weights, FP32 KV | ~2.0 GB | Same accuracy as q4f16, larger memory |
-| `cohere-transcribe-03-2026-Q4_K_M.gguf` | Q4_K_M GGUF | 1.56 GB | Native `voxasr` GGUF, fast CPU and Vulkan GPU |
+| `cohere-transcribe-03-2026-Q4_K_M.gguf` | Q4_K_M GGUF | 1.56 GB | Native `voxasr` GGUF, fast CPU and Vulkan GPU (default) |
 | `cohere-transcribe-03-2026-Q8_0.gguf` | Q8_0 GGUF | 2.41 GB | Native `voxasr` GGUF reference quantization |
+| `cohere-transcribe-2.0-Q8_0.gguf` | Q8_0 GGUF | — | Cohere 2.0 with `transcript_mode` (`"clean"` / `"verbatim"`) |
+| `cohere-transcribe-2.0-nano-Q8_0.gguf` | Q8_0 GGUF | — | Compact Cohere 2.0 Nano checkpoint |
 
-Download Cohere GGUF models via `voxtype setup model` (interactive), or pass the exact name to `voxtype setup --download --model <name>`. Setup verifies GGUF downloads against the published SHA-256 before installing them.
+Download Cohere GGUF models via `voxtype setup model` (interactive), or pass the exact name to `voxtype setup --download --model <name>`. Setup verifies GGUF downloads against the published SHA-256 before installing them. If your config still references a 1.x ONNX model (`cohere-transcribe-q4f16`, `q4`, `int8`, `fp16`), run `voxtype setup migrate`.
 
 **Hardware acceleration:** Voxtype 2.0 runs Cohere Transcribe in-process via `voxasr` with automatic `dlopen` Vulkan GPU acceleration across AMD, NVIDIA, and Intel, plus runtime-dispatched AVX-512, AVX2, and ARM64 NEON/DotProd/I8MM kernels on CPU. No ONNX Runtime or CUDA companion libraries are needed.
 
@@ -2496,6 +2400,26 @@ Download Cohere GGUF models via `voxtype setup model` (interactive), or pass the
 [cohere]
 model = "cohere-transcribe-03-2026-Q4_K_M.gguf"
 ```
+
+### transcript_mode
+
+**Type:** String (`"verbatim"` or `"clean"`)
+**Default:** `"verbatim"`
+**Required:** No
+
+Selects Cohere Transcribe 2.0 transcript formatting (`cohere-transcribe-2.0-*` checkpoints):
+
+- `"verbatim"` — preserves exact spoken phrasing, including filler words
+- `"clean"` — removes disfluencies and filler words while keeping punctuation and formatting
+
+**Example:**
+```toml
+[cohere]
+model = "cohere-transcribe-2.0-Q8_0.gguf"
+transcript_mode = "clean"
+```
+
+Also configurable via `voxtype config set cohere.transcript_mode clean`, `VOXTYPE_COHERE_TRANSCRIPT_MODE=clean`, `--cohere-transcript-mode clean`, and the **Engine** section in `voxtype configure`.
 
 ### language
 
@@ -2532,10 +2456,10 @@ boundary_search_secs = 2.5
 ### threads
 
 **Type:** Integer (optional)
-**Default:** unset (uses `min(num_cpus, 4)`)
+**Default:** unset (automatic)
 **Required:** No
 
-Number of CPU threads for ONNX Runtime intra-op parallelism. Leave unset on most machines.
+Number of CPU threads for `voxasr` inference. Leave unset on most machines.
 
 **Example:**
 ```toml
@@ -2549,7 +2473,7 @@ threads = 8
 **Default:** `false`
 **Required:** No
 
-Same behavior as `[whisper].on_demand_loading`. When `true`, loads the model only when recording starts and unloads after transcription. Useful when working on a laptop where 3 GB of RAM dedicated to the daemon is too costly.
+Same behavior as `[whisper].on_demand_loading`. When `true`, loads the model only when recording starts and unloads after transcription. Useful when working on a laptop where keeping the model resident in RAM/VRAM is too costly.
 
 **Example:**
 ```toml
@@ -2561,10 +2485,11 @@ on_demand_loading = true
 
 | Option | CLI Flag | Environment Variable | Default | Description |
 |--------|----------|---------------------|---------|-------------|
-| `model` | `--model` | `VOXTYPE_MODEL` | GGUF Q4_K_M when enabled; otherwise `"cohere-transcribe-q4f16"` | Cohere model name or path |
-| `language` | `--language` | `VOXTYPE_LANGUAGE` | `"en"` | One of the 14 supported language codes |
-| `threads` | - | - | auto | ONNX intra-op thread count |
-| `gguf_backend` | - | - | `"auto"` | transcribe.cpp backend for GGUF models |
+| `model` | `--model` | `VOXTYPE_MODEL` | `"cohere-transcribe-03-2026-Q4_K_M.gguf"` | Cohere GGUF model name or path |
+| `language` | `--language` | `VOXTYPE_LANGUAGE` | `"en"` | One of the 14 supported language codes (or `auto` on 2.0) |
+| `transcript_mode` | `--cohere-transcript-mode` | `VOXTYPE_COHERE_TRANSCRIPT_MODE` | `"verbatim"` | `"verbatim"` or `"clean"` (Cohere 2.0) |
+| `threads` | - | - | auto | `voxasr` CPU thread count |
+| `gguf_backend` | - | - | `"auto"` | Compute backend (`auto`, `cpu`, `vulkan`, `hexagon`) |
 | `max_chunk_secs` | - | - | `35` | Maximum seconds per Cohere inference |
 | `boundary_search_secs` | - | - | `2.5` | Quiet-boundary search radius in seconds |
 | `on_demand_loading` | - | - | `false` | Load model only when recording starts |
@@ -2575,8 +2500,9 @@ on_demand_loading = true
 engine = "cohere"
 
 [cohere]
-model = "cohere-transcribe-q4f16"
+model = "cohere-transcribe-2.0-Q8_0.gguf"
 language = "en"
+transcript_mode = "clean"
 on_demand_loading = false
 ```
 
@@ -3199,9 +3125,11 @@ so a meeting counts close to its spoken time. Timestamps are unchanged.
 
 ---
 
-## [openvino]
+## [openvino] (Optional Source-Only / Deferred in 2.0)
 
-Configuration for the OpenVINO Whisper speech-to-text engine. This section is only used when `engine = "openvino"`. The x86_64 ONNX release binaries include the feature, and source builds can enable it with `--features openvino-whisper`. OpenVINO is loaded at runtime only when this engine is selected, so a missing runtime does not affect other engines.
+> **Note:** Prebuilt Voxtype 2.0 binaries do not include OpenVINO; Intel NPU / OpenVINO support is deferred past 2.0. If your 1.x `config.toml` specifies `engine = "openvino"`, `voxtype setup migrate` detects it and offers deterministic migration to Whisper GGML (`F16`/`Q8_0`). Source builds may still opt in with `--features openvino-whisper`.
+
+Configuration for the optional OpenVINO Whisper speech-to-text engine (`--features openvino-whisper`). OpenVINO is loaded at runtime only when this engine is selected, so a missing runtime does not affect other engines.
 
 | Option | Type | Default | Description |
 |--------|------|---------|-------------|
@@ -3692,6 +3620,7 @@ Custom order of output drivers to try when `mode = "type"`. Each driver is tried
 - `portal` - persistent XDG RemoteDesktop portal session (e.g. KDE Plasma 6, GNOME, wlroots). Like `eitype` it needs no uinput or `input` group, but it holds ONE portal session for the life of the daemon instead of re-registering per call, so it avoids the eitype tray flicker and per-call latency during streaming dictation on KDE. Layout-independent: it sends Unicode keysyms directly and ignores the `*_xkb_layout`/`*_xkb_variant` hints. First use shows a one-time consent dialog; the grant persists via a restore token cached under `$XDG_CACHE_HOME/voxtype/`. Never in the default chain: name it in `driver_order` to use it.
 - `dotool` - uinput-based typing (supports keyboard layouts, works on X11/Wayland/TTY). For streaming backends (Parakeet, Soniox), run `dotoold` to make this **much** faster when no per-call layout or variant hint is needed — see [Streaming performance: dotoold fast path](#streaming-performance-dotoold-fast-path) below.
 - `xdotool` - X11 typing through the XTEST extension, no daemon needed. Needs an X display (`DISPLAY` set). Under Wayland it only reaches X11 (XWayland) windows, so pick it for an X11 session or an X11-only app. Never in the default chain: name it in `driver_order` to use it.
+- `kwin-type` - KDE Plasma on Wayland (KWin >= 6.8), using the native `kwin-type` tool without uinput or `input` group access. Never in the default chain: name it in `driver_order` (e.g. `driver_order = ["kwin-type", "eitype", "clipboard"]`). `voxtype doctor` checks `kwin-type` readiness automatically on KDE Plasma Wayland.
 - `kwtype` - KDE Plasma on Wayland, through KWin's Fake Input protocol. Needs [kwtype](https://github.com/Sporif/KWtype) installed with the `kwtype.desktop` file its install ships, since KWin only grants Fake Input to programs that desktop file names. Types characters mapped in any of your configured XKB layouts (for characters absent from all configured layouts, kwtype falls back to `Ctrl+Shift+U` hex input, which only works in apps/input methods that support it; use `clipboard` or `mode = "paste"` for arbitrary Unicode). No daemon or uinput access needed. Reports itself unavailable outside a Plasma Wayland session, so the next driver in the order runs. Never in the default chain: name it in `driver_order` to use it.
 - `ydotool` - uinput-based typing (requires `ydotoold` daemon, X11/Wayland/TTY). Fast spawn, but **does not support keyboard layouts** — sends raw US keycodes. Wrong output on non-US layouts (e.g. Hungarian Z/Y swap).
 - `clipboard` - Wayland clipboard via wl-copy
@@ -3702,7 +3631,7 @@ Custom order of output drivers to try when `mode = "type"`. Each driver is tried
 **Default behavior (no driver_order set):**
 The default chain is: wtype → eitype → dotool → ydotool → clipboard → xclip
 
-New drivers such as `xdotool` and `kwtype` are opt-in and are never added to the default chain, so upgrading never changes which driver types your text.
+New drivers such as `xdotool`, `kwin-type`, and `kwtype` are opt-in and are never added to the default chain, so upgrading never changes which driver types your text.
 
 **Examples:**
 
@@ -3724,6 +3653,9 @@ driver_order = ["xdotool", "xclip"]
 
 # GNOME/KDE Wayland (prefer eitype, wtype doesn't work)
 driver_order = ["eitype", "dotool", "clipboard"]
+
+# KDE Plasma Wayland (KWin >= 6.8): kwin-type, then eitype, then the clipboard
+driver_order = ["kwin-type", "eitype", "clipboard"]
 
 # KDE Plasma Wayland: kwtype, then dotool, then the clipboard
 driver_order = ["kwtype", "dotool", "clipboard"]

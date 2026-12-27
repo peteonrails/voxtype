@@ -89,7 +89,7 @@ Run `voxtype setup model` and pick a Parakeet GGUF model, or download one direct
 voxtype setup --download --model parakeet-tdt-0.6b-v3-F16.gguf --activate
 ```
 
-`parakeet-tdt-0.6b-v3-Q8_0.gguf` is a smaller download (0.74 GB against 1.26 GB) with the same accuracy and speed in the tests below. Setup verifies both against their published SHA-256 checksums. Other GGUF quantizations work by absolute path.
+`parakeet-tdt-0.6b-v3-Q8_0.gguf` is a smaller download (0.74 GB against 1.26 GB) with the same accuracy and speed, and `parakeet-ultra-Q8_0.gguf` provides Voxtype 2.0's recommended English/European Parakeet Ultra checkpoint. Setup verifies downloads against their published SHA-256 checksums. Other GGUF quantizations work by absolute path.
 
 Seconds to transcribe after the model is loaded, on a Ryzen AI 9 HX 370 with a Radeon 890M iGPU:
 
@@ -100,7 +100,7 @@ Seconds to transcribe after the model is loaded, on a Ryzen AI 9 HX 370 with a R
 | 1 min | 0.95 | 0.91 | 3.83 | 2.81 |
 | 3 min | 3.43 | 3.42 | 12.3 | 9.30 |
 
-Word error rate on LibriSpeech test-clean was the same for all three: 1.7% on the 1-minute clip and 0.8% on the 3-minute clip. In this test transcribe.cpp on its CPU backend was slower than ONNX (13.5 s for the 3-minute clip at 12 threads). New Parakeet selections default to the GGUF model in every build, because ONNX Runtime support is removed in voxtype 2.0. Until then, ONNX builds can still select an ONNX model explicitly, for example `voxtype config set parakeet.model parakeet-tdt-0.6b-v3`.
+Upgrading from a 1.x Parakeet ONNX model (`parakeet-tdt-0.6b-v3`, `parakeet-tdt-0.6b-v2`, `parakeet-unified-en-0.6b`, or `parakeet-ctc-0.6b`)? Run `voxtype setup migrate` to download and switch to the 2.0 GGUF equivalent (`parakeet-ultra-Q8_0.gguf` or `parakeet-tdt-0.6b-v3-Q8_0.gguf`) without deleting existing model files on disk until you run `voxtype setup migrate --cleanup`.
 
 ## Known Limitations
 
@@ -137,41 +137,25 @@ Or simply remove the `engine` line (Whisper is the default).
 
 ## Troubleshooting
 
-### "Parakeet engine requested but voxtype was not compiled with --features parakeet"
+### 1.x ONNX model configured after upgrading to Voxtype 2.0
 
-You're using a standard voxtype binary without Parakeet support. Download an `onnx-*` binary from the releases page.
+Voxtype 2.0 removed ONNX Runtime and runs Parakeet in-process on `.gguf` checkpoints via `voxasr`. If your config still references an ONNX model such as `parakeet-tdt-0.6b-v3` or `parakeet-tdt-0.6b-v2-int8`, run:
 
-### "Parakeet engine selected but [parakeet] config section is missing"
-
-Add the `[parakeet]` section to your config:
-
-```toml
-[parakeet]
-model = "parakeet-tdt-0.6b-v3"
+```bash
+voxtype setup migrate
 ```
+
+This maps your 1.x model to `parakeet-ultra-Q8_0.gguf` (or `parakeet-tdt-0.6b-v3-Q8_0.gguf`), downloads and verifies it, and updates `config.toml` while keeping your old model directory intact until you explicitly run `voxtype setup migrate --cleanup`.
 
 ### Model not found
 
-Ensure the model is in the correct location:
+Ensure the `.gguf` file is in your models directory:
 
 ```bash
-ls ~/.local/share/voxtype/models/parakeet-tdt-0.6b-v3/
-# Should show: encoder-model.onnx, encoder-model.onnx.data, decoder_joint-model.onnx, vocab.txt, config.json
+ls ~/.local/share/voxtype/models/*.gguf
 ```
 
-### SIGILL crash on older CPUs
-
-Parakeet binaries include ONNX Runtime, which contains AVX-512 optimized code paths. ONNX Runtime performs CPU feature detection at runtime and should only execute instructions your CPU supports.
-
-If you experience a SIGILL (illegal instruction) crash, this is likely a bug in ONNX Runtime's CPU detection rather than a fundamental incompatibility. As a workaround, switch to a Whisper binary:
-
-- `voxtype-*-avx2` - Works on Intel Haswell+ and AMD Zen+
-- `voxtype-*-vulkan` - GPU acceleration for AMD/Intel GPUs
-
-Please report the issue at https://github.com/peteonrails/voxtype/issues with:
-- Your CPU model (`cat /proc/cpuinfo | grep "model name" | head -1`)
-- Which Parakeet binary you were using
-- The full error output
+You can also run `voxtype setup model` or `voxtype info models` to inspect installed and downloadable models.
 
 ## Feedback
 
@@ -179,7 +163,6 @@ Please report issues at:
 https://github.com/peteonrails/voxtype/issues
 
 Include:
-- Your CPU model
-- Which binary you're using (avx2/avx512/cuda)
-- The Parakeet model version
+- Your CPU/GPU info (`voxtype info accel`)
+- The Parakeet `.gguf` model version
 - Sample audio if possible (for accuracy issues)

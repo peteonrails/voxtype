@@ -1,3 +1,16 @@
+voxtype (2.0.0-1) unstable; urgency=medium
+
+  * Unified single-binary 2.0 release backed by voxasr (native GGUF engines,
+    runtime CPU SIMD dispatch, and dlopen Vulkan GPU acceleration).
+  * Remove 1.x multi-variant binaries, ONNX Runtime companion libraries, and
+    the separate voxtype-gguf-worker process.
+  * Add 1.x-to-2.0 migration and cleanup (`voxtype setup migrate`),
+    Configuration Advisor (`voxtype advise`), Guided Voice Calibration
+    (`voxtype setup calibrate`), Cohere Clean Verbatim, `kwin-type` output
+    support, and unified `[vocabulary]`.
+
+ -- Peter Jackson <pete@peteonrails.com>  Sun, 27 Dec 2026 12:00:00 -0500
+
 voxtype (1.4.1-1) unstable; urgency=medium
 
   * Bugfix and polish release: idle power fixes, double-tap hotkey latch,

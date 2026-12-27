@@ -17,12 +17,11 @@ voxtype config set parakeet.model parakeet-ultra-Q8_0.gguf
 voxtype config set engine parakeet
 ```
 
-F16 and Q4_K_M use the corresponding exact filenames. GGUF support and its matching
-worker are required; ONNX-only builds retain their supported ONNX default.
-Saving settings never downloads weights. Ultra recognizes the same 25 European
-languages as v3 automatically; it does not expose a language hint, translation or
-streaming control. The tray therefore correctly shows its language as automatic
-and read-only. Upstream inference-pipeline features are not implied by the weights.
+F16 and Q4_K_M use the corresponding exact filenames. Saving settings never
+downloads weights. Ultra recognizes the same 25 European languages as v3
+automatically; it does not expose a language hint, translation or streaming
+control. The tray therefore correctly shows its language as automatic and
+read-only. Upstream inference-pipeline features are not implied by the weights.
 
 Ultra downloads come from Voxtype's model mirror at `models.voxtype.io`, like
 every other model, with pinned size and SHA-256 checks. See
@@ -31,11 +30,12 @@ attribution and CC-BY-4.0 terms.
 
 ## Handy GGUF model families
 
-The `gguf` engine exposes five cleared, checksum-pinned Q8 checkpoints through
-the same isolated transcribe.cpp worker used by Cohere and Parakeet GGUF:
-Qwen3 ASR 0.6B and 1.7B, Moonshine Streaming Small, GigaAM v3, and Nemotron
-3.5 ASR. Use `voxtype setup model` or an engine/model picker to download and
-select one; selection writes its architecture and compatible language hint
+The `gguf` engine exposes cleared, checksum-pinned Q8 checkpoints in-process
+through `voxasr` inside the unified 2.0 binary (Qwen3 ASR 0.6B and 1.7B,
+Moonshine Streaming Small, GigaAM v3, and Nemotron 3.5 ASR, alongside native
+GGUF checkpoints for Moonshine, SenseVoice, Paraformer, Dolphin, and
+Omnilingual). Use `voxtype setup model` or an engine/model picker to download
+and select one; selection writes its architecture and compatible language hint
 together with the model name.
 
 These checkpoints currently run after recording stops. Native streaming is not
@@ -72,61 +72,49 @@ How it works:
 
 **Privacy**: calibration is strictly local-only (cloud engines are never called and audio is never uploaded). Uninstalled models are never downloaded automatically. Temporary WAV recordings live in a private ephemeral directory (`0700`) and are deleted automatically when calibration finishes, fails, is skipped, or is interrupted, unless you explicitly pass `--keep-recordings`.
 
-## Model upgrade offers
+## Language and hardware recommendations
 
-When a better replacement exists for the model you use, voxtype offers it in the
-tray menu, the Settings Engine section and the Waybar tooltip ("Model update
-available"). Nothing changes until you accept. There are two kinds of offer:
+Use language-first hardware-matched recommendations to pick the right 2.0 GGUF or Whisper model for your machine:
 
-| Current model | Offer |
+```sh
+voxtype info recommend --language en        # inspect recommendation for English
+voxtype info recommend --language fr --json # machine-readable output
+voxtype setup first-run --language de --download
+```
+
+`voxtype info recommend` probes usable accelerators (Vulkan GPUs, Apple Metal, Snapdragon X Hexagon NPU, and CPU SIMD) and ranks the best primary model and fallback for your chosen language. Graphical first-run onboarding and `voxtype configure` use the same language-first flow.
+
+## Model upgrade offers and 1.x migration
+
+Voxtype 2.0 runs all local models in-process as native GGUF or Whisper (`F16`/`Q8_0`) weights inside one unified binary. Support for ONNX Runtime engines (`parakeet`, `cohere` ONNX, `moonshine`, `sensevoice`, `paraformer`, `dolphin`, `omnilingual`) and deprecated Whisper quantizations (`Q4_0`, `Q4_1`, `Q5_0`, `Q5_1`, `Q6_K`) was removed in 2.0.
+
+When a 1.x config, `[dictation] local_engine`, `[profiles.*]`, local `models_dir`, or leftover 1.x multi-binary/shim/systemd artifact is detected, Voxtype surfaces it at startup, in `voxtype doctor`, in `voxtype setup migrate`, in the tray menu, and in Settings. **Nothing changes and no existing model files on disk are ever deleted automatically** until you confirm:
+
+| 1.x Source | 2.0 Target |
 |---|---|
-| `parakeet-tdt-0.6b-v3`, `parakeet-tdt-0.6b-v3-int8` (ONNX) | Parakeet Ultra (recommended), or the same model as `parakeet-tdt-0.6b-v3-Q8_0.gguf` |
-| `parakeet-tdt-0.6b-v3-*.gguf` | Parakeet Ultra |
-| `parakeet-tdt-0.6b-v2`, `parakeet-tdt-0.6b-v2-int8` (ONNX) | Parakeet Ultra |
-| `cohere-transcribe-q4f16`, `-q4`, `-int8` (ONNX) | `cohere-transcribe-03-2026-Q4_K_M.gguf` |
-| `cohere-transcribe-fp16` (ONNX) | `cohere-transcribe-03-2026-Q8_0.gguf` |
-
-A format update redownloads the model you already use in the GGUF format, for
-better performance. Parakeet Ultra is a different model that covers the same 25
-European languages as Parakeet v3. Streaming setups (`[parakeet] streaming = true`
-or `parakeet-unified-en-0.6b`) get no offer, because GGUF models do not stream
-yet. Offers only appear when this build includes the GGUF runtime for the engine.
+| `parakeet` ONNX (`v3`, `v2`, `unified-en`, `ctc`) | `parakeet-ultra-Q8_0.gguf` / `parakeet-tdt-0.6b-v3-Q8_0.gguf` |
+| `cohere` ONNX (`q4f16`, `q4`, `int8`, `fp16`) | `cohere-transcribe-03-2026-Q4_K_M.gguf` / `Q8_0.gguf` / `2.0-Q8_0.gguf` |
+| `moonshine` ONNX (`tiny`, `base`, `base-ja`, `base-zh`, `tiny-ko`, `tiny-ar`) | `gguf` (`moonshine-*-Q8_0.gguf`, `qwen3-asr-0.6b-Q4_K_M.gguf`, or `SenseVoiceSmall-Q8_0.gguf`) |
+| `sensevoice`, `paraformer`, `dolphin`, `omnilingual` ONNX | `gguf` (`SenseVoiceSmall-Q8_0.gguf`, `paraformer-*-Q8_0.gguf`, `dolphin-base-Q8_0.gguf`, `omnilingual-300m-Q8_0.gguf`) |
+| `whisper` deprecated quant (`Q4_0`, `Q4_1`, `Q5_0`, `Q5_1`, `Q6_K`) | Closest supported `whisper` `F16`/`Q8_0` checkpoint (or `parakeet-ultra-Q8_0.gguf`) |
+| Utility ONNX (`gtcrn_simple.onnx`, `xlm-roberta*onnx*`, `ecapa*.onnx`) | `gtcrn_simple.gguf`, `xlm-roberta-punctuation-fullstop-truecase-Q8_0.gguf`, `ecapa-tdnn-f16.gguf` |
 
 From a terminal:
 
 ```sh
-voxtype setup migrate                          # show offers for the current model
-voxtype setup migrate --accept parakeet-ultra  # download, verify, switch, restart
-voxtype setup migrate --decline                # keep the current model
-voxtype setup migrate --cleanup                # remove the old ONNX models' files
-voxtype setup migrate --json                   # the status object, for scripts
+voxtype setup migrate                                # inspect model, profile, and binary findings
+voxtype setup migrate --accept parakeet-ultra        # download, verify sha256, update config, restart
+voxtype setup migrate --profile work --accept format-gguf --yes
+voxtype setup migrate --decline                      # keep current config (stored in state, not config.toml)
+voxtype setup migrate --cleanup                      # explicitly delete unused 1.x model files from models_dir
+voxtype setup migrate --cleanup-binaries             # clean up user-writable 1.x binaries/shims/systemd overrides
+voxtype setup migrate --json                         # machine-readable status + legacy_artifacts
 ```
 
-Accepting shows the download size and asks before downloading (`--yes` skips the
-question). The download is checked against its pinned sha256, then engine and
-model are switched in one validated write and a running daemon is restarted. If
-anything fails, including a cancelled download, `config.toml` is left exactly as
-it was and the offer stays available. Your old models' files are kept until
-voxtype has transcribed successfully with the new model; after that
-`voxtype setup migrate --cleanup` deletes every ONNX model of that engine from
-the models directory, not only the one you switched from.
-
-Moving to GGUF is one way. For Parakeet and Cohere, whose model lists hold both
-ONNX and GGUF checkpoints, Settings and the TUI list ONNX models only while one
-is configured, and only that one. Once you are on a GGUF model the ONNX entries
-are gone from the list. They can still be selected from the command line until
-voxtype 2.0 removes ONNX support, for example
-`voxtype config set parakeet.model parakeet-tdt-0.6b-v3`.
-
-Declining records your answer in `~/.local/state/voxtype/model_upgrade.json`,
-never in `config.toml`. The offer stays listed, marked declined, so you can
-still accept it later, and the tooltip line goes away.
-
-Models that run on ONNX Runtime also carry a notice: ONNX support is removed in
-voxtype 2.0. The notice gives the command that pins voxtype to the current
-version for your install method, for example `IgnorePkg = voxtype-bin` in
-`/etc/pacman.conf` on Arch, `sudo apt-mark hold voxtype` on Debian and Ubuntu,
-or `sudo dnf versionlock add voxtype` on Fedora.
+- **Preserves cloud and profile setups:** migrating `[dictation] local_engine` while `dictation.source = "cloud"` keeps `source = "cloud"` intact, and profile migrations preserve unrelated profile settings (`vocabulary`, `language`, `streaming`, `post_process`).
+- **Safe binary cleanup:** `--cleanup-binaries` fixes user-writable systemd overrides/drop-ins and `~/.local/bin` shims (printing exact `sudo` commands for root-owned system files) and **never** flags or modifies companion binaries (`voxtype-osd*`, `voxtype-audio-bridge`, `voxtype-meetings-gtk4`, `meeting-speaker-host`).
+- **Zero auto-deletion of models:** accepting a migration keeps your old 1.x model files intact on disk until a valid 2.0 model is configured and you explicitly run `voxtype setup migrate --cleanup`.
+- **Atomic rollback:** if a download, SHA-256 verification, or daemon restart fails, `config.toml` is restored unchanged.
 
 Voxtype is a push-to-talk voice-to-text tool for Linux. Optimized for Wayland, works on X11 too. This manual covers everything you need to know to use Voxtype effectively.
 
@@ -885,10 +873,10 @@ notice or a previous model to clean up. Otherwise it holds the same object as
 `download_bytes`, `recommended` and `declined`), `removal_notice` and `cleanup`.
 While an offer is open the tooltip ends with "Model update available".
 
-For a GGUF model, `backend` describes the transcribe.cpp worker that serves it,
-for example `GGUF Vulkan (transcribe.cpp)` or `GGUF CPU (transcribe.cpp)`, rather
-than the main binary's variant. With `gguf_backend = "auto"` the Vulkan or CPU
-detail appears once the worker has loaded the model.
+For a native GGUF model, `backend` describes the active `voxasr` backend, for
+example `GGUF Vulkan` or `GGUF CPU`, alongside the detected hardware
+capabilities shown by `voxtype info accel`. With `gguf_backend = "auto"`, the
+Vulkan or CPU detail appears once the model has loaded.
 
 ### `voxtype stats`
 
@@ -1949,18 +1937,15 @@ From the command line: `--source local|cloud`, `--local-engine` and
 
 ## Transcription Engines
 
-Voxtype supports seven speech-to-text engines. Whisper uses whisper.cpp and works with any binary variant. The other six engines run via ONNX Runtime and require an ONNX binary variant (`voxtype-*-onnx-*`).
+Voxtype 2.0 runs every local speech-to-text engine in-process inside one unified binary via `voxasr` on native GGUF or Whisper GGML weights, with zero ONNX Runtime companion libraries and no separate worker process.
 
 | Engine | Best For | GPU Required | Languages |
 |--------|----------|--------------|-----------|
-| **Whisper** (default) | Most users, multilingual | Optional (faster with GPU) | 99+ languages |
-| **Parakeet** | Fast CPU inference, English | Optional (CUDA available) | English only |
-| **Moonshine** | Very fast CPU inference, small models | No | English + multilingual variants |
-| **SenseVoice** | Multilingual CTC, emotion/event detection | No | Chinese, English, Japanese, Korean, Cantonese |
-| **Paraformer** | Chinese + English dictation | No | Chinese (with English code-switching) |
-| **Dolphin** | Dictation-optimized, fast CTC | No | Chinese + English |
-| **Omnilingual** | Broadest language coverage in ONNX engines | No | 50+ languages |
-| **Cohere** | #1 Open ASR Leaderboard accuracy | Optional (CUDA via `cohere-cuda`) | Arabic, German, English, Spanish, French, Hindi, Italian, Japanese, Korean, Dutch, Portuguese, Russian, Turkish, Chinese (14) |
+| **Whisper** (`whisper`, default) | Most users, multilingual | Optional (`dlopen` Vulkan) | 99+ languages |
+| **Parakeet** (`parakeet`) | Fast CPU/GPU inference, live streaming | Optional (`dlopen` Vulkan) | English / 25 European languages |
+| **Cohere Transcribe** (`cohere`) | High accuracy with punctuation, ITN, and Clean Verbatim | Optional (`dlopen` Vulkan) | 14 languages (v1/v2) |
+| **Curated GGUF** (`gguf`) | Canary-1B-v2, Qwen3-ASR, Voxtral Mini, Kyutai, GigaAM, Moonshine, SenseVoice, Paraformer, Dolphin, Omnilingual | Optional (`dlopen` Vulkan) | Model-dependent (up to 1600+) |
+| **Voxtype Cloud / Cloud Providers** | Zero-download or streaming cloud dictation | No | 32–100+ languages |
 
 ### Selecting an Engine
 
@@ -1970,14 +1955,10 @@ Voxtype supports seven speech-to-text engines. Whisper uses whisper.cpp and work
 # Default - use Whisper
 engine = "whisper"
 
-# ONNX engines (require onnx binary variant)
+# Native 2.0 local GGUF engines
 engine = "parakeet"
-engine = "moonshine"
-engine = "sensevoice"
-engine = "paraformer"
-engine = "dolphin"
-engine = "omnilingual"
 engine = "cohere"
+engine = "gguf"
 ```
 
 **Via CLI flag** (overrides config):
@@ -1985,19 +1966,30 @@ engine = "cohere"
 ```bash
 voxtype --engine whisper daemon
 voxtype --engine parakeet daemon
-voxtype --engine moonshine daemon
-voxtype --engine sensevoice daemon
-voxtype --engine paraformer daemon
-voxtype --engine dolphin daemon
-voxtype --engine omnilingual daemon
 voxtype --engine cohere daemon
+voxtype --engine gguf daemon
 ```
 
-Valid `--engine` values: `whisper`, `parakeet`, `gguf`, `moonshine`, `sensevoice`, `paraformer`, `dolphin`, `omnilingual`, `cohere`, `openvino`, `voxtype-cloud`, `deepgram`, `soniox`, `elevenlabs`, `assemblyai`, `xai`.
+Active 2.0 `--engine` values: `whisper`, `parakeet`, `cohere`, `gguf`, `voxtype-cloud`, `deepgram`, `soniox`, `elevenlabs`, `assemblyai`, `xai`. Retired 1.x ONNX engine names (`moonshine`, `sensevoice`, `paraformer`, `dolphin`, `omnilingual`) still parse for `voxtype setup migrate` compatibility.
+
+### Cohere Clean Verbatim
+
+With Cohere 2.0 checkpoints (`cohere-transcribe-2.0-Q8_0.gguf`, `cohere-transcribe-2.0-nano-Q8_0.gguf`), `[cohere] transcript_mode` chooses between `"verbatim"` (keeps spoken fillers and exact phrasing) and `"clean"` (removes disfluencies while keeping punctuation and formatting):
+
+```toml
+engine = "cohere"
+
+[cohere]
+model = "cohere-transcribe-2.0-Q8_0.gguf"
+language = "en"
+transcript_mode = "clean"   # "verbatim" (default) or "clean"
+```
+
+Toggle from the CLI with `voxtype config set cohere.transcript_mode clean`.
 
 ### Native GGUF Engines (Voxtype 2.0)
 
-Every local engine ships in the single unified binary via `voxasr` on native GGUF weights. No binary switching and no ONNX Runtime companion libraries are needed. Use `voxtype setup model` or `voxtype configure` to download and activate any model.
+Every local engine ships in the single unified binary via `voxasr` on native GGUF weights. No binary switching and no ONNX Runtime companion libraries are needed. Use `voxtype info recommend --language <lang>`, `voxtype setup model`, or `voxtype configure` to download and activate any model.
 
 New in 2.0: NVIDIA Canary-1B-v2 (25 European languages with speech translation), Qwen3-ASR, Voxtral Mini, and Kyutai STT, alongside native GGUF ports of Paraformer, Moonshine, Omnilingual, and Dolphin, plus Sortformer + ECAPA diarization, GTCRN denoising, XLM-R punctuation, and Silero VAD.
 
@@ -2006,13 +1998,13 @@ New in 2.0: NVIDIA Canary-1B-v2 (25 European languages with speech translation),
 Whisper is OpenAI's speech recognition model, running locally in-process via `voxasr`. It offers:
 
 - Accuracy across 99 languages
-- Multiple model sizes (tiny to large-v3-turbo)
+- Multiple model sizes (tiny to large-v3-turbo, `F16` and `Q8_0`)
 - Automatic `dlopen` Vulkan GPU acceleration across AMD, NVIDIA, and Intel
 - Runtime-dispatched CPU SIMD fallback
 
 ### Parakeet
 
-Parakeet (TDT, Ultra, and Nemotron streaming) runs natively in-process via `voxasr` on GGUF weights. First selecting Parakeet uses `parakeet-tdt-0.6b-v3-Q8_0.gguf`. First selecting Cohere uses `cohere-transcribe-03-2026-Q4_K_M.gguf`. Download any model with `voxtype setup model` or `voxtype setup --download --model <name>`.
+Parakeet (TDT, Ultra, and Nemotron streaming) runs natively in-process via `voxasr` on GGUF weights. Selecting Parakeet defaults to `parakeet-tdt-0.6b-v3-Q8_0.gguf` or `parakeet-ultra-Q8_0.gguf`. Download any model with `voxtype setup model` or `voxtype setup --download --model <name>`.
 
 Parakeet offers:
 
@@ -2031,8 +2023,7 @@ Parakeet offers:
 engine = "parakeet"
 
 [parakeet]
-model = "parakeet-tdt-0.6b-v3"  # or "parakeet-tdt-0.6b-v3-int8"
-# model_type = "tdt"            # "tdt" (recommended) or "ctc", auto-detected if omitted
+model = "parakeet-ultra-Q8_0.gguf"  # or "parakeet-tdt-0.6b-v3-Q8_0.gguf"
 # on_demand_loading = false
 # streaming = true              # type text as you speak; requires toggle activation unless streaming_commit is on_stop
 ```
@@ -2057,138 +2048,106 @@ See [PARAKEET.md](PARAKEET.md) for detailed setup instructions.
 
 ### Moonshine
 
-Moonshine is an encoder-decoder transformer model running via ONNX Runtime. It offers:
+Moonshine is an encoder-decoder transformer model running natively in-process as GGUF via `voxasr` (`engine = "gguf"`). It offers:
 
-- Very fast CPU inference (0.09s for 4s audio on Ryzen 9 9900X3D)
-- Small model sizes (tiny: 100MB, base: 237MB)
-- English models are MIT-licensed; multilingual models (Japanese, Mandarin, Korean, Arabic) use a community license
-- Outputs lowercase without punctuation
-
-**Requirements:**
-- An ONNX-enabled binary (`voxtype-*-onnx-*`)
-- A Moonshine model downloaded to `~/.local/share/voxtype/models/`
+- Fast variable-length inference without 30-second padding
+- Small model sizes (`moonshine-tiny-Q8_0.gguf`, `moonshine-base-Q8_0.gguf`, `moonshine-base-ja-Q8_0.gguf`)
+- English models are MIT-licensed; Japanese uses a community license
 
 **Configuration:**
 
 ```toml
-engine = "moonshine"
+engine = "gguf"
 
-[moonshine]
-model = "base"        # "tiny" (27M params) or "base" (61M params)
-quantized = true      # Use quantized models for faster inference (default: true)
-# threads = 4         # CPU threads (omit for auto-detect)
-# on_demand_loading = false
+[gguf]
+model = "moonshine-base-Q8_0.gguf"
+architecture = "moonshine"
+language = "en"
 ```
 
-See [MOONSHINE.md](MOONSHINE.md) for detailed setup instructions.
+See [MOONSHINE.md](MOONSHINE.md) for detailed setup and 1.x migration instructions.
 
 ### SenseVoice
 
-SenseVoice is Alibaba's FunAudioLLM CTC encoder-only model. It offers:
+SenseVoice is Alibaba's FunAudioLLM CTC encoder-only model running natively in-process as GGUF via `voxasr` (`engine = "gguf"`). It offers:
 
 - Multilingual support: Chinese, English, Japanese, Korean, Cantonese
 - Automatic language detection
 - Inverse text normalization (adds punctuation)
-- Emotion and audio event detection
-
-**Requirements:**
-- An ONNX-enabled binary (`voxtype-*-onnx-*`)
-- The SenseVoice model downloaded
 
 **Configuration:**
 
 ```toml
-engine = "sensevoice"
+engine = "gguf"
 
-[sensevoice]
-model = "sensevoice-small"  # Default model
-language = "auto"           # "auto", "zh", "en", "ja", "ko", "yue"
-use_itn = true              # Inverse text normalization (punctuation)
-# threads = 4
-# on_demand_loading = false
+[gguf]
+model = "SenseVoiceSmall-Q8_0.gguf"
+architecture = "sensevoice"
+language = "auto"  # "auto", "zh", "en", "ja", "ko", "yue"
 ```
 
 ### Paraformer
 
-Paraformer is a FunASR CTC encoder model optimized for Chinese with English code-switching. It offers:
+Paraformer is a FunASR CTC encoder model optimized for Chinese with English code-switching, running natively in-process as GGUF via `voxasr` (`engine = "gguf"`). It offers:
 
 - Fast non-autoregressive inference
 - Good accuracy for Chinese dictation
 
-**Requirements:**
-- An ONNX-enabled binary (`voxtype-*-onnx-*`)
-- The Paraformer model downloaded
-
 **Configuration:**
 
 ```toml
-engine = "paraformer"
+engine = "gguf"
 
-[paraformer]
-model = "paraformer-zh"  # Default model
-# threads = 4
-# on_demand_loading = false
+[gguf]
+model = "paraformer-zh-Q8_0.gguf"
+architecture = "paraformer"
+language = "zh"
 ```
 
 ### Dolphin
 
-Dolphin is a dictation-optimized CTC encoder model. It offers:
+Dolphin is a dictation-optimized CTC encoder model running natively in-process as GGUF via `voxasr` (`engine = "gguf"`). It offers:
 
-- Fast inference tuned for dictation workflows
+- Fast inference tuned for dictation workflows across 40+ Eastern languages and 22 Chinese dialects
 - CTC architecture for low-latency output
-
-**Requirements:**
-- An ONNX-enabled binary (`voxtype-*-onnx-*`)
-- The Dolphin model downloaded
 
 **Configuration:**
 
 ```toml
-engine = "dolphin"
+engine = "gguf"
 
-[dolphin]
-model = "dolphin-base"  # Default model
-# threads = 4
-# on_demand_loading = false
+[gguf]
+model = "dolphin-base-Q8_0.gguf"
+architecture = "dolphin"
 ```
 
 ### Omnilingual
 
-Omnilingual is a FunASR CTC encoder model with the broadest language coverage among the ONNX engines. It offers:
+Omnilingual is a Meta MMS wav2vec2 CTC model running natively in-process as GGUF via `voxasr` (`engine = "gguf"`). It offers:
 
-- Support for 50+ languages
-- Good accuracy across diverse language families
-
-**Requirements:**
-- An ONNX-enabled binary (`voxtype-*-onnx-*`)
-- The Omnilingual model downloaded
+- Support for 1600+ languages
+- Language-agnostic recognition across diverse language families
 
 **Configuration:**
 
 ```toml
-engine = "omnilingual"
+engine = "gguf"
 
-[omnilingual]
-model = "omnilingual-large"  # Default model
-# threads = 4
-# on_demand_loading = false
+[gguf]
+model = "omnilingual-300m-Q8_0.gguf"
+architecture = "omnilingual"
 ```
+
+> **Upgrading from 1.x ONNX engines?** If your existing `config.toml` still configures `engine = "moonshine"`, `"sensevoice"`, `"paraformer"`, `"dolphin"`, or `"omnilingual"`, run `voxtype setup migrate` to map and download the matching 2.0 GGUF checkpoint cleanly without auto-deleting old files on disk.
 
 ### Cohere Transcribe
 
-Cohere Transcribe is an encoder-decoder ASR model from Cohere Labs running via transcribe.cpp for GGUF files or ONNX Runtime for legacy model directories. It currently sits at #1 on the Open ASR Leaderboard. It offers:
+Cohere Transcribe is an encoder-decoder ASR model from Cohere Labs running natively in-process as GGUF via `voxasr`. It offers:
 
-- Best-in-class accuracy on a wide range of audio (5.42 average WER on the leaderboard)
-- Support for 14 languages with a single model
+- High accuracy across 14 languages with a single model
 - Whisper-style task tokens for punctuation, capitalization, and inverse text normalization
-- Optional CUDA acceleration via the `cohere-cuda` feature
-
-The trade-off: it's the largest model voxtype ships at ~3.1 GB on disk for the int8 quantization. Plan accordingly on laptops with limited storage.
-
-**Requirements:**
-- An ONNX-enabled binary (`voxtype-*-onnx-*`)
-- ~3.1 GB free disk space for the model
-- The Cohere Transcribe model downloaded (`voxtype setup model`, then pick the Cohere section)
+- Clean Verbatim (`[cohere] transcript_mode = "clean" | "verbatim"`) on Cohere 2.0 models
+- Automatic `dlopen` Vulkan GPU acceleration and runtime CPU SIMD dispatch
 
 **Configuration:**
 
@@ -2196,8 +2155,9 @@ The trade-off: it's the largest model voxtype ships at ~3.1 GB on disk for the i
 engine = "cohere"
 
 [cohere]
-model = "cohere-transcribe-int8"  # Default model
-language = "en"                    # One of: ar, de, el, en, es, fr, it, ja, ko, nl, pl, pt, vi, zh
+model = "cohere-transcribe-03-2026-Q4_K_M.gguf"  # or cohere-transcribe-2.0-Q8_0.gguf
+language = "en"                                   # One of: ar, de, el, en, es, fr, it, ja, ko, nl, pl, pt, vi, zh (or auto on 2.0)
+transcript_mode = "verbatim"                      # "verbatim" or "clean"
 # threads = 4
 # on_demand_loading = false
 ```
@@ -2209,10 +2169,10 @@ Arabic (`ar`), German (`de`), Greek (`el`), English (`en`, default), Spanish (`e
 **Installing:**
 
 ```bash
-voxtype setup model      # Pick the Cohere section, confirm the size warning
+voxtype setup model      # Pick Cohere, or use `voxtype setup migrate` for 1.x ONNX models
 ```
 
-The download fetches the encoder/decoder ONNX graphs, their weight sidecars and `tokens.txt` from Voxtype's model mirror at `models.voxtype.io`, checking each file's SHA-256. The files are mirrored from `onnx-community/cohere-transcribe-03-2026-ONNX` (Apache 2.0).
+Downloads fetch the GGUF checkpoint from Voxtype's model mirror at `models.voxtype.io`, checking its SHA-256 checksum before installing.
 
 ---
 
@@ -2945,7 +2905,7 @@ mode = "type"
 driver_order = ["ydotool", "wtype", "clipboard"]
 ```
 
-**Available drivers:** `wtype`, `eitype`, `dotool`, `xdotool` (X11, opt-in), `kwtype` (KDE Plasma Wayland, opt-in), `ydotool`, `clipboard` (wl-copy), `xclip` (X11), and `hyprland` (paste mode only, see below)
+**Available drivers:** `wtype`, `eitype`, `dotool`, `xdotool` (X11, opt-in), `kwin-type` (KDE Plasma Wayland >= 6.8, opt-in), `kwtype` (KDE Plasma Wayland, opt-in), `portal` (persistent XDG RemoteDesktop session, opt-in), `ydotool`, `clipboard` (wl-copy), `xclip` (X11), `uinput` (exclusive native kernel uinput, opt-in), `fcitx5` (opt-in), and `hyprland` (paste mode only, see below).
 
 **Examples:**
 
@@ -2956,9 +2916,14 @@ driver_order = ["ydotool", "xclip"]
 # Force ydotool only (no fallback)
 driver_order = ["ydotool"]
 
+# KDE Plasma Wayland (prefer kwin-type on KWin >= 6.8)
+driver_order = ["kwin-type", "eitype", "clipboard"]
+
 # GNOME/KDE Wayland (prefer eitype, wtype doesn't work)
 driver_order = ["eitype", "dotool", "clipboard"]
 ```
+
+On KDE Plasma Wayland, `voxtype doctor` checks `kwin-type` readiness and `voxtype advise` recommends `kwin-type`, `kwtype`, or `portal` when installed.
 
 **CLI override:**
 
@@ -3306,11 +3271,10 @@ LARD removes words, so it only runs when Voxtype knows the dictation is
 English. Three things can tell it so, and the first one that applies decides:
 
 1. The engine's language is set to English (`whisper.language = "en"`, the
-   default for Whisper, or the `language` key of Cohere, GGUF, SenseVoice or
-   OpenVINO).
+   default for Whisper, or the `language` key of Cohere or GGUF).
 2. The model can only write English: Whisper's `.en` models, Parakeet
-   `parakeet-tdt-0.6b-v2` and `parakeet-unified-en-0.6b`, Moonshine `base` and
-   `tiny`, `paraformer-en`. These need no setting at all.
+   `parakeet-unified-en-0.6b`, Moonshine `moonshine-base-Q8_0.gguf` and
+   `moonshine-tiny-Q8_0.gguf`, `paraformer-en-Q8_0.gguf`. These need no setting at all.
 3. You declare it. A multilingual model that detects the language
    automatically (Parakeet v3, Whisper on `auto`, SenseVoice on `auto`,
    Dolphin, Omnilingual, Soniox) gives Voxtype nothing to go on, so say which

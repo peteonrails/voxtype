@@ -524,6 +524,30 @@ cat > "$STAGING/postinstall.sh" << 'POSTINST'
 #!/bin/sh
 # Voxtype post-installation script
 
+# Remove obsolete 1.x multi-binary/worker/ONNX artifacts left from earlier
+# packages while preserving all 2.0 companion binaries (voxtype-osd*,
+# voxtype-audio-bridge, voxtype-meetings-gtk4, meeting-speaker-host).
+for dir in /usr/lib/voxtype /usr/lib64/voxtype; do
+    [ -d "$dir" ] || continue
+    for name in voxtype-avx2 voxtype-avx512 voxtype-vulkan voxtype-baseline \
+        voxtype-native voxtype-cpu voxtype-wrapper.sh; do
+        rm -f "$dir/$name"
+    done
+    for path in "$dir"/voxtype-onnx* "$dir"/voxtype-parakeet* \
+        "$dir"/voxtype-gguf-worker* "$dir"/voxtype-aarch64-*; do
+        [ -e "$path" ] || [ -L "$path" ] || continue
+        rm -f "$path"
+    done
+    for subdir in cuda-12 cuda-13 migraphx package-variants; do
+        if [ -L "$dir/$subdir" ] || [ -f "$dir/$subdir" ]; then
+            rm -f "$dir/$subdir"
+        elif [ -d "$dir/$subdir" ]; then
+            rm -rf "$dir/$subdir"
+        fi
+    done
+done
+rm -f /run/voxtype-backend-upgrade
+
 # Restore SELinux context if available (for Fedora/RHEL)
 if command -v restorecon >/dev/null 2>&1; then
     restorecon /usr/bin/voxtype 2>/dev/null || true

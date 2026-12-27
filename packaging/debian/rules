@@ -3,18 +3,13 @@
 export DEB_BUILD_MAINT_OPTIONS = hardening=+all
 export CARGO_HOME = $(CURDIR)/debian/cargo_home
 
-# Same AVX-512/GFNI floor as the release builds, for every binary.
-# CMAKE_*_FLAGS replace the flags the cmake crate would pass
-# to whisper.cpp, -fPIC included, so it has to be put back: compilers that
-# don't default to PIE otherwise fail the link with "relocation R_X86_64_32S
-# against .bss".
-HASWELL_ENV = RUSTFLAGS="-C target-cpu=haswell -C target-feature=-avx512f,-avx512bw,-avx512cd,-avx512dq,-avx512vl,-gfni" \
-	GGML_NATIVE=OFF GGML_AVX512=OFF \
-	CMAKE_C_FLAGS="-fPIC -mno-avx512f -mno-gfni" CMAKE_CXX_FLAGS="-fPIC -mno-avx512f -mno-gfni"
-
-# GGUF engines (Parakeet and Cohere .gguf models) run in voxtype-gguf-worker,
-# which links transcribe.cpp; the daemon only carries the client.
-GGUF = gguf,cohere-gguf,parakeet-gguf
+DEB_HOST_ARCH ?= $(shell dpkg-architecture -qDEB_HOST_ARCH)
+ifeq ($(DEB_HOST_ARCH),amd64)
+  ARCH_RUSTFLAGS = -C target-cpu=x86-64-v2
+else
+  ARCH_RUSTFLAGS = -C target-cpu=generic
+endif
+BUILD_ENV = RUSTFLAGS="$(ARCH_RUSTFLAGS)"
 
 PKG = debian/voxtype
 LIB = $(PKG)/usr/lib/voxtype
@@ -23,25 +18,15 @@ SHARE = $(PKG)/usr/share/voxtype
 %:
 	dh $@
 
-# Each variant is copied to variants/ because the `cargo clean` before the
-# next variant wipes everything under target/.
 override_dh_auto_build:
-	# AVX2 baseline (most CPUs from 2013+)
-	$(HASWELL_ENV) cargo build --release --locked --features $(GGUF)
-	install -D -m 755 target/release/voxtype variants/voxtype-avx2
-	# CPU GGUF worker for the AVX2 binary
-	$(HASWELL_ENV) cargo build --release --locked -p voxtype-gguf-worker
-	install -D -m 755 target/release/voxtype-gguf-worker variants/voxtype-gguf-worker
-	# Vulkan GPU build, and the Vulkan GGUF worker it looks for beside itself
-	cargo clean
-	$(HASWELL_ENV) cargo build --release --locked --features gpu-vulkan
-	install -D -m 755 target/release/voxtype variants/voxtype-vulkan
-	$(HASWELL_ENV) cargo build --release --locked -p voxtype-gguf-worker --features vulkan
-	install -D -m 755 target/release/voxtype-gguf-worker variants/voxtype-gguf-worker-vulkan
+	# Unified 2.0 binary: voxasr runtime-dispatches CPU SIMD kernels
+	# (AVX-512/AVX2 on x86_64; NEON/dotprod/i8mm on aarch64) and
+	# dlopens libvulkan.so.1 for GPU acceleration.
+	$(BUILD_ENV) cargo build --release --locked --bin voxtype
 	# OSD launcher, GTK4 and Quickshell frontends, the audio bridge and the
-	# GTK4 meetings window, in their own invocation so the daemon binaries
-	# stay free of GTK4
-	$(HASWELL_ENV) cargo build --release --locked --features osd-gtk4,meetings-gtk4 \
+	# GTK4 meetings window, in their own invocation so the daemon binary
+	# stays free of GTK4
+	$(BUILD_ENV) cargo build --release --locked --features osd-gtk4,meetings-gtk4 \
 		--bin voxtype-osd --bin voxtype-osd-gtk4 \
 		--bin voxtype-osd-quickshell --bin voxtype-audio-bridge \
 		--bin voxtype-meetings-gtk4
@@ -49,16 +34,13 @@ override_dh_auto_build:
 	cargo xtask man target/man
 
 override_dh_auto_install:
-	# Binaries live in /usr/lib/voxtype; postinst links /usr/bin/voxtype
-	for f in voxtype-avx2 voxtype-vulkan voxtype-gguf-worker voxtype-gguf-worker-vulkan; do \
-		install -D -m 755 variants/$$f $(LIB)/$$f; \
-	done
+	# Install unified 2.0 binary directly to /usr/bin/voxtype
+	install -D -m 755 target/release/voxtype $(PKG)/usr/bin/voxtype
 	# OSD. The launcher finds its frontends in its own directory, so only it
 	# gets a /usr/bin link. The Quickshell launcher execs the audio bridge by
 	# basename, so the bridge goes on PATH.
 	install -D -m 755 target/release/voxtype-osd $(LIB)/voxtype-osd
 	install -D -m 755 target/release/voxtype-osd-quickshell $(LIB)/voxtype-osd-quickshell
-	install -d $(PKG)/usr/bin
 	ln -s ../lib/voxtype/voxtype-osd $(PKG)/usr/bin/voxtype-osd
 	install -D -m 755 target/release/voxtype-audio-bridge $(PKG)/usr/bin/voxtype-audio-bridge
 	install -D -m 755 target/release/voxtype-osd-gtk4 \
@@ -119,8 +101,7 @@ override_dh_auto_install:
 		$(PKG)/usr/share/icons/hicolor/128x128/apps/voxtype.png
 
 override_dh_auto_test:
-	# Only test with the AVX2 build to avoid SIGILL in build environments
-	$(HASWELL_ENV) cargo test --release --locked
+	$(BUILD_ENV) cargo test --release --locked
 
 # voxtype runs as a systemd user service that each user enables themselves
 # (`systemctl --user enable --now voxtype`). dh_installsystemd only handles
@@ -129,7 +110,7 @@ override_dh_installsystemd:
 
 override_dh_auto_clean:
 	cargo clean || true
-	rm -rf debian/cargo_home variants
+	rm -rf debian/cargo_home
 
 override_dh_shlibdeps:
 	dh_shlibdeps --dpkg-shlibdeps-params=--ignore-missing-info

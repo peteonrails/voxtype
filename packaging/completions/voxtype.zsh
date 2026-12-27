@@ -233,7 +233,7 @@ _arguments "${_arguments_options[@]}" : \
 ;;
 (setup)
 _arguments "${_arguments_options[@]}" : \
-'--model=[Specify which model to download (use with --download). Whisper\: tiny, base, small, medium, large-v3, large-v3-turbo (and .en variants). Parakeet\: parakeet-tdt-0.6b-v3, parakeet-tdt-0.6b-v3-int8. Other engines take the names shown by \`voxtype info models\`\: directory names for ONNX models, or a .gguf filename for Cohere and Parakeet]:NAME:_default' \
+'--model=[Specify which model to download (use with --download). Whisper\: tiny, base, small, medium, large-v3, large-v3-turbo (and .en variants). Parakeet/Cohere/GGUF\: .gguf filenames shown by \`voxtype info models\`]:NAME:_default' \
 '--progress-format=[How download progress is reported\: human (curl'\''s progress bar) or json (one NDJSON event per update on stdout, for a GUI to render)]:FORMAT:(human json)' \
 '--download[Download model if missing (shorthand for basic setup)]' \
 '--quiet[Suppress all output (for scripting/automation)]' \
@@ -345,16 +345,16 @@ _arguments "${_arguments_options[@]}" : \
 ;;
 (variant)
 _arguments "${_arguments_options[@]}" : \
-'--to=[Variant binary name (e.g., voxtype-avx512, voxtype-onnx-cuda)]:NAME:_default' \
+'--to=[Variant binary name (deprecated in 2.0)]:NAME:_default' \
 '-h[Print help]' \
 '--help[Print help]' \
 && ret=0
 ;;
 (onnx)
 _arguments "${_arguments_options[@]}" : \
-'--enable[Enable ONNX engine (switch to ONNX binary)]' \
-'--disable[Disable ONNX engine (switch back to Whisper binary)]' \
-'--status[Show current ONNX backend status]' \
+'--enable[Show 2.0 single-binary migration guidance]' \
+'--disable[Switch config to Whisper]' \
+'--status[Show current binary and legacy artifact status]' \
 '-h[Print help]' \
 '--help[Print help]' \
 && ret=0
@@ -473,11 +473,13 @@ _arguments "${_arguments_options[@]}" : \
 ;;
 (migrate)
 _arguments "${_arguments_options[@]}" : \
-'(--decline --cleanup)--accept=[Accept an offer by id (parakeet-ultra or format-gguf)]:OFFER:_default' \
-'(--cleanup)--decline=[Keep the current model. With no OFFER, declines every current offer]::OFFER:_default' \
+'(--decline --cleanup --cleanup-binaries)--accept=[Accept an offer by id (parakeet-ultra or format-gguf)]:OFFER:_default' \
+'--profile=[Target a specific \[profiles.<NAME>\] section when accepting an offer]:NAME:_default' \
+'(--cleanup --cleanup-binaries)--decline=[Keep the current model. With no OFFER, declines every current offer]::OFFER:_default' \
 '--progress-format=[Download progress\: human, or json for NDJSON events on stdout (the same events as \`voxtype setup --download --progress-format json\`)]:FORMAT:(human json)' \
-'--json[Print the upgrade status object as JSON (the same object as \`voxtype status --format json --extended\` reports as model_upgrade)]' \
-'--cleanup[Delete the previous model'\''s files after a successful switch]' \
+'--json[Print migration status (including legacy_artifacts) as JSON]' \
+'(--cleanup-binaries)--cleanup[Delete unused 1.x model files from models_dir after confirmation]' \
+'--cleanup-binaries[Remove user-writable leftover 1.x binaries/shims/systemd overrides]' \
 '-y[Accept without asking for confirmation (required without a terminal)]' \
 '--yes[Accept without asking for confirmation (required without a terminal)]' \
 '-h[Print help (see more with '\''--help'\'')]' \
@@ -830,7 +832,7 @@ _arguments "${_arguments_options[@]}" : \
 '--keep-source[Make the model the local setup'\''s without moving \[dictation\] source, so dictation keeps using the cloud when it is on Cloud]' \
 '-h[Print help (see more with '\''--help'\'')]' \
 '--help[Print help (see more with '\''--help'\'')]' \
-':engine -- Engine to switch to, e.g. parakeet, whisper, moonshine, gguf:_default' \
+':engine -- Engine to switch to, e.g. parakeet, cohere, whisper, gguf:_default' \
 ':model -- Installed model of that engine, as `voxtype info models` names it, or a model path:_default' \
 && ret=0
 ;;
@@ -1274,6 +1276,7 @@ _arguments "${_arguments_options[@]}" : \
 '--shift-enter-newlines[Use Shift+Enter for newlines in this transcription]' \
 '(--shift-enter-newlines)--no-shift-enter-newlines[Disable Shift+Enter newlines for this transcription (overrides config)]' \
 '--no-osd[Suppress the on-screen display for this recording only]' \
+'--no-feedback[Suppress audio feedback tones for this recording only]' \
 '(--no-smart-auto-submit)--smart-auto-submit[Enable smart auto-submit for this recording (say "submit" to press Enter)]' \
 '(--smart-auto-submit)--no-smart-auto-submit[Disable smart auto-submit for this recording]' \
 '-h[Print help (see more with '\''--help'\'')]' \
@@ -1307,6 +1310,7 @@ _arguments "${_arguments_options[@]}" : \
 '--shift-enter-newlines[Use Shift+Enter for newlines in this transcription]' \
 '(--shift-enter-newlines)--no-shift-enter-newlines[Disable Shift+Enter newlines for this transcription (overrides config)]' \
 '--no-osd[Suppress the on-screen display for this recording only]' \
+'--no-feedback[Suppress audio feedback tones for this recording only]' \
 '(--no-smart-auto-submit)--smart-auto-submit[Enable smart auto-submit for this recording (say "submit" to press Enter)]' \
 '(--smart-auto-submit)--no-smart-auto-submit[Disable smart auto-submit for this recording (overrides config)]' \
 '-h[Print help (see more with '\''--help'\'')]' \
@@ -3503,7 +3507,7 @@ _voxtype__subcmd__cloud__subcmd__trial_commands() {
 _voxtype__subcmd__config_commands() {
     local commands; commands=(
 'select-model:Switch to an installed model and its engine in one write, without downloading or restarting' \
-'validate-selection:Check the active engine/model/backend and installed worker without loading audio' \
+'validate-selection:Check the active engine/model/backend and acceleration backend without loading audio' \
 'set:Set a single configuration value in the on-disk config file' \
 'unset:Remove a configuration value, restoring its built-in default' \
 'rename-profile:Rename a profile, keeping its settings and the profile modifier keys that name it' \
@@ -3522,7 +3526,7 @@ _voxtype__subcmd__config__subcmd__get_commands() {
 _voxtype__subcmd__config__subcmd__help_commands() {
     local commands; commands=(
 'select-model:Switch to an installed model and its engine in one write, without downloading or restarting' \
-'validate-selection:Check the active engine/model/backend and installed worker without loading audio' \
+'validate-selection:Check the active engine/model/backend and acceleration backend without loading audio' \
 'set:Set a single configuration value in the on-disk config file' \
 'unset:Remove a configuration value, restoring its built-in default' \
 'rename-profile:Rename a profile, keeping its settings and the profile modifier keys that name it' \
@@ -3720,7 +3724,7 @@ _voxtype__subcmd__help__subcmd__cloud__subcmd__trial_commands() {
 _voxtype__subcmd__help__subcmd__config_commands() {
     local commands; commands=(
 'select-model:Switch to an installed model and its engine in one write, without downloading or restarting' \
-'validate-selection:Check the active engine/model/backend and installed worker without loading audio' \
+'validate-selection:Check the active engine/model/backend and acceleration backend without loading audio' \
 'set:Set a single configuration value in the on-disk config file' \
 'unset:Remove a configuration value, restoring its built-in default' \
 'rename-profile:Rename a profile, keeping its settings and the profile modifier keys that name it' \
@@ -3895,7 +3899,7 @@ _voxtype__subcmd__help__subcmd__history__subcmd__view_commands() {
 (( $+functions[_voxtype__subcmd__help__subcmd__info_commands] )) ||
 _voxtype__subcmd__help__subcmd__info_commands() {
     local commands; commands=(
-'variants:Show installed binary variants and which one is active' \
+'variants:\[Deprecated in 2.0\] Show single-binary status (2.0 removed 1.x multi-binary variants)' \
 'devices:List audio capture devices' \
 'models:List downloadable models per engine and which are installed' \
 'accel:Report whether the running daemon is GPU-accelerated' \
@@ -4331,13 +4335,13 @@ _voxtype__subcmd__help__subcmd__setup_commands() {
 'gpu:Manage GPU acceleration (Vulkan for Whisper, CUDA/MIGraphX for Parakeet)' \
 'remote:Use a hosted speech-to-text provider with your own API key' \
 'npu:Manage Intel NPU acceleration through OpenVINO' \
-'variant:Switch the active binary variant (used by \`voxtype configure\` via pkexec)' \
-'onnx:Switch between Whisper and ONNX transcription engines' \
-'parakeet:Hidden alias for '\''onnx'\'' (backwards compatibility)' \
+'variant:\[Deprecated in 2.0\] Single binary; check or clean up leftover 1.x variants' \
+'onnx:\[Deprecated in 2.0\] Legacy alias; 2.0 is a single binary without ONNX Runtime' \
+'parakeet:\[Deprecated in 2.0\] Hidden alias for '\''onnx'\'' (backwards compatibility)' \
 'compositor:Compositor integration (fixes modifier key interference)' \
 'first-run:Choose how to transcribe on a machine with no model\: download one or use the cloud' \
 'calibrate:Compare local models using your voice and microphone' \
-'migrate:Show, accept or decline model upgrade offers (ONNX to GGUF, Parakeet Ultra)' \
+'migrate:Migrate 1.x models, profiles, and leftover multi-binary artifacts to 2.0' \
 'skill:Install the voxtype-setup skill for your coding agents' \
 'browser-extension:Connect the voxtype browser extension, which names meeting speakers' \
 'vad:Download the Silero VAD model for speech detection' \
@@ -4733,7 +4737,7 @@ _voxtype__subcmd__history__subcmd__view_commands() {
 (( $+functions[_voxtype__subcmd__info_commands] )) ||
 _voxtype__subcmd__info_commands() {
     local commands; commands=(
-'variants:Show installed binary variants and which one is active' \
+'variants:\[Deprecated in 2.0\] Show single-binary status (2.0 removed 1.x multi-binary variants)' \
 'devices:List audio capture devices' \
 'models:List downloadable models per engine and which are installed' \
 'accel:Report whether the running daemon is GPU-accelerated' \
@@ -4763,7 +4767,7 @@ _voxtype__subcmd__info__subcmd__engines_commands() {
 (( $+functions[_voxtype__subcmd__info__subcmd__help_commands] )) ||
 _voxtype__subcmd__info__subcmd__help_commands() {
     local commands; commands=(
-'variants:Show installed binary variants and which one is active' \
+'variants:\[Deprecated in 2.0\] Show single-binary status (2.0 removed 1.x multi-binary variants)' \
 'devices:List audio capture devices' \
 'models:List downloadable models per engine and which are installed' \
 'accel:Report whether the running daemon is GPU-accelerated' \
@@ -5708,13 +5712,13 @@ _voxtype__subcmd__setup_commands() {
 'gpu:Manage GPU acceleration (Vulkan for Whisper, CUDA/MIGraphX for Parakeet)' \
 'remote:Use a hosted speech-to-text provider with your own API key' \
 'npu:Manage Intel NPU acceleration through OpenVINO' \
-'variant:Switch the active binary variant (used by \`voxtype configure\` via pkexec)' \
-'onnx:Switch between Whisper and ONNX transcription engines' \
-'parakeet:Hidden alias for '\''onnx'\'' (backwards compatibility)' \
+'variant:\[Deprecated in 2.0\] Single binary; check or clean up leftover 1.x variants' \
+'onnx:\[Deprecated in 2.0\] Legacy alias; 2.0 is a single binary without ONNX Runtime' \
+'parakeet:\[Deprecated in 2.0\] Hidden alias for '\''onnx'\'' (backwards compatibility)' \
 'compositor:Compositor integration (fixes modifier key interference)' \
 'first-run:Choose how to transcribe on a machine with no model\: download one or use the cloud' \
 'calibrate:Compare local models using your voice and microphone' \
-'migrate:Show, accept or decline model upgrade offers (ONNX to GGUF, Parakeet Ultra)' \
+'migrate:Migrate 1.x models, profiles, and leftover multi-binary artifacts to 2.0' \
 'skill:Install the voxtype-setup skill for your coding agents' \
 'browser-extension:Connect the voxtype browser extension, which names meeting speakers' \
 'vad:Download the Silero VAD model for speech detection' \
@@ -5824,13 +5828,13 @@ _voxtype__subcmd__setup__subcmd__help_commands() {
 'gpu:Manage GPU acceleration (Vulkan for Whisper, CUDA/MIGraphX for Parakeet)' \
 'remote:Use a hosted speech-to-text provider with your own API key' \
 'npu:Manage Intel NPU acceleration through OpenVINO' \
-'variant:Switch the active binary variant (used by \`voxtype configure\` via pkexec)' \
-'onnx:Switch between Whisper and ONNX transcription engines' \
-'parakeet:Hidden alias for '\''onnx'\'' (backwards compatibility)' \
+'variant:\[Deprecated in 2.0\] Single binary; check or clean up leftover 1.x variants' \
+'onnx:\[Deprecated in 2.0\] Legacy alias; 2.0 is a single binary without ONNX Runtime' \
+'parakeet:\[Deprecated in 2.0\] Hidden alias for '\''onnx'\'' (backwards compatibility)' \
 'compositor:Compositor integration (fixes modifier key interference)' \
 'first-run:Choose how to transcribe on a machine with no model\: download one or use the cloud' \
 'calibrate:Compare local models using your voice and microphone' \
-'migrate:Show, accept or decline model upgrade offers (ONNX to GGUF, Parakeet Ultra)' \
+'migrate:Migrate 1.x models, profiles, and leftover multi-binary artifacts to 2.0' \
 'skill:Install the voxtype-setup skill for your coding agents' \
 'browser-extension:Connect the voxtype browser extension, which names meeting speakers' \
 'vad:Download the Silero VAD model for speech detection' \

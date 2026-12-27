@@ -6,8 +6,8 @@ The graphical engine picker should stay on GGUF and show Download buttons while
 the configured engine remains unchanged. Download failures and cancellation do
 not activate a model. Retry Download, then choose Use after completion. A failed
 Use shows a short error with optional details and preserves the working config.
-Check the selected checkpoint, language and matching executable worker. No
-download, config-key workaround or service restart is required merely to browse.
+Check the selected checkpoint, language, and backend. No download, config-key
+workaround or service restart is required merely to browse.
 
 Solutions to common issues when using Voxtype.
 
@@ -42,11 +42,11 @@ full.
 ## Ultra is missing, cannot download, or is not the current model
 
 Use `voxtype info models --json` to distinguish catalogued, supported and locally
-installed weights. Ultra F16/Q8_0/Q4_K_M need a GGUF-capable Parakeet build and its
-matching worker. ONNX-only packages cannot load these files and keep their ONNX
-default. Install a compatible build deliberately rather than renaming a file.
-An existing explicit v3 selection is intentionally preserved, even when Ultra
-weights are installed. Select Ultra explicitly to change it.
+installed weights. In Voxtype 2.0, Ultra (`parakeet-ultra-Q8_0.gguf`, `F16`,
+`Q4_K_M`) runs natively in-process via `voxasr` in the unified binary. An
+existing explicit v3 selection is intentionally preserved, even when Ultra
+weights are installed. Select Ultra explicitly (or migrate 1.x Parakeet ONNX
+models via `voxtype setup migrate`) to change it.
 
 Ultra downloads come from Voxtype's model mirror at `models.voxtype.io`, like
 every other model, and need network access to that host. Size/hash rejection does not replace an
@@ -56,34 +56,40 @@ no selectable language hint for Parakeet. No translation or streaming is added.
 
 ## Model upgrade offer fails, is missing, or keeps showing
 
-`voxtype setup migrate` prints the offers for the configured model, and
-`voxtype setup migrate --json` prints the object the tray and Settings read.
+`voxtype setup migrate` prints the offers for the configured engine,
+`[dictation] local_engine`, `[profiles.*]`, `models_dir`, and any leftover 1.x
+multi-binary/shim/systemd artifacts, and `voxtype setup migrate --json` prints
+the machine-readable status (including `legacy_artifacts`) that the tray and
+Settings read.
 
-- **No offer appears.** Offers need a build with the GGUF runtime for the engine
-  (`voxtype info engines`) and a model in the offer table. Streaming Parakeet
-  setups and models already on Parakeet Ultra get none.
+- **No offer appears.** If your config already uses a supported 2.0 GGUF or
+  Whisper (`F16`/`Q8_0`) model (for example `parakeet-ultra-Q8_0.gguf`), no model
+  migration offer is needed.
 - **Accept failed.** Download, checksum, activation and restart failures all
   leave `config.toml` byte-identical and keep the offer. The error names the
-  step. A failed download needs network access to the model host; a busy daemon
-  needs the current dictation or meeting to finish first. If the restarted
-  daemon did not come up, voxtype puts the previous config back and restarts it;
-  `journalctl --user -u voxtype -n 50` shows why the new model failed (or
-  `journalctl _SYSTEMD_USER_UNIT=voxtype.service -n 50` when
+  step. A failed download needs network access to `models.voxtype.io`; a busy
+  daemon needs the current dictation or meeting to finish first. If the
+  restarted daemon did not come up, voxtype puts the previous config back and
+  restarts it; `journalctl --user -u voxtype -n 50` shows why the new model
+  failed (or `journalctl _SYSTEMD_USER_UNIT=voxtype.service -n 50` when
   [the user journal has no voxtype entries](#the-user-journal-has-no-voxtype-entries)).
 - **Without a terminal**, accepting needs `--yes`.
 - **The offer still shows after declining.** That is intended: declined offers
   stay listed, marked declined, so you can accept later. The tooltip line goes
   away. Declines are stored in `~/.local/state/voxtype/model_upgrade.json`;
   deleting that file brings the offer back as new.
-- **`--cleanup` refuses.** It only runs after the daemon has transcribed
-  successfully with the accepted model, and it only deletes the previous model
-  when it sits directly in the models directory. Symbolic links and files
-  elsewhere are never removed.
-- **Upgrading from 1.x ONNX models.** Voxtype 2.0 runs all local models
-  in-process as native GGUF via `voxasr` inside one unified binary per
-  architecture. No separate worker process or ONNX Runtime companion libraries
-  are needed. Run `voxtype setup model` to download and activate a native GGUF
-  model.
+- **`--cleanup` refuses.** Old 1.x model files on disk are **never** deleted
+  automatically. `voxtype setup migrate --cleanup` only deletes unused 1.x ONNX
+  or deprecated Whisper `.bin` files inside `models_dir` once a valid 2.0 model
+  is configured and you explicitly confirm (`--yes`). Symbolic links pointing
+  outside `models_dir` are never followed or removed.
+- **Leftover 1.x binaries, shims, or systemd overrides.** Run `voxtype doctor`
+  or `voxtype setup migrate --cleanup-binaries` to remove user-writable 1.x
+  shims and systemd overrides (`ExecStart=`, `VOXTYPE_GGUF_WORKER`,
+  `ORT_MIGRAPHX_MODEL_CACHE_PATH`, `LD_LIBRARY_PATH`) and print exact `sudo`
+  commands for root-owned system files. Held companion binaries (`voxtype-osd*`,
+  `voxtype-audio-bridge`, `voxtype-meetings-gtk4`, `meeting-speaker-host`) are
+  never modified or deleted.
 
 ## "Illegal CPU instruction (SIGILL)" from voxtype, the OSD or the audio bridge
 
@@ -104,8 +110,6 @@ voxtype prints a message instead of a bare "Illegal instruction":
 The CPU requirements for each binary are in
 [INSTALL.md](INSTALL.md#cpu-prebuilt-linux-binaries).
 
-## Status reports an ONNX backend for a GGUF model
-
 ## `voxtype info accel` with native GGUF models
 
 In Voxtype 2.0, every local GGUF model runs in-process via `voxasr` inside the
@@ -117,18 +121,21 @@ Snapdragon X, or `cpu-fallback` / `cpu` with the active SIMD level (`AVX-512`,
 Before the first dictation, or with `on_demand_loading = true`, the model may
 not be loaded yet. Dictate once and run `voxtype info accel` again.
 
-## ONNX model selected on Voxtype 2.0
+## ONNX model or deprecated Whisper quantization on Voxtype 2.0
 
-Voxtype 2.0 removed ONNX Runtime and runs all local models natively as GGUF via
-`voxasr`. If your config still references an old ONNX model directory (for
-example `parakeet-tdt-0.6b-v2` or `cohere-transcribe-q4f16`), download and
-select the matching GGUF model with `voxtype setup model`.
+Voxtype 2.0 removed ONNX Runtime and deprecated Whisper quantizations (`Q4_0`,
+`Q4_1`, `Q5_0`, `Q5_1`, `Q6_K`), running all local models natively as GGUF or
+Whisper `F16`/`Q8_0` via `voxasr`. If your config (including `[dictation]
+local_engine` or `[profiles.*]`) still references an old ONNX model or
+deprecated Whisper `.bin` file, run:
 
-Run `voxtype config validate-selection` for a format-specific diagnosis. Select
-an already installed compatible checkpoint, or explicitly download one using
-the command in the error. Do not merely restart repeatedly or replace a working
-MIGraphX binary with a CPU build. Selection failure leaves the config unchanged;
-an existing impossible config is explained but never silently migrated on load.
+```bash
+voxtype setup migrate
+```
+
+Or run `voxtype config validate-selection` for a format-specific diagnosis.
+Existing model files on disk are never deleted automatically; remove unused 1.x
+files only when ready with `voxtype setup migrate --cleanup`.
 
 ## Language menu is read-only or does not change
 
@@ -337,7 +344,7 @@ what is wrong instead of showing an empty pane:
 - [Permission Issues](#permission-issues)
 - [Audio Problems](#audio-problems)
 - [Transcription Issues](#transcription-issues)
-  - [GGUF worker selection](#gguf-worker-selection)
+  - [Shared GGUF selection is refused](#shared-gguf-selection-is-refused)
 - [Voice Activity Detection (VAD)](#voice-activity-detection-vad)
 - [Output Problems](#output-problems)
   - [wtype not working on KDE Plasma or GNOME Wayland](#wtype-not-working-on-kde-plasma-or-gnome-wayland)
@@ -910,12 +917,11 @@ ldd target/release/voxtype | grep asound                       # should point at
 ### Shared GGUF selection is refused
 
 The `gguf` engine validates the selected checkpoint's architecture, language,
-file size/header, compiled client, and companion worker before saving an engine
-or model change. Download the named model first with
-`voxtype setup --download --model <filename>` and keep the worker shipped with
-the same Voxtype build. `streaming = true` is intentionally unsupported. An
-explicit `vulkan` backend also fails when no hardware Vulkan device is visible;
-use `auto` or `cpu` only when that is the backend you intend.
+and file size/header before saving an engine or model change. Download the
+named model first with `voxtype setup --download --model <filename>`.
+`streaming = true` is intentionally unsupported. An explicit `vulkan` backend
+also fails when no hardware Vulkan device is visible; use `auto` or `cpu` only
+when that is the backend you intend.
 
 A curated checkpoint also refuses a language it was not trained on. The error
 names the languages it has and both ways out, for example for the Japanese
@@ -1351,20 +1357,18 @@ yay -S dotool
 # dotool_xkb_layout = "de"  # German, French ("fr"), etc.
 ```
 
-**Solution 2 (KDE Plasma only):** Use kwtype, which types through KWin's own Fake Input protocol. It needs no uinput access or daemon, and it types umlauts and other characters outside your keyboard layout. It is opt-in, so name it in `driver_order`:
-
-```bash
-# Arch (AUR):
-yay -S kwtype-git
-# Other distributions: build it from https://github.com/Sporif/KWtype
-```
+**Solution 2 (KDE Plasma only):** Use `kwin-type` (KWin >= 6.8), `kwtype`, or `portal` (`XDG RemoteDesktop`). None of them require uinput access or `input` group membership. They are opt-in via `driver_order`:
 
 ```toml
 [output]
-driver_order = ["kwtype", "dotool", "clipboard"]
+# On KDE Plasma >= 6.8 with kwin-type installed:
+driver_order = ["kwin-type", "eitype", "clipboard"]
+
+# Or with kwtype installed:
+# driver_order = ["kwtype", "dotool", "clipboard"]
 ```
 
-Install kwtype with its `kwtype.desktop` file (the meson install does this). KWin grants Fake Input only to programs that desktop file names, so a bare binary copied onto `PATH` fails with "Failed to authenticate fake input protoccol within timeout" (the typo is kwtype's own), and voxtype moves on to the next driver.
+Run `voxtype doctor` on KDE Plasma Wayland to check `kwin-type` readiness, or `voxtype advise` for a driver recommendation. If using `kwtype`, install it with its `kwtype.desktop` file (the meson install does this), since KWin grants Fake Input only to programs that desktop file names.
 
 **Solution 3:** Set up ydotool as your typing backend. Unlike dotool, ydotool requires a daemon to be running:
 

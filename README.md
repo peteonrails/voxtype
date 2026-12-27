@@ -16,16 +16,17 @@ Hold a hotkey (default: ScrollLock) while speaking, release to transcribe and ou
 
 - **One unified binary per architecture.** `voxtype-2.0.0-linux-x86_64` and `voxtype-2.0.0-linux-aarch64` auto-detect AVX-512, AVX2, ARM64 NEON/DotProd/I8MM, `dlopen` Vulkan GPUs across AMD, NVIDIA, and Intel, and Hexagon NPU on Snapdragon X. Zero ONNX Runtime, CUDA, or ROCm companion libraries, and no separate GGUF worker process.
 - **Cohere Transcribe at 9-11× realtime on CPU.** Native GGUF quantization with punctuation, capitalization, and inverse text normalization out of the box. Runs faster than realtime on Zen 4 and Snapdragon X.
-- **Full native GGUF engine lineup.** Whisper, Parakeet (TDT, Ultra, and Nemotron streaming), Cohere v1/v2, NVIDIA Canary-1B-v2 (with speech translation), Qwen3-ASR, Voxtral Mini, Kyutai STT, Paraformer, Moonshine, SenseVoice, GigaAM v3/v4, Omnilingual (1600+ languages), and Dolphin. Plus native Sortformer + ECAPA diarization, GTCRN denoising, XLM-R punctuation, and Silero VAD.
-- **OpenVINO Whisper on Intel NPU, CPU, or GPU.** Optional OpenVINO IR backend for Intel Lunar Lake NPU and Intel GPUs.
+- **Full native GGUF engine lineup.** Whisper, Parakeet (TDT, Ultra, and Nemotron streaming), Cohere v1/v2 (with `[cohere] transcript_mode = "clean" | "verbatim"`), NVIDIA Canary-1B-v2 (with speech translation), Qwen3-ASR, Voxtral Mini, Kyutai STT, Paraformer, Moonshine, SenseVoice, GigaAM v3/v4, Omnilingual (1600+ languages), and Dolphin. Plus native Sortformer + ECAPA diarization, GTCRN denoising, XLM-R punctuation, and Silero VAD.
+- **Configuration Advisor & Guided Voice Calibration.** `voxtype advise` checks your effective config, hardware, and session to suggest safe, undoable improvements; `voxtype info recommend --language <lang>` ranks models by language and hardware; and `voxtype setup calibrate` benchmarks installed models on your own microphone and voice.
+- **1.x-to-2.0 Migration.** `voxtype doctor` and `voxtype setup migrate` detect leftover 1.x multi-binary/shim/systemd artifacts (`--cleanup-binaries`) and retired ONNX or deprecated Whisper quantization models, mapping each to its 2.0 GGUF successor without ever auto-deleting existing model files.
 - **Optional cloud engines and Voxtype Cloud.** Voxtype Cloud offers a Free / Early Tester tier today via `voxtype cloud trial` (160 min/mo, no account), with Voxtype Cloud Pro and Voxtype Enterprise coming soon (`voxtype cloud plans`). Deepgram, Soniox, ElevenLabs, AssemblyAI, and xAI are also built in.
-- **Text processing built in.** Spoken punctuation (`"comma"` → `,`), per-user replacement tables for common mistranscriptions (`voxtype learn`), and an optional post-processing pipe through any LLM or shell script.
+- **Text processing and unified `[vocabulary]` built in.** Spoken punctuation (`"comma"` → `,`), unified `[vocabulary]` (`terms` / `terms_file`) across engines and profiles, per-user replacement tables (`voxtype learn`), and an optional post-processing pipe through any LLM or shell script.
 - **Dynamic per-engine model loading.** Configure any engine and pay memory only for the active one. Models load on first use and unload when idle.
 - **Meeting mode.** Continuous transcription with chunked processing, Sortformer + ECAPA speaker diarization, GTCRN denoising, and export to Markdown, JSON, SRT, or VTT.
 
 ### Native Linux integration
 
-- **Hyprland, Niri, Sway, River, GNOME, KDE.** Compositor keybindings everywhere, evdev fallback for X11, Wayland-first typing via wtype with full CJK support. Falls back through dotool → ydotool → clipboard if any layer is unavailable.
+- **Hyprland, Niri, Sway, River, GNOME, KDE.** Compositor keybindings everywhere, evdev fallback for X11, Wayland-first typing via `wtype` with full CJK support, `kwin-type` / `kwtype` / XDG Portal support on KDE Plasma Wayland, and fallback through `dotool` → `ydotool` → `clipboard`.
 - **Pauses your music.** Auto-pauses Spotify, Plasma media players, anything that speaks MPRIS the moment you start dictating. Resumes on release.
 - **Floating waveform OSD.** Matches your swayosd band by default - same vertical position as volume and brightness - so the level meter sits where you already look for system feedback.
 - **Interactive TUI configure.** `voxtype configure` (also surfaces in Walker / fuzzel / rofi) edits every option in `~/.config/voxtype/config.toml` for you without hand-editing TOML. Auto-downloads missing models, configures Local and Cloud setups, and restarts the daemon when needed.
@@ -285,20 +286,26 @@ Commands:
   daemon      Run as background daemon (default)
   transcribe  Transcribe an audio file
   setup       Setup and installation utilities
+  doctor      Run full system health and 1.x-to-2.0 migration checks
+  advise      Inspect config and suggest safe, undoable improvements
   config      Show or update configuration
   configure   Interactive TUI configuration
   cloud       Manage Voxtype Cloud (trial, status, plans)
-  info        Inspect runtime hardware acceleration (`voxtype info accel`)
+  info        Inspect runtime hardware, devices, models, and recommendations
   status      Show daemon status (for Waybar/polybar integration)
   record      Control recording from external sources (compositor keybindings, scripts)
   meeting     Meeting transcription (start, stop, export, summarize)
 
 Setup subcommands:
-  voxtype setup              Run basic dependency checks (default)
-  voxtype setup --download   Download the configured model
-  voxtype setup systemd      Install/manage systemd user service
-  voxtype setup waybar       Generate Waybar module configuration
-  voxtype setup model        Interactive model selection and download
+  voxtype setup                             Run basic dependency checks (default)
+  voxtype setup --download                  Download the configured model
+  voxtype setup first-run [--language LANG] Language-first recommendation and download
+  voxtype setup calibrate                   Benchmark local models on your voice
+  voxtype setup migrate                     Migrate 1.x models/profiles/binaries to 2.0
+  voxtype setup migrate --cleanup-binaries  Remove user-writable 1.x shims/overrides
+  voxtype setup systemd                     Install/manage systemd user service
+  voxtype setup waybar                      Generate Waybar module configuration
+  voxtype setup model                       Interactive model selection and download
 
 Cloud subcommands:
   voxtype cloud trial        Start the free tier (160 min/mo, no account)
@@ -324,7 +331,7 @@ Options:
   --clipboard            Force clipboard mode
   --paste                Force paste mode (clipboard + Ctrl+V)
   --model <MODEL>        Override transcription model
-  --engine <ENGINE>      Override transcription engine (whisper, parakeet, moonshine, sensevoice, paraformer, dolphin, omnilingual)
+  --engine <ENGINE>      Override transcription engine (whisper, parakeet, cohere, gguf, voxtype-cloud, deepgram, soniox, elevenlabs, assemblyai, xai)
   --hotkey <KEY>         Override hotkey
   --toggle               Use toggle mode (press to start/stop)
   -h, --help             Print help
@@ -387,13 +394,12 @@ Voxtype 2.0 ships one unified binary per architecture backed by `voxasr`. Every 
 | **Qwen3-ASR** | Multilingual | LLM-backed ASR (native GGUF) | High-accuracy multilingual dictation |
 | **Voxtral Mini** | Multilingual | Mistral speech model (native GGUF) | Multilingual and long-form speech |
 | **Kyutai STT** | English, French | Streaming speech model (native GGUF) | Low-latency dictation |
-| **Moonshine** | English | Encoder-decoder (native GGUF) | Edge devices, low memory |
-| **SenseVoice** | zh, en, ja, ko, yue | CTC encoder (native GGUF) | Chinese, Japanese, Korean |
-| **Paraformer** | zh+en, zh+yue+en | Non-autoregressive (native GGUF) | Chinese-English bilingual |
-| **GigaAM v3 / v4** | Russian, English | Conformer CTC/RNNT (native GGUF) | Compact short-form dictation |
-| **Dolphin** | 40 languages + 22 Chinese dialects | CTC E-Branchformer (native GGUF) | Eastern languages |
-| **Omnilingual** | 1600+ languages | wav2vec2 CTC (native GGUF) | Low-resource and rare languages |
-| **OpenVINO Whisper** | 99 languages | Encoder-decoder (OpenVINO IR) | Intel NPU (Lunar Lake), Intel GPU |
+| **Moonshine** | English, Japanese | Encoder-decoder (native GGUF under `gguf`) | Edge devices, low memory |
+| **SenseVoice** | zh, en, ja, ko, yue | CTC encoder (native GGUF under `gguf`) | Chinese, Japanese, Korean |
+| **Paraformer** | zh+en, zh+yue+en | Non-autoregressive (native GGUF under `gguf`) | Chinese-English bilingual |
+| **GigaAM v3 / v4** | Russian, English | Conformer CTC/RNNT (native GGUF under `gguf`) | Compact short-form dictation |
+| **Dolphin** | 40 languages + 22 Chinese dialects | CTC E-Branchformer (native GGUF under `gguf`) | Eastern languages |
+| **Omnilingual** | 1600+ languages | wav2vec2 CTC (native GGUF under `gguf`) | Low-resource and rare languages |
 | **Voxtype Cloud** | ~100 languages | Hosted HTTPS API | Free / Early Tester tier now, Pro and Enterprise coming soon |
 | **Deepgram / Soniox / ElevenLabs / AssemblyAI / xAI** | Multilingual | Cloud streaming / batch APIs | Optional bring-your-own-key cloud providers |
 
@@ -402,10 +408,10 @@ Supporting audio pipelines also run natively via `voxasr`: Sortformer + ECAPA sp
 To set the engine in your config:
 
 ```toml
-engine = "cohere"  # or: whisper, parakeet, gguf, moonshine, sensevoice, paraformer, dolphin, omnilingual, openvino, voxtype-cloud, deepgram, soniox, elevenlabs, assemblyai, xai
+engine = "cohere"  # or: whisper, parakeet, gguf, voxtype-cloud, deepgram, soniox, elevenlabs, assemblyai, xai
 ```
 
-Curated GGUF models like Canary-1B-v2, Qwen3-ASR, Voxtral Mini, Kyutai STT, and GigaAM v3/v4 run under `engine = "gguf"` or directly via `voxtype setup model`. See [Voxtype Cloud](docs/VOXTYPE_CLOUD.md) (`voxtype cloud plans`) and [Deepgram setup](docs/DEEPGRAM.md) for hosted options.
+Curated GGUF models like Canary-1B-v2, Qwen3-ASR, Voxtral Mini, Kyutai STT, Moonshine, SenseVoice, Paraformer, GigaAM v3/v4, Dolphin, and Omnilingual run under `engine = "gguf"` or directly via `voxtype setup model`. See [Voxtype Cloud](docs/VOXTYPE_CLOUD.md) (`voxtype cloud plans`) and [Deepgram setup](docs/DEEPGRAM.md) for hosted options.
 
 Or override on the command line:
 
@@ -421,47 +427,12 @@ Voxtype 2.0 auto-detects hardware acceleration at runtime inside the single unif
 - **CPU SIMD:** Runtime dispatch selects AVX-512, AVX2, or ARM64 NEON / `FEAT_DotProd` / `FEAT_I8MM` automatically.
 - **Snapdragon X Hexagon NPU:** Detected automatically on `aarch64` Snapdragon X laptops.
 
-Check what your machine selected:
+Check what your machine selected or get a language/hardware-matched model recommendation:
 
 ```bash
 voxtype info accel
+voxtype info recommend --language en
 ```
-
-### Intel NPU (Lunar Lake, Arrow Lake, Meteor Lake)
-
-Intel NPU acceleration uses OpenVINO GenAI with Whisper models exported in OpenVINO IR format:
-
-```bash
-# Build with OpenVINO support
-cargo build --release --features openvino-whisper
-
-# Arch Linux: install the core runtime plus the plugin/driver for your device
-sudo pacman -S openvino openvino-intel-npu-plugin intel-npu-driver        # NPU
-# sudo pacman -S openvino openvino-intel-gpu-plugin level-zero-loader intel-compute-runtime  # GPU
-# sudo pacman -S openvino                                                  # CPU
-
-# Download a model
-voxtype setup model  # Select an OpenVINO model
-
-# Configure
-cat >> ~/.config/voxtype/config.toml << 'EOF'
-engine = "openvino"
-
-[openvino]
-model = "base.en-int8"
-device = "NPU"
-EOF
-```
-
-Every device also requires `libopenvino_genai_c.so` from Intel's
-[version-matched OpenVINO GenAI C/C++ SDK archive](https://storage.openvinotoolkit.org/repositories/openvino_genai/packages/).
-The `openvino-genai` pip wheel and `openvino-genai-bin` package do not ship this
-C API library. Extract the SDK and set `openvino_dir` to its root (or add
-`runtime/lib/intel64` to `LD_LIBRARY_PATH`).
-
-The NPU driver requires a reboot. Verify it with `ls /dev/accel/accel*`. For an
-Intel GPU, verify a render node with `ls /dev/dri/renderD*`. Set `device = "CPU"`
-for CPU-only inference, which needs no device-specific driver.
 
 ### Performance Comparison
 
