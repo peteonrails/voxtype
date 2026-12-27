@@ -21,11 +21,22 @@ pub const MIN_TAKE_DURATION_SECS: f64 = 0.4;
 /// Maximum acceptable take duration in seconds.
 pub const MAX_TAKE_DURATION_SECS: f64 = 20.0;
 
-/// RMS level below which a take is considered silent (roughly -45 dBFS).
-pub const SILENCE_RMS_THRESHOLD: f32 = 0.0056;
+/// Frame duration (20 ms) used to measure active speech level without dilution
+/// from leading/trailing silence or pauses between words.
+const SPEECH_FRAME_MS: u32 = 20;
 
-/// RMS level below which a take is flagged as too quiet (roughly -32 dBFS).
-pub const QUIET_RMS_THRESHOLD: f32 = 0.025;
+/// Active-speech frame RMS (90th percentile of 20 ms frames) below which a take
+/// is considered silent (roughly -54 dBFS).
+pub const SILENCE_RMS_THRESHOLD: f32 = 0.002;
+
+/// Active-speech frame RMS (90th percentile of 20 ms frames) below which a take
+/// is flagged as too quiet when its peak is also low (roughly -42 dBFS).
+pub const QUIET_RMS_THRESHOLD: f32 = 0.008;
+
+/// Peak amplitude below which a low-RMS take is flagged as too quiet
+/// (roughly -30 dBFS). Normal speech with peaks above this transcribes cleanly
+/// even if the microphone has modest gain or pauses between words.
+pub const QUIET_PEAK_THRESHOLD: f32 = 0.03;
 
 /// Sample magnitude at or above which a sample counts as clipped.
 pub const CLIPPING_PEAK_THRESHOLD: f32 = 0.99;
@@ -166,18 +177,46 @@ pub fn amplitude_to_dbfs(amplitude: f32) -> f32 {
     }
 }
 
+/// Compute the 90th-percentile 20 ms frame RMS so leading/trailing silence and
+/// natural pauses between words do not drag a healthy spoken take below the
+/// speech threshold. Falls back to whole-slice RMS for chunks shorter than one
+/// 20 ms frame (such as small live meter buffers).
+fn active_speech_rms(samples: &[f32], sample_rate: u32) -> f32 {
+    if samples.is_empty() {
+        return 0.0;
+    }
+    let frame_len = ((sample_rate.max(1) as usize) * SPEECH_FRAME_MS as usize / 1000).max(1);
+    if samples.len() < frame_len * 2 {
+        let sum_sq: f64 = samples.iter().map(|&s| f64::from(s) * f64::from(s)).sum();
+        return (sum_sq / samples.len() as f64).sqrt() as f32;
+    }
+
+    let mut frame_rms: Vec<f32> = samples
+        .chunks(frame_len)
+        .filter(|chunk| chunk.len() >= frame_len / 2)
+        .map(|chunk| {
+            let sum_sq: f64 = chunk.iter().map(|&s| f64::from(s) * f64::from(s)).sum();
+            (sum_sq / chunk.len() as f64).sqrt() as f32
+        })
+        .collect();
+    if frame_rms.is_empty() {
+        return 0.0;
+    }
+    frame_rms.sort_by(|a, b| a.total_cmp(b));
+    let idx = ((frame_rms.len() - 1) as f32 * 0.90).round() as usize;
+    frame_rms[idx.min(frame_rms.len() - 1)]
+}
+
 /// Analyze a 16 kHz mono float32 recording for silence, clipping, and length.
 pub fn assess_take(samples: &[f32], sample_rate: u32) -> TakeAssessment {
     let sr = sample_rate.max(1) as f64;
     let duration_secs = samples.len() as f64 / sr;
 
-    let mut sum_sq = 0.0f64;
     let mut peak = 0.0f32;
     let mut clipped_samples = 0usize;
 
     for &s in samples {
         let abs = s.abs();
-        sum_sq += f64::from(s) * f64::from(s);
         if abs > peak {
             peak = abs;
         }
@@ -186,11 +225,7 @@ pub fn assess_take(samples: &[f32], sample_rate: u32) -> TakeAssessment {
         }
     }
 
-    let rms = if samples.is_empty() {
-        0.0
-    } else {
-        (sum_sq / samples.len() as f64).sqrt() as f32
-    };
+    let rms = active_speech_rms(samples, sample_rate);
     let clipped_ratio = if samples.is_empty() {
         0.0
     } else {
@@ -207,7 +242,7 @@ pub fn assess_take(samples: &[f32], sample_rate: u32) -> TakeAssessment {
         TakeQuality::Silent
     } else if peak >= CLIPPING_PEAK_THRESHOLD && clipped_ratio > CLIPPING_RATIO_THRESHOLD {
         TakeQuality::Clipped
-    } else if rms < QUIET_RMS_THRESHOLD {
+    } else if rms < QUIET_RMS_THRESHOLD && peak < QUIET_PEAK_THRESHOLD {
         TakeQuality::TooQuiet
     } else {
         TakeQuality::Ok
@@ -333,6 +368,9 @@ impl CalibrationSessionDir {
 #[derive(Debug, Clone)]
 pub enum TakeOutcome {
     Recorded(Vec<f32>),
+    /// User explicitly chose to keep a take even though `assess_take` flagged a
+    /// quality warning.
+    KeepAnyway(Vec<f32>),
     Retry,
     SkipPhrase,
     Abort,
@@ -393,6 +431,18 @@ pub async fn run_guided_recording<H: RecordingHarness>(
                         break;
                     }
                     attempt += 1;
+                }
+                TakeOutcome::KeepAnyway(samples) => {
+                    let assessment = assess_take(&samples, CALIBRATION_SAMPLE_RATE);
+                    let wav_path = session_dir.write_take_wav(&phrase.id, &samples)?;
+                    recorded.push(RecordedPhrase {
+                        phrase: phrase.clone(),
+                        samples,
+                        sample_rate: CALIBRATION_SAMPLE_RATE,
+                        assessment,
+                        wav_path: Some(wav_path),
+                    });
+                    break;
                 }
                 TakeOutcome::Retry => {
                     attempt += 1;
@@ -522,7 +572,7 @@ impl RecordingHarness for MicRecordingHarness {
                 "" | "r" | "retry" => return Ok(TakeOutcome::Retry),
                 "s" | "skip" => return Ok(TakeOutcome::SkipPhrase),
                 "q" | "quit" => return Ok(TakeOutcome::Abort),
-                _ => {}
+                _ => return Ok(TakeOutcome::KeepAnyway(samples)),
             }
         }
 
@@ -558,7 +608,7 @@ mod tests {
             TakeQuality::Silent
         );
 
-        let quiet = sine_wave(440.0, 0.015, 2.0);
+        let quiet = sine_wave(440.0, 0.006, 2.0);
         assert_eq!(
             assess_take(&quiet, CALIBRATION_SAMPLE_RATE).quality,
             TakeQuality::TooQuiet
@@ -576,11 +626,54 @@ mod tests {
             TakeQuality::Ok
         );
 
+        // Normal speech surrounded by leading/trailing silence must still pass
+        // even when whole-take RMS would be diluted below -32 dBFS.
+        let mut padded_speech = vec![0.0f32; CALIBRATION_SAMPLE_RATE as usize * 2];
+        padded_speech.extend(sine_wave(440.0, 0.035, 1.0));
+        padded_speech.extend(vec![0.0f32; CALIBRATION_SAMPLE_RATE as usize * 2]);
+        assert_eq!(
+            assess_take(&padded_speech, CALIBRATION_SAMPLE_RATE).quality,
+            TakeQuality::Ok
+        );
+
         let too_long = sine_wave(440.0, 0.25, 21.0);
         assert_eq!(
             assess_take(&too_long, CALIBRATION_SAMPLE_RATE).quality,
             TakeQuality::TooLong
         );
+    }
+
+    #[tokio::test]
+    async fn keep_anyway_accepts_quiet_take_without_forcing_retry() {
+        struct KeepHarness(usize);
+        #[async_trait::async_trait]
+        impl RecordingHarness for KeepHarness {
+            async fn capture_phrase(
+                &mut self,
+                _phrase: &CalibrationPhrase,
+                _index: usize,
+                _total: usize,
+                _attempt: usize,
+            ) -> io::Result<TakeOutcome> {
+                self.0 += 1;
+                Ok(TakeOutcome::KeepAnyway(sine_wave(440.0, 0.006, 1.5)))
+            }
+        }
+
+        let phrases = vec![default_phrases().remove(0)];
+        let session_dir = CalibrationSessionDir::new(false).unwrap();
+        let mut harness = KeepHarness(0);
+        let outcome = run_guided_recording(&phrases, &mut harness, &session_dir, 3)
+            .await
+            .unwrap();
+        assert_eq!(harness.0, 1, "KeepAnyway must not trigger a retry");
+        match outcome {
+            RecordingSessionOutcome::Completed(takes) => {
+                assert_eq!(takes.len(), 1);
+                assert_eq!(takes[0].assessment.quality, TakeQuality::TooQuiet);
+            }
+            RecordingSessionOutcome::Skipped => panic!("expected Completed"),
+        }
     }
 
     #[test]
