@@ -202,14 +202,6 @@ fn parse_launch(args: &[String], cwd: Option<PathBuf>) -> Result<Launch, String>
 
 // ------------------------------------------------------------ state
 
-/// A catalog model for a `models` picker.
-#[derive(Debug, Clone)]
-struct CatalogModel {
-    name: String,
-    installed: bool,
-    download_arg: Option<String>,
-}
-
 #[derive(Default)]
 struct Data {
     schema: Option<Schema>,
@@ -222,7 +214,10 @@ struct Data {
     engines: Vec<sv::EngineDetails>,
     /// Engines `voxtype keys set` accepts (`keys status --json` ids).
     key_file_engines: Vec<String>,
-    models: HashMap<String, Vec<CatalogModel>>,
+    /// Unified VoxASR local model catalog parsed from `info models --json`.
+    catalog: sv::LocalModelCatalog,
+    /// Optional `setup migrate --json` payload for retired 1.x migration notice.
+    upgrade_status: Option<Json>,
     devices: Vec<String>,
     styles: Vec<String>,
     first_run: Option<FirstRun>,
@@ -252,6 +247,9 @@ struct View {
     section: String,
     setup: SetupView,
     query: String,
+    /// Selected model family filter on the Local page (`None` defaults to the
+    /// configured model's family, or `"all"` when none/retired).
+    selected_family: Option<String>,
     pending_cloud_flip: bool,
     source_notice: String,
     copy_notice: String,
@@ -455,6 +453,50 @@ impl App {
             Write::Set(v) if key == "gguf.model" => self.select_gguf_model(&v),
             Write::Set(v) => self.set(key, &v),
             Write::Unset => self.unset(key),
+        }
+    }
+
+    /// Activate any local model across families transparently, writing the
+    /// right underlying engine + model section while keeping `config.toml`
+    /// backwards compatible and never flipping Cloud dictation to Local.
+    fn select_local_model(self: &Rc<Self>, entry: &sv::LocalModelEntry) {
+        let Some(schema) = self.schema() else {
+            return;
+        };
+        let dictation = Dictation::from_schema(&schema);
+        let active_engine = dictation.local_setup_engine();
+        let model_key = schema.model_key_for(&active_engine).map(|k| k.key.clone());
+        let saved_language = schema
+            .key(&format!("{}.language", entry.engine))
+            .map(|k| sv::json_text(&k.file_value))
+            .unwrap_or_default();
+        let keep_source_supported = self.cli_has("select-model-keep-source");
+        let args = sv::LocalModelCatalog::select_model_args(
+            entry,
+            &active_engine,
+            model_key.as_deref(),
+            dictation.setup_mode,
+            keep_source_supported,
+            &saved_language,
+        );
+        let is_select_model = args.get(1).map(String::as_str) == Some("select-model");
+        if is_select_model {
+            let keep_cloud =
+                dictation.setup_mode && dictation.source == "cloud" && !keep_source_supported;
+            if keep_cloud && !dictation.table_written {
+                self.set("dictation.source", "cloud");
+            }
+            self.enqueue("engine", args, None);
+            if keep_cloud {
+                self.set("dictation.source", "cloud");
+            }
+        } else {
+            let tag = model_key.as_deref().unwrap_or("engine");
+            let mut full_args = args;
+            if self.cli_has("config-set-json") {
+                full_args.push("--json".into());
+            }
+            self.enqueue(tag, full_args, None);
         }
     }
 
@@ -687,7 +729,32 @@ impl App {
 
     async fn reload_lists(self: &Rc<Self>) {
         if let Some(doc) = self.cli.json(&["info", "engines", "--json"]).await {
-            self.data.borrow_mut().engines = sv::parse_engines(&doc);
+            let parsed = sv::parse_engines(&doc);
+            let mut d = self.data.borrow_mut();
+            d.engines = parsed;
+            if let Some(list) = doc.as_array() {
+                let names = list
+                    .iter()
+                    .filter_map(|e| {
+                        Some((
+                            e.get("name")?.as_str()?.to_string(),
+                            e.get("display_name")?.as_str()?.to_string(),
+                        ))
+                    })
+                    .collect();
+                sv::set_engine_display_names(names);
+                for e in list {
+                    let Some(name) = e.get("name").and_then(Json::as_str) else {
+                        continue;
+                    };
+                    if let Some(c) = e.get("compiled").and_then(Json::as_bool) {
+                        d.compiled.insert(name.into(), c);
+                    }
+                    if let Some(c) = e.get("credentials").and_then(Json::as_str) {
+                        d.credentials.insert(name.into(), c.into());
+                    }
+                }
+            }
         }
         if self.cli_has("keys-set") {
             let ids: Vec<String> = self
@@ -701,60 +768,11 @@ impl App {
                 .collect();
             self.data.borrow_mut().key_file_engines = ids;
         }
-        if let Some(Json::Array(list)) = self.cli.json(&["info", "engines", "--json"]).await {
-            let mut d = self.data.borrow_mut();
-            let names = list
-                .iter()
-                .filter_map(|e| {
-                    Some((
-                        e.get("name")?.as_str()?.to_string(),
-                        e.get("display_name")?.as_str()?.to_string(),
-                    ))
-                })
-                .collect();
-            sv::set_engine_display_names(names);
-            for e in list {
-                let Some(name) = e.get("name").and_then(Json::as_str) else {
-                    continue;
-                };
-                if let Some(c) = e.get("compiled").and_then(Json::as_bool) {
-                    d.compiled.insert(name.into(), c);
-                }
-                if let Some(c) = e.get("credentials").and_then(Json::as_str) {
-                    d.credentials.insert(name.into(), c.into());
-                }
-            }
-        }
         if let Some(doc) = self.cli.json(&["info", "models", "--json"]).await {
-            let mut models = HashMap::new();
-            if let Some(engines) = doc.get("engines").and_then(Json::as_object) {
-                for (engine, v) in engines {
-                    let list = v
-                        .get("models")
-                        .and_then(Json::as_array)
-                        .map(|a| {
-                            a.iter()
-                                .filter_map(|m| {
-                                    Some(CatalogModel {
-                                        name: m.get("name")?.as_str()?.to_string(),
-                                        installed: m
-                                            .get("installed")
-                                            .and_then(Json::as_bool)
-                                            .unwrap_or(false),
-                                        download_arg: m
-                                            .get("download_arg")
-                                            .and_then(Json::as_str)
-                                            .map(str::to_string),
-                                    })
-                                })
-                                .collect()
-                        })
-                        .unwrap_or_default();
-                    models.insert(engine.clone(), list);
-                }
-            }
-            self.data.borrow_mut().models = models;
+            self.data.borrow_mut().catalog = sv::LocalModelCatalog::parse(&doc);
         }
+        self.data.borrow_mut().upgrade_status =
+            self.cli.json(&["setup", "migrate", "--json"]).await;
         let names = |v: Option<Json>| -> Vec<String> {
             v.and_then(|v| v.as_array().cloned())
                 .unwrap_or_default()
@@ -1069,7 +1087,10 @@ impl App {
             if dictation.source == "cloud" && !dictation.cloud_falls_back() {
                 page.append(&self.local_page_status_card(schema, &dictation));
             }
-            page.append(&self.local_engine_row(schema, &dictation));
+            if let Some(banner) = self.local_migration_banner(&dictation) {
+                page.append(&banner);
+            }
+            page.append(&self.local_models_card(schema, &dictation));
         }
         if section == "Audio" {
             page.append(&self.calibration_card());
@@ -1084,7 +1105,14 @@ impl App {
             page.append(&vc);
         }
         let view = local_page.then_some(SetupView::Local);
-        let keys = sv::visible_keys(schema, &dictation, &section, view, "");
+        let active_model_key = local_page
+            .then(|| schema.model_key_for(&dictation.local_setup_engine()))
+            .flatten()
+            .map(|k| k.key.clone());
+        let keys: Vec<&KeyEntry> = sv::visible_keys(schema, &dictation, &section, view, "")
+            .into_iter()
+            .filter(|k| active_model_key.as_deref() != Some(k.key.as_str()))
+            .collect();
         if keys.is_empty() && !local_page {
             page.append(&dim("This section has no settings for the current engine."));
         }
@@ -1441,7 +1469,8 @@ impl App {
                     .clone()
                     .unwrap_or_else(|| dictation.local_setup_engine());
                 let _ = schema;
-                d.models
+                d.catalog
+                    .by_engine
                     .get(&engine)
                     .map(|list| {
                         list.iter()
@@ -1472,7 +1501,8 @@ impl App {
         let engine = k.engine.clone().unwrap_or_default();
         let model = {
             let d = self.data.borrow();
-            d.models
+            d.catalog
+                .by_engine
                 .get(&engine)
                 .and_then(|l| l.iter().find(|m| m.name == value).cloned())
         };
@@ -2023,67 +2053,268 @@ impl App {
         }
     }
 
-    fn local_engine_row(self: &Rc<Self>, schema: &Schema, d: &Dictation) -> gtk4::Widget {
-        let row = hbox(16);
-        row.add_css_class("settings-row");
+    fn local_migration_banner(self: &Rc<Self>, d: &Dictation) -> Option<gtk4::Widget> {
+        let current = d.local_setup_engine();
+        let (retired, offer_titles) = {
+            let data = self.data.borrow();
+            let retired = sv::is_retired_local_engine(&current, &data.engines);
+            let offers: Vec<String> = data
+                .upgrade_status
+                .as_ref()
+                .and_then(|u| u.get("offers"))
+                .and_then(Json::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|o| {
+                            o.get("title")
+                                .or_else(|| o.get("model"))
+                                .and_then(Json::as_str)
+                                .map(str::to_string)
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            (retired, offers)
+        };
+        if !retired && offer_titles.is_empty() {
+            return None;
+        }
+        let c = card();
+        c.add_css_class("accent");
+        c.set_widget_name("localMigrationBanner");
+        c.append(&heading(if retired {
+            "1.x engine migration required"
+        } else {
+            "Model update available"
+        }));
+        if retired {
+            let msg = text(&format!(
+                "Your config uses the retired 1.x ONNX engine \u{201c}{}\u{201d}. \
+                 Select a VoxASR GGUF model below or run `voxtype setup migrate` to migrate.",
+                sv::engine_label(&current)
+            ));
+            msg.add_css_class("settings-urgent");
+            c.append(&msg);
+        }
+        if !offer_titles.is_empty() {
+            c.append(&dim(&format!(
+                "Recommended updates: {}. Run `voxtype setup migrate` to apply automatically.",
+                offer_titles.join(", ")
+            )));
+        }
+        Some(c.upcast())
+    }
+
+    fn local_models_card(self: &Rc<Self>, schema: &Schema, d: &Dictation) -> gtk4::Widget {
+        let c = card();
+        c.add_css_class("accent");
+        c.set_widget_name("localModelsCard");
+
+        let active_engine = d.local_setup_engine();
+        let active_model = schema
+            .model_key_for(&active_engine)
+            .map(|k| sv::json_text(&k.value))
+            .unwrap_or_default();
+        let (catalog, engines_meta) = {
+            let data = self.data.borrow();
+            (data.catalog.clone(), data.engines.clone())
+        };
+        let retired = sv::is_retired_local_engine(&active_engine, &engines_meta);
+        let filter_options = catalog.family_filter_options();
+        let default_family = catalog.default_family(&active_engine, &active_model, &engines_meta);
+        let selected_family = {
+            let stored = self.view.borrow().selected_family.clone();
+            match stored {
+                Some(ref f) if filter_options.iter().any(|opt| opt.id == *f) => f.clone(),
+                _ => default_family,
+            }
+        };
+
+        // Header: passive VoxASR backend info on the left, Model family filter on the right.
+        let top = hbox(12);
         let left = vbox(3);
         left.set_hexpand(true);
-        let label = text("Local engine");
-        label.add_css_class("settings-label");
-        let help = dim("The engine Local dictates with. Its model and settings are below.");
-        left.append(&label);
-        left.append(&help);
-        if let Some(e) = self.errors.borrow().get("dictation.local_engine") {
-            let l = text(e);
-            l.add_css_class("settings-error");
-            left.append(&l);
+        left.append(&heading("Local models"));
+        let backend_line = text(&catalog.backend.display_line());
+        backend_line.set_widget_name("localBackendInfo");
+        backend_line.add_css_class("settings-label");
+        left.append(&backend_line);
+        if !retired && !active_model.is_empty() {
+            let active_lbl = dim(&format!("Active model: {active_model}"));
+            active_lbl.set_widget_name("localActiveModel");
+            left.append(&active_lbl);
         }
-        row.append(&left);
-        let current = d.local_setup_engine();
-        let compiled = self.compiled_fn();
-        let engines_meta = self.data.borrow().engines.clone();
-        let is_retired = |name: &str| {
-            engines_meta
-                .iter()
-                .any(|e| e.name == name && e.retired_onnx)
-        };
-        let mut names: Vec<String> = schema
-            .key("dictation.local_engine")
-            .map(|k| k.choices.clone())
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|n| *n == current || (compiled(n) != Some(false) && !is_retired(n)))
-            .collect();
-        if !names.contains(&current) {
-            names.insert(0, current.clone());
-        }
-        let labels: Vec<String> = names
+        left.append(&dim(
+            "Filter local models by family. Download fetches weights only; Use switches your \
+             local model transparently without changing Cloud dictation.",
+        ));
+        top.append(&left);
+
+        let filter_box = vbox(4);
+        filter_box.set_valign(gtk4::Align::Center);
+        let filter_label = heading("Model family");
+        filter_box.append(&filter_label);
+        let family_ids: Vec<String> = filter_options.iter().map(|f| f.id.clone()).collect();
+        let family_labels: Vec<&str> = filter_options.iter().map(|f| f.label.as_str()).collect();
+        let dd = gtk4::DropDown::from_strings(&family_labels);
+        dd.set_widget_name("localModelFamilyFilter");
+        let selected_idx = family_ids
             .iter()
-            .map(|n| {
-                let lbl = sv::engine_label(n);
-                if is_retired(n) {
-                    format!("{lbl} (1.x ONNX retired — migrate)")
-                } else {
-                    lbl
+            .position(|id| *id == selected_family)
+            .unwrap_or(0);
+        dd.set_selected(selected_idx as u32);
+        labelled(&dd, &filter_label, None);
+        {
+            let app = self.clone();
+            let current_family = selected_family.clone();
+            dd.connect_selected_notify(move |dd| {
+                if let Some(next) = family_ids.get(dd.selected() as usize) {
+                    if *next != current_family {
+                        app.view.borrow_mut().selected_family = Some(next.clone());
+                        let app = app.clone();
+                        glib::idle_add_local_once(move || app.render());
+                    }
                 }
-            })
-            .collect();
-        let refs: Vec<&str> = labels.iter().map(String::as_str).collect();
-        let dd = gtk4::DropDown::from_strings(&refs);
-        dd.set_widget_name("dictation.local_engine");
-        dd.set_valign(gtk4::Align::Center);
-        dd.set_selected(names.iter().position(|n| *n == current).unwrap_or(0) as u32);
-        labelled(&dd, &label, Some(&help));
-        let app = self.clone();
-        dd.connect_selected_notify(move |dd| {
-            if let Some(name) = names.get(dd.selected() as usize) {
-                if *name != current {
-                    app.set("dictation.local_engine", name);
-                }
+            });
+        }
+        filter_box.append(&dd);
+        top.append(&filter_box);
+        c.append(&top);
+
+        for tag in ["engine", "download"] {
+            if let Some(e) = self.errors.borrow().get(tag) {
+                let l = text(e);
+                l.add_css_class("settings-error");
+                l.set_accessible_role(gtk4::AccessibleRole::Alert);
+                c.append(&l);
             }
-        });
-        row.append(&dd);
-        row.upcast()
+        }
+
+        let filtered = catalog.filtered_models(&selected_family, &active_engine, &active_model);
+        if filtered.is_empty() {
+            c.append(&dim(if catalog.models.is_empty() {
+                "Model list unavailable \u{2014} voxtype info models --json returned nothing."
+            } else {
+                "No downloadable models in this family."
+            }));
+            return c.upcast();
+        }
+
+        let list = gtk4::ListBox::new();
+        list.set_selection_mode(gtk4::SelectionMode::None);
+        list.add_css_class("boxed-list");
+        list.update_property(&[Property::Label("Local models")]);
+
+        let active_dl = self
+            .download
+            .borrow()
+            .as_ref()
+            .map(|dl| (dl.first_run, dl.model.clone(), dl.pct, dl.file.clone()));
+        let download_busy = active_dl.is_some();
+
+        for entry in filtered {
+            let is_configured =
+                !retired && entry.engine == active_engine && entry.name == active_model;
+            let row = gtk4::ListBoxRow::new();
+            row.set_activatable(false);
+            row.set_widget_name(&format!("modelRow:{}", entry.name));
+
+            let outer = hbox(10);
+            outer.set_margin_top(8);
+            outer.set_margin_bottom(8);
+            outer.set_margin_start(10);
+            outer.set_margin_end(10);
+
+            let info = vbox(2);
+            info.set_hexpand(true);
+            let title_row = hbox(8);
+            let name_lbl = text(&entry.name);
+            if is_configured {
+                name_lbl.add_css_class("settings-label");
+            }
+            title_row.append(&name_lbl);
+            if selected_family == "all" && !entry.family_label.is_empty() {
+                let fam = gtk4::Label::new(Some(&entry.family_label));
+                fam.add_css_class("settings-dim");
+                title_row.append(&fam);
+            }
+            info.append(&title_row);
+
+            let mut meta_parts = vec![if entry.installed {
+                "installed".to_string()
+            } else {
+                "not downloaded".to_string()
+            }];
+            if let Some(lic) = &entry.license {
+                meta_parts.push(format!("License: {lic}"));
+            }
+            info.append(&dim(&meta_parts.join("  \u{b7}  ")));
+            outer.append(&info);
+
+            let is_downloading = active_dl
+                .as_ref()
+                .is_some_and(|(first_run, m, _, _)| !first_run && m == &entry.name);
+            if is_downloading {
+                let dl_box = hbox(8);
+                dl_box.set_valign(gtk4::Align::Center);
+                if let Some(dl) = self.download.borrow().as_ref() {
+                    dl_box.append(&progress_line(dl));
+                }
+                let cancel = gtk4::Button::with_label("Cancel");
+                let app = self.clone();
+                cancel.connect_clicked(move |_| app.cancel_download());
+                dl_box.append(&cancel);
+                outer.append(&dl_box);
+            } else if is_configured {
+                let badge = gtk4::Label::new(Some("configured"));
+                badge.add_css_class("settings-badge");
+                badge.set_valign(gtk4::Align::Center);
+                outer.append(&badge);
+            } else if entry.installed {
+                let use_btn = gtk4::Button::with_label("Use");
+                use_btn.set_widget_name(&format!("useModel:{}", entry.name));
+                use_btn.set_valign(gtk4::Align::Center);
+                use_btn.set_sensitive(!self.writing.get());
+                use_btn.update_property(&[Property::Label(&format!("Use {}", entry.name))]);
+                let app = self.clone();
+                let owned = entry.clone();
+                use_btn.connect_clicked(move |_| app.select_local_model(&owned));
+                outer.append(&use_btn);
+            } else {
+                let dl_btn = gtk4::Button::with_label("Download");
+                dl_btn.set_widget_name(&format!("downloadModel:{}", entry.name));
+                dl_btn.set_valign(gtk4::Align::Center);
+                dl_btn.set_sensitive(!download_busy);
+                dl_btn.update_property(&[Property::Label(&format!("Download {}", entry.name))]);
+                let app = self.clone();
+                let name = entry.name.clone();
+                let arg = entry
+                    .download_arg
+                    .clone()
+                    .unwrap_or_else(|| entry.name.clone());
+                dl_btn.connect_clicked(move |_| {
+                    app.start_download(
+                        name.clone(),
+                        strings(&[
+                            "setup",
+                            "--download",
+                            "--no-post-install",
+                            "--model",
+                            &arg,
+                            "--progress-format",
+                            "json",
+                        ]),
+                        false,
+                    )
+                });
+                outer.append(&dl_btn);
+            }
+
+            row.set_child(Some(&outer));
+            list.append(&row);
+        }
+        c.append(&list);
+        c.upcast()
     }
 
     fn hosted_cloud_card(self: &Rc<Self>, schema: &Schema, d: &Dictation) -> gtk4::Widget {
@@ -2957,7 +3188,8 @@ impl App {
         let installed: Vec<(String, String)> = self
             .data
             .borrow()
-            .models
+            .catalog
+            .by_engine
             .get(&model_engine)
             .map(|l| {
                 l.iter()
@@ -4287,6 +4519,7 @@ fn build(app: &gtk4::Application, launch: &Launch) -> Shared {
                 .to_string(),
             setup: launch.setup.unwrap_or(SetupView::Local),
             query: String::new(),
+            selected_family: None,
             pending_cloud_flip: false,
             source_notice: String::new(),
             copy_notice: String::new(),

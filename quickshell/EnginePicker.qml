@@ -141,10 +141,10 @@ PanelWindow {
     // ----- engine catalog -----
 
     readonly property var _engineBlurbs: ({
-        whisper: "whisper.cpp; CPU/Vulkan/CUDA",
-        parakeet: "parakeet.cpp GGUF; fast local ASR",
-        cohere: "Cohere Transcribe GGUF; multilingual",
-        gguf: "Custom GGUF ASR (Qwen3-ASR / model file)",
+        whisper: "VoxASR · Whisper family",
+        parakeet: "VoxASR · Parakeet & Nemotron families",
+        cohere: "VoxASR · Cohere family",
+        gguf: "VoxASR · Moonshine, Paraformer, Qwen3-ASR & more",
         remote: "Remote HTTP transcription API",
         openai: "OpenAI cloud transcription",
         deepgram: "Deepgram cloud transcription",
@@ -153,20 +153,33 @@ PanelWindow {
     })
 
     readonly property var _fallbackEngines: [
-        { name: "whisper",  label: "Whisper",  blurb: "whisper.cpp; CPU/Vulkan/CUDA" },
-        { name: "parakeet", label: "Parakeet", blurb: "parakeet.cpp GGUF; fast local ASR" },
-        { name: "cohere",   label: "Cohere",   blurb: "Cohere Transcribe GGUF; multilingual" },
-        { name: "gguf",     label: "GGUF",     blurb: "Custom GGUF ASR (Qwen3-ASR / model file)" }
+        { name: "whisper",  label: "Whisper",  blurb: "VoxASR · Whisper family" },
+        { name: "parakeet", label: "Parakeet", blurb: "VoxASR · Parakeet & Nemotron families" },
+        { name: "cohere",   label: "Cohere",   blurb: "VoxASR · Cohere family" },
+        { name: "gguf",     label: "GGUF",     blurb: "VoxASR · Moonshine, Paraformer, Qwen3-ASR & more" }
     ]
+
+    property string _backendLabel: "VoxASR"
+    property string _backendDescription: "Native GGUF speech runtime"
+    readonly property string backendSummary: _backendDescription.length > 0
+        ? (_backendLabel + " (" + _backendDescription + ")") : _backendLabel
 
     property var _catalogEngines: []
     property var _modelSummaryByEngine: ({})
+    property var _familySummaryByEngine: ({})
 
     readonly property var engines: {
         const base = _catalogEngines.length > 0 ? _catalogEngines : _fallbackEngines;
         return base.map(function(entry) {
             const summary = _modelSummaryByEngine[entry.name] || "";
-            const blurb = summary.length > 0 ? (entry.blurb + " · " + summary) : entry.blurb;
+            const fams = _familySummaryByEngine[entry.name] || "";
+            let blurb = entry.blurb;
+            if (!entry.retiredOnnx && fams.length > 0 && entry.name === "gguf") {
+                blurb = root._backendLabel + " · " + fams;
+            }
+            if (summary.length > 0) {
+                blurb = blurb + " · " + summary;
+            }
             return {
                 name: entry.name,
                 label: entry.label,
@@ -446,9 +459,8 @@ PanelWindow {
                 if (!isCompiled && !isActive) continue;
                 if (location === "cloud" && name !== "remote" && !isActive) continue;
                 const label = entry.display_name ? String(entry.display_name) : root._prettyEngineName(name);
-                let blurb = root._engineBlurbs[name] || (location === "cloud" ? "Cloud ASR" : "Local ASR");
-                if (isRetiredOnnx) blurb = "1.x ONNX retired in 2.0; migrate via voxtype setup migrate";
-                else if (!isCompiled) blurb = blurb + " (not in this build)";
+                let blurb = root._engineBlurbs[name] || (location === "cloud" ? "Cloud ASR" : (root._backendLabel + " local ASR"));
+                if (isRetiredOnnx) blurb = "1.x ONNX retired in 2.0 · migrate via voxtype setup migrate";
                 catalog.push({
                     name: name,
                     label: label,
@@ -474,23 +486,40 @@ PanelWindow {
         if (!buf || buf.length === 0) return;
         try {
             const obj = JSON.parse(buf);
+            if (obj && obj.local_backend && typeof obj.local_backend === "object") {
+                if (obj.local_backend.label) root._backendLabel = String(obj.local_backend.label);
+                if (obj.local_backend.description) root._backendDescription = String(obj.local_backend.description);
+            }
             const enginesObj = obj && obj.engines;
             if (!enginesObj || typeof enginesObj !== "object") return;
             const summaries = {};
+            const familySummaries = {};
             const keys = Object.keys(enginesObj);
             for (let i = 0; i < keys.length; ++i) {
                 const eng = keys[i];
                 const info = enginesObj[eng];
                 const models = info && Array.isArray(info.models) ? info.models : [];
                 let installedCount = 0;
+                const famLabels = [];
                 for (let j = 0; j < models.length; ++j) {
-                    if (models[j] && models[j].installed) installedCount += 1;
+                    const m = models[j];
+                    if (!m) continue;
+                    if (m.installed) installedCount += 1;
+                    if (m.family_label) {
+                        const fl = String(m.family_label);
+                        if (famLabels.indexOf(fl) === -1) famLabels.push(fl);
+                    }
                 }
                 if (models.length > 0) {
                     summaries[eng] = installedCount + "/" + models.length + " installed";
                 }
+                if (famLabels.length > 0) {
+                    familySummaries[eng] = famLabels.slice(0, 3).join(", ")
+                        + (famLabels.length > 3 ? " & more" : "");
+                }
             }
             root._modelSummaryByEngine = summaries;
+            root._familySummaryByEngine = familySummaries;
         } catch (e) {
         }
     }
@@ -617,13 +646,27 @@ PanelWindow {
                 Layout.fillWidth: true
                 spacing: 8
 
-                Text {
+                ColumnLayout {
                     Layout.fillWidth: true
-                    text: "Transcription engine"
-                    font.family: "JetBrainsMono Nerd Font"
-                    font.bold: true
-                    font.pixelSize: 16
-                    color: VT.Theme.textColor
+                    spacing: 2
+
+                    Text {
+                        Layout.fillWidth: true
+                        text: "Local speech models"
+                        font.family: "JetBrainsMono Nerd Font"
+                        font.bold: true
+                        font.pixelSize: 16
+                        color: VT.Theme.textColor
+                    }
+
+                    Text {
+                        objectName: "voxasrBackendHeader"
+                        Layout.fillWidth: true
+                        text: root.backendSummary
+                        font.family: "JetBrainsMono Nerd Font"
+                        font.pixelSize: 11
+                        color: VT.Theme.idleColor
+                    }
                 }
 
                 Text {
@@ -733,9 +776,7 @@ PanelWindow {
 
             Text {
                 Layout.fillWidth: true
-                text: row.isAvailable
-                      ? row.blurb
-                      : (row.blurb + "  (not compiled)")
+                text: row.blurb
                 font.family: "JetBrainsMono Nerd Font"
                 font.pixelSize: 11
                 color: VT.Theme.idleColor

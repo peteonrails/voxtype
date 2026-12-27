@@ -68,10 +68,14 @@ Item {
     function driveNoOpenvino() {
       var picker = findByType(panel.renderTest, "EnginePicker")
       check(picker !== null, "EnginePicker present")
-      var values = picker.engineOptions.map(function(o) { return o.value })
+      var backend = find(picker, "localBackendInfo")
+      check(backend !== null && String(backend.text).indexOf("VoxASR") !== -1,
+            "passive VoxASR backend displayed: " + (backend ? backend.text : "null"))
+      var values = picker.familyOptions.map(function(o) { return o.value })
       check(values.indexOf("openvino") === -1,
-            "OpenVINO must not be advertised in EnginePicker: " + JSON.stringify(values))
-      check(values.indexOf("parakeet") !== -1, "parakeet present: " + JSON.stringify(values))
+            "OpenVINO must not be advertised in Model family filter: " + JSON.stringify(values))
+      check(values.indexOf("all") !== -1 && values.indexOf("parakeet") !== -1,
+            "All families and Parakeet present: " + JSON.stringify(values))
     }
 
     function driveOpenHealthAsync() {

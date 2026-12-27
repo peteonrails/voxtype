@@ -79,6 +79,13 @@ Item {
         check(list.indexOf("gguf") !== -1, "gguf listed")
         check(list.indexOf("omnilingual") === -1, "retired inactive omnilingual hidden: " + JSON.stringify(list))
         check(list.indexOf("openvino") === -1, "openvino hidden: " + JSON.stringify(list))
+        check(picker.backendSummary.indexOf("VoxASR") !== -1,
+              "VoxASR backend summary shown: " + picker.backendSummary)
+        for (var i = 0; i < picker.engines.length; i++) {
+          check(picker.engines[i].blurb.indexOf("not compiled") === -1
+                && picker.engines[i].blurb.indexOf("not in this build") === -1,
+                "no not-compiled confusion in blurb: " + picker.engines[i].blurb)
+        }
         check(picker.compiledFeatures.indexOf("cohere") !== -1, "cohere marked compiled")
         check(picker.compiledFeatures.indexOf("gguf") !== -1, "gguf marked compiled")
       } else if (__SCENARIO__ === "retired-active") {
@@ -87,6 +94,9 @@ Item {
         check(rList.indexOf("omnilingual") !== -1, "active retired engine stays visible for migration awareness")
         check(tc.findRow("omnilingual").blurb.indexOf("retired in 2.0") !== -1,
               "retired blurb shown: " + tc.findRow("omnilingual").blurb)
+        check(tc.findRow("omnilingual").blurb.indexOf("not compiled") === -1
+              && tc.findRow("omnilingual").blurb.indexOf("not in this build") === -1,
+              "retired row must not add not-compiled noise: " + tc.findRow("omnilingual").blurb)
         check(rList.indexOf("dolphin") === -1, "inactive retired dolphin stays hidden")
       } else {
         check(false, "unknown scenario " + __SCENARIO__)

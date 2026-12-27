@@ -18,10 +18,16 @@ Item {
 
   property var keys: []
   property string engine: ""
-  property string catalogEngine: engine
-  property string catalogLanguage: ""
   property string activeSection: ""
   property string searchText: ""
+
+  property var localBackend: ({ id: "voxasr", label: "VoxASR", description: "Native GGUF speech runtime" })
+  property var modelFamilies: []
+  property string selectedFamily: "all"
+  property string selectedFamilyLabel: "All families"
+  property bool localEngineRetired: false
+  property var allLocalModels: []
+  property var languageByEngine: ({})
 
   property var engines: ({})
   property var engineChoices: []
@@ -42,9 +48,9 @@ Item {
 
   signal setRequested(string key, var value)
   signal unsetRequested(string key)
-  signal engineChangeRequested(string name)
-  signal modelSelectionRequested(string name, string language)
-  signal downloadRequested(string name)
+  signal familyChangeRequested(string familyId)
+  signal modelSelectionRequested(string name, string language, string engine)
+  signal downloadRequested(string name, string engine)
   signal replacementSetRequested(string from, string to)
   signal replacementUnsetRequested(string from)
   signal cancelDownloadRequested()
@@ -144,6 +150,7 @@ Item {
   // Download state, owned by VoxtypeCli and handed straight through to the
   // model card.
   property string downloadingModel: ""
+  property string downloadingEngine: ""
   property real downloadPct: -1
   property string downloadFile: ""
   property bool downloadCancelling: false
@@ -228,8 +235,6 @@ Item {
     && (activeSection === osdSection || showEngineCard)
 
   readonly property var visibleKeys: {
-    // Do not show editors for the configured engine below another catalog.
-    if (root.showEngineCard && !root.editingCloud && root.catalogEngine !== root.localEngine) return []
     var out = []
     var listed = root.withSecrets(root.keys)
     for (var i = 0; i < listed.length; i++) {
@@ -455,24 +460,26 @@ Item {
     anchors.fill: parent
     spacing: Style.spacing.panelGap
 
-    // Outside the scroller on purpose: this is the one control in the Engine
-    // section that has to stay on screen while the model list is scrolled.
+    // Outside the scroller on purpose: shows passive VoxASR backend info and
+    // keeps the Model family filter pinned while the model list is scrolled.
     EnginePicker {
       Layout.fillWidth: true
       visible: root.showEngineCard && !root.editingCloud
-      engine: root.catalogEngine
+      backendLabel: root.localBackend && root.localBackend.label ? String(root.localBackend.label) : "VoxASR"
+      backendDescription: root.localBackend && root.localBackend.description
+        ? String(root.localBackend.description) : "Native GGUF speech runtime"
       activeEngine: root.localEngine
-      heading: root.setupMode ? "LOCAL ENGINE" : "TRANSCRIPTION ENGINE"
-      configuredLabel: root.setupMode ? "Local setup: " : "Configured: "
+      activeModel: root.modelValue
+      retiredEngine: root.localEngineRetired
+      families: root.modelFamilies
+      selectedFamily: root.selectedFamily
+      heading: "LOCAL MODELS"
       description: root.setupMode
-        ? "Browse models without changing your local setup. Download adds weights only. Use makes a model the local setup's model, and never switches dictation to Local. Restart to load a new model."
-        : "Browse models without changing your configuration. Download adds weights only. GGUF Use saves the selected model and engine together; other engines can select models while configured. Restart separately to apply."
-      engineChoices: root.engineChoices
-      engineAvailability: root.engineAvailability
-      engineInfo: root.engineInfo
+        ? "Filter models by family. Download adds weights only. Use makes a model your local model without switching Cloud dictation to Local. Restart to load a new model."
+        : "Filter models by family. Download adds weights only. Use activates that model and updates its settings below. Restart separately to apply."
       errorText: root.engineError
       downloadBusy: root.downloadBusy
-      onEngineChangeRequested: function(name) { root.engineChangeRequested(name) }
+      onFamilyChangeRequested: function(familyId) { root.familyChangeRequested(familyId) }
     }
 
     ScrollView {
@@ -540,21 +547,24 @@ Item {
         EngineModelCard {
           width: parent.width
           visible: root.showEngineCard && !root.editingCloud
-          engine: root.catalogEngine
-          engines: root.engines
-          modelKey: root.catalogModelKey
-          modelValue: root.catalogEngine === root.localEngine ? root.modelValue : ""
-          language: root.catalogLanguage
+          allModels: root.allLocalModels
+          selectedFamily: root.selectedFamily
+          selectedFamilyLabel: root.selectedFamilyLabel
+          activeEngine: root.localEngine
+          modelValue: root.modelValue
+          retiredEngine: root.localEngineRetired
+          languageByEngine: root.languageByEngine
           downloadingModel: root.downloadingModel
+          downloadingEngine: root.downloadingEngine
           otherDownloadBusy: root.downloadBusy
           downloadPct: root.downloadPct
           downloadFile: root.downloadFile
           downloadCancelling: root.downloadCancelling
           downloadErrors: root.downloadErrors
-          onModelChangeRequested: function(name, language) {
-            root.modelSelectionRequested(name, language)
+          onModelChangeRequested: function(name, language, engine) {
+            root.modelSelectionRequested(name, language, engine)
           }
-          onDownloadRequested: function(name) { root.downloadRequested(name) }
+          onDownloadRequested: function(name, engine) { root.downloadRequested(name, engine) }
           onCancelDownloadRequested: root.cancelDownloadRequested()
         }
 
@@ -632,7 +642,7 @@ Item {
         Text {
           width: parent.width
           visible: !root.showReplacements && root.visibleKeys.length === 0 && !root.editingCloud
-            && !(root.showEngineCard && root.catalogEngine !== root.localEngine)
+            && !root.showEngineCard
           text: root.searching
             ? ("Nothing matches \"" + root.searchText.trim() + "\".")
             : "This section has no settings for the current engine."

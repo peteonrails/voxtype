@@ -40,29 +40,29 @@ def run(scenario, shell, evidence):
         state = h.base_state(model=ULTRA, engine="gguf", gguf_model=GGUF_MODEL,
                              installed=[ULTRA])
         start, expected = "gguf", [["config", "select-model", "parakeet", ULTRA]]
-        target, model = "parakeet", ULTRA
+        target, family, model = "parakeet", "parakeet", ULTRA
     elif scenario == "parakeet-to-cohere":
         state = h.base_state(model=ULTRA, installed=[ULTRA], cohere_models=[COHERE])
         start, expected = "parakeet", [["config", "select-model", "cohere", COHERE]]
-        target, model = "cohere", COHERE
+        target, family, model = "cohere", "cohere", COHERE
     elif scenario == "cohere-to-parakeet":
         state = h.base_state(model=V3, installed=[ULTRA], engine="cohere", cohere_models=[COHERE])
         start, expected = "cohere", [["config", "select-model", "parakeet", ULTRA]]
-        target, model = "parakeet", ULTRA
+        target, family, model = "parakeet", "parakeet", ULTRA
     elif scenario == "cohere-to-gguf":
         state = h.base_state(model=ULTRA, installed=[ULTRA], engine="cohere", cohere_models=[COHERE],
                              gguf_model=GGUF_MODEL)
         start, expected = "cohere", [["config", "select-model", "gguf", GGUF_MODEL, "--language", "auto"]]
-        target, model = "gguf", GGUF_MODEL
+        target, family, model = "gguf", "qwen3_asr", GGUF_MODEL
     else:
         state = h.base_state(model=V3, installed=[V3, ULTRA])
         start, expected = "parakeet", [["config", "set", "parakeet.model", ULTRA]]
-        target, model = "parakeet", ULTRA
+        target, family, model = "parakeet", "parakeet", ULTRA
     with h.Run(shell, state) as r:
         r.dev_json(r.fake)
         output, code = r.run(h.HERE / "engine-switch-back.qml",
                              {"__SCENARIO__": scenario, "__START__": start,
-                              "__TARGET__": target, "__MODEL__": model})
+                              "__TARGET__": target, "__FAMILY__": family, "__MODEL__": model})
         calls = r.calls()
         if evidence:
             out = evidence / scenario

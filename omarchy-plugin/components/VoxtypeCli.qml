@@ -48,6 +48,7 @@ Item {
   signal schemaLoaded(var schema)
   signal schemaFailed(string message)
   signal modelsLoaded(var engines)
+  signal modelCatalogLoaded(var catalog)
   signal enginesLoaded(var list)
   signal devicesLoaded(var devices)
   signal stylesLoaded(var styles)
@@ -397,6 +398,7 @@ Item {
           var parsed = JSON.parse(modelsProc.out)
           if (parsed && typeof parsed === "object" && parsed.engines) {
             root.modelsLoaded(parsed.engines)
+            root.modelCatalogLoaded(parsed)
             delivered = true
           }
         } catch (e) {
