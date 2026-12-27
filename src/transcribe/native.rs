@@ -276,6 +276,7 @@ struct Inner {
     /// SenseVoice's language query, Cohere's decoder prompt); `None` is
     /// automatic. Other models ignore it.
     language: Option<String>,
+    transcript_style: Option<String>,
     /// SenseVoice's text normalization; `false` matches the GGUF worker,
     /// whose transcribe.cpp (0.2.3) runs it off. Other models ignore it.
     text_normalization: bool,
@@ -331,7 +332,9 @@ impl NativeTranscriber {
                     right_context_secs: config.streaming_right_context_secs,
                 }
                 .validate()
-                .map_err(|e| TranscribeError::ConfigError(format!("Invalid Parakeet streaming config: {e}")))?,
+                .map_err(|e| {
+                    TranscribeError::ConfigError(format!("Invalid Parakeet streaming config: {e}"))
+                })?,
             )
         } else {
             None
@@ -360,6 +363,7 @@ impl NativeTranscriber {
             max_window: (config.max_window_secs.max(0.0) * SAMPLE_RATE as f32) as usize,
             window_overlap: (config.window_overlap_secs.max(0.0) * SAMPLE_RATE as f32) as usize,
             chunking: None,
+            transcript_style: None,
             runtime: registry().runtime(threads)?,
             state: Mutex::new(State::default()),
         };
@@ -382,6 +386,14 @@ impl NativeTranscriber {
                 "Unsupported Cohere language '{}'. Supported: {}",
                 config.language,
                 crate::config::COHERE_LANGUAGES.join(", ")
+            )));
+        }
+        let transcript_mode = config.transcript_mode.trim().to_ascii_lowercase();
+        if !crate::config::COHERE_TRANSCRIPT_MODES.contains(&transcript_mode.as_str()) {
+            return Err(TranscribeError::ConfigError(format!(
+                "Unsupported Cohere transcript_mode '{}'. Supported: {}",
+                config.transcript_mode,
+                crate::config::COHERE_TRANSCRIPT_MODES.join(", ")
             )));
         }
         let path = resolve_model(&config.model)?;
@@ -411,6 +423,7 @@ impl NativeTranscriber {
             window_overlap: 0,
             chunking: Some(chunking),
             language: Some(config.language.clone()),
+            transcript_style: Some(transcript_mode),
             runtime: registry().runtime(threads)?,
             state: Mutex::new(State::default()),
         };
@@ -479,6 +492,7 @@ impl NativeTranscriber {
             // The GGUF worker sends the whole clip through these models.
             max_window: 0,
             window_overlap: 0,
+            transcript_style: None,
             runtime: registry().runtime(threads)?,
             state: Mutex::new(State::default()),
         };
@@ -549,6 +563,7 @@ impl Inner {
     fn new_session(&self, model: &Arc<voxasr::Model>) -> Result<voxasr::Session, voxasr::Error> {
         let mut session = model.session()?;
         session.set_language(self.language.as_deref())?;
+        session.set_transcript_style(self.transcript_style.as_deref())?;
         session.set_text_normalization(self.text_normalization);
         Ok(session)
     }
@@ -990,13 +1005,13 @@ impl super::StreamingTranscriber for NativeTranscriber {
             state.last_use = Some(Instant::now());
             state.loaded.as_ref().expect("loaded above").model.clone()
         };
-        let mut stream = model
-            .parakeet_stream(stream_cfg)
-            .map_err(|e| TranscribeError::InitFailed(format!("Failed to start Parakeet stream: {e}")))?;
+        let mut stream = model.parakeet_stream(stream_cfg).map_err(|e| {
+            TranscribeError::InitFailed(format!("Failed to start Parakeet stream: {e}"))
+        })?;
         if let Some(ref lang) = self.inner.language {
-            stream
-                .set_language(Some(lang))
-                .map_err(|e| TranscribeError::ConfigError(format!("Invalid stream language: {e}")))?;
+            stream.set_language(Some(lang)).map_err(|e| {
+                TranscribeError::ConfigError(format!("Invalid stream language: {e}"))
+            })?;
         }
 
         let (events_tx, events_rx) = tokio::sync::mpsc::channel(64);
@@ -1276,6 +1291,7 @@ impl NativeWhisper {
             window_overlap: 0,
             chunking: None,
             language: None,
+            transcript_style: None,
             text_normalization: false,
             runtime: registry().runtime(threads)?,
             state: Mutex::new(State::default()),
@@ -1706,6 +1722,16 @@ mod tests {
         assert!(matches!(err, TranscribeError::ConfigError(_)), "{err}");
         let cfg = CohereConfig {
             model: "/nonexistent/voxtype/cohere.gguf".into(),
+            transcript_mode: "formal".into(),
+            ..Default::default()
+        };
+        let err = NativeTranscriber::cohere(&cfg, &InferenceConfig::default())
+            .err()
+            .unwrap();
+        assert!(matches!(err, TranscribeError::ConfigError(_)), "{err}");
+        let cfg = CohereConfig {
+            model: "/nonexistent/voxtype/cohere.gguf".into(),
+            transcript_mode: "clean".into(),
             ..Default::default()
         };
         let err = NativeTranscriber::cohere(&cfg, &InferenceConfig::default())
@@ -1907,7 +1933,7 @@ mod tests {
         buf.extend_from_slice(&3u32.to_le_bytes()); // version 3
         buf.extend_from_slice(&0u64.to_le_bytes()); // n_tensors = 0
         buf.extend_from_slice(&1u64.to_le_bytes()); // n_kv = 1
-        // key: "general.architecture"
+                                                    // key: "general.architecture"
         let key = b"general.architecture";
         buf.extend_from_slice(&(key.len() as u64).to_le_bytes());
         buf.extend_from_slice(key);

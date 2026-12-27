@@ -936,6 +936,16 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
     )
     .for_onnx_engine("cohere"),
     spec(
+        "cohere.transcript_mode",
+        "cohere",
+        "transcript_mode",
+        closed(&["verbatim", "clean"]),
+        "Engine",
+        "Transcript mode",
+        "Cohere Transcribe 2.0 / 2.0 Nano output style: verbatim (default) or clean (drops filler words and repetitions).",
+    )
+    .for_onnx_engine("cohere"),
+    spec(
         "cohere.threads",
         "cohere",
         "threads",
@@ -4518,6 +4528,7 @@ pub fn resolve(key: &str, cfg: &Config) -> Option<Json> {
 
         "cohere.model" => json!(co().model),
         "cohere.language" => json!(co().language),
+        "cohere.transcript_mode" => json!(co().transcript_mode),
         "cohere.threads" => match co().threads {
             Some(n) => json!(n),
             None => Json::Null,
