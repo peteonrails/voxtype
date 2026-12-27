@@ -392,7 +392,7 @@ const UNTOUCHED: &str = "Nothing was installed and any existing model is untouch
 /// Fetch the model bytes. Each failure says what happened: an HTTP status,
 /// an unreachable host, or a body that stopped early.
 fn download(url: &str) -> Result<Vec<u8>> {
-    let agent = ureq::AgentBuilder::new()
+    let agent = crate::http::agent_builder_for_url(url)
         .timeout(std::time::Duration::from_secs(60))
         .build();
     let response = match agent.get(url).call() {
@@ -628,7 +628,11 @@ where
         }
         let verify = std::fs::read(model_dest)
             .map_err(|e| e.to_string())
-            .and_then(|b| DisfluencyTagger::from_bytes(&b).map(|_| ()).map_err(|e| e.to_string()));
+            .and_then(|b| {
+                DisfluencyTagger::from_bytes(&b)
+                    .map(|_| ())
+                    .map_err(|e| e.to_string())
+            });
         if let Err(err) = verify {
             return Ok(EnglishLardSetupOutcome::ModelUnavailable {
                 reason: format!("LARD model failed verification after install: {err}"),

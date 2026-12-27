@@ -56,7 +56,7 @@ hound = "3"  # WAV file reading/writing
 opus-pure = "0.2"  # Pure-Rust Ogg Opus encoding for compressed remote uploads
 
 # HTTP client for remote transcription
-ureq = { version = "2", features = ["json"] }
+ureq = { version = "2", features = ["json", "socks-proxy"] }
 # Meeting titles from a calendar's iCal link: parsing, recurrence, time zones
 icalendar = { version = "0.16", default-features = false, features = ["parser"] }
 rrule = "0.14"

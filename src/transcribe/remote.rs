@@ -912,7 +912,10 @@ impl RemoteTranscriber {
             self.build_multipart_body_as(&audio_data, format, filename, content_type);
         let url = self.request_url();
 
-        let mut request = ureq::post(&url).timeout(self.timeout).set(
+        let agent = crate::http::agent_builder_for_url(&url)
+            .timeout(self.timeout)
+            .build();
+        let mut request = agent.post(&url).set(
             "Content-Type",
             &format!("multipart/form-data; boundary={}", boundary),
         );
