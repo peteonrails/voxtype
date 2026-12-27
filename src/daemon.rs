@@ -3641,6 +3641,7 @@ impl Daemon {
             }
             self.log_stop_to_delivery("typed at the cursor");
         }
+        let failure_error = failure.as_ref().and_then(|err| err.clone());
         if let Some(Some(error)) = failure {
             self.history_note(|pending| {
                 pending.outcome(crate::history::Outcome::TranscriptionFailed, Some(error))
@@ -3678,6 +3679,32 @@ impl Daemon {
                 .process_with_vocabulary(&raw_text, vocabulary);
             self.history_note(|p| p.texts(&raw_text, &final_text));
 
+            // A client blocked in `record stop --wait` needs the completion
+            // sidecar whichever engine produced the text; without it the
+            // wait can only end at its own timeout or, once the daemon is
+            // idle, as a spurious `empty`. Nothing transcribed is reported
+            // the way the batch path reports it: no file, an `empty` record
+            // (or `error` when the stream ended with a failure).
+            if final_text.trim().is_empty() {
+                tracing::info!(
+                    "Streamed transcription was empty; nothing written to {:?}",
+                    output_path
+                );
+                let outcome = match failure_error.as_deref() {
+                    Some(err) => TranscriptOutcome::error(err),
+                    None => TranscriptOutcome::empty(),
+                };
+                write_result_sidecar(&output_path, &outcome);
+                if failure_error.is_none() {
+                    self.publish_osd_outcome(osd::session::OutcomeKind::Empty, 0);
+                }
+                output::deferred_notice::flush().await;
+                *state = State::Idle;
+                self.update_state("idle");
+                self.discard_recording_overrides();
+                return;
+            }
+
             let delivery = self.deliver_file_output(&output_path, &final_text).await;
             {
                 let (fell_back, error) = match &delivery {
@@ -3708,14 +3735,25 @@ impl Daemon {
                         FileMode::Append => "appended",
                     };
                     tracing::info!("{} streamed transcription to {:?}", mode_str, output_path);
+                    write_result_sidecar(
+                        &output_path,
+                        &TranscriptOutcome::ok(final_text.chars().count()),
+                    );
                     self.publish_osd_text_outcome(&final_text);
                     self.play_feedback(SoundEvent::TranscriptionComplete);
                 }
-                FileDelivery::FellBack(_) => {
+                FileDelivery::FellBack(err) => {
+                    write_result_sidecar(
+                        &output_path,
+                        &TranscriptOutcome::error(&format!(
+                            "{err}; copied to the clipboard instead"
+                        )),
+                    );
                     self.publish_osd_text_outcome(&final_text);
                     self.play_feedback(SoundEvent::TranscriptionComplete);
                 }
-                FileDelivery::Lost(_) => {
+                FileDelivery::Lost(err) => {
+                    write_result_sidecar(&output_path, &TranscriptOutcome::error(&err));
                     self.publish_osd_outcome(osd::session::OutcomeKind::OutputFailed, 0);
                     self.play_feedback(SoundEvent::Error);
                 }
@@ -13118,6 +13156,186 @@ mod tests {
         let parsed: serde_json::Value = serde_json::from_str(body.trim()).unwrap();
         assert_eq!(parsed["status"], "error");
         assert_eq!(parsed["message"], "disk went away");
+    }
+
+    #[tokio::test]
+    async fn end_streaming_file_output_writes_ok_sidecar() {
+        let dir = TempDir::new().unwrap();
+        let target = dir.path().join("streamed.txt");
+        let mut config = Config::default();
+        config.output.mode = OutputMode::File;
+        config.output.file_path = Some(target.clone());
+        config.output.fallback_to_clipboard = false;
+        config.output.notification.on_transcription = false;
+        config.state_file = None;
+        let mut daemon = Daemon::new(config, None);
+
+        let mut state = State::Streaming {
+            started_at: Instant::now(),
+            model_override: None,
+            partial_buffer: String::new(),
+            finalized_text: String::new(),
+            typed_chars: 0,
+            file_output_path: Some(target.clone()),
+        };
+        let mut session = StreamingSession::new(0);
+        session.commit_segment_silent("hello streamed world");
+
+        daemon
+            .end_streaming(
+                &mut state,
+                &mut None,
+                &mut None,
+                &mut Some(session),
+                &mut None,
+                StreamingEndReason::Completed,
+            )
+            .await;
+
+        assert!(state.is_idle());
+        assert_eq!(
+            fs::read_to_string(&target).unwrap(),
+            "hello streamed world\n"
+        );
+        let sidecar = fs::read_to_string(result_sidecar_path(&target)).unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(sidecar.trim()).unwrap();
+        assert_eq!(parsed["status"], "ok");
+        assert_eq!(parsed["chars"], "hello streamed world".chars().count());
+        assert!(parsed.get("message").is_none());
+    }
+
+    #[tokio::test]
+    async fn end_streaming_file_output_empty_writes_empty_sidecar_without_file() {
+        let dir = TempDir::new().unwrap();
+        let target = dir.path().join("empty.txt");
+        let mut config = Config::default();
+        config.output.mode = OutputMode::File;
+        config.output.file_path = Some(target.clone());
+        config.output.fallback_to_clipboard = false;
+        config.output.notification.on_transcription = false;
+        config.state_file = None;
+        let mut daemon = Daemon::new(config, None);
+
+        let mut state = State::Streaming {
+            started_at: Instant::now(),
+            model_override: None,
+            partial_buffer: String::new(),
+            finalized_text: String::new(),
+            typed_chars: 0,
+            file_output_path: Some(target.clone()),
+        };
+        let session = StreamingSession::new(0);
+
+        daemon
+            .end_streaming(
+                &mut state,
+                &mut None,
+                &mut None,
+                &mut Some(session),
+                &mut None,
+                StreamingEndReason::Completed,
+            )
+            .await;
+
+        assert!(state.is_idle());
+        assert!(
+            !target.exists(),
+            "empty stream must not write a transcript file"
+        );
+        let sidecar = fs::read_to_string(result_sidecar_path(&target)).unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(sidecar.trim()).unwrap();
+        assert_eq!(parsed["status"], "empty");
+        assert_eq!(parsed["chars"], 0);
+    }
+
+    #[tokio::test]
+    async fn end_streaming_file_output_failed_empty_writes_error_sidecar() {
+        let dir = TempDir::new().unwrap();
+        let target = dir.path().join("failed.txt");
+        let mut config = Config::default();
+        config.output.mode = OutputMode::File;
+        config.output.file_path = Some(target.clone());
+        config.output.fallback_to_clipboard = false;
+        config.output.notification.on_transcription = false;
+        config.state_file = None;
+        let mut daemon = Daemon::new(config, None);
+
+        let mut state = State::Streaming {
+            started_at: Instant::now(),
+            model_override: None,
+            partial_buffer: String::new(),
+            finalized_text: String::new(),
+            typed_chars: 0,
+            file_output_path: Some(target.clone()),
+        };
+        let session = StreamingSession::new(0);
+
+        daemon
+            .end_streaming(
+                &mut state,
+                &mut None,
+                &mut None,
+                &mut Some(session),
+                &mut None,
+                StreamingEndReason::Failed(Some("stream dropped".to_string())),
+            )
+            .await;
+
+        assert!(state.is_idle());
+        assert!(!target.exists());
+        let sidecar = fs::read_to_string(result_sidecar_path(&target)).unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(sidecar.trim()).unwrap();
+        assert_eq!(parsed["status"], "error");
+        assert_eq!(parsed["chars"], 0);
+        assert_eq!(parsed["message"], "stream dropped");
+    }
+
+    #[tokio::test]
+    async fn end_streaming_file_output_write_error_writes_error_sidecar() {
+        let dir = TempDir::new().unwrap();
+        // Pointing at an existing directory forces a write error while keeping
+        // the sibling `<target>.done` path writable.
+        let target = dir.path().join("unwritable_dir");
+        fs::create_dir(&target).unwrap();
+        let mut config = Config::default();
+        config.output.mode = OutputMode::File;
+        config.output.file_path = Some(target.clone());
+        config.output.fallback_to_clipboard = false;
+        config.output.notification.on_transcription = false;
+        config.state_file = None;
+        let mut daemon = Daemon::new(config, None);
+
+        let mut state = State::Streaming {
+            started_at: Instant::now(),
+            model_override: None,
+            partial_buffer: String::new(),
+            finalized_text: String::new(),
+            typed_chars: 0,
+            file_output_path: Some(target.clone()),
+        };
+        let mut session = StreamingSession::new(0);
+        session.commit_segment_silent("will fail to write");
+
+        daemon
+            .end_streaming(
+                &mut state,
+                &mut None,
+                &mut None,
+                &mut Some(session),
+                &mut None,
+                StreamingEndReason::Completed,
+            )
+            .await;
+
+        assert!(state.is_idle());
+        let sidecar = fs::read_to_string(result_sidecar_path(&target)).unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(sidecar.trim()).unwrap();
+        assert_eq!(parsed["status"], "error");
+        assert_eq!(parsed["chars"], 0);
+        assert!(
+            parsed["message"].as_str().is_some_and(|m| !m.is_empty()),
+            "error sidecar must carry a diagnostic message"
+        );
     }
 
     #[test]
