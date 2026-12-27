@@ -52,6 +52,26 @@ The graphical and terminal model pickers offer all native GGUF checkpoints suppo
 
 Save operations preserve unrelated settings and comments. Finish the current dictation or meeting before restarting to apply an engine change.
 
+## Guided voice calibration
+
+`voxtype setup calibrate` compares installed local models on your own voice, microphone, and hardware rather than guessing from hardware specs alone:
+
+```sh
+voxtype setup calibrate
+voxtype setup calibrate --dry-run
+voxtype setup calibrate --candidates whisper:base.en,parakeet:parakeet-ultra-Q8_0.gguf
+voxtype setup calibrate --phrases "Check the schedule,Send the notes" --json
+```
+
+How it works:
+
+1. **Guided recording**: prompts you to read three short, phonetically balanced phrases while showing a live microphone level meter. Each take is checked for silence, low gain, clipping, and length, with options to retry, skip a phrase, or cancel.
+2. **Local evaluation**: runs up to 4 shortlisted local models (override with `--max-candidates`) on your recorded takes and measures accuracy, latency/real-time factor (RTF), and memory usage. Models that exceed the machine's memory budget, fail to load, or exceed the per-phrase timeout (default 30s) are excluded rather than ranked.
+3. **Scoring and ties**: candidates are ranked on a composite score weighing accuracy (60%: normalized WER, raw WER, and CER), speed (25%: RTF), and memory efficiency (15%). Candidates within 3 percentage points of the top score are reported as a tie, with a deterministic tie-breaker (lower WER, lower RTF, lower memory).
+4. **Review and apply**: displays side-by-side results and lets you accept the recommendation, choose another ranked model, or keep your current setup. Nothing is written to `config.toml` until you accept, and accepting uses the same validated `ConfigEditor` write path as `voxtype config select-model` (preserving comments and unrelated settings).
+
+**Privacy**: calibration is strictly local-only (cloud engines are never called and audio is never uploaded). Uninstalled models are never downloaded automatically. Temporary WAV recordings live in a private ephemeral directory (`0700`) and are deleted automatically when calibration finishes, fails, is skipped, or is interrupted, unless you explicitly pass `--keep-recordings`.
+
 ## Model upgrade offers
 
 When a better replacement exists for the model you use, voxtype offers it in the

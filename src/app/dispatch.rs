@@ -447,6 +447,37 @@ pub(crate) async fn dispatch(
                     )
                     .await?;
                 }
+                Some(SetupAction::Calibrate {
+                    json,
+                    phrases,
+                    candidates,
+                    dry_run,
+                    yes,
+                    keep_recordings,
+                    allow_download,
+                    max_candidates,
+                    timeout_secs,
+                }) => {
+                    if !json {
+                        warn_if_root("calibrate");
+                    }
+                    super::calibrate::run(
+                        &config,
+                        cli.config.clone(),
+                        super::calibrate::CalibrateArgs {
+                            json,
+                            phrases,
+                            candidates,
+                            dry_run,
+                            yes,
+                            keep_recordings,
+                            allow_download,
+                            max_candidates,
+                            timeout_secs,
+                        },
+                    )
+                    .await?;
+                }
                 Some(SetupAction::Migrate {
                     json,
                     accept,

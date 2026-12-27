@@ -32,6 +32,13 @@ desktop notification listing any errors. If you got a "Voxtype: N problems
 need attention" notification, `voxtype doctor` shows the same problems in
 full.
 
+## Guided calibration issues
+
+- **"No speech detected" or "Audio level is very quiet"**: check that the right microphone is selected (`voxtype info devices`) and unmuted in your mixer, then press `r` to retry the phrase.
+- **"Audio is clipping"**: lower your microphone input gain or step back slightly and retry; clipped audio degrades transcription accuracy for every model.
+- **No eligible models / all candidates excluded**: calibration only evaluates installed local models by default (no cloud uploads and no automatic downloads). Download at least one local model first (for example `voxtype setup first-run --download`) or inspect why models were excluded (memory budget, load error, or timeout — raise the limit with `--timeout-secs`).
+- **Skipping or interrupting calibration**: pressing `q` or `Ctrl+C` at any prompt aborts cleanly, deletes all temporary WAV files, and leaves `config.toml` untouched. You can run `voxtype setup calibrate --dry-run` anytime to inspect results without prompting to change your config.
+
 ## Ultra is missing, cannot download, or is not the current model
 
 Use `voxtype info models --json` to distinguish catalogued, supported and locally

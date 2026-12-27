@@ -354,6 +354,69 @@ pub enum SetupAction {
         )]
         progress_format: Option<String>,
     },
+
+    /// Compare local models using your voice and microphone
+    #[command(long_about = "\
+        Compare local models using your voice and microphone\n\n\
+        Walks you through reading a few short, phonetically balanced phrases \
+        with a live microphone level meter, checks each take for silence, \
+        clipping, and length, and evaluates shortlisted local models on your \
+        recordings.\n\n\
+        Scoring weighs accuracy (60%: normalized WER, raw WER, and CER), \
+        speed (25%: real-time factor), and memory efficiency (15%). Models \
+        that exceed your machine's memory budget, fail to load, or time out \
+        are excluded rather than ranked. Results within 3 percentage points \
+        of the top score are reported as a tie.\n\n\
+        Privacy: calibration is local-only and never uploads audio. Temporary \
+        recordings are stored in a private session directory and deleted \
+        automatically when calibration finishes, fails, or is interrupted \
+        (unless --keep-recordings is passed). Nothing is written to \
+        config.toml until you explicitly accept a recommendation.\n\n\
+        Examples:\n  \
+        voxtype setup calibrate\n  \
+        voxtype setup calibrate --dry-run\n  \
+        voxtype setup calibrate --candidates whisper:base.en,parakeet:parakeet-ultra-Q8_0.gguf\n  \
+        voxtype setup calibrate --phrases \"Check the schedule,Send the notes\" --json")]
+    Calibrate {
+        /// Output the calibration report as JSON (for scripts and settings UIs)
+        #[arg(long)]
+        json: bool,
+
+        /// Custom phrases: a path to a text file (one phrase per line) or a
+        /// comma/semicolon-separated list
+        #[arg(long, value_name = "PHRASES")]
+        phrases: Option<String>,
+
+        /// Comma-separated candidate list as engine:model pairs
+        /// (e.g. whisper:base.en,parakeet:parakeet-ultra-Q8_0.gguf)
+        #[arg(long, value_name = "LIST")]
+        candidates: Option<String>,
+
+        /// Measure and display the recommendation without modifying config.toml
+        #[arg(long)]
+        dry_run: bool,
+
+        /// Accept the top recommendation without prompting (ignored with --dry-run)
+        #[arg(long, short = 'y')]
+        yes: bool,
+
+        /// Keep temporary WAV recordings after calibration finishes (deleted by default)
+        #[arg(long)]
+        keep_recordings: bool,
+
+        /// Allow downloading shortlisted models that are not yet installed
+        #[arg(long)]
+        allow_download: bool,
+
+        /// Maximum number of candidate models to evaluate (default: 4)
+        #[arg(long, value_name = "N")]
+        max_candidates: Option<usize>,
+
+        /// Per-phrase transcription timeout in seconds (default: 30)
+        #[arg(long, value_name = "SECS")]
+        timeout_secs: Option<u64>,
+    },
+
     /// Show, accept or decline model upgrade offers (ONNX to GGUF, Parakeet Ultra)
     #[command(long_about = "\
         Show, accept or decline model upgrade offers\n\n\
@@ -1224,5 +1287,72 @@ mod tests {
             }
             _ => panic!("Expected Setup Dms command"),
         }
+    }
+
+    // =========================================================================
+    // Guided calibration setup tests (#989)
+    // =========================================================================
+
+    #[test]
+    fn test_setup_calibrate_defaults_and_flags() {
+        let cli = Cli::parse_from([
+            "voxtype",
+            "setup",
+            "calibrate",
+            "--json",
+            "--dry-run",
+            "--phrases",
+            "hello world,test phrase",
+            "--candidates",
+            "whisper:base.en,parakeet:parakeet-ultra-Q8_0.gguf",
+            "--max-candidates",
+            "3",
+            "--timeout-secs",
+            "15",
+        ]);
+        match cli.command {
+            Some(Commands::Setup {
+                action:
+                    Some(SetupAction::Calibrate {
+                        json,
+                        phrases,
+                        candidates,
+                        dry_run,
+                        yes,
+                        keep_recordings,
+                        allow_download,
+                        max_candidates,
+                        timeout_secs,
+                    }),
+                ..
+            }) => {
+                assert!(json);
+                assert!(dry_run);
+                assert!(!yes);
+                assert!(!keep_recordings);
+                assert!(!allow_download);
+                assert_eq!(phrases.as_deref(), Some("hello world,test phrase"));
+                assert_eq!(
+                    candidates.as_deref(),
+                    Some("whisper:base.en,parakeet:parakeet-ultra-Q8_0.gguf")
+                );
+                assert_eq!(max_candidates, Some(3));
+                assert_eq!(timeout_secs, Some(15));
+            }
+            _ => panic!("Expected Setup Calibrate command"),
+        }
+    }
+
+    #[test]
+    fn test_setup_calibrate_help_mentions_privacy_and_scoring() {
+        use clap::CommandFactory;
+        let mut cmd = Cli::command();
+        let setup = cmd.find_subcommand_mut("setup").unwrap();
+        let cal = setup.find_subcommand_mut("calibrate").unwrap();
+        let help = cal.render_long_help().to_string();
+        assert!(help.contains("voxtype setup calibrate"), "{help}");
+        assert!(help.contains("--dry-run"), "{help}");
+        assert!(help.contains("local-only"), "{help}");
+        assert!(help.contains("config.toml"), "{help}");
     }
 }

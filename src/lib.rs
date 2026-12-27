@@ -70,6 +70,7 @@
 
 pub mod advisor;
 pub mod audio;
+pub mod calibration;
 pub mod cli;
 pub mod cloud;
 pub mod config;

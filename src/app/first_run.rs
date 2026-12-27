@@ -76,6 +76,9 @@ pub(crate) async fn run(
             "\n{} is the local setup now. A running daemon uses it for the next dictation.",
             recommended.model
         );
+        println!(
+            "Optional: run `voxtype setup calibrate` to test models with your voice (or skip to keep this default)."
+        );
     }
     Ok(())
 }

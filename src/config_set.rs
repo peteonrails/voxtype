@@ -285,9 +285,10 @@ pub fn select_model(
     )
 }
 
-/// `select_model` against an explicit models directory, so tests do not
-/// depend on which models the machine running them has installed.
-fn select_model_in(
+/// `select_model` against an explicit models directory, so tests and
+/// calibration do not depend on which models the machine running them has
+/// installed.
+pub(crate) fn select_model_in(
     path: PathBuf,
     engine: &str,
     model: &str,
