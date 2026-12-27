@@ -21,6 +21,9 @@ RestartSteps=5
 RestartMaxDelaySec=30
 RuntimeDirectory=voxtype
 RuntimeDirectoryMode=0700
+# Keep gpu-inflight across automatic restarts so GPU crash quarantine can
+# detect a driver crash on the next start (#1294).
+RuntimeDirectoryPreserve=restart
 UMask=0077
 # Dictation capture does not need realtime scheduling; avoiding rtkit prevents
 # RLIMIT_RTTIME SIGKILLs under memory pressure (#635).
