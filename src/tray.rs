@@ -585,7 +585,7 @@ impl VoxtypeTray {
             items.push(
                 StandardItem {
                     label: "Model update available...".into(),
-                    icon_name: "software-update-available-symbolic".into(),
+                    icon_data: MENU_ICON_UPDATE.to_vec(),
                     activate: Box::new(|this: &mut Self| {
                         (this.actions)(TrayAction::OpenModelUpgrade)
                     }),
@@ -598,7 +598,7 @@ impl VoxtypeTray {
             items.push(
                 StandardItem {
                     label: "Remove old model files".into(),
-                    icon_name: "user-trash-symbolic".into(),
+                    icon_data: MENU_ICON_TRASH.to_vec(),
                     activate: Box::new(|this: &mut Self| {
                         (this.actions)(TrayAction::CleanupOldModels)
                     }),
@@ -677,7 +677,7 @@ impl Tray for VoxtypeTray {
         menu.push(
             StandardItem {
                 label: "Settings...".into(),
-                icon_name: "preferences-system-symbolic".into(),
+                icon_data: MENU_ICON_SETTINGS.to_vec(),
                 activate: Box::new(|this: &mut Self| (this.actions)(TrayAction::OpenSettings)),
                 ..Default::default()
             }
@@ -781,7 +781,7 @@ impl Tray for VoxtypeTray {
         menu.push(
             StandardItem {
                 label: "Quit".into(),
-                icon_name: "application-exit-symbolic".into(),
+                icon_data: MENU_ICON_EXIT.to_vec(),
                 activate: Box::new(|this: &mut Self| (this.actions)(TrayAction::Quit)),
                 ..Default::default()
             }
@@ -794,6 +794,18 @@ impl Tray for VoxtypeTray {
         true
     }
 }
+
+/// Embedded 22x22 PNG menu icons delivered via dbusmenu `icon-data` (#1281).
+///
+/// Hosts such as Omarchy's Quickshell prefer `icon-name` over `icon-data` and
+/// fall back to a black/magenta checkerboard when `QT_QPA_PLATFORMTHEME` is
+/// unset and `QIcon::fromTheme()` cannot resolve theme names. Publishing
+/// embedded PNG bytes avoids theme lookups altogether.
+const MENU_ICON_SETTINGS: &[u8] = include_bytes!("../assets/menu-icons/preferences-system.png");
+const MENU_ICON_UPDATE: &[u8] =
+    include_bytes!("../assets/menu-icons/software-update-available.png");
+const MENU_ICON_TRASH: &[u8] = include_bytes!("../assets/menu-icons/user-trash.png");
+const MENU_ICON_EXIT: &[u8] = include_bytes!("../assets/menu-icons/application-exit.png");
 
 /// Tray icon pixmap sizes published over SNI (#1227).
 ///
@@ -3279,5 +3291,78 @@ mod tests {
         click(&mut tray, "Quit");
         assert_eq!(*log.lock().unwrap(), vec![TrayAction::Quit]);
         assert_eq!(TrayAction::Quit.cli_args(), None);
+    }
+
+    #[test]
+    fn menu_items_use_embedded_png_icon_data_never_icon_name() {
+        const PNG_SIGNATURE: &[u8] = &[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let mut tray = tray_with(
+            UpgradeMenu {
+                offers: vec!["parakeet-tdt-0.6b-v3".into()],
+                cleanup: true,
+            },
+            log,
+        );
+        tray.meeting.enabled = true;
+        tray.history.enabled = true;
+
+        let items = standard_items(&tray);
+        for item in &items {
+            assert!(
+                item.icon_name.is_empty(),
+                "menu item {:?} must not set icon_name ({:?}) because hosts without a Qt \
+                 platform theme draw a missing-icon checkerboard",
+                item.label,
+                item.icon_name
+            );
+        }
+
+        for expected_label in [
+            "Settings...",
+            "Model update available...",
+            "Remove old model files",
+            "Quit",
+        ] {
+            let item = items
+                .iter()
+                .find(|i| i.label == expected_label)
+                .unwrap_or_else(|| panic!("missing menu item {expected_label:?}"));
+            assert!(
+                item.icon_data.starts_with(PNG_SIGNATURE),
+                "menu item {expected_label:?} must carry PNG icon_data"
+            );
+
+            let mut decoder = png::Decoder::new(std::io::Cursor::new(&item.icon_data));
+            decoder
+                .set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
+            let mut reader = decoder
+                .read_info()
+                .unwrap_or_else(|e| panic!("{expected_label:?} icon_data invalid PNG: {e}"));
+            let mut pixels = vec![0; reader.output_buffer_size()];
+            let info = reader
+                .next_frame(&mut pixels)
+                .unwrap_or_else(|e| panic!("{expected_label:?} icon_data decode failed: {e}"));
+            assert_eq!(
+                (info.width, info.height),
+                (22, 22),
+                "{expected_label:?} icon should be 22x22"
+            );
+            let channels = info.color_type.samples();
+            assert_eq!(
+                channels, 4,
+                "{expected_label:?} icon should have RGBA channels"
+            );
+            let has_visible_pixels = pixels[..info.buffer_size()]
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .any(|rgba| rgba[3] > 0);
+            assert!(
+                has_visible_pixels,
+                "{expected_label:?} icon should have non-transparent pixels"
+            );
+        }
     }
 }
