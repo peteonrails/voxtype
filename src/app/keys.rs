@@ -6,23 +6,19 @@ use std::io::{IsTerminal, Read};
 
 use voxtype::cli::KeysAction;
 use voxtype::config::{
-    credentials::KeySpec, Config, EngineLocation, TranscriptionEngine, WhisperMode,
+    credentials::KeySpec, remote_provider, Config, EngineLocation, TranscriptionEngine, WhisperMode,
 };
 
 /// Remote Whisper preset key specs so `voxtype keys set <preset>` works for
 /// every hosted preset and custom OpenAI-compatible server.
 struct PresetSpec {
     id: &'static str,
-    endpoint: Option<&'static str>,
-    model: Option<&'static str>,
     key: KeySpec,
 }
 
 const PRESET_SPECS: &[PresetSpec] = &[
     PresetSpec {
         id: "groq",
-        endpoint: Some("https://api.groq.com/openai/v1/audio/transcriptions"),
-        model: Some("whisper-large-v3-turbo"),
         key: KeySpec {
             provider: "Groq",
             section: "groq",
@@ -32,8 +28,6 @@ const PRESET_SPECS: &[PresetSpec] = &[
     },
     PresetSpec {
         id: "openai",
-        endpoint: Some("https://api.openai.com/v1/audio/transcriptions"),
-        model: Some("whisper-1"),
         key: KeySpec {
             provider: "OpenAI",
             section: "openai",
@@ -43,8 +37,6 @@ const PRESET_SPECS: &[PresetSpec] = &[
     },
     PresetSpec {
         id: "together",
-        endpoint: Some("https://api.together.xyz/v1/audio/transcriptions"),
-        model: Some("openai/whisper-large-v3"),
         key: KeySpec {
             provider: "Together",
             section: "together",
@@ -54,8 +46,6 @@ const PRESET_SPECS: &[PresetSpec] = &[
     },
     PresetSpec {
         id: "mistral",
-        endpoint: Some("https://api.mistral.ai/v1/audio/transcriptions"),
-        model: Some("voxtral-mini-latest"),
         key: KeySpec {
             provider: "Mistral",
             section: "mistral",
@@ -65,8 +55,6 @@ const PRESET_SPECS: &[PresetSpec] = &[
     },
     PresetSpec {
         id: "custom",
-        endpoint: None,
-        model: None,
         key: KeySpec {
             provider: "Your own server",
             section: "custom",
@@ -236,9 +224,22 @@ fn build_check_config(config: &Config, target: KeyTarget) -> Result<Config, Stri
         KeyTarget::Preset(preset) => {
             probe.engine = TranscriptionEngine::Whisper;
             probe.whisper.mode = Some(WhisperMode::Remote);
-            if let Some(ep) = preset.endpoint {
-                probe.whisper.remote_endpoint = Some(ep.to_string());
-            } else if probe
+            if let Some(provider) = remote_provider(preset.id) {
+                // Probe what a dictation uses: the endpoint, model and key
+                // lookup of the preset, not leftovers from another server.
+                probe.whisper.remote_provider = Some(provider.id.to_string());
+                probe.whisper.remote_endpoint = None;
+                probe.whisper.remote_path = None;
+                probe.whisper.remote_model = None;
+                probe.whisper.remote_api_key = None;
+                probe.whisper.translate = false;
+                if probe.whisper.remote_api_key_file.is_none() && preset.key.resolve(None).is_err()
+                {
+                    return Err(format!("{} API key required", preset.key.provider));
+                }
+                return Ok(probe);
+            }
+            if probe
                 .whisper
                 .remote_endpoint
                 .as_deref()
@@ -250,21 +251,8 @@ fn build_check_config(config: &Config, target: KeyTarget) -> Result<Config, Stri
                     "Set [whisper] remote_endpoint before checking your own server".to_string(),
                 );
             }
-            if let Some(model) = preset.model {
-                probe.whisper.remote_model = Some(model.to_string());
-            }
             if let Ok(key) = preset.key.resolve(None) {
                 probe.whisper.remote_api_key = Some(key.expose().to_string());
-            } else if preset.endpoint.is_some()
-                && probe
-                    .whisper
-                    .remote_api_key
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .is_none()
-            {
-                return Err(format!("{} API key required", preset.key.provider));
             }
             Ok(probe)
         }
@@ -474,6 +462,29 @@ mod tests {
         }
         assert!(resolve_target("whisper").is_err());
         assert!(resolve_target("nonexistent").is_err());
+    }
+
+    /// The check once had its own endpoints, already ending in
+    /// /audio/transcriptions, so the path was appended twice and a good
+    /// key came back as a 404 (#1287).
+    #[test]
+    fn preset_check_probes_the_preset_and_not_leftover_settings() {
+        for provider in voxtype::config::REMOTE_PROVIDERS {
+            let mut config = Config::default();
+            config.whisper.remote_endpoint = Some("https://old.example/v1".to_string());
+            config.whisper.remote_path = Some("/old".to_string());
+            config.whisper.remote_model = Some("old-model".to_string());
+            config.whisper.remote_api_key = Some("old-key".to_string());
+            config.whisper.remote_api_key_file = Some("/tmp/key".to_string());
+            let target = resolve_target(provider.id).unwrap();
+            let probe = build_check_config(&config, target).unwrap().whisper;
+            assert_eq!(probe.mode, Some(WhisperMode::Remote), "{}", provider.id);
+            assert_eq!(probe.remote_provider.as_deref(), Some(provider.id));
+            assert_eq!(probe.remote_endpoint, None, "{}", provider.id);
+            assert_eq!(probe.remote_path, None, "{}", provider.id);
+            assert_eq!(probe.remote_model, None, "{}", provider.id);
+            assert_eq!(probe.remote_api_key, None, "{}", provider.id);
+        }
     }
 
     #[test]
