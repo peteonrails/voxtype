@@ -223,12 +223,13 @@ fn wayland_reachable(
         .is_some()
 }
 
-/// The first `wayland-N` socket in `runtime_dir` (lowest N), ignoring the
-/// compositor's `.lock` files. Its file name is what `WAYLAND_DISPLAY` would
-/// hold.
-pub fn wayland_socket_in(runtime_dir: &Path) -> Option<String> {
-    let mut names: Vec<(u32, String)> = std::fs::read_dir(runtime_dir)
-        .ok()?
+/// All `wayland-N` entries in `runtime_dir` sorted by lowest `N`, ignoring
+/// compositor `.lock` files.
+pub fn wayland_sockets_in(runtime_dir: &Path) -> Vec<String> {
+    let Ok(entries) = std::fs::read_dir(runtime_dir) else {
+        return Vec::new();
+    };
+    let mut names: Vec<(u32, String)> = entries
         .filter_map(|e| e.ok())
         .filter_map(|e| {
             let name = e.file_name().into_string().ok()?;
@@ -237,7 +238,37 @@ pub fn wayland_socket_in(runtime_dir: &Path) -> Option<String> {
         })
         .collect();
     names.sort();
-    names.into_iter().next().map(|(_, name)| name)
+    names.into_iter().map(|(_, name)| name).collect()
+}
+
+/// The first `wayland-N` socket in `runtime_dir` (lowest N), ignoring the
+/// compositor's `.lock` files. Its file name is what `WAYLAND_DISPLAY` would
+/// hold.
+pub fn wayland_socket_in(runtime_dir: &Path) -> Option<String> {
+    wayland_sockets_in(runtime_dir).into_iter().next()
+}
+
+/// Whether `path` is a live Unix domain socket accepting connections.
+///
+/// Compositors that crash often leave stale `wayland-N` socket files behind in
+/// `XDG_RUNTIME_DIR`; `Path::exists()` returns true for those while clients
+/// fail with `ECONNREFUSED` (#1282).
+#[cfg(unix)]
+pub fn wayland_socket_is_live(path: &Path) -> bool {
+    std::os::unix::net::UnixStream::connect(path).is_ok()
+}
+
+#[cfg(not(unix))]
+pub fn wayland_socket_is_live(path: &Path) -> bool {
+    path.exists()
+}
+
+/// The first `wayland-N` socket in `runtime_dir` that actually accepts a
+/// connection, skipping stale socket files left behind by crashed compositors.
+pub fn live_wayland_socket_in(runtime_dir: &Path) -> Option<String> {
+    wayland_sockets_in(runtime_dir)
+        .into_iter()
+        .find(|name| wayland_socket_is_live(&runtime_dir.join(name)))
 }
 
 /// The frontend a configured value resolves to, and why.
