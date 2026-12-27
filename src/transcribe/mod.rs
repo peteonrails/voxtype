@@ -220,7 +220,7 @@ pub trait Transcriber: Send + Sync {
     }
 }
 
-/// Append profile vocabulary to an explicitly configured Whisper prompt.
+/// Append the recording's vocabulary to an explicitly configured Whisper prompt.
 /// The configured prompt always remains first and unchanged.
 pub(crate) fn prompt_with_vocabulary(configured: Option<&str>, terms: &[String]) -> Option<String> {
     let configured = configured.filter(|prompt| !prompt.trim().is_empty());
@@ -639,8 +639,8 @@ pub(crate) fn local_whisper(
         native::NativeWhisper::runtime(native::NativeWhisper::threads(config, inference))?;
     // Listing the devices for gpu_device (or VOXTYPE_VULKAN_DEVICE)
     // and loading share one Vulkan instance.
-    let lists = config.gpu_device.is_some()
-        || crate::setup::gpu::get_selected_gpu_vendor().is_some();
+    let lists =
+        config.gpu_device.is_some() || crate::setup::gpu::get_selected_gpu_vendor().is_some();
     let _hold = lists.then(|| runtime.hold_instance());
     let choice = native::NativeWhisper::device(config, inference, &runtime)
         .map_err(TranscribeError::InitFailed)?;

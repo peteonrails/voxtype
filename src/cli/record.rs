@@ -59,7 +59,8 @@ pub enum RecordAction {
         /// Use a named profile: its engine (local, cloud or a name), model,
         /// language and streaming, vocabulary and post-processing (e.g., --profile code)
         ///
-        /// Profile terms bias Whisper-compatible, Soniox and Deepgram transcription,
+        /// Profile terms follow the top-level [vocabulary] terms; together they
+        /// bias Whisper-compatible, Soniox, Deepgram and AssemblyAI transcription,
         /// then conservatively correct finalized text before user replacements.
         #[arg(long, value_name = "NAME")]
         profile: Option<String>,
@@ -187,7 +188,8 @@ pub enum RecordAction {
         /// Use a named profile: its engine (local, cloud or a name), model,
         /// language and streaming, vocabulary and post-processing (e.g., --profile code)
         ///
-        /// Profile terms bias Whisper-compatible, Soniox and Deepgram transcription,
+        /// Profile terms follow the top-level [vocabulary] terms; together they
+        /// bias Whisper-compatible, Soniox, Deepgram and AssemblyAI transcription,
         /// then conservatively correct finalized text before user replacements.
         #[arg(long, value_name = "NAME")]
         profile: Option<String>,

@@ -225,7 +225,7 @@ _arguments "${_arguments_options[@]}" : \
 '--model=[Model name or path (passed from parent process)]:MODEL:_default' \
 '--language=[Language code (passed from parent process)]:LANGUAGE:_default' \
 '--threads=[Number of threads for inference (passed from parent process)]:THREADS:_default' \
-'--initial-prompt=[Initial prompt merged with profile vocabulary by the parent]:INITIAL_PROMPT:_default' \
+'--initial-prompt=[Initial prompt merged with the recording'\''s vocabulary by the parent]:INITIAL_PROMPT:_default' \
 '--translate[Enable translation to English (passed from parent process)]' \
 '-h[Print help]' \
 '--help[Print help]' \

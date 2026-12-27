@@ -43,7 +43,7 @@ pub struct RemoteTranscriber {
     api_key: Option<String>,
     /// Optional initial prompt for transcription context
     initial_prompt: Option<String>,
-    /// Profile vocabulary selected for the current recording.
+    /// Vocabulary selected for the current recording.
     active_vocabulary: Mutex<Vec<String>>,
     /// Send an explicit `language=auto` field instead of omitting it
     send_auto_language: bool,
@@ -857,7 +857,7 @@ impl RemoteTranscriber {
             field(name, value.as_bytes());
         }
 
-        // Preserve the configured prompt and append active profile terms.
+        // Preserve the configured prompt and append the recording's terms.
         if self.provider.is_none_or(|p| p.prompt) {
             let vocabulary = self
                 .active_vocabulary

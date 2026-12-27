@@ -1,16 +1,142 @@
-//! Conservative post-hoc spelling correction for profile vocabulary.
+//! Conservative post-hoc spelling correction for the top-level and
+//! profile vocabularies.
 
-use crate::config::VocabularyConfig;
+use crate::config::{Config, VocabularyConfig};
 use regex::Regex;
 use rphonetic::{DoubleMetaphone, Encoder};
 use serde_json::Value;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-/// Prepared profile vocabulary. Empty or invalid entries are ignored.
+struct ProfileVocabulary {
+    own: ReloadingVocabulary,
+    merged: Option<Vocabulary>,
+    synced_global_generation: u64,
+}
+
+/// The vocabularies recordings use: the top-level `[vocabulary]`, and for each
+/// profile with a vocabulary of its own, the top-level terms followed by the
+/// profile's. Both reload their `terms_file` on mtime change at recording
+/// start (#1194).
+pub struct Vocabularies {
+    global: Option<ReloadingVocabulary>,
+    global_generation: u64,
+    profiles: HashMap<String, ProfileVocabulary>,
+}
+
+impl Vocabularies {
+    /// Load every vocabulary `config` names. An unreadable `terms_file` logs a
+    /// warning and disables only file terms while keeping inline terms active.
+    pub fn load(config: &Config) -> Self {
+        let global = if config.vocabulary.is_configured() {
+            let (reloading, error) = ReloadingVocabulary::load(&config.vocabulary);
+            if let Some(error) = error {
+                tracing::warn!(%error, "Global vocabulary terms_file unavailable");
+            }
+            Some(reloading)
+        } else {
+            None
+        };
+        let global_vocab = global.as_ref().and_then(ReloadingVocabulary::vocabulary);
+
+        let profiles = config
+            .profiles
+            .iter()
+            .filter(|(_, profile)| profile.vocabulary.is_configured())
+            .map(|(name, profile)| {
+                let (own, error) = ReloadingVocabulary::load(&profile.vocabulary);
+                if let Some(error) = error {
+                    tracing::warn!(
+                        profile = %name,
+                        %error,
+                        "Profile vocabulary terms_file unavailable"
+                    );
+                }
+                let merged = merge_vocabularies(global_vocab, own.vocabulary());
+                (
+                    name.clone(),
+                    ProfileVocabulary {
+                        own,
+                        merged,
+                        synced_global_generation: 0,
+                    },
+                )
+            })
+            .collect();
+
+        Self {
+            global,
+            global_generation: 0,
+            profiles,
+        }
+    }
+
+    /// Reload the global `terms_file` (if configured) and the active profile's
+    /// `terms_file` (if `profile` has one) when either changed on disk (#1194).
+    /// Unrelated profiles are not `stat`'d or reloaded.
+    pub fn refresh_for_profile(&mut self, profile: Option<&str>) {
+        if let Some(global) = &mut self.global {
+            match global.refresh() {
+                Ok(true) => {
+                    self.global_generation += 1;
+                    tracing::info!("Reloaded global vocabulary terms_file");
+                }
+                Ok(false) => {}
+                Err(error) => {
+                    tracing::warn!(
+                        %error,
+                        "Failed to reload global vocabulary terms_file; keeping previous terms"
+                    );
+                }
+            }
+        }
+
+        if let Some(name) = profile {
+            if let Some(entry) = self.profiles.get_mut(name) {
+                let own_changed = match entry.own.refresh() {
+                    Ok(true) => {
+                        tracing::info!(profile = %name, "Reloaded profile vocabulary terms_file");
+                        true
+                    }
+                    Ok(false) => false,
+                    Err(error) => {
+                        tracing::warn!(
+                            profile = %name,
+                            %error,
+                            "Failed to reload profile vocabulary terms_file; keeping previous terms"
+                        );
+                        false
+                    }
+                };
+                if own_changed || entry.synced_global_generation != self.global_generation {
+                    let global_vocab = self
+                        .global
+                        .as_ref()
+                        .and_then(ReloadingVocabulary::vocabulary);
+                    entry.merged = merge_vocabularies(global_vocab, entry.own.vocabulary());
+                    entry.synced_global_generation = self.global_generation;
+                }
+            }
+        }
+    }
+
+    /// The vocabulary of a recording with `profile`: the profile's, which
+    /// starts with the top-level terms, or else the top-level one.
+    pub fn for_profile(&self, profile: Option<&str>) -> Option<&Vocabulary> {
+        if let Some(entry) = profile.and_then(|name| self.profiles.get(name)) {
+            entry.merged.as_ref()
+        } else {
+            self.global
+                .as_ref()
+                .and_then(ReloadingVocabulary::vocabulary)
+        }
+    }
+}
+
+/// Prepared vocabulary. Empty, repeated or invalid entries are ignored.
 pub struct Vocabulary {
     terms: Vec<Term>,
     word_re: Regex,
@@ -25,13 +151,27 @@ struct Term {
 }
 
 impl Vocabulary {
-    /// Load inline terms and an optional JSON terms file.
+    /// Load inline terms and an optional JSON terms file. A terms file
+    /// written `~/...` is read from the home directory.
     pub fn load(config: &VocabularyConfig) -> Result<Self, VocabularyLoadError> {
-        let mut terms = config.terms.clone();
-        if let Some(path) = &config.terms_file {
-            terms.extend(read_terms_file(path)?);
+        read_terms(config).map(Self::from_terms)
+    }
+
+    /// The vocabulary of the top-level `[vocabulary]` table `config`: `None`
+    /// when it holds no terms or names a terms file that cannot be read
+    /// (logged).
+    pub fn global(config: &VocabularyConfig) -> Option<Self> {
+        if !config.is_configured() {
+            return None;
         }
-        Ok(Self::from_terms(terms))
+        match Self::load(config) {
+            Ok(vocabulary) if !vocabulary.terms.is_empty() => Some(vocabulary),
+            Ok(_) => None,
+            Err(error) => {
+                tracing::warn!(%error, "Global vocabulary disabled");
+                None
+            }
+        }
     }
 
     fn from_terms(terms: Vec<String>) -> Self {
@@ -143,6 +283,40 @@ impl Vocabulary {
         }
         output
     }
+}
+
+fn expand_terms_path(configured: &Path) -> PathBuf {
+    configured
+        .to_str()
+        .map_or_else(|| configured.to_path_buf(), crate::llm::expand_home)
+}
+
+/// Inline terms, then those of the JSON terms file, as configured. A terms
+/// file written `~/...` is read from the home directory.
+fn read_terms(config: &VocabularyConfig) -> Result<Vec<String>, VocabularyLoadError> {
+    let mut terms = config.terms.clone();
+    if let Some(configured) = &config.terms_file {
+        let path = expand_terms_path(configured);
+        terms.extend(read_terms_file(&path)?);
+    }
+    Ok(terms)
+}
+
+fn merge_vocabularies(
+    global: Option<&Vocabulary>,
+    profile: Option<&Vocabulary>,
+) -> Option<Vocabulary> {
+    let terms: Vec<String> = global
+        .into_iter()
+        .flat_map(Vocabulary::terms)
+        .chain(profile.into_iter().flat_map(Vocabulary::terms))
+        .map(str::to_string)
+        .collect();
+    if terms.is_empty() {
+        return None;
+    }
+    let vocabulary = Vocabulary::from_terms(terms);
+    (!vocabulary.terms.is_empty()).then_some(vocabulary)
 }
 
 fn letters_only(value: &str) -> String {
@@ -259,7 +433,7 @@ impl ReloadingVocabulary {
     /// Load a profile's vocabulary at startup, returning any initial error
     /// loading `terms_file` while keeping inline terms active.
     pub fn load(config: &VocabularyConfig) -> (Self, Option<VocabularyLoadError>) {
-        let Some(path) = &config.terms_file else {
+        let Some(configured) = &config.terms_file else {
             return (
                 Self {
                     inline_terms: config.terms.clone(),
@@ -270,11 +444,12 @@ impl ReloadingVocabulary {
                 None,
             );
         };
+        let path = expand_terms_path(configured);
 
-        let (vocabulary, last_stamp, error) = match fs::metadata(path) {
+        let (vocabulary, last_stamp, error) = match fs::metadata(&path) {
             Ok(meta) => {
                 let stamp = FileStamp::from_metadata(&meta);
-                match read_terms_file(path) {
+                match read_terms_file(&path) {
                     Ok(file_terms) => (
                         build_vocabulary(&config.terms, Some(file_terms)),
                         Some(stamp),
@@ -296,7 +471,7 @@ impl ReloadingVocabulary {
         (
             Self {
                 inline_terms: config.terms.clone(),
-                terms_file: Some(path.clone()),
+                terms_file: Some(path),
                 vocabulary,
                 last_stamp,
             },
@@ -360,7 +535,7 @@ pub enum VocabularyLoadError {
 
 #[cfg(test)]
 mod tests {
-    use super::Vocabulary;
+    use super::{Vocabularies, Vocabulary};
     use crate::config::{TextConfig, VocabularyConfig};
     use crate::text::TextProcessor;
     use std::collections::HashMap;
@@ -463,6 +638,18 @@ mod tests {
             .unwrap_or_default()
     }
 
+    /// The vocabularies a config.toml holding `config` sets up.
+    fn vocabularies(config: &str) -> Vocabularies {
+        Vocabularies::load(&toml::from_str(config).unwrap())
+    }
+
+    fn terms_for(vocabularies: &Vocabularies, profile: Option<&str>) -> Vec<String> {
+        vocabularies
+            .for_profile(profile)
+            .map(|vocabulary| vocabulary.terms().map(str::to_string).collect())
+            .unwrap_or_default()
+    }
+
     #[test]
     fn reloading_vocabulary_reloads_on_mtime_change_and_skips_when_unchanged() {
         let dir = tempfile::tempdir().unwrap();
@@ -554,5 +741,187 @@ mod tests {
         set_mtime_offset_secs(&path, 40);
         assert!(vocab.refresh().unwrap());
         assert_eq!(active_terms(&vocab), vec!["Voxtype", "Hyprland"]);
+    }
+
+    #[test]
+    fn global_vocabulary_applies_with_or_without_a_profile() {
+        let vocabularies = vocabularies(
+            r#"
+            [vocabulary]
+            terms = ["Voxtype", "PipeWire"]
+
+            [profiles.notes]
+            post_process_command = "cat"
+            "#,
+        );
+
+        for profile in [None, Some("notes"), Some("unknown")] {
+            assert_eq!(
+                terms_for(&vocabularies, profile),
+                ["Voxtype", "PipeWire"],
+                "{profile:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn profile_vocabulary_alone_applies_only_to_its_profile() {
+        let vocabularies = vocabularies(
+            r#"
+            [profiles.code.vocabulary]
+            terms = ["Hyprland"]
+            "#,
+        );
+
+        assert_eq!(terms_for(&vocabularies, Some("code")), ["Hyprland"]);
+        assert!(vocabularies.for_profile(None).is_none());
+    }
+
+    #[test]
+    fn global_terms_come_first_and_profile_repeats_drop() {
+        let vocabularies = vocabularies(
+            r#"
+            [vocabulary]
+            terms = ["Voxtype", "PipeWire"]
+
+            [profiles.code.vocabulary]
+            terms = ["Hyprland", "pipewire", "Voxtype"]
+            "#,
+        );
+
+        assert_eq!(
+            terms_for(&vocabularies, Some("code")),
+            ["Voxtype", "PipeWire", "Hyprland"]
+        );
+        assert_eq!(
+            vocabularies
+                .for_profile(Some("code"))
+                .unwrap()
+                .correct("vox type on hyper land with pipe wire"),
+            "Voxtype on Hyprland with PipeWire"
+        );
+    }
+
+    #[test]
+    fn absent_or_empty_global_vocabulary_is_none() {
+        for config in [
+            "",
+            "[vocabulary]",
+            "[vocabulary]\nterms = []",
+            "[vocabulary]\nterms = [\" \"]",
+        ] {
+            assert!(
+                vocabularies(config).for_profile(None).is_none(),
+                "{config:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_unreadable_terms_file_disables_only_its_file_terms() {
+        let broken_profile = vocabularies(
+            r#"
+            [vocabulary]
+            terms = ["Voxtype"]
+
+            [profiles.broken_file_only.vocabulary]
+            terms_file = "/nonexistent/voxtype-terms.json"
+
+            [profiles.broken_with_inline.vocabulary]
+            terms = ["Hyprland"]
+            terms_file = "/nonexistent/voxtype-terms.json"
+            "#,
+        );
+        assert_eq!(
+            terms_for(&broken_profile, Some("broken_file_only")),
+            ["Voxtype"]
+        );
+        assert_eq!(
+            terms_for(&broken_profile, Some("broken_with_inline")),
+            ["Voxtype", "Hyprland"]
+        );
+
+        let broken_global = vocabularies(
+            r#"
+            [vocabulary]
+            terms_file = "/nonexistent/voxtype-terms.json"
+
+            [profiles.code.vocabulary]
+            terms = ["Hyprland"]
+            "#,
+        );
+        assert!(broken_global.for_profile(None).is_none());
+        assert_eq!(terms_for(&broken_global, Some("code")), ["Hyprland"]);
+    }
+
+    #[test]
+    fn global_terms_file_reloads_and_updates_merged_profile() {
+        let dir = tempfile::tempdir().unwrap();
+        let global_path = dir.path().join("global.json");
+        std::fs::write(&global_path, r#"["PipeWire"]"#).unwrap();
+        set_mtime_offset_secs(&global_path, 10);
+
+        let toml = format!(
+            r#"
+            [vocabulary]
+            terms = ["Voxtype"]
+            terms_file = "{}"
+
+            [profiles.code.vocabulary]
+            terms = ["Hyprland"]
+            "#,
+            global_path.display()
+        );
+        let mut vocabularies = vocabularies(&toml);
+        assert_eq!(
+            terms_for(&vocabularies, Some("code")),
+            ["Voxtype", "PipeWire", "Hyprland"]
+        );
+
+        std::fs::write(&global_path, r#"["Tailscale"]"#).unwrap();
+        set_mtime_offset_secs(&global_path, 20);
+        vocabularies.refresh_for_profile(Some("code"));
+        assert_eq!(terms_for(&vocabularies, None), ["Voxtype", "Tailscale"]);
+        assert_eq!(
+            terms_for(&vocabularies, Some("code")),
+            ["Voxtype", "Tailscale", "Hyprland"]
+        );
+    }
+
+    /// A terms file under the home directory can be written `~/...`, as
+    /// config.toml paths usually are, in the top-level table and in a
+    /// profile's. Runs in its own process with a scratch HOME, so it never
+    /// reads the real home directory.
+    #[test]
+    fn terms_files_expand_a_leading_tilde() {
+        let scratch = tempfile::tempdir().unwrap();
+        if !crate::test_support::own_process(
+            "text::vocabulary::tests::terms_files_expand_a_leading_tilde",
+            |child| {
+                child.env("HOME", scratch.path());
+            },
+        ) {
+            return;
+        }
+        let home = std::path::PathBuf::from(std::env::var_os("HOME").unwrap());
+        std::fs::write(home.join("global.json"), r#"["PipeWire", "Voxtype"]"#).unwrap();
+        std::fs::write(home.join("code.json"), r#"["Hyprland"]"#).unwrap();
+
+        let vocabularies = vocabularies(
+            r#"
+            [vocabulary]
+            terms = ["Voxtype"]
+            terms_file = "~/global.json"
+
+            [profiles.code.vocabulary]
+            terms_file = "~/code.json"
+            "#,
+        );
+
+        assert_eq!(terms_for(&vocabularies, None), ["Voxtype", "PipeWire"]);
+        assert_eq!(
+            terms_for(&vocabularies, Some("code")),
+            ["Voxtype", "PipeWire", "Hyprland"]
+        );
     }
 }

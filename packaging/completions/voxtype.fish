@@ -265,7 +265,7 @@ complete -c voxtype -n "__fish_voxtype_using_subcommand transcribe" -s h -l help
 complete -c voxtype -n "__fish_voxtype_using_subcommand transcribe-worker" -l model -d 'Model name or path (passed from parent process)' -r
 complete -c voxtype -n "__fish_voxtype_using_subcommand transcribe-worker" -l language -d 'Language code (passed from parent process)' -r
 complete -c voxtype -n "__fish_voxtype_using_subcommand transcribe-worker" -l threads -d 'Number of threads for inference (passed from parent process)' -r
-complete -c voxtype -n "__fish_voxtype_using_subcommand transcribe-worker" -l initial-prompt -d 'Initial prompt merged with profile vocabulary by the parent' -r
+complete -c voxtype -n "__fish_voxtype_using_subcommand transcribe-worker" -l initial-prompt -d 'Initial prompt merged with the recording\'s vocabulary by the parent' -r
 complete -c voxtype -n "__fish_voxtype_using_subcommand transcribe-worker" -l translate -d 'Enable translation to English (passed from parent process)'
 complete -c voxtype -n "__fish_voxtype_using_subcommand transcribe-worker" -s h -l help -d 'Print help'
 complete -c voxtype -n "__fish_voxtype_using_subcommand setup; and not __fish_seen_subcommand_from check systemd icons waybar dms omarchy model gpu remote npu variant onnx parakeet compositor first-run calibrate migrate skill browser-extension vad lard punctuation osd quickshell help" -l model -d 'Specify which model to download (use with --download). Whisper: tiny, base, small, medium, large-v3, large-v3-turbo (and .en variants). Parakeet: parakeet-tdt-0.6b-v3, parakeet-tdt-0.6b-v3-int8. Other engines take the names shown by `voxtype info models`: directory names for ONNX models, or a .gguf filename for Cohere and Parakeet' -r

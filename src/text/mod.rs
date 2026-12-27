@@ -193,7 +193,6 @@ impl TextProcessor {
         engine_needs_punctuation: bool,
         root: Option<&crate::config::Config>,
     ) -> Self {
-
         // Normalize replacement keys to lowercase for case-insensitive matching
         let replacements: HashMap<String, String> = config
             .replacements
@@ -358,7 +357,7 @@ impl TextProcessor {
         self.process_with_vocabulary(text, None)
     }
 
-    /// Process text with the vocabulary selected by the active profile.
+    /// Process text with the vocabulary of the recording.
     pub fn process_with_vocabulary(&self, text: &str, vocabulary: Option<&Vocabulary>) -> String {
         self.process_recording(text, vocabulary, true)
     }
