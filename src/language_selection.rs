@@ -26,19 +26,24 @@ impl LanguageMenu {
             TranscriptionEngine::Cohere
                 if crate::model_catalog::model_catalog("cohere").contains(&basename) =>
             {
-                menu.choices = crate::config::COHERE_LANGUAGES
-                    .iter()
-                    .map(|&code| {
+                let supports_auto = crate::config::cohere_model_supports_auto_language(basename);
+                if supports_auto {
+                    menu.choices.push(("auto", "Auto"));
+                }
+                menu.choices
+                    .extend(crate::config::COHERE_LANGUAGES.iter().map(|&code| {
                         (
                             code,
                             whisper_rs::get_lang_id(code)
                                 .and_then(whisper_rs::get_lang_str_full)
                                 .unwrap_or(code),
                         )
-                    })
-                    .collect();
-                menu.explanation =
-                    "Explicit language hint; Cohere has no supported Auto control".into();
+                    }));
+                menu.explanation = if supports_auto {
+                    "Cohere Transcribe 2.0; Auto detects language or pick an explicit hint".into()
+                } else {
+                    "Explicit language hint; Cohere 1.0 has no supported Auto control".into()
+                };
             }
             TranscriptionEngine::Whisper
                 if config.whisper.effective_mode() == WhisperMode::Local =>
@@ -316,5 +321,27 @@ disfluency_removal = false
         assert_eq!(menu.choices.len(), 14);
         assert!(menu.choices.iter().any(|c| c.0 == "fr"));
         assert!(!menu.choices.iter().any(|c| c.0 == "auto"));
+        assert!(config.set_engine_language("auto").is_err());
+    }
+
+    #[test]
+    fn cohere_2_0_offers_auto_and_accepts_auto_language() {
+        for model in [
+            "cohere-transcribe-2.0-Q8_0.gguf",
+            "cohere-transcribe-2.0-nano-Q8_0.gguf",
+        ] {
+            let mut config = Config::default();
+            config.set_model_for(TranscriptionEngine::Cohere, model);
+            let menu = LanguageMenu::for_config(&config);
+            assert_eq!(menu.choices.len(), 15, "{model}");
+            assert_eq!(menu.choices[0], ("auto", "Auto"), "{model}");
+            assert!(menu.choices.iter().any(|c| c.0 == "de"), "{model}");
+            assert_eq!(
+                config.set_engine_language("auto"),
+                Ok("cohere.language"),
+                "{model}"
+            );
+            assert_eq!(config.cohere.as_ref().unwrap().language, "auto", "{model}");
+        }
     }
 }

@@ -1,3 +1,14 @@
+voxtype (1.4.4-1) unstable; urgency=medium
+
+  * Add automatic language detection (language = "auto") for Cohere
+    Transcribe 2.0 and 2.0 Nano (#1284).
+  * Stop push-to-talk standby capture from keeping the mic open and GTK4
+    OSD visible during transcription (#1285).
+  * Fix voxtype keys check doubled URL (#1287, #1289), custom saved key
+    fallback (#1288), and dotool non-ASCII regression (#1290).
+
+ -- Peter Jackson <pete@peteonrails.com>  Sun, 27 Dec 2026 09:15:00 -0500
+
 voxtype (1.4.3-1) unstable; urgency=medium
 
   * Stop Quickshell OSD from relaunching in a tight loop when Wayland is

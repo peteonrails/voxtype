@@ -16,7 +16,9 @@
 //! says what it is. Wildcard arms here once left push-to-talk unpromoted for
 //! streaming engines, so there are none.
 
-use super::super::{LanguageConfig, WhisperConfig, COHERE_LANGUAGES};
+use super::super::{
+    cohere_model_supports_auto_language, LanguageConfig, WhisperConfig, COHERE_LANGUAGES,
+};
 use super::credentials::KeySpec;
 use super::{
     CohereConfig, DolphinConfig, GgufConfig, MoonshineConfig, OmnilingualConfig, OpenVinoConfig,
@@ -525,10 +527,23 @@ impl EngineSection for CohereConfig {
     }
     fn set_language(&mut self, language: &str, key: &str) -> Result<(), String> {
         let code = one_code(language, "cohere", key)?;
-        if !COHERE_LANGUAGES.contains(&code.as_str()) {
+        let supports_auto = cohere_model_supports_auto_language(&self.model);
+        if code == "auto" {
+            if supports_auto {
+                self.language = code;
+                return Ok(());
+            }
             return Err(format!(
-                "Cohere cannot take language '{code}' (it has no automatic detection). \
-                 Supported: {}; {key} is unchanged",
+                "Cohere cannot take language '{code}' (only Cohere Transcribe 2.0 models \
+                 support automatic detection). Supported: {}; {key} is unchanged",
+                COHERE_LANGUAGES.join(", ")
+            ));
+        }
+        if !COHERE_LANGUAGES.contains(&code.as_str()) {
+            let auto_note = if supports_auto { "auto, " } else { "" };
+            return Err(format!(
+                "Cohere cannot take language '{code}'. \
+                 Supported: {auto_note}{}; {key} is unchanged",
                 COHERE_LANGUAGES.join(", ")
             ));
         }

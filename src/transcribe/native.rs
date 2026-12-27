@@ -368,9 +368,10 @@ impl NativeTranscriber {
         inference: &InferenceConfig,
     ) -> Result<Self, TranscribeError> {
         let chunking = CohereChunking::new(config)?;
-        if !crate::config::COHERE_LANGUAGES.contains(&config.language.as_str()) {
+        let is_auto = config.language == "auto";
+        if !is_auto && !crate::config::COHERE_LANGUAGES.contains(&config.language.as_str()) {
             return Err(TranscribeError::ConfigError(format!(
-                "Unsupported Cohere language '{}'. Supported: {}",
+                "Unsupported Cohere language '{}'. Supported: auto (2.0 models), {}",
                 config.language,
                 crate::config::COHERE_LANGUAGES.join(", ")
             )));
@@ -379,16 +380,22 @@ impl NativeTranscriber {
         let info = voxasr::Runtime::inspect(&path).map_err(|e| {
             TranscribeError::InitFailed(format!("Cannot read {path} as a GGUF model: {e}"))
         })?;
-        if !matches!(
-            info.architecture.as_str(),
-            "cohere_asr" | "cohere_v2" | "cohere_asr_v2"
-        ) {
+        let is_v2 = matches!(info.architecture.as_str(), "cohere_v2" | "cohere_asr_v2");
+        if info.architecture != "cohere_asr" && !is_v2 {
             return Err(TranscribeError::InitFailed(format!(
                 "{path} is a '{}' GGUF, not a Cohere Transcribe model",
                 info.architecture
             )));
         }
+        if is_auto && !is_v2 {
+            return Err(TranscribeError::ConfigError(format!(
+                "Unsupported Cohere language 'auto': automatic language detection requires \
+                 Cohere Transcribe 2.0 or 2.0 Nano. Supported: {}",
+                crate::config::COHERE_LANGUAGES.join(", ")
+            )));
+        }
         let threads = inference.threads.or(config.threads).unwrap_or(0);
+        let language = (!is_auto).then(|| config.language.clone());
         let inner = Inner {
             name: "Cohere",
             path,
@@ -401,7 +408,7 @@ impl NativeTranscriber {
             max_window: 0,
             window_overlap: 0,
             chunking: Some(chunking),
-            language: Some(config.language.clone()),
+            language,
             runtime: registry().runtime(threads)?,
             state: Mutex::new(State::default()),
         };
