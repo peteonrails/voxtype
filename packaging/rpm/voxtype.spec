@@ -1,5 +1,5 @@
 Name:           voxtype
-Version:        1.4.3
+Version:        1.4.4
 Release:        1%{?dist}
 Summary:        Push-to-talk voice-to-text for Linux
 
@@ -375,6 +375,17 @@ fi
 %{vt_libdir}/voxtype-meetings-gtk4
 
 %changelog
+* Sun Dec 27 2026 Peter Jackson <pete@peteonrails.com> - 1.4.4-1
+- Add automatic language detection (language = "auto") for Cohere
+  Transcribe 2.0 and 2.0 Nano (#1284)
+- Stop push-to-talk standby capture from keeping the mic open and GTK4
+  OSD visible during transcription (#1285)
+- Fix voxtype keys check doubled URL on Groq, OpenAI, Together, and
+  Mistral (#1287, #1289)
+- Read ~/.config/voxtype/keys/custom during dictation for custom remote
+  endpoints (#1288)
+- Stop skipping dotool for non-ASCII text (#1290)
+
 * Sat Dec 26 2026 Peter Jackson <pete@peteonrails.com> - 1.4.3-1
 - Stop Quickshell OSD from relaunching in a tight loop when Wayland is
   unavailable (#1282)
