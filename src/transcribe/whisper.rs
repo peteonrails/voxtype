@@ -249,8 +249,9 @@ impl WhisperFlow {
     /// Select the best language from allowed languages using Whisper's language detection.
     ///
     /// This runs the mel spectrogram computation and language detection head to get
-    /// probabilities for all languages, then picks the highest-probability language
-    /// from the user's allowed set.
+    /// probabilities for all languages, then picks the highest-scoring language
+    /// from the user's allowed set. Probability placed on closely related languages
+    /// outside the allowed set is pooled into the allowed family member(s) (#878).
     fn select_language_from_allowed(
         &self,
         backend: &dyn WhisperBackend,
@@ -260,20 +261,33 @@ impl WhisperFlow {
         // Run language detection to get probabilities for all languages
         let (detected_id, probs) = backend.lang_detect(samples, self.threads)?;
 
-        // Find the highest-probability language from our allowed set
+        // Find the highest-scoring language from our allowed set, pooling
+        // probability from unallowed close relatives so e.g. Norwegian heard
+        // as Swedish or Danish does not fall back to English (#878).
         let mut best_lang = None;
-        let mut best_prob = -1.0f32;
+        let mut best_score = -1.0f32;
+        let mut best_raw = 0.0f32;
 
         for lang in allowed {
-            if let Some(lang_id) = backend.lang_id(lang) {
-                if let Some(&prob) = probs.get(lang_id as usize) {
-                    if prob > best_prob {
-                        best_prob = prob;
-                        best_lang = Some(lang.clone());
-                    }
-                }
-            } else {
+            let Some(lang_id) = backend.lang_id(lang) else {
                 tracing::warn!("Unknown language code '{}' in language array", lang);
+                continue;
+            };
+            let Some(&raw_prob) = usize::try_from(lang_id).ok().and_then(|i| probs.get(i)) else {
+                continue;
+            };
+            let pooled_relatives: f32 = close_language_relatives(lang)
+                .iter()
+                .filter(|&&rel| !allowed.iter().any(|a| a.eq_ignore_ascii_case(rel)))
+                .filter_map(|&rel| backend.lang_id(rel))
+                .filter_map(|rel_id| usize::try_from(rel_id).ok().and_then(|i| probs.get(i)))
+                .copied()
+                .sum();
+            let score = raw_prob + pooled_relatives;
+            if score > best_score {
+                best_score = score;
+                best_raw = raw_prob;
+                best_lang = Some(lang.clone());
             }
         }
 
@@ -288,13 +302,24 @@ impl WhisperFlow {
 
         // Log the detection result
         let detected_lang = backend.lang_str(detected_id).unwrap_or("unknown");
-        tracing::info!(
-            "Language detection: Whisper detected '{}', selected '{}' (prob={:.1}%) from allowed {:?}",
-            detected_lang,
-            selected,
-            best_prob * 100.0,
-            allowed
-        );
+        if best_score > best_raw {
+            tracing::info!(
+                "Language detection: Whisper detected '{}', selected '{}' (prob={:.1}%, raw={:.1}%) from allowed {:?}",
+                detected_lang,
+                selected,
+                best_score * 100.0,
+                best_raw * 100.0,
+                allowed
+            );
+        } else {
+            tracing::info!(
+                "Language detection: Whisper detected '{}', selected '{}' (prob={:.1}%) from allowed {:?}",
+                detected_lang,
+                selected,
+                best_score * 100.0,
+                allowed
+            );
+        }
 
         Ok(selected)
     }
@@ -511,6 +536,36 @@ impl WhisperFlow {
         );
         Ok(segments)
     }
+}
+
+/// Groups of closely related languages that Whisper frequently confuses with
+/// one another (#878). During constrained language detection, probability mass
+/// placed on an unallowed relative is pooled into the allowed family member(s)
+/// instead of being discarded. Relatives that are themselves in the allowed
+/// set keep their own mass.
+const CLOSE_LANGUAGE_FAMILIES: &[&[&str]] = &[
+    // North Germanic / Scandinavian
+    &["no", "nn", "sv", "da", "is", "fo"],
+    // Czech / Slovak
+    &["cs", "sk"],
+    // Serbo-Croatian (Croatian / Serbian / Bosnian)
+    &["hr", "sr", "bs"],
+    // Malay / Indonesian
+    &["ms", "id"],
+    // Galician / Portuguese
+    &["gl", "pt"],
+];
+
+fn close_language_relatives(code: &str) -> &'static [&'static str] {
+    CLOSE_LANGUAGE_FAMILIES
+        .iter()
+        .copied()
+        .find(|family| {
+            family
+                .iter()
+                .any(|&member| member.eq_ignore_ascii_case(code))
+        })
+        .unwrap_or(&[])
 }
 
 /// One decode's segments, and whether the decoder's no-speech rule dropped
@@ -1209,5 +1264,190 @@ mod tests {
         assert!(!is_degenerate_transcript("- Implement phase 1"));
         assert!(!is_degenerate_transcript("hello"));
         assert!(!is_degenerate_transcript("123"));
+    }
+
+    struct MockLangBackend {
+        langs: Vec<&'static str>,
+        probs: Vec<f32>,
+    }
+
+    impl MockLangBackend {
+        fn new(entries: &[(&'static str, f32)]) -> Self {
+            Self {
+                langs: entries.iter().map(|(code, _)| *code).collect(),
+                probs: entries.iter().map(|(_, prob)| *prob).collect(),
+            }
+        }
+    }
+
+    impl WhisperBackend for MockLangBackend {
+        fn full(&self, _samples: &[f32], _spec: &DecodeSpec) -> Result<Decoded, TranscribeError> {
+            unreachable!("full() is not called by select_language_from_allowed")
+        }
+
+        fn lang_detect(
+            &self,
+            _samples: &[f32],
+            _threads: usize,
+        ) -> Result<(i32, Vec<f32>), TranscribeError> {
+            let detected = self
+                .probs
+                .iter()
+                .enumerate()
+                .max_by(|(_, a), (_, b)| a.total_cmp(b))
+                .map(|(idx, _)| idx as i32)
+                .unwrap_or(0);
+            Ok((detected, self.probs.clone()))
+        }
+
+        fn lang_id(&self, code: &str) -> Option<i32> {
+            self.langs
+                .iter()
+                .position(|&lang| lang.eq_ignore_ascii_case(code))
+                .map(|idx| idx as i32)
+        }
+
+        fn lang_str(&self, id: i32) -> Option<&'static str> {
+            usize::try_from(id)
+                .ok()
+                .and_then(|i| self.langs.get(i))
+                .copied()
+        }
+    }
+
+    fn allowed(codes: &[&str]) -> Vec<String> {
+        codes.iter().map(|s| (*s).to_string()).collect()
+    }
+
+    #[test]
+    fn constrained_lang_detect_pools_unallowed_scandinavian_relatives() {
+        let flow = WhisperFlow::new(&WhisperConfig::default(), 1);
+
+        // #878: Norwegian speech heard mostly as Swedish must pick "no" over "en".
+        let backend = MockLangBackend::new(&[
+            ("en", 0.022),
+            ("no", 0.010),
+            ("sv", 0.900),
+            ("da", 0.040),
+            ("nn", 0.015),
+        ]);
+        let selected = flow
+            .select_language_from_allowed(&backend, &[], &allowed(&["no", "en"]))
+            .unwrap();
+        assert_eq!(selected, "no");
+
+        // Norwegian speech heard mostly as Danish also beats English.
+        let backend = MockLangBackend::new(&[("en", 0.453), ("no", 0.020), ("da", 0.480)]);
+        let selected = flow
+            .select_language_from_allowed(&backend, &[], &allowed(&["no", "en"]))
+            .unwrap();
+        assert_eq!(selected, "no");
+
+        // Actual English speech still selects English.
+        let backend =
+            MockLangBackend::new(&[("en", 0.920), ("no", 0.010), ("sv", 0.020), ("da", 0.010)]);
+        let selected = flow
+            .select_language_from_allowed(&backend, &[], &allowed(&["no", "en"]))
+            .unwrap();
+        assert_eq!(selected, "en");
+    }
+
+    #[test]
+    fn constrained_lang_detect_keeps_allowed_relative_mass_separate() {
+        let flow = WhisperFlow::new(&WhisperConfig::default(), 1);
+
+        // When both "no" and "sv" are allowed, neither absorbs the other's probability.
+        let backend =
+            MockLangBackend::new(&[("en", 0.050), ("no", 0.150), ("sv", 0.700), ("da", 0.100)]);
+        let selected = flow
+            .select_language_from_allowed(&backend, &[], &allowed(&["no", "sv", "en"]))
+            .unwrap();
+        assert_eq!(selected, "sv");
+
+        // An unallowed relative ("da") lifts both allowed Scandinavian languages
+        // above English without flipping their relative order.
+        let backend =
+            MockLangBackend::new(&[("en", 0.300), ("no", 0.200), ("sv", 0.150), ("da", 0.350)]);
+        let selected = flow
+            .select_language_from_allowed(&backend, &[], &allowed(&["no", "sv", "en"]))
+            .unwrap();
+        assert_eq!(selected, "no");
+    }
+
+    #[test]
+    fn constrained_lang_detect_pools_other_close_language_families() {
+        let flow = WhisperFlow::new(&WhisperConfig::default(), 1);
+
+        // Czech heard as Slovak -> cs beats en
+        let backend = MockLangBackend::new(&[("en", 0.10), ("cs", 0.05), ("sk", 0.80)]);
+        assert_eq!(
+            flow.select_language_from_allowed(&backend, &[], &allowed(&["cs", "en"]))
+                .unwrap(),
+            "cs"
+        );
+
+        // Croatian heard as Serbian/Bosnian -> hr beats en
+        let backend =
+            MockLangBackend::new(&[("en", 0.15), ("hr", 0.04), ("sr", 0.50), ("bs", 0.30)]);
+        assert_eq!(
+            flow.select_language_from_allowed(&backend, &[], &allowed(&["hr", "en"]))
+                .unwrap(),
+            "hr"
+        );
+
+        // Indonesian heard as Malay -> id beats en
+        let backend = MockLangBackend::new(&[("en", 0.12), ("id", 0.05), ("ms", 0.75)]);
+        assert_eq!(
+            flow.select_language_from_allowed(&backend, &[], &allowed(&["id", "en"]))
+                .unwrap(),
+            "id"
+        );
+
+        // Portuguese heard as Galician -> pt beats en
+        let backend = MockLangBackend::new(&[("en", 0.20), ("pt", 0.10), ("gl", 0.65)]);
+        assert_eq!(
+            flow.select_language_from_allowed(&backend, &[], &allowed(&["pt", "en"]))
+                .unwrap(),
+            "pt"
+        );
+    }
+
+    #[test]
+    fn constrained_lang_detect_handles_unlisted_and_unknown_languages() {
+        let flow = WhisperFlow::new(&WhisperConfig::default(), 1);
+
+        // Languages without a family entry behave identically to raw comparison.
+        let backend = MockLangBackend::new(&[("en", 0.30), ("de", 0.55), ("fr", 0.15)]);
+        assert_eq!(
+            flow.select_language_from_allowed(&backend, &[], &allowed(&["en", "de"]))
+                .unwrap(),
+            "de"
+        );
+
+        // Unknown codes are skipped and fall back to the first allowed code if none match.
+        assert_eq!(
+            flow.select_language_from_allowed(&backend, &[], &allowed(&["xx", "en"]))
+                .unwrap(),
+            "en"
+        );
+        assert_eq!(
+            flow.select_language_from_allowed(&backend, &[], &allowed(&["xx", "yy"]))
+                .unwrap(),
+            "xx"
+        );
+    }
+
+    #[test]
+    fn close_language_family_codes_are_all_known_to_whisper() {
+        for family in CLOSE_LANGUAGE_FAMILIES {
+            for &code in *family {
+                assert!(
+                    voxasr::whisper_model::LANGUAGES
+                        .iter()
+                        .any(|&(whisper_code, _, _)| whisper_code == code),
+                    "language code '{code}' in CLOSE_LANGUAGE_FAMILIES is not in Whisper's language table"
+                );
+            }
+        }
     }
 }
