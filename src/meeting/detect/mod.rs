@@ -522,6 +522,7 @@ const BROWSER_SUFFIXES: &[&str] = &[
     "Microsoft Edge",
     "Zen Browser",
     "LibreWolf",
+    "Helium",
 ];
 
 /// A window title as a meeting title: drop the browser's " - Chromium"
