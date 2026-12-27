@@ -419,8 +419,9 @@ impl App {
         let Some(saved) = baselines.get(section.label()) else {
             return false;
         };
-        rows.len() == saved.len()
-            && rows
+        let tracked: Vec<&FormRowSpec> = rows.iter().filter(|r| !r.ui_only).collect();
+        tracked.len() == saved.len()
+            && tracked
                 .iter()
                 .all(|r| saved.get(&r.label).is_some_and(|v| *v == r.value))
     }
@@ -460,7 +461,7 @@ impl App {
             };
             let values: HashMap<String, String> = rows
                 .into_iter()
-                .filter(|r| !r.value.contains(CARET))
+                .filter(|r| !r.value.contains(CARET) && !r.ui_only)
                 .map(|r| (r.label, r.value))
                 .collect();
             self.baselines.borrow_mut().insert(section.label(), values);
@@ -479,7 +480,8 @@ impl App {
         let saved = baselines.get(section.label());
         rows.iter()
             .map(|row| {
-                !row.value.contains(CARET)
+                !row.ui_only
+                    && !row.value.contains(CARET)
                     && saved
                         .and_then(|s| s.get(&row.label))
                         .is_some_and(|before| *before != row.value)

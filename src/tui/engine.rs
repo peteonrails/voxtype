@@ -1,9 +1,12 @@
-//! Engine section: per-engine tunables for the active transcription engine.
+//! Local transcription page: passive VoxASR backend status, language-first
+//! recommendation, model-family filter, unified local model picker, and
+//! model-specific tunables.
 //!
-//! The first row picks the engine itself; subsequent rows show the fields
-//! that engine actually has. Switching engines on the form does not change
-//! the value of fields you've edited for other engines — they're held in
-//! memory until you save.
+//! In Voxtype 2.0 all local models run through VoxASR (native GGUF). Users pick
+//! a model family and model directly without choosing an underlying local
+//! engine; switching to a model backed by a different config section
+//! (`whisper`, `parakeet`, `cohere`, or `gguf`) updates the backing section
+//! seamlessly on save while keeping `config.toml` backwards-compatible.
 
 use crossterm::event::{KeyCode, KeyEvent};
 use ratatui::{
@@ -22,7 +25,8 @@ use super::theme;
 use crate::config::credentials::{KeyError, KeySpec};
 use crate::config::TranscriptionEngine;
 use crate::model_catalog::{
-    default_model, installed_models_for, supported_model_catalog as model_catalog,
+    default_model, installed_models_for, model_family, ModelFamily, CATALOG_ENGINES,
+    LOCAL_BACKEND_DESCRIPTION, LOCAL_BACKEND_LABEL, MODEL_FAMILIES,
 };
 use crate::recommend::{
     advertised_languages, apply_selection_decision, plan_language_selection,
@@ -30,12 +34,23 @@ use crate::recommend::{
 };
 use crate::setup::binary;
 use crate::setup::model;
-use strum::IntoEnumIterator;
+
+/// One local model in the unified VoxASR catalog, paired with its backing
+/// config engine and display family.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LocalModelEntry {
+    pub engine: &'static str,
+    pub model: &'static str,
+    pub family: ModelFamily,
+}
 
 #[derive(Debug, Clone)]
 pub struct EngineState {
     pub engine: String,
     pub fields: AllFields,
+    /// Active UI-only model family filter (`None` = All, `Some(id)` = family id
+    /// from [`MODEL_FAMILIES`]). Never written to `config.toml`.
+    pub model_family_filter: Option<&'static str>,
     pub cursor: usize,
     pub feedback: Option<Feedback>,
     pub dirty_since_load: bool,
@@ -185,6 +200,8 @@ pub enum FeedbackLevel {
 pub enum FieldId {
     Engine,
     RecommendLanguage,
+    ModelFamily,
+    RetiredModel,
 
     // Whisper
     WModel,
@@ -323,11 +340,108 @@ const GGUF_BACKEND_CHOICES: &[&str] = &[
     "rocm",
 ];
 
+fn is_local_engine(engine: &str) -> bool {
+    matches!(engine, "whisper" | "parakeet" | "cohere" | "gguf")
+}
+
+fn is_cloud_engine(engine: &str) -> bool {
+    matches!(
+        engine,
+        "deepgram" | "xai" | "assemblyai" | "elevenlabs" | "soniox"
+    )
+}
+
+fn current_local_model<'a>(engine: &str, f: &'a AllFields) -> Option<&'a str> {
+    match engine {
+        "whisper" => Some(f.w_model.as_str()),
+        "parakeet" => Some(f.pk_model.as_str()),
+        "cohere" => Some(f.co_model.as_str()),
+        "gguf" => Some(f.gg_model.as_str()),
+        _ => None,
+    }
+}
+
+/// Unified list of every compiled local 2.0 model across `CATALOG_ENGINES`.
+/// Legacy ONNX checkpoints stay reachable only while currently configured.
+pub(crate) fn unified_local_models(current: Option<(&str, &str)>) -> Vec<LocalModelEntry> {
+    let mut entries = Vec::new();
+    for &engine in CATALOG_ENGINES {
+        if !super::app::engine_runs(engine) {
+            continue;
+        }
+        for model in crate::model_catalog::supported_model_catalog(engine) {
+            let is_current = current.is_some_and(|(ce, cm)| ce == engine && cm == model);
+            if crate::model_upgrade::is_legacy_model(engine, model) && !is_current {
+                continue;
+            }
+            entries.push(LocalModelEntry {
+                engine,
+                model,
+                family: model_family(engine, model),
+            });
+        }
+    }
+    entries
+}
+
+/// Curated model family filter choices: `None` ("All") followed by every
+/// family in [`MODEL_FAMILIES`] that has at least one model in the compiled
+/// local catalog.
+pub(crate) fn available_model_families() -> Vec<Option<ModelFamily>> {
+    let all = unified_local_models(None);
+    let mut choices = vec![None];
+    for &family in MODEL_FAMILIES {
+        if all.iter().any(|entry| entry.family.id == family.id) {
+            choices.push(Some(family));
+        }
+    }
+    choices
+}
+
+/// Unified local models matching `family_id` (`None` returns every family).
+pub(crate) fn filtered_local_models(
+    family_id: Option<&str>,
+    current: Option<(&str, &str)>,
+) -> Vec<LocalModelEntry> {
+    unified_local_models(current)
+        .into_iter()
+        .filter(|entry| family_id.is_none_or(|id| entry.family.id == id))
+        .collect()
+}
+
+fn default_family_filter(engine: &str, f: &AllFields) -> Option<&'static str> {
+    if !is_local_engine(engine) {
+        return None;
+    }
+    let model = current_local_model(engine, f)?;
+    if model.trim().is_empty() {
+        return None;
+    }
+    let fam = model_family(engine, model);
+    available_model_families()
+        .into_iter()
+        .flatten()
+        .find(|known| known.id == fam.id)
+        .map(|known| known.id)
+}
+
+fn family_label(family_id: Option<&str>) -> &'static str {
+    match family_id {
+        None => "All",
+        Some(id) => MODEL_FAMILIES
+            .iter()
+            .find(|f| f.id == id)
+            .map(|f| f.label)
+            .unwrap_or("All"),
+    }
+}
+
 fn rows_for_engine_with_mode(engine: &str, whisper_mode: &str) -> Vec<FieldId> {
     let mut rows = vec![FieldId::Engine, FieldId::RecommendLanguage];
     match engine {
         "whisper" => {
             rows.extend_from_slice(&[
+                FieldId::ModelFamily,
                 FieldId::WModel,
                 FieldId::WMode,
                 FieldId::WLanguage,
@@ -349,11 +463,13 @@ fn rows_for_engine_with_mode(engine: &str, whisper_mode: &str) -> Vec<FieldId> {
             }
         }
         "parakeet" => rows.extend_from_slice(&[
+            FieldId::ModelFamily,
             FieldId::PkModel,
             FieldId::PkThreads,
             FieldId::PkOnDemandLoading,
         ]),
         "cohere" => rows.extend_from_slice(&[
+            FieldId::ModelFamily,
             FieldId::CoModel,
             FieldId::CoLanguage,
             FieldId::CoTranscriptMode,
@@ -361,6 +477,7 @@ fn rows_for_engine_with_mode(engine: &str, whisper_mode: &str) -> Vec<FieldId> {
             FieldId::CoOnDemandLoading,
         ]),
         "gguf" => rows.extend_from_slice(&[
+            FieldId::ModelFamily,
             FieldId::GgModel,
             FieldId::GgArchitecture,
             FieldId::GgLanguage,
@@ -408,8 +525,9 @@ fn rows_for_engine_with_mode(engine: &str, whisper_mode: &str) -> Vec<FieldId> {
             FieldId::ElCredential,
         ]),
         // Retired 1.x ONNX engines (moonshine..omnilingual) and deferred OpenVINO
-        // show only Engine + RecommendLanguage with a clear migration banner.
-        _ => {}
+        // show a clear migration notice plus Model family / Model so users can
+        // pick a 2.0 VoxASR model directly or run `voxtype setup migrate`.
+        _ => rows.extend_from_slice(&[FieldId::ModelFamily, FieldId::RetiredModel]),
     }
     rows
 }
@@ -620,9 +738,11 @@ impl EngineState {
             el_section_existed: ed.raw_table("elevenlabs").is_some(),
         };
         let rec_lang_idx = initial_rec_lang_idx(&engine, &fields);
+        let model_family_filter = default_family_filter(&engine, &fields);
         let mut state = Self {
             engine,
             fields,
+            model_family_filter,
             cursor: 0,
             feedback: None,
             dirty_since_load: false,
@@ -677,7 +797,7 @@ impl EngineState {
 
         if crate::model_catalog::is_retired_onnx_engine(&self.engine) {
             self.binary_switch_blocked = Some(format!(
-                "{} (1.x ONNX) was removed in Voxtype 2.0. Press ←→ to switch to a 2.0 engine, \
+                "{} (1.x ONNX) was removed in Voxtype 2.0. Pick a 2.0 GGUF model below, \
                  use Recommend for language, or run `voxtype setup migrate`.",
                 display_engine(&self.engine)
             ));
@@ -686,8 +806,8 @@ impl EngineState {
 
         if self.engine == "openvino" {
             self.binary_switch_blocked = Some(
-                "OpenVINO is deferred past Voxtype 2.0. Press ←→ to switch to Whisper or GGUF, \
-                 or run `voxtype setup migrate`."
+                "OpenVINO is deferred past Voxtype 2.0. Pick a 2.0 VoxASR model below, \
+                 use Recommend for language, or run `voxtype setup migrate`."
                     .to_string(),
             );
             return;
@@ -933,6 +1053,13 @@ impl EngineState {
         match ed.save() {
             Ok(()) => {
                 self.dirty_since_load = false;
+                if self.engine == "parakeet" {
+                    self.fields.pk_section_existed = true;
+                } else if self.engine == "cohere" {
+                    self.fields.co_section_existed = true;
+                } else if self.engine == "gguf" {
+                    self.fields.gg_section_existed = true;
+                }
                 let active_model = active_model_for_engine(&self.engine, &self.fields);
                 let download_needed = active_model
                     .as_deref()
@@ -1095,7 +1222,15 @@ impl EngineState {
             FieldId::WRemoteEndpoint => self.fields.w_remote_endpoint = opt,
             FieldId::WRemoteApiKey => self.fields.w_remote_api_key = opt,
             FieldId::WRemoteModel => self.fields.w_remote_model = opt,
-            FieldId::GgModel => self.fields.gg_model = buffer,
+            FieldId::GgModel => {
+                self.fields.gg_model = buffer;
+                if let Some(metadata) =
+                    crate::setup::model::find_pending_gguf_model(&self.fields.gg_model)
+                {
+                    self.fields.gg_architecture = metadata.arch.to_string();
+                }
+                self.refresh_binary_match();
+            }
             FieldId::GgArchitecture => self.fields.gg_architecture = buffer,
             FieldId::GgLanguage => self.fields.gg_language = buffer,
             FieldId::DgModel => {
@@ -1141,55 +1276,79 @@ impl EngineState {
         self.feedback = None;
     }
 
+    fn select_local_model(&mut self, target_engine: &str, model_name: &str) {
+        self.engine = target_engine.to_string();
+        match target_engine {
+            "whisper" => self.fields.w_model = model_name.to_string(),
+            "parakeet" => self.fields.pk_model = model_name.to_string(),
+            "cohere" => self.fields.co_model = model_name.to_string(),
+            "gguf" => {
+                let model_changed = self.fields.gg_model != model_name;
+                self.fields.gg_model = model_name.to_string();
+                if let Some(metadata) = crate::setup::model::find_pending_gguf_model(model_name) {
+                    self.fields.gg_architecture = metadata.arch.to_string();
+                    if model_changed
+                        || (!metadata.languages.contains(&"*")
+                            && !metadata
+                                .languages
+                                .contains(&self.fields.gg_language.as_str()))
+                    {
+                        self.fields.gg_language =
+                            metadata.languages.first().copied().unwrap_or("auto").into();
+                    }
+                }
+            }
+            _ => {}
+        }
+        if let Some(model_field) = model_field_for_engine(&self.engine) {
+            if let Some(pos) = self.rows().iter().position(|fid| *fid == model_field) {
+                self.cursor = pos;
+            }
+        }
+        self.refresh_binary_match();
+    }
+
+    fn cycle_unified_local_model(&mut self, delta: i32) {
+        let cur_model = current_local_model(&self.engine, &self.fields).map(str::to_string);
+        let current_pair = cur_model
+            .as_deref()
+            .filter(|_| is_local_engine(&self.engine))
+            .map(|m| (self.engine.as_str(), m));
+        let choices = filtered_local_models(self.model_family_filter, current_pair);
+        if choices.is_empty() {
+            self.refresh_binary_match();
+            return;
+        }
+        let idx = current_pair.and_then(|(ce, cm)| {
+            choices
+                .iter()
+                .position(|entry| entry.engine == ce && entry.model == cm)
+        });
+        if delta == 0 {
+            if let Some(i) = idx {
+                let chosen = choices[i];
+                self.select_local_model(chosen.engine, chosen.model);
+            } else {
+                self.refresh_binary_match();
+            }
+            return;
+        }
+        let next_idx = match idx {
+            Some(i) => (i as i32 + delta).rem_euclid(choices.len() as i32) as usize,
+            None if delta > 0 => 0,
+            None => choices.len() - 1,
+        };
+        let chosen = choices[next_idx];
+        self.select_local_model(chosen.engine, chosen.model);
+    }
+
     fn cycle(&mut self, delta: i32) {
         let field = self.current_field();
         let f = &mut self.fields;
         match field {
             FieldId::Engine => {
-                // Filter to engines for which at least one installed binary
-                // can be the active variant. On a tiered install this means
-                // /usr/bin/voxtype can be symlinked to a binary that has the
-                // matching feature; on a source build it means the running
-                // binary was compiled with that feature flag.
-                let installed = installed_engine_choices();
-                let filtered: Vec<&'static str> = TranscriptionEngine::iter()
-                    .map(|e| e.name())
-                    .filter(|e| installed.contains(e) && super::app::engine_runs(e))
-                    .collect();
-                if filtered.is_empty() {
-                    // Nothing to cycle through; leave the engine unchanged.
-                    return;
-                }
-                let idx = filtered
-                    .iter()
-                    .position(|c| *c == self.engine)
-                    .map(|i| i as i32)
-                    .unwrap_or(0);
-                let n = (idx + delta).rem_euclid(filtered.len() as i32);
-                self.engine = filtered[n as usize].to_string();
-                if self.engine == "gguf" {
-                    let retained = (!f.gg_model.is_empty()).then_some(f.gg_model.as_str());
-                    if let Ok(model) = crate::model_selection::select_engine_model_in(
-                        "gguf",
-                        retained,
-                        &crate::config::Config::models_dir(),
-                    ) {
-                        let model_changed = f.gg_model != model;
-                        f.gg_model = model;
-                        if let Some(metadata) =
-                            crate::setup::model::find_pending_gguf_model(&f.gg_model)
-                        {
-                            f.gg_architecture = metadata.arch.to_string();
-                            if model_changed {
-                                f.gg_language =
-                                    metadata.languages.first().copied().unwrap_or("auto").into();
-                            }
-                        }
-                    }
-                }
-                let max = self.rows().len().saturating_sub(1);
-                self.cursor = self.cursor.min(max);
-                self.refresh_binary_match();
+                // Passive Backend row (VoxASR native GGUF): never cycles.
+                return;
             }
             FieldId::RecommendLanguage => {
                 let len = advertised_languages().len() as i32;
@@ -1199,7 +1358,26 @@ impl EngineState {
                 self.ensure_probe();
                 return;
             }
-            FieldId::WModel => f.w_model = cycle_model("whisper", &f.w_model, delta),
+            FieldId::ModelFamily => {
+                let families = available_model_families();
+                if !families.is_empty() {
+                    let idx = families
+                        .iter()
+                        .position(|fam| fam.map(|f| f.id) == self.model_family_filter)
+                        .map(|i| i as i32)
+                        .unwrap_or(0);
+                    let next = (idx + delta).rem_euclid(families.len() as i32) as usize;
+                    self.model_family_filter = families[next].map(|fam| fam.id);
+                }
+                return;
+            }
+            FieldId::WModel
+            | FieldId::PkModel
+            | FieldId::CoModel
+            | FieldId::GgModel
+            | FieldId::RetiredModel => {
+                self.cycle_unified_local_model(delta);
+            }
             FieldId::WMode => {
                 let cli =
                     crate::transcribe::cli::find_whisper_cli(f.w_cli_path.as_deref()).is_some();
@@ -1229,17 +1407,9 @@ impl EngineState {
                 return;
             }
 
-            FieldId::PkModel => {
-                f.pk_model = cycle_model("parakeet", &f.pk_model, delta);
-                self.refresh_binary_match();
-            }
             FieldId::PkThreads => f.pk_threads = cycle_threads(f.pk_threads, delta),
             FieldId::PkOnDemandLoading => f.pk_on_demand_loading = !f.pk_on_demand_loading,
 
-            FieldId::CoModel => {
-                f.co_model = cycle_model("cohere", &f.co_model, delta);
-                self.refresh_binary_match();
-            }
             FieldId::CoLanguage => {
                 f.co_language = cycle_str(CO_LANG_CHOICES, &f.co_language, delta)
             }
@@ -1253,14 +1423,6 @@ impl EngineState {
             FieldId::CoThreads => f.co_threads = cycle_threads(f.co_threads, delta),
             FieldId::CoOnDemandLoading => f.co_on_demand_loading = !f.co_on_demand_loading,
 
-            FieldId::GgModel => {
-                f.gg_model = cycle_model("gguf", &f.gg_model, delta);
-                if let Some(metadata) = crate::setup::model::find_pending_gguf_model(&f.gg_model) {
-                    f.gg_architecture = metadata.arch.to_string();
-                    f.gg_language = metadata.languages.first().copied().unwrap_or("auto").into();
-                }
-                self.refresh_binary_match();
-            }
             FieldId::GgArchitecture | FieldId::GgLanguage => {
                 self.start_edit_if_text_field();
                 return;
@@ -1361,30 +1523,6 @@ fn active_model_for_engine(engine: &str, f: &AllFields) -> Option<String> {
     }
 }
 
-/// Active 2.0 engines the user can pick in the Engine selector.
-///
-/// Retired 1.x ONNX engines (`moonshine..omnilingual`) and deferred
-/// `openvino` are intentionally excluded from new selection, while still
-/// displaying a migration banner if an existing config references one.
-fn installed_engine_choices() -> std::collections::HashSet<&'static str> {
-    let mut out = std::collections::HashSet::new();
-    for engine in [
-        "whisper",
-        "parakeet",
-        "cohere",
-        "gguf",
-        "deepgram",
-        "xai",
-        "assemblyai",
-        "elevenlabs",
-    ] {
-        if super::app::engine_runs(engine) {
-            out.insert(engine);
-        }
-    }
-    out
-}
-
 /// Is the configured model usable, so a save does not need to download it?
 ///
 /// Delegates to `model_catalog::model_installed`, which is what the daemon
@@ -1466,25 +1604,6 @@ fn cycle_str(choices: &[&'static str], current: &str, delta: i32) -> String {
     choices[new as usize].to_string()
 }
 
-fn cycle_model(engine: &str, current: &str, delta: i32) -> String {
-    // Legacy ONNX checkpoints stay reachable only while one is selected:
-    // moving to a GGUF model is one way, as in the Settings model list.
-    let names: Vec<&str> = crate::model_catalog::supported_model_catalog(engine)
-        .into_iter()
-        .filter(|name| !crate::model_upgrade::is_legacy_model(engine, name) || *name == current)
-        .collect();
-    if names.is_empty() {
-        return current.to_string();
-    }
-    let idx = names
-        .iter()
-        .position(|c| *c == current)
-        .map(|i| i as i32)
-        .unwrap_or(-1);
-    let new = (idx + delta).rem_euclid(names.len() as i32);
-    names[new as usize].to_string()
-}
-
 fn cycle_threads(current: Option<i64>, delta: i32) -> Option<i64> {
     let cur = current.unwrap_or(0);
     let next = cur + delta as i64;
@@ -1495,7 +1614,8 @@ fn cycle_threads(current: Option<i64>, delta: i32) -> Option<i64> {
     }
 }
 
-/// The page's rows: the engine, then the active engine's own settings.
+/// The page's rows: passive VoxASR backend info, recommender, model family
+/// filter, unified model selector, and the active model's settings.
 pub fn rows(state: &EngineState) -> Vec<FormRowSpec> {
     state
         .rows()
@@ -1503,14 +1623,34 @@ pub fn rows(state: &EngineState) -> Vec<FormRowSpec> {
         .enumerate()
         .map(|(i, fid)| {
             let focused = i == state.cursor;
-            if *fid == FieldId::RecommendLanguage {
-                return FormRowSpec::action(
-                    focused,
-                    "Recommend for language",
-                    field_value(state, *fid),
-                );
+            match fid {
+                FieldId::Engine => {
+                    let row =
+                        FormRowSpec::new(focused, "Backend", backend_value_for_display(state))
+                            .ui_only();
+                    if state.binary_switch_blocked.is_some() {
+                        return row.attention();
+                    }
+                    return row.dimmed(true);
+                }
+                FieldId::RecommendLanguage => {
+                    return FormRowSpec::action(
+                        focused,
+                        "Recommend for language",
+                        field_value(state, *fid),
+                    );
+                }
+                FieldId::ModelFamily => {
+                    return FormRowSpec::new(focused, "Model family", field_value(state, *fid))
+                        .ui_only();
+                }
+                FieldId::RetiredModel => {
+                    return FormRowSpec::new(focused, "Model", field_value(state, *fid)).ui_only();
+                }
+                _ => {}
             }
-            let row = FormRowSpec::setting(focused, field_key(*fid), field_value(state, *fid));
+            let key = field_key(*fid).expect("setting field must have a schema key");
+            let row = FormRowSpec::setting(focused, key, field_value(state, *fid));
             match fid {
                 FieldId::WMode => {
                     // CLI is listed only once whisper-cli is installed, or
@@ -1541,7 +1681,7 @@ pub fn focus_key(state: &mut EngineState, key: &str) {
     if let Some(i) = state
         .rows()
         .iter()
-        .position(|f| *f != FieldId::RecommendLanguage && field_key(*f) == key)
+        .position(|f| field_key(*f).is_some_and(|k| k == key))
     {
         state.cursor = i;
     }
@@ -1549,7 +1689,7 @@ pub fn focus_key(state: &mut EngineState, key: &str) {
 
 /// The config key of the configured engine's model row, which Basics shows.
 pub fn model_key(state: &EngineState) -> Option<&'static str> {
-    model_field_for_engine(&state.engine).map(field_key)
+    model_field_for_engine(&state.engine).and_then(field_key)
 }
 
 pub fn render(f: &mut Frame, area: Rect, app: &App) {
@@ -1569,20 +1709,30 @@ pub fn render(f: &mut Frame, area: Rect, app: &App) {
     common::render_form_with_guidance(f, area, app, feedback_pair, &rows(state), guidance(state));
 }
 
-fn engine_value_for_display(engine: &str) -> String {
-    if crate::model_catalog::is_retired_onnx_engine(engine) {
-        format!("{} (1.x retired — migrate to 2.0)", display_engine(engine))
-    } else if engine == "openvino" {
-        "OpenVINO (deferred past 2.0)".to_string()
+fn backend_value_for_display(state: &EngineState) -> String {
+    if crate::model_catalog::is_retired_onnx_engine(&state.engine) {
+        format!(
+            "{LOCAL_BACKEND_LABEL} (native GGUF) — {} 1.x retired",
+            display_engine(&state.engine)
+        )
+    } else if state.engine == "openvino" {
+        format!("{LOCAL_BACKEND_LABEL} (native GGUF) — OpenVINO deferred")
+    } else if is_cloud_engine(&state.engine) {
+        format!("{} (Cloud)", display_engine(&state.engine))
+    } else if state.binary_switch_blocked.is_some() {
+        format!("{LOCAL_BACKEND_LABEL} (native GGUF) — migration needed")
     } else {
-        display_engine(engine).to_string()
+        format!("{LOCAL_BACKEND_LABEL} (native GGUF)")
     }
 }
 
-/// The config key each engine row edits.
-fn field_key(fid: FieldId) -> &'static str {
-    match fid {
-        FieldId::Engine | FieldId::RecommendLanguage => "engine",
+/// The config key each config-backed engine row edits. UI-only rows return `None`.
+fn field_key(fid: FieldId) -> Option<&'static str> {
+    Some(match fid {
+        FieldId::Engine
+        | FieldId::RecommendLanguage
+        | FieldId::ModelFamily
+        | FieldId::RetiredModel => return None,
         FieldId::WModel => "whisper.model",
         FieldId::WMode => "whisper.mode",
         FieldId::WLanguage => "whisper.language",
@@ -1642,13 +1792,13 @@ fn field_key(fid: FieldId) -> &'static str {
         FieldId::ElNoVerbatim => "elevenlabs.no_verbatim",
         FieldId::ElVadSilence => "elevenlabs.vad_silence_threshold_secs",
         FieldId::ElCredential => "elevenlabs.api_key_file",
-    }
+    })
 }
 
 fn field_value(state: &EngineState, fid: FieldId) -> String {
     let f = &state.fields;
     match fid {
-        FieldId::Engine => engine_value_for_display(&state.engine),
+        FieldId::Engine => backend_value_for_display(state),
         FieldId::RecommendLanguage => {
             let langs = advertised_languages();
             let lang = langs
@@ -1658,6 +1808,8 @@ fn field_value(state: &EngineState, fid: FieldId) -> String {
                 .unwrap_or("Automatic");
             format!("{lang} — Enter applies")
         }
+        FieldId::ModelFamily => family_label(state.model_family_filter).to_string(),
+        FieldId::RetiredModel => "Select a 2.0 GGUF model".to_string(),
 
         FieldId::WModel => f.w_model.clone(),
         FieldId::WMode => capitalize_mode(&f.w_mode),
@@ -1851,7 +2003,15 @@ pub fn engine_switch_note(state: &EngineState) -> Option<(bool, String)> {
 }
 
 fn engine_guidance(state: &EngineState) -> Vec<Line<'static>> {
-    let mut lines = vec![Line::from(engine_summary(&state.engine).to_string())];
+    let mut lines = Vec::new();
+    if is_local_engine(&state.engine) {
+        lines.push(Line::from(format!(
+            "{LOCAL_BACKEND_LABEL} ({LOCAL_BACKEND_DESCRIPTION}) runs every local model in-process."
+        )));
+        lines.push(Line::from(engine_summary(&state.engine).to_string()));
+    } else {
+        lines.push(Line::from(engine_summary(&state.engine).to_string()));
+    }
     if let Some((blocked, note)) = engine_switch_note(state) {
         lines.push(Line::from(Span::styled(
             note,
@@ -1862,11 +2022,39 @@ fn engine_guidance(state: &EngineState) -> Vec<Line<'static>> {
             },
         )));
     }
-    lines.push(Line::from(Span::styled(
-        "←→ picks an active 2.0 engine; use Recommend for language below to pick by language + hardware.",
-        theme::muted(),
-    )));
+    let hint = if is_cloud_engine(&state.engine) {
+        "Manage cloud providers on the Cloud page, or use Recommend for language to switch back to a local VoxASR model."
+    } else {
+        "Pick a Model family and Model below, or use Recommend for language to choose by language and hardware."
+    };
+    lines.push(Line::from(Span::styled(hint, theme::muted())));
     lines
+}
+
+fn model_family_guidance(state: &EngineState) -> Vec<Line<'static>> {
+    let current_pair = current_local_model(&state.engine, &state.fields)
+        .filter(|_| is_local_engine(&state.engine))
+        .map(|m| (state.engine.as_str(), m));
+    let count = filtered_local_models(state.model_family_filter, current_pair).len();
+    let summary = match state.model_family_filter {
+        None => {
+            let families = available_model_families().len().saturating_sub(1);
+            format!(
+                "Showing all {count} local {LOCAL_BACKEND_LABEL} models across {families} families."
+            )
+        }
+        Some(_) => format!(
+            "Showing {count} {} model(s) on {LOCAL_BACKEND_LABEL}.",
+            family_label(state.model_family_filter)
+        ),
+    };
+    vec![
+        Line::from(summary),
+        Line::from(Span::styled(
+            "←→ filters the Model row below by family without changing your config until you pick a model.",
+            theme::muted(),
+        )),
+    ]
 }
 
 /// Offer titles from the status object `voxtype setup migrate --json` prints,
@@ -1964,8 +2152,10 @@ fn upgrade_offer_lines(offers: &[String]) -> Vec<Line<'static>> {
 
 fn guidance(state: &EngineState) -> Vec<Line<'_>> {
     let lines = field_guidance(state);
-    let on_offer_field = matches!(state.current_field(), FieldId::Engine)
-        || model_field_for_engine(&state.engine) == Some(state.current_field());
+    let on_offer_field = matches!(
+        state.current_field(),
+        FieldId::Engine | FieldId::ModelFamily | FieldId::RetiredModel
+    ) || model_field_for_engine(&state.engine) == Some(state.current_field());
     if state.upgrade_offers.is_empty() || !on_offer_field {
         return lines;
     }
@@ -2075,6 +2265,9 @@ impl EngineState {
                     }
                     _ => {}
                 }
+                self.model_family_filter = default_family_filter(&self.engine, &self.fields);
+                let max = self.rows().len().saturating_sub(1);
+                self.cursor = self.cursor.min(max);
                 self.dirty_since_load = true;
                 self.refresh_binary_match();
                 self.feedback = Some(Feedback {
@@ -2141,17 +2334,27 @@ fn field_guidance(state: &EngineState) -> Vec<Line<'_>> {
     match state.current_field() {
         FieldId::Engine => engine_guidance(state),
         FieldId::RecommendLanguage => recommendation_guidance(state),
+        FieldId::ModelFamily => model_family_guidance(state),
+        FieldId::RetiredModel => {
+            let count = filtered_local_models(state.model_family_filter, None).len();
+            let mut lines = Vec::new();
+            if let Some((_, note)) = engine_switch_note(state) {
+                lines.push(Line::from(Span::styled(note, theme::error())));
+            }
+            lines.push(Line::from(Span::styled(
+                format!(
+                    "←→ picks one of {count} {} VoxASR model(s) to replace this 1.x engine.",
+                    family_label(state.model_family_filter)
+                ),
+                theme::muted(),
+            )));
+            lines
+        }
 
-        FieldId::WModel => model_guidance("whisper", &f.w_model),
-        FieldId::PkModel => model_guidance("parakeet", &f.pk_model),
-        FieldId::CoModel => model_guidance("cohere", &f.co_model),
-        FieldId::GgModel => vec![
-            text(
-                "A .gguf model file. ←→ goes through the downloaded ones; Enter \
-                 types a path.",
-            ),
-            dim("Models still waiting to be published aren't listed."),
-        ],
+        FieldId::WModel => model_guidance(state, &f.w_model, false),
+        FieldId::PkModel => model_guidance(state, &f.pk_model, false),
+        FieldId::CoModel => model_guidance(state, &f.co_model, false),
+        FieldId::GgModel => model_guidance(state, &f.gg_model, true),
         FieldId::GgArchitecture => vec![text(
             "The model's architecture, as its file names it. Choosing a model \
              fills it in; Enter types one for a custom file.",
@@ -2478,18 +2681,39 @@ pub fn model_note(engine: &str, current: &str) -> String {
     note
 }
 
-fn model_guidance(engine: &str, current: &str) -> Vec<Line<'static>> {
-    let count = model_catalog(engine).len();
-    vec![
-        Line::from(model_note(engine, current)),
-        Line::from(Span::styled(
-            format!(
-                "Larger models are more accurate and slower. ←→ goes through all {}.",
-                count
-            ),
+fn model_guidance(
+    state: &EngineState,
+    current: &str,
+    custom_path_hint: bool,
+) -> Vec<Line<'static>> {
+    let current_pair = Some((state.engine.as_str(), current));
+    let count = filtered_local_models(state.model_family_filter, current_pair).len();
+    let active_family = model_family(&state.engine, current);
+    let mut lines = vec![Line::from(model_note(&state.engine, current))];
+    let scope = match state.model_family_filter {
+        None => format!(
+            "Family: {}. ←→ cycles all {} local {} models.",
+            active_family.label, count, LOCAL_BACKEND_LABEL
+        ),
+        Some(filter_id) if filter_id == active_family.id => format!(
+            "Family: {}. ←→ cycles {} {} model(s) (change Model family above for others).",
+            active_family.label, count, active_family.label
+        ),
+        Some(_) => format!(
+            "Current family: {}. ←→ switches to one of {} {} model(s).",
+            active_family.label,
+            count,
+            family_label(state.model_family_filter)
+        ),
+    };
+    lines.push(Line::from(Span::styled(scope, theme::muted())));
+    if custom_path_hint {
+        lines.push(Line::from(Span::styled(
+            "Enter types a custom .gguf path.",
             theme::muted(),
-        )),
-    ]
+        )));
+    }
+    lines
 }
 
 /// `local` reads as `Local`, `cli` as `CLI`.
@@ -2636,28 +2860,41 @@ mod tests {
         if !catalog.iter().any(|name| name.ends_with(".gguf")) {
             return; // GGUF Parakeet not compiled into this test build.
         }
-        let mut current = "parakeet-ultra-Q8_0.gguf".to_string();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(
+            &path,
+            "engine = \"parakeet\"\n[parakeet]\nmodel = \"parakeet-ultra-Q8_0.gguf\"\n",
+        )
+        .unwrap();
+        let ed = ConfigEditor::load_from_path(path).unwrap();
+        let mut state = EngineState::from_editor(&ed);
+        assert_eq!(state.model_family_filter, Some("parakeet"));
+        state.cursor = state
+            .rows()
+            .iter()
+            .position(|f| *f == FieldId::PkModel)
+            .unwrap();
         for _ in 0..(catalog.len() * 2) {
-            current = cycle_model("parakeet", &current, 1);
+            state.cycle(1);
+            assert_eq!(state.engine, "parakeet");
             assert!(
-                !crate::model_upgrade::is_legacy_model("parakeet", &current),
-                "cycled onto legacy {current}"
+                !crate::model_upgrade::is_legacy_model("parakeet", &state.fields.pk_model),
+                "cycled onto legacy {}",
+                state.fields.pk_model
             );
         }
         if catalog.contains(&"parakeet-tdt-0.6b-v3") {
-            let next = cycle_model("parakeet", "parakeet-tdt-0.6b-v3", 1);
-            assert_ne!(next, "parakeet-tdt-0.6b-v3");
-            assert_eq!(
-                (0..catalog.len())
-                    .scan(next, |model, _| {
-                        *model = cycle_model("parakeet", model, 1);
-                        Some(model.clone())
-                    })
-                    .filter(|model| model == "parakeet-tdt-0.6b-v3")
-                    .count(),
-                0,
-                "a legacy model is unreachable once the user moves off it"
-            );
+            state.fields.pk_model = "parakeet-tdt-0.6b-v3".to_string();
+            state.cycle(1);
+            assert_ne!(state.fields.pk_model, "parakeet-tdt-0.6b-v3");
+            for _ in 0..catalog.len() {
+                state.cycle(1);
+                assert_ne!(
+                    state.fields.pk_model, "parakeet-tdt-0.6b-v3",
+                    "a legacy model is unreachable once the user moves off it"
+                );
+            }
         }
     }
 
@@ -2780,11 +3017,12 @@ mod tests {
             .unwrap();
         assert!(line_text(&guidance(&state)).contains("voxtype setup migrate"));
 
-        if let Some(other) = state
-            .rows()
-            .iter()
-            .position(|f| !matches!(f, FieldId::Engine | FieldId::PkModel))
-        {
+        if let Some(other) = state.rows().iter().position(|f| {
+            !matches!(
+                f,
+                FieldId::Engine | FieldId::ModelFamily | FieldId::RetiredModel | FieldId::PkModel
+            )
+        }) {
             state.cursor = other;
             assert!(!line_text(&guidance(&state)).contains("A newer model is available"));
         }
@@ -2837,7 +3075,7 @@ mod tests {
 
     #[test]
     fn retired_onnx_engines_are_hidden_from_active_picker_and_show_migration_notice() {
-        let active = installed_engine_choices();
+        let active_models = unified_local_models(None);
         for retired in [
             "moonshine",
             "sensevoice",
@@ -2847,25 +3085,341 @@ mod tests {
             "openvino",
         ] {
             assert!(
-                !active.contains(retired),
-                "retired engine {retired} must not appear in active picker"
+                active_models.iter().all(|entry| entry.engine != retired),
+                "retired engine {retired} must not appear in unified local catalog"
             );
 
             let dir = tempfile::tempdir().unwrap();
             let path = dir.path().join("config.toml");
             std::fs::write(&path, format!("engine = \"{retired}\"\n")).unwrap();
             let ed = ConfigEditor::load_from_path(path).unwrap();
-            let state = EngineState::from_editor(&ed);
+            let mut state = EngineState::from_editor(&ed);
+            assert_eq!(
+                state.model_family_filter, None,
+                "{retired} should default family filter to All"
+            );
             assert!(
                 state.binary_switch_blocked.is_some(),
                 "{retired} should carry migration notice"
+            );
+            let page_rows = rows(&state);
+            assert_eq!(page_rows[0].label, "Backend");
+            assert!(page_rows[0].attention, "{retired} backend row should warn");
+            assert!(
+                page_rows[0].value.contains("VoxASR"),
+                "{}",
+                page_rows[0].value
             );
             let text = line_text(&guidance(&state));
             assert!(
                 text.contains("voxtype setup migrate"),
                 "{retired} guidance should point to migrate: {text}"
             );
+
+            // Cycling Model on a retired engine picks a 2.0 model directly and clears the notice.
+            state.cursor = state
+                .rows()
+                .iter()
+                .position(|f| *f == FieldId::RetiredModel)
+                .expect("retired engine exposes Model picker");
+            state.cycle(1);
+            assert!(
+                is_local_engine(&state.engine),
+                "cycling Model from {retired} should switch to a 2.0 engine, got {}",
+                state.engine
+            );
+            assert!(state.dirty_since_load);
         }
+    }
+
+    #[test]
+    fn passive_voxasr_backend_row_is_read_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(
+            &path,
+            "engine = \"whisper\"\n[whisper]\nmodel = \"base.en\"\n",
+        )
+        .unwrap();
+        let ed = ConfigEditor::load_from_path(path).unwrap();
+        let mut state = EngineState::from_editor(&ed);
+        let page_rows = rows(&state);
+
+        assert_eq!(page_rows[0].label, "Backend");
+        assert_eq!(page_rows[0].value, "VoxASR (native GGUF)");
+        assert!(page_rows[0].ui_only);
+        assert!(page_rows[0].dimmed);
+        assert!(page_rows[0].key.is_none());
+
+        // Attempting to cycle the passive Backend row is a no-op and never dirties state.
+        state.cursor = 0;
+        state.cycle(1);
+        state.cycle(-1);
+        assert_eq!(state.engine, "whisper");
+        assert!(!state.dirty_since_load);
+
+        let text = line_text(&guidance(&state));
+        assert!(text.contains("VoxASR"), "{text}");
+    }
+
+    #[test]
+    fn model_family_filter_defaults_and_filters_unified_catalog() {
+        // Default family follows the active model, or All if unset/retired.
+        let cases = [
+            (
+                "engine = \"whisper\"\n[whisper]\nmodel = \"base.en\"\n",
+                Some("whisper"),
+                "Whisper",
+            ),
+            (
+                "engine = \"parakeet\"\n[parakeet]\nmodel = \"parakeet-ultra-Q8_0.gguf\"\n",
+                Some("parakeet"),
+                "Parakeet",
+            ),
+            (
+                "engine = \"cohere\"\n[cohere]\nmodel = \"cohere-transcribe-2.0-Q8_0.gguf\"\n",
+                Some("cohere"),
+                "Cohere",
+            ),
+            (
+                "engine = \"gguf\"\n[gguf]\nmodel = \"moonshine-base-Q8_0.gguf\"\narchitecture = \"moonshine\"\n",
+                Some("moonshine"),
+                "Moonshine",
+            ),
+            (
+                "engine = \"gguf\"\n[gguf]\nmodel = \"\"\n",
+                None,
+                "All",
+            ),
+            (
+                "engine = \"moonshine\"\n[moonshine]\nmodel = \"base\"\n",
+                None,
+                "All",
+            ),
+        ];
+        for (toml_src, expected_filter, expected_label) in cases {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("config.toml");
+            std::fs::write(&path, toml_src).unwrap();
+            let ed = ConfigEditor::load_from_path(path).unwrap();
+            let state = EngineState::from_editor(&ed);
+            assert_eq!(state.model_family_filter, expected_filter, "{toml_src}");
+            let fam_row = rows(&state)
+                .into_iter()
+                .find(|r| r.label == "Model family")
+                .expect("Model family row");
+            assert!(fam_row.ui_only);
+            assert!(fam_row.key.is_none());
+            assert_eq!(fam_row.value, expected_label, "{toml_src}");
+        }
+
+        // Filtering by specific families returns only matching models across CATALOG_ENGINES.
+        let moonshine = filtered_local_models(Some("moonshine"), None);
+        assert!(!moonshine.is_empty());
+        assert!(moonshine
+            .iter()
+            .all(|e| e.engine == "gguf" && e.family.id == "moonshine"));
+        assert!(moonshine
+            .iter()
+            .any(|e| e.model == "moonshine-base-Q8_0.gguf"));
+
+        let paraformer = filtered_local_models(Some("paraformer"), None);
+        assert!(!paraformer.is_empty());
+        assert!(paraformer
+            .iter()
+            .all(|e| e.engine == "gguf" && e.family.id == "paraformer"));
+        assert!(paraformer
+            .iter()
+            .any(|e| e.model == "paraformer-en-Q8_0.gguf"));
+
+        let whisper = filtered_local_models(Some("whisper"), None);
+        assert!(!whisper.is_empty());
+        assert!(whisper
+            .iter()
+            .all(|e| e.engine == "whisper" && e.family.id == "whisper"));
+
+        let all = filtered_local_models(None, None);
+        assert!(all.len() > whisper.len() + moonshine.len() + paraformer.len());
+        for expected_engine in CATALOG_ENGINES {
+            assert!(
+                all.iter().any(|e| e.engine == *expected_engine),
+                "All filter should include {expected_engine} models"
+            );
+        }
+
+        // Cycling Model family in EngineState never marks the form dirty.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(
+            &path,
+            "engine = \"whisper\"\n[whisper]\nmodel = \"base.en\"\n",
+        )
+        .unwrap();
+        let ed = ConfigEditor::load_from_path(path).unwrap();
+        let mut state = EngineState::from_editor(&ed);
+        state.cursor = state
+            .rows()
+            .iter()
+            .position(|f| *f == FieldId::ModelFamily)
+            .unwrap();
+        let before = state.model_family_filter;
+        state.cycle(1);
+        assert_ne!(state.model_family_filter, before);
+        assert!(!state.dirty_since_load);
+    }
+
+    #[test]
+    fn switching_models_across_engines_updates_fields_and_saves_cleanly() {
+        let scratch = tempfile::tempdir().unwrap();
+        if !crate::test_support::own_process(
+            "tui::engine::tests::switching_models_across_engines_updates_fields_and_saves_cleanly",
+            |cmd| {
+                cmd.env("XDG_DATA_HOME", scratch.path().join("data"));
+            },
+        ) {
+            return;
+        }
+
+        // Provision valid sparse GGUF files for the models we switch to so save_to_editor
+        // validates them end-to-end without downloading anything.
+        let models_dir = crate::config::Config::models_dir();
+        std::fs::create_dir_all(&models_dir).unwrap();
+        let gguf_models = [
+            "moonshine-base-Q8_0.gguf",
+            "parakeet-ultra-Q8_0.gguf",
+            "cohere-transcribe-2.0-Q8_0.gguf",
+        ];
+        for name in gguf_models {
+            let info = crate::setup::model::find_gguf_model(name).expect("curated gguf model");
+            let file_path = models_dir.join(name);
+            let mut f = std::fs::File::create(&file_path).unwrap();
+            use std::io::Write;
+            f.write_all(b"GGUF\x03\x00\x00\x00").unwrap();
+            f.set_len(info.size).unwrap();
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(
+            &path,
+            "engine = \"whisper\"\n[whisper]\nmodel = \"base.en\"\n",
+        )
+        .unwrap();
+        let mut ed = ConfigEditor::load_from_path(path.clone()).unwrap();
+        let mut state = EngineState::from_editor(&ed);
+        assert_eq!(state.engine, "whisper");
+        assert!(state.rows().contains(&FieldId::WTranslate));
+
+        // 1) Whisper -> Moonshine (gguf) via Model family filter + Model cycle
+        state.model_family_filter = Some("moonshine");
+        state.cursor = state
+            .rows()
+            .iter()
+            .position(|f| *f == FieldId::WModel)
+            .unwrap();
+        for _ in 0..10 {
+            state.cycle(1);
+            if state.fields.gg_model == "moonshine-base-Q8_0.gguf" {
+                break;
+            }
+        }
+        assert_eq!(state.engine, "gguf");
+        assert_eq!(state.fields.gg_model, "moonshine-base-Q8_0.gguf");
+        assert_eq!(state.fields.gg_architecture, "moonshine");
+        assert!(state.rows().contains(&FieldId::GgStreaming));
+        assert!(state.rows().contains(&FieldId::GgArchitecture));
+        state.save_to_editor(&mut ed);
+        assert!(
+            matches!(
+                state.feedback.as_ref().map(|f| f.level),
+                Some(FeedbackLevel::Ok)
+            ),
+            "gguf save failed: {:?}",
+            state.feedback
+        );
+        let cfg = crate::config::load_config(Some(&path)).unwrap();
+        assert_eq!(cfg.engine, TranscriptionEngine::Gguf);
+        assert_eq!(cfg.model_name(), "moonshine-base-Q8_0.gguf");
+
+        // 2) GGUF (Moonshine) -> Parakeet via Model family filter + Model cycle
+        state.model_family_filter = Some("parakeet");
+        state.cursor = state
+            .rows()
+            .iter()
+            .position(|f| *f == FieldId::GgModel)
+            .unwrap();
+        for _ in 0..10 {
+            state.cycle(1);
+            if state.fields.pk_model == "parakeet-ultra-Q8_0.gguf" {
+                break;
+            }
+        }
+        assert_eq!(state.engine, "parakeet");
+        assert_eq!(state.fields.pk_model, "parakeet-ultra-Q8_0.gguf");
+        assert!(state.rows().contains(&FieldId::PkThreads));
+        state.save_to_editor(&mut ed);
+        assert!(
+            matches!(
+                state.feedback.as_ref().map(|f| f.level),
+                Some(FeedbackLevel::Ok)
+            ),
+            "parakeet save failed: {:?}",
+            state.feedback
+        );
+        let cfg = crate::config::load_config(Some(&path)).unwrap();
+        assert_eq!(cfg.engine, TranscriptionEngine::Parakeet);
+        assert_eq!(cfg.model_name(), "parakeet-ultra-Q8_0.gguf");
+
+        // 3) Parakeet -> Cohere via Model family filter + Model cycle
+        state.model_family_filter = Some("cohere");
+        state.cursor = state
+            .rows()
+            .iter()
+            .position(|f| *f == FieldId::PkModel)
+            .unwrap();
+        for _ in 0..10 {
+            state.cycle(1);
+            if state.fields.co_model == "cohere-transcribe-2.0-Q8_0.gguf" {
+                break;
+            }
+        }
+        assert_eq!(state.engine, "cohere");
+        assert_eq!(state.fields.co_model, "cohere-transcribe-2.0-Q8_0.gguf");
+        assert!(state.rows().contains(&FieldId::CoTranscriptMode));
+        state.save_to_editor(&mut ed);
+        assert!(
+            matches!(
+                state.feedback.as_ref().map(|f| f.level),
+                Some(FeedbackLevel::Ok)
+            ),
+            "cohere save failed: {:?}",
+            state.feedback
+        );
+        let cfg = crate::config::load_config(Some(&path)).unwrap();
+        assert_eq!(cfg.engine, TranscriptionEngine::Cohere);
+        assert_eq!(cfg.model_name(), "cohere-transcribe-2.0-Q8_0.gguf");
+
+        // 4) Cohere -> Whisper via Model family filter + Model cycle
+        state.model_family_filter = Some("whisper");
+        state.cursor = state
+            .rows()
+            .iter()
+            .position(|f| *f == FieldId::CoModel)
+            .unwrap();
+        state.cycle(1);
+        assert_eq!(state.engine, "whisper");
+        assert!(state.rows().contains(&FieldId::WTranslate));
+        state.save_to_editor(&mut ed);
+        assert!(
+            matches!(
+                state.feedback.as_ref().map(|f| f.level),
+                Some(FeedbackLevel::Ok)
+            ),
+            "whisper save failed: {:?}",
+            state.feedback
+        );
+        let cfg = crate::config::load_config(Some(&path)).unwrap();
+        assert_eq!(cfg.engine, TranscriptionEngine::Whisper);
     }
 
     #[test]

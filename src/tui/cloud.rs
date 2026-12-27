@@ -269,14 +269,10 @@ impl CloudState {
 
     pub fn local_label(&self) -> String {
         let name = self.local_engine.trim();
-        if name.is_empty() {
-            "Local".to_string()
+        if name.is_empty() || matches!(name, "whisper" | "parakeet" | "cohere" | "gguf") {
+            crate::model_catalog::LOCAL_BACKEND_LABEL.to_string()
         } else {
-            let mut chars = name.chars();
-            match chars.next() {
-                Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
-                None => "Local".to_string(),
-            }
+            super::engine::display_engine(name).to_string()
         }
     }
 

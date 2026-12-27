@@ -256,6 +256,13 @@ fn description(app: &App) -> Vec<Line<'static>> {
             let mut lines = vec![text("Larger models are more accurate and slower.")];
             if let Some(state) = &app.engine {
                 if let Some(model) = setting_row(app, Section::Engine, Want::EngineModel) {
+                    let family = crate::model_catalog::model_family(&state.engine, &model.value);
+                    lines.push(text(&format!(
+                        "Backend: {} ({}) · Family: {}",
+                        crate::model_catalog::LOCAL_BACKEND_LABEL,
+                        crate::model_catalog::LOCAL_BACKEND_DESCRIPTION,
+                        family.label
+                    )));
                     lines.push(text(&engine::model_note(&state.engine, &model.value)));
                 }
             }

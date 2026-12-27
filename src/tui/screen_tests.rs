@@ -128,8 +128,8 @@ fn every_keyed_row_is_a_schema_key_under_its_schema_label() {
 }
 
 /// Hand-built pages key every setting row, so Basics and the schema can
-/// find them. Only problem rows, interactive actions, replacements and headings
-/// go without.
+/// find them. Only problem rows, interactive actions, UI-only info/filter
+/// rows, replacements and headings go without.
 #[test]
 fn hand_built_pages_key_every_setting_row() {
     let (_dir, _path) = config_file(USER_ADDITIONS);
@@ -147,7 +147,7 @@ fn hand_built_pages_key_every_setting_row() {
     ] {
         for row in app.section_rows(section).unwrap() {
             assert!(
-                row.key.is_some() || row.heading || row.is_action,
+                row.key.is_some() || row.heading || row.is_action || row.ui_only,
                 "{} on {} has no config key",
                 row.label,
                 section.label()
@@ -437,19 +437,15 @@ fn basics_rows(app: &App) -> Vec<(String, String, bool)> {
         .collect()
 }
 
-/// Basics names the GGUF engine and its model, and a healthy 2.0 setup
-/// shows no problem row at all.
+/// Basics names the VoxASR local backend and active GGUF model, and a
+/// healthy 2.0 setup shows no problem row at all.
 #[test]
 fn basics_shows_a_gguf_setup_as_it_is() {
     let (_dir, _path) = config_file(GGUF_CONFIG);
     let app = gguf_app(true);
     let rows = basics_rows(&app);
     assert_eq!(rows[0].0, "Dictation");
-    assert!(
-        rows[0].1.contains("Local (Gguf)") || rows[0].1.contains("Local (GGUF)"),
-        "{}",
-        rows[0].1
-    );
+    assert!(rows[0].1.contains("Local (VoxASR)"), "{}", rows[0].1);
     assert_eq!(rows[1].0, "Model");
     assert_eq!(rows[1].1, "nemotron-3.5-asr-streaming-0.6b-Q8_0.gguf");
     assert_eq!(

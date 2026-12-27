@@ -86,7 +86,7 @@ impl Section {
         match self {
             Section::Basics => "The settings most people change",
             Section::Health => "Configuration advisor and health suggestions",
-            Section::Engine => "Local engine, model, language and tuning",
+            Section::Engine => "VoxASR local models, language and tuning",
             Section::Cloud => "Cloud providers and API keys",
             Section::Hotkey => "Listener, hotkey, mode, cancel key",
             Section::Audio => "Microphone, recording limit, media, sounds",
