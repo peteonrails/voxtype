@@ -1196,6 +1196,16 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
     )
     .for_engine("elevenlabs"),
     spec(
+        "elevenlabs.secondary_language_codes",
+        "elevenlabs",
+        "secondary_language_codes",
+        KeyType::StringList,
+        "Engine",
+        "Secondary languages",
+        "Additional ISO language hints for mixed-language speech (e.g., ru, de).",
+    )
+    .for_engine("elevenlabs"),
+    spec(
         "elevenlabs.mode",
         "elevenlabs",
         "mode",
@@ -4560,6 +4570,7 @@ pub fn resolve(key: &str, cfg: &Config) -> Option<Json> {
         "elevenlabs.api_key_file" => opt_str(el().api_key_file.as_ref()),
         "elevenlabs.region" => json!(el().region),
         "elevenlabs.language_code" => opt_str(el().language_code.as_ref()),
+        "elevenlabs.secondary_language_codes" => json!(el().secondary_language_codes),
         "elevenlabs.mode" => json!(el().mode),
         "elevenlabs.model" => json!(el().model),
         "elevenlabs.realtime_model" => json!(el().realtime_model),

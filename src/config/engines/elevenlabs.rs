@@ -130,6 +130,13 @@ pub struct ElevenLabsConfig {
     #[serde(deserialize_with = "deserialize_language_code")]
     pub language_code: Option<String>,
 
+    /// Additional ISO 639-1 or ISO 639-3 language hints for mixed-language
+    /// speech (e.g., `["ru"]` alongside `language_code = "en"`). Sent as
+    /// `secondary_language_codes` in batch mode and `secondary_languages` in
+    /// realtime mode.
+    #[serde(default, deserialize_with = "deserialize_secondary_language_codes")]
+    pub secondary_language_codes: Vec<String>,
+
     /// Dictation behavior. Default: `realtime`.
     pub mode: ElevenLabsMode,
 
@@ -169,6 +176,35 @@ impl ElevenLabsConfig {
     /// Set a normalized language hint, treating whitespace-only input as unset.
     pub fn set_language_code(&mut self, value: &str) {
         self.language_code = normalize_language_code(value);
+    }
+
+    /// Set normalized secondary language hints, dropping blanks and duplicates.
+    pub fn set_secondary_language_codes<I, S>(&mut self, values: I)
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<str>,
+    {
+        self.secondary_language_codes = normalize_secondary_language_codes(values);
+    }
+
+    /// Set secondary language hints from a comma-separated string (e.g. `ru,de`).
+    /// Empty or whitespace-only input clears the list.
+    pub fn set_secondary_language_codes_csv(&mut self, value: &str) {
+        self.set_secondary_language_codes(value.split(','));
+    }
+
+    /// Secondary language codes that should be sent alongside `language_code`,
+    /// omitting any entry that duplicates the primary `language_code`.
+    pub fn effective_secondary_language_codes(&self) -> Vec<&str> {
+        self.secondary_language_codes
+            .iter()
+            .map(String::as_str)
+            .filter(|code| {
+                self.language_code
+                    .as_deref()
+                    .is_none_or(|primary| !primary.eq_ignore_ascii_case(code))
+            })
+            .collect()
     }
 
     /// Whether this mode uses the realtime WebSocket API.
@@ -218,6 +254,7 @@ impl Default for ElevenLabsConfig {
             api_key_file: None,
             region: ElevenLabsRegion::Global,
             language_code: None,
+            secondary_language_codes: Vec::new(),
             mode: ElevenLabsMode::Realtime,
             model: DEFAULT_ELEVENLABS_MODEL.to_string(),
             realtime_model: DEFAULT_ELEVENLABS_REALTIME_MODEL.to_string(),
@@ -243,19 +280,38 @@ impl super::EngineSection for ElevenLabsConfig {
         self.uses_realtime_api()
     }
     fn language(&self) -> super::EngineLanguage<'_> {
+        let secondary = self.effective_secondary_language_codes();
+        if !secondary.is_empty() {
+            let mut codes = Vec::with_capacity(secondary.len() + 1);
+            if let Some(primary) = self.language_code.as_deref() {
+                codes.push(primary);
+            }
+            codes.extend(secondary);
+            return super::EngineLanguage::OneOf(codes);
+        }
         match self.language_code.as_deref() {
             Some(code) => super::EngineLanguage::Fixed(code),
             None => super::EngineLanguage::Open,
         }
     }
-    /// One code; `auto` clears it so ElevenLabs detects the language.
+    /// One code or a comma-separated set (`en,ru` sets `language_code = "en"`
+    /// and `secondary_language_codes = ["ru"]`); `auto` clears both so
+    /// ElevenLabs detects the language.
     fn set_language(&mut self, language: &str, key: &str) -> Result<(), String> {
-        let code = super::section::one_code(language, "elevenlabs", key)?;
-        if code.eq_ignore_ascii_case("auto") {
+        let codes = normalize_secondary_language_codes(language.split(','));
+        if codes.is_empty() || (codes.len() == 1 && codes[0].eq_ignore_ascii_case("auto")) {
             self.language_code = None;
-        } else {
-            self.set_language_code(&code);
+            self.secondary_language_codes.clear();
+            return Ok(());
         }
+        if codes.iter().any(|code| code.eq_ignore_ascii_case("auto")) {
+            return Err(format!(
+                "{key}: 'auto' cannot be combined with other language codes"
+            ));
+        }
+        let mut iter = codes.into_iter();
+        self.language_code = iter.next();
+        self.secondary_language_codes = iter.collect();
         Ok(())
     }
     fn api_key_file(&self) -> Option<&str> {
@@ -289,6 +345,22 @@ fn normalize_language_code(value: &str) -> Option<String> {
     (!trimmed.is_empty()).then(|| trimmed.to_string())
 }
 
+fn normalize_secondary_language_codes<I, S>(values: I) -> Vec<String>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<str>,
+{
+    let mut out: Vec<String> = Vec::new();
+    for raw in values {
+        if let Some(code) = normalize_language_code(raw.as_ref()) {
+            if !out.iter().any(|seen| seen.eq_ignore_ascii_case(&code)) {
+                out.push(code);
+            }
+        }
+    }
+    out
+}
+
 fn deserialize_language_code<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
 where
     D: Deserializer<'de>,
@@ -297,13 +369,22 @@ where
     Ok(value.as_deref().and_then(normalize_language_code))
 }
 
+fn deserialize_secondary_language_codes<'de, D>(deserializer: D) -> Result<Vec<String>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let values = Vec::<String>::deserialize(deserializer)?;
+    Ok(normalize_secondary_language_codes(values))
+}
+
 impl ElevenLabsConfig {
     /// Apply `VOXTYPE_ELEVENLABS_*` environment overrides to this section.
     pub(crate) fn apply_env(slot: &mut Option<Self>, env: &crate::config::load::Env) {
-        const ELEVENLABS_ENV_VARS: [&str; 9] = [
+        const ELEVENLABS_ENV_VARS: [&str; 10] = [
             "VOXTYPE_ELEVENLABS_API_KEY_FILE",
             "VOXTYPE_ELEVENLABS_REGION",
             "VOXTYPE_ELEVENLABS_LANGUAGE",
+            "VOXTYPE_ELEVENLABS_SECONDARY_LANGUAGES",
             "VOXTYPE_ELEVENLABS_MODE",
             "VOXTYPE_ELEVENLABS_MODEL",
             "VOXTYPE_ELEVENLABS_REALTIME_MODEL",
@@ -329,6 +410,9 @@ impl ElevenLabsConfig {
         }
         if let Some(language) = env.var("VOXTYPE_ELEVENLABS_LANGUAGE") {
             elevenlabs.set_language_code(&language);
+        }
+        if let Some(languages) = env.var("VOXTYPE_ELEVENLABS_SECONDARY_LANGUAGES") {
+            elevenlabs.set_secondary_language_codes_csv(&languages);
         }
         if let Some(mode) = env.var("VOXTYPE_ELEVENLABS_MODE") {
             match mode.parse::<ElevenLabsMode>() {
@@ -566,5 +650,44 @@ mod tests {
         assert!(serialized.contains("commit_strategy = \"manual\""));
         assert!(serialized.contains("no_verbatim = true"));
         assert!(serialized.contains("vad_silence_threshold_secs = 0.75"));
+    }
+
+    #[test]
+    fn secondary_language_codes_normalize_deduplicate_and_work_with_set_language() {
+        use super::super::EngineSection;
+
+        let config: ElevenLabsConfig = toml::from_str(
+            r#"
+                language_code = "en"
+                secondary_language_codes = [" ru ", "en", "RU", "", "de"]
+            "#,
+        )
+        .unwrap();
+        assert_eq!(config.secondary_language_codes, vec!["ru", "en", "de"]);
+        assert_eq!(
+            config.effective_secondary_language_codes(),
+            vec!["ru", "de"]
+        );
+        assert!(matches!(
+            config.language(),
+            super::super::EngineLanguage::OneOf(ref codes) if codes == &["en", "ru", "de"]
+        ));
+
+        let mut dynamic = ElevenLabsConfig::default();
+        dynamic
+            .set_language("en, ru, de", "elevenlabs.language_code")
+            .unwrap();
+        assert_eq!(dynamic.language_code.as_deref(), Some("en"));
+        assert_eq!(dynamic.secondary_language_codes, vec!["ru", "de"]);
+
+        dynamic
+            .set_language("auto", "elevenlabs.language_code")
+            .unwrap();
+        assert_eq!(dynamic.language_code, None);
+        assert!(dynamic.secondary_language_codes.is_empty());
+
+        assert!(dynamic
+            .set_language("auto, ru", "elevenlabs.language_code")
+            .is_err());
     }
 }

@@ -157,6 +157,13 @@ fn format_elevenlabs_config_section(elevenlabs: Option<&config::ElevenLabsConfig
     } else {
         section.push_str("  language_code = (not set)\n");
     }
+    if !elevenlabs.secondary_language_codes.is_empty() {
+        let _ = writeln!(
+            section,
+            "  secondary_language_codes = {:?}",
+            elevenlabs.secondary_language_codes
+        );
+    }
     let _ = writeln!(section, "  mode = {:?}", elevenlabs.mode);
     let _ = writeln!(section, "  model = {:?}", elevenlabs.model);
     let _ = writeln!(
@@ -427,6 +434,7 @@ mod tests {
             api_key_file: Some("~/.config/voxtype/keys/elevenlabs".to_string()),
             region: config::ElevenLabsRegion::Eu,
             language_code: Some("de".to_string()),
+            secondary_language_codes: Vec::new(),
             mode: config::ElevenLabsMode::Partials,
             model: "scribe_v3".to_string(),
             realtime_model: "scribe_v3_live".to_string(),

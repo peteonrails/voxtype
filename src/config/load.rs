@@ -620,6 +620,10 @@ mod tests {
             Value("VOXTYPE_ELEVENLABS_LANGUAGE", "de", |c| {
                 c.elevenlabs.as_ref().unwrap().language_code.as_deref() == Some("de")
             }),
+            Value("VOXTYPE_ELEVENLABS_SECONDARY_LANGUAGES", "ru, fr", |c| {
+                c.elevenlabs.as_ref().unwrap().secondary_language_codes
+                    == vec!["ru".to_string(), "fr".to_string()]
+            }),
             Value("VOXTYPE_ELEVENLABS_MODE", "batch", |c| {
                 c.elevenlabs.as_ref().unwrap().mode == ElevenLabsMode::Batch
             }),
