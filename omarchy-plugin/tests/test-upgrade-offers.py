@@ -212,7 +212,7 @@ def run(scenario, shell, evidence):
     if scenario == "main":
         expected = [["setup", "migrate", "--decline"]] + [
             ["setup", "migrate", "--accept", "parakeet-ultra", "--yes", "--progress-format", "json"]] * 3 + [
-            ["setup", "migrate", "--cleanup"]]
+            ["setup", "migrate", "--cleanup", "--yes"]]
         if migrate != expected:
             problems.append("migrate calls " + json.dumps(migrate))
         if final["model"] != "parakeet-ultra-Q8_0.gguf" or final["cleanup"] is not None or final["offers"]:

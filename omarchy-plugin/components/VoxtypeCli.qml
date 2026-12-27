@@ -1287,7 +1287,7 @@ Item {
   }
 
   function cleanupUpgrade() {
-    root.runMigrate("cleanup", [root.bin, "setup", "migrate", "--cleanup"])
+    root.runMigrate("cleanup", [root.bin, "setup", "migrate", "--cleanup", "--yes"])
   }
 
   function cleanupBinaries() {
