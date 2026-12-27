@@ -45,6 +45,9 @@ RestartSteps=5
 RestartMaxDelaySec=30
 RuntimeDirectory=voxtype
 RuntimeDirectoryMode=0700
+# Keep gpu-inflight across automatic restarts so GPU crash quarantine can
+# detect a driver crash on the next start (#1294).
+RuntimeDirectoryPreserve=restart
 UMask=0077
 LimitRTPRIO=0
 
@@ -250,6 +253,7 @@ mod tests {
             "StartLimitIntervalSec=0",
             "Environment=DISABLE_RTKIT=1",
             "LimitRTPRIO=0",
+            "RuntimeDirectoryPreserve=restart",
         ] {
             assert!(unit.lines().any(|l| l == line), "missing {line}");
         }
