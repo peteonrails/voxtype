@@ -83,8 +83,8 @@ no selectable language hint for Parakeet. No translation or streaming is added.
 
 The binary you are running was built without that engine. Voxtype prints the
 fix for your install, here and when `voxtype setup --model <name>` names a
-model of that engine ("needs the '<feature>' feature, which this voxtype binary
-was built without"):
+model of that engine (`needs the '<feature>' feature, which this voxtype binary
+was built without`):
 
 - **`run sudo voxtype setup onnx --enable`**: the ONNX build is already
   installed. This switches to it; switch back with `sudo voxtype setup onnx --disable`.
