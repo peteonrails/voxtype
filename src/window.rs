@@ -70,7 +70,7 @@ pub async fn auto_submit_override(config: &OutputConfig) -> Option<bool> {
 pub async fn focused_window() -> Option<FocusedWindow> {
     #[cfg(target_os = "macos")]
     {
-        return query_macos().await;
+        query_macos().await
     }
     #[cfg(not(target_os = "macos"))]
     {
