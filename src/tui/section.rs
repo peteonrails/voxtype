@@ -99,7 +99,7 @@ impl Section {
             Section::Meeting => "Meeting transcription",
             Section::History => "Dictation history and its privacy",
             Section::Advanced => "Eager processing, GPU device, streaming",
-            Section::Build => "Which voxtype build is installed",
+            Section::Build => "Single-binary runtime, GPU/SIMD, and 1.x cleanup",
         }
     }
 }

@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import sys
+import tempfile
 
 import panel_harness as h
 
@@ -40,10 +41,11 @@ def run_case(name, state, shell, shots_dir, shot_name=None):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--shell", type=Path, default=Path(os.environ.get("OMARCHY_PATH", "/usr/share/omarchy")) / "shell")
-    parser.add_argument("--shots", type=Path, default=Path(os.environ.get("VOXTYPE_SHOT_DIR", "")))
+    parser.add_argument("--screenshot-dir", "--shots", dest="screenshot_dir", type=Path, default=None)
     args = parser.parse_args()
     h.guard_environment(parser, args.shell)
-    shots_dir = args.shots if str(args.shots) else None
+    env_shot = os.environ.get("VOXTYPE_SHOT_DIR", "").strip()
+    explicit_dir = args.screenshot_dir or (Path(env_shot) if env_shot else None)
 
     base = {
         "dictation": {"source": "local", "local_engine": "parakeet", "cloud_engine": "elevenlabs"},
@@ -65,9 +67,11 @@ def main():
         ("daemon_stopped", dict(base, daemon="stopped"), None),
     ]
     ok = True
-    for name, st, shot in cases:
-        if not run_case(name, st, args.shell, shots_dir, shot):
-            ok = False
+    with tempfile.TemporaryDirectory(prefix="voxtype-option-b-shots-") as tmp_shots:
+        shots_dir = explicit_dir if explicit_dir is not None else Path(tmp_shots)
+        for name, st, shot in cases:
+            if not run_case(name, st, args.shell, shots_dir, shot):
+                ok = False
     return 0 if ok else 1
 
 

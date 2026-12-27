@@ -84,8 +84,15 @@ Item {
     ? pendingValue
     : (spec ? spec.value : undefined)
 
-  readonly property string currentText: currentValue === undefined || currentValue === null
-    ? "" : (specType === "string_list" && Array.isArray(currentValue) ? currentValue.join(", ") : String(currentValue))
+  readonly property string currentText: {
+    if (currentValue === undefined || currentValue === null) return ""
+    if (specType === "string_list" && typeof currentValue === "object" && currentValue.length !== undefined) {
+      var parts = []
+      for (var i = 0; i < currentValue.length; i++) parts.push(String(currentValue[i]))
+      return parts.join(", ")
+    }
+    return String(currentValue)
+  }
 
   // No value at all: the key is unset and the daemon applies its own default,
   // which the description states. A spin box has no "nothing" to show, and
@@ -115,6 +122,14 @@ Item {
     return "text"
   }
 
+  function choiceDisplayLabel(key, value) {
+    if (key === "cohere.transcript_mode") {
+      if (value === "verbatim") return "Verbatim (exact words)"
+      if (value === "clean") return "Clean (remove fillers)"
+    }
+    return value
+  }
+
   // dynamic_enum options come from the CLI, plain enums from the schema. The
   // value in effect is always offered even when the source list omits it, so
   // a model that was uninstalled behind our back still displays.
@@ -126,13 +141,14 @@ Item {
     for (var i = 0; i < source.length; i++) {
       var entry = source[i]
       var value = (entry && typeof entry === "object") ? String(entry.value) : String(entry)
-      var label = (entry && typeof entry === "object" && entry.label) ? String(entry.label) : value
+      var label = (entry && typeof entry === "object" && entry.label) ? String(entry.label)
+        : root.choiceDisplayLabel(root.specKey, value)
       if (seen[value]) continue
       seen[value] = true
       out.push({ value: value, label: label })
     }
     if (root.currentText !== "" && !seen[root.currentText])
-      out.unshift({ value: root.currentText, label: root.currentText })
+      out.unshift({ value: root.currentText, label: root.choiceDisplayLabel(root.specKey, root.currentText) })
     if (root.openEnum) out.push({ value: root.customSentinel, label: "Custom value…" })
     return out
   }
@@ -440,6 +456,11 @@ Item {
       hasCursor: root.highlighted
       onEditingFinished: {
         if (text === root.currentText) return
+        if (root.specType === "string_list" && text.trim() === "") {
+          root.pendingValue = undefined
+          root.unsetRequested(root.specKey)
+          return
+        }
         root.apply(text)
       }
       onActiveFocusChanged: root.editorFocusChanged(activeFocus)

@@ -64,6 +64,47 @@ SCENARIOS = {
     "linkdismissed": {"omarchy": "copy", "copy_dismissed": True},
     "linknotnow": {"omarchy": "copy", "copy_dismissed": False},
     "linknotnowfail": {"omarchy": "copy", "copy_dismissed": False, "dismiss_fail": True},
+    "r2r3": {
+        "offers": [],
+        "profile_offers": [{
+            "profile": "meeting",
+            "current": {"engine": "parakeet", "model": "parakeet-tdt-0.6b-v3", "format": "onnx"},
+            "offers": [{
+                "id": "format-gguf",
+                "kind": "format",
+                "engine": "parakeet",
+                "model": "parakeet-tdt-0.6b-v3-Q8_0.gguf",
+                "title": "Upgrade profile 'meeting' model format",
+                "detail": "Switch profile 'meeting' from 1.x ONNX to GGUF.",
+                "download_bytes": 739508576,
+                "recommended": True,
+                "declined": False,
+            }],
+        }],
+        "models_dir_artifacts": [{
+            "path": "/home/u/.local/share/voxtype/models/parakeet-tdt-0.6b-v3-onnx",
+            "kind": "onnx_dir",
+            "size_bytes": 1200000000,
+        }],
+        "legacy_artifacts": [
+            {
+                "path": "/home/u/.local/bin/voxtype-onnx-avx2",
+                "kind": "user_binary",
+                "detail": "/home/u/.local/bin/voxtype-onnx-avx2 (1.x legacy binary)",
+                "writable_by_user": True,
+                "safe_auto_fix": True,
+                "remediation_command": "rm -f '/home/u/.local/bin/voxtype-onnx-avx2'",
+            },
+            {
+                "path": "/usr/lib/voxtype/voxtype-onnx-cuda",
+                "kind": "system_binary",
+                "detail": "/usr/lib/voxtype/voxtype-onnx-cuda (system-owned 1.x binary)",
+                "writable_by_user": False,
+                "safe_auto_fix": False,
+                "remediation_command": "sudo rm -f '/usr/lib/voxtype/voxtype-onnx-cuda'",
+            },
+        ],
+    },
 }
 
 
@@ -187,6 +228,20 @@ def run(scenario, shell, evidence):
     elif scenario == "nomigrate":
         if migrate:
             problems.append("no migrate action expected: " + json.dumps(migrate))
+    elif scenario == "r2r3":
+        expected_accept = [["setup", "migrate", "--profile", "meeting", "--accept", "format-gguf",
+                            "--yes", "--progress-format", "json"]]
+        expected_bin = [["setup", "migrate", "--cleanup-binaries", "--yes", "--json"]]
+        bin_calls = [c for c in calls if c[:3] == ["setup", "migrate", "--cleanup-binaries"]]
+        if migrate != expected_accept:
+            problems.append("profile migrate calls " + json.dumps(migrate))
+        if bin_calls != expected_bin:
+            problems.append("cleanup-binaries calls " + json.dumps(bin_calls))
+        if final.get("profile_offers"):
+            problems.append("profile_offers should be cleared: " + json.dumps(final))
+        kept = final.get("legacy_artifacts", [])
+        if [a["path"] for a in kept] != ["/usr/lib/voxtype/voxtype-onnx-cuda"]:
+            problems.append("unexpected remaining legacy artifacts: " + json.dumps(kept))
     if scenario.startswith("link"):
         if ["setup", "omarchy", "--status", "--json"] not in calls:
             problems.append("setup omarchy --status --json was never asked")

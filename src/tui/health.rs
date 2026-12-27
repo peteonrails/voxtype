@@ -62,6 +62,7 @@ pub fn handle_key(app: &mut App, key: KeyEvent) -> Action {
             app.health_preview = false;
             app.notice = Some((FeedbackLevel::Ok, "Refreshed configuration health".into()));
         }
+        KeyCode::Char('c') => return Action::RunCalibrate,
         KeyCode::Enter => {
             let Some(suggestion) = app
                 .health
@@ -72,6 +73,12 @@ pub fn handle_key(app: &mut App, key: KeyEvent) -> Action {
                 return Action::None;
             };
             if !suggestion.applicable {
+                if suggestion.id == "binary.legacy-1x-artifacts" {
+                    return Action::CleanupLegacyBinaries;
+                }
+                if suggestion.id == "model.onnx-to-gguf" {
+                    return Action::RunMigrate;
+                }
                 let reason = suggestion
                     .unavailable_reason
                     .unwrap_or_else(|| "prerequisites not met".into());
@@ -307,6 +314,11 @@ pub fn render(f: &mut Frame, area: Rect, app: &App) {
             report.dismissed_count
         )));
     }
+    lines.push(Line::from(""));
+    lines.push(Line::from(Span::styled(
+        "Keys: Enter review/apply · c guided voice calibration · d dismiss · z snooze · u undo · r refresh",
+        theme::muted(),
+    )));
 
     f.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), inner);
 }

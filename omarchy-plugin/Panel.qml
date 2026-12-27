@@ -116,10 +116,23 @@ Item {
   property var upgradeErrors: ({})
   property bool upgradeDeclinedHere: false
   property string upgradeActionError: ""
+  property var binaryCleanupResult: null
   // When the last accept finished. An accept writes the config and restarts
   // the daemon itself, so the file watcher's "restart needed" for that write
   // would be a false claim.
   property real upgradeSettledAt: 0
+
+  // Configuration Advisor (`voxtype advise --json`) and Language-first
+  // Recommendations (`voxtype info recommend --json`).
+  property var adviseReport: null
+  property var advisePreviews: ({})
+  property string adviseBusy: ""
+  property string adviseNotice: ""
+  property string adviseError: ""
+  property var recommendInfo: null
+  property string firstRunLanguage: ""
+  property string pendingSection: ""
+  readonly property string healthSectionName: "Health"
 
   // The voxtype binary that could not be started, and the dev.json that named
   // it if one did. Set by any call that fails to start; cleared by the next
@@ -840,6 +853,11 @@ Item {
     root.secretNotices = ({})
     root.firstRunDismissed = false
     root.firstRunError = ""
+    root.firstRunLanguage = ""
+    root.adviseError = ""
+    root.adviseNotice = ""
+    root.advisePreviews = ({})
+    root.binaryCleanupResult = null
     root.sourceNotice = ""
     root.copyNotice = ""
     root.writeWarnings = ({})
@@ -847,7 +865,8 @@ Item {
     root.keyErrors = ({})
     root.fromFirstRunCloud = false
     root.setupViewFromSource = true
-    if (payload.section !== undefined) root.activeSection = root.canonicalSection(payload.section)
+    root.pendingSection = payload.section !== undefined ? root.canonicalSection(payload.section) : ""
+    if (root.pendingSection !== "") root.activeSection = root.pendingSection
     // {"setup":"cloud"} is what the daemon's "Use the cloud" opens: the
     // Engine section's cloud setup, past the first-run page. "local" is the
     // same for the local setup.
@@ -884,6 +903,8 @@ Item {
     cli.fetchDevices()
     cli.fetchStyles()
     cli.fetchUpgrade()
+    cli.fetchAdvise()
+    cli.fetchRecommend(root.firstRunLanguage)
     cli.fetchPluginLink()
     cli.fetchOsdStatus()
     cli.probeOsdPreview()
@@ -918,6 +939,10 @@ Item {
     root.accelBackend = ""
     root.accelEvidence = ""
     root.upgradeStatus = null
+    root.adviseReport = null
+    root.advisePreviews = ({})
+    root.binaryCleanupResult = null
+    root.recommendInfo = null
     root.pluginLink = null
     root.osdStatus = null
     root.secrets = []
@@ -1036,6 +1061,21 @@ Item {
     root.noteUpgradeError(offerId, "")
     root.upgradeActionError = ""
     cli.startUpgrade(offerId, model)
+  }
+
+  function acceptProfileUpgrade(profile, offerId) {
+    if (cli.downloading) return
+    var model = ""
+    var profs = root.upgradeStatus ? root.upgradeStatus.profile_offers : null
+    if (profs && profs.length !== undefined)
+      for (var i = 0; i < profs.length; i++) {
+        if (!profs[i] || String(profs[i].profile) !== profile) continue
+        var offers = profs[i].offers || []
+        for (var j = 0; j < offers.length; j++)
+          if (offers[j] && String(offers[j].id) === offerId) model = String(offers[j].model || "")
+      }
+    root.upgradeActionError = ""
+    cli.startProfileUpgrade(profile, offerId, model)
   }
 
   // A config change the running daemon has not read.
@@ -1168,10 +1208,23 @@ Item {
         // the one asked for; the schema read lands on it if it exists, or on
         // the first section if not, as a summon with a stale payload does.
         if (root.degraded) {
+          root.pendingSection = wanted
           root.activeSection = wanted
           return "ok"
         }
-        if (root.sections.indexOf(wanted) === -1) return "unknown section: " + wanted
+        if (root.sections.indexOf(wanted) === -1) {
+          if (wanted === root.healthSectionName && root.adviseReport === null) {
+            root.pendingSection = wanted
+            root.activeSection = wanted
+            root.searchText = ""
+            sidebar.searchField.text = ""
+            form.clearHighlight()
+            return "ok"
+          }
+          root.pendingSection = ""
+          return "unknown section: " + wanted
+        }
+        root.pendingSection = wanted
         root.activeSection = wanted
         root.searchText = ""
         sidebar.searchField.text = ""
@@ -1257,7 +1310,7 @@ Item {
     if (cli.has("cloud-trial")) cli.fetchCloudStatus(false)
     if (root.firstRunPending) {
       root.firstRunPending = false
-      if (cli.has("setup-first-run")) cli.fetchFirstRun()
+      if (cli.has("setup-first-run")) cli.fetchFirstRun(root.firstRunLanguage)
       else root.firstRun = null
       if (cli.has("keys-set")) cli.fetchKeyStatus()
       else root.keyTargets = ({})
@@ -1316,6 +1369,7 @@ Item {
     root.secrets = secrets
     cli.fetchSecretStatuses(secrets)
     root.activeSection = canonicalSection(root.activeSection)
+    var targetSection = root.pendingSection !== "" ? canonicalSection(root.pendingSection) : root.activeSection
     root.engine = next.engine === undefined || next.engine === null ? "" : String(next.engine)
     root.voxtypeVersion = next.voxtype_version ? String(next.voxtype_version) : ""
     root.daemonVersionLabel = next.daemon_version_label ? String(next.daemon_version_label) : ""
@@ -1326,8 +1380,16 @@ Item {
     root.sections = computeSections(root.keys, next.replacements !== undefined)
     root.engineChoices = root.setupMode ? root.choicesOf("dictation.local_engine") : computeEngineChoices(root.keys)
 
-    if (root.sections.indexOf(root.activeSection) === -1)
+    if (root.sections.indexOf(targetSection) !== -1) {
+      root.activeSection = targetSection
+      root.pendingSection = ""
+    } else if (targetSection === root.healthSectionName && root.adviseReport === null) {
+      // `advise --json` is still in flight; keep Health pending so onAdviseLoaded lands there.
+      root.activeSection = targetSection
+    } else if (root.sections.indexOf(root.activeSection) === -1) {
       root.activeSection = root.sections.length > 0 ? root.sections[0] : ""
+      root.pendingSection = ""
+    }
 
     // Delegates are rebuilt from scratch on a new schema, so any focus they
     // were holding is gone with them.
@@ -1369,6 +1431,10 @@ Item {
       }
     }
     if (root.profilesSupported && !seen[root.profilesSectionName]) out.push(root.profilesSectionName)
+    if (root.adviseReport !== null && !seen[root.healthSectionName]) {
+      out.push(root.healthSectionName)
+      seen[root.healthSectionName] = true
+    }
     if (hasReplacements) out.push(root.replacementsSectionName)
     return out
   }
@@ -1509,6 +1575,41 @@ Item {
       root.engineInfo = info
     }
     onFirstRunLoaded: function(status) { root.firstRun = status }
+    onRecommendLoaded: function(info) { root.recommendInfo = info }
+    onAdviseLoaded: function(report) {
+      var hadHealth = root.adviseReport !== null
+      root.adviseReport = report
+      if (root.keys.length > 0) {
+        root.sections = computeSections(root.keys, root.schema && root.schema.replacements !== undefined)
+        if (!hadHealth && report !== null && root.pendingSection === root.healthSectionName
+            && root.sections.indexOf(root.healthSectionName) !== -1) {
+          root.activeSection = root.healthSectionName
+          root.pendingSection = ""
+        } else if (report === null && root.pendingSection === root.healthSectionName) {
+          root.pendingSection = ""
+          if (root.sections.indexOf(root.activeSection) === -1)
+            root.activeSection = root.sections.length > 0 ? root.sections[0] : ""
+        }
+      }
+    }
+    onAdvisePreviewLoaded: function(id, preview) {
+      root.advisePreviews = root.withEntry(root.advisePreviews, id, preview)
+    }
+    onAdviseActionFinished: function(action, ok, message, result) {
+      root.adviseBusy = ""
+      root.adviseError = ok ? "" : message
+      if (ok) {
+        if (action.indexOf("apply:") === 0) root.adviseNotice = "Suggestion applied."
+        else if (action.indexOf("dismiss:") === 0) root.adviseNotice = "Suggestion dismissed."
+        else if (action === "undo") root.adviseNotice = "Restored previous configuration."
+        else if (action === "benchmark") root.adviseNotice = "Benchmark completed."
+        if (action.indexOf("apply:") === 0 || action === "undo") {
+          cli.fetchSchema()
+          cli.fetchStatus()
+        }
+        cli.fetchAdvise()
+      }
+    }
     onKeyStatusLoaded: function(list) {
       var next = ({})
       for (var i = 0; i < list.length; i++)
@@ -1522,7 +1623,7 @@ Item {
       // The key status lives in info engines and keys status; read both again.
       cli.fetchEngines()
       cli.fetchKeyStatus()
-      cli.fetchPresets()
+      cli.fetchSchema()
       cli.fetchStatus()
     }
     onKeyRemoved: function(id, ok, message) {
@@ -1555,7 +1656,7 @@ Item {
         root.activeSection = root.localSectionName
         root.browsingEngine = ""
       }
-      cli.fetchFirstRun()
+      cli.fetchFirstRun(root.firstRunLanguage)
       cli.fetchSchema()
       cli.fetchModels()
     }
@@ -1608,10 +1709,11 @@ Item {
       root.restartError = ""
       cli.fetchSchema()
       if (key === "engine") cli.fetchModels()
-      if ((key.indexOf("dictation.") === 0 || key === "engine") && cli.has("setup-first-run")) cli.fetchFirstRun()
+      if ((key.indexOf("dictation.") === 0 || key === "engine") && cli.has("setup-first-run")) cli.fetchFirstRun(root.firstRunLanguage)
       // The indicator follows a flip at once, not on the next poll.
       if (key.indexOf("dictation.") === 0) cli.fetchStatus()
       if (key.indexOf("osd.") === 0) cli.fetchOsdStatus()
+      cli.fetchAdvise()
       if (key === "osd.frontend" && root.osdFrontendSwitchPending) {
         root.osdFrontendSwitchPending = false
         root.osdStyleNotice = "Styles belong to the Quickshell OSD, so the OSD frontend was also set to auto, which picks Quickshell."
@@ -1666,6 +1768,17 @@ Item {
       root.upgradeActionError = message
       cli.fetchModels()
       cli.fetchUpgrade()
+    }
+    onBinaryCleanupFinished: function(ok, message, result) {
+      if (root.adviseBusy === "cleanup-binaries") root.adviseBusy = ""
+      root.upgradeActionError = message
+      if (!ok && message !== "") root.adviseError = message
+      if (ok) {
+        root.binaryCleanupResult = result
+        root.adviseNotice = "Cleaned up user-writable 1.x artifacts."
+      }
+      cli.fetchUpgrade()
+      cli.fetchAdvise()
     }
     onRestarted: function(ok, message) {
       if (ok) {
@@ -1994,6 +2107,8 @@ Item {
           Layout.fillHeight: true
           visible: root.showFirstRun
           status: root.firstRun
+          recommendInfo: root.recommendInfo
+          selectedLanguage: root.firstRunLanguage
           downloading: cli.firstRunDownload
           downloadPct: cli.downloadPct
           downloadFile: cli.downloadFile
@@ -2003,15 +2118,21 @@ Item {
           formatBytes: function(n) { return cli.formatBytes(n) }
           engineLabel: function(name) { return root.engineLabel(name) }
           leadingChoice: cli.features.indexOf("cloud-trial") !== -1 ? hostedFirstRunComponent : null
+          onLanguageSelected: function(code) {
+            root.firstRunLanguage = code
+            cli.fetchFirstRun(code)
+            cli.fetchRecommend(code)
+          }
           onDownloadRequested: {
             root.firstRunError = ""
             var rec = root.firstRun && root.firstRun.recommended ? root.firstRun.recommended : null
-            cli.startFirstRunDownload(rec && rec.model ? String(rec.model) : "")
+            cli.startFirstRunDownload(rec && rec.model ? String(rec.model) : "", root.firstRunLanguage)
           }
           onCancelRequested: cli.cancelDownload()
           onLocalRequested: root.showSetup("local")
           onCloudRequested: root.chooseCloudFirst()
           onLaterRequested: root.firstRunDismissed = true
+          onCalibrateRequested: root.dismissThen(function() { cli.runCalibrateInTerminal() })
         }
 
         RowLayout {
@@ -2028,6 +2149,7 @@ Item {
             activeSection: root.activeSection
             searching: root.searchText.trim() !== ""
             onSectionSelected: function(section) {
+              root.pendingSection = ""
               root.activeSection = section
               root.searchText = ""
               sidebar.searchField.text = ""
@@ -2197,6 +2319,62 @@ Item {
                     }
                   }
                 }
+
+                BorderSurface {
+                  objectName: "basicsHealthCard"
+                  visible: root.adviseReport !== null && root.adviseReport.healthy === false
+                  Layout.fillWidth: true
+                  implicitHeight: basicsHealthRow.implicitHeight + contentTopInset + contentBottomInset
+                  color: Util.alpha(ShellTheme.Color.foreground, 0.04)
+                  radius: Style.cornerRadius
+                  borderSpec: Border.flat(Util.alpha(ShellTheme.Color.foreground, 0.10), 1)
+                  padding: Style.spacing.rowPaddingX
+
+                  RowLayout {
+                    id: basicsHealthRow
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.top: parent.top
+                    anchors.leftMargin: parent.contentLeftInset
+                    anchors.rightMargin: parent.contentRightInset
+                    anchors.topMargin: parent.contentTopInset
+                    spacing: Style.spacing.controlGap
+
+                    ColumnLayout {
+                      Layout.fillWidth: true
+                      spacing: 2
+
+                      Text {
+                        text: "Configuration health"
+                        color: ShellTheme.Color.foreground
+                        font.family: Style.font.family
+                        font.pixelSize: Style.font.body
+                        font.bold: true
+                      }
+
+                      Text {
+                        Layout.fillWidth: true
+                        text: {
+                          var s = root.adviseReport && root.adviseReport.suggestions ? root.adviseReport.suggestions : []
+                          return s.length === 1
+                            ? "1 configuration suggestion available"
+                            : (s.length + " configuration suggestions available")
+                        }
+                        color: Qt.darker(ShellTheme.Color.foreground, 1.5)
+                        font.family: Style.font.family
+                        font.pixelSize: Style.font.caption
+                        wrapMode: Text.WordWrap
+                      }
+                    }
+
+                    Button {
+                      objectName: "basicsOpenHealthButton"
+                      text: "Review ›"
+                      bordered: true
+                      onClicked: root.activeSection = root.healthSectionName
+                    }
+                  }
+                }
               }
             }
 
@@ -2331,11 +2509,71 @@ Item {
               }
             }
 
+            ScrollView {
+              id: healthScroller
+              objectName: "healthView"
+              Layout.fillWidth: true
+              Layout.fillHeight: true
+              visible: root.adviseReport !== null && root.activeSection === root.healthSectionName && root.searchText.trim() === ""
+              clip: true
+              ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
+
+              HealthPage {
+                id: healthPage
+                width: healthScroller.availableWidth
+                report: root.adviseReport
+                legacyArtifacts: root.upgradeStatus && root.upgradeStatus.legacy_artifacts ? root.upgradeStatus.legacy_artifacts : []
+                previews: root.advisePreviews
+                cleanupResult: root.binaryCleanupResult
+                busy: root.adviseBusy
+                noticeText: root.adviseNotice
+                errorText: root.adviseError
+                onRefreshRequested: cli.fetchAdvise()
+                onReviewRequested: function(id) {
+                  root.adviseError = ""
+                  root.adviseNotice = ""
+                  root.adviseBusy = "review:" + id
+                  cli.reviewSuggestion(id)
+                }
+                onApplyRequested: function(id) {
+                  root.adviseError = ""
+                  root.adviseNotice = ""
+                  root.adviseBusy = "apply:" + id
+                  cli.applySuggestion(id)
+                }
+                onDismissRequested: function(id, days) {
+                  root.adviseError = ""
+                  root.adviseNotice = ""
+                  root.adviseBusy = "dismiss:" + id
+                  cli.dismissSuggestion(id, days)
+                }
+                onUndoRequested: {
+                  root.adviseError = ""
+                  root.adviseNotice = ""
+                  root.adviseBusy = "undo"
+                  cli.undoSuggestion()
+                }
+                onCleanupBinariesRequested: {
+                  root.adviseError = ""
+                  root.adviseNotice = ""
+                  root.adviseBusy = "cleanup-binaries"
+                  cli.cleanupBinaries()
+                }
+                onBenchmarkRequested: {
+                  root.adviseError = ""
+                  root.adviseNotice = ""
+                  root.adviseBusy = "benchmark"
+                  cli.runBenchmark()
+                }
+                onCalibrateRequested: root.dismissThen(function() { cli.runCalibrateInTerminal() })
+              }
+            }
+
             SchemaForm {
               id: form
               Layout.fillWidth: true
               Layout.fillHeight: true
-              visible: !profilesScroller.visible && !basicsScroller.visible && !cloudScroller.visible
+              visible: !profilesScroller.visible && !basicsScroller.visible && !cloudScroller.visible && !healthScroller.visible
               setupMode: root.setupMode
               setupView: "local"
               localEngine: root.localSetupEngine
@@ -2351,6 +2589,7 @@ Item {
               engines: root.engines
               engineChoices: root.engineChoices
               engineAvailability: root.engineAvailability
+              engineInfo: root.engineInfo
               modelOptions: root.modelOptions
               deviceOptions: root.deviceOptions
               styleOptions: root.styleOptions
@@ -2381,15 +2620,21 @@ Item {
               }
               onCancelDownloadRequested: cli.cancelDownload()
               upgradeStatus: root.upgradeStatus
+              legacyArtifacts: root.upgradeStatus && root.upgradeStatus.legacy_artifacts ? root.upgradeStatus.legacy_artifacts : []
               upgradeBusyOfferId: cli.upgradeOfferId
+              upgradeBusyProfile: cli.upgradeProfile
               upgradeErrors: root.upgradeErrors
               upgradeDeclining: cli.declining
               upgradeCleaningUp: cli.cleaningUp
+              upgradeCleaningUpBinaries: cli.cleaningUpBinaries
               upgradeDeclinedHere: root.upgradeDeclinedHere
               upgradeActionError: root.upgradeActionError
               onUpgradeAcceptRequested: function(offerId) { root.acceptUpgrade(offerId) }
+              onUpgradeAcceptProfileRequested: function(profile, offerId) { root.acceptProfileUpgrade(profile, offerId) }
               onUpgradeDeclineRequested: { root.upgradeActionError = ""; cli.declineUpgrade() }
               onUpgradeCleanupRequested: { root.upgradeActionError = ""; cli.cleanupUpgrade() }
+              onUpgradeCleanupBinariesRequested: { root.upgradeActionError = ""; cli.cleanupBinaries() }
+              onCalibrateRequested: root.dismissThen(function() { cli.runCalibrateInTerminal() })
               osdOfferActive: root.offerQuickshellOsd
               osdConfigured: root.osdStatus ? String(root.osdStatus.configured || "") : ""
               osdSwitching: cli.osdSwitching
@@ -2415,9 +2660,17 @@ Item {
                 root.secretNotices = root.withEntry(root.secretNotices, String(spec.key), "")
                 cli.clearSecret(spec)
               }
-              rowNotes: ({ "osd.style": root.osdStyleHelp })
+              rowNotes: ({
+                "osd.style": root.osdStyleHelp,
+                "output.driver_order": "Valid drivers: kwin-type (KDE Wayland), kwtype, portal, wtype, eitype, dotool, ydotool, xdotool, fcitx5, clipboard. Clear to restore default."
+              })
               // An empty "Your name" shows the account's full name to type in.
-              rowPlaceholders: ({ "meeting.my_name": root.myNameSuggestion })
+              rowPlaceholders: ({
+                "meeting.my_name": root.myNameSuggestion,
+                "output.driver_order": "Default (auto)",
+                "vocabulary.terms": "e.g. Voxtype, PipeWire, Hyprland",
+                "vocabulary.terms_file": "~/.config/voxtype/vocab.json"
+              })
               rowNotices: ({ "osd.style": [root.osdStyleNotice, root.osdPreviewNotice]
                 .filter(function(n) { return n !== "" }).join(" ") })
               onReplacementSetRequested: function(from, to) { cli.setReplacement(from, to) }

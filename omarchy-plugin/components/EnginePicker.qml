@@ -22,6 +22,7 @@ Item {
   // { engineName: compiled } from `voxtype info engines --json`. An engine this
   // binary was not built with cannot be selected.
   property var engineAvailability: ({})
+  property var engineInfo: ({})
 
   property string heading: "TRANSCRIPTION ENGINE"
   property string configuredLabel: "Configured: "
@@ -41,13 +42,23 @@ Item {
     return root.engineAvailability[name] !== false
   }
 
+  function engineRetired(name) {
+    var info = root.engineInfo ? root.engineInfo[name] : null
+    return info ? info.retired_onnx === true : false
+  }
+
   readonly property var engineOptions: {
     var out = []
     for (var i = 0; i < root.engineChoices.length; i++) {
       var name = String(root.engineChoices[i])
+      var retired = root.engineRetired(name)
+      var avail = root.engineAvailable(name)
+      if (retired && name !== root.engine && name !== root.activeEngine) continue
+      if (!avail && name !== root.engine && name !== root.activeEngine) continue
       out.push({
         value: name,
-        label: root.engineAvailable(name) ? name : name + "  ·  not in this build"
+        label: retired ? (name + "  ·  retired in 2.0 (migrate)")
+          : avail ? name : (name + "  ·  not in this build")
       })
     }
     return out

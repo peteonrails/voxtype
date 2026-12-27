@@ -28,6 +28,8 @@ Item {
   property var formatBytes: function(n) { return "" }
   // The engine's name for people ("Parakeet"), from the panel.
   property var engineLabel: function(name) { return name }
+  property var recommendInfo: null
+  property string selectedLanguage: ""
 
   property Component leadingChoice: null
 
@@ -36,6 +38,8 @@ Item {
   signal localRequested()
   signal cloudRequested()
   signal laterRequested()
+  signal languageSelected(string code)
+  signal calibrateRequested()
 
   readonly property color dim: Qt.darker(ShellTheme.Color.foreground, 1.5)
   readonly property var recommended: root.status && root.status.recommended ? root.status.recommended : null
@@ -43,6 +47,25 @@ Item {
   readonly property string recommendedEngine: root.recommended ? String(root.recommended.engine || "") : ""
   readonly property string recommendedSize: root.recommended && root.recommended.download_bytes
     ? root.formatBytes(root.recommended.download_bytes) : ""
+  readonly property var languageOptions: {
+    var raw = root.recommendInfo ? root.recommendInfo.languages : null
+    if (!raw || raw.length === undefined) return []
+    var out = []
+    for (var i = 0; i < raw.length; i++) {
+      var l = raw[i]
+      if (!l || !l.code) continue
+      var code = String(l.code)
+      var name = String(l.name || code)
+      var nat = String(l.native_name || "")
+      var lbl = (nat !== "" && nat !== name) ? (name + " — " + nat + " (" + code + ")") : (name + " (" + code + ")")
+      out.push({ value: code, label: lbl })
+    }
+    return out
+  }
+  readonly property var recommendRec: (root.recommendInfo && root.recommendInfo.recommendation)
+    ? root.recommendInfo.recommendation : root.recommendInfo
+  readonly property string activeLanguage: root.selectedLanguage !== "" ? root.selectedLanguage
+    : (root.recommendRec && root.recommendRec.requested_language ? String(root.recommendRec.requested_language) : "auto")
 
   Flickable {
     anchors.fill: parent
@@ -89,6 +112,33 @@ Item {
         sourceComponent: root.leadingChoice
       }
 
+      // ------------------------------------------------------- language
+      ChoiceCard {
+        objectName: "firstRunLanguageCard"
+        visible: root.languageOptions.length > 0
+        width: parent.width
+        heading: "DICTATION LANGUAGE"
+        title: "Choose your primary language"
+        detail: root.recommendRec && root.recommendRec.primary
+          ? ("Matched to your hardware (" + String(root.recommendRec.device_tier || "auto")
+             + " · " + String(root.recommendRec.primary.backend || "") + ").")
+          : "Pick a language to tailor the recommended local speech model for your hardware."
+
+        Dropdown {
+          id: languageDropdown
+          objectName: "firstRunLanguage"
+          width: Math.min(parent.width, Style.space(320))
+          showLabel: false
+          options: root.languageOptions
+          enabled: !root.downloading
+          value: root.activeLanguage
+          onChanged: function(next) {
+            languageDropdown.value = Qt.binding(function() { return root.activeLanguage })
+            if (next !== root.activeLanguage) root.languageSelected(next)
+          }
+        }
+      }
+
       // ------------------------------------------------------- download
       ChoiceCard {
         objectName: "firstRunDownloadCard"
@@ -131,6 +181,15 @@ Item {
               bordered: false
               enabled: !root.downloading
               onClicked: root.localRequested()
+            }
+
+            Button {
+              objectName: "firstRunCalibrate"
+              text: "Calibrate voice"
+              bordered: false
+              enabled: !root.downloading
+              tooltipText: "Compare local models using your voice and microphone"
+              onClicked: root.calibrateRequested()
             }
           }
 

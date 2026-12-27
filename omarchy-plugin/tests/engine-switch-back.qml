@@ -26,7 +26,7 @@ Item {
       running: !tc.started
       repeat: true
       onTriggered: {
-        if (!panel.opened || panel.engine !== __START__ || panel.activeSection !== "Engine") return
+        if (!panel.opened || panel.engine !== __START__ || panel.activeSection !== "Local") return
         if (!panel.engines[host.target]) return
         tc.started = true
         try {

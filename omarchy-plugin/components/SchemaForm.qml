@@ -26,6 +26,7 @@ Item {
   property var engines: ({})
   property var engineChoices: []
   property var engineAvailability: ({})
+  property var engineInfo: ({})
   property var modelOptions: []
   property var deviceOptions: []
   property var styleOptions: []
@@ -54,6 +55,7 @@ Item {
   signal osdNotNowRequested()
   signal secretSetRequested(var spec, string value)
   signal secretClearRequested(var spec)
+  signal calibrateRequested()
 
   // A row's field gave the keyboard back (Escape); the panel puts focus on the
   // card's key catcher so j/k drive the cursor again.
@@ -150,12 +152,17 @@ Item {
 
   // Model upgrade offers (see UpgradeOfferBanner). Shown on the Engine section.
   property var upgradeStatus: null
+  property var legacyArtifacts: []
   property string upgradeBusyOfferId: ""
+  property string upgradeBusyProfile: ""
   property var upgradeErrors: ({})
   property bool upgradeDeclining: false
   property bool upgradeCleaningUp: false
+  property bool upgradeCleaningUpBinaries: false
   property bool upgradeDeclinedHere: false
   property string upgradeActionError: ""
+  signal upgradeAcceptProfileRequested(string profile, string offerId)
+  signal upgradeCleanupBinariesRequested()
 
   // The Quickshell OSD offer (see OsdOfferBanner). Shown at the top of the OSD
   // section and, like the model upgrade offers, on the Engine section the
@@ -242,7 +249,7 @@ Item {
     // Stable grouping also works with older schemas: only advertised keys
     // become controls. Preserve the backend's order inside each group.
     var ordered = []
-    var groups = ["Clean up text", "LARD disfluency cleanup", "Other text options", ""]
+    var groups = ["Clean up text", "LARD disfluency cleanup", "Vocabulary", "Other text options", ""]
     for (var g = 0; g < groups.length; g++)
       for (var j = 0; j < out.length; j++)
         if (root.cleanupGroup(String(out[j].key)) === groups[g]) ordered.push(out[j])
@@ -285,6 +292,8 @@ Item {
       return "Clean up text"
     if (key === "text.lard_disfluency" || key === "text.lard_model_path")
       return "LARD disfluency cleanup"
+    if (String(key).indexOf("vocabulary.") === 0)
+      return "Vocabulary"
     if (String(key).indexOf("text.") === 0) return "Other text options"
     return ""
   }
@@ -460,6 +469,7 @@ Item {
         : "Browse models without changing your configuration. Download adds weights only. GGUF Use saves the selected model and engine together; other engines can select models while configured. Restart separately to apply."
       engineChoices: root.engineChoices
       engineAvailability: root.engineAvailability
+      engineInfo: root.engineInfo
       errorText: root.engineError
       downloadBusy: root.downloadBusy
       onEngineChangeRequested: function(name) { root.engineChangeRequested(name) }
@@ -493,7 +503,9 @@ Item {
           width: parent.width
           visible: root.showEngineCard && !root.editingCloud && active
           status: root.upgradeStatus
+          legacyArtifacts: root.legacyArtifacts
           busyOfferId: root.upgradeBusyOfferId
+          busyProfile: root.upgradeBusyProfile
           downloadPct: root.downloadPct
           downloadFile: root.downloadFile
           downloadCancelling: root.downloadCancelling
@@ -501,12 +513,15 @@ Item {
           offerErrors: root.upgradeErrors
           declining: root.upgradeDeclining
           cleaningUp: root.upgradeCleaningUp
+          cleaningUpBinaries: root.upgradeCleaningUpBinaries
           declinedHere: root.upgradeDeclinedHere
           actionError: root.upgradeActionError
           onAcceptRequested: function(offerId) { root.upgradeAcceptRequested(offerId) }
+          onAcceptProfileRequested: function(profile, offerId) { root.upgradeAcceptProfileRequested(profile, offerId) }
           onCancelRequested: root.cancelDownloadRequested()
           onDeclineRequested: root.upgradeDeclineRequested()
           onCleanupRequested: root.upgradeCleanupRequested()
+          onCleanupBinariesRequested: root.upgradeCleanupBinariesRequested()
         }
 
         OsdOfferBanner {
@@ -541,6 +556,52 @@ Item {
           }
           onDownloadRequested: function(name) { root.downloadRequested(name) }
           onCancelDownloadRequested: root.cancelDownloadRequested()
+        }
+
+        BorderSurface {
+          objectName: "audioCalibrationCard"
+          visible: !root.searching && root.activeSection === "Audio"
+          width: parent.width
+          implicitHeight: audioCalRow.implicitHeight + contentTopInset + contentBottomInset
+          height: implicitHeight
+          color: Util.alpha(ShellTheme.Color.foreground, 0.04)
+          radius: Style.cornerRadius
+          borderSpec: Border.flat(Util.alpha(ShellTheme.Color.foreground, 0.10), 1)
+          padding: Style.spacing.rowPaddingX
+
+          RowLayout {
+            id: audioCalRow
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.top: parent.top
+            anchors.leftMargin: parent.contentLeftInset
+            anchors.rightMargin: parent.contentRightInset
+            anchors.topMargin: parent.contentTopInset
+            spacing: Style.spacing.controlGap
+
+            ColumnLayout {
+              Layout.fillWidth: true
+              spacing: 2
+
+              PanelSectionHeader { text: "GUIDED VOICE CALIBRATION" }
+
+              Text {
+                Layout.fillWidth: true
+                text: "Compare shortlisted local models using short phrases read into your microphone."
+                color: Qt.darker(ShellTheme.Color.foreground, 1.5)
+                font.family: Style.font.family
+                font.pixelSize: Style.font.caption
+                wrapMode: Text.WordWrap
+              }
+            }
+
+            Button {
+              objectName: "audioCalibrateButton"
+              text: "Calibrate voice"
+              bordered: true
+              onClicked: root.calibrateRequested()
+            }
+          }
         }
 
         GpuIdlePresetRow {
@@ -614,6 +675,17 @@ Item {
               width: parent.width
               visible: root.cleanupHeading(entry.index) === "Clean up text"
               text: "Deterministic rules, no model download. Choose each stage independently; these controls do not enable LARD. Restart collapse is optional and stays off unless you enable it."
+              color: Qt.darker(ShellTheme.Color.foreground, 1.5)
+              font.family: Style.font.family
+              font.pixelSize: Style.font.caption
+              wrapMode: Text.WordWrap
+            }
+
+            Text {
+              objectName: "vocabularyHeadingNote"
+              width: parent.width
+              visible: root.cleanupHeading(entry.index) === "Vocabulary"
+              text: "Global terms bias every speech engine and correct final text; per-profile vocabulary adds on top."
               color: Qt.darker(ShellTheme.Color.foreground, 1.5)
               font.family: Style.font.family
               font.pixelSize: Style.font.caption

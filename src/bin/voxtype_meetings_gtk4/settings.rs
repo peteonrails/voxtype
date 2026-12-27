@@ -227,6 +227,15 @@ struct Data {
     styles: Vec<String>,
     first_run: Option<FirstRun>,
     first_run_dismissed: bool,
+    first_run_language: String,
+    first_run_loading: bool,
+    recommend: Option<sv::RecommendInfo>,
+    health: Option<sv::HealthView>,
+    health_reviews: HashMap<String, Json>,
+    health_notice: String,
+    health_error: String,
+    health_busy: bool,
+    binary_cleanup_result: Option<Json>,
     bindings: BTreeMap<String, Vec<Binding>>,
     hypr_lua: bool,
     daemon_running: bool,
@@ -590,22 +599,45 @@ impl App {
         }
         // A CLI that does not list setup-first-run has no first-run choice.
         let first_run = if self.cli_has("setup-first-run") {
-            self.cli
-                .json(&["setup", "first-run", "--json"])
-                .await
-                .as_ref()
-                .and_then(FirstRun::parse)
+            let lang = self.data.borrow().first_run_language.clone();
+            if lang.is_empty() {
+                self.cli
+                    .json(&["setup", "first-run", "--json"])
+                    .await
+                    .as_ref()
+                    .and_then(FirstRun::parse)
+            } else {
+                self.cli
+                    .json(&["setup", "first-run", "--language", &lang, "--json"])
+                    .await
+                    .as_ref()
+                    .and_then(FirstRun::parse)
+            }
         } else {
             None
         };
-        self.data.borrow_mut().first_run = first_run;
+        {
+            let mut d = self.data.borrow_mut();
+            d.first_run = first_run;
+            d.first_run_loading = false;
+        }
         self.read_active().await;
         if full {
             self.reload_lists().await;
+        } else {
+            self.reload_health().await;
         }
         self.render();
         if full {
             self.loaded.set(true);
+        }
+    }
+
+    async fn reload_health(self: &Rc<Self>) {
+        if let Some(doc) = self.cli.json(&["advise", "--json"]).await {
+            if let Ok(view) = sv::HealthView::parse(&doc) {
+                self.data.borrow_mut().health = Some(view);
+            }
         }
     }
 
@@ -766,6 +798,18 @@ impl App {
             d.bindings = sv::profile_bindings(&grep, &dir.to_string_lossy());
             d.hypr_lua = lua;
         }
+        let lang = self.data.borrow().first_run_language.clone();
+        let rec_doc = if lang.is_empty() {
+            self.cli.json(&["info", "recommend", "--json"]).await
+        } else {
+            self.cli
+                .json(&["info", "recommend", "--language", &lang, "--json"])
+                .await
+        };
+        if let Some(rec) = rec_doc.as_ref().and_then(sv::RecommendInfo::parse) {
+            self.data.borrow_mut().recommend = Some(rec);
+        }
+        self.reload_health().await;
         if self.cli_has("cloud-trial") {
             let status = self
                 .cli
@@ -834,7 +878,16 @@ impl App {
         }
         self.stack.set_visible_child_name("settings");
         let schema = self.schema().unwrap();
-        let sections = schema.sections();
+        let mut sections = schema.sections();
+        if self.data.borrow().health.is_some() && !sections.iter().any(|s| s == sv::HEALTH_SECTION)
+        {
+            let insert_at = sections
+                .iter()
+                .position(|s| s == sv::PROFILES_SECTION)
+                .map(|i| i + 1)
+                .unwrap_or(sections.len());
+            sections.insert(insert_at, sv::HEALTH_SECTION.into());
+        }
         if !sections.contains(&self.view.borrow().section) {
             self.view.borrow_mut().section = sections.first().cloned().unwrap_or_default();
         }
@@ -983,12 +1036,21 @@ impl App {
         title.set_accessible_role(gtk4::AccessibleRole::Heading);
         page.append(&title);
 
+        if section == sv::HEALTH_SECTION {
+            self.build_health(page);
+            return;
+        }
         if section == sv::PROFILES_SECTION {
             self.build_profiles(page, schema, &dictation);
             return;
         }
         if section == sv::BASICS_SECTION && dictation.setup_mode {
             page.append(&self.basics_dictation_card(schema, &dictation));
+            if let Some(health) = self.data.borrow().health.clone() {
+                if !health.report.healthy {
+                    page.append(&self.basics_health_card(&health));
+                }
+            }
             for k in sv::visible_keys(schema, &dictation, sv::BASICS_SECTION, None, "") {
                 page.append(&self.key_row(schema, &dictation, k, false));
             }
@@ -1008,6 +1070,18 @@ impl App {
                 page.append(&self.local_page_status_card(schema, &dictation));
             }
             page.append(&self.local_engine_row(schema, &dictation));
+        }
+        if section == "Audio" {
+            page.append(&self.calibration_card());
+        }
+        if section == "Text cleanup" {
+            let vc = card();
+            vc.append(&heading("Vocabulary"));
+            vc.append(&dim(
+                "Unified [vocabulary] terms bias every speech engine and correct final text; \
+                 per-profile vocabulary adds on top.",
+            ));
+            page.append(&vc);
         }
         let view = local_page.then_some(SetupView::Local);
         let keys = sv::visible_keys(schema, &dictation, &section, view, "");
@@ -1234,6 +1308,12 @@ impl App {
                         app.set_secret(&key, raw.trim());
                     });
                     e.upcast()
+                } else if key == "output.driver_order" {
+                    let options: Vec<(String, String)> = sv::driver_order_presets(self.desktop)
+                        .into_iter()
+                        .map(|(v, l)| (v.to_string(), l.to_string()))
+                        .collect();
+                    self.entry_with_options(&key, &value, options, control.clone(), true)
                 } else {
                     self.entry_with_options(&key, &value, Vec::new(), control.clone(), false)
                 }
@@ -1258,7 +1338,13 @@ impl App {
         entry.set_text(value);
         entry.set_width_chars(22);
         if default_placeholder || value.is_empty() {
-            entry.set_placeholder_text(Some("Default"));
+            let ph = match key {
+                "output.driver_order" => "Default (auto)",
+                "vocabulary.terms" => "e.g. Voxtype, PipeWire, Hyprland",
+                "vocabulary.terms_file" => "~/.config/voxtype/vocab.json",
+                _ => "Default",
+            };
+            entry.set_placeholder_text(Some(ph));
         }
         let commit = {
             let (app, key, committed, control) = (
@@ -1955,17 +2041,33 @@ impl App {
         row.append(&left);
         let current = d.local_setup_engine();
         let compiled = self.compiled_fn();
+        let engines_meta = self.data.borrow().engines.clone();
+        let is_retired = |name: &str| {
+            engines_meta
+                .iter()
+                .any(|e| e.name == name && e.retired_onnx)
+        };
         let mut names: Vec<String> = schema
             .key("dictation.local_engine")
             .map(|k| k.choices.clone())
             .unwrap_or_default()
             .into_iter()
-            .filter(|n| *n == current || compiled(n) != Some(false))
+            .filter(|n| *n == current || (compiled(n) != Some(false) && !is_retired(n)))
             .collect();
         if !names.contains(&current) {
             names.insert(0, current.clone());
         }
-        let labels: Vec<String> = names.iter().map(|n| sv::engine_label(n)).collect();
+        let labels: Vec<String> = names
+            .iter()
+            .map(|n| {
+                let lbl = sv::engine_label(n);
+                if is_retired(n) {
+                    format!("{lbl} (1.x ONNX retired — migrate)")
+                } else {
+                    lbl
+                }
+            })
+            .collect();
         let refs: Vec<&str> = labels.iter().map(String::as_str).collect();
         let dd = gtk4::DropDown::from_strings(&refs);
         dd.set_widget_name("dictation.local_engine");
@@ -3024,11 +3126,476 @@ impl App {
         c.upcast()
     }
 
+    // -------------------------------------------------------- health & advisor
+
+    fn basics_health_card(self: &Rc<Self>, health: &sv::HealthView) -> gtk4::Widget {
+        let c = card();
+        c.set_widget_name("basicsHealthCard");
+        let row = hbox(12);
+        let left = vbox(2);
+        left.set_hexpand(true);
+        left.append(&heading("Configuration health"));
+        left.append(&dim(&health.summary_banner()));
+        row.append(&left);
+        let open = gtk4::Button::with_label("Review ›");
+        open.set_widget_name("basicsOpenHealth");
+        open.set_valign(gtk4::Align::Center);
+        let app = self.clone();
+        open.connect_clicked(move |_| {
+            app.view.borrow_mut().section = sv::HEALTH_SECTION.into();
+            app.render();
+        });
+        row.append(&open);
+        c.append(&row);
+        c.upcast()
+    }
+
+    fn calibration_card(self: &Rc<Self>) -> gtk4::Widget {
+        let c = card();
+        c.set_widget_name("calibrationCard");
+        let row = hbox(12);
+        let left = vbox(3);
+        left.set_hexpand(true);
+        left.append(&heading("Guided Voice Calibration"));
+        left.append(&dim(
+            "Compare shortlisted local models using short phrases read into your microphone. \
+             Recordings stay local and are deleted when calibration ends.",
+        ));
+        row.append(&left);
+        let btn = gtk4::Button::with_label("Calibrate voice");
+        btn.set_widget_name("runCalibrateButton");
+        btn.set_valign(gtk4::Align::Center);
+        let app = self.clone();
+        btn.connect_clicked(move |_| app.launch_calibrate());
+        row.append(&btn);
+        c.append(&row);
+        if let Some(msg) = self.notices.borrow().get("calibrate") {
+            c.append(&dim(msg));
+            c.append(&copy_block(
+                self,
+                "voxtype setup calibrate",
+                "calibration command",
+            ));
+        }
+        c.upcast()
+    }
+
+    fn launch_calibrate(self: &Rc<Self>) {
+        if !launch_in_terminal(&self.cli, &sv::HealthView::calibrate_args()) {
+            self.notices.borrow_mut().insert(
+                "calibrate".into(),
+                "No terminal emulator found; run this command in your terminal:".into(),
+            );
+            self.status
+                .set_text("Run `voxtype setup calibrate` in a terminal.");
+            self.render();
+        } else {
+            self.status
+                .set_text("Launched Guided Voice Calibration in a terminal.");
+        }
+    }
+
+    fn run_health_cli(self: &Rc<Self>, tag: String, args: Vec<String>, reload_schema: bool) {
+        if self.data.borrow().health_busy {
+            return;
+        }
+        {
+            let mut d = self.data.borrow_mut();
+            d.health_busy = true;
+            d.health_error.clear();
+            d.health_notice.clear();
+        }
+        self.render();
+        let app = self.clone();
+        glib::spawn_future_local(async move {
+            let out = app.cli.run(args, None).await;
+            let parsed: Option<Json> = serde_json::from_str(out.stdout.trim()).ok();
+            {
+                let mut d = app.data.borrow_mut();
+                d.health_busy = false;
+                if !out.ok {
+                    d.health_error = out.error_line();
+                } else if tag.starts_with("review:") {
+                    if let (Some(id), Some(doc)) = (tag.strip_prefix("review:"), parsed) {
+                        d.health_reviews.insert(id.to_string(), doc);
+                    }
+                } else if tag == "cleanup-binaries" {
+                    d.binary_cleanup_result = parsed;
+                    d.health_notice = "Cleaned up user-writable 1.x artifacts.".into();
+                } else if tag == "benchmark" {
+                    d.health_notice = "Local residency benchmark completed.".into();
+                } else if tag == "undo" {
+                    d.health_notice = "Restored previous configuration.".into();
+                } else if tag.starts_with("apply:") {
+                    d.health_notice = "Suggestion applied.".into();
+                } else if tag.starts_with("dismiss:") {
+                    d.health_notice = "Suggestion dismissed.".into();
+                }
+            }
+            if out.ok && reload_schema {
+                app.reload(true).await;
+            } else {
+                app.reload_health().await;
+                app.render();
+            }
+        });
+    }
+
+    fn build_health(self: &Rc<Self>, page: &gtk4::Box) {
+        let (health_opt, reviews, busy, notice, err, cleanup_res) = {
+            let d = self.data.borrow();
+            (
+                d.health.clone(),
+                d.health_reviews.clone(),
+                d.health_busy,
+                d.health_notice.clone(),
+                d.health_error.clone(),
+                d.binary_cleanup_result.clone(),
+            )
+        };
+        let Some(health) = health_opt else {
+            page.append(&dim(
+                "Configuration advisor data is unavailable from this CLI.",
+            ));
+            return;
+        };
+        let report = &health.report;
+
+        let summary = text(&health.summary_banner());
+        summary.set_widget_name("healthSummary");
+        summary.add_css_class(if report.healthy {
+            "settings-dim"
+        } else {
+            "settings-label"
+        });
+        page.append(&summary);
+
+        if !notice.is_empty() {
+            let l = text(&notice);
+            l.add_css_class("settings-notice");
+            page.append(&l);
+        }
+        if !err.is_empty() {
+            let l = text(&err);
+            l.add_css_class("settings-error");
+            l.set_accessible_role(gtk4::AccessibleRole::Alert);
+            page.append(&l);
+        }
+
+        // System & verified acceleration overview
+        let env_card = card();
+        env_card.set_widget_name("healthEnvironmentCard");
+        env_card.append(&heading("System & verified acceleration"));
+        let session = format!(
+            "Session: {}  \u{b7}  Engine: {} / {} ({})",
+            match &report.detected.desktop {
+                Some(d) => format!("{} ({d})", report.detected.display_server),
+                None => report.detected.display_server.clone(),
+            },
+            report.configured.engine,
+            report.configured.model,
+            report.configured.language,
+        );
+        env_card.append(&dim(&session));
+        let accel = format!(
+            "Runtime acceleration: {} — {}",
+            report.verified_acceleration.state, report.verified_acceleration.explanation
+        );
+        env_card.append(&dim(&accel));
+        if let Some(bench) = &report.benchmark {
+            let rss = match (bench.resident_rss_mb, bench.isolated_idle_rss_mb) {
+                (Some(r), Some(i)) => format!(" ({r} MiB resident vs {i} MiB idle)"),
+                _ => String::new(),
+            };
+            env_card.append(&dim(&format!(
+                "Benchmark ({}): {} ms resident vs {} ms isolated{rss}",
+                bench.model, bench.resident_ms, bench.isolated_ms
+            )));
+        }
+        let actions = hbox(8);
+        let refresh_btn = gtk4::Button::with_label("Refresh");
+        refresh_btn.set_widget_name("healthRefresh");
+        refresh_btn.set_sensitive(!busy);
+        {
+            let app = self.clone();
+            refresh_btn.connect_clicked(move |_| {
+                let app = app.clone();
+                glib::spawn_future_local(async move {
+                    app.reload_health().await;
+                    app.render();
+                });
+            });
+        }
+        let calibrate_btn = gtk4::Button::with_label("Guided voice calibration");
+        calibrate_btn.set_widget_name("healthCalibrate");
+        calibrate_btn.set_sensitive(!busy);
+        {
+            let app = self.clone();
+            calibrate_btn.connect_clicked(move |_| app.launch_calibrate());
+        }
+        let bench_btn = gtk4::Button::with_label("Benchmark residency");
+        bench_btn.set_widget_name("healthBenchmark");
+        bench_btn.set_sensitive(!busy);
+        {
+            let app = self.clone();
+            bench_btn.connect_clicked(move |_| {
+                app.run_health_cli("benchmark".into(), sv::HealthView::benchmark_args(), false);
+            });
+        }
+        actions.append(&refresh_btn);
+        actions.append(&calibrate_btn);
+        actions.append(&bench_btn);
+        if let Some(undo) = &report.undo_available {
+            let undo_btn = gtk4::Button::with_label(&format!("Undo '{}'", undo.suggestion_id));
+            undo_btn.set_widget_name("healthUndo");
+            undo_btn.set_sensitive(!busy);
+            let app = self.clone();
+            undo_btn.connect_clicked(move |_| {
+                app.run_health_cli("undo".into(), sv::HealthView::undo_args(), true);
+            });
+            actions.append(&undo_btn);
+        }
+        env_card.append(&actions);
+        page.append(&env_card);
+
+        if let Some(res) = &cleanup_res {
+            let cr = card();
+            cr.append(&heading("1.x artifact cleanup result"));
+            let removed = res
+                .get("removed_paths")
+                .and_then(Json::as_array)
+                .map(|a| a.len())
+                .unwrap_or(0);
+            let updated = res
+                .get("updated_paths")
+                .and_then(Json::as_array)
+                .map(|a| a.len())
+                .unwrap_or(0);
+            cr.append(&dim(&format!(
+                "Removed {removed} stale path(s), updated {updated} systemd unit/drop-in(s)."
+            )));
+            if let Some(manual) = res.get("skipped_manual").and_then(Json::as_array) {
+                for item in manual {
+                    if let Some(detail) = item.get("detail").and_then(Json::as_str) {
+                        cr.append(&dim(detail));
+                    }
+                    if let Some(cmd) = item.get("remediation_command").and_then(Json::as_str) {
+                        cr.append(&copy_block(self, cmd, "remediation command"));
+                    }
+                }
+            }
+            page.append(&cr);
+        }
+
+        if report.suggestions.is_empty() {
+            let ok_card = card();
+            ok_card.append(&text("No configuration suggestions right now."));
+            page.append(&ok_card);
+            return;
+        }
+
+        for s in &report.suggestions {
+            let c = card();
+            c.set_widget_name(&format!("suggestion:{}", s.id));
+            let top = hbox(8);
+            let title = text(&s.title);
+            title.add_css_class("settings-label");
+            title.set_hexpand(true);
+            top.append(&title);
+            let tag = gtk4::Label::new(Some(&format!(
+                "{} · {} confidence · {}",
+                s.category.label(),
+                s.confidence.label(),
+                if s.is_estimate {
+                    "estimate"
+                } else {
+                    "measured"
+                }
+            )));
+            tag.add_css_class("settings-dim");
+            top.append(&tag);
+            c.append(&top);
+
+            c.append(&text(&s.summary));
+            c.append(&dim(&format!("Benefit: {}", s.benefit)));
+            c.append(&dim(&format!("Downside: {}", s.downside)));
+
+            if !s.evidence.is_empty() {
+                let ev_lines: Vec<String> = s
+                    .evidence
+                    .iter()
+                    .map(|e| format!("• [{}] {}", e.source, e.detail))
+                    .collect();
+                c.append(&dim(&ev_lines.join("\n")));
+            }
+            for p in &s.prerequisites {
+                let mark = if p.met { "✓" } else { "✗" };
+                c.append(&dim(&format!("{mark} {}", p.description)));
+                if let Some(cmd) = &p.command {
+                    c.append(&copy_block(self, cmd, "prerequisite command"));
+                }
+            }
+            if let Some(preview) = reviews.get(&s.id) {
+                if let Some(changes) = preview.get("changes").and_then(Json::as_array) {
+                    let lines: Vec<String> = changes
+                        .iter()
+                        .filter_map(|ch| {
+                            Some(format!(
+                                "{} : {} → {}",
+                                ch.get("key")?.as_str()?,
+                                sv::json_text(ch.get("from").unwrap_or(&Json::Null)),
+                                sv::json_text(ch.get("to").unwrap_or(&Json::Null)),
+                            ))
+                        })
+                        .collect();
+                    if !lines.is_empty() {
+                        c.append(&copy_block(self, &lines.join("\n"), "preview changes"));
+                    }
+                }
+            }
+            if let Some(reason) = &s.unavailable_reason {
+                if !s.applicable {
+                    c.append(&dim(reason));
+                }
+            }
+
+            let row = hbox(8);
+            if s.id == "binary.legacy-1x-artifacts" {
+                let clean_btn = gtk4::Button::with_label("Clean up user 1.x artifacts");
+                clean_btn.set_widget_name("healthCleanupBinaries");
+                clean_btn.add_css_class("suggested-action");
+                clean_btn.set_sensitive(!busy);
+                let app = self.clone();
+                clean_btn.connect_clicked(move |_| {
+                    app.run_health_cli(
+                        "cleanup-binaries".into(),
+                        sv::HealthView::cleanup_binaries_args(),
+                        true,
+                    );
+                });
+                row.append(&clean_btn);
+            }
+            if s.applicable {
+                let review_btn = gtk4::Button::with_label("Preview");
+                review_btn.set_widget_name(&format!("healthReview:{}", s.id));
+                review_btn.set_sensitive(!busy);
+                {
+                    let (app, id) = (self.clone(), s.id.clone());
+                    review_btn.connect_clicked(move |_| {
+                        app.run_health_cli(
+                            format!("review:{id}"),
+                            sv::HealthView::review_args(&id),
+                            false,
+                        );
+                    });
+                }
+                let apply_btn = gtk4::Button::with_label("Apply");
+                apply_btn.set_widget_name(&format!("healthApply:{}", s.id));
+                apply_btn.add_css_class("suggested-action");
+                apply_btn.set_sensitive(!busy);
+                {
+                    let (app, id) = (self.clone(), s.id.clone());
+                    apply_btn.connect_clicked(move |_| {
+                        app.run_health_cli(
+                            format!("apply:{id}"),
+                            sv::HealthView::apply_args(&id),
+                            true,
+                        );
+                    });
+                }
+                row.append(&review_btn);
+                row.append(&apply_btn);
+            }
+            let dismiss_btn = gtk4::Button::with_label("Dismiss");
+            dismiss_btn.set_widget_name(&format!("healthDismiss:{}", s.id));
+            dismiss_btn.set_sensitive(!busy);
+            {
+                let (app, id) = (self.clone(), s.id.clone());
+                dismiss_btn.connect_clicked(move |_| {
+                    app.run_health_cli(
+                        format!("dismiss:{id}"),
+                        sv::HealthView::dismiss_args(&id, None),
+                        false,
+                    );
+                });
+            }
+            let snooze_btn = gtk4::Button::with_label("Snooze 7d");
+            snooze_btn.set_widget_name(&format!("healthSnooze:{}", s.id));
+            snooze_btn.set_sensitive(!busy);
+            {
+                let (app, id) = (self.clone(), s.id.clone());
+                snooze_btn.connect_clicked(move |_| {
+                    app.run_health_cli(
+                        format!("dismiss:{id}"),
+                        sv::HealthView::dismiss_args(&id, Some(7)),
+                        false,
+                    );
+                });
+            }
+            row.append(&dismiss_btn);
+            row.append(&snooze_btn);
+            c.append(&row);
+            page.append(&c);
+        }
+    }
+
     // -------------------------------------------------------- first run
+
+    fn select_first_run_language(self: &Rc<Self>, lang: String) {
+        {
+            let mut d = self.data.borrow_mut();
+            if d.first_run_language == lang {
+                return;
+            }
+            d.first_run_language = lang.clone();
+            d.first_run_loading = true;
+        }
+        self.render();
+        let app = self.clone();
+        glib::spawn_future_local(async move {
+            let fr = if lang.is_empty() {
+                app.cli.json(&["setup", "first-run", "--json"]).await
+            } else {
+                app.cli
+                    .json(&["setup", "first-run", "--language", &lang, "--json"])
+                    .await
+            }
+            .as_ref()
+            .and_then(FirstRun::parse);
+            let rec = if lang.is_empty() {
+                app.cli.json(&["info", "recommend", "--json"]).await
+            } else {
+                app.cli
+                    .json(&["info", "recommend", "--language", &lang, "--json"])
+                    .await
+            }
+            .as_ref()
+            .and_then(sv::RecommendInfo::parse);
+            {
+                let mut d = app.data.borrow_mut();
+                if let Some(fr) = fr {
+                    d.first_run = Some(fr);
+                }
+                if let Some(rec) = rec {
+                    d.recommend = Some(rec);
+                }
+                d.first_run_loading = false;
+            }
+            app.render();
+        });
+    }
 
     fn render_first_run(self: &Rc<Self>) {
         clear(&self.first_run_box);
-        let fr = self.data.borrow().first_run.clone().unwrap_or_default();
+        let (fr, rec_info, selected_lang, lang_loading) = {
+            let d = self.data.borrow();
+            (
+                d.first_run.clone().unwrap_or_default(),
+                d.recommend.clone(),
+                d.first_run_language.clone(),
+                d.first_run_loading,
+            )
+        };
         let page = vbox(16);
         page.set_widget_name("firstRunPage");
         page.add_css_class("settings-page");
@@ -3042,6 +3609,56 @@ impl App {
             "Voxtype needs a speech model on this computer or a cloud provider before it can \
              dictate. You can set up the other one later, and switch between them at any time.",
         ));
+
+        // Language-first recommendation selector
+        if let Some(rec) = &rec_info {
+            if !rec.languages.is_empty() {
+                let lang_card = card();
+                lang_card.set_widget_name("firstRunLanguageCard");
+                lang_card.append(&heading("Dictation language"));
+                let lrow = hbox(10);
+                let ldesc = dim("Pick your primary language to tailor the model recommendation for your hardware.");
+                ldesc.set_hexpand(true);
+                let codes: Vec<String> = rec.languages.iter().map(|l| l.code.clone()).collect();
+                let labels: Vec<String> = rec
+                    .languages
+                    .iter()
+                    .map(sv::LanguageChoice::display_label)
+                    .collect();
+                let refs: Vec<&str> = labels.iter().map(String::as_str).collect();
+                let dd = gtk4::DropDown::from_strings(&refs);
+                dd.set_widget_name("firstRunLanguage");
+                dd.set_valign(gtk4::Align::Center);
+                let active_code = if selected_lang.is_empty() {
+                    rec.requested_language.as_str()
+                } else {
+                    selected_lang.as_str()
+                };
+                dd.set_selected(codes.iter().position(|c| c == active_code).unwrap_or(0) as u32);
+                let app = self.clone();
+                let active_str = active_code.to_string();
+                dd.connect_selected_notify(move |dd| {
+                    if let Some(code) = codes.get(dd.selected() as usize) {
+                        if *code != active_str {
+                            app.select_first_run_language(code.clone());
+                        }
+                    }
+                });
+                lrow.append(&ldesc);
+                lrow.append(&dd);
+                lang_card.append(&lrow);
+                if !rec.primary_backend.is_empty() {
+                    lang_card.append(&dim(&format!(
+                        "Tier: {} · {} on {}{}",
+                        rec.device_tier,
+                        rec.primary_backend,
+                        rec.primary_device,
+                        if lang_loading { " (updating...)" } else { "" }
+                    )));
+                }
+                page.append(&lang_card);
+            }
+        }
 
         let download = card();
         download.add_css_class("accent");
@@ -3063,27 +3680,40 @@ impl App {
                 download.append(&cancel);
             }
             _ => {
+                let actions = hbox(8);
                 let b = gtk4::Button::with_label("Download");
                 b.set_widget_name("firstRunDownload");
                 b.add_css_class("suggested-action");
-                b.set_halign(gtk4::Align::Start);
                 b.set_sensitive(busy.is_none());
                 b.set_tooltip_text(Some(&format!("Download {}", fr.download_title())));
-                let (app, model) = (self.clone(), fr.download_title());
+                let (app, model, lang) = (self.clone(), fr.download_title(), selected_lang.clone());
                 b.connect_clicked(move |_| {
-                    app.start_download(
-                        model.clone(),
-                        strings(&[
-                            "setup",
-                            "first-run",
-                            "--download",
-                            "--progress-format",
-                            "json",
-                        ]),
-                        true,
-                    )
+                    let mut args = vec![
+                        "setup".to_string(),
+                        "first-run".to_string(),
+                        "--download".to_string(),
+                        "--progress-format".to_string(),
+                        "json".to_string(),
+                    ];
+                    if !lang.is_empty() {
+                        args.push("--language".into());
+                        args.push(lang.clone());
+                    }
+                    app.start_download(model.clone(), args, true)
                 });
-                download.append(&b);
+                let cal = gtk4::Button::with_label("Calibrate voice");
+                cal.set_widget_name("firstRunCalibrate");
+                cal.set_tooltip_text(Some(
+                    "Compare local models using short phrases read into your microphone",
+                ));
+                cal.set_sensitive(busy.is_none());
+                {
+                    let app = self.clone();
+                    cal.connect_clicked(move |_| app.launch_calibrate());
+                }
+                actions.append(&b);
+                actions.append(&cal);
+                download.append(&actions);
             }
         }
         if let Some(e) = self.errors.borrow().get("first-run") {
@@ -3407,10 +4037,87 @@ fn write_warning(stdout: &str) -> Option<String> {
         .map(str::to_string)
 }
 
+/// Launch a CLI command in an available terminal emulator so interactive
+/// flows (such as `voxtype setup calibrate`) have a real TTY.
+fn launch_in_terminal(cli: &Cli, subargs: &[String]) -> bool {
+    let mut cmd_parts = Vec::with_capacity(subargs.len() + 3);
+    cmd_parts.push(shell_quote(&cli.exe.to_string_lossy()));
+    if let Some(cfg) = &cli.config {
+        cmd_parts.push("--config".into());
+        cmd_parts.push(shell_quote(&cfg.to_string_lossy()));
+    }
+    for a in subargs {
+        cmd_parts.push(shell_quote(a));
+    }
+    let line = cmd_parts.join(" ");
+
+    let mut argv = vec![cli.exe.to_string_lossy().into_owned()];
+    if let Some(cfg) = &cli.config {
+        argv.push("--config".into());
+        argv.push(cfg.to_string_lossy().into_owned());
+    }
+    argv.extend(subargs.iter().cloned());
+
+    if Command::new("omarchy-launch-floating-terminal-with-presentation")
+        .arg(&line)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .is_ok()
+    {
+        return true;
+    }
+    for (term, flag) in [
+        ("xdg-terminal-exec", ""),
+        ("kitty", "--"),
+        ("alacritty", "-e"),
+        ("foot", "--"),
+        ("ghostty", "-e"),
+        ("wezterm", "start --"),
+        ("gnome-terminal", "--"),
+        ("konsole", "-e"),
+        ("xterm", "-e"),
+    ] {
+        let mut c = Command::new(term);
+        if !flag.is_empty() {
+            for part in flag.split_whitespace() {
+                c.arg(part);
+            }
+        }
+        c.args(&argv)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        if c.spawn().is_ok() {
+            return true;
+        }
+    }
+    false
+}
+
+fn shell_quote(s: &str) -> String {
+    if !s.is_empty()
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || "-_./:@%+=,".contains(c))
+    {
+        s.to_string()
+    } else {
+        format!("'{}'", s.replace('\'', "'\\''"))
+    }
+}
+
 /// A closed choice as people read it.
 fn choice_label(key: &str, value: &str) -> String {
     if value.is_empty() {
         return "Default".into();
+    }
+    if key == "cohere.transcript_mode" {
+        return match value {
+            "verbatim" => "Verbatim (keep fillers & exact words)".into(),
+            "clean" => "Clean (remove fillers & repetitions)".into(),
+            other => other.to_string(),
+        };
     }
     if key == "engine" || key.ends_with("_engine") {
         return sv::engine_label(value);
@@ -3943,7 +4650,15 @@ mod tests {
 
     #[test]
     fn closed_choices_read_as_names() {
-        assert_eq!(choice_label("engine", "sensevoice"), "SenseVoice");
+        assert_eq!(choice_label("engine", "parakeet"), "Parakeet");
+        assert_eq!(
+            choice_label("cohere.transcript_mode", "verbatim"),
+            "Verbatim (keep fillers & exact words)"
+        );
+        assert_eq!(
+            choice_label("cohere.transcript_mode", "clean"),
+            "Clean (remove fillers & repetitions)"
+        );
         assert_eq!(choice_label("audio.mode", ""), "Default");
         assert_eq!(choice_label("output.mode", "type"), "type");
     }

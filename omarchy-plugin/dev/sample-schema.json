@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
-  "voxtype_version": "1.2.0",
+  "voxtype_version": "2.0.0-rc.2",
   "config_path": "/home/you/.config/voxtype/config.toml",
   "engine": "whisper",
   "keys": [
     {
       "key": "engine",
       "type": "enum",
-      "choices": ["whisper", "parakeet", "moonshine", "sensevoice", "paraformer", "dolphin", "omnilingual", "cohere"],
+      "choices": ["whisper", "parakeet", "cohere", "gguf"],
       "section": "Engine",
       "label": "Transcription engine",
       "description": "Which ASR engine transcribes your audio. Non-whisper engines must be compiled into the binary.",
@@ -65,7 +65,7 @@
       "section": "Engine",
       "label": "Model",
       "description": "Parakeet model to load.",
-      "value": "parakeet-unified-en-0.6b",
+      "value": "parakeet-ultra-Q8_0.gguf",
       "file_value": null,
       "engine": "parakeet",
       "compiled": false,

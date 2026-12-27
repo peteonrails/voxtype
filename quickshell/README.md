@@ -126,7 +126,7 @@ bind = SUPER, M, exec, mkdir -p $XDG_RUNTIME_DIR/voxtype && touch $XDG_RUNTIME_D
 - **No new daemon IPC**: the picker and meeting controls read existing
   files (`config.toml`, `meeting_state`) and shell out to existing CLI
   commands (`voxtype config set`, `voxtype meeting <action>`,
-  `voxtype info variants --json`).
+  `voxtype info engines --json`, `voxtype info models --json`).
 
 ## Documentation
 

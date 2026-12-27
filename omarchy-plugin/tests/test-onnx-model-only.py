@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
-"""Parakeet's "Decoder type" is hidden for a GGUF model, offscreen.
+"""Parakeet's legacy ONNX-only "Decoder type" is hidden for a 2.0 GGUF model, offscreen.
 
-`config schema --json` flags keys that only apply to an ONNX model with
-`onnx_model_only: true` (today only `parakeet.model_type`). The form hides them
-while the engine's configured model is a `.gguf` file.
+`config schema --json` flags backward-compat keys that only apply to legacy
+1.x ONNX models with `onnx_model_only: true` (e.g. `parakeet.model_type`).
+While Parakeet in voxtype 2.0 uses GGUF by default, legacy configs or older
+schemas may still emit the key, so the form hides it whenever the engine's
+configured model is a `.gguf` file.
 
 Scenarios:
   onnx    ONNX model: Decoder type shown (section and search).

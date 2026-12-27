@@ -303,6 +303,8 @@ pub struct FormRowSpec {
     /// A group heading over the rows that follow: the label alone, never
     /// focused, never marked unsaved.
     pub heading: bool,
+    /// An interactive action row triggered with Enter rather than cycled.
+    pub is_action: bool,
     /// The config key the row edits, so other pages (Basics) can find it
     /// without depending on its label.
     pub key: Option<&'static str>,
@@ -318,8 +320,16 @@ impl FormRowSpec {
             choices: None,
             attention: false,
             heading: false,
+            is_action: false,
             key: None,
         }
+    }
+
+    /// An interactive action row (triggered with Enter, never cycled).
+    pub fn action(focused: bool, label: impl Into<String>, value: impl Into<String>) -> Self {
+        let mut row = Self::new(focused, label, value);
+        row.is_action = true;
+        row
     }
 
     /// The row for config key `key`, labelled as the config schema labels
@@ -557,6 +567,15 @@ fn value_spans(row: &FormRowSpec, row_focused: bool, room: usize) -> Vec<Span<'s
     } else {
         theme::text()
     };
+    if row.is_action && !row.value.is_empty() {
+        let inner = truncate(&format!(" {}", row.value), room);
+        let style = if row_focused {
+            theme::accent().add_modifier(Modifier::BOLD)
+        } else {
+            theme::info()
+        };
+        return vec![Span::styled(inner, style)];
+    }
     // A row that is an action rather than a value has nothing to cycle.
     if row_focused && !editing && !row.value.is_empty() {
         let inner = truncate(&row.value, room.saturating_sub(4));

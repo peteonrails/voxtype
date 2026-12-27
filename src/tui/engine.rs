@@ -8,7 +8,7 @@
 use crossterm::event::{KeyCode, KeyEvent};
 use ratatui::{
     layout::Rect,
-    style::{Color, Modifier, Style},
+    style::{Color, Style},
     text::{Line, Span},
     Frame,
 };
@@ -24,7 +24,11 @@ use crate::config::TranscriptionEngine;
 use crate::model_catalog::{
     default_model, installed_models_for, supported_model_catalog as model_catalog,
 };
-use crate::setup::binary::{self, EngineFamily, InstallKind, Variant};
+use crate::recommend::{
+    advertised_languages, apply_selection_decision, plan_language_selection,
+    recommend_for_language_and_hardware, HardwareProbe, SelectionDecision,
+};
+use crate::setup::binary;
 use crate::setup::model;
 use strum::IntoEnumIterator;
 
@@ -35,14 +39,13 @@ pub struct EngineState {
     pub cursor: usize,
     pub feedback: Option<Feedback>,
     pub dirty_since_load: bool,
-    /// If the chosen engine needs a different binary family than what's
-    /// currently active, this holds the variant we'll switch to on save.
-    /// `None` means no switch needed.
-    pub pending_variant_switch: Option<Variant>,
-    /// True when we wanted to switch but couldn't (source build, no
-    /// installed variant supports the new engine, …). Surfaced as a warning
-    /// on the screen.
+    /// Clear migration or runtime-capability notice for the current engine/model.
     pub binary_switch_blocked: Option<String>,
+    /// Selected index in [`crate::recommend::advertised_languages`] for the
+    /// language-first recommendation row.
+    pub rec_lang_idx: usize,
+    /// Cached hardware probe used by the language-first recommender.
+    pub rec_probe: Option<HardwareProbe>,
     /// Active inline text edit. While `Some`, all keypresses route to the
     /// TextInput; navigation and cycle are suspended.
     pub editing: Option<TextEdit>,
@@ -88,7 +91,6 @@ pub struct AllFields {
 
     // Parakeet
     pub pk_model: String,
-    pub pk_model_type: Option<String>, // "tdt", "ctc", or None for auto-detect
     pub pk_threads: Option<i64>,
     pub pk_on_demand_loading: bool,
     /// True if the [parakeet] table existed in the config at load time. We
@@ -97,42 +99,10 @@ pub struct AllFields {
     /// deserialize because `model` is required.
     pub pk_section_existed: bool,
 
-    // Moonshine
-    pub mn_model: String,
-    pub mn_quantized: bool,
-    pub mn_threads: Option<i64>,
-    pub mn_on_demand_loading: bool,
-    pub mn_section_existed: bool,
-
-    // SenseVoice
-    pub sv_model: String,
-    pub sv_language: String,
-    pub sv_use_itn: bool,
-    pub sv_threads: Option<i64>,
-    pub sv_on_demand_loading: bool,
-    pub sv_section_existed: bool,
-
-    // Paraformer
-    pub pf_model: String,
-    pub pf_threads: Option<i64>,
-    pub pf_on_demand_loading: bool,
-    pub pf_section_existed: bool,
-
-    // Dolphin
-    pub dol_model: String,
-    pub dol_threads: Option<i64>,
-    pub dol_on_demand_loading: bool,
-    pub dol_section_existed: bool,
-
-    // Omnilingual
-    pub om_model: String,
-    pub om_threads: Option<i64>,
-    pub om_on_demand_loading: bool,
-    pub om_section_existed: bool,
-
-    // Cohere Transcribe (ONNX, ~3 GB int8 model)
+    // Cohere Transcribe (GGUF)
     pub co_model: String,
     pub co_language: String,
+    pub co_transcript_mode: String,
     pub co_threads: Option<i64>,
     pub co_on_demand_loading: bool,
     pub co_section_existed: bool,
@@ -146,14 +116,6 @@ pub struct AllFields {
     pub gg_on_demand_loading: bool,
     pub gg_streaming: bool,
     pub gg_section_existed: bool,
-
-    // OpenVINO GenAI Whisper (Intel NPU/GPU/CPU)
-    pub ov_model: String,
-    pub ov_device: String,
-    pub ov_language: String,
-    pub ov_threads: Option<i64>,
-    pub ov_on_demand_loading: bool,
-    pub ov_section_existed: bool,
 
     // Deepgram (cloud STT)
     pub dg_model: String,
@@ -222,6 +184,7 @@ pub enum FeedbackLevel {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FieldId {
     Engine,
+    RecommendLanguage,
 
     // Whisper
     WModel,
@@ -241,41 +204,13 @@ pub enum FieldId {
 
     // Parakeet
     PkModel,
-    PkModelType,
     PkThreads,
     PkOnDemandLoading,
-
-    // Moonshine
-    MnModel,
-    MnQuantized,
-    MnThreads,
-    MnOnDemandLoading,
-
-    // SenseVoice
-    SvModel,
-    SvLanguage,
-    SvUseItn,
-    SvThreads,
-    SvOnDemandLoading,
-
-    // Paraformer
-    PfModel,
-    PfThreads,
-    PfOnDemandLoading,
-
-    // Dolphin
-    DolModel,
-    DolThreads,
-    DolOnDemandLoading,
-
-    // Omnilingual
-    OmModel,
-    OmThreads,
-    OmOnDemandLoading,
 
     // Cohere
     CoModel,
     CoLanguage,
+    CoTranscriptMode,
     CoThreads,
     CoOnDemandLoading,
 
@@ -287,13 +222,6 @@ pub enum FieldId {
     GgThreads,
     GgOnDemandLoading,
     GgStreaming,
-
-    // OpenVINO
-    OvModel,
-    OvDevice,
-    OvLanguage,
-    OvThreads,
-    OvOnDemandLoading,
 
     // Deepgram
     DgModel,
@@ -334,11 +262,9 @@ pub enum FieldId {
     ElCredential,
 }
 
-/// Cohere Transcribe officially supports these 14 languages. Token IDs are
-/// looked up by name from tokens.txt at runtime, so the TUI only needs to
-/// pass the two-letter code through to [cohere] language.
+/// Cohere Transcribe 2.0 / 2.0 Nano supports `auto` plus these 14 languages.
 const CO_LANG_CHOICES: &[&str] = &[
-    "ar", "de", "en", "es", "fr", "hi", "it", "ja", "ko", "nl", "pt", "ru", "tr", "zh",
+    "auto", "ar", "de", "en", "es", "fr", "hi", "it", "ja", "ko", "nl", "pt", "ru", "tr", "zh",
 ];
 
 const MODE_CHOICES: &[&str] = &["local", "remote", "cli"];
@@ -382,18 +308,11 @@ const LANG_CHOICES: &[&str] = &[
 const DEEPGRAM_LANG_CHOICES: &[&str] = &[
     "en", "auto", "multi", "es", "fr", "de", "it", "pt", "nl", "hi", "ja", "ru",
 ];
-const SV_LANG_CHOICES: &[&str] = &["auto", "zh", "en", "ja", "ko", "yue"];
 const XAI_LANG_CHOICES: &[&str] = &[
     "auto", "en", "es", "fr", "de", "it", "pt", "nl", "pl", "ru", "ja", "ko", "zh", "ar", "hi",
 ];
 /// `default` leaves `rewrite_mode` unset, so AssemblyAI's own default runs.
 const AAI_REWRITE_CHOICES: &[&str] = &["default", "smart", "fast"];
-const PARAKEET_MODEL_TYPES: &[Option<&str>] = &[None, Some("tdt"), Some("ctc")];
-/// Inference device OpenVINO GenAI tries first; falls back to CPU if the
-/// requested device fails to initialize (see `OpenVinoTranscriber::new`).
-/// AUTO is a real OpenVINO device value too (see `installation_guidance`'s
-/// own AUTO arm) — included here so it's reachable from the picker.
-const OV_DEVICE_CHOICES: &[&str] = &["NPU", "GPU", "CPU", "AUTO"];
 const GGUF_BACKEND_CHOICES: &[&str] = &[
     "auto",
     "cpu",
@@ -405,7 +324,7 @@ const GGUF_BACKEND_CHOICES: &[&str] = &[
 ];
 
 fn rows_for_engine_with_mode(engine: &str, whisper_mode: &str) -> Vec<FieldId> {
-    let mut rows = vec![FieldId::Engine];
+    let mut rows = vec![FieldId::Engine, FieldId::RecommendLanguage];
     match engine {
         "whisper" => {
             rows.extend_from_slice(&[
@@ -431,41 +350,13 @@ fn rows_for_engine_with_mode(engine: &str, whisper_mode: &str) -> Vec<FieldId> {
         }
         "parakeet" => rows.extend_from_slice(&[
             FieldId::PkModel,
-            FieldId::PkModelType,
             FieldId::PkThreads,
             FieldId::PkOnDemandLoading,
-        ]),
-        "moonshine" => rows.extend_from_slice(&[
-            FieldId::MnModel,
-            FieldId::MnQuantized,
-            FieldId::MnThreads,
-            FieldId::MnOnDemandLoading,
-        ]),
-        "sensevoice" => rows.extend_from_slice(&[
-            FieldId::SvModel,
-            FieldId::SvLanguage,
-            FieldId::SvUseItn,
-            FieldId::SvThreads,
-            FieldId::SvOnDemandLoading,
-        ]),
-        "paraformer" => rows.extend_from_slice(&[
-            FieldId::PfModel,
-            FieldId::PfThreads,
-            FieldId::PfOnDemandLoading,
-        ]),
-        "dolphin" => rows.extend_from_slice(&[
-            FieldId::DolModel,
-            FieldId::DolThreads,
-            FieldId::DolOnDemandLoading,
-        ]),
-        "omnilingual" => rows.extend_from_slice(&[
-            FieldId::OmModel,
-            FieldId::OmThreads,
-            FieldId::OmOnDemandLoading,
         ]),
         "cohere" => rows.extend_from_slice(&[
             FieldId::CoModel,
             FieldId::CoLanguage,
+            FieldId::CoTranscriptMode,
             FieldId::CoThreads,
             FieldId::CoOnDemandLoading,
         ]),
@@ -477,13 +368,6 @@ fn rows_for_engine_with_mode(engine: &str, whisper_mode: &str) -> Vec<FieldId> {
             FieldId::GgThreads,
             FieldId::GgOnDemandLoading,
             FieldId::GgStreaming,
-        ]),
-        "openvino" => rows.extend_from_slice(&[
-            FieldId::OvModel,
-            FieldId::OvDevice,
-            FieldId::OvLanguage,
-            FieldId::OvThreads,
-            FieldId::OvOnDemandLoading,
         ]),
         "deepgram" => rows.extend_from_slice(&[
             FieldId::DgModel,
@@ -523,6 +407,8 @@ fn rows_for_engine_with_mode(engine: &str, whisper_mode: &str) -> Vec<FieldId> {
             FieldId::ElVadSilence,
             FieldId::ElCredential,
         ]),
+        // Retired 1.x ONNX engines (moonshine..omnilingual) and deferred OpenVINO
+        // show only Engine + RecommendLanguage with a clear migration banner.
         _ => {}
     }
     rows
@@ -602,65 +488,11 @@ impl EngineState {
             pk_model: ed
                 .get_string("parakeet", "model")
                 .unwrap_or_else(|| default_model("parakeet").to_string()),
-            pk_model_type: ed.get_string("parakeet", "model_type"),
             pk_threads: ed.get_int("parakeet", "threads"),
             pk_on_demand_loading: ed
                 .get_bool("parakeet", "on_demand_loading")
                 .unwrap_or(false),
             pk_section_existed: ed.get_string("parakeet", "model").is_some(),
-
-            // Moonshine
-            mn_model: ed
-                .get_string("moonshine", "model")
-                .unwrap_or_else(|| default_model("moonshine").to_string()),
-            mn_quantized: ed.get_bool("moonshine", "quantized").unwrap_or(true),
-            mn_threads: ed.get_int("moonshine", "threads"),
-            mn_on_demand_loading: ed
-                .get_bool("moonshine", "on_demand_loading")
-                .unwrap_or(false),
-            mn_section_existed: ed.get_string("moonshine", "model").is_some(),
-
-            // SenseVoice
-            sv_model: ed
-                .get_string("sensevoice", "model")
-                .unwrap_or_else(|| default_model("sensevoice").to_string()),
-            sv_language: ed
-                .get_string("sensevoice", "language")
-                .unwrap_or_else(|| "Automatic".to_string()),
-            sv_use_itn: ed.get_bool("sensevoice", "use_itn").unwrap_or(true),
-            sv_threads: ed.get_int("sensevoice", "threads"),
-            sv_on_demand_loading: ed
-                .get_bool("sensevoice", "on_demand_loading")
-                .unwrap_or(false),
-            sv_section_existed: ed.get_string("sensevoice", "model").is_some(),
-
-            // Paraformer
-            pf_model: ed
-                .get_string("paraformer", "model")
-                .unwrap_or_else(|| default_model("paraformer").to_string()),
-            pf_threads: ed.get_int("paraformer", "threads"),
-            pf_on_demand_loading: ed
-                .get_bool("paraformer", "on_demand_loading")
-                .unwrap_or(false),
-            pf_section_existed: ed.get_string("paraformer", "model").is_some(),
-
-            // Dolphin
-            dol_model: ed
-                .get_string("dolphin", "model")
-                .unwrap_or_else(|| default_model("dolphin").to_string()),
-            dol_threads: ed.get_int("dolphin", "threads"),
-            dol_on_demand_loading: ed.get_bool("dolphin", "on_demand_loading").unwrap_or(false),
-            dol_section_existed: ed.get_string("dolphin", "model").is_some(),
-
-            // Omnilingual
-            om_model: ed
-                .get_string("omnilingual", "model")
-                .unwrap_or_else(|| default_model("omnilingual").to_string()),
-            om_threads: ed.get_int("omnilingual", "threads"),
-            om_on_demand_loading: ed
-                .get_bool("omnilingual", "on_demand_loading")
-                .unwrap_or(false),
-            om_section_existed: ed.get_string("omnilingual", "model").is_some(),
 
             // Cohere
             co_model: ed
@@ -669,6 +501,9 @@ impl EngineState {
             co_language: ed
                 .get_string("cohere", "language")
                 .unwrap_or_else(|| "en".to_string()),
+            co_transcript_mode: ed
+                .get_string("cohere", "transcript_mode")
+                .unwrap_or_else(|| "verbatim".to_string()),
             co_threads: ed.get_int("cohere", "threads"),
             co_on_demand_loading: ed.get_bool("cohere", "on_demand_loading").unwrap_or(false),
             co_section_existed: ed.get_string("cohere", "model").is_some(),
@@ -686,22 +521,6 @@ impl EngineState {
             gg_on_demand_loading: ed.get_bool("gguf", "on_demand_loading").unwrap_or(false),
             gg_streaming: ed.get_bool("gguf", "streaming").unwrap_or(false),
             gg_section_existed: ed.get_string("gguf", "model").is_some(),
-
-            // OpenVINO
-            ov_model: ed
-                .get_string("openvino", "model")
-                .unwrap_or_else(|| default_model("openvino").to_string()),
-            ov_device: ed
-                .get_string("openvino", "device")
-                .unwrap_or_else(|| "NPU".to_string()),
-            ov_language: ed
-                .get_string("openvino", "language")
-                .unwrap_or_else(|| "en".to_string()),
-            ov_threads: ed.get_int("openvino", "threads"),
-            ov_on_demand_loading: ed
-                .get_bool("openvino", "on_demand_loading")
-                .unwrap_or(false),
-            ov_section_existed: ed.get_string("openvino", "model").is_some(),
 
             // Deepgram
             dg_model: ed.get_string("deepgram", "model").unwrap_or(dg.model),
@@ -800,14 +619,16 @@ impl EngineState {
             ),
             el_section_existed: ed.raw_table("elevenlabs").is_some(),
         };
+        let rec_lang_idx = initial_rec_lang_idx(&engine, &fields);
         let mut state = Self {
             engine,
             fields,
             cursor: 0,
             feedback: None,
             dirty_since_load: false,
-            pending_variant_switch: None,
             binary_switch_blocked: None,
+            rec_lang_idx,
+            rec_probe: None,
             editing: None,
             upgrade_offers: Vec::new(),
             pending_offers: None,
@@ -816,18 +637,27 @@ impl EngineState {
         state
     }
 
-    /// Required binary family for an engine name. Whisper needs a Whisper
-    /// binary; everything ONNX-based needs an ONNX binary.
-    fn required_family(engine: &str) -> EngineFamily {
-        if engine == "whisper" {
-            EngineFamily::Whisper
-        } else {
-            EngineFamily::Onnx
+    fn ensure_probe(&mut self) -> HardwareProbe {
+        if let Some(p) = &self.rec_probe {
+            return p.clone();
         }
+        let probe = if cfg!(test) {
+            HardwareProbe::synthetic_fast_cpu(16_384)
+        } else {
+            HardwareProbe::detect()
+        };
+        self.rec_probe = Some(probe.clone());
+        probe
     }
 
-    /// Recompute pending_variant_switch / binary_switch_blocked based on the
-    /// current engine selection. Called whenever the engine field changes.
+    fn probe_ref(&self) -> HardwareProbe {
+        self.rec_probe
+            .clone()
+            .unwrap_or_else(|| HardwareProbe::synthetic_fast_cpu(16_384))
+    }
+
+    /// Recompute runtime compatibility / migration notices based on the current
+    /// engine and model selection. Called whenever engine or model changes.
     fn refresh_binary_match(&mut self) {
         let mut inv = binary::inventory();
         inv.compiled_features = super::app::runnable_features(&inv);
@@ -835,11 +665,9 @@ impl EngineState {
     }
 
     pub(super) fn refresh_binary_match_with_inventory(&mut self, inv: &binary::Inventory) {
-        self.pending_variant_switch = None;
         self.binary_switch_blocked = None;
 
-        // Cloud engines are compiled into every binary and do not require a
-        // local model family or variant switch.
+        // Cloud engines are compiled into every binary and require no local model.
         if matches!(
             self.engine.as_str(),
             "deepgram" | "xai" | "assemblyai" | "elevenlabs" | "soniox"
@@ -847,16 +675,30 @@ impl EngineState {
             return;
         }
 
-        // A GGUF client can run in the Vulkan/Whisper binary. Engine family
-        // alone is not enough: explicit ONNX models still need ONNX binaries.
-        // Builds compile the GGUF client for every engine together, so
-        // `gguf` plus the engine means its GGUF models run.
+        if crate::model_catalog::is_retired_onnx_engine(&self.engine) {
+            self.binary_switch_blocked = Some(format!(
+                "{} (1.x ONNX) was removed in Voxtype 2.0. Press ←→ to switch to a 2.0 engine, \
+                 use Recommend for language, or run `voxtype setup migrate`.",
+                display_engine(&self.engine)
+            ));
+            return;
+        }
+
+        if self.engine == "openvino" {
+            self.binary_switch_blocked = Some(
+                "OpenVINO is deferred past Voxtype 2.0. Press ←→ to switch to Whisper or GGUF, \
+                 or run `voxtype setup migrate`."
+                    .to_string(),
+            );
+            return;
+        }
+
         let has = |feature: &str| inv.compiled_features.contains(&feature);
         let gguf_supported = match self.engine.as_str() {
-            "cohere" if self.fields.co_model.to_ascii_lowercase().ends_with(".gguf") => {
+            "cohere" if crate::model_selection::is_gguf(&self.fields.co_model) => {
                 Some(has("gguf") && has("cohere"))
             }
-            "parakeet" if self.fields.pk_model.to_ascii_lowercase().ends_with(".gguf") => {
+            "parakeet" if crate::model_selection::is_gguf(&self.fields.pk_model) => {
                 Some(has("gguf") && has("parakeet"))
             }
             "gguf" => Some(has("gguf")),
@@ -864,101 +706,18 @@ impl EngineState {
         };
         if let Some(supported) = gguf_supported {
             if !supported {
-                self.binary_switch_blocked = Some(
-                    "This build can't run GGUF models. Install a GGUF-capable voxtype \
-                     with its voxtype-gguf-worker."
-                        .to_string(),
-                );
+                self.binary_switch_blocked =
+                    Some("This build does not include the native GGUF runtime.".to_string());
             }
             return;
         }
 
-        // OpenVINO isn't part of the prebuilt binary distribution: no
-        // Whisper or ONNX variant links against openvino-genai (it's an
-        // entirely separate Intel runtime, not an ONNX execution provider),
-        // so there's no variant to switch to. It's purely a source-build
-        // Cargo feature; just check whether the running binary has it.
-        if self.engine == "openvino" {
-            if !inv.compiled_features.contains(&"openvino") {
-                self.binary_switch_blocked = Some(
-                    "No prebuilt voxtype includes OpenVINO. Build it from source: \
-                     cargo build --release --features openvino"
-                        .to_string(),
-                );
-            }
-            return;
-        }
-
-        if inv.install_kind == InstallKind::Source {
-            // Source builds can't be hot-swapped; whether the running binary
-            // supports the chosen engine depends on its compiled features.
-            // Best we can do is flag it.
-            let supported = match self.engine.as_str() {
-                "whisper" => true,
-                "parakeet" => inv.compiled_features.contains(&"parakeet"),
-                _ => inv.compiled_features.contains(&self.engine.as_str()),
-            };
-            if !supported {
-                self.binary_switch_blocked = Some(
-                    if crate::setup::install_hint::is_nix_store_path(&inv.binary_path) {
-                        "Nix install: set programs.voxtype.package to the voxtype \
-                         flake's onnx package (or onnx-cuda, onnx-migraphx) for this engine."
-                            .to_string()
-                    } else {
-                        format!(
-                            "This voxtype was built without {}. Rebuild it with: \
-                             cargo build --release --features {}",
-                            display_engine(&self.engine),
-                            self.engine
-                        )
-                    },
-                );
-            }
-            return;
-        }
-
-        let needed = Self::required_family(&self.engine);
-        let current_family = inv.active_variant.map(|v| v.family());
-        if current_family == Some(needed) {
-            return; // already matches
-        }
-
-        // Pick the recommended variant for the needed family on this hardware.
-        // No ONNX pick means no ONNX build runs on this CPU; the fallback
-        // below then finds nothing and blocks the switch.
-        let target = if needed == EngineFamily::Whisper {
-            Some(inv.recommendation.whisper)
-        } else {
-            inv.recommendation.onnx
-        };
-
-        // Confirm the recommended variant is actually installed and runnable.
-        let runnable = target.filter(|&target| {
-            inv.variants
-                .iter()
-                .find(|s| s.variant == target)
-                .map(|s| s.installed && s.runs_on_this_cpu && s.gpu_available)
-                .unwrap_or(false)
-        });
-
-        if let Some(target) = runnable {
-            self.pending_variant_switch = Some(target);
-        } else {
-            // Fall back to any installed variant of the right family that
-            // runs on this hardware.
-            let fallback = inv.variants.iter().find(|s| {
-                s.variant.family() == needed && s.installed && s.runs_on_this_cpu && s.gpu_available
-            });
-            match fallback {
-                Some(s) => self.pending_variant_switch = Some(s.variant),
-                None => {
-                    self.binary_switch_blocked = Some(format!(
-                        "No installed voxtype build can run {} on this machine. \
-                         See the Build page.",
-                        display_engine(&self.engine)
-                    ));
-                }
-            }
+        if matches!(self.engine.as_str(), "parakeet" | "cohere") {
+            self.binary_switch_blocked = Some(format!(
+                "{} ONNX models were removed in Voxtype 2.0. Cycle Model to a .gguf model, \
+                 or run `voxtype setup migrate`.",
+                display_engine(&self.engine)
+            ));
         }
     }
 
@@ -1058,15 +817,9 @@ impl EngineState {
         }
 
         // Parakeet — only touch the table if it already existed or the user
-        // is making it the active engine. Now that the user can edit model
-        // here directly, the model field is always written when we touch the
-        // table.
+        // is making it the active engine.
         if self.engine == "parakeet" || f.pk_section_existed {
             ed.set_string("parakeet", "model", &f.pk_model);
-            match &f.pk_model_type {
-                Some(m) => ed.set_string("parakeet", "model_type", m),
-                None => ed.unset("parakeet", "model_type"),
-            }
             match f.pk_threads {
                 Some(n) => ed.set_int("parakeet", "threads", n),
                 None => ed.unset("parakeet", "threads"),
@@ -1074,63 +827,15 @@ impl EngineState {
             ed.set_bool("parakeet", "on_demand_loading", f.pk_on_demand_loading);
         }
 
-        // Moonshine
-        if self.engine == "moonshine" || f.mn_section_existed {
-            ed.set_string("moonshine", "model", &f.mn_model);
-            ed.set_bool("moonshine", "quantized", f.mn_quantized);
-            match f.mn_threads {
-                Some(n) => ed.set_int("moonshine", "threads", n),
-                None => ed.unset("moonshine", "threads"),
-            }
-            ed.set_bool("moonshine", "on_demand_loading", f.mn_on_demand_loading);
-        }
-
-        // SenseVoice
-        if self.engine == "sensevoice" || f.sv_section_existed {
-            ed.set_string("sensevoice", "model", &f.sv_model);
-            ed.set_string("sensevoice", "language", &f.sv_language);
-            ed.set_bool("sensevoice", "use_itn", f.sv_use_itn);
-            match f.sv_threads {
-                Some(n) => ed.set_int("sensevoice", "threads", n),
-                None => ed.unset("sensevoice", "threads"),
-            }
-            ed.set_bool("sensevoice", "on_demand_loading", f.sv_on_demand_loading);
-        }
-
-        // Paraformer
-        if self.engine == "paraformer" || f.pf_section_existed {
-            ed.set_string("paraformer", "model", &f.pf_model);
-            match f.pf_threads {
-                Some(n) => ed.set_int("paraformer", "threads", n),
-                None => ed.unset("paraformer", "threads"),
-            }
-            ed.set_bool("paraformer", "on_demand_loading", f.pf_on_demand_loading);
-        }
-
-        // Dolphin
-        if self.engine == "dolphin" || f.dol_section_existed {
-            ed.set_string("dolphin", "model", &f.dol_model);
-            match f.dol_threads {
-                Some(n) => ed.set_int("dolphin", "threads", n),
-                None => ed.unset("dolphin", "threads"),
-            }
-            ed.set_bool("dolphin", "on_demand_loading", f.dol_on_demand_loading);
-        }
-
-        // Omnilingual
-        if self.engine == "omnilingual" || f.om_section_existed {
-            ed.set_string("omnilingual", "model", &f.om_model);
-            match f.om_threads {
-                Some(n) => ed.set_int("omnilingual", "threads", n),
-                None => ed.unset("omnilingual", "threads"),
-            }
-            ed.set_bool("omnilingual", "on_demand_loading", f.om_on_demand_loading);
-        }
-
         // Cohere
         if self.engine == "cohere" || f.co_section_existed {
             ed.set_string("cohere", "model", &f.co_model);
             ed.set_string("cohere", "language", &f.co_language);
+            if f.co_transcript_mode != "verbatim"
+                || ed.get_string("cohere", "transcript_mode").is_some()
+            {
+                ed.set_string("cohere", "transcript_mode", &f.co_transcript_mode);
+            }
             match f.co_threads {
                 Some(n) => ed.set_int("cohere", "threads", n),
                 None => ed.unset("cohere", "threads"),
@@ -1150,18 +855,6 @@ impl EngineState {
             }
             ed.set_bool("gguf", "on_demand_loading", f.gg_on_demand_loading);
             ed.set_bool("gguf", "streaming", f.gg_streaming);
-        }
-
-        // OpenVINO
-        if self.engine == "openvino" || f.ov_section_existed {
-            ed.set_string("openvino", "model", &f.ov_model);
-            ed.set_string("openvino", "device", &f.ov_device);
-            ed.set_string("openvino", "language", &f.ov_language);
-            match f.ov_threads {
-                Some(n) => ed.set_int("openvino", "threads", n),
-                None => ed.unset("openvino", "threads"),
-            }
-            ed.set_bool("openvino", "on_demand_loading", f.ov_on_demand_loading);
         }
 
         // Deepgram. Never rewrite api_key_file: the TUI reports where the
@@ -1240,21 +933,14 @@ impl EngineState {
         match ed.save() {
             Ok(()) => {
                 self.dirty_since_load = false;
-                let pending_switch = self.pending_variant_switch.take();
                 let active_model = active_model_for_engine(&self.engine, &self.fields);
                 let download_needed = active_model
                     .as_deref()
                     .map(|m| !model_present_on_disk(&self.engine, m))
                     .unwrap_or(false);
 
-                let next_action = match (pending_switch, download_needed, active_model.clone()) {
-                    (Some(v), true, Some(model)) => Action::SwitchVariantAndDownload {
-                        variant: v,
-                        engine: self.engine.clone(),
-                        model,
-                    },
-                    (Some(v), false, _) => Action::SwitchVariant(v),
-                    (None, true, Some(model)) => Action::DownloadModel {
+                let next_action = match (download_needed, active_model.clone()) {
+                    (true, Some(model)) => Action::DownloadModel {
                         engine: self.engine.clone(),
                         model,
                     },
@@ -1264,15 +950,6 @@ impl EngineState {
                 self.feedback = Some(Feedback {
                     level: FeedbackLevel::Ok,
                     message: match &next_action {
-                        Action::SwitchVariantAndDownload { variant, model, .. } => format!(
-                            "Saved. Switching to {} (sudo) and downloading `{}`…",
-                            variant.display(),
-                            model
-                        ),
-                        Action::SwitchVariant(v) => format!(
-                            "Saved. Switching binary to {} (will prompt for sudo)…",
-                            v.display()
-                        ),
                         Action::DownloadModel { model, .. } => {
                             format!("Saved. Downloading model `{}`…", model)
                         }
@@ -1339,15 +1016,9 @@ impl EngineState {
     }
 
     /// Visible rows for the current engine. Whisper has extra rows when
-    /// running in remote mode, and Parakeet drops its decoder type for a GGUF
-    /// model (the schema's `onnx_model_only`): the file carries its own
-    /// architecture and the setting is ignored there.
+    /// running in remote mode.
     fn rows(&self) -> Vec<FieldId> {
-        let mut rows = rows_for_engine_with_mode(&self.engine, &self.fields.w_mode);
-        if crate::model_selection::is_gguf(&self.fields.pk_model) {
-            rows.retain(|field| *field != FieldId::PkModelType);
-        }
-        rows
+        rows_for_engine_with_mode(&self.engine, &self.fields.w_mode)
     }
 
     fn current_field(&self) -> FieldId {
@@ -1520,6 +1191,14 @@ impl EngineState {
                 self.cursor = self.cursor.min(max);
                 self.refresh_binary_match();
             }
+            FieldId::RecommendLanguage => {
+                let len = advertised_languages().len() as i32;
+                if len > 0 {
+                    self.rec_lang_idx = (self.rec_lang_idx as i32 + delta).rem_euclid(len) as usize;
+                }
+                self.ensure_probe();
+                return;
+            }
             FieldId::WModel => f.w_model = cycle_model("whisper", &f.w_model, delta),
             FieldId::WMode => {
                 let cli =
@@ -1554,42 +1233,8 @@ impl EngineState {
                 f.pk_model = cycle_model("parakeet", &f.pk_model, delta);
                 self.refresh_binary_match();
             }
-            FieldId::PkModelType => {
-                let idx = PARAKEET_MODEL_TYPES
-                    .iter()
-                    .position(|c| c.as_deref() == f.pk_model_type.as_deref())
-                    .map(|i| i as i32)
-                    .unwrap_or(0);
-                let n = (idx + delta).rem_euclid(PARAKEET_MODEL_TYPES.len() as i32);
-                f.pk_model_type = PARAKEET_MODEL_TYPES[n as usize].map(|s| s.to_string());
-            }
             FieldId::PkThreads => f.pk_threads = cycle_threads(f.pk_threads, delta),
             FieldId::PkOnDemandLoading => f.pk_on_demand_loading = !f.pk_on_demand_loading,
-
-            FieldId::MnModel => f.mn_model = cycle_model("moonshine", &f.mn_model, delta),
-            FieldId::MnQuantized => f.mn_quantized = !f.mn_quantized,
-            FieldId::MnThreads => f.mn_threads = cycle_threads(f.mn_threads, delta),
-            FieldId::MnOnDemandLoading => f.mn_on_demand_loading = !f.mn_on_demand_loading,
-
-            FieldId::SvModel => f.sv_model = cycle_model("sensevoice", &f.sv_model, delta),
-            FieldId::SvLanguage => {
-                f.sv_language = cycle_str(SV_LANG_CHOICES, &f.sv_language, delta)
-            }
-            FieldId::SvUseItn => f.sv_use_itn = !f.sv_use_itn,
-            FieldId::SvThreads => f.sv_threads = cycle_threads(f.sv_threads, delta),
-            FieldId::SvOnDemandLoading => f.sv_on_demand_loading = !f.sv_on_demand_loading,
-
-            FieldId::PfModel => f.pf_model = cycle_model("paraformer", &f.pf_model, delta),
-            FieldId::PfThreads => f.pf_threads = cycle_threads(f.pf_threads, delta),
-            FieldId::PfOnDemandLoading => f.pf_on_demand_loading = !f.pf_on_demand_loading,
-
-            FieldId::DolModel => f.dol_model = cycle_model("dolphin", &f.dol_model, delta),
-            FieldId::DolThreads => f.dol_threads = cycle_threads(f.dol_threads, delta),
-            FieldId::DolOnDemandLoading => f.dol_on_demand_loading = !f.dol_on_demand_loading,
-
-            FieldId::OmModel => f.om_model = cycle_model("omnilingual", &f.om_model, delta),
-            FieldId::OmThreads => f.om_threads = cycle_threads(f.om_threads, delta),
-            FieldId::OmOnDemandLoading => f.om_on_demand_loading = !f.om_on_demand_loading,
 
             FieldId::CoModel => {
                 f.co_model = cycle_model("cohere", &f.co_model, delta);
@@ -1597,6 +1242,13 @@ impl EngineState {
             }
             FieldId::CoLanguage => {
                 f.co_language = cycle_str(CO_LANG_CHOICES, &f.co_language, delta)
+            }
+            FieldId::CoTranscriptMode => {
+                f.co_transcript_mode = cycle_str(
+                    crate::config::COHERE_TRANSCRIPT_MODES,
+                    &f.co_transcript_mode,
+                    delta,
+                )
             }
             FieldId::CoThreads => f.co_threads = cycle_threads(f.co_threads, delta),
             FieldId::CoOnDemandLoading => f.co_on_demand_loading = !f.co_on_demand_loading,
@@ -1619,12 +1271,6 @@ impl EngineState {
             FieldId::GgThreads => f.gg_threads = cycle_threads(f.gg_threads, delta),
             FieldId::GgOnDemandLoading => f.gg_on_demand_loading = !f.gg_on_demand_loading,
             FieldId::GgStreaming => f.gg_streaming = !f.gg_streaming,
-
-            FieldId::OvModel => f.ov_model = cycle_model("openvino", &f.ov_model, delta),
-            FieldId::OvDevice => f.ov_device = cycle_str(OV_DEVICE_CHOICES, &f.ov_device, delta),
-            FieldId::OvLanguage => f.ov_language = cycle_str(LANG_CHOICES, &f.ov_language, delta),
-            FieldId::OvThreads => f.ov_threads = cycle_threads(f.ov_threads, delta),
-            FieldId::OvOnDemandLoading => f.ov_on_demand_loading = !f.ov_on_demand_loading,
 
             FieldId::DgModel | FieldId::DgEndpoint => {
                 self.start_edit_if_text_field();
@@ -1709,91 +1355,33 @@ fn active_model_for_engine(engine: &str, f: &AllFields) -> Option<String> {
         "whisper" => Some(f.w_model.clone()),
         "deepgram" | "xai" | "assemblyai" | "elevenlabs" | "soniox" => None,
         "parakeet" => Some(f.pk_model.clone()),
-        "moonshine" => Some(f.mn_model.clone()),
-        "sensevoice" => Some(f.sv_model.clone()),
-        "paraformer" => Some(f.pf_model.clone()),
-        "dolphin" => Some(f.dol_model.clone()),
-        "omnilingual" => Some(f.om_model.clone()),
         "cohere" => Some(f.co_model.clone()),
         "gguf" => Some(f.gg_model.clone()),
-        "openvino" => Some(f.ov_model.clone()),
         _ => None,
     }
 }
 
-/// Engines (by name) the user can land on in the Engine cycle. Engines whose
-/// binary is not installed are excluded so users can't pick one and then have
-/// the daemon refuse to start.
+/// Active 2.0 engines the user can pick in the Engine selector.
 ///
-/// We always check /usr/lib/voxtype/ first via `installed_engines(&inv)`,
-/// regardless of whether the running TUI is a package binary or a source
-/// build — the daemon runs whatever /usr/bin/voxtype resolves to, not
-/// necessarily the same binary as the TUI. A developer running a source-built
-/// `voxtype configure` on a host that also has the AUR package installed
-/// should still see every engine the package binaries support.
-///
-/// The compiled-features fallback only kicks in for pure source builds with
-/// no package binaries installed alongside (CI machines, fresh dev VMs);
-/// there, the daemon would have to run the same source binary, so Cargo
-/// features are the right gate.
+/// Retired 1.x ONNX engines (`moonshine..omnilingual`) and deferred
+/// `openvino` are intentionally excluded from new selection, while still
+/// displaying a migration banner if an existing config references one.
 fn installed_engine_choices() -> std::collections::HashSet<&'static str> {
     let mut out = std::collections::HashSet::new();
-
-    // Look at /usr/lib/voxtype/ first. enumerate_installed walks the dir
-    // directly, independent of install_kind, so a source build running
-    // alongside an AUR install still discovers package binaries.
-    for variant in binary::enumerate_installed() {
-        for engine in [
-            "whisper",
-            "parakeet",
-            "moonshine",
-            "sensevoice",
-            "paraformer",
-            "dolphin",
-            "omnilingual",
-            "cohere",
-            "gguf",
-            "openvino",
-        ] {
-            if variant.supports_engine(engine) {
-                out.insert(engine);
-            }
+    for engine in [
+        "whisper",
+        "parakeet",
+        "cohere",
+        "gguf",
+        "deepgram",
+        "xai",
+        "assemblyai",
+        "elevenlabs",
+    ] {
+        if super::app::engine_runs(engine) {
+            out.insert(engine);
         }
     }
-
-    // Also include engines the running binary itself was compiled with —
-    // covers pure source builds with no /usr/lib/voxtype/. The
-    // no-features cargo default still ships the Whisper engine, so
-    // Whisper is always present, and Deepgram is a cloud client built
-    // into every binary.
-    let inv = binary::inventory();
-    out.insert("whisper");
-    out.insert("deepgram");
-    out.insert("xai");
-    out.insert("assemblyai");
-    out.insert("elevenlabs");
-    for f in &inv.compiled_features {
-        for engine in [
-            "parakeet",
-            "moonshine",
-            "sensevoice",
-            "paraformer",
-            "dolphin",
-            "omnilingual",
-            "cohere",
-            "gguf",
-            // OpenVINO isn't checked against `variant.supports_engine()`
-            // above — it has no prebuilt binary variant at all (Intel-only
-            // runtime, unrelated to the Whisper/ONNX distribution). Source
-            // builds with the feature compiled in are the only way it runs.
-            "openvino",
-        ] {
-            if *f == engine {
-                out.insert(engine);
-            }
-        }
-    }
-
     out
 }
 
@@ -1914,8 +1502,15 @@ pub fn rows(state: &EngineState) -> Vec<FormRowSpec> {
         .iter()
         .enumerate()
         .map(|(i, fid)| {
-            let row =
-                FormRowSpec::setting(i == state.cursor, field_key(*fid), field_value(state, *fid));
+            let focused = i == state.cursor;
+            if *fid == FieldId::RecommendLanguage {
+                return FormRowSpec::action(
+                    focused,
+                    "Recommend for language",
+                    field_value(state, *fid),
+                );
+            }
+            let row = FormRowSpec::setting(focused, field_key(*fid), field_value(state, *fid));
             match fid {
                 FieldId::WMode => {
                     // CLI is listed only once whisper-cli is installed, or
@@ -1930,12 +1525,11 @@ pub fn rows(state: &EngineState) -> Vec<FormRowSpec> {
                         .collect();
                     row.choices(&names)
                 }
+                FieldId::CoTranscriptMode => row.choices(crate::config::COHERE_TRANSCRIPT_MODES),
                 FieldId::DgCredential
                 | FieldId::XaiCredential
                 | FieldId::AaiCredential
                 | FieldId::ElCredential => FormRowSpec::new(row.focused, "Credentials", row.value),
-                FieldId::PkModelType => row.choices(&["Automatic", "TDT", "CTC"]),
-                FieldId::OvDevice => row.choices(OV_DEVICE_CHOICES),
                 _ => row,
             }
         })
@@ -1944,17 +1538,18 @@ pub fn rows(state: &EngineState) -> Vec<FormRowSpec> {
 
 /// Put the cursor on the row for config key `key`, for Basics.
 pub fn focus_key(state: &mut EngineState, key: &str) {
-    if let Some(i) = state.rows().iter().position(|f| field_key(*f) == key) {
+    if let Some(i) = state
+        .rows()
+        .iter()
+        .position(|f| *f != FieldId::RecommendLanguage && field_key(*f) == key)
+    {
         state.cursor = i;
     }
 }
 
 /// The config key of the configured engine's model row, which Basics shows.
 pub fn model_key(state: &EngineState) -> Option<&'static str> {
-    match state.engine.as_str() {
-        "openvino" => Some(field_key(FieldId::OvModel)),
-        engine => model_field_for_engine(engine).map(field_key),
-    }
+    model_field_for_engine(&state.engine).map(field_key)
 }
 
 pub fn render(f: &mut Frame, area: Rect, app: &App) {
@@ -1974,30 +1569,20 @@ pub fn render(f: &mut Frame, area: Rect, app: &App) {
     common::render_form_with_guidance(f, area, app, feedback_pair, &rows(state), guidance(state));
 }
 
-/// Engines whose ONNX graphs MIGraphX 7.2 can't compile cleanly. On the
-/// AMD-targeted binary they fall back to CPU even though the GPU is
-/// registered for Parakeet. Surfaces a small `(CPU on AMD GPU)` tag in
-/// the picker. Cohere is on this list because the int8 community export
-/// uses MatMulNBits(bits=8) which MIGraphX 7.2 rejects; will move off
-/// once an int4 / FP16 export ships.
-const AMD_CPU_ONLY_ENGINES: &[&str] = &[
-    "moonshine",
-    "sensevoice",
-    "paraformer",
-    "dolphin",
-    "omnilingual",
-    "cohere",
-];
-
 fn engine_value_for_display(engine: &str) -> String {
-    let _ = AMD_CPU_ONLY_ENGINES;
-    display_engine(engine).to_string()
+    if crate::model_catalog::is_retired_onnx_engine(engine) {
+        format!("{} (1.x retired — migrate to 2.0)", display_engine(engine))
+    } else if engine == "openvino" {
+        "OpenVINO (deferred past 2.0)".to_string()
+    } else {
+        display_engine(engine).to_string()
+    }
 }
 
 /// The config key each engine row edits.
 fn field_key(fid: FieldId) -> &'static str {
     match fid {
-        FieldId::Engine => "engine",
+        FieldId::Engine | FieldId::RecommendLanguage => "engine",
         FieldId::WModel => "whisper.model",
         FieldId::WMode => "whisper.mode",
         FieldId::WLanguage => "whisper.language",
@@ -2013,29 +1598,11 @@ fn field_key(fid: FieldId) -> &'static str {
         FieldId::WRemoteApiKey => "whisper.remote_api_key",
         FieldId::WRemoteModel => "whisper.remote_model",
         FieldId::PkModel => "parakeet.model",
-        FieldId::PkModelType => "parakeet.model_type",
         FieldId::PkThreads => "parakeet.threads",
         FieldId::PkOnDemandLoading => "parakeet.on_demand_loading",
-        FieldId::MnModel => "moonshine.model",
-        FieldId::MnQuantized => "moonshine.quantized",
-        FieldId::MnThreads => "moonshine.threads",
-        FieldId::MnOnDemandLoading => "moonshine.on_demand_loading",
-        FieldId::SvModel => "sensevoice.model",
-        FieldId::SvLanguage => "sensevoice.language",
-        FieldId::SvUseItn => "sensevoice.use_itn",
-        FieldId::SvThreads => "sensevoice.threads",
-        FieldId::SvOnDemandLoading => "sensevoice.on_demand_loading",
-        FieldId::PfModel => "paraformer.model",
-        FieldId::PfThreads => "paraformer.threads",
-        FieldId::PfOnDemandLoading => "paraformer.on_demand_loading",
-        FieldId::DolModel => "dolphin.model",
-        FieldId::DolThreads => "dolphin.threads",
-        FieldId::DolOnDemandLoading => "dolphin.on_demand_loading",
-        FieldId::OmModel => "omnilingual.model",
-        FieldId::OmThreads => "omnilingual.threads",
-        FieldId::OmOnDemandLoading => "omnilingual.on_demand_loading",
         FieldId::CoModel => "cohere.model",
         FieldId::CoLanguage => "cohere.language",
+        FieldId::CoTranscriptMode => "cohere.transcript_mode",
         FieldId::CoThreads => "cohere.threads",
         FieldId::CoOnDemandLoading => "cohere.on_demand_loading",
         FieldId::GgModel => "gguf.model",
@@ -2045,11 +1612,6 @@ fn field_key(fid: FieldId) -> &'static str {
         FieldId::GgThreads => "gguf.threads",
         FieldId::GgOnDemandLoading => "gguf.on_demand_loading",
         FieldId::GgStreaming => "gguf.streaming",
-        FieldId::OvModel => "openvino.model",
-        FieldId::OvDevice => "openvino.device",
-        FieldId::OvLanguage => "openvino.language",
-        FieldId::OvThreads => "openvino.threads",
-        FieldId::OvOnDemandLoading => "openvino.on_demand_loading",
         FieldId::DgModel => "deepgram.model",
         FieldId::DgLanguage => "deepgram.language",
         FieldId::DgSmartFormat => "deepgram.smart_format",
@@ -2087,6 +1649,15 @@ fn field_value(state: &EngineState, fid: FieldId) -> String {
     let f = &state.fields;
     match fid {
         FieldId::Engine => engine_value_for_display(&state.engine),
+        FieldId::RecommendLanguage => {
+            let langs = advertised_languages();
+            let lang = langs
+                .get(state.rec_lang_idx)
+                .or_else(|| langs.first())
+                .map(|l| l.name)
+                .unwrap_or("Automatic");
+            format!("{lang} — Enter applies")
+        }
 
         FieldId::WModel => f.w_model.clone(),
         FieldId::WMode => capitalize_mode(&f.w_mode),
@@ -2142,66 +1713,16 @@ fn field_value(state: &EngineState, fid: FieldId) -> String {
                 .unwrap_or_else(|| format!("{id} (unknown)")),
         },
 
-        FieldId::PkModel => {
-            // Mark streaming-capable models in the picker so the user can tell
-            // at a glance which ones work with [parakeet] streaming = true.
-            // ParakeetUnified needs tokenizer.model to be present; only a
-            // subset of registered Parakeet models ship it. See model::is_streaming_compatible_parakeet
-            // and src/setup/model.rs's PARAKEET_MODELS for the source of truth.
-            f.pk_model.clone()
-        }
-        FieldId::PkModelType => match f.pk_model_type.as_deref() {
-            Some("tdt") => "TDT".to_string(),
-            Some("ctc") => "CTC".to_string(),
-            Some(other) => other.to_string(),
-            None => "Automatic".to_string(),
-        },
+        FieldId::PkModel => f.pk_model.clone(),
         FieldId::PkThreads => f
             .pk_threads
             .map(|n| n.to_string())
             .unwrap_or_else(|| "Automatic".to_string()),
         FieldId::PkOnDemandLoading => yesno(f.pk_on_demand_loading),
 
-        FieldId::MnModel => f.mn_model.clone(),
-        FieldId::MnQuantized => yesno(f.mn_quantized),
-        FieldId::MnThreads => f
-            .mn_threads
-            .map(|n| n.to_string())
-            .unwrap_or_else(|| "Automatic".to_string()),
-        FieldId::MnOnDemandLoading => yesno(f.mn_on_demand_loading),
-
-        FieldId::SvModel => f.sv_model.clone(),
-        FieldId::SvLanguage => language_name(&f.sv_language),
-        FieldId::SvUseItn => yesno(f.sv_use_itn),
-        FieldId::SvThreads => f
-            .sv_threads
-            .map(|n| n.to_string())
-            .unwrap_or_else(|| "Automatic".to_string()),
-        FieldId::SvOnDemandLoading => yesno(f.sv_on_demand_loading),
-
-        FieldId::PfModel => f.pf_model.clone(),
-        FieldId::PfThreads => f
-            .pf_threads
-            .map(|n| n.to_string())
-            .unwrap_or_else(|| "Automatic".to_string()),
-        FieldId::PfOnDemandLoading => yesno(f.pf_on_demand_loading),
-
-        FieldId::DolModel => f.dol_model.clone(),
-        FieldId::DolThreads => f
-            .dol_threads
-            .map(|n| n.to_string())
-            .unwrap_or_else(|| "Automatic".to_string()),
-        FieldId::DolOnDemandLoading => yesno(f.dol_on_demand_loading),
-
-        FieldId::OmModel => f.om_model.clone(),
-        FieldId::OmThreads => f
-            .om_threads
-            .map(|n| n.to_string())
-            .unwrap_or_else(|| "Automatic".to_string()),
-        FieldId::OmOnDemandLoading => yesno(f.om_on_demand_loading),
-
         FieldId::CoModel => f.co_model.clone(),
         FieldId::CoLanguage => language_name(&f.co_language),
+        FieldId::CoTranscriptMode => f.co_transcript_mode.clone(),
         FieldId::CoThreads => f
             .co_threads
             .map(|n| n.to_string())
@@ -2218,15 +1739,6 @@ fn field_value(state: &EngineState, fid: FieldId) -> String {
             .unwrap_or_else(|| "Automatic".to_string()),
         FieldId::GgOnDemandLoading => yesno(f.gg_on_demand_loading),
         FieldId::GgStreaming => yesno(f.gg_streaming),
-
-        FieldId::OvModel => f.ov_model.clone(),
-        FieldId::OvDevice => f.ov_device.clone(),
-        FieldId::OvLanguage => language_name(&f.ov_language),
-        FieldId::OvThreads => f
-            .ov_threads
-            .map(|n| n.to_string())
-            .unwrap_or_else(|| "Automatic".to_string()),
-        FieldId::OvOnDemandLoading => yesno(f.ov_on_demand_loading),
 
         FieldId::DgModel => match state.editing.as_ref() {
             Some(e) if e.field == FieldId::DgModel => e.input.caret_string(),
@@ -2310,42 +1822,32 @@ pub fn engine_summary(engine: &str) -> &'static str {
     match engine {
         "whisper" => "Whisper is the default: 99 languages and good accuracy everywhere.",
         "parakeet" => {
-            "Parakeet is fast and among the most accurate for English and 25 European languages."
+            "Parakeet is fast and among the most accurate for English and 25 European languages (GGUF)."
         }
-        "moonshine" => "Moonshine is small and quick, made for English dictation.",
-        "sensevoice" => "SenseVoice is strong on Chinese, Japanese, Korean, Cantonese and English.",
-        "paraformer" => "Paraformer is made for Chinese.",
-        "dolphin" => "Dolphin is tuned for dictation in Eastern languages.",
-        "omnilingual" => "Omnilingual covers more than 1,600 languages.",
-        "cohere" => "Cohere Transcribe is very accurate in 14 languages, and large (about 3 GB).",
-        "openvino" => "OpenVINO runs Whisper on Intel NPUs, GPUs and CPUs.",
-        "gguf" => "GGUF runs Parakeet and Cohere models from one .gguf file, on the CPU or a GPU.",
+        "cohere" => "Cohere Transcribe is very accurate in 14 languages (GGUF, supports clean/verbatim).",
+        "gguf" => "GGUF runs Parakeet, Cohere, Moonshine, SenseVoice, Qwen3-ASR and other .gguf models on CPU or Vulkan GPU.",
         "deepgram" => "Deepgram transcribes in the cloud, with streaming and batch modes.",
         "xai" => "xAI Grok transcribes the finished recording in the cloud.",
         "assemblyai" => "AssemblyAI transcribes and optionally cleans up dictation in the cloud.",
         "elevenlabs" => {
             "ElevenLabs Scribe transcribes in the cloud, with streaming and batch modes."
         }
+        "moonshine" | "sensevoice" | "paraformer" | "dolphin" | "omnilingual" => {
+            "This 1.x ONNX engine was removed in Voxtype 2.0. Migrate to its 2.0 GGUF equivalent."
+        }
+        "openvino" => {
+            "OpenVINO is deferred past Voxtype 2.0. Switch to Whisper or a 2.0 GGUF model."
+        }
         _ => "",
     }
 }
 
-/// What saving this engine will also do: switch build, or why it can't.
+/// What saving this engine needs or warns about (1.x migration notice or missing runtime).
 pub fn engine_switch_note(state: &EngineState) -> Option<(bool, String)> {
-    if let Some(target) = state.pending_variant_switch {
-        Some((
-            false,
-            format!(
-                "Saving also switches voxtype to the {} build. It asks for your password.",
-                super::build::variant_name(target)
-            ),
-        ))
-    } else {
-        state
-            .binary_switch_blocked
-            .clone()
-            .map(|reason| (true, reason))
-    }
+    state
+        .binary_switch_blocked
+        .clone()
+        .map(|reason| (true, reason))
 }
 
 fn engine_guidance(state: &EngineState) -> Vec<Line<'static>> {
@@ -2361,7 +1863,7 @@ fn engine_guidance(state: &EngineState) -> Vec<Line<'static>> {
         )));
     }
     lines.push(Line::from(Span::styled(
-        "←→ goes through the engines this install can run.",
+        "←→ picks an active 2.0 engine; use Recommend for language below to pick by language + hardware.",
         theme::muted(),
     )));
     lines
@@ -2476,15 +1978,160 @@ fn model_field_for_engine(engine: &str) -> Option<FieldId> {
     Some(match engine {
         "whisper" => FieldId::WModel,
         "parakeet" => FieldId::PkModel,
-        "moonshine" => FieldId::MnModel,
-        "sensevoice" => FieldId::SvModel,
-        "paraformer" => FieldId::PfModel,
-        "dolphin" => FieldId::DolModel,
-        "omnilingual" => FieldId::OmModel,
         "cohere" => FieldId::CoModel,
         "gguf" => FieldId::GgModel,
         _ => return None,
     })
+}
+
+fn initial_rec_lang_idx(engine: &str, f: &AllFields) -> usize {
+    let configured = match engine {
+        "whisper" => f.w_language.as_str(),
+        "cohere" => f.co_language.as_str(),
+        "gguf" => f.gg_language.as_str(),
+        "deepgram" => f.dg_language.as_str(),
+        "xai" => f.xai_language.as_str(),
+        "elevenlabs" => f.el_language.as_str(),
+        _ => "auto",
+    };
+    let norm = crate::recommend::normalize_language(Some(configured));
+    advertised_languages()
+        .iter()
+        .position(|l| l.code == norm)
+        .unwrap_or(0)
+}
+
+impl EngineState {
+    fn current_config_snapshot(&self) -> crate::config::Config {
+        let mut cfg = crate::config::Config::default();
+        if let Ok(parsed) = self.engine.parse::<TranscriptionEngine>() {
+            cfg.engine = parsed;
+        }
+        cfg.whisper.model = self.fields.w_model.clone();
+        cfg.whisper.language =
+            crate::config::LanguageConfig::Single(self.fields.w_language.clone());
+        cfg.parakeet = Some(crate::config::ParakeetConfig {
+            model: self.fields.pk_model.clone(),
+            threads: self.fields.pk_threads.map(|t| t as usize),
+            on_demand_loading: self.fields.pk_on_demand_loading,
+            ..Default::default()
+        });
+        cfg.cohere = Some(crate::config::CohereConfig {
+            model: self.fields.co_model.clone(),
+            language: self.fields.co_language.clone(),
+            transcript_mode: self.fields.co_transcript_mode.clone(),
+            threads: self.fields.co_threads.map(|t| t as usize),
+            on_demand_loading: self.fields.co_on_demand_loading,
+            ..Default::default()
+        });
+        cfg.gguf = Some(crate::config::GgufConfig {
+            model: self.fields.gg_model.clone(),
+            architecture: self.fields.gg_architecture.clone(),
+            language: self.fields.gg_language.clone(),
+            gguf_backend: self.fields.gg_backend.clone(),
+            threads: self.fields.gg_threads.map(|t| t as usize),
+            on_demand_loading: self.fields.gg_on_demand_loading,
+            streaming: self.fields.gg_streaming,
+            ..Default::default()
+        });
+        cfg
+    }
+
+    pub fn apply_language_recommendation(&mut self) {
+        let langs = advertised_languages();
+        let Some(lang) = langs.get(self.rec_lang_idx).copied() else {
+            return;
+        };
+        let probe = self.ensure_probe();
+        let cfg = self.current_config_snapshot();
+        let models_dir = crate::config::Config::models_dir();
+        let plan = plan_language_selection(&cfg, lang.code, &probe, &models_dir);
+        match apply_selection_decision(&cfg, &plan, SelectionDecision::Accept) {
+            Ok(outcome) => {
+                let next = &outcome.config;
+                self.engine = next.engine.name().to_string();
+                match next.engine {
+                    TranscriptionEngine::Whisper => {
+                        self.fields.w_model = next.whisper.model.clone();
+                        self.fields.w_language = lang.code.to_string();
+                    }
+                    TranscriptionEngine::Parakeet => {
+                        if let Some(pk) = &next.parakeet {
+                            self.fields.pk_model = pk.model.clone();
+                        }
+                    }
+                    TranscriptionEngine::Cohere => {
+                        if let Some(co) = &next.cohere {
+                            self.fields.co_model = co.model.clone();
+                            self.fields.co_language = co.language.clone();
+                        }
+                    }
+                    TranscriptionEngine::Gguf => {
+                        if let Some(gg) = &next.gguf {
+                            self.fields.gg_model = gg.model.clone();
+                            self.fields.gg_architecture = gg.architecture.clone();
+                            self.fields.gg_language = gg.language.clone();
+                        }
+                    }
+                    _ => {}
+                }
+                self.dirty_since_load = true;
+                self.refresh_binary_match();
+                self.feedback = Some(Feedback {
+                    level: FeedbackLevel::Ok,
+                    message: format!("{} Press s to save.", outcome.summary),
+                });
+            }
+            Err(err) => {
+                self.feedback = Some(Feedback {
+                    level: FeedbackLevel::Err,
+                    message: err,
+                });
+            }
+        }
+    }
+}
+
+fn recommendation_guidance(state: &EngineState) -> Vec<Line<'static>> {
+    let langs = advertised_languages();
+    let lang = langs
+        .get(state.rec_lang_idx)
+        .or_else(|| langs.first())
+        .copied()
+        .unwrap_or(langs[0]);
+    let probe = state.probe_ref();
+    let rec = recommend_for_language_and_hardware(Some(lang.code), &probe);
+    let primary = &rec.primary;
+    let fallback = &rec.fallback;
+    let installed = model_present_on_disk(&primary.engine, &primary.model);
+    let status = if installed {
+        "Already downloaded.".to_string()
+    } else if primary.download_bytes > 0 {
+        format!(
+            "Not downloaded yet (~{} MB; saving downloads it).",
+            primary.download_bytes / 1_000_000
+        )
+    } else {
+        "Not downloaded yet; saving downloads it.".to_string()
+    };
+    vec![
+        Line::from(Span::styled(
+            format!(
+                "Recommended for {}: {} ({}) on {}",
+                lang.name, primary.display_name, primary.model, primary.device
+            ),
+            theme::info(),
+        )),
+        Line::from(primary.reason.clone()),
+        Line::from(format!(
+            "Fallback: {} ({})  ·  {}",
+            fallback.display_name, fallback.model, status
+        )),
+        Line::from(Span::styled(
+            "←→ picks language; Enter applies this recommendation to the form (press s to save).",
+            theme::muted(),
+        )),
+    ]
 }
 
 fn field_guidance(state: &EngineState) -> Vec<Line<'_>> {
@@ -2493,14 +2140,10 @@ fn field_guidance(state: &EngineState) -> Vec<Line<'_>> {
     let dim = |s: &'static str| Line::from(Span::styled(s, theme::muted()));
     match state.current_field() {
         FieldId::Engine => engine_guidance(state),
+        FieldId::RecommendLanguage => recommendation_guidance(state),
 
         FieldId::WModel => model_guidance("whisper", &f.w_model),
         FieldId::PkModel => model_guidance("parakeet", &f.pk_model),
-        FieldId::MnModel => model_guidance("moonshine", &f.mn_model),
-        FieldId::SvModel => model_guidance("sensevoice", &f.sv_model),
-        FieldId::PfModel => model_guidance("paraformer", &f.pf_model),
-        FieldId::DolModel => model_guidance("dolphin", &f.dol_model),
-        FieldId::OmModel => model_guidance("omnilingual", &f.om_model),
         FieldId::CoModel => model_guidance("cohere", &f.co_model),
         FieldId::GgModel => vec![
             text(
@@ -2529,7 +2172,6 @@ fn field_guidance(state: &EngineState) -> Vec<Line<'_>> {
              quietly typing after you stop.",
             theme::warn(),
         ))],
-        FieldId::OvModel => model_guidance("openvino", &f.ov_model),
 
         FieldId::WMode => vec![
             text(
@@ -2540,7 +2182,7 @@ fn field_guidance(state: &EngineState) -> Vec<Line<'_>> {
             dim("CLI is offered only once whisper-cli is on your PATH, or \
                  whisper_cli_path is set. No voxtype package installs it."),
         ],
-        FieldId::WLanguage | FieldId::OvLanguage => vec![
+        FieldId::WLanguage => vec![
             text(
                 "The language you dictate in. Automatic detects it each time; \
                  choosing one is a little faster and more reliable.",
@@ -2548,19 +2190,12 @@ fn field_guidance(state: &EngineState) -> Vec<Line<'_>> {
             dim("Models ending in .en only do English."),
         ],
         FieldId::WTranslate => vec![text("Writes English whatever language you speak.")],
-        FieldId::WThreads
-        | FieldId::MnThreads
-        | FieldId::SvThreads
-        | FieldId::PfThreads
-        | FieldId::DolThreads
-        | FieldId::OmThreads
-        | FieldId::CoThreads
-        | FieldId::PkThreads
-        | FieldId::GgThreads => vec![text(
-            "How many CPU threads transcription uses. Automatic picks your core \
-             count; lower it to leave room for other work.",
-        )],
-        FieldId::OvThreads => vec![text("OpenVINO ignores this for now.")],
+        FieldId::WThreads | FieldId::CoThreads | FieldId::PkThreads | FieldId::GgThreads => {
+            vec![text(
+                "How many CPU threads transcription uses. Automatic picks your core \
+                 count; lower it to leave room for other work.",
+            )]
+        }
         FieldId::WPrompt => vec![
             text(
                 "Words and style Whisper should expect, such as names and terms \
@@ -2574,14 +2209,8 @@ fn field_guidance(state: &EngineState) -> Vec<Line<'_>> {
         )],
         FieldId::WOnDemandLoading
         | FieldId::PkOnDemandLoading
-        | FieldId::MnOnDemandLoading
-        | FieldId::SvOnDemandLoading
-        | FieldId::PfOnDemandLoading
-        | FieldId::DolOnDemandLoading
-        | FieldId::OmOnDemandLoading
         | FieldId::CoOnDemandLoading
-        | FieldId::GgOnDemandLoading
-        | FieldId::OvOnDemandLoading => vec![text(
+        | FieldId::GgOnDemandLoading => vec![text(
             "Loads the model when you start recording and frees the memory \
              after. Saves memory if you dictate now and then; the first words \
              take a moment longer.",
@@ -2591,27 +2220,21 @@ fn field_guidance(state: &EngineState) -> Vec<Line<'_>> {
              graphics card's memory is freed and a laptop's GPU can sleep. Adds \
              a fraction of a second.",
         )],
-        FieldId::PkModelType => vec![text(
-            "Automatic reads it from the model's files. Leave it unless a custom \
-             model is detected wrongly.",
-        )],
-        FieldId::MnQuantized => vec![text(
-            "A smaller version of the model, two to three times faster on a CPU \
-             and slightly less accurate.",
-        )],
-        FieldId::SvLanguage => vec![text(
-            "Automatic detects it each time; zh Mandarin, yue Cantonese, ja \
-             Japanese, ko Korean, en English.",
-        )],
-        FieldId::SvUseItn => vec![text(
-            "Adds punctuation and writes numbers and dates as digits: \
-             \"twenty twenty-six\" becomes \"2026\".",
-        )],
         FieldId::CoLanguage => vec![text(
-            "Cohere doesn't detect the language, so pick the one you speak. It \
-             knows ar, de, en, es, fr, hi, it, ja, ko, nl, pt, ru, tr and zh.",
+            "Use 'auto' with Cohere Transcribe 2.0 / 2.0 Nano, or choose one of the \
+             14 supported languages (ar, de, en, es, fr, hi, it, ja, ko, nl, pt, ru, tr, zh).",
         )],
-        FieldId::OvDevice => openvino_device_guidance(&f.ov_device),
+        FieldId::CoTranscriptMode => vec![
+            text(
+                "verbatim (default) preserves speech as spoken, including filler words \
+                 and repetitions. clean removes disfluencies, filler words, and \
+                 repetitions automatically.",
+            ),
+            dim(
+                "Clean verbatim is supported by Cohere Transcribe 2.0 / 2.0 Nano; \
+                 v1 checkpoints ignore this setting.",
+            ),
+        ],
 
         FieldId::DgModel => vec![
             heading("Deepgram · model"),
@@ -2838,55 +2461,6 @@ fn field_guidance(state: &EngineState) -> Vec<Line<'_>> {
     }
 }
 
-fn openvino_device_guidance(device: &str) -> Vec<Line<'static>> {
-    let device = device.to_ascii_uppercase();
-    let (summary, packages, check) = match device.as_str() {
-        "NPU" => (
-            "Intel's dedicated low-power AI accelerator.",
-            "openvino openvino-intel-npu-plugin intel-npu-driver",
-            "Reboot after installing the driver; then verify /dev/accel/accel* exists.",
-        ),
-        "GPU" => (
-            "Intel integrated or discrete GPU.",
-            "openvino openvino-intel-gpu-plugin level-zero-loader intel-compute-runtime",
-            "Verify the device node with: ls /dev/dri/renderD*",
-        ),
-        "CPU" => (
-            "Portable CPU inference; no accelerator driver is required.",
-            "openvino",
-            "This is the simplest fallback when no Intel accelerator is available.",
-        ),
-        _ => (
-            "Let OpenVINO choose from the installed device plugins.",
-            "openvino, plus the NPU and/or GPU packages shown for those devices",
-            "Install every plugin and driver that AUTO should be allowed to use.",
-        ),
-    };
-
-    vec![
-        Line::from(summary),
-        Line::from(""),
-        Line::from(Span::styled(
-            "Arch Linux packages:",
-            Style::default().add_modifier(Modifier::BOLD),
-        )),
-        Line::from(format!("  sudo pacman -S {}", packages)),
-        Line::from(check),
-        Line::from(""),
-        Line::from(Span::styled(
-            "Required for every device:",
-            Style::default().add_modifier(Modifier::BOLD),
-        )),
-        Line::from(
-            "Install Intel's version-matched OpenVINO GenAI C/C++ SDK archive and set openvino_dir to its extracted root.",
-        ),
-        Line::from(Span::styled(
-            "The pip wheel and openvino-genai-bin do not ship the required libopenvino_genai_c.so C API library.",
-            theme::warn(),
-        )),
-    ]
-}
-
 /// Whether the chosen model is on disk, and what saving does about it.
 pub fn model_note(engine: &str, current: &str) -> String {
     let installed = installed_models_for(engine).iter().any(|i| i == current);
@@ -3011,9 +2585,14 @@ pub fn handle_key(app: &mut App, key: KeyEvent) -> Action {
             state.cycle(1);
             Action::None
         }
-        // `i` / Enter open inline-edit on text-editable fields.
+        // `i` / Enter open inline-edit on text-editable fields, or apply the
+        // language-first recommendation when focused on RecommendLanguage.
         KeyCode::Enter | KeyCode::Char('i') => {
-            state.start_edit_if_text_field();
+            if state.current_field() == FieldId::RecommendLanguage {
+                state.apply_language_recommendation();
+            } else {
+                state.start_edit_if_text_field();
+            }
             Action::None
         }
         KeyCode::Char('s') => state.save(),
@@ -3162,7 +2741,6 @@ mod tests {
         inv.compiled_features.push("gguf");
         state.refresh_binary_match_with_inventory(&inv);
         assert_eq!(state.binary_switch_blocked, None);
-        assert_eq!(state.pending_variant_switch, None);
         inv.compiled_features.retain(|f| *f != "gguf");
         state.refresh_binary_match_with_inventory(&inv);
         assert!(state.binary_switch_blocked.is_some());
@@ -3213,19 +2791,117 @@ mod tests {
     }
 
     #[test]
-    fn parakeet_decoder_type_row_is_hidden_for_a_gguf_model() {
+    fn parakeet_hides_retired_onnx_decoder_type_field() {
+        let rows = rows_for_engine_with_mode("parakeet", "local");
+        assert!(rows.contains(&FieldId::PkModel));
+        assert!(rows.contains(&FieldId::PkThreads));
+        assert!(rows.contains(&FieldId::PkOnDemandLoading));
+    }
+
+    #[test]
+    fn cohere_exposes_transcript_mode_and_round_trips() {
         let dir = tempfile::tempdir().unwrap();
-        let ed = ConfigEditor::load_from_path(dir.path().join("config.toml")).unwrap();
+        let model_path = dir.path().join("cohere-custom.gguf");
+        std::fs::write(&model_path, b"GGUF\x03\x00\x00\x00").unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(
+            &path,
+            format!(
+                "engine = \"cohere\"\n[cohere]\nmodel = {:?}\n",
+                model_path.to_string_lossy()
+            ),
+        )
+        .unwrap();
+        let mut ed = ConfigEditor::load_from_path(path.clone()).unwrap();
         let mut state = EngineState::from_editor(&ed);
-        state.engine = "parakeet".to_string();
-
-        state.fields.pk_model = "parakeet-tdt-0.6b-v3".to_string();
-        assert!(state.rows().contains(&FieldId::PkModelType));
-
-        state.fields.pk_model = "parakeet-ultra-Q8_0.GGUF".to_string();
+        assert_eq!(state.fields.co_transcript_mode, "verbatim");
         let rows = state.rows();
-        assert!(!rows.contains(&FieldId::PkModelType), "{:?}", rows);
-        assert!(rows.contains(&FieldId::PkModel) && rows.contains(&FieldId::PkThreads));
+        assert!(rows.contains(&FieldId::CoTranscriptMode));
+
+        // Guidance explains verbatim vs clean
+        state.cursor = rows
+            .iter()
+            .position(|f| *f == FieldId::CoTranscriptMode)
+            .unwrap();
+        let text = line_text(&guidance(&state));
+        assert!(text.contains("verbatim"), "{text}");
+        assert!(text.contains("clean"), "{text}");
+
+        // Cycle to clean and save
+        state.cycle(1);
+        assert_eq!(state.fields.co_transcript_mode, "clean");
+        state.save_to_editor(&mut ed);
+        let saved: toml::Value = std::fs::read_to_string(&path).unwrap().parse().unwrap();
+        assert_eq!(saved["cohere"]["transcript_mode"].as_str(), Some("clean"));
+    }
+
+    #[test]
+    fn retired_onnx_engines_are_hidden_from_active_picker_and_show_migration_notice() {
+        let active = installed_engine_choices();
+        for retired in [
+            "moonshine",
+            "sensevoice",
+            "paraformer",
+            "dolphin",
+            "omnilingual",
+            "openvino",
+        ] {
+            assert!(
+                !active.contains(retired),
+                "retired engine {retired} must not appear in active picker"
+            );
+
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("config.toml");
+            std::fs::write(&path, format!("engine = \"{retired}\"\n")).unwrap();
+            let ed = ConfigEditor::load_from_path(path).unwrap();
+            let state = EngineState::from_editor(&ed);
+            assert!(
+                state.binary_switch_blocked.is_some(),
+                "{retired} should carry migration notice"
+            );
+            let text = line_text(&guidance(&state));
+            assert!(
+                text.contains("voxtype setup migrate"),
+                "{retired} guidance should point to migrate: {text}"
+            );
+        }
+    }
+
+    #[test]
+    fn language_first_recommendation_cycles_and_applies_to_form() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(
+            &path,
+            "engine = \"whisper\"\n[whisper]\nmodel = \"base.en\"\n",
+        )
+        .unwrap();
+        let ed = ConfigEditor::load_from_path(path).unwrap();
+        let mut state = EngineState::from_editor(&ed);
+        state.cursor = state
+            .rows()
+            .iter()
+            .position(|f| *f == FieldId::RecommendLanguage)
+            .unwrap();
+
+        // Pick English from advertised_languages and check guidance
+        let en_idx = advertised_languages()
+            .iter()
+            .position(|l| l.code == "en")
+            .unwrap();
+        state.rec_lang_idx = en_idx;
+        let text = line_text(&guidance(&state));
+        assert!(text.contains("Recommended for English"), "{text}");
+        assert!(text.contains("Fallback:"), "{text}");
+
+        // Apply recommendation into unsaved EngineState
+        state.apply_language_recommendation();
+        assert!(state.dirty_since_load);
+        assert!(state
+            .feedback
+            .as_ref()
+            .is_some_and(|f| matches!(f.level, FeedbackLevel::Ok)));
     }
 
     /// Omarchy #18694: cycling left from `local` wrapped onto `cli`, which
@@ -3335,10 +3011,6 @@ mod tests {
                 engine,
                 state.binary_switch_blocked
             );
-            assert!(
-                state.pending_variant_switch.is_none(),
-                "GGUF must stay on the compatible running binary"
-            );
             state.save_to_editor(&mut ed);
             assert!(
                 !path.exists(),
@@ -3360,22 +3032,17 @@ mod tests {
             state.engine = engine.to_string();
             state.cursor = state.rows().iter().position(|id| *id == field).unwrap();
             state.binary_switch_blocked = Some("stale ONNX mismatch".to_string());
-            state.pending_variant_switch = Some(Variant::OnnxMigraphx);
             state.cycle(0);
             assert!(state.binary_switch_blocked.is_none());
-            assert!(state.pending_variant_switch.is_none());
         }
     }
 
     #[test]
-    fn packaged_gguf_selection_stays_on_running_vulkan_binary() {
+    fn packaged_gguf_selection_stays_on_running_binary() {
         let dir = tempfile::tempdir().unwrap();
         let ed = ConfigEditor::load_from_path(dir.path().join("config.toml")).unwrap();
         let mut state = EngineState::from_editor(&ed);
-        let mut inv = binary::inventory();
-        inv.install_kind = InstallKind::Package;
-        inv.active_variant = Some(Variant::WhisperVulkan);
-        inv.variants.clear(); // No ONNX variant is installed.
+        let inv = binary::inventory();
         for engine in ["cohere", "parakeet"] {
             state.engine = engine.to_string();
             state.refresh_binary_match_with_inventory(&inv);
@@ -3384,30 +3051,24 @@ mod tests {
                 "{engine}: {:?}",
                 state.binary_switch_blocked
             );
-            assert!(state.pending_variant_switch.is_none());
         }
-        // An explicit legacy model must still require the ONNX family.
+        // An explicit legacy ONNX model must surface a 2.0 migration notice.
         state.engine = "parakeet".to_string();
         state.fields.pk_model = "/models/parakeet-migraphx".to_string();
         state.refresh_binary_match_with_inventory(&inv);
         assert!(state.binary_switch_blocked.is_some());
     }
 
-    /// Cloud engines need no ONNX binary: selecting one on a binary with no
-    /// ONNX variant asks for no switch.
+    /// Cloud engines need no local model or migration notice.
     #[test]
     fn cloud_engines_need_no_binary_switch() {
         let dir = tempfile::tempdir().unwrap();
         let ed = ConfigEditor::load_from_path(dir.path().join("config.toml")).unwrap();
         let mut state = EngineState::from_editor(&ed);
-        let mut inv = binary::inventory();
-        inv.install_kind = InstallKind::Package;
-        inv.active_variant = Some(Variant::WhisperVulkan);
-        inv.variants.clear();
+        let inv = binary::inventory();
         for engine in ["deepgram", "xai", "assemblyai", "elevenlabs", "soniox"] {
             state.engine = engine.to_string();
             state.refresh_binary_match_with_inventory(&inv);
-            assert!(state.pending_variant_switch.is_none(), "{engine}");
             assert!(state.binary_switch_blocked.is_none(), "{engine}");
         }
     }
@@ -3588,7 +3249,6 @@ mod tests {
             std::fs::write(&path, &source).unwrap();
             let mut ed = ConfigEditor::load_from_path(path.clone()).unwrap();
             let mut state = EngineState::from_editor(&ed);
-            state.pending_variant_switch = None;
             state.save_to_editor(&mut ed);
             let result = std::fs::read_to_string(&path).unwrap();
             let before: toml::Value = toml::from_str(&source).unwrap();
@@ -3605,27 +3265,5 @@ mod tests {
                 model
             );
         }
-    }
-
-    #[test]
-    fn openvino_engine_exposes_device_configuration() {
-        let rows = rows_for_engine_with_mode("openvino", "local");
-        assert!(rows.contains(&FieldId::OvModel));
-        assert!(rows.contains(&FieldId::OvDevice));
-        assert!(rows.contains(&FieldId::OvLanguage));
-        assert!(rows.contains(&FieldId::OvOnDemandLoading));
-    }
-
-    #[test]
-    fn openvino_tui_guidance_matches_selected_device() {
-        let gpu = line_text(&openvino_device_guidance("GPU"));
-        assert!(gpu.contains("openvino-intel-gpu-plugin"));
-        assert!(gpu.contains("intel-compute-runtime"));
-        assert!(!gpu.contains("intel-npu-driver"));
-
-        let npu = line_text(&openvino_device_guidance("NPU"));
-        assert!(npu.contains("openvino-intel-npu-plugin"));
-        assert!(npu.contains("intel-npu-driver"));
-        assert!(!npu.contains("intel-compute-runtime"));
     }
 }

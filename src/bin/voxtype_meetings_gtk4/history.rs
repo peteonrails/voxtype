@@ -333,13 +333,19 @@ fn detail_rows(entry: &Value) -> Vec<Detail> {
             mono: true,
         });
     }
+    let backend = text(entry, "backend");
+    let variant = if backend.is_empty() {
+        text(entry, "variant")
+    } else {
+        ""
+    };
     out.push(plain(
         "Engine:",
         joined(&[
             text(entry, "engine"),
             text(entry, "model"),
-            text(entry, "variant"),
-            text(entry, "backend"),
+            variant,
+            backend,
             text(entry, "language"),
         ]),
     ));
@@ -2109,6 +2115,22 @@ mod tests {
         let same = detail_rows(&json!({"id": "a", "raw_text": "hello", "text": "hello"}));
         let labels: Vec<&str> = same.iter().map(|row| row.label).collect();
         assert_eq!(labels, ["Raw:", "Engine:", "ID:"]);
+
+        let v2_entry = detail_rows(&json!({
+            "id": "b",
+            "raw_text": "hello",
+            "text": "hello",
+            "engine": "parakeet",
+            "model": "parakeet-ultra-Q8_0.gguf",
+            "backend": "vulkan",
+            "variant": "avx2",
+            "language": "en"
+        }));
+        let eng = v2_entry.iter().find(|r| r.label == "Engine:").unwrap();
+        assert_eq!(
+            eng.value,
+            "parakeet  \u{b7}  parakeet-ultra-Q8_0.gguf  \u{b7}  vulkan  \u{b7}  en"
+        );
 
         let corrected = detail_rows(&json!({
             "id": "a", "raw_text": "", "text": "", "corrected_text": "", "outcome": "no_speech", "error": "nothing heard",

@@ -346,13 +346,22 @@ impl Schema {
     }
 }
 
-/// A JSON scalar as text: "" for null, `true`/`false`, numbers as written.
+/// A JSON scalar (or string list) as text: "" for null, `true`/`false`,
+/// numbers as written, and comma-separated items for string arrays.
 pub fn json_text(v: &Json) -> String {
     match v {
         Json::Null => String::new(),
         Json::String(s) => s.clone(),
         Json::Bool(b) => b.to_string(),
         Json::Number(n) => n.to_string(),
+        Json::Array(items) => {
+            let strs: Vec<&str> = items.iter().filter_map(Json::as_str).collect();
+            if strs.len() == items.len() {
+                strs.join(", ")
+            } else {
+                v.to_string()
+            }
+        }
         other => other.to_string(),
     }
 }
@@ -1129,6 +1138,7 @@ pub struct EngineDetails {
     pub name: String,
     pub location: Option<String>,
     pub compiled: Option<bool>,
+    pub retired_onnx: bool,
     pub credentials: Option<String>,
     pub model: Option<String>,
     pub streaming: Option<bool>,
@@ -1144,6 +1154,10 @@ pub fn parse_engines(doc: &Json) -> Vec<EngineDetails> {
                         name: e.get("name")?.as_str()?.to_string(),
                         location: opt_str(e, "location"),
                         compiled: e.get("compiled").and_then(Json::as_bool),
+                        retired_onnx: e
+                            .get("retired_onnx")
+                            .and_then(Json::as_bool)
+                            .unwrap_or(false),
                         credentials: opt_str(e, "credentials"),
                         model: opt_str(e, "model"),
                         streaming: e.get("streaming").and_then(Json::as_bool),
@@ -1973,6 +1987,130 @@ pub fn parse_progress(line: &str) -> Option<Progress> {
     }
 }
 
+/// Language choice from `voxtype info recommend --json`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LanguageChoice {
+    pub code: String,
+    pub name: String,
+    pub native_name: String,
+}
+
+impl LanguageChoice {
+    pub fn display_label(&self) -> String {
+        if self.native_name.is_empty() || self.native_name == self.name {
+            format!("{} ({})", self.name, self.code)
+        } else {
+            format!("{} — {} ({})", self.name, self.native_name, self.code)
+        }
+    }
+}
+
+/// Parsed `voxtype info recommend [--language <lang>] --json`.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct RecommendInfo {
+    pub requested_language: String,
+    pub device_tier: String,
+    pub primary_engine: String,
+    pub primary_model: String,
+    pub primary_display_name: String,
+    pub primary_backend: String,
+    pub primary_device: String,
+    pub primary_download_bytes: u64,
+    pub primary_reason: String,
+    pub fallback_engine: String,
+    pub fallback_model: String,
+    pub fallback_display_name: String,
+    pub explanation: String,
+    pub languages: Vec<LanguageChoice>,
+}
+
+impl RecommendInfo {
+    pub fn parse(doc: &Json) -> Option<Self> {
+        let rec = doc.get("recommendation")?;
+        let primary = rec.get("primary")?;
+        let fallback = rec.get("fallback");
+        let languages = doc
+            .get("languages")
+            .and_then(Json::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|l| {
+                        Some(LanguageChoice {
+                            code: l.get("code")?.as_str()?.to_string(),
+                            name: str_of(l, "name"),
+                            native_name: str_of(l, "native_name"),
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        Some(RecommendInfo {
+            requested_language: str_of(rec, "requested_language"),
+            device_tier: str_of(rec, "device_tier"),
+            primary_engine: str_of(primary, "engine"),
+            primary_model: str_of(primary, "model"),
+            primary_display_name: str_of(primary, "display_name"),
+            primary_backend: str_of(primary, "backend"),
+            primary_device: str_of(primary, "device"),
+            primary_download_bytes: primary
+                .get("download_bytes")
+                .and_then(Json::as_u64)
+                .unwrap_or(0),
+            primary_reason: str_of(primary, "reason"),
+            fallback_engine: fallback.map(|f| str_of(f, "engine")).unwrap_or_default(),
+            fallback_model: fallback.map(|f| str_of(f, "model")).unwrap_or_default(),
+            fallback_display_name: fallback
+                .map(|f| str_of(f, "display_name"))
+                .unwrap_or_default(),
+            explanation: str_of(rec, "explanation"),
+            languages,
+        })
+    }
+}
+
+/// Output driver order presets for `output.driver_order` pickers, ordered with
+/// the most appropriate choice for `desktop` first.
+pub fn driver_order_presets(desktop: Desktop) -> Vec<(&'static str, &'static str)> {
+    match desktop {
+        Desktop::Kde => vec![
+            (
+                "kwin-type, dotool, ydotool, clipboard",
+                "kwin-type, dotool, ydotool, clipboard (KDE Wayland)",
+            ),
+            (
+                "kwtype, portal, dotool, clipboard",
+                "kwtype, portal, dotool, clipboard (KDE fallback)",
+            ),
+            (
+                "wtype, dotool, ydotool, clipboard",
+                "wtype, dotool, ydotool, clipboard (wlroots)",
+            ),
+            (
+                "dotool, ydotool, clipboard",
+                "dotool, ydotool, clipboard (uinput)",
+            ),
+        ],
+        _ => vec![
+            (
+                "wtype, dotool, ydotool, clipboard",
+                "wtype, dotool, ydotool, clipboard (Wayland)",
+            ),
+            (
+                "kwin-type, dotool, ydotool, clipboard",
+                "kwin-type, dotool, ydotool, clipboard (KDE Wayland)",
+            ),
+            (
+                "dotool, ydotool, clipboard",
+                "dotool, ydotool, clipboard (uinput)",
+            ),
+            (
+                "xdotool, ydotool, dotool, clipboard",
+                "xdotool, ydotool, dotool, clipboard (X11)",
+            ),
+        ],
+    }
+}
+
 /// Configuration Health section name shared by the GTK settings window,
 /// terminal settings, and external panels (#1016).
 pub const HEALTH_SECTION: &str = "Health";
@@ -2027,6 +2165,29 @@ impl HealthView {
 
     pub fn undo_args() -> Vec<String> {
         vec!["advise".into(), "undo".into(), "--json".into()]
+    }
+
+    pub fn cleanup_binaries_args() -> Vec<String> {
+        vec![
+            "setup".into(),
+            "migrate".into(),
+            "--cleanup-binaries".into(),
+            "--yes".into(),
+            "--json".into(),
+        ]
+    }
+
+    pub fn benchmark_args() -> Vec<String> {
+        vec![
+            "advise".into(),
+            "benchmark".into(),
+            "--consent".into(),
+            "--json".into(),
+        ]
+    }
+
+    pub fn calibrate_args() -> Vec<String> {
+        vec!["setup".into(), "calibrate".into()]
     }
 
     /// One-line summary for a sidebar badge or status banner.
@@ -2848,6 +3009,154 @@ not a grep line";
         assert_eq!(
             err.error.as_deref(),
             Some("Free tier already used on this computer.")
+        );
+    }
+
+    #[test]
+    fn string_list_and_cohere_transcript_mode_round_trip() {
+        let s = Schema::parse(&json!({
+            "keys": [
+                {"key": "output.driver_order", "type": "string_list", "section": "Output",
+                 "value": ["kwin-type", "dotool"], "file_value": ["kwin-type", "dotool"]},
+                {"key": "vocabulary.terms", "type": "string_list", "section": "Text cleanup",
+                 "value": ["Voxtype", "PipeWire"], "file_value": ["Voxtype", "PipeWire"]},
+                {"key": "cohere.transcript_mode", "type": "enum", "section": "Local",
+                 "engine": "cohere", "choices": ["verbatim", "clean"],
+                 "value": "verbatim", "file_value": null},
+            ]
+        }))
+        .unwrap();
+        assert_eq!(s.value_text("output.driver_order"), "kwin-type, dotool");
+        assert_eq!(s.value_text("vocabulary.terms"), "Voxtype, PipeWire");
+        assert_eq!(
+            control_for(s.key("output.driver_order").unwrap()),
+            Control::Text { secret: false }
+        );
+        assert_eq!(
+            write_for(
+                &control_for(s.key("output.driver_order").unwrap()),
+                "kwin-type, wtype"
+            ),
+            Ok(Write::Set("kwin-type, wtype".into()))
+        );
+        assert_eq!(
+            write_for(&control_for(s.key("output.driver_order").unwrap()), " "),
+            Ok(Write::Unset)
+        );
+        let cohere = control_for(s.key("cohere.transcript_mode").unwrap());
+        assert_eq!(
+            cohere,
+            Control::Choice {
+                choices: vec!["verbatim".into(), "clean".into()],
+                open: false,
+            }
+        );
+        assert_eq!(write_for(&cohere, "clean"), Ok(Write::Set("clean".into())));
+        assert!(write_for(&cohere, "invalid").is_err());
+    }
+
+    #[test]
+    fn health_view_and_recommend_info_parse() {
+        let report_json = json!({
+            "schema": 1,
+            "healthy": false,
+            "config_path": "/home/u/.config/voxtype/config.toml",
+            "effective_settings": [],
+            "configured": {
+                "engine": "whisper",
+                "model": "base.en",
+                "language": "en",
+                "output_mode": "type",
+                "driver_order": null,
+                "gpu_isolation": false,
+                "on_demand_loading": false,
+                "gguf_backend": null,
+                "inference_device": null,
+                "gpu_release": null,
+                "is_cloud": false
+            },
+            "detected": {
+                "display_server": "wayland",
+                "desktop": "KDE",
+                "cpu_avx2": true,
+                "cpu_avx512": false,
+                "gpu_nvidia": false,
+                "gpu_amd": true,
+                "gpu_intel": false,
+                "vulkan_runtime_available": true,
+                "vulkan_blocker": null,
+                "intel_npu_detected": false,
+                "hexagon_npu_detected": false,
+                "hexagon_npu_issue": null,
+                "total_memory_mb": 16384,
+                "available_memory_mb": 8192,
+                "available_drivers": ["kwin-type"],
+                "installed_drivers": ["kwin-type"],
+                "probe_failures": []
+            },
+            "verified_acceleration": {
+                "state": "gpu",
+                "backend": "vulkan",
+                "device": "AMD Radeon",
+                "explanation": "Running on Vulkan",
+                "evidence": []
+            },
+            "benchmark": null,
+            "suggestions": [],
+            "dismissed_count": 0,
+            "undo_available": null
+        });
+        let hv = HealthView::parse(&report_json).unwrap();
+        assert!(!hv.report.healthy);
+        assert_eq!(
+            HealthView::cleanup_binaries_args(),
+            ["setup", "migrate", "--cleanup-binaries", "--yes", "--json"]
+        );
+        assert_eq!(
+            HealthView::apply_args("output.kde-wayland-driver"),
+            [
+                "advise",
+                "apply",
+                "output.kde-wayland-driver",
+                "--yes",
+                "--json"
+            ]
+        );
+
+        let rec = RecommendInfo::parse(&json!({
+            "recommendation": {
+                "requested_language": "fr",
+                "device_tier": "discrete_gpu",
+                "primary": {
+                    "engine": "parakeet",
+                    "model": "parakeet-ultra-Q8_0.gguf",
+                    "display_name": "Parakeet Ultra",
+                    "backend": "voxasr-vulkan",
+                    "device": "vulkan:0",
+                    "download_bytes": 740363168u64,
+                    "reason": "~3.1% WER for French"
+                },
+                "fallback": {
+                    "engine": "whisper",
+                    "model": "small",
+                    "display_name": "Whisper small"
+                },
+                "explanation": "Recommended Parakeet Ultra"
+            },
+            "languages": [
+                {"code": "auto", "name": "Automatic", "native_name": "Auto"},
+                {"code": "fr", "name": "French", "native_name": "Français"}
+            ]
+        }))
+        .unwrap();
+        assert_eq!(rec.requested_language, "fr");
+        assert_eq!(rec.primary_model, "parakeet-ultra-Q8_0.gguf");
+        assert_eq!(rec.languages.len(), 2);
+        assert_eq!(rec.languages[1].display_label(), "French — Français (fr)");
+
+        assert_eq!(
+            driver_order_presets(Desktop::Kde)[0].0,
+            "kwin-type, dotool, ydotool, clipboard"
         );
     }
 }
