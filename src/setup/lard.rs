@@ -539,6 +539,196 @@ fn next_step_lines(config: &Config) -> Vec<String> {
     }
 }
 
+/// License string shown whenever setup enables or offers LARD disfluency cleanup (#1006).
+pub const LICENSE_SUMMARY: &str = "CC BY-SA 4.0 (separate from Voxtype's MIT code)";
+
+/// Whether `language` explicitly names English (including regional variants
+/// such as `en-US` and `en-GB`). `None`, `"auto"`, other languages, and
+/// malformed values return `false`; desktop locale is never consulted (#1006).
+pub fn is_explicit_english(language: Option<&str>) -> bool {
+    let Some(raw) = language.map(str::trim).filter(|s| !s.is_empty()) else {
+        return false;
+    };
+    if raw.eq_ignore_ascii_case("auto") {
+        return false;
+    }
+    let base = raw.split(['-', '_']).next().unwrap_or(raw);
+    base.eq_ignore_ascii_case("en")
+}
+
+/// Read an explicit `text.lard_disfluency = true|false` from a `config.toml`
+/// file if present, returning `None` when the key is omitted (or commented out).
+pub fn configured_lard_setting(config_path: &Path) -> Option<bool> {
+    let editor = crate::tui::ConfigEditor::load_from_path(config_path.to_path_buf()).ok()?;
+    editor.get_bool("text", "lard_disfluency")
+}
+
+/// Outcome of applying the English LARD default during setup (#1006).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EnglishLardSetupOutcome {
+    /// Enabled `text.lard_disfluency = true` and verified the LARD model on disk.
+    Enabled { model_path: PathBuf },
+    /// User opted out during setup; persisted `text.lard_disfluency = false`
+    /// so subsequent setup runs keep that choice.
+    OptedOut,
+    /// Existing config already explicitly set `text.lard_disfluency`; left untouched.
+    PreservedExisting(bool),
+    /// Language was not explicit English (`auto`, another language, or undeclared).
+    SkippedNonEnglish,
+    /// Setup could not install/verify the LARD model; `text.lard_disfluency` was
+    /// NOT enabled so dictation continues working without cleanup, and setup
+    /// should not report complete.
+    ModelUnavailable { reason: String },
+}
+
+/// Decide and apply the English LARD cleanup default for setup (#1006).
+///
+/// - Only triggers when `language` is explicitly English (`en`, `en-US`, `en-GB`, ...).
+/// - Leaves any existing `text.lard_disfluency` setting in `config_path` untouched.
+/// - When `user_consent` is `false`, persists `text.lard_disfluency = false` so
+///   re-running setup remembers the opt-out.
+/// - When `user_consent` is `true`, verifies or installs the LARD model via
+///   `ensure_model` before writing `text.lard_disfluency = true`. If the model
+///   cannot be installed or verified, leaves `config_path` untouched and returns
+///   [`EnglishLardSetupOutcome::ModelUnavailable`].
+pub fn apply_english_lard_default<F>(
+    config_path: &Path,
+    language: Option<&str>,
+    user_consent: bool,
+    model_dest: &Path,
+    ensure_model: F,
+) -> Result<EnglishLardSetupOutcome>
+where
+    F: FnOnce(&Path) -> Result<()>,
+{
+    if let Some(existing) = configured_lard_setting(config_path) {
+        return Ok(EnglishLardSetupOutcome::PreservedExisting(existing));
+    }
+    if !is_explicit_english(language) {
+        return Ok(EnglishLardSetupOutcome::SkippedNonEnglish);
+    }
+    if !user_consent {
+        let mut editor = crate::tui::ConfigEditor::load_from_path(config_path.to_path_buf())
+            .context("Cannot open config.toml to record LARD opt-out")?;
+        editor.set_bool("text", "lard_disfluency", false);
+        editor
+            .save()
+            .context("Cannot save LARD opt-out to config.toml")?;
+        return Ok(EnglishLardSetupOutcome::OptedOut);
+    }
+
+    let already_valid = std::fs::read(model_dest)
+        .ok()
+        .is_some_and(|b| DisfluencyTagger::from_bytes(&b).is_ok());
+    if !already_valid {
+        if let Err(err) = ensure_model(model_dest) {
+            return Ok(EnglishLardSetupOutcome::ModelUnavailable {
+                reason: format!("{err}"),
+            });
+        }
+        let verify = std::fs::read(model_dest)
+            .map_err(|e| e.to_string())
+            .and_then(|b| DisfluencyTagger::from_bytes(&b).map(|_| ()).map_err(|e| e.to_string()));
+        if let Err(err) = verify {
+            return Ok(EnglishLardSetupOutcome::ModelUnavailable {
+                reason: format!("LARD model failed verification after install: {err}"),
+            });
+        }
+    }
+
+    let mut editor = crate::tui::ConfigEditor::load_from_path(config_path.to_path_buf())
+        .context("Cannot open config.toml to enable LARD cleanup")?;
+    editor.set_bool("text", "lard_disfluency", true);
+    editor
+        .save()
+        .context("Cannot save text.lard_disfluency to config.toml")?;
+
+    Ok(EnglishLardSetupOutcome::Enabled {
+        model_path: model_dest.to_path_buf(),
+    })
+}
+
+/// Interactive/default entry point used by `voxtype setup` when an explicit
+/// English language is configured and `text.lard_disfluency` has not yet been
+/// set (#1006). Returns `true` when setup was left incomplete because the LARD
+/// model could not be installed.
+pub fn maybe_enable_for_english_setup(
+    config: &Config,
+    config_path: &Path,
+    interactive: bool,
+    quiet: bool,
+) -> bool {
+    let lang = config.text.declared_language();
+    if !is_explicit_english(lang) || configured_lard_setting(config_path).is_some() {
+        return false;
+    }
+
+    let consent = if interactive {
+        println!(
+            "\nEnglish dictation selected: LARD disfluency cleanup removes spoken stumbles and false starts."
+        );
+        println!("  Model: 64 KB download, license: {LICENSE_SUMMARY}");
+        println!("  Model card: {}", model_card_url());
+        print!("Enable LARD disfluency cleanup and download the model? [Y/n] ");
+        let _ = std::io::Write::flush(&mut std::io::stdout());
+        let mut line = String::new();
+        if std::io::stdin().read_line(&mut line).is_ok() {
+            let trimmed = line.trim();
+            trimmed.is_empty()
+                || trimmed.eq_ignore_ascii_case("y")
+                || trimmed.eq_ignore_ascii_case("yes")
+        } else {
+            false
+        }
+    } else {
+        true
+    };
+
+    let dest = model_path();
+    let url = model_url();
+    match apply_english_lard_default(config_path, lang, consent, &dest, |d| {
+        install_from_url(&url, d)
+    }) {
+        Ok(EnglishLardSetupOutcome::Enabled { model_path }) => {
+            if !quiet {
+                super::print_success(&format!(
+                    "LARD disfluency cleanup enabled (model: {}, license: {LICENSE_SUMMARY})",
+                    model_path.display()
+                ));
+                super::print_info(
+                    "Turn off any time with: voxtype config set text.lard_disfluency false",
+                );
+            }
+            false
+        }
+        Ok(EnglishLardSetupOutcome::OptedOut) => {
+            if !quiet {
+                super::print_info("LARD disfluency cleanup kept off (saved to config.toml).");
+            }
+            false
+        }
+        Ok(EnglishLardSetupOutcome::PreservedExisting(_))
+        | Ok(EnglishLardSetupOutcome::SkippedNonEnglish) => false,
+        Ok(EnglishLardSetupOutcome::ModelUnavailable { reason }) => {
+            if !quiet {
+                super::print_warning(&format!(
+                    "LARD disfluency cleanup could not be enabled ({reason}). Dictation will still work without cleanup."
+                ));
+                super::print_info("Retry later with: voxtype setup lard");
+            }
+            true
+        }
+        Err(err) => {
+            if !quiet {
+                super::print_warning(&format!(
+                    "Could not update LARD disfluency setting ({err}). Dictation will still work without cleanup."
+                ));
+            }
+            true
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1087,5 +1277,109 @@ mod tests {
             problem(&no_model),
             Some(Problem::ModelMissing { custom: true, .. })
         ));
+    }
+
+    #[test]
+    fn explicit_english_matches_en_and_regional_tags_only() {
+        assert!(is_explicit_english(Some("en")));
+        assert!(is_explicit_english(Some("en-US")));
+        assert!(is_explicit_english(Some("en-GB")));
+        assert!(is_explicit_english(Some("EN_au")));
+        assert!(!is_explicit_english(None));
+        assert!(!is_explicit_english(Some("")));
+        assert!(!is_explicit_english(Some("auto")));
+        assert!(!is_explicit_english(Some("fr")));
+        assert!(!is_explicit_english(Some("de-DE")));
+    }
+
+    #[test]
+    fn english_setup_enables_lard_and_preserves_other_settings() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = dir.path().join("config.toml");
+        std::fs::write(
+            &cfg,
+            "engine = \"parakeet\"\n[text]\nlanguage = \"en-US\"\npunctuation_casing = false\n",
+        )
+        .unwrap();
+        let dest = dir.path().join("lard-disfluency-v1.vxdf");
+        let src = repo_model();
+
+        let outcome = apply_english_lard_default(&cfg, Some("en-US"), true, &dest, |d| {
+            let bytes = std::fs::read(&src)?;
+            std::fs::write(d, &bytes)?;
+            Ok(())
+        })
+        .unwrap();
+
+        assert_eq!(
+            outcome,
+            EnglishLardSetupOutcome::Enabled {
+                model_path: dest.clone()
+            }
+        );
+        assert!(DisfluencyTagger::from_bytes(&std::fs::read(&dest).unwrap()).is_ok());
+        let saved = std::fs::read_to_string(&cfg).unwrap();
+        assert!(saved.contains("lard_disfluency = true"), "{saved}");
+        assert!(saved.contains("punctuation_casing = false"), "{saved}");
+        assert!(saved.contains("engine = \"parakeet\""), "{saved}");
+    }
+
+    #[test]
+    fn english_setup_opt_out_is_persisted_and_kept_on_rerun() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = dir.path().join("config.toml");
+        std::fs::write(&cfg, "[text]\nlanguage = \"en-GB\"\n").unwrap();
+        let dest = dir.path().join("lard-disfluency-v1.vxdf");
+
+        let first = apply_english_lard_default(&cfg, Some("en-GB"), false, &dest, |_| {
+            panic!("opt-out must not download model")
+        })
+        .unwrap();
+        assert_eq!(first, EnglishLardSetupOutcome::OptedOut);
+        assert_eq!(configured_lard_setting(&cfg), Some(false));
+
+        // Re-running setup even with consent=true must preserve the stored opt-out.
+        let second = apply_english_lard_default(&cfg, Some("en-GB"), true, &dest, |_| {
+            panic!("preserved opt-out must not download model")
+        })
+        .unwrap();
+        assert_eq!(second, EnglishLardSetupOutcome::PreservedExisting(false));
+    }
+
+    #[test]
+    fn non_english_and_auto_leave_config_untouched() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = dir.path().join("config.toml");
+        let initial = "[text]\nlanguage = \"fr\"\n";
+        std::fs::write(&cfg, initial).unwrap();
+        let dest = dir.path().join("lard-disfluency-v1.vxdf");
+
+        for lang in [None, Some("auto"), Some("fr"), Some("de")] {
+            let out = apply_english_lard_default(&cfg, lang, true, &dest, |_| {
+                panic!("non-English must not download LARD")
+            })
+            .unwrap();
+            assert_eq!(out, EnglishLardSetupOutcome::SkippedNonEnglish);
+        }
+        assert_eq!(std::fs::read_to_string(&cfg).unwrap(), initial);
+    }
+
+    #[test]
+    fn missing_or_failed_lard_download_does_not_enable_flag() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = dir.path().join("config.toml");
+        let initial = "[text]\nlanguage = \"en\"\n";
+        std::fs::write(&cfg, initial).unwrap();
+        let dest = dir.path().join("lard-disfluency-v1.vxdf");
+
+        let out =
+            apply_english_lard_default(&cfg, Some("en"), true, &dest, |_| bail!("network offline"))
+                .unwrap();
+        assert!(matches!(
+            out,
+            EnglishLardSetupOutcome::ModelUnavailable { ref reason } if reason.contains("network offline")
+        ));
+        // Config untouched so dictation keeps working without cleanup.
+        assert_eq!(std::fs::read_to_string(&cfg).unwrap(), initial);
     }
 }

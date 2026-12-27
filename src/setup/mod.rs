@@ -1443,12 +1443,21 @@ pub async fn run_setup(
         }
     }
 
+    // Turn on LARD disfluency cleanup by default when explicit English is
+    // configured and text.lard_disfluency has not yet been set (#1006).
+    if let Some(config_path) = Config::default_path().filter(|p| p.exists()) {
+        let interactive = !quiet && std::io::IsTerminal::is_terminal(&std::io::stdin());
+        if lard::maybe_enable_for_english_setup(config, &config_path, interactive, quiet) {
+            left_damaged = true;
+        }
+    }
+
     // Summary
     if !quiet {
         println!("\n---");
         if left_damaged {
             // Don't call a run that ended with an unusable model a success.
-            println!("\x1b[33m⚠ Setup finished, but the configured model needs replacing.\x1b[0m");
+            println!("\x1b[33m⚠ Setup finished, but a required model is missing or needs replacing.\x1b[0m");
         } else {
             println!("\x1b[32m✓ Setup complete!\x1b[0m");
         }
