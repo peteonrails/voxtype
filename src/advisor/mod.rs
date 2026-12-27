@@ -206,7 +206,7 @@ impl ConfiguredSummary {
                 .as_ref()
                 .map(|list| list.iter().map(|d| d.to_string()).collect()),
             gpu_isolation: config.whisper.gpu_isolation,
-            on_demand_loading: config.whisper.on_demand_loading,
+            on_demand_loading: config.on_demand_loading(),
             gguf_backend,
             inference_device: config.inference.device.clone(),
             gpu_release: config
@@ -265,6 +265,10 @@ impl DetectedEnvironment {
         self.display_server.eq_ignore_ascii_case("wayland")
     }
 
+    pub fn is_x11(&self) -> bool {
+        self.display_server.eq_ignore_ascii_case("x11")
+    }
+
     pub fn has_available_driver(&self, name: &str) -> bool {
         self.available_drivers
             .iter()
@@ -311,6 +315,46 @@ impl VerifiedAcceleration {
             device: None,
             explanation: AccelState::NotRunning.explanation().to_string(),
             evidence: Vec::new(),
+        }
+    }
+}
+
+/// Optional runtime/model prerequisite observations used by advisor rules.
+/// Separated from [`AdvisorInput`] so callers constructing `AdvisorInput`
+/// literals remain backwards-compatible while unit tests can inject exact
+/// prerequisite states deterministically via [`analyze_with_prereqs`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PrereqStatus {
+    pub punctuation_model_installed: bool,
+    pub lard_model_installed: bool,
+    pub vad_model_installed: bool,
+    pub ffmpeg_available: bool,
+}
+
+impl PrereqStatus {
+    /// Inspect local model files and optional helper binaries for `config`.
+    pub fn detect(config: &Config) -> Self {
+        let punctuation_dir = crate::setup::model::punctuation_model_path();
+        let punctuation_model_installed = punctuation_dir
+            .join(crate::text::punctuation::MODEL_GGUF_NAME)
+            .is_file()
+            || punctuation_dir
+                .join(crate::text::punctuation::LEGACY_MODEL_GGUF_NAME)
+                .is_file();
+        let lard_path = config
+            .text
+            .lard_model_path
+            .clone()
+            .unwrap_or_else(crate::setup::lard::model_path);
+        let lard_model_installed = lard_path.is_file();
+        let vad_model_installed =
+            crate::vad::whisper_vad_model_path(&config.vad, &Config::models_dir()).is_file();
+        let ffmpeg_available = crate::cloud::opus::find_ffmpeg().is_some();
+        Self {
+            punctuation_model_installed,
+            lard_model_installed,
+            vad_model_installed,
+            ffmpeg_available,
         }
     }
 }
@@ -433,6 +477,12 @@ pub fn gather_input(
             available_drivers.push(tool.name.to_string());
         }
     }
+    if which::which("xsel").is_ok() {
+        installed_drivers.push("xsel".to_string());
+        if display_server == DisplayServer::X11 {
+            available_drivers.push("xsel".to_string());
+        }
+    }
     if display_server == DisplayServer::Unknown {
         probe_failures.push(
             "Display server could not be detected (neither WAYLAND_DISPLAY nor DISPLAY is set)"
@@ -512,9 +562,20 @@ fn is_model_installed_for(engine: &str, model: &str) -> bool {
     crate::model_catalog::model_health(engine, model) == crate::model_catalog::ModelHealth::Present
 }
 
-/// Pure advisor evaluation: turns [`AdvisorInput`] into an [`AdvisorReport`].
+/// Advisor evaluation: turns [`AdvisorInput`] into an [`AdvisorReport`],
+/// probing optional model/helper prerequisites via [`PrereqStatus::detect`].
 pub fn analyze(input: &AdvisorInput, include_dismissed: bool) -> AdvisorReport {
-    let raw_suggestions = rules::evaluate(input);
+    let prereqs = PrereqStatus::detect(&input.config);
+    analyze_with_prereqs(input, &prereqs, include_dismissed)
+}
+
+/// Pure advisor evaluation with explicit [`PrereqStatus`] (zero I/O).
+pub fn analyze_with_prereqs(
+    input: &AdvisorInput,
+    prereqs: &PrereqStatus,
+    include_dismissed: bool,
+) -> AdvisorReport {
+    let raw_suggestions = rules::evaluate_with_prereqs(input, prereqs);
     let mut visible = Vec::new();
     let mut dismissed_count = 0usize;
 

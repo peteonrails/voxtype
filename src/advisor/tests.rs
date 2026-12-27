@@ -7,7 +7,10 @@ use std::time::Duration;
 use serde_json::json;
 use tempfile::tempdir;
 
-use crate::config::{Config, LanguageConfig, OutputDriver, OutputMode, TranscriptionEngine};
+use crate::config::{
+    CloudUploadFormat, CohereConfig, Config, GgufConfig, LanguageConfig, OutputDriver, OutputMode,
+    RemoteAudioFormat, TranscriptionEngine, VadBackend, VoxtypeCloudConfig, WhisperMode,
+};
 use crate::first_run::Hardware;
 use crate::settings_view::HealthView;
 
@@ -16,9 +19,9 @@ use super::benchmark::{run_benchmark_with, BenchmarkError, BenchmarkOptions, Raw
 use super::provenance::{collect_effective_settings, CliOverrides, SettingSource};
 use super::state::{AdvisorState, BenchmarkRecord};
 use super::{
-    analyze, format_text_report, AdvisorInput, Category, Confidence, DetectedEnvironment,
-    EvidenceItem, SettingChange, Suggestion, SuggestionStatus, VerifiedAcceleration,
-    SCHEMA_VERSION,
+    analyze, analyze_with_prereqs, format_text_report, AdvisorInput, Category, Confidence,
+    DetectedEnvironment, EvidenceItem, PrereqStatus, SettingChange, Suggestion, SuggestionStatus,
+    VerifiedAcceleration, SCHEMA_VERSION,
 };
 
 fn healthy_hardware() -> Hardware {
@@ -68,7 +71,17 @@ fn healthy_parakeet_config() -> Config {
         TranscriptionEngine::Parakeet,
         crate::model_upgrade::ULTRA_MODEL,
     );
+    cfg.vad.enabled = true;
     cfg
+}
+
+fn all_prereqs_met() -> PrereqStatus {
+    PrereqStatus {
+        punctuation_model_installed: true,
+        lard_model_installed: true,
+        vad_model_installed: true,
+        ffmpeg_available: true,
+    }
 }
 
 fn make_input(
@@ -744,4 +757,799 @@ fn advisor_reports_legacy_1x_artifacts_and_r3_model_mappings() {
     let w_mig = report2.find_suggestion("model.onnx-to-gguf").unwrap();
     assert_eq!(w_mig.changes[0].raw_value, "whisper");
     assert_eq!(w_mig.changes[1].raw_value, "base.en");
+}
+
+// ---------------------------------------------------------------------------
+// 11 high-impact non-model optimization rules
+// ---------------------------------------------------------------------------
+
+fn apply_roundtrip(toml_in: &str, suggestion: &Suggestion) -> Config {
+    let dir = tempdir().unwrap();
+    let cfg_path = dir.path().join("config.toml");
+    let state_path = dir.path().join("advisor.json");
+    std::fs::write(&cfg_path, toml_in).unwrap();
+    let outcome = apply_suggestion(
+        &cfg_path,
+        &state_path,
+        suggestion,
+        DaemonActivity::NotRunning,
+    )
+    .unwrap_or_else(|e| panic!("apply failed for {}: {e}", suggestion.id));
+    assert_eq!(outcome.suggestion_id, suggestion.id);
+    let saved = std::fs::read_to_string(&cfg_path).unwrap();
+    toml::from_str(&saved).expect("applied config must parse cleanly")
+}
+
+#[test]
+fn rule_output_high_type_delay_triggers_and_applies() {
+    // 1. High type_delay_ms (> 10) reports 250-char paragraph penalty & zeroes type_delay_ms
+    let toml_in = r#"
+engine = "parakeet"
+[parakeet]
+model = "parakeet-ultra-Q8_0.gguf"
+[output]
+mode = "type"
+type_delay_ms = 20
+[vad]
+enabled = true
+"#;
+    let cfg: Config = toml::from_str(toml_in).unwrap();
+    let report = analyze(
+        &make_input(cfg, healthy_hardware(), healthy_detected(), verified_gpu()),
+        false,
+    );
+    let s = report.find_suggestion("output.high-type-delay").unwrap();
+    assert!(s.applicable);
+    assert!(s.summary.contains("5.0s"), "summary: {}", s.summary);
+    assert_eq!(s.changes.len(), 1);
+    assert_eq!(s.changes[0].key, "output.type_delay_ms");
+    assert_eq!(s.changes[0].raw_value, "0");
+    let applied = apply_roundtrip(toml_in, s);
+    assert_eq!(applied.output.type_delay_ms, 0);
+
+    // 2. High pre_type_delay_ms only (> 200) proposes pre_type_delay_ms = 0
+    let mut cfg2 = healthy_parakeet_config();
+    cfg2.output.pre_type_delay_ms = 350;
+    let report2 = analyze(
+        &make_input(cfg2, healthy_hardware(), healthy_detected(), verified_gpu()),
+        false,
+    );
+    let s2 = report2.find_suggestion("output.high-type-delay").unwrap();
+    assert_eq!(s2.changes.len(), 1);
+    assert_eq!(s2.changes[0].key, "output.pre_type_delay_ms");
+    assert_eq!(s2.changes[0].raw_value, "0");
+
+    // 3. Negative cases: <= 10ms / <= 200ms, or non-type mode
+    let mut ok_cfg = healthy_parakeet_config();
+    ok_cfg.output.type_delay_ms = 10;
+    ok_cfg.output.pre_type_delay_ms = 200;
+    assert!(analyze(
+        &make_input(
+            ok_cfg,
+            healthy_hardware(),
+            healthy_detected(),
+            verified_gpu()
+        ),
+        false,
+    )
+    .find_suggestion("output.high-type-delay")
+    .is_none());
+
+    let mut paste_cfg = healthy_parakeet_config();
+    paste_cfg.output.mode = OutputMode::Paste;
+    paste_cfg.output.restore_clipboard = true;
+    paste_cfg.output.type_delay_ms = 50;
+    assert!(analyze(
+        &make_input(
+            paste_cfg,
+            healthy_hardware(),
+            healthy_detected(),
+            verified_gpu()
+        ),
+        false,
+    )
+    .find_suggestion("output.high-type-delay")
+    .is_none());
+}
+
+#[test]
+fn rule_output_paste_mode_speed_gates_and_applies() {
+    // 1. Triggers on Wayland with wl-copy when type_delay_ms > 0
+    let toml_in = r#"
+engine = "parakeet"
+[parakeet]
+model = "parakeet-ultra-Q8_0.gguf"
+[output]
+mode = "type"
+type_delay_ms = 5
+[vad]
+enabled = true
+"#;
+    let cfg: Config = toml::from_str(toml_in).unwrap();
+    let report = analyze(
+        &make_input(cfg, healthy_hardware(), healthy_detected(), verified_gpu()),
+        false,
+    );
+    let s = report.find_suggestion("output.paste-mode-speed").unwrap();
+    assert!(s.applicable);
+    assert!(s.downside.to_ascii_lowercase().contains("clipboard"));
+    assert_eq!(s.changes.len(), 2);
+    let applied = apply_roundtrip(toml_in, s);
+    assert_eq!(applied.output.mode, OutputMode::Paste);
+    assert!(applied.output.restore_clipboard);
+
+    // 2. Triggers on X11 with xsel when active driver is ydotool (even with type_delay_ms = 0)
+    let mut x11 = healthy_detected();
+    x11.display_server = "X11".into();
+    x11.desktop = Some("i3".into());
+    x11.available_drivers = vec!["ydotool".into(), "xsel".into()];
+    x11.installed_drivers = vec!["ydotool".into(), "xsel".into()];
+    let report_x11 = analyze(
+        &make_input(
+            healthy_parakeet_config(),
+            healthy_hardware(),
+            x11,
+            verified_gpu(),
+        ),
+        false,
+    );
+    assert!(report_x11
+        .find_suggestion("output.paste-mode-speed")
+        .is_some());
+
+    // 3. Does NOT trigger without clipboard helper
+    let mut no_clip = healthy_detected();
+    no_clip.available_drivers = vec!["ydotool".into()];
+    let mut cfg_delay = healthy_parakeet_config();
+    cfg_delay.output.type_delay_ms = 5;
+    assert!(analyze(
+        &make_input(cfg_delay, healthy_hardware(), no_clip, verified_gpu()),
+        false,
+    )
+    .find_suggestion("output.paste-mode-speed")
+    .is_none());
+
+    // 4. Does NOT trigger on fast healthy wtype with type_delay_ms == 0
+    assert!(analyze(
+        &make_input(
+            healthy_parakeet_config(),
+            healthy_hardware(),
+            healthy_detected(),
+            verified_gpu(),
+        ),
+        false,
+    )
+    .find_suggestion("output.paste-mode-speed")
+    .is_none());
+}
+
+#[test]
+fn rule_output_restore_clipboard_triggers_and_applies() {
+    let toml_in = r#"
+engine = "parakeet"
+[parakeet]
+model = "parakeet-ultra-Q8_0.gguf"
+[output]
+mode = "paste"
+restore_clipboard = false
+[vad]
+enabled = true
+"#;
+    let cfg: Config = toml::from_str(toml_in).unwrap();
+    let report = analyze(
+        &make_input(cfg, healthy_hardware(), healthy_detected(), verified_gpu()),
+        false,
+    );
+    let s = report.find_suggestion("output.restore-clipboard").unwrap();
+    assert!(s.applicable);
+    let applied = apply_roundtrip(toml_in, s);
+    assert!(applied.output.restore_clipboard);
+
+    // Negative: already true, or mode != paste
+    let mut cfg_ok = healthy_parakeet_config();
+    cfg_ok.output.mode = OutputMode::Paste;
+    cfg_ok.output.restore_clipboard = true;
+    assert!(analyze(
+        &make_input(
+            cfg_ok,
+            healthy_hardware(),
+            healthy_detected(),
+            verified_gpu()
+        ),
+        false,
+    )
+    .find_suggestion("output.restore-clipboard")
+    .is_none());
+}
+
+#[test]
+fn rule_streaming_blocked_by_on_demand_and_cold_start_exclusion() {
+    // 1. Parakeet streaming + on_demand_loading -> fires streaming.blocked-by-on-demand
+    //    and suppresses accel.on-demand-cold-start
+    let toml_pk = r#"
+engine = "parakeet"
+[parakeet]
+model = "parakeet-ultra-Q8_0.gguf"
+streaming = true
+on_demand_loading = true
+[vad]
+enabled = true
+"#;
+    let cfg_pk: Config = toml::from_str(toml_pk).unwrap();
+    let report_pk = analyze(
+        &make_input(
+            cfg_pk,
+            healthy_hardware(),
+            healthy_detected(),
+            verified_gpu(),
+        ),
+        false,
+    );
+    let s_pk = report_pk
+        .find_suggestion("streaming.blocked-by-on-demand")
+        .unwrap();
+    assert!(s_pk.applicable);
+    assert_eq!(s_pk.changes[0].key, "parakeet.on_demand_loading");
+    assert_eq!(s_pk.changes[0].raw_value, "false");
+    assert!(
+        report_pk
+            .find_suggestion("accel.on-demand-cold-start")
+            .is_none(),
+        "cold-start rule must not duplicate streaming.blocked-by-on-demand"
+    );
+    let applied_pk = apply_roundtrip(toml_pk, s_pk);
+    assert!(!applied_pk.parakeet.unwrap().on_demand_loading);
+
+    // 2. Whisper local streaming + on_demand_loading -> fires for whisper
+    let toml_w = r#"
+engine = "whisper"
+[whisper]
+model = "large-v3-turbo"
+streaming = true
+on_demand_loading = true
+[vad]
+enabled = true
+"#;
+    let cfg_w: Config = toml::from_str(toml_w).unwrap();
+    let report_w = analyze(
+        &make_input(
+            cfg_w,
+            healthy_hardware(),
+            healthy_detected(),
+            verified_gpu(),
+        ),
+        false,
+    );
+    let s_w = report_w
+        .find_suggestion("streaming.blocked-by-on-demand")
+        .unwrap();
+    assert_eq!(s_w.changes[0].key, "whisper.on_demand_loading");
+    let applied_w = apply_roundtrip(toml_w, s_w);
+    assert!(!applied_w.whisper.on_demand_loading);
+
+    // 3. Negative: streaming with on_demand_loading = false
+    let mut cfg_ok = healthy_parakeet_config();
+    cfg_ok.parakeet.as_mut().unwrap().streaming = true;
+    cfg_ok.parakeet.as_mut().unwrap().on_demand_loading = false;
+    assert!(analyze(
+        &make_input(
+            cfg_ok,
+            healthy_hardware(),
+            healthy_detected(),
+            verified_gpu()
+        ),
+        false,
+    )
+    .find_suggestion("streaming.blocked-by-on-demand")
+    .is_none());
+}
+
+#[test]
+fn rule_accel_on_demand_cold_start_respects_ram_threshold_and_applies() {
+    let toml_in = r#"
+engine = "parakeet"
+[parakeet]
+model = "parakeet-ultra-Q8_0.gguf"
+on_demand_loading = true
+[vad]
+enabled = true
+"#;
+    let cfg: Config = toml::from_str(toml_in).unwrap();
+
+    // High RAM (>= 16384 MiB): fires and applies cleanly
+    let report = analyze(
+        &make_input(
+            cfg.clone(),
+            healthy_hardware(),
+            healthy_detected(),
+            verified_gpu(),
+        ),
+        false,
+    );
+    let s = report
+        .find_suggestion("accel.on-demand-cold-start")
+        .unwrap();
+    assert!(s.applicable);
+    assert_eq!(s.changes[0].key, "parakeet.on_demand_loading");
+    assert_eq!(s.changes[0].raw_value, "false");
+    assert!(s.downside.contains("RAM") || s.downside.contains("VRAM"));
+    let applied = apply_roundtrip(toml_in, s);
+    assert!(!applied.parakeet.unwrap().on_demand_loading);
+
+    // Low RAM (< 16384 MiB): does NOT fire
+    let mut low_ram = healthy_detected();
+    low_ram.total_memory_mb = Some(8_192);
+    assert!(analyze(
+        &make_input(cfg, healthy_hardware(), low_ram, verified_gpu()),
+        false,
+    )
+    .find_suggestion("accel.on-demand-cold-start")
+    .is_none());
+}
+
+#[test]
+fn rule_whisper_context_window_triggers_and_applies() {
+    let toml_in = r#"
+engine = "whisper"
+[whisper]
+model = "large-v3-turbo"
+context_window_optimization = false
+[vad]
+enabled = true
+"#;
+    let cfg: Config = toml::from_str(toml_in).unwrap();
+    let report = analyze(
+        &make_input(cfg, healthy_hardware(), healthy_detected(), verified_gpu()),
+        false,
+    );
+    let s = report.find_suggestion("whisper.context-window").unwrap();
+    assert!(s.applicable);
+    let applied = apply_roundtrip(toml_in, s);
+    assert!(applied.whisper.context_window_optimization);
+
+    // Negative: enabled (default), or remote Whisper
+    let mut ok_cfg = Config::default();
+    ok_cfg.whisper.model = "large-v3-turbo".into();
+    ok_cfg.whisper.context_window_optimization = true;
+    assert!(analyze(
+        &make_input(
+            ok_cfg,
+            healthy_hardware(),
+            healthy_detected(),
+            verified_gpu()
+        ),
+        false,
+    )
+    .find_suggestion("whisper.context-window")
+    .is_none());
+
+    let mut remote_cfg = Config::default();
+    remote_cfg.whisper.mode = Some(WhisperMode::Remote);
+    remote_cfg.whisper.context_window_optimization = false;
+    assert!(analyze(
+        &make_input(
+            remote_cfg,
+            healthy_hardware(),
+            healthy_detected(),
+            verified_gpu()
+        ),
+        false,
+    )
+    .find_suggestion("whisper.context-window")
+    .is_none());
+}
+
+#[test]
+fn rule_vad_silence_trim_triggers_handles_whisper_backend_and_applies() {
+    // 1. Parakeet with vad.enabled = false -> enables vad.enabled = true
+    let toml_in = r#"
+engine = "parakeet"
+[parakeet]
+model = "parakeet-ultra-Q8_0.gguf"
+[vad]
+enabled = false
+"#;
+    let cfg: Config = toml::from_str(toml_in).unwrap();
+    let report = analyze(
+        &make_input(cfg, healthy_hardware(), healthy_detected(), verified_gpu()),
+        false,
+    );
+    let s = report.find_suggestion("vad.silence-trim").unwrap();
+    assert!(s.applicable);
+    assert_eq!(s.changes.len(), 1);
+    assert_eq!(s.changes[0].key, "vad.enabled");
+    let applied = apply_roundtrip(toml_in, s);
+    assert!(applied.vad.enabled);
+
+    // 2. Whisper with vad.backend = auto -> also switches backend to energy (no download needed)
+    let toml_w = r#"
+engine = "whisper"
+[whisper]
+model = "large-v3-turbo"
+[vad]
+enabled = false
+"#;
+    let cfg_w: Config = toml::from_str(toml_w).unwrap();
+    let report_w = analyze(
+        &make_input(
+            cfg_w,
+            healthy_hardware(),
+            healthy_detected(),
+            verified_gpu(),
+        ),
+        false,
+    );
+    let s_w = report_w.find_suggestion("vad.silence-trim").unwrap();
+    assert!(s_w.applicable);
+    assert_eq!(s_w.changes.len(), 2);
+    let applied_w = apply_roundtrip(toml_w, s_w);
+    assert!(applied_w.vad.enabled);
+    assert_eq!(applied_w.vad.backend, VadBackend::Energy);
+
+    // 3. Explicit vad.backend = whisper with missing Silero model -> not applicable
+    let mut cfg_silero = healthy_parakeet_config();
+    cfg_silero.vad.enabled = false;
+    cfg_silero.vad.backend = VadBackend::Whisper;
+    let input_missing = make_input(
+        cfg_silero,
+        healthy_hardware(),
+        healthy_detected(),
+        verified_gpu(),
+    );
+    let mut prereqs_missing = all_prereqs_met();
+    prereqs_missing.vad_model_installed = false;
+    let s_missing = analyze_with_prereqs(&input_missing, &prereqs_missing, false)
+        .find_suggestion("vad.silence-trim")
+        .unwrap()
+        .clone();
+    assert!(!s_missing.applicable);
+    assert!(s_missing.prerequisites.iter().any(|p| !p.met));
+
+    // 4. Negative: vad.enabled = true
+    assert!(analyze(
+        &make_input(
+            healthy_parakeet_config(),
+            healthy_hardware(),
+            healthy_detected(),
+            verified_gpu(),
+        ),
+        false,
+    )
+    .find_suggestion("vad.silence-trim")
+    .is_none());
+}
+
+#[test]
+fn rule_cloud_opus_upload_covers_voxtype_cloud_and_remote_whisper() {
+    // 1. Voxtype Cloud with WAV + ffmpeg available -> applicable & applies cleanly
+    let toml_vc = r#"
+engine = "voxtype-cloud"
+[voxtype-cloud]
+upload_format = "wav"
+[vad]
+enabled = true
+"#;
+    let cfg_vc: Config = toml::from_str(toml_vc).unwrap();
+    let input_vc = make_input(
+        cfg_vc,
+        healthy_hardware(),
+        healthy_detected(),
+        verified_gpu(),
+    );
+    let mut prereqs_vc = all_prereqs_met();
+    prereqs_vc.ffmpeg_available = true;
+    let s_vc = analyze_with_prereqs(&input_vc, &prereqs_vc, false)
+        .find_suggestion("cloud.opus-upload")
+        .unwrap()
+        .clone();
+    assert!(s_vc.applicable);
+    assert_eq!(s_vc.changes[0].key, "voxtype-cloud.upload_format");
+    let applied_vc = apply_roundtrip(toml_vc, &s_vc);
+    assert_eq!(
+        applied_vc.voxtype_cloud.unwrap().upload_format,
+        CloudUploadFormat::Opus
+    );
+
+    // 2. Voxtype Cloud with WAV + ffmpeg missing -> prerequisite unmet
+    prereqs_vc.ffmpeg_available = false;
+    let s_vc_no_ff = analyze_with_prereqs(&input_vc, &prereqs_vc, false)
+        .find_suggestion("cloud.opus-upload")
+        .unwrap()
+        .clone();
+    assert!(!s_vc_no_ff.applicable);
+    assert!(s_vc_no_ff.prerequisites.iter().any(|p| !p.met));
+
+    // 3. Voxtype Cloud with Opus -> does NOT fire
+    let cfg_vc_ok = Config {
+        engine: TranscriptionEngine::VoxtypeCloud,
+        voxtype_cloud: Some(VoxtypeCloudConfig {
+            upload_format: CloudUploadFormat::Opus,
+            ..Default::default()
+        }),
+        ..healthy_parakeet_config()
+    };
+    assert!(analyze(
+        &make_input(
+            cfg_vc_ok,
+            healthy_hardware(),
+            healthy_detected(),
+            verified_gpu()
+        ),
+        false,
+    )
+    .find_suggestion("cloud.opus-upload")
+    .is_none());
+
+    // 4. Whisper Remote with WAV -> applicable (pure-Rust encoder, no ffmpeg needed)
+    let toml_rem = r#"
+engine = "whisper"
+[whisper]
+mode = "remote"
+remote_endpoint = "https://api.example.com"
+remote_audio_format = "wav"
+[vad]
+enabled = true
+"#;
+    let cfg_rem: Config = toml::from_str(toml_rem).unwrap();
+    let input_rem = make_input(
+        cfg_rem,
+        healthy_hardware(),
+        healthy_detected(),
+        verified_gpu(),
+    );
+    let mut prereqs_rem = all_prereqs_met();
+    prereqs_rem.ffmpeg_available = false;
+    let s_rem = analyze_with_prereqs(&input_rem, &prereqs_rem, false)
+        .find_suggestion("cloud.opus-upload")
+        .unwrap()
+        .clone();
+    assert!(s_rem.applicable);
+    assert_eq!(s_rem.changes[0].key, "whisper.remote_audio_format");
+    let applied_rem = apply_roundtrip(toml_rem, &s_rem);
+    assert_eq!(
+        applied_rem.whisper.remote_audio_format,
+        RemoteAudioFormat::Opus
+    );
+}
+
+#[test]
+fn rule_text_cohere_clean_verbatim_triggers_for_cohere_v2_and_applies() {
+    let toml_in = r#"
+engine = "cohere"
+[cohere]
+model = "cohere-transcribe-2.0-Q8_0.gguf"
+language = "en"
+transcript_mode = "verbatim"
+[vad]
+enabled = true
+"#;
+    let cfg: Config = toml::from_str(toml_in).unwrap();
+    let report = analyze(
+        &make_input(cfg, healthy_hardware(), healthy_detected(), verified_gpu()),
+        false,
+    );
+    let s = report
+        .find_suggestion("text.cohere-clean-verbatim")
+        .unwrap();
+    assert!(s.applicable);
+    assert_eq!(s.changes[0].key, "cohere.transcript_mode");
+    assert_eq!(s.changes[0].raw_value, "clean");
+    let applied = apply_roundtrip(toml_in, s);
+    assert_eq!(applied.cohere.unwrap().transcript_mode, "clean");
+
+    // Negative 1: already clean
+    let mut cfg_clean = healthy_parakeet_config();
+    cfg_clean.engine = TranscriptionEngine::Cohere;
+    cfg_clean.cohere = Some(CohereConfig {
+        model: "cohere-transcribe-2.0-nano-Q8_0.gguf".into(),
+        transcript_mode: "clean".into(),
+        ..Default::default()
+    });
+    assert!(analyze(
+        &make_input(
+            cfg_clean,
+            healthy_hardware(),
+            healthy_detected(),
+            verified_gpu()
+        ),
+        false,
+    )
+    .find_suggestion("text.cohere-clean-verbatim")
+    .is_none());
+
+    // Negative 2: Cohere v1 (not 2.0)
+    let mut cfg_v1 = healthy_parakeet_config();
+    cfg_v1.engine = TranscriptionEngine::Cohere;
+    cfg_v1.cohere = Some(CohereConfig {
+        model: "cohere-transcribe-03-2026-Q4_K_M.gguf".into(),
+        transcript_mode: "verbatim".into(),
+        ..Default::default()
+    });
+    assert!(analyze(
+        &make_input(
+            cfg_v1,
+            healthy_hardware(),
+            healthy_detected(),
+            verified_gpu()
+        ),
+        false,
+    )
+    .find_suggestion("text.cohere-clean-verbatim")
+    .is_none());
+
+    // Negative 3: Non-English with filter_filler_words = false
+    let mut cfg_fr = healthy_parakeet_config();
+    cfg_fr.engine = TranscriptionEngine::Cohere;
+    cfg_fr.cohere = Some(CohereConfig {
+        model: "cohere-transcribe-2.0-Q8_0.gguf".into(),
+        language: "fr".into(),
+        transcript_mode: "verbatim".into(),
+        ..Default::default()
+    });
+    cfg_fr.text.filter_filler_words = false;
+    assert!(analyze(
+        &make_input(
+            cfg_fr,
+            healthy_hardware(),
+            healthy_detected(),
+            verified_gpu()
+        ),
+        false,
+    )
+    .find_suggestion("text.cohere-clean-verbatim")
+    .is_none());
+}
+
+#[test]
+fn rule_text_ctc_punctuation_casing_checks_model_and_prerequisite() {
+    let toml_in = r#"
+engine = "gguf"
+[gguf]
+model = "paraformer-en-Q8_0.gguf"
+architecture = "paraformer"
+language = "en"
+[text]
+punctuation_casing = false
+[vad]
+enabled = true
+"#;
+    let cfg: Config = toml::from_str(toml_in).unwrap();
+
+    // Missing punctuation model -> non-applicable with `voxtype setup punctuation` prerequisite
+    let input = make_input(
+        cfg.clone(),
+        healthy_hardware(),
+        healthy_detected(),
+        verified_gpu(),
+    );
+    let mut prereqs = all_prereqs_met();
+    prereqs.punctuation_model_installed = false;
+    let s_missing = analyze_with_prereqs(&input, &prereqs, false)
+        .find_suggestion("text.ctc-punctuation-casing")
+        .unwrap()
+        .clone();
+    assert!(!s_missing.applicable);
+    assert!(s_missing
+        .prerequisites
+        .iter()
+        .any(|p| !p.met && p.command.as_deref() == Some("voxtype setup punctuation")));
+
+    // Installed punctuation model -> applicable and applies atomically
+    prereqs.punctuation_model_installed = true;
+    let s_ready = analyze_with_prereqs(&input, &prereqs, false)
+        .find_suggestion("text.ctc-punctuation-casing")
+        .unwrap()
+        .clone();
+    assert!(s_ready.applicable);
+    let applied = apply_roundtrip(toml_in, &s_ready);
+    assert!(applied.text.punctuation_casing);
+
+    // Negative 1: SenseVoice GGUF is excluded (has native ITN/punctuation)
+    let mut cfg_sv = healthy_parakeet_config();
+    cfg_sv.engine = TranscriptionEngine::Gguf;
+    cfg_sv.gguf = Some(GgufConfig {
+        model: "SenseVoiceSmall-Q8_0.gguf".into(),
+        architecture: "sensevoice".into(),
+        ..Default::default()
+    });
+    assert!(analyze(
+        &make_input(
+            cfg_sv,
+            healthy_hardware(),
+            healthy_detected(),
+            verified_gpu()
+        ),
+        false,
+    )
+    .find_suggestion("text.ctc-punctuation-casing")
+    .is_none());
+
+    // Negative 2: already enabled
+    let mut cfg_on = cfg;
+    cfg_on.text.punctuation_casing = true;
+    assert!(analyze(
+        &make_input(
+            cfg_on,
+            healthy_hardware(),
+            healthy_detected(),
+            verified_gpu()
+        ),
+        false,
+    )
+    .find_suggestion("text.ctc-punctuation-casing")
+    .is_none());
+}
+
+#[test]
+fn rule_text_english_lard_cleanup_checks_language_and_prerequisite() {
+    let toml_in = r#"
+engine = "parakeet"
+[parakeet]
+model = "parakeet-ultra-Q8_0.gguf"
+[text]
+language = "en-US"
+lard_disfluency = false
+[vad]
+enabled = true
+"#;
+    let cfg: Config = toml::from_str(toml_in).unwrap();
+
+    // Missing LARD model -> non-applicable with `voxtype setup lard` prerequisite
+    let input = make_input(
+        cfg.clone(),
+        healthy_hardware(),
+        healthy_detected(),
+        verified_gpu(),
+    );
+    let mut prereqs = all_prereqs_met();
+    prereqs.lard_model_installed = false;
+    let s_missing = analyze_with_prereqs(&input, &prereqs, false)
+        .find_suggestion("text.english-lard-cleanup")
+        .unwrap()
+        .clone();
+    assert!(!s_missing.applicable);
+    assert!(s_missing
+        .prerequisites
+        .iter()
+        .any(|p| !p.met && p.command.as_deref() == Some("voxtype setup lard")));
+
+    // Installed LARD model -> applicable and applies cleanly
+    prereqs.lard_model_installed = true;
+    let s_ready = analyze_with_prereqs(&input, &prereqs, false)
+        .find_suggestion("text.english-lard-cleanup")
+        .unwrap()
+        .clone();
+    assert!(s_ready.applicable);
+    let applied = apply_roundtrip(toml_in, &s_ready);
+    assert!(applied.text.lard_disfluency);
+
+    // Negative 1: already enabled
+    let mut cfg_on = cfg;
+    cfg_on.text.lard_disfluency = true;
+    assert!(analyze(
+        &make_input(
+            cfg_on,
+            healthy_hardware(),
+            healthy_detected(),
+            verified_gpu()
+        ),
+        false,
+    )
+    .find_suggestion("text.english-lard-cleanup")
+    .is_none());
+
+    // Negative 2: non-English language
+    let mut cfg_de = healthy_parakeet_config();
+    cfg_de.text.language = "de".into();
+    assert!(analyze(
+        &make_input(
+            cfg_de,
+            healthy_hardware(),
+            healthy_detected(),
+            verified_gpu()
+        ),
+        false,
+    )
+    .find_suggestion("text.english-lard-cleanup")
+    .is_none());
 }

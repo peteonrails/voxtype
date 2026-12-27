@@ -702,7 +702,7 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         KeyType::DynamicEnum { source: "models" },
         "Engine",
         "Model",
-        "Parakeet ONNX model directory, or path to a transcribe.cpp GGUF file.",
+        "Parakeet GGUF model name or path to a .gguf file.",
     )
     .for_onnx_engine("parakeet"),
     spec(
@@ -724,7 +724,7 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         KeyType::Int { min: 1, max: 256 },
         "Engine",
         "Threads",
-        "ONNX Runtime intra-op threads. Unset uses 4; long CPU dictations are fastest at the physical core count. GGUF models: transcribe.cpp CPU threads.",
+        "CPU inference threads for VoxASR. Unset lets the runtime pick; long CPU dictations are fastest at the physical core count.",
     )
     .for_onnx_engine("parakeet"),
     spec(
@@ -734,7 +734,7 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         closed(&["auto", "cpu", "cpu_accel", "vulkan", "metal", "cuda", "rocm"]),
         "Engine",
         "GGUF backend",
-        "Compute backend for transcribe.cpp GGUF inference.",
+        "Compute backend for VoxASR GGUF inference.",
     )
     .for_onnx_engine("parakeet"),
     spec(
@@ -765,7 +765,7 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         KeyType::Bool,
         "Engine",
         "Quantized model",
-        "Use the quantized ONNX weights: smaller and faster, marginally less accurate.",
+        "Legacy 1.x Moonshine setting (retired in 2.0; use Moonshine GGUF checkpoints under [gguf]).",
     )
     .for_onnx_engine("moonshine"),
     spec(
@@ -775,7 +775,7 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         KeyType::Int { min: 1, max: 256 },
         "Engine",
         "Threads",
-        "ONNX Runtime intra-op threads. Unset lets voxtype pick.",
+        "Legacy 1.x CPU thread setting (retired in 2.0; use [gguf] threads for Moonshine GGUF models).",
     )
     .for_onnx_engine("moonshine"),
     spec(
@@ -826,7 +826,7 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         KeyType::Int { min: 1, max: 256 },
         "Engine",
         "Threads",
-        "ONNX Runtime intra-op threads. Unset lets voxtype pick.",
+        "Legacy 1.x CPU thread setting (retired in 2.0; use [gguf] threads for SenseVoice GGUF models).",
     )
     .for_onnx_engine("sensevoice"),
     spec(
@@ -857,7 +857,7 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         KeyType::Int { min: 1, max: 256 },
         "Engine",
         "Threads",
-        "ONNX Runtime intra-op threads. Unset lets voxtype pick.",
+        "Legacy 1.x CPU thread setting (retired in 2.0; use [gguf] threads for Paraformer GGUF models).",
     )
     .for_onnx_engine("paraformer"),
     spec(
@@ -888,7 +888,7 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         KeyType::Int { min: 1, max: 256 },
         "Engine",
         "Threads",
-        "ONNX Runtime intra-op threads. Unset lets voxtype pick.",
+        "Legacy 1.x CPU thread setting (retired in 2.0; use [gguf] threads for Dolphin GGUF models).",
     )
     .for_onnx_engine("dolphin"),
     spec(
@@ -919,7 +919,7 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         KeyType::Int { min: 1, max: 256 },
         "Engine",
         "Threads",
-        "ONNX Runtime intra-op threads. Unset lets voxtype pick.",
+        "Legacy 1.x CPU thread setting (retired in 2.0; use [gguf] threads for Omnilingual GGUF models).",
     )
     .for_onnx_engine("omnilingual"),
     spec(
@@ -940,7 +940,7 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         KeyType::DynamicEnum { source: "models" },
         "Engine",
         "Model",
-        "Cohere ONNX model variant or path to a transcribe.cpp GGUF file.",
+        "Cohere GGUF model name or path to a .gguf file.",
     )
     .for_onnx_engine("cohere"),
     spec(
@@ -980,7 +980,7 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         closed(&["auto", "cpu", "cpu_accel", "vulkan", "metal", "cuda", "rocm"]),
         "Engine",
         "GGUF backend",
-        "Compute backend for transcribe.cpp GGUF inference.",
+        "Compute backend for VoxASR GGUF inference.",
     )
     .for_onnx_engine("cohere"),
     spec(
@@ -1013,7 +1013,7 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         "Load the model when recording starts and unload at idle.",
     )
     .for_onnx_engine("cohere"),
-    // shared transcribe.cpp GGUF
+    // shared VoxASR GGUF
     spec(
         "gguf.model",
         "gguf",
@@ -1021,7 +1021,7 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         KeyType::DynamicEnum { source: "models" },
         "Engine",
         "Model",
-        "Path to a curated or custom transcribe.cpp GGUF checkpoint.",
+        "Name or path of a curated or custom VoxASR GGUF checkpoint.",
     )
     .for_engine("gguf")
     .gated("gguf"),
@@ -1054,7 +1054,7 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         closed(&["auto", "cpu", "cpu_accel", "vulkan", "metal", "cuda", "rocm"]),
         "Engine",
         "Runs on",
-        "Compute backend for the isolated transcribe.cpp worker.",
+        "Compute backend for VoxASR GGUF inference.",
     )
     .for_engine("gguf")
     .gated("gguf"),
@@ -1065,7 +1065,7 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         KeyType::Int { min: 1, max: 256 },
         "Engine",
         "Threads",
-        "Inference threads. Unset lets transcribe.cpp choose.",
+        "Inference threads. Unset lets VoxASR choose.",
     )
     .for_engine("gguf")
     .gated("gguf"),
@@ -1076,7 +1076,7 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         KeyType::Bool,
         "Engine",
         "Load model on demand",
-        "Load the worker model when recording starts and unload at idle.",
+        "Load the model when recording starts and unload at idle.",
     )
     .for_engine("gguf")
     .gated("gguf"),
@@ -3463,7 +3463,7 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         KeyType::String,
         "Meeting",
         "Diarization model",
-        "Path to the ONNX speaker model for the ml backend. Unset uses the downloaded default.",
+        "Path to the GGUF speaker embedding model for the ml backend. Unset uses the downloaded default.",
     ),
     spec(
         "meeting.summary.backend",

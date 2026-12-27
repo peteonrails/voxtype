@@ -9,14 +9,18 @@
 use serde_json::json;
 use sha2::{Digest, Sha256};
 
-use crate::config::{EngineLocation, OutputDriver, TranscriptionEngine};
+use crate::config::{
+    cohere_model_supports_auto_language, CloudUploadFormat, Config, EngineLocation, OutputDriver,
+    OutputMode, RemoteAudioFormat, TranscriptionEngine, VadBackend, WhisperMode,
+};
 use crate::first_run;
 use crate::language_selection::LanguageMenu;
 use crate::model_selection::is_gguf;
+use crate::setup::model::{gguf_decoder, GgufDecoder};
 
 use super::{
     is_whisper_local, output_mode_is_type, AdvisorInput, Category, Confidence, EvidenceItem,
-    Prerequisite, SettingChange, Suggestion, SuggestionStatus,
+    PrereqStatus, Prerequisite, SettingChange, Suggestion, SuggestionStatus,
 };
 
 /// Compute a stable hex fingerprint over a suggestion's evidence items so a
@@ -36,15 +40,164 @@ pub fn evidence_fingerprint(evidence: &[EvidenceItem]) -> String {
     format!("{:x}", digest)[..16].to_string()
 }
 
-/// Evaluate all advisor rules against `input`.
+/// Evaluate all advisor rules against `input`, detecting optional
+/// model/helper prerequisites from the host environment.
 pub fn evaluate(input: &AdvisorInput) -> Vec<Suggestion> {
+    let prereqs = PrereqStatus::detect(&input.config);
+    evaluate_with_prereqs(input, &prereqs)
+}
+
+/// Pure rule evaluation with explicit [`PrereqStatus`] (zero I/O).
+pub fn evaluate_with_prereqs(input: &AdvisorInput, prereqs: &PrereqStatus) -> Vec<Suggestion> {
     let mut out = Vec::new();
     evaluate_legacy_artifacts(input, &mut out);
     evaluate_output_driver(input, &mut out);
+    evaluate_output_tuning(input, &mut out);
     evaluate_model_and_language(input, &mut out);
-    evaluate_acceleration(input, &mut out);
+    evaluate_text_cleanup(input, prereqs, &mut out);
+    let streaming_blocked = evaluate_streaming_residency(input, &mut out);
+    evaluate_acceleration(input, streaming_blocked, &mut out);
+    evaluate_vad_and_cloud_upload(input, prereqs, &mut out);
     evaluate_isolation_and_residency(input, &mut out);
     out
+}
+
+fn is_retired_onnx_engine(engine: TranscriptionEngine) -> bool {
+    matches!(
+        engine,
+        TranscriptionEngine::Moonshine
+            | TranscriptionEngine::SenseVoice
+            | TranscriptionEngine::Paraformer
+            | TranscriptionEngine::Dolphin
+            | TranscriptionEngine::Omnilingual
+    )
+}
+
+fn is_english_code(code: &str) -> bool {
+    code.split(['-', '_'])
+        .next()
+        .is_some_and(|base| base.eq_ignore_ascii_case("en"))
+}
+
+fn active_typing_driver(input: &AdvisorInput) -> Option<&'static str> {
+    if let Some(order) = &input.config.output.driver_order {
+        for &driver in order {
+            if !driver.types_text() {
+                continue;
+            }
+            let name = match driver {
+                OutputDriver::Wtype => "wtype",
+                OutputDriver::Eitype => "eitype",
+                #[cfg(feature = "portal")]
+                OutputDriver::Portal => "portal",
+                OutputDriver::Dotool => "dotool",
+                OutputDriver::Xdotool => "xdotool",
+                OutputDriver::Kwtype => "kwtype",
+                OutputDriver::KwinType => "kwin-type",
+                OutputDriver::Ydotool => "ydotool",
+                OutputDriver::Fcitx5 => "fcitx5",
+                OutputDriver::Uinput
+                | OutputDriver::Clipboard
+                | OutputDriver::Xclip
+                | OutputDriver::Hyprland => continue,
+            };
+            if input.detected.has_available_driver(name) {
+                return Some(name);
+            }
+        }
+        return None;
+    }
+
+    let default_chain: &[&str] = if input.detected.is_wayland() {
+        &["wtype", "eitype", "dotool", "ydotool"]
+    } else if input.detected.is_x11() {
+        &["dotool", "ydotool", "xdotool"]
+    } else {
+        &["wtype", "dotool", "ydotool"]
+    };
+    default_chain
+        .iter()
+        .copied()
+        .find(|d| input.detected.has_available_driver(d))
+}
+
+fn available_clipboard_helper(input: &AdvisorInput) -> Option<&'static str> {
+    if input.detected.is_wayland() {
+        input
+            .detected
+            .has_available_driver("wl-copy")
+            .then_some("wl-copy")
+    } else if input.detected.is_x11() {
+        if input.detected.has_available_driver("xclip") {
+            Some("xclip")
+        } else if input.detected.has_available_driver("xsel") {
+            Some("xsel")
+        } else {
+            None
+        }
+    } else {
+        None
+    }
+}
+
+fn active_local_on_demand(config: &Config) -> Option<(&'static str, bool)> {
+    if config.engine.info().location != EngineLocation::Local {
+        return None;
+    }
+    match config.engine {
+        TranscriptionEngine::Whisper if is_whisper_local(config) => Some((
+            "whisper.on_demand_loading",
+            config.whisper.on_demand_loading,
+        )),
+        TranscriptionEngine::Parakeet => Some((
+            "parakeet.on_demand_loading",
+            config
+                .parakeet
+                .as_ref()
+                .is_some_and(|p| p.on_demand_loading),
+        )),
+        TranscriptionEngine::Cohere => Some((
+            "cohere.on_demand_loading",
+            config.cohere.as_ref().is_some_and(|c| c.on_demand_loading),
+        )),
+        TranscriptionEngine::Gguf => Some((
+            "gguf.on_demand_loading",
+            config.gguf.as_ref().is_some_and(|g| g.on_demand_loading),
+        )),
+        TranscriptionEngine::OpenVino => Some((
+            "openvino.on_demand_loading",
+            config
+                .openvino
+                .as_ref()
+                .is_some_and(|o| o.on_demand_loading),
+        )),
+        _ => None,
+    }
+}
+
+fn is_plain_ctc_local_model(config: &Config) -> bool {
+    if config.engine.info().location != EngineLocation::Local {
+        return false;
+    }
+    if config.engine == TranscriptionEngine::Whisper && !is_whisper_local(config) {
+        return false;
+    }
+    if is_retired_onnx_engine(config.engine) {
+        return false;
+    }
+    let model = config.model_name();
+    let basename = std::path::Path::new(model)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or(model);
+    // SenseVoice emits ITN/punctuation natively.
+    if basename.to_ascii_lowercase().contains("sensevoice") {
+        return false;
+    }
+    if gguf_decoder(model) == Some(GgufDecoder::Ctc) {
+        return true;
+    }
+    config.needs_punctuation_casing()
 }
 
 // ---------------------------------------------------------------------------
@@ -401,6 +554,251 @@ fn evaluate_output_driver(input: &AdvisorInput, out: &mut Vec<Suggestion>) {
                 });
             }
         }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 1b. Output latency & paste-mode tuning rules
+// ---------------------------------------------------------------------------
+
+fn evaluate_output_tuning(input: &AdvisorInput, out: &mut Vec<Suggestion>) {
+    let output = &input.config.output;
+
+    // 1. output.high-type-delay
+    if output.mode == OutputMode::Type
+        && (output.type_delay_ms > 10 || output.pre_type_delay_ms > 200)
+    {
+        let high_type = output.type_delay_ms > 10;
+        let high_pre = output.pre_type_delay_ms > 200;
+        let paragraph_penalty_secs = (250.0 * f64::from(output.type_delay_ms)) / 1000.0;
+
+        let mut evidence = Vec::new();
+        let mut changes = Vec::new();
+        if high_type {
+            evidence.push(EvidenceItem {
+                source: "config".into(),
+                detail: format!(
+                    "output.type_delay_ms = {} ms (typing a 250-char paragraph adds {:.1}s)",
+                    output.type_delay_ms, paragraph_penalty_secs
+                ),
+                measured: true,
+            });
+            changes.push(SettingChange {
+                key: "output.type_delay_ms".into(),
+                from: json!(output.type_delay_ms),
+                to: json!(0),
+                raw_value: "0".into(),
+            });
+        }
+        if high_pre {
+            evidence.push(EvidenceItem {
+                source: "config".into(),
+                detail: format!(
+                    "output.pre_type_delay_ms = {} ms before the first keystroke",
+                    output.pre_type_delay_ms
+                ),
+                measured: true,
+            });
+            changes.push(SettingChange {
+                key: "output.pre_type_delay_ms".into(),
+                from: json!(output.pre_type_delay_ms),
+                to: json!(0),
+                raw_value: "0".into(),
+            });
+        }
+
+        let summary = match (high_type, high_pre) {
+            (true, true) => format!(
+                "output.type_delay_ms = {} ms adds {:.1}s per 250-character paragraph and \
+                 output.pre_type_delay_ms = {} ms waits before every dictation.",
+                output.type_delay_ms, paragraph_penalty_secs, output.pre_type_delay_ms
+            ),
+            (true, false) => format!(
+                "output.type_delay_ms = {} ms adds {:.1}s of pure inter-key delay to a \
+                 250-character paragraph.",
+                output.type_delay_ms, paragraph_penalty_secs
+            ),
+            (false, true) => format!(
+                "output.pre_type_delay_ms = {} ms pauses before typing starts on every dictation.",
+                output.pre_type_delay_ms
+            ),
+            (false, false) => unreachable!(),
+        };
+        let benefit = match (high_type, high_pre) {
+            (true, true) => format!(
+                "Eliminates {:.1}s of per-paragraph typing delay and {} ms of pre-type pause.",
+                paragraph_penalty_secs, output.pre_type_delay_ms
+            ),
+            (true, false) => format!(
+                "Eliminates {:.1}s of inter-key latency on a 250-character paragraph.",
+                paragraph_penalty_secs
+            ),
+            (false, true) => format!(
+                "Removes {} ms of startup delay before every typed dictation.",
+                output.pre_type_delay_ms
+            ),
+            (false, false) => unreachable!(),
+        };
+
+        let fp = evidence_fingerprint(&evidence);
+        out.push(Suggestion {
+            id: "output.high-type-delay".into(),
+            category: Category::Output,
+            title: "Remove high typing delay for faster text delivery".into(),
+            summary,
+            evidence,
+            evidence_fingerprint: fp,
+            benefit,
+            downside: "Some slow Electron/XWayland windows may drop characters or the first \
+                       letter if they rely on a delay; set a small value (e.g. 2–5 ms) if \
+                       characters ever go missing."
+                .into(),
+            confidence: Confidence::High,
+            is_estimate: false,
+            prerequisites: Vec::new(),
+            download_bytes: 0,
+            license: None,
+            restart_required: true,
+            applicable: true,
+            unavailable_reason: None,
+            changes,
+            status: SuggestionStatus::Open,
+        });
+    }
+
+    // 2. output.paste-mode-speed
+    if output.mode == OutputMode::Type {
+        if let Some(helper) = available_clipboard_helper(input) {
+            let active_driver = active_typing_driver(input);
+            let slow_driver = matches!(active_driver, Some("ydotool" | "dotool"));
+            if output.type_delay_ms > 0 || slow_driver {
+                let mut evidence = vec![EvidenceItem {
+                    source: "config".into(),
+                    detail: "output.mode = \"type\"".into(),
+                    measured: true,
+                }];
+                if output.type_delay_ms > 0 {
+                    evidence.push(EvidenceItem {
+                        source: "config".into(),
+                        detail: format!(
+                            "output.type_delay_ms = {} ms slows down long dictations",
+                            output.type_delay_ms
+                        ),
+                        measured: true,
+                    });
+                }
+                if let Some(driver) = active_driver.filter(|d| matches!(*d, "ydotool" | "dotool")) {
+                    evidence.push(EvidenceItem {
+                        source: "detected_driver".into(),
+                        detail: format!(
+                            "Active typing driver is '{driver}' (character-by-character uinput \
+                             typing with non-ASCII/layout caveats)"
+                        ),
+                        measured: true,
+                    });
+                }
+                evidence.push(EvidenceItem {
+                    source: "detected_driver".into(),
+                    detail: format!("Clipboard helper '{helper}' is available on this session"),
+                    measured: true,
+                });
+
+                let mut changes = vec![SettingChange {
+                    key: "output.mode".into(),
+                    from: json!("type"),
+                    to: json!("paste"),
+                    raw_value: "paste".into(),
+                }];
+                if !output.restore_clipboard {
+                    changes.push(SettingChange {
+                        key: "output.restore_clipboard".into(),
+                        from: json!(false),
+                        to: json!(true),
+                        raw_value: "true".into(),
+                    });
+                }
+
+                let fp = evidence_fingerprint(&evidence);
+                out.push(Suggestion {
+                    id: "output.paste-mode-speed".into(),
+                    category: Category::Output,
+                    title: "Switch to paste mode for instant multi-paragraph delivery".into(),
+                    summary: format!(
+                        "Clipboard helper '{helper}' is available. Switching to paste mode with \
+                         clipboard restoration avoids slow character-by-character typing and \
+                         preserves full Unicode."
+                    ),
+                    evidence,
+                    evidence_fingerprint: fp,
+                    benefit: "Instant multi-paragraph text delivery and full Unicode/CJK support \
+                              without keystroke-rate limits."
+                        .into(),
+                    downside: "Briefly writes dictation to the system clipboard, so clipboard \
+                               history managers may record transient entries even with \
+                               restore_clipboard = true."
+                        .into(),
+                    confidence: Confidence::Medium,
+                    is_estimate: true,
+                    prerequisites: vec![Prerequisite {
+                        kind: "dependency".into(),
+                        description: format!("Clipboard helper '{helper}' available"),
+                        met: true,
+                        download_bytes: None,
+                        license: None,
+                        command: None,
+                    }],
+                    download_bytes: 0,
+                    license: None,
+                    restart_required: true,
+                    applicable: true,
+                    unavailable_reason: None,
+                    changes,
+                    status: SuggestionStatus::Open,
+                });
+            }
+        }
+    }
+
+    // 3. output.restore-clipboard
+    if output.mode == OutputMode::Paste && !output.restore_clipboard {
+        let evidence = vec![EvidenceItem {
+            source: "config".into(),
+            detail: "output.mode = \"paste\" with output.restore_clipboard = false".into(),
+            measured: true,
+        }];
+        let fp = evidence_fingerprint(&evidence);
+        out.push(Suggestion {
+            id: "output.restore-clipboard".into(),
+            category: Category::Output,
+            title: "Restore previous clipboard contents after paste mode".into(),
+            summary: "Paste mode currently overwrites your clipboard with each dictated \
+                      transcript because output.restore_clipboard is off."
+                .into(),
+            evidence,
+            evidence_fingerprint: fp,
+            benefit: "Saves and restores whatever you had copied before dictating once the paste \
+                      completes."
+                .into(),
+            downside: "Waits briefly (output.restore_clipboard_delay_ms, default 200 ms) after \
+                       pasting before restoring; clipboard history managers may still log the \
+                       transient text."
+                .into(),
+            confidence: Confidence::High,
+            is_estimate: false,
+            prerequisites: Vec::new(),
+            download_bytes: 0,
+            license: None,
+            restart_required: true,
+            applicable: true,
+            unavailable_reason: None,
+            changes: vec![SettingChange {
+                key: "output.restore_clipboard".into(),
+                from: json!(false),
+                to: json!(true),
+                raw_value: "true".into(),
+            }],
+            status: SuggestionStatus::Open,
+        });
     }
 }
 
@@ -841,10 +1239,321 @@ fn evaluate_model_and_language(input: &AdvisorInput, out: &mut Vec<Suggestion>) 
 }
 
 // ---------------------------------------------------------------------------
+// 2b. Text cleanup & model-native style rules
+// ---------------------------------------------------------------------------
+
+fn evaluate_text_cleanup(input: &AdvisorInput, prereqs: &PrereqStatus, out: &mut Vec<Suggestion>) {
+    let config = &input.config;
+
+    // 9. text.cohere-clean-verbatim
+    if config.engine == TranscriptionEngine::Cohere {
+        if let Some(cohere) = &config.cohere {
+            let model = &cohere.model;
+            let is_cohere_v2 = cohere_model_supports_auto_language(model);
+            let is_verbatim = cohere.transcript_mode.eq_ignore_ascii_case("verbatim");
+            let wants_clean = config.text.filter_filler_words
+                || config.text_language().is_some_and(is_english_code)
+                || is_english_code(&cohere.language);
+            if is_cohere_v2 && is_verbatim && wants_clean {
+                let mut evidence = vec![EvidenceItem {
+                    source: "config".into(),
+                    detail: format!(
+                        "cohere.model = '{model}' (Cohere Transcribe 2.0) with \
+                         cohere.transcript_mode = \"verbatim\""
+                    ),
+                    measured: true,
+                }];
+                if config.text.filter_filler_words {
+                    evidence.push(EvidenceItem {
+                        source: "config".into(),
+                        detail: "text.filter_filler_words = true (filler removal is enabled)"
+                            .into(),
+                        measured: true,
+                    });
+                } else {
+                    evidence.push(EvidenceItem {
+                        source: "config".into(),
+                        detail: format!(
+                            "Dictation language is English (cohere.language = \"{}\")",
+                            cohere.language
+                        ),
+                        measured: true,
+                    });
+                }
+                let fp = evidence_fingerprint(&evidence);
+                out.push(Suggestion {
+                    id: "text.cohere-clean-verbatim".into(),
+                    category: Category::Model,
+                    title: "Enable Cohere 2.0 native 'clean' transcript mode".into(),
+                    summary: format!(
+                        "'{model}' supports Cohere Transcribe 2.0's native clean mode, which \
+                         drops filler words and repetitions directly inside the model."
+                    ),
+                    evidence,
+                    evidence_fingerprint: fp,
+                    benefit: "Higher-fidelity filler and disfluency cleanup directly from the \
+                              speech model instead of relying only on post-hoc word filtering."
+                        .into(),
+                    downside: "Removes spoken fillers and repetitions rather than keeping exact \
+                               verbatim transcripts."
+                        .into(),
+                    confidence: Confidence::Medium,
+                    is_estimate: true,
+                    prerequisites: Vec::new(),
+                    download_bytes: 0,
+                    license: None,
+                    restart_required: true,
+                    applicable: true,
+                    unavailable_reason: None,
+                    changes: vec![SettingChange {
+                        key: "cohere.transcript_mode".into(),
+                        from: json!(cohere.transcript_mode),
+                        to: json!("clean"),
+                        raw_value: "clean".into(),
+                    }],
+                    status: SuggestionStatus::Open,
+                });
+            }
+        }
+    }
+
+    // 10. text.ctc-punctuation-casing
+    if is_plain_ctc_local_model(config) && !config.text.punctuation_casing {
+        let model = config.model_name();
+        let evidence = vec![
+            EvidenceItem {
+                source: "config".into(),
+                detail: format!(
+                    "Active local model '{model}' uses a plain CTC decoder (emits unpunctuated, \
+                     uncased text)"
+                ),
+                measured: true,
+            },
+            EvidenceItem {
+                source: "config".into(),
+                detail: "text.punctuation_casing = false".into(),
+                measured: true,
+            },
+        ];
+        let fp = evidence_fingerprint(&evidence);
+        const PUNCT_BYTES: u64 = 290_000_000;
+        let download_bytes = if prereqs.punctuation_model_installed {
+            0
+        } else {
+            PUNCT_BYTES
+        };
+        let prereq = Prerequisite {
+            kind: "model_download".into(),
+            description: if prereqs.punctuation_model_installed {
+                "XLM-R punctuation/casing GGUF model is installed".into()
+            } else {
+                "Download XLM-R punctuation/casing GGUF model (~290 MB)".into()
+            },
+            met: prereqs.punctuation_model_installed,
+            download_bytes: Some(download_bytes),
+            license: None,
+            command: (!prereqs.punctuation_model_installed)
+                .then(|| "voxtype setup punctuation".into()),
+        };
+        out.push(Suggestion {
+            id: "text.ctc-punctuation-casing".into(),
+            category: Category::Model,
+            title: "Enable learned punctuation and casing for plain CTC model".into(),
+            summary: format!(
+                "'{model}' emits raw CTC text without punctuation or capitalization, and \
+                 text.punctuation_casing is currently off."
+            ),
+            evidence,
+            evidence_fingerprint: fp,
+            benefit: "Restores sentence boundaries, punctuation, and true-casing on CTC \
+                      transcripts locally."
+                .into(),
+            downside: if prereqs.punctuation_model_installed {
+                "Loads the ~290 MB punctuation model and adds a short post-processing pass.".into()
+            } else {
+                "Requires downloading the ~290 MB punctuation/casing GGUF model first and adds a \
+                 short post-processing pass."
+                    .into()
+            },
+            confidence: Confidence::High,
+            is_estimate: true,
+            prerequisites: vec![prereq],
+            download_bytes,
+            license: None,
+            restart_required: true,
+            applicable: prereqs.punctuation_model_installed,
+            unavailable_reason: (!prereqs.punctuation_model_installed).then(|| {
+                "Punctuation/casing GGUF model is not installed; run `voxtype setup punctuation` \
+                 first."
+                    .into()
+            }),
+            changes: vec![SettingChange {
+                key: "text.punctuation_casing".into(),
+                from: json!(false),
+                to: json!(true),
+                raw_value: "true".into(),
+            }],
+            status: SuggestionStatus::Open,
+        });
+    }
+
+    // 11. text.english-lard-cleanup
+    if !is_retired_onnx_engine(config.engine)
+        && !config.text.lard_disfluency
+        && config.text_language().is_some_and(is_english_code)
+    {
+        let lang = config.text_language().unwrap_or("en");
+        let evidence = vec![
+            EvidenceItem {
+                source: "config".into(),
+                detail: format!("Dictation language resolves to English ('{lang}')"),
+                measured: true,
+            },
+            EvidenceItem {
+                source: "config".into(),
+                detail: "text.lard_disfluency = false".into(),
+                measured: true,
+            },
+        ];
+        let fp = evidence_fingerprint(&evidence);
+        const LARD_BYTES: u64 = 65_560;
+        let download_bytes = if prereqs.lard_model_installed {
+            0
+        } else {
+            LARD_BYTES
+        };
+        let prereq = Prerequisite {
+            kind: "model_download".into(),
+            description: if prereqs.lard_model_installed {
+                "LARD disfluency model (lard-disfluency-v1.vxdf) is installed".into()
+            } else {
+                "Download the English LARD disfluency model (~64 KB, CC BY-SA 4.0)".into()
+            },
+            met: prereqs.lard_model_installed,
+            download_bytes: Some(download_bytes),
+            license: Some("CC-BY-SA-4.0".into()),
+            command: (!prereqs.lard_model_installed).then(|| "voxtype setup lard".into()),
+        };
+        out.push(Suggestion {
+            id: "text.english-lard-cleanup".into(),
+            category: Category::Model,
+            title: "Enable English LARD disfluency cleanup".into(),
+            summary: "You are dictating in English with text.lard_disfluency off. Enabling LARD \
+                      cleans up spoken restarts, self-corrections, and repetitions locally."
+                .into(),
+            evidence,
+            evidence_fingerprint: fp,
+            benefit: "Removes English spoken disfluencies and false starts locally with a tiny \
+                      (~64 KB) fast tagger."
+                .into(),
+            downside: "Separately licensed (CC BY-SA 4.0) English-only model; may occasionally \
+                       trim intentional repetitions."
+                .into(),
+            confidence: Confidence::Medium,
+            is_estimate: true,
+            prerequisites: vec![prereq],
+            download_bytes,
+            license: Some("CC-BY-SA-4.0".into()),
+            restart_required: true,
+            applicable: prereqs.lard_model_installed,
+            unavailable_reason: (!prereqs.lard_model_installed).then(|| {
+                "LARD disfluency model is not installed; run `voxtype setup lard` first.".into()
+            }),
+            changes: vec![SettingChange {
+                key: "text.lard_disfluency".into(),
+                from: json!(false),
+                to: json!(true),
+                raw_value: "true".into(),
+            }],
+            status: SuggestionStatus::Open,
+        });
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 2c. Streaming vs on-demand loading conflict (#4)
+// ---------------------------------------------------------------------------
+
+fn evaluate_streaming_residency(input: &AdvisorInput, out: &mut Vec<Suggestion>) -> bool {
+    let config = &input.config;
+    let blocked_engine = if config.engine == TranscriptionEngine::Parakeet
+        && config
+            .parakeet
+            .as_ref()
+            .is_some_and(|p| p.streaming && p.on_demand_loading)
+    {
+        Some("parakeet")
+    } else if is_whisper_local(config)
+        && config.whisper.streaming
+        && config.whisper.on_demand_loading
+    {
+        Some("whisper")
+    } else {
+        None
+    };
+
+    let Some(engine) = blocked_engine else {
+        return false;
+    };
+
+    let key = format!("{engine}.on_demand_loading");
+    let evidence = vec![
+        EvidenceItem {
+            source: "config".into(),
+            detail: format!("{engine}.streaming = true with {key} = true"),
+            measured: true,
+        },
+        EvidenceItem {
+            source: "runtime_capabilities".into(),
+            detail: format!(
+                "on_demand_loading = true prevents preloading the {engine} model, which silently \
+                 disables live streaming and falls back to batch transcription"
+            ),
+            measured: true,
+        },
+    ];
+    let fp = evidence_fingerprint(&evidence);
+    out.push(Suggestion {
+        id: "streaming.blocked-by-on-demand".into(),
+        category: Category::Isolation,
+        title: format!("Disable {key} to unblock {engine} live streaming"),
+        summary: format!(
+            "{engine}.streaming is enabled, but {key} = true silently disables streaming and \
+             forces batch mode on every dictation."
+        ),
+        evidence,
+        evidence_fingerprint: fp,
+        benefit: format!(
+            "Restores live {engine} streaming so words appear as you speak instead of waiting \
+             until recording stops."
+        ),
+        downside: "Keeps the model weights loaded in RAM/VRAM while idle instead of unloading \
+                   between dictations."
+            .into(),
+        confidence: Confidence::High,
+        is_estimate: false,
+        prerequisites: Vec::new(),
+        download_bytes: 0,
+        license: None,
+        restart_required: true,
+        applicable: true,
+        unavailable_reason: None,
+        changes: vec![SettingChange {
+            key,
+            from: json!(true),
+            to: json!(false),
+            raw_value: "false".into(),
+        }],
+        status: SuggestionStatus::Open,
+    });
+    true
+}
+
+// ---------------------------------------------------------------------------
 // 3. Acceleration & memory pressure rules (#1013)
 // ---------------------------------------------------------------------------
 
-fn evaluate_acceleration(input: &AdvisorInput, out: &mut Vec<Suggestion>) {
+fn evaluate_acceleration(input: &AdvisorInput, streaming_blocked: bool, out: &mut Vec<Suggestion>) {
     if input.config.engine.info().location == EngineLocation::Cloud {
         return;
     }
@@ -1172,6 +1881,326 @@ fn evaluate_acceleration(input: &AdvisorInput, out: &mut Vec<Suggestion>) {
                 status: SuggestionStatus::Open,
             });
         }
+    }
+
+    // 5. accel.on-demand-cold-start (mirror of accel.memory-pressure on high-RAM machines)
+    if !streaming_blocked {
+        if let Some((key, true)) = active_local_on_demand(&input.config) {
+            let high_ram = input
+                .detected
+                .total_memory_mb
+                .filter(|&total| total >= 16_384);
+            let not_low_avail = input
+                .detected
+                .available_memory_mb
+                .is_none_or(|avail| avail >= 1_500);
+            if let (Some(total_mb), true) = (high_ram, not_low_avail) {
+                let evidence = vec![
+                    EvidenceItem {
+                        source: "config".into(),
+                        detail: format!(
+                            "{key} = true reloads model weights from disk on every utterance"
+                        ),
+                        measured: true,
+                    },
+                    EvidenceItem {
+                        source: "detected_hardware".into(),
+                        detail: format!("System has {total_mb} MiB total RAM (>= 16 GiB)"),
+                        measured: true,
+                    },
+                ];
+                let fp = evidence_fingerprint(&evidence);
+                out.push(Suggestion {
+                    id: "accel.on-demand-cold-start".into(),
+                    category: Category::Acceleration,
+                    title: "Keep local model resident to eliminate cold-start reload latency"
+                        .into(),
+                    summary: format!(
+                        "{key} is enabled on a machine with {total_mb} MiB of RAM, reloading the \
+                         model from disk on every dictation."
+                    ),
+                    evidence,
+                    evidence_fingerprint: fp,
+                    benefit: "Keeps the model resident in memory and removes cold-start reload \
+                              latency on every utterance."
+                        .into(),
+                    downside: "Keeps model weights allocated in RAM/VRAM while the daemon is idle."
+                        .into(),
+                    confidence: Confidence::Medium,
+                    is_estimate: true,
+                    prerequisites: Vec::new(),
+                    download_bytes: 0,
+                    license: None,
+                    restart_required: true,
+                    applicable: true,
+                    unavailable_reason: None,
+                    changes: vec![SettingChange {
+                        key: key.into(),
+                        from: json!(true),
+                        to: json!(false),
+                        raw_value: "false".into(),
+                    }],
+                    status: SuggestionStatus::Open,
+                });
+            }
+        }
+    }
+
+    // 6. whisper.context-window
+    if is_whisper_local(&input.config) && !input.config.whisper.context_window_optimization {
+        let evidence = vec![EvidenceItem {
+            source: "config".into(),
+            detail: "whisper.context_window_optimization = false on local Whisper".into(),
+            measured: true,
+        }];
+        let fp = evidence_fingerprint(&evidence);
+        out.push(Suggestion {
+            id: "whisper.context-window".into(),
+            category: Category::Acceleration,
+            title: "Enable Whisper short-clip context window optimization".into(),
+            summary: "whisper.context_window_optimization is off, so short push-to-talk clips \
+                      still encode a full 30-second context window."
+                .into(),
+            evidence,
+            evidence_fingerprint: fp,
+            benefit: "Speeds up short push-to-talk transcriptions (<22.5s) on both CPU and GPU by \
+                      sizing the encoder context to the recording length."
+                .into(),
+            downside: "Rarely less stable on very short or clipped utterances; disable again if \
+                       short phrases repeat or cut off."
+                .into(),
+            confidence: Confidence::Medium,
+            is_estimate: true,
+            prerequisites: Vec::new(),
+            download_bytes: 0,
+            license: None,
+            restart_required: true,
+            applicable: true,
+            unavailable_reason: None,
+            changes: vec![SettingChange {
+                key: "whisper.context_window_optimization".into(),
+                from: json!(false),
+                to: json!(true),
+                raw_value: "true".into(),
+            }],
+            status: SuggestionStatus::Open,
+        });
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 3b. VAD silence trimming & cloud/remote Opus upload rules (#7, #8)
+// ---------------------------------------------------------------------------
+
+fn evaluate_vad_and_cloud_upload(
+    input: &AdvisorInput,
+    prereqs: &PrereqStatus,
+    out: &mut Vec<Suggestion>,
+) {
+    let config = &input.config;
+
+    // 7. vad.silence-trim
+    if !config.vad.enabled {
+        let explicit_whisper_vad = config.vad.backend == VadBackend::Whisper;
+        let auto_on_whisper =
+            config.engine == TranscriptionEngine::Whisper && config.vad.backend == VadBackend::Auto;
+
+        let mut evidence = vec![EvidenceItem {
+            source: "config".into(),
+            detail:
+                "vad.enabled = false (silent recordings and trailing silence are sent straight \
+                     to transcription)"
+                    .into(),
+            measured: true,
+        }];
+        if explicit_whisper_vad {
+            evidence.push(EvidenceItem {
+                source: "config".into(),
+                detail: "vad.backend = \"whisper\" (uses Silero VAD model)".into(),
+                measured: true,
+            });
+        }
+
+        let mut changes = vec![SettingChange {
+            key: "vad.enabled".into(),
+            from: json!(false),
+            to: json!(true),
+            raw_value: "true".into(),
+        }];
+        if auto_on_whisper {
+            changes.push(SettingChange {
+                key: "vad.backend".into(),
+                from: json!("auto"),
+                to: json!("energy"),
+                raw_value: "energy".into(),
+            });
+        }
+
+        let (prerequisites, applicable, unavailable_reason) = if explicit_whisper_vad {
+            let prereq = Prerequisite {
+                kind: "model_download".into(),
+                description: if prereqs.vad_model_installed {
+                    "Silero VAD model is installed".into()
+                } else {
+                    "Download the Silero VAD model (`voxtype setup vad`)".into()
+                },
+                met: prereqs.vad_model_installed,
+                download_bytes: None,
+                license: None,
+                command: (!prereqs.vad_model_installed).then(|| "voxtype setup vad".into()),
+            };
+            (
+                vec![prereq],
+                prereqs.vad_model_installed,
+                (!prereqs.vad_model_installed).then(|| {
+                    "Silero VAD model is missing; run `voxtype setup vad` or switch vad.backend to \
+                     \"energy\"."
+                        .into()
+                }),
+            )
+        } else {
+            (Vec::new(), true, None)
+        };
+
+        let fp = evidence_fingerprint(&evidence);
+        out.push(Suggestion {
+            id: "vad.silence-trim".into(),
+            category: Category::Acceleration,
+            title: "Enable Voice Activity Detection (VAD) to skip silence".into(),
+            summary: "Voice Activity Detection is disabled, so accidental silent key presses and \
+                      trailing silence are sent straight to the transcriber."
+                .into(),
+            evidence,
+            evidence_fingerprint: fp,
+            benefit:
+                "Skips accidental silent recordings (preventing ASR hallucinations) and trims \
+                      trailing silence for faster inference."
+                    .into(),
+            downside: "Very quiet speech or a low-gain microphone can occasionally be rejected as \
+                       silence; lower vad.threshold if quiet phrases are dropped."
+                .into(),
+            confidence: Confidence::Medium,
+            is_estimate: true,
+            prerequisites,
+            download_bytes: 0,
+            license: None,
+            restart_required: true,
+            applicable,
+            unavailable_reason,
+            changes,
+            status: SuggestionStatus::Open,
+        });
+    }
+
+    // 8. cloud.opus-upload
+    let voxtype_cloud_wav = config.engine == TranscriptionEngine::VoxtypeCloud
+        && config
+            .voxtype_cloud
+            .as_ref()
+            .is_some_and(|vc| vc.upload_format == CloudUploadFormat::Wav);
+    let whisper_remote_wav = config.engine == TranscriptionEngine::Whisper
+        && config.whisper.effective_mode() == WhisperMode::Remote
+        && config.whisper.remote_audio_format == RemoteAudioFormat::Wav;
+
+    if voxtype_cloud_wav {
+        let evidence = vec![
+            EvidenceItem {
+                source: "config".into(),
+                detail: "voxtype-cloud.upload_format = \"wav\" uploads uncompressed 16 kHz PCM"
+                    .into(),
+                measured: true,
+            },
+            EvidenceItem {
+                source: "detected_driver".into(),
+                detail: if prereqs.ffmpeg_available {
+                    "ffmpeg is available on PATH for Ogg Opus encoding".into()
+                } else {
+                    "ffmpeg is not currently on PATH (required for Voxtype Cloud Opus uploads)"
+                        .into()
+                },
+                measured: true,
+            },
+        ];
+        let fp = evidence_fingerprint(&evidence);
+        out.push(Suggestion {
+            id: "cloud.opus-upload".into(),
+            category: Category::Acceleration,
+            title: "Use Opus upload compression for Voxtype Cloud".into(),
+            summary: "voxtype-cloud.upload_format is set to \"wav\", uploading uncompressed audio \
+                      instead of Ogg Opus."
+                .into(),
+            evidence,
+            evidence_fingerprint: fp,
+            benefit: "Compresses uploads ~10x smaller with Ogg Opus, lowering upload latency and \
+                      bandwidth."
+                .into(),
+            downside: "Adds a brief local ffmpeg encode step (~10–20 ms) before uploading.".into(),
+            confidence: Confidence::High,
+            is_estimate: true,
+            prerequisites: vec![Prerequisite {
+                kind: "dependency".into(),
+                description: "ffmpeg installed on PATH for Ogg Opus encoding".into(),
+                met: prereqs.ffmpeg_available,
+                download_bytes: None,
+                license: None,
+                command: None,
+            }],
+            download_bytes: 0,
+            license: None,
+            restart_required: true,
+            applicable: prereqs.ffmpeg_available,
+            unavailable_reason: (!prereqs.ffmpeg_available).then(|| {
+                "Install ffmpeg on PATH before switching voxtype-cloud.upload_format to \"opus\"."
+                    .into()
+            }),
+            changes: vec![SettingChange {
+                key: "voxtype-cloud.upload_format".into(),
+                from: json!("wav"),
+                to: json!("opus"),
+                raw_value: "opus".into(),
+            }],
+            status: SuggestionStatus::Open,
+        });
+    } else if whisper_remote_wav {
+        let evidence = vec![EvidenceItem {
+            source: "config".into(),
+            detail: "whisper.mode = \"remote\" with whisper.remote_audio_format = \"wav\" \
+                     uploads uncompressed 16 kHz PCM"
+                .into(),
+            measured: true,
+        }];
+        let fp = evidence_fingerprint(&evidence);
+        out.push(Suggestion {
+            id: "cloud.opus-upload".into(),
+            category: Category::Acceleration,
+            title: "Use Opus upload compression for remote Whisper".into(),
+            summary: "Remote Whisper uploads uncompressed WAV audio; switching to Ogg Opus cuts \
+                      upload size roughly 10x using the built-in encoder."
+                .into(),
+            evidence,
+            evidence_fingerprint: fp,
+            benefit: "Compresses remote uploads ~10x smaller with Ogg Opus, reducing upload \
+                      latency over slower networks."
+                .into(),
+            downside: "Requires the remote endpoint to decode Ogg Opus audio; switch back to \
+                       \"wav\" if your server rejects Opus uploads."
+                .into(),
+            confidence: Confidence::Medium,
+            is_estimate: true,
+            prerequisites: Vec::new(),
+            download_bytes: 0,
+            license: None,
+            restart_required: true,
+            applicable: true,
+            unavailable_reason: None,
+            changes: vec![SettingChange {
+                key: "whisper.remote_audio_format".into(),
+                from: json!("wav"),
+                to: json!("opus"),
+                raw_value: "opus".into(),
+            }],
+            status: SuggestionStatus::Open,
+        });
     }
 }
 

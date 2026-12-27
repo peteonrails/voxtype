@@ -1580,6 +1580,42 @@ pub fn variant_check(mismatch: Option<&super::variant_check::VariantMismatch>) -
     }
 }
 
+/// Surface open Configuration Advisor optimization recommendations without
+/// duplicating advisor rule logic.
+pub fn advisor_check(report: &crate::advisor::AdvisorReport) -> Check {
+    const ID: &str = "advisor.recommendations";
+    let open: Vec<&crate::advisor::Suggestion> = report
+        .suggestions
+        .iter()
+        .filter(|s| s.status == crate::advisor::SuggestionStatus::Open)
+        .collect();
+    if open.is_empty() {
+        return Check::ok(ID, "No open optimization suggestions");
+    }
+    let preview: Vec<&str> = open.iter().take(3).map(|s| s.title.as_str()).collect();
+    let more = if open.len() > 3 {
+        format!(" (+{} more)", open.len() - 3)
+    } else {
+        String::new()
+    };
+    let noun = if open.len() == 1 {
+        "optimization tip"
+    } else {
+        "optimization tips"
+    };
+    Check::warn(
+        ID,
+        format!(
+            "{} {} available: {}{}",
+            open.len(),
+            noun,
+            preview.join("; "),
+            more
+        ),
+        "Review and apply with `voxtype advise` or Settings → Health",
+    )
+}
+
 /// Turn a GGUF `gguf_backend` the running build's worker lacks into a check.
 /// `vulkan_build` says how to get onto the Vulkan build, asked only when
 /// there is a mismatch.
@@ -1853,6 +1889,24 @@ pub async fn run(config: &Config, config_path: Option<&Path>, scope: Scope) -> R
 
     if scope == Scope::Full {
         checks.extend(skill_check(&super::skill::needs_attention()));
+
+        let config_owned = config.clone();
+        let config_path_owned = config_path.map(Path::to_path_buf);
+        let advisor_report = tokio::task::spawn_blocking(move || {
+            let state_path = crate::advisor::default_state_path();
+            let input = crate::advisor::gather_input(
+                &config_owned,
+                config_path_owned.as_deref(),
+                &crate::advisor::CliOverrides::default(),
+                &state_path,
+            );
+            crate::advisor::analyze(&input, false)
+        })
+        .await
+        .ok();
+        if let Some(advisor_report) = advisor_report {
+            checks.push(advisor_check(&advisor_report));
+        }
     }
 
     Report {
@@ -1883,6 +1937,7 @@ fn heading(id: &str) -> &'static str {
         "service" => "Service",
         "api" => "Local API",
         "agents" => "Coding agents",
+        "advisor" => "Optimization tips",
         _ => "Other",
     }
 }
@@ -3620,5 +3675,121 @@ mod tests {
         let loose = find(&voxtype_cloud_checks(&config), "cloud.license_key");
         assert_eq!(loose.severity, Severity::Error);
         assert!(loose.message.contains("chmod 600"), "{}", loose.message);
+    }
+
+    #[test]
+    fn advisor_check_surfaces_open_optimization_tips_cleanly() {
+        use crate::advisor::{
+            AdvisorReport, Category, Confidence, ConfiguredSummary, DetectedEnvironment,
+            Suggestion, SuggestionStatus, VerifiedAcceleration, SCHEMA_VERSION,
+        };
+
+        let make_report = |suggestions: Vec<Suggestion>| AdvisorReport {
+            schema: SCHEMA_VERSION,
+            healthy: suggestions
+                .iter()
+                .all(|s| s.status != SuggestionStatus::Open),
+            config_path: None,
+            effective_settings: Vec::new(),
+            configured: ConfiguredSummary::from_config(&Config::default()),
+            detected: DetectedEnvironment {
+                display_server: "Wayland".into(),
+                desktop: Some("Hyprland".into()),
+                cpu_avx2: true,
+                cpu_avx512: false,
+                gpu_nvidia: false,
+                gpu_amd: true,
+                gpu_intel: false,
+                vulkan_runtime_available: true,
+                vulkan_blocker: None,
+                intel_npu_detected: false,
+                hexagon_npu_detected: false,
+                hexagon_npu_issue: None,
+                total_memory_mb: Some(16_384),
+                available_memory_mb: Some(10_000),
+                available_drivers: vec!["wtype".into(), "wl-copy".into()],
+                installed_drivers: vec!["wtype".into(), "wl-copy".into()],
+                probe_failures: Vec::new(),
+            },
+            verified_acceleration: VerifiedAcceleration::unknown_not_running(),
+            benchmark: None,
+            suggestions,
+            dismissed_count: 0,
+            undo_available: None,
+        };
+
+        let make_tip = |id: &str, title: &str, status: SuggestionStatus| Suggestion {
+            id: id.into(),
+            category: Category::Output,
+            title: title.into(),
+            summary: title.into(),
+            evidence: Vec::new(),
+            evidence_fingerprint: "abc".into(),
+            benefit: "faster".into(),
+            downside: "none".into(),
+            confidence: Confidence::High,
+            is_estimate: false,
+            prerequisites: Vec::new(),
+            download_bytes: 0,
+            license: None,
+            restart_required: true,
+            applicable: true,
+            unavailable_reason: None,
+            changes: Vec::new(),
+            status,
+        };
+
+        // Healthy report -> Ok check, no fix line
+        let ok = advisor_check(&make_report(Vec::new()));
+        assert_eq!(ok.id, "advisor.recommendations");
+        assert_eq!(ok.severity, Severity::Ok);
+        assert_eq!(ok.fix, None);
+        assert_eq!(heading(ok.id), "Optimization tips");
+
+        // Dismissed-only suggestions -> still Ok
+        let dismissed_only = advisor_check(&make_report(vec![make_tip(
+            "vad.silence-trim",
+            "Enable VAD",
+            SuggestionStatus::Dismissed,
+        )]));
+        assert_eq!(dismissed_only.severity, Severity::Ok);
+
+        // Open suggestions -> Warn (never Error) pointing to voxtype advise / Settings → Health
+        let tips = advisor_check(&make_report(vec![
+            make_tip(
+                "output.high-type-delay",
+                "Remove typing delay",
+                SuggestionStatus::Open,
+            ),
+            make_tip("vad.silence-trim", "Enable VAD", SuggestionStatus::Open),
+            make_tip(
+                "whisper.context-window",
+                "Enable context window",
+                SuggestionStatus::Open,
+            ),
+            make_tip(
+                "cloud.opus-upload",
+                "Use Opus uploads",
+                SuggestionStatus::Open,
+            ),
+        ]));
+        assert_eq!(tips.severity, Severity::Warn);
+        assert!(tips.message.contains("4 optimization tips available"));
+        assert!(tips.message.contains("Remove typing delay"));
+        assert!(tips.message.contains("(+1 more)"));
+        let fix = tips.fix.as_deref().unwrap();
+        assert!(fix.contains("voxtype advise"), "{fix}");
+        assert!(fix.contains("Settings → Health"), "{fix}");
+
+        // Rendered text includes the "Optimization tips:" heading
+        let rendered = render_text(
+            &Report {
+                checks: vec![tips],
+                legacy_artifacts: Vec::new(),
+            },
+            false,
+        );
+        assert!(rendered.contains("\nOptimization tips:\n"), "{rendered}");
+        assert!(rendered.contains("All checks passed!"), "{rendered}");
     }
 }
