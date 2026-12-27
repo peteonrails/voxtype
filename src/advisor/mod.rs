@@ -42,7 +42,7 @@ pub use benchmark::{
 pub use provenance::{collect_effective_settings, CliOverrides, EffectiveSetting, SettingSource};
 pub use state::{
     default_state_path, now_epoch_secs, AdvisorState, BenchmarkRecord, DismissedEntry,
-    UndoSnapshot, UndoSummary,
+    TrayNudgeEntry, UndoSnapshot, UndoSummary, DEFAULT_MAX_TRAY_PROMPTS,
 };
 
 /// Schema version of the JSON output emitted by `voxtype advise --json`.
@@ -677,4 +677,399 @@ pub(crate) fn output_mode_is_type(config: &Config) -> bool {
 pub(crate) fn is_whisper_local(config: &Config) -> bool {
     config.engine == TranscriptionEngine::Whisper
         && config.whisper.effective_mode() == crate::config::WhisperMode::Local
+}
+
+// ---------------------------------------------------------------------------
+// Consolidated low-nag tray guidance
+// ---------------------------------------------------------------------------
+
+/// Stable nudge ID for urgent 1.x-to-2.0 breakage (retired engine or active
+/// stale 1.x systemd unit / wrapper shim).
+pub const TRAY_NUDGE_UPGRADE_URGENT: &str = "tray.upgrade_urgent";
+/// Stable nudge ID for open Configuration Advisor suggestions.
+pub const TRAY_NUDGE_ADVISOR: &str = "tray.advisor_suggestions";
+/// Stable nudge ID for open (non-declined) model update offers.
+pub const TRAY_NUDGE_MODEL_UPDATE: &str = "tray.model_update";
+/// Stable nudge ID for the optional Guided Voice Calibration nudge.
+pub const TRAY_NUDGE_CALIBRATE: &str = "tray.calibrate";
+/// Stable nudge ID for dismissing the post-migration "Remove old model files"
+/// prompt.
+pub const TRAY_NUDGE_CLEANUP: &str = "tray.cleanup_old_models";
+
+/// Destination opened when activating the tray's consolidated guidance entry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TrayGuidanceTarget {
+    /// Open Settings → Health (or `voxtype advise` in a terminal).
+    Health,
+    /// Open Settings → Engine / model migration (`voxtype setup migrate`).
+    ModelUpgrade,
+    /// Launch Guided Voice Calibration (`voxtype setup calibrate`).
+    Calibrate,
+}
+
+/// Consolidated, low-nag tray guidance summary.
+///
+/// Combines hard 1.x upgrade issues, open Configuration Advisor suggestions,
+/// open (non-declined) model updates, and optional Guided Voice Calibration
+/// into at most ONE calm tray entry so the dropdown never stacks multiple nag
+/// rows.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TrayGuidance {
+    /// Short menu label (e.g. `"Finish 2.0 upgrade..."`,
+    /// `"Review 2 suggestions..."`, `"Model update available..."`,
+    /// `"Calibrate voice..."`).
+    pub label: String,
+    /// Compact one-line summary for tray tooltip title and status JSON.
+    pub tooltip_summary: String,
+    /// Whether the tray icon should display its corner badge dot.
+    /// True only for urgent or un-quieted actionable items; false once
+    /// dismissed or quieted.
+    pub badge: bool,
+    /// Destination opened when the user clicks the guidance action.
+    pub target: TrayGuidanceTarget,
+    /// Deterministic fingerprint of the underlying issues/offers so dismissing
+    /// or reaching the prompt limit quiets the current state while allowing
+    /// genuinely new items to resurface.
+    pub fingerprint: String,
+    /// Stable nudge identifier persisted in `advisor.json` (`tray_nudges`).
+    pub nudge_id: String,
+    /// True for hard 1.x breakage (configured retired 1.x engine that cannot
+    /// run, or active stale 1.x systemd unit / wrapper shim). Urgent items stay
+    /// visible until fixed or explicitly dismissed rather than auto-quieting
+    /// after 2 prompts.
+    pub urgent: bool,
+    /// Optional human-readable detail lines for the tray tooltip description.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub details: Vec<String>,
+}
+
+/// Pure inputs to [`build_tray_guidance`].
+#[derive(Debug, Clone)]
+pub struct TrayGuidanceInput<'a> {
+    pub config: &'a Config,
+    pub report: &'a AdvisorReport,
+    pub legacy_artifacts: &'a [crate::setup::legacy_cleanup::LegacyArtifact],
+    pub model_upgrade: Option<&'a crate::model_upgrade::UpgradeStatus>,
+    pub state: &'a AdvisorState,
+    /// Whether the optional Guided Voice Calibration nudge is eligible (local
+    /// model ready and not yet calibrated).
+    pub offer_calibration: bool,
+}
+
+fn hash_parts(parts: &[String]) -> String {
+    use sha2::{Digest, Sha256};
+    let mut hasher = Sha256::new();
+    for part in parts {
+        hasher.update(part.as_bytes());
+        hasher.update(b"\n");
+    }
+    let digest = hasher.finalize();
+    format!("{:x}", digest)[..16].to_string()
+}
+
+/// Deterministic fingerprint for the pending post-migration old-model cleanup
+/// set, or `None` when there is no pending cleanup.
+pub fn cleanup_fingerprint(status: &crate::model_upgrade::UpgradeStatus) -> Option<String> {
+    let cleanup = status.cleanup.as_ref()?;
+    let mut parts: Vec<String> = if cleanup.models.is_empty() {
+        vec![cleanup.model.clone()]
+    } else {
+        cleanup.models.clone()
+    };
+    parts.sort();
+    parts.dedup();
+    Some(hash_parts(&parts))
+}
+
+/// Whether the user explicitly dismissed the post-migration "Remove old model
+/// files" prompt for the currently pending cleanup set.
+pub fn is_cleanup_dismissed(
+    status: &crate::model_upgrade::UpgradeStatus,
+    state: &AdvisorState,
+) -> bool {
+    cleanup_fingerprint(status)
+        .is_some_and(|fp| state.is_tray_nudge_quiet(TRAY_NUDGE_CLEANUP, &fp, 0))
+}
+
+/// True when `config` selects a retired 1.x engine/format that cannot run in
+/// Voxtype 2.0 without migrating.
+fn config_has_retired_1x_engine(config: &Config) -> bool {
+    let engine = config.engine;
+    let model = config.model_name();
+    let is_retired_onnx = matches!(
+        engine,
+        TranscriptionEngine::Moonshine
+            | TranscriptionEngine::SenseVoice
+            | TranscriptionEngine::Paraformer
+            | TranscriptionEngine::Dolphin
+            | TranscriptionEngine::Omnilingual
+    );
+    let is_legacy_onnx_checkpoint = matches!(
+        engine,
+        TranscriptionEngine::Parakeet | TranscriptionEngine::Cohere
+    ) && !crate::model_selection::is_gguf(model);
+    let is_unavailable_openvino =
+        engine == TranscriptionEngine::OpenVino && !cfg!(feature = "openvino-whisper");
+    is_retired_onnx || is_legacy_onnx_checkpoint || is_unavailable_openvino
+}
+
+/// Pure computation of at most one consolidated, low-nag [`TrayGuidance`] item.
+pub fn build_tray_guidance(input: &TrayGuidanceInput<'_>) -> Option<TrayGuidance> {
+    let legacy_report = crate::setup::legacy_cleanup::LegacyReport {
+        artifacts: input.legacy_artifacts.to_vec(),
+    };
+    let has_active_unit_or_shim = legacy_report.has_active_unit_or_shim();
+    let open_onnx_migration = input
+        .report
+        .suggestions
+        .iter()
+        .find(|s| s.status == SuggestionStatus::Open && s.id == "model.onnx-to-gguf");
+    let has_retired_engine =
+        config_has_retired_1x_engine(input.config) || open_onnx_migration.is_some();
+
+    // Collect open (non-declined) model update offers, recommended first.
+    let mut recommended_offers: Vec<&crate::model_upgrade::Offer> = Vec::new();
+    let mut other_offers: Vec<&crate::model_upgrade::Offer> = Vec::new();
+    if let Some(upgrade) = input.model_upgrade {
+        for offer in upgrade
+            .offers
+            .iter()
+            .chain(upgrade.profile_offers.iter().flat_map(|p| p.offers.iter()))
+        {
+            if offer.declined {
+                continue;
+            }
+            if offer.recommended {
+                recommended_offers.push(offer);
+            } else {
+                other_offers.push(offer);
+            }
+        }
+    }
+    recommended_offers.extend(other_offers);
+    let open_offers = recommended_offers;
+
+    // Tier A: Hard 1.x breakage (configured retired 1.x engine or active stale
+    // 1.x systemd unit/shim). Urgent items stay visible until fixed or
+    // explicitly dismissed (max_prompts = 0).
+    let urgent_active = has_retired_engine || has_active_unit_or_shim;
+    if urgent_active {
+        let mut fp_parts = Vec::new();
+        let mut details = Vec::new();
+        if has_retired_engine {
+            fp_parts.push(format!(
+                "retired:{}:{}",
+                input.config.engine.name(),
+                input.config.model_name()
+            ));
+            if let Some(s) = open_onnx_migration {
+                fp_parts.push(format!("sug:{}:{}", s.id, s.evidence_fingerprint));
+                details.push(s.title.clone());
+            } else {
+                details.push(format!(
+                    "Migrate retired 1.x engine {} ({})",
+                    input.config.engine.name(),
+                    input.config.model_name()
+                ));
+            }
+        }
+        if has_active_unit_or_shim {
+            let mut active_parts: Vec<String> = input
+                .legacy_artifacts
+                .iter()
+                .filter(|a| {
+                    matches!(
+                        a.kind,
+                        crate::setup::legacy_cleanup::ArtifactKind::WrapperShim
+                            | crate::setup::legacy_cleanup::ArtifactKind::DanglingSymlink
+                            | crate::setup::legacy_cleanup::ArtifactKind::LegacySymlink
+                            | crate::setup::legacy_cleanup::ArtifactKind::SystemdUnit
+                            | crate::setup::legacy_cleanup::ArtifactKind::SystemdDropIn
+                            | crate::setup::legacy_cleanup::ArtifactKind::LaunchAgent
+                    )
+                })
+                .map(|a| format!("artifact:{:?}:{}", a.kind, a.path.display()))
+                .collect();
+            active_parts.sort();
+            fp_parts.extend(active_parts);
+            details.push("Clean up active 1.x binary shim or systemd unit".to_string());
+        }
+        fp_parts.sort();
+        let fp = hash_parts(&fp_parts);
+        if !input
+            .state
+            .is_tray_nudge_quiet(TRAY_NUDGE_UPGRADE_URGENT, &fp, 0)
+        {
+            let target = if has_active_unit_or_shim {
+                TrayGuidanceTarget::Health
+            } else if !open_offers.is_empty() {
+                TrayGuidanceTarget::ModelUpgrade
+            } else {
+                TrayGuidanceTarget::Health
+            };
+            return Some(TrayGuidance {
+                label: "Finish 2.0 upgrade...".to_string(),
+                tooltip_summary: "finish 2.0 upgrade".to_string(),
+                badge: true,
+                target,
+                fingerprint: fp,
+                nudge_id: TRAY_NUDGE_UPGRADE_URGENT.to_string(),
+                urgent: true,
+                details,
+            });
+        }
+    }
+
+    // Tier B: Open (non-dismissed, non-snoozed) Advisor suggestions and open
+    // (non-declined) model update offers.
+    let open_suggestions: Vec<&Suggestion> = input
+        .report
+        .suggestions
+        .iter()
+        .filter(|s| {
+            if s.status != SuggestionStatus::Open {
+                return false;
+            }
+            // Do not immediately respawn a dismissed Tier A urgent upgrade as a
+            // Tier B suggestion.
+            if has_retired_engine && s.id == "model.onnx-to-gguf" {
+                return false;
+            }
+            if has_active_unit_or_shim && s.id == "binary.legacy-1x-artifacts" {
+                return false;
+            }
+            true
+        })
+        .collect();
+
+    if !open_suggestions.is_empty() || !open_offers.is_empty() {
+        // Only open model update offers (no open advisor suggestions)
+        if open_suggestions.is_empty() {
+            let mut fp_parts: Vec<String> = open_offers
+                .iter()
+                .map(|o| format!("offer:{}:{}:{}", o.id, o.engine, o.model))
+                .collect();
+            fp_parts.sort();
+            let fp = hash_parts(&fp_parts);
+            if input.state.is_tray_nudge_quiet(
+                TRAY_NUDGE_MODEL_UPDATE,
+                &fp,
+                DEFAULT_MAX_TRAY_PROMPTS,
+            ) {
+                return None;
+            }
+            let details = open_offers.iter().map(|o| o.title.clone()).collect();
+            return Some(TrayGuidance {
+                label: "Model update available...".to_string(),
+                tooltip_summary: "model update available".to_string(),
+                badge: true,
+                target: TrayGuidanceTarget::ModelUpgrade,
+                fingerprint: fp,
+                nudge_id: TRAY_NUDGE_MODEL_UPDATE.to_string(),
+                urgent: false,
+                details,
+            });
+        }
+
+        // Open Advisor suggestions (alone or combined with open model offers)
+        let has_model_suggestion = open_suggestions
+            .iter()
+            .any(|s| s.id == "model.upgrade-recommended" || s.id == "model.onnx-to-gguf");
+        let extra_offers = usize::from(!open_offers.is_empty() && !has_model_suggestion);
+        let total = open_suggestions.len() + extra_offers;
+
+        let mut fp_parts: Vec<String> = open_suggestions
+            .iter()
+            .map(|s| format!("sug:{}:{}", s.id, s.evidence_fingerprint))
+            .collect();
+        for o in &open_offers {
+            fp_parts.push(format!("offer:{}:{}:{}", o.id, o.engine, o.model));
+        }
+        fp_parts.sort();
+        let fp = hash_parts(&fp_parts);
+        if input
+            .state
+            .is_tray_nudge_quiet(TRAY_NUDGE_ADVISOR, &fp, DEFAULT_MAX_TRAY_PROMPTS)
+        {
+            return None;
+        }
+
+        let label = if total == 1 {
+            "Review 1 suggestion...".to_string()
+        } else {
+            format!("Review {total} suggestions...")
+        };
+        let tooltip_summary = if total == 1 {
+            "1 suggestion available".to_string()
+        } else {
+            format!("{total} suggestions available")
+        };
+        let mut details: Vec<String> = open_suggestions.iter().map(|s| s.title.clone()).collect();
+        if !has_model_suggestion {
+            for o in &open_offers {
+                details.push(o.title.clone());
+            }
+        }
+        return Some(TrayGuidance {
+            label,
+            tooltip_summary,
+            badge: true,
+            target: TrayGuidanceTarget::Health,
+            fingerprint: fp,
+            nudge_id: TRAY_NUDGE_ADVISOR.to_string(),
+            urgent: false,
+            details,
+        });
+    }
+
+    // Tier C: Optional Guided Voice Calibration nudge. Only shown when no
+    // higher-priority item is active, the user has not calibrated yet, and the
+    // nudge has neither been dismissed nor prompted twice.
+    if !urgent_active && input.offer_calibration && input.state.calibrated_at_epoch_secs.is_none() {
+        let fp = "calibrate:v1";
+        if input
+            .state
+            .is_tray_nudge_quiet(TRAY_NUDGE_CALIBRATE, fp, DEFAULT_MAX_TRAY_PROMPTS)
+        {
+            return None;
+        }
+        return Some(TrayGuidance {
+            label: "Calibrate voice...".to_string(),
+            tooltip_summary: "voice calibration available".to_string(),
+            badge: true,
+            target: TrayGuidanceTarget::Calibrate,
+            fingerprint: fp.to_string(),
+            nudge_id: TRAY_NUDGE_CALIBRATE.to_string(),
+            urgent: false,
+            details: vec![
+                "Compare local models on your voice with Guided Voice Calibration".to_string(),
+            ],
+        });
+    }
+
+    None
+}
+
+/// Live helper that gathers host/advisor observations and computes the
+/// consolidated tray guidance for `config`. Never mutates disk.
+pub fn tray_guidance_for_config(
+    config: &Config,
+    config_path: Option<&Path>,
+    model_upgrade: Option<&crate::model_upgrade::UpgradeStatus>,
+) -> Option<TrayGuidance> {
+    let state_path = default_state_path();
+    let input = gather_input(config, config_path, &CliOverrides::default(), &state_path);
+    let report = analyze(&input, false);
+    let offer_calibration = config.engine.info().location == EngineLocation::Local
+        && input.configured_model_installed
+        && input.state.calibrated_at_epoch_secs.is_none();
+    build_tray_guidance(&TrayGuidanceInput {
+        config,
+        report: &report,
+        legacy_artifacts: &input.legacy_artifacts,
+        model_upgrade,
+        state: &input.state,
+        offer_calibration,
+    })
 }

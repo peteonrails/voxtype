@@ -21,6 +21,11 @@ use super::SettingChange;
 /// File name inside [`Config::state_dir`].
 pub const STATE_FILE: &str = "advisor.json";
 
+/// Default number of tray prompts before a soft suggestion or optional nudge
+/// automatically goes quiet (still reachable anytime in Settings → Health /
+/// Audio).
+pub const DEFAULT_MAX_TRAY_PROMPTS: u8 = 2;
+
 /// Current wall-clock time as Unix epoch seconds.
 pub fn now_epoch_secs() -> u64 {
     SystemTime::now()
@@ -43,6 +48,31 @@ pub struct AdvisorState {
     pub last_undo: Option<UndoSnapshot>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub benchmark: Option<BenchmarkRecord>,
+    /// Low-nag tray prompt-count and dismissal tracking, keyed by
+    /// `(id, fingerprint)`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tray_nudges: Vec<TrayNudgeEntry>,
+    /// Unix epoch timestamp of the last completed Guided Voice Calibration,
+    /// when recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub calibrated_at_epoch_secs: Option<u64>,
+}
+
+/// Low-nag tracking for one tray guidance item, keyed by `(id, fingerprint)`.
+///
+/// Soft suggestions are encouraged once or twice (`prompt_count >= max_prompts`)
+/// or until explicitly dismissed, then get out of the way. If `fingerprint`
+/// changes (a genuinely new issue or offer), the nudge resurfaces cleanly.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TrayNudgeEntry {
+    pub id: String,
+    pub fingerprint: String,
+    #[serde(default)]
+    pub prompt_count: u8,
+    #[serde(default)]
+    pub dismissed: bool,
+    #[serde(default)]
+    pub last_prompted_at_epoch_secs: u64,
 }
 
 /// A user's decision to dismiss or snooze one suggestion for a specific
@@ -198,5 +228,209 @@ impl AdvisorState {
     /// Clear any stored local benchmark measurement.
     pub fn clear_benchmark(&mut self) -> bool {
         self.benchmark.take().is_some()
+    }
+
+    /// Record that the user interacted with (or was prompted by) a tray nudge
+    /// for `(id, fingerprint)`, incrementing its `prompt_count` and returning
+    /// the updated count.
+    ///
+    /// If `fingerprint` changed since the last entry for `id`, the counter
+    /// resets to `1` and `dismissed` resets to `false` so genuinely new issues
+    /// or offers resurface cleanly.
+    pub fn record_tray_prompt(&mut self, id: &str, fingerprint: &str, now_secs: u64) -> u8 {
+        if let Some(entry) = self
+            .tray_nudges
+            .iter_mut()
+            .find(|e| e.id == id && e.fingerprint == fingerprint)
+        {
+            entry.prompt_count = entry.prompt_count.saturating_add(1);
+            entry.last_prompted_at_epoch_secs = now_secs;
+            return entry.prompt_count;
+        }
+        self.tray_nudges.retain(|e| e.id != id);
+        self.tray_nudges.push(TrayNudgeEntry {
+            id: id.to_string(),
+            fingerprint: fingerprint.to_string(),
+            prompt_count: 1,
+            dismissed: false,
+            last_prompted_at_epoch_secs: now_secs,
+        });
+        1
+    }
+
+    /// Explicitly dismiss a tray nudge for `(id, fingerprint)`.
+    pub fn dismiss_tray_nudge(&mut self, id: &str, fingerprint: &str, now_secs: u64) {
+        if let Some(entry) = self
+            .tray_nudges
+            .iter_mut()
+            .find(|e| e.id == id && e.fingerprint == fingerprint)
+        {
+            entry.dismissed = true;
+            entry.last_prompted_at_epoch_secs = now_secs;
+            return;
+        }
+        self.tray_nudges.retain(|e| e.id != id);
+        self.tray_nudges.push(TrayNudgeEntry {
+            id: id.to_string(),
+            fingerprint: fingerprint.to_string(),
+            prompt_count: 0,
+            dismissed: true,
+            last_prompted_at_epoch_secs: now_secs,
+        });
+    }
+
+    /// Whether the tray nudge for `(id, fingerprint)` should stay quiet.
+    ///
+    /// Returns `true` when explicitly dismissed OR when `max_prompts > 0` and
+    /// `prompt_count >= max_prompts`. Pass `max_prompts = 0` for urgent
+    /// breakage that should stay visible until fixed or explicitly dismissed.
+    pub fn is_tray_nudge_quiet(&self, id: &str, fingerprint: &str, max_prompts: u8) -> bool {
+        let Some(entry) = self
+            .tray_nudges
+            .iter()
+            .find(|e| e.id == id && e.fingerprint == fingerprint)
+        else {
+            return false;
+        };
+        if entry.dismissed {
+            return true;
+        }
+        max_prompts > 0 && entry.prompt_count >= max_prompts
+    }
+
+    /// Current prompt count for `(id, fingerprint)`, or `0` if unseen or
+    /// invalidated by a fingerprint change.
+    pub fn tray_nudge_prompt_count(&self, id: &str, fingerprint: &str) -> u8 {
+        self.tray_nudges
+            .iter()
+            .find(|e| e.id == id && e.fingerprint == fingerprint)
+            .map(|e| e.prompt_count)
+            .unwrap_or(0)
+    }
+
+    /// Clear any recorded prompt/dismissal state for `id`.
+    pub fn clear_tray_nudge(&mut self, id: &str) -> bool {
+        let before = self.tray_nudges.len();
+        self.tray_nudges.retain(|e| e.id != id);
+        self.tray_nudges.len() != before
+    }
+
+    /// Record that the user completed Guided Voice Calibration.
+    pub fn mark_calibrated(&mut self, now_secs: u64) {
+        self.calibrated_at_epoch_secs = Some(now_secs);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn record_tray_prompt_visible_at_zero_and_one_quiet_at_two() {
+        let mut state = AdvisorState::default();
+        let id = "tray.advisor_suggestions";
+        let fp = "abc123";
+
+        // 0 prompts: visible
+        assert_eq!(state.tray_nudge_prompt_count(id, fp), 0);
+        assert!(!state.is_tray_nudge_quiet(id, fp, DEFAULT_MAX_TRAY_PROMPTS));
+
+        // 1 prompt: still visible
+        assert_eq!(state.record_tray_prompt(id, fp, 1_000), 1);
+        assert_eq!(state.tray_nudge_prompt_count(id, fp), 1);
+        assert!(!state.is_tray_nudge_quiet(id, fp, DEFAULT_MAX_TRAY_PROMPTS));
+
+        // 2 prompts: automatically quiet
+        assert_eq!(state.record_tray_prompt(id, fp, 2_000), 2);
+        assert_eq!(state.tray_nudge_prompt_count(id, fp), 2);
+        assert!(state.is_tray_nudge_quiet(id, fp, DEFAULT_MAX_TRAY_PROMPTS));
+
+        // Further prompts remain quiet
+        assert_eq!(state.record_tray_prompt(id, fp, 3_000), 3);
+        assert!(state.is_tray_nudge_quiet(id, fp, DEFAULT_MAX_TRAY_PROMPTS));
+    }
+
+    #[test]
+    fn dismiss_tray_nudge_immediately_quiets() {
+        let mut state = AdvisorState::default();
+        let id = "tray.model_update";
+        let fp = "offer-v1";
+
+        assert!(!state.is_tray_nudge_quiet(id, fp, DEFAULT_MAX_TRAY_PROMPTS));
+        state.dismiss_tray_nudge(id, fp, 1_000);
+        assert!(state.is_tray_nudge_quiet(id, fp, DEFAULT_MAX_TRAY_PROMPTS));
+        // Even urgent (max_prompts = 0) respects explicit dismissal.
+        assert!(state.is_tray_nudge_quiet(id, fp, 0));
+    }
+
+    #[test]
+    fn urgent_nudge_never_auto_quiets_from_prompt_count() {
+        let mut state = AdvisorState::default();
+        let id = "tray.upgrade_urgent";
+        let fp = "retired-moonshine";
+
+        for i in 1..=5 {
+            assert_eq!(state.record_tray_prompt(id, fp, i * 100), i as u8);
+            assert!(!state.is_tray_nudge_quiet(id, fp, 0));
+        }
+
+        state.dismiss_tray_nudge(id, fp, 600);
+        assert!(state.is_tray_nudge_quiet(id, fp, 0));
+    }
+
+    #[test]
+    fn tray_nudge_resurfaces_only_when_fingerprint_changes() {
+        let mut state = AdvisorState::default();
+        let id = "tray.advisor_suggestions";
+
+        // Quiet via prompt count on fp1
+        state.record_tray_prompt(id, "fp1", 100);
+        state.record_tray_prompt(id, "fp1", 200);
+        assert!(state.is_tray_nudge_quiet(id, "fp1", DEFAULT_MAX_TRAY_PROMPTS));
+
+        // Different fingerprint resurfaces cleanly
+        assert!(!state.is_tray_nudge_quiet(id, "fp2", DEFAULT_MAX_TRAY_PROMPTS));
+        assert_eq!(state.tray_nudge_prompt_count(id, "fp2"), 0);
+
+        // Recording a prompt on fp2 replaces the old entry and starts at 1
+        assert_eq!(state.record_tray_prompt(id, "fp2", 300), 1);
+        assert_eq!(state.tray_nudges.len(), 1);
+        assert!(!state.is_tray_nudge_quiet(id, "fp2", DEFAULT_MAX_TRAY_PROMPTS));
+
+        // Dismiss on fp2, then verify fp3 resurfaces
+        state.dismiss_tray_nudge(id, "fp2", 400);
+        assert!(state.is_tray_nudge_quiet(id, "fp2", DEFAULT_MAX_TRAY_PROMPTS));
+        assert!(!state.is_tray_nudge_quiet(id, "fp3", DEFAULT_MAX_TRAY_PROMPTS));
+    }
+
+    #[test]
+    fn older_advisor_json_without_tray_nudges_deserializes_cleanly() {
+        let legacy_json = r#"{
+            "dismissed": [
+                {
+                    "id": "output.kde-wayland-driver",
+                    "evidence_fingerprint": "deadbeef",
+                    "dismissed_at_epoch_secs": 1700000000
+                }
+            ]
+        }"#;
+        let state: AdvisorState = serde_json::from_str(legacy_json).unwrap();
+        assert_eq!(state.dismissed.len(), 1);
+        assert!(state.tray_nudges.is_empty());
+        assert!(state.calibrated_at_epoch_secs.is_none());
+
+        // Round-trip save/load preserves tray_nudges and calibration timestamp
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("advisor.json");
+        let mut updated = state;
+        updated.record_tray_prompt("tray.calibrate", "calibrate:v1", 1_750_000_001);
+        updated.dismiss_tray_nudge("tray.model_update", "fp-offer", 1_750_000_002);
+        updated.mark_calibrated(1_750_000_003);
+        updated.save(&path).unwrap();
+
+        let reloaded = AdvisorState::load(&path);
+        assert_eq!(reloaded, updated);
+        assert_eq!(reloaded.tray_nudges.len(), 2);
+        assert_eq!(reloaded.calibrated_at_epoch_secs, Some(1_750_000_003));
     }
 }
