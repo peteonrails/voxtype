@@ -19,9 +19,11 @@
 //! - Never runs `sudo` silently; root-owned paths emit copy-paste commands,
 //!   and only user-writable paths are modified upon explicit confirmation.
 
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 
 use serde::{Deserialize, Serialize};
 
@@ -52,6 +54,7 @@ const EXACT_LEGACY_NAMES: &[&str] = &[
     "voxtype-avx2",
     "voxtype-avx512",
     "voxtype-vulkan",
+    "voxtype-rocm",
     "voxtype-baseline",
     "voxtype-native",
     "voxtype-cpu",
@@ -62,8 +65,15 @@ const LEGACY_PREFIXES: &[&str] = &[
     "voxtype-onnx",
     "voxtype-parakeet",
     "voxtype-gguf-worker",
+    "voxtype-cuda",
+    "voxtype-rocm-",
     "voxtype-aarch64-",
 ];
+
+/// Polkit dialog reason registered with `omarchy-shell -q omarchy.polkit expect`
+/// right before invoking `pkexec`.
+pub const POLKIT_EXPECT_REASON: &str =
+    "Voxtype needs administrator permission to remove leftover 1.x shims";
 
 const LEGACY_LIB_ENTRIES: &[&str] = &["cuda-12", "cuda-13", "migraphx", "package-variants"];
 
@@ -231,6 +241,22 @@ pub struct LegacyArtifact {
     pub writable_by_user: bool,
     pub safe_auto_fix: bool,
     pub remediation_command: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owned_by_package: Option<String>,
+}
+
+impl LegacyArtifact {
+    /// True when this artifact can be removed or repaired directly as the
+    /// current user without administrator elevation.
+    pub fn is_user_auto_fixable(&self) -> bool {
+        self.writable_by_user && self.safe_auto_fix && self.owned_by_package.is_none()
+    }
+
+    /// True when this artifact is root-owned, not owned by an installed distro
+    /// package, and safe to remove in a single elevated `pkexec rm -f` call.
+    pub fn is_elevated_auto_fixable(&self) -> bool {
+        !self.writable_by_user && self.safe_auto_fix && self.owned_by_package.is_none()
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -262,14 +288,25 @@ impl LegacyReport {
     pub fn user_fixable_count(&self) -> usize {
         self.artifacts
             .iter()
-            .filter(|a| a.writable_by_user && a.safe_auto_fix)
+            .filter(|a| a.is_user_auto_fixable())
             .count()
+    }
+
+    pub fn elevated_fixable_count(&self) -> usize {
+        self.artifacts
+            .iter()
+            .filter(|a| a.is_elevated_auto_fixable())
+            .count()
+    }
+
+    pub fn any_fixable_count(&self) -> usize {
+        self.user_fixable_count() + self.elevated_fixable_count()
     }
 
     pub fn manual_remediations(&self) -> Vec<String> {
         let mut seen = BTreeSet::new();
         for a in &self.artifacts {
-            if !(a.writable_by_user && a.safe_auto_fix) {
+            if !a.is_user_auto_fixable() {
                 seen.insert(a.remediation_command.clone());
             }
         }
@@ -285,6 +322,328 @@ impl LegacyReport {
         keys.sort();
         keys.dedup();
         keys.join("|")
+    }
+}
+
+/// Distro package manager used to query file ownership.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PackageManager {
+    Pacman,
+    Dpkg,
+    Rpm,
+}
+
+/// Owning distro package reported for a root-owned path.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PackageOwner {
+    /// Human-readable package label, e.g. `"voxtype-bin-rc 1.4.2.rc3-1"`.
+    pub display: String,
+    /// Bare package name suitable for package manager commands, e.g. `"voxtype-bin-rc"`.
+    pub package_name: String,
+    pub manager: PackageManager,
+}
+
+/// Injectable probe for distro package ownership so tests stay deterministic
+/// without shelling out to real package managers.
+pub trait PackageOwnerProbe {
+    fn owner_of(&self, path: &Path) -> Option<PackageOwner>;
+}
+
+/// Probe that always reports paths as unowned (used in synthetic sysroot tests).
+#[derive(Debug, Default, Clone, Copy)]
+pub struct NoopPackageOwnerProbe;
+
+impl PackageOwnerProbe for NoopPackageOwnerProbe {
+    fn owner_of(&self, _path: &Path) -> Option<PackageOwner> {
+        None
+    }
+}
+
+/// Live host probe using `pacman -Qo`, `dpkg -S`, or `rpm -qf`.
+#[derive(Debug, Clone)]
+pub struct SystemPackageOwnerProbe {
+    manager: Option<(PackageManager, PathBuf)>,
+}
+
+impl SystemPackageOwnerProbe {
+    pub fn detect() -> Self {
+        Self {
+            manager: detect_package_manager(),
+        }
+    }
+}
+
+fn detect_package_manager() -> Option<(PackageManager, PathBuf)> {
+    let candidates = [
+        (PackageManager::Pacman, "pacman", &["/var/lib/pacman"][..]),
+        (PackageManager::Dpkg, "dpkg", &["/var/lib/dpkg/status"][..]),
+        (
+            PackageManager::Rpm,
+            "rpm",
+            &["/var/lib/rpm", "/usr/lib/sysimage/rpm"][..],
+        ),
+    ];
+    for (mgr, bin, db_paths) in candidates {
+        if db_paths.iter().any(|p| Path::new(p).exists()) {
+            if let Ok(exe) = which::which(bin) {
+                return Some((mgr, exe));
+            }
+        }
+    }
+    for (mgr, bin, _) in candidates {
+        if let Ok(exe) = which::which(bin) {
+            return Some((mgr, exe));
+        }
+    }
+    None
+}
+
+/// Parse `LC_ALL=C pacman -Qo <path>` output.
+///
+/// Example: `"/usr/lib/voxtype/voxtype-avx512 is owned by voxtype-bin-rc 1.4.2.rc3-1"`.
+pub fn parse_pacman_owner(stdout: &str) -> Option<PackageOwner> {
+    let line = stdout.lines().find(|l| !l.trim().is_empty())?.trim();
+    let (_, rhs) = line.split_once(" is owned by ")?;
+    let display = rhs.trim();
+    let package_name = display.split_whitespace().next()?;
+    if package_name.is_empty() {
+        return None;
+    }
+    Some(PackageOwner {
+        display: display.to_string(),
+        package_name: package_name.to_string(),
+        manager: PackageManager::Pacman,
+    })
+}
+
+/// Parse `LC_ALL=C dpkg -S <path>` output.
+///
+/// Examples: `"voxtype: /usr/lib/voxtype/voxtype-avx2"` or
+/// `"voxtype:amd64: /usr/lib/voxtype/voxtype-avx2"`.
+pub fn parse_dpkg_owner(stdout: &str) -> Option<PackageOwner> {
+    for raw in stdout.lines() {
+        let line = raw.trim();
+        if line.is_empty() || line.starts_with("diversion ") || line.starts_with("local diversion ")
+        {
+            continue;
+        }
+        let Some((lhs, _)) = line.split_once(": ") else {
+            continue;
+        };
+        let first_pkg = lhs.split(',').next()?.trim();
+        if first_pkg.is_empty() {
+            continue;
+        }
+        let package_name = first_pkg.split(':').next()?.trim();
+        if package_name.is_empty() {
+            continue;
+        }
+        return Some(PackageOwner {
+            display: first_pkg.to_string(),
+            package_name: package_name.to_string(),
+            manager: PackageManager::Dpkg,
+        });
+    }
+    None
+}
+
+/// Parse `LC_ALL=C rpm -qf --qf '%{NAME}\t%{NAME}-%{VERSION}-%{RELEASE}\n' <path>` output.
+pub fn parse_rpm_owner(stdout: &str) -> Option<PackageOwner> {
+    let line = stdout.lines().find(|l| !l.trim().is_empty())?.trim();
+    if line.is_empty() || line.contains("is not owned by any package") {
+        return None;
+    }
+    if let Some((name, full)) = line.split_once('\t') {
+        let name = name.trim();
+        let full = full.trim();
+        if !name.is_empty() && !full.is_empty() {
+            return Some(PackageOwner {
+                display: full.to_string(),
+                package_name: name.to_string(),
+                manager: PackageManager::Rpm,
+            });
+        }
+    }
+    let package_name = line.split_whitespace().next()?;
+    Some(PackageOwner {
+        display: line.to_string(),
+        package_name: package_name.to_string(),
+        manager: PackageManager::Rpm,
+    })
+}
+
+impl PackageOwnerProbe for SystemPackageOwnerProbe {
+    fn owner_of(&self, path: &Path) -> Option<PackageOwner> {
+        let (manager, exe) = self.manager.as_ref()?;
+        let mut cmd = Command::new(exe);
+        cmd.env("LC_ALL", "C")
+            .stdin(Stdio::null())
+            .stderr(Stdio::null());
+        match manager {
+            PackageManager::Pacman => {
+                cmd.arg("-Qo").arg(path);
+            }
+            PackageManager::Dpkg => {
+                cmd.arg("-S").arg(path);
+            }
+            PackageManager::Rpm => {
+                cmd.args(["-qf", "--qf", "%{NAME}\t%{NAME}-%{VERSION}-%{RELEASE}\n"])
+                    .arg(path);
+            }
+        }
+        let output = cmd.output().ok()?;
+        if !output.status.success() {
+            return None;
+        }
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        match manager {
+            PackageManager::Pacman => parse_pacman_owner(&stdout),
+            PackageManager::Dpkg => parse_dpkg_owner(&stdout),
+            PackageManager::Rpm => parse_rpm_owner(&stdout),
+        }
+    }
+}
+
+fn package_owner_remediation(owner: &PackageOwner) -> String {
+    let remove_cmd = match owner.manager {
+        PackageManager::Pacman => format!("sudo pacman -R {}", owner.package_name),
+        PackageManager::Dpkg => format!("sudo apt remove {}", owner.package_name),
+        PackageManager::Rpm => format!("sudo dnf remove {}", owner.package_name),
+    };
+    format!(
+        "Owned by package {}: upgrade to voxtype 2.0 or remove with `{remove_cmd}`",
+        owner.display
+    )
+}
+
+/// Outcome of an elevated removal invocation (`pkexec rm -f -- <paths...>`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ElevatedRemovalResult {
+    /// Elevated removal succeeded; all requested paths were removed.
+    Removed,
+    /// `pkexec` was not found on the system.
+    Unavailable(String),
+    /// User cancelled authorization or `pkexec` exited with an error.
+    Failed(String),
+}
+
+/// Injectable elevated remover so elevated cleanup logic can be tested without
+/// invoking real `pkexec`.
+pub trait ElevatedRemover {
+    fn remove_paths(&self, verified_paths: &[PathBuf]) -> ElevatedRemovalResult;
+}
+
+/// Build the argv passed after `pkexec` (and joined by single spaces for
+/// `omarchy-shell -q omarchy.polkit expect`) from pre-verified paths.
+pub fn build_elevated_rm_argv(verified_paths: &[PathBuf]) -> Vec<String> {
+    let mut argv = Vec::with_capacity(verified_paths.len() + 3);
+    argv.push("rm".to_string());
+    argv.push("-f".to_string());
+    argv.push("--".to_string());
+    for p in verified_paths {
+        argv.push(p.to_string_lossy().into_owned());
+    }
+    argv
+}
+
+fn find_omarchy_shell() -> Option<PathBuf> {
+    which::which("omarchy-shell").ok().or_else(|| {
+        let fallback = PathBuf::from("/usr/share/omarchy/bin/omarchy-shell");
+        fallback.is_file().then_some(fallback)
+    })
+}
+
+/// Live elevated remover using `pkexec` (with `omarchy.polkit expect` on Omarchy).
+#[derive(Debug, Default, Clone, Copy)]
+pub struct SystemPkexecRemover;
+
+impl ElevatedRemover for SystemPkexecRemover {
+    fn remove_paths(&self, verified_paths: &[PathBuf]) -> ElevatedRemovalResult {
+        if verified_paths.is_empty() {
+            return ElevatedRemovalResult::Removed;
+        }
+        if running_as_root() {
+            for path in verified_paths {
+                if let Err(e) = std::fs::remove_file(path) {
+                    if e.kind() != std::io::ErrorKind::NotFound {
+                        return ElevatedRemovalResult::Failed(format!(
+                            "Failed to remove {}: {e}",
+                            path.display()
+                        ));
+                    }
+                }
+            }
+            return ElevatedRemovalResult::Removed;
+        }
+
+        let pkexec = which::which("pkexec").ok().or_else(|| {
+            let fallback = PathBuf::from("/usr/bin/pkexec");
+            fallback.is_file().then_some(fallback)
+        });
+        let Some(pkexec) = pkexec else {
+            return ElevatedRemovalResult::Unavailable(
+                "Administrator cleanup unavailable: `pkexec` was not found. Run the sudo commands manually."
+                    .to_string(),
+            );
+        };
+
+        let argv = build_elevated_rm_argv(verified_paths);
+
+        // On Omarchy, register the human-readable reason right before pkexec so
+        // the native polkit dialog explains why Voxtype is asking.
+        if let Some(shell) = find_omarchy_shell() {
+            let expected_cmd = argv.join(" ");
+            let _ = Command::new(shell)
+                .args([
+                    "-q",
+                    "omarchy.polkit",
+                    "expect",
+                    &expected_cmd,
+                    POLKIT_EXPECT_REASON,
+                ])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+        }
+
+        let output = match Command::new(pkexec)
+            .args(&argv)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .output()
+        {
+            Ok(out) => out,
+            Err(e) => {
+                return ElevatedRemovalResult::Failed(format!("Failed to launch pkexec: {e}"));
+            }
+        };
+
+        if output.status.success() {
+            return ElevatedRemovalResult::Removed;
+        }
+
+        match output.status.code() {
+            Some(126) => ElevatedRemovalResult::Failed(
+                "Administrator permission request was cancelled; root-owned 1.x shims were left untouched."
+                    .to_string(),
+            ),
+            Some(127) => ElevatedRemovalResult::Failed(
+                "Administrator authorization failed or pkexec could not run; root-owned 1.x shims were left untouched."
+                    .to_string(),
+            ),
+            other => {
+                let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+                if stderr.is_empty() {
+                    ElevatedRemovalResult::Failed(format!(
+                        "pkexec exited with status {other:?}; root-owned 1.x shims were left untouched."
+                    ))
+                } else {
+                    ElevatedRemovalResult::Failed(format!("pkexec failed: {stderr}"))
+                }
+            }
+        }
     }
 }
 
@@ -401,32 +760,178 @@ fn external_target_remediation(managed: ManagedBy, display_path: &str, target: &
     }
 }
 
+struct EntryClassification {
+    writable_by_user: bool,
+    safe_auto_fix: bool,
+    owned_by_package: Option<String>,
+    detail_suffix: Option<String>,
+    override_remediation: Option<String>,
+}
+
+fn probe_path<'a>(paths: &SystemPaths, path: &'a Path) -> Cow<'a, Path> {
+    if let Some(ref root) = paths.sysroot {
+        if let Ok(rel) = path.strip_prefix(root) {
+            return Cow::Owned(PathBuf::from("/").join(rel));
+        }
+    }
+    Cow::Borrowed(path)
+}
+
+/// Compute a canonical deduplication key for a directory entry without
+/// following the entry itself if it is a symlink.
+///
+/// On Arch/Omarchy and Fedora, `/usr/lib64` is a symlink to `/usr/lib`.
+/// Canonicalizing the parent directory resolves `/usr/lib64/voxtype/foo` to
+/// `/usr/lib/voxtype/foo` while keeping symlinks distinct from their targets.
+fn canonical_entry_key(path: &Path) -> PathBuf {
+    if let (Some(parent), Some(name)) = (path.parent(), path.file_name()) {
+        if let Ok(canon_parent) = std::fs::canonicalize(parent) {
+            return canon_parent.join(name);
+        }
+    }
+    std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+}
+
+fn is_lib64_alias(path: &Path) -> bool {
+    path.components()
+        .any(|c| c.as_os_str() == std::ffi::OsStr::new("lib64"))
+}
+
+#[derive(Default)]
+struct SeenPaths {
+    dirs: BTreeSet<PathBuf>,
+    #[cfg(unix)]
+    dir_inodes: BTreeSet<(u64, u64)>,
+    entries: BTreeSet<PathBuf>,
+}
+
+impl SeenPaths {
+    fn mark_dir(&mut self, dir: &Path, meta: &std::fs::Metadata) -> bool {
+        let canon = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+        let inserted_path = self.dirs.insert(canon);
+        #[cfg(unix)]
+        let inserted_inode = {
+            use std::os::unix::fs::MetadataExt;
+            self.dir_inodes.insert((meta.dev(), meta.ino()))
+        };
+        #[cfg(not(unix))]
+        let inserted_inode = true;
+        inserted_path && inserted_inode
+    }
+
+    fn mark_entry(&mut self, path: &Path) -> bool {
+        self.entries.insert(canonical_entry_key(path))
+    }
+}
+
+fn is_working_voxtype_binary(paths: &SystemPaths, candidate: &Path) -> bool {
+    let Ok(sym_meta) = std::fs::symlink_metadata(candidate) else {
+        return false;
+    };
+    if sym_meta.file_type().is_symlink() {
+        let Ok(raw_target) = std::fs::read_link(candidate) else {
+            return false;
+        };
+        let target_name = raw_target
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("");
+        if is_legacy_binary_name(target_name)
+            || raw_target.to_string_lossy().contains("/usr/lib/voxtype/")
+        {
+            return false;
+        }
+        let resolved = if raw_target.is_absolute() {
+            paths.resolve_unit_exec_path(&raw_target.to_string_lossy())
+        } else {
+            candidate
+                .parent()
+                .map(|p| p.join(&raw_target))
+                .unwrap_or_else(|| raw_target.clone())
+        };
+        let Ok(target_meta) = std::fs::metadata(&resolved) else {
+            return false;
+        };
+        if !target_meta.is_file() {
+            return false;
+        }
+        return !read_prefix_utf8(&resolved, 4096).is_some_and(|t| is_legacy_wrapper_text(&t));
+    }
+    if !sym_meta.is_file() {
+        return false;
+    }
+    !read_prefix_utf8(candidate, 4096).is_some_and(|t| is_legacy_wrapper_text(&t))
+}
+
+fn has_other_working_voxtype(paths: &SystemPaths, exclude: &Path) -> bool {
+    let exclude_key = canonical_entry_key(exclude);
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    candidates.extend(paths.user_active_bins.iter().cloned());
+    candidates.extend(paths.system_active_bins.iter().cloned());
+    if paths.sysroot.is_none() {
+        if let Ok(exe) = std::env::current_exe() {
+            candidates.push(exe);
+        }
+    }
+    candidates.into_iter().any(|cand| {
+        canonical_entry_key(&cand) != exclude_key && is_working_voxtype_binary(paths, &cand)
+    })
+}
+
 fn classify_entry_permissions(
     paths: &SystemPaths,
     path: &Path,
     is_system_scope: bool,
     meta: &std::fs::Metadata,
-) -> (bool, bool, Option<String>) {
+    allow_elevated_auto_fix: bool,
+    probe: &dyn PackageOwnerProbe,
+) -> EntryClassification {
     let display = paths.display_path(path);
     if meta.file_type().is_symlink() {
         if let Ok(target) = std::fs::read_link(path) {
             let managed = is_managed_external_target(&target);
             if managed != ManagedBy::None {
-                return (
-                    false,
-                    false,
-                    Some(external_target_remediation(managed, &display, &target)),
-                );
+                return EntryClassification {
+                    writable_by_user: false,
+                    safe_auto_fix: false,
+                    owned_by_package: None,
+                    detail_suffix: None,
+                    override_remediation: Some(external_target_remediation(
+                        managed, &display, &target,
+                    )),
+                };
             }
         }
     }
     if is_system_scope {
-        // System paths always emit copy-paste sudo remediation rather than
-        // auto-mutating system files during user setup.
-        return (false, false, None);
+        let query_path = probe_path(paths, path);
+        if let Some(owner) = probe.owner_of(&query_path) {
+            let remediation = package_owner_remediation(&owner);
+            let suffix = format!(" (owned by package {})", owner.display);
+            return EntryClassification {
+                writable_by_user: false,
+                safe_auto_fix: false,
+                owned_by_package: Some(owner.display),
+                detail_suffix: Some(suffix),
+                override_remediation: Some(remediation),
+            };
+        }
+        return EntryClassification {
+            writable_by_user: false,
+            safe_auto_fix: allow_elevated_auto_fix,
+            owned_by_package: None,
+            detail_suffix: None,
+            override_remediation: None,
+        };
     }
     let writable = path_writable_by_user(path, false);
-    (writable, writable, None)
+    EntryClassification {
+        writable_by_user: writable,
+        safe_auto_fix: writable,
+        owned_by_package: None,
+        detail_suffix: None,
+        override_remediation: None,
+    }
 }
 
 fn inspect_dir_entries(
@@ -434,7 +939,8 @@ fn inspect_dir_entries(
     dir: &Path,
     is_lib_dir: bool,
     is_system_scope: bool,
-    seen: &mut BTreeSet<PathBuf>,
+    seen: &mut SeenPaths,
+    probe: &dyn PackageOwnerProbe,
     out: &mut Vec<LegacyArtifact>,
 ) {
     let Ok(dir_meta) = std::fs::symlink_metadata(dir) else {
@@ -450,28 +956,43 @@ fn inspect_dir_entries(
                 .unwrap_or("");
             let legacy_target =
                 target_str.contains("/usr/lib/voxtype") || is_legacy_binary_name(target_name);
-            if legacy_target && seen.insert(dir.to_path_buf()) {
+            if legacy_target && seen.mark_entry(dir) {
                 let display = paths.display_path(dir);
+                let owner = if is_system_scope {
+                    probe.owner_of(&probe_path(paths, dir))
+                } else {
+                    None
+                };
+                let mut detail = format!(
+                    "Symlinked directory at {display} points to legacy 1.x target {} (target protected; not traversed)",
+                    raw_target.display()
+                );
+                let (owned_by_package, remediation_command) = if let Some(owner) = owner {
+                    detail.push_str(&format!(" (owned by package {})", owner.display));
+                    let rem = package_owner_remediation(&owner);
+                    (Some(owner.display), rem)
+                } else if is_system_scope {
+                    (None, format!("sudo rm {display}"))
+                } else {
+                    (None, format!("rm {display}"))
+                };
                 out.push(LegacyArtifact {
                     kind: ArtifactKind::LegacySymlink,
                     path: dir.to_path_buf(),
-                    detail: format!(
-                        "Symlinked directory at {display} points to legacy 1.x target {} (target protected; not traversed)",
-                        raw_target.display()
-                    ),
+                    detail,
                     writable_by_user: false,
                     safe_auto_fix: false,
-                    remediation_command: if is_system_scope {
-                        format!("sudo rm {display}")
-                    } else {
-                        format!("rm {display}")
-                    },
+                    remediation_command,
+                    owned_by_package,
                 });
             }
         }
         return;
     }
     if !dir_meta.is_dir() {
+        return;
+    }
+    if !seen.mark_dir(dir, &dir_meta) {
         return;
     }
     let Ok(entries) = std::fs::read_dir(dir) else {
@@ -493,7 +1014,7 @@ fn inspect_dir_entries(
         if !is_legacy_lib_subdir && !is_legacy_bin {
             continue;
         }
-        if !seen.insert(path.clone()) {
+        if !seen.mark_entry(&path) {
             continue;
         }
         let Ok(meta) = std::fs::symlink_metadata(&path) else {
@@ -510,7 +1031,7 @@ fn inspect_dir_entries(
             ArtifactKind::LegacyBinary
         };
 
-        let detail = match kind {
+        let mut detail = match kind {
             ArtifactKind::LegacyDirectory => {
                 format!(
                     "Stale 1.x provider directory: {}",
@@ -526,10 +1047,15 @@ fn inspect_dir_entries(
             _ => format!("Stale 1.x binary/script: {}", paths.display_path(&path)),
         };
 
-        let (writable, safe_auto_fix, override_rem) =
-            classify_entry_permissions(paths, &path, is_system_scope, &meta);
+        // Elevated cleanup uses `pkexec rm -f -- <files...>` (never recursive `rm -rf`).
+        let allow_elevated = kind != ArtifactKind::LegacyDirectory;
+        let class =
+            classify_entry_permissions(paths, &path, is_system_scope, &meta, allow_elevated, probe);
+        if let Some(suffix) = class.detail_suffix {
+            detail.push_str(&suffix);
+        }
         let display = paths.display_path(&path);
-        let remediation_command = override_rem.unwrap_or_else(|| {
+        let remediation_command = class.override_remediation.unwrap_or_else(|| {
             if is_system_scope {
                 if kind == ArtifactKind::LegacyDirectory {
                     format!("sudo rm -rf {display}")
@@ -547,9 +1073,10 @@ fn inspect_dir_entries(
             kind,
             path,
             detail,
-            writable_by_user: writable,
-            safe_auto_fix,
+            writable_by_user: class.writable_by_user,
+            safe_auto_fix: class.safe_auto_fix,
             remediation_command,
+            owned_by_package: class.owned_by_package,
         });
     }
 }
@@ -576,10 +1103,11 @@ fn inspect_active_bin(
     paths: &SystemPaths,
     bin_path: &Path,
     is_system_scope: bool,
-    seen: &mut BTreeSet<PathBuf>,
+    seen: &mut SeenPaths,
+    probe: &dyn PackageOwnerProbe,
     out: &mut Vec<LegacyArtifact>,
 ) {
-    if !seen.insert(bin_path.to_path_buf()) {
+    if !seen.mark_entry(bin_path) {
         return;
     }
     let Ok(meta) = std::fs::symlink_metadata(bin_path) else {
@@ -627,7 +1155,7 @@ fn inspect_active_bin(
         } else {
             ArtifactKind::LegacySymlink
         };
-        let detail = if !target_exists {
+        let mut detail = if !target_exists {
             format!("Dangling symlink at {display} -> {}", raw_target.display())
         } else {
             format!(
@@ -636,13 +1164,30 @@ fn inspect_active_bin(
             )
         };
 
-        let (writable, safe_auto_fix, override_rem) =
-            classify_entry_permissions(paths, bin_path, is_system_scope, &meta);
-        let remediation_command = override_rem.unwrap_or_else(|| {
+        // Never delete `/usr/bin/voxtype` via elevated cleanup unless it is
+        // already dangling OR another working `voxtype` binary exists.
+        let other_working = has_other_working_voxtype(paths, bin_path);
+        let allow_elevated = !target_exists || other_working;
+        let class = classify_entry_permissions(
+            paths,
+            bin_path,
+            is_system_scope,
+            &meta,
+            allow_elevated,
+            probe,
+        );
+        if let Some(suffix) = class.detail_suffix {
+            detail.push_str(&suffix);
+        }
+        let remediation_command = class.override_remediation.unwrap_or_else(|| {
             if is_system_scope {
-                format!(
-                    "sudo rm -f {display} && reinstall the voxtype 2.0 package (or link the 2.0 voxtype binary)"
-                )
+                if other_working {
+                    format!("sudo rm -f {display}")
+                } else {
+                    format!(
+                        "sudo rm -f {display} && reinstall the voxtype 2.0 package (or link the 2.0 voxtype binary)"
+                    )
+                }
             } else {
                 format!("rm -f {display}")
             }
@@ -652,9 +1197,10 @@ fn inspect_active_bin(
             kind,
             path: bin_path.to_path_buf(),
             detail,
-            writable_by_user: writable,
-            safe_auto_fix,
+            writable_by_user: class.writable_by_user,
+            safe_auto_fix: class.safe_auto_fix,
             remediation_command,
+            owned_by_package: class.owned_by_package,
         });
         return;
     }
@@ -662,13 +1208,28 @@ fn inspect_active_bin(
     if meta.is_file() {
         if let Some(text) = read_prefix_utf8(bin_path, 4096) {
             if is_legacy_wrapper_text(&text) {
-                let (writable, safe_auto_fix, override_rem) =
-                    classify_entry_permissions(paths, bin_path, is_system_scope, &meta);
-                let remediation_command = override_rem.unwrap_or_else(|| {
+                let other_working = has_other_working_voxtype(paths, bin_path);
+                let class = classify_entry_permissions(
+                    paths,
+                    bin_path,
+                    is_system_scope,
+                    &meta,
+                    other_working,
+                    probe,
+                );
+                let mut detail = format!("Stale 1.x wrapper script at {display}");
+                if let Some(suffix) = class.detail_suffix {
+                    detail.push_str(&suffix);
+                }
+                let remediation_command = class.override_remediation.unwrap_or_else(|| {
                     if is_system_scope {
-                        format!(
-                            "sudo rm -f {display} && reinstall the voxtype 2.0 package so {display} is the single 2.0 binary"
-                        )
+                        if other_working {
+                            format!("sudo rm -f {display}")
+                        } else {
+                            format!(
+                                "sudo rm -f {display} && reinstall the voxtype 2.0 package so {display} is the single 2.0 binary"
+                            )
+                        }
                     } else {
                         format!("rm -f {display}")
                     }
@@ -676,10 +1237,11 @@ fn inspect_active_bin(
                 out.push(LegacyArtifact {
                     kind: ArtifactKind::WrapperShim,
                     path: bin_path.to_path_buf(),
-                    detail: format!("Stale 1.x wrapper script at {display}"),
-                    writable_by_user: writable,
-                    safe_auto_fix,
+                    detail,
+                    writable_by_user: class.writable_by_user,
+                    safe_auto_fix: class.safe_auto_fix,
                     remediation_command,
+                    owned_by_package: class.owned_by_package,
                 });
             }
         }
@@ -727,8 +1289,13 @@ fn inspect_systemd_file(
     unit_path: &Path,
     kind: ArtifactKind,
     is_system_scope: bool,
+    seen: &mut SeenPaths,
+    probe: &dyn PackageOwnerProbe,
     out: &mut Vec<LegacyArtifact>,
 ) {
+    if !seen.mark_entry(unit_path) {
+        return;
+    }
     let Ok(meta) = std::fs::symlink_metadata(unit_path) else {
         return;
     };
@@ -769,10 +1336,13 @@ fn inspect_systemd_file(
         return;
     }
 
-    let (writable, safe_auto_fix, override_rem) =
-        classify_entry_permissions(paths, unit_path, is_system_scope, &meta);
+    let class = classify_entry_permissions(paths, unit_path, is_system_scope, &meta, false, probe);
     let display = paths.display_path(unit_path);
-    let remediation_command = override_rem.unwrap_or_else(|| {
+    let mut detail = format!("{display}: {}", reasons.join("; "));
+    if let Some(suffix) = class.detail_suffix {
+        detail.push_str(&suffix);
+    }
+    let remediation_command = class.override_remediation.unwrap_or_else(|| {
         if is_system_scope {
             format!("sudo rm -f {display} && systemctl --user daemon-reload")
         } else if kind == ArtifactKind::SystemdUnit {
@@ -787,10 +1357,11 @@ fn inspect_systemd_file(
     out.push(LegacyArtifact {
         kind,
         path: unit_path.to_path_buf(),
-        detail: format!("{display}: {}", reasons.join("; ")),
-        writable_by_user: writable,
-        safe_auto_fix,
+        detail,
+        writable_by_user: class.writable_by_user,
+        safe_auto_fix: class.safe_auto_fix,
         remediation_command,
+        owned_by_package: class.owned_by_package,
     });
 }
 
@@ -798,6 +1369,8 @@ fn inspect_systemd_dir(
     paths: &SystemPaths,
     dir: &Path,
     is_system_scope: bool,
+    seen: &mut SeenPaths,
+    probe: &dyn PackageOwnerProbe,
     out: &mut Vec<LegacyArtifact>,
 ) {
     inspect_systemd_file(
@@ -805,6 +1378,8 @@ fn inspect_systemd_dir(
         &dir.join("voxtype.service"),
         ArtifactKind::SystemdUnit,
         is_system_scope,
+        seen,
+        probe,
         out,
     );
     let dropin_dir = dir.join("voxtype.service.d");
@@ -824,6 +1399,8 @@ fn inspect_systemd_dir(
                     &conf,
                     ArtifactKind::SystemdDropIn,
                     is_system_scope,
+                    seen,
+                    probe,
                     out,
                 );
             }
@@ -831,7 +1408,12 @@ fn inspect_systemd_dir(
     }
 }
 
-fn inspect_launch_agents(paths: &SystemPaths, dir: &Path, out: &mut Vec<LegacyArtifact>) {
+fn inspect_launch_agents(
+    paths: &SystemPaths,
+    dir: &Path,
+    probe: &dyn PackageOwnerProbe,
+    out: &mut Vec<LegacyArtifact>,
+) {
     if !std::fs::symlink_metadata(dir).is_ok_and(|m| !m.file_type().is_symlink() && m.is_dir()) {
         return;
     }
@@ -856,75 +1438,108 @@ fn inspect_launch_agents(paths: &SystemPaths, dir: &Path, out: &mut Vec<LegacyAr
             continue;
         };
         if content.contains("voxtype-bin") {
-            let (writable, safe_auto_fix, override_rem) =
-                classify_entry_permissions(paths, &plist, false, &meta);
+            let class = classify_entry_permissions(paths, &plist, false, &meta, false, probe);
             let display = paths.display_path(&plist);
             out.push(LegacyArtifact {
                 kind: ArtifactKind::LaunchAgent,
                 path: plist,
                 detail: format!("{display}: references legacy 'voxtype-bin' wrapper"),
-                writable_by_user: writable,
-                safe_auto_fix,
-                remediation_command: override_rem
+                writable_by_user: class.writable_by_user,
+                safe_auto_fix: class.safe_auto_fix,
+                remediation_command: class
+                    .override_remediation
                     .unwrap_or_else(|| "voxtype setup launchd".to_string()),
+                owned_by_package: class.owned_by_package,
             });
         }
     }
 }
 
 /// Inspect all known system and user locations for stale 1.x artifacts.
+///
+/// On a live host (`paths.sysroot.is_none()`), root-owned paths are queried
+/// against the host package manager (`pacman`, `dpkg`, or `rpm`) so files owned
+/// by an installed 1.x package are never marked auto-fixable. Synthetic sysroot
+/// calls default to [`NoopPackageOwnerProbe`] so tests stay deterministic.
 pub fn inspect(paths: &SystemPaths) -> LegacyReport {
-    let mut artifacts = Vec::new();
-    let mut seen = BTreeSet::new();
+    if paths.sysroot.is_some() {
+        inspect_with_probe(paths, &NoopPackageOwnerProbe)
+    } else {
+        let probe = SystemPackageOwnerProbe::detect();
+        inspect_with_probe(paths, &probe)
+    }
+}
 
-    for dir in &paths.system_lib_dirs {
-        inspect_dir_entries(paths, dir, true, true, &mut seen, &mut artifacts);
+/// Inspect all known system and user locations with an explicit package-owner
+/// probe (for deterministic testing and custom host environments).
+pub fn inspect_with_probe(paths: &SystemPaths, probe: &dyn PackageOwnerProbe) -> LegacyReport {
+    let mut artifacts = Vec::new();
+    let mut seen = SeenPaths::default();
+
+    // Always prefer `/usr/lib` over `/usr/lib64` when the two alias each other
+    // (Arch, Omarchy, Fedora) so display paths stay clean and canonical.
+    let mut ordered_sys_lib: Vec<&PathBuf> = paths
+        .system_lib_dirs
+        .iter()
+        .filter(|d| !is_lib64_alias(d))
+        .collect();
+    ordered_sys_lib.extend(paths.system_lib_dirs.iter().filter(|d| is_lib64_alias(d)));
+
+    for dir in ordered_sys_lib {
+        inspect_dir_entries(paths, dir, true, true, &mut seen, probe, &mut artifacts);
     }
     for dir in &paths.user_lib_dirs {
-        inspect_dir_entries(paths, dir, true, false, &mut seen, &mut artifacts);
+        inspect_dir_entries(paths, dir, true, false, &mut seen, probe, &mut artifacts);
     }
     for dir in &paths.system_bin_dirs {
-        inspect_dir_entries(paths, dir, false, true, &mut seen, &mut artifacts);
+        inspect_dir_entries(paths, dir, false, true, &mut seen, probe, &mut artifacts);
     }
     for dir in &paths.user_bin_dirs {
-        inspect_dir_entries(paths, dir, false, false, &mut seen, &mut artifacts);
+        inspect_dir_entries(paths, dir, false, false, &mut seen, probe, &mut artifacts);
     }
 
     for marker in &paths.system_run_markers {
-        if !seen.insert(marker.clone()) {
+        if !seen.mark_entry(marker) {
             continue;
         }
         if let Ok(meta) = std::fs::symlink_metadata(marker) {
-            let (writable, safe_auto_fix, override_rem) =
-                classify_entry_permissions(paths, marker, true, &meta);
+            let allow_elevated = !meta.is_dir() || meta.file_type().is_symlink();
+            let class =
+                classify_entry_permissions(paths, marker, true, &meta, allow_elevated, probe);
             let display = paths.display_path(marker);
+            let mut detail = format!("Stale 1.x upgrade marker: {display}");
+            if let Some(suffix) = class.detail_suffix {
+                detail.push_str(&suffix);
+            }
             artifacts.push(LegacyArtifact {
                 kind: ArtifactKind::LegacyMarker,
                 path: marker.clone(),
-                detail: format!("Stale 1.x upgrade marker: {display}"),
-                writable_by_user: writable,
-                safe_auto_fix,
-                remediation_command: override_rem
+                detail,
+                writable_by_user: class.writable_by_user,
+                safe_auto_fix: class.safe_auto_fix,
+                remediation_command: class
+                    .override_remediation
                     .unwrap_or_else(|| format!("sudo rm -f {display}")),
+                owned_by_package: class.owned_by_package,
             });
         }
     }
 
     for active in &paths.system_active_bins {
-        inspect_active_bin(paths, active, true, &mut seen, &mut artifacts);
+        inspect_active_bin(paths, active, true, &mut seen, probe, &mut artifacts);
     }
     for active in &paths.user_active_bins {
-        inspect_active_bin(paths, active, false, &mut seen, &mut artifacts);
+        inspect_active_bin(paths, active, false, &mut seen, probe, &mut artifacts);
     }
 
     if let Some(ref dir) = paths.user_systemd_user_dir {
-        inspect_systemd_dir(paths, dir, false, &mut artifacts);
+        inspect_systemd_dir(paths, dir, false, &mut seen, probe, &mut artifacts);
     }
     if let Some(ref dir) = paths.system_systemd_user_dir {
-        inspect_systemd_dir(paths, dir, true, &mut artifacts);
+        inspect_systemd_dir(paths, dir, true, &mut seen, probe, &mut artifacts);
     }
     if let Some(ref dir) = paths.launch_agents_dir {
-        inspect_launch_agents(paths, dir, &mut artifacts);
+        inspect_launch_agents(paths, dir, probe, &mut artifacts);
     }
 
     LegacyReport { artifacts }
@@ -1026,15 +1641,162 @@ fn clean_dropin_file(path: &Path, paths: &SystemPaths) -> anyhow::Result<bool> {
     }
 }
 
+/// Verify and whitelist the exact root-owned artifact paths eligible for a
+/// single elevated `pkexec rm -f -- <paths...>` call.
+///
+/// Defense-in-depth invariants (enforced even on caller-supplied artifacts):
+/// - Must be `!writable_by_user && safe_auto_fix && owned_by_package.is_none()`
+/// - Must be an absolute path inside an allowed system location
+/// - Must NEVER be a companion binary (`COMPANION_BINARIES`)
+/// - Must NEVER be a real directory (only regular files or symlinks)
+/// - Must NEVER live in or point into `/nix/store` or a dotfiles tree
+/// - An active `voxtype` binary/shim is only eligible if dangling or if another
+///   working `voxtype` binary exists.
+pub fn verified_elevated_removal_paths(
+    paths: &SystemPaths,
+    artifacts: &[LegacyArtifact],
+) -> Vec<PathBuf> {
+    let mut allowed_parents: BTreeSet<PathBuf> = BTreeSet::new();
+    for dir in paths
+        .system_lib_dirs
+        .iter()
+        .chain(paths.system_bin_dirs.iter())
+    {
+        if let Ok(canon) = std::fs::canonicalize(dir) {
+            allowed_parents.insert(canon);
+        }
+        allowed_parents.insert(dir.clone());
+    }
+    for p in paths
+        .system_run_markers
+        .iter()
+        .chain(paths.system_active_bins.iter())
+    {
+        if let Some(parent) = p.parent() {
+            if let Ok(canon) = std::fs::canonicalize(parent) {
+                allowed_parents.insert(canon);
+            }
+            allowed_parents.insert(parent.to_path_buf());
+        }
+    }
+
+    let mut verified = Vec::new();
+    let mut seen_keys = BTreeSet::new();
+
+    for artifact in artifacts {
+        if !artifact.is_elevated_auto_fixable() {
+            continue;
+        }
+        if !matches!(
+            artifact.kind,
+            ArtifactKind::LegacyBinary
+                | ArtifactKind::LegacyMarker
+                | ArtifactKind::LegacySymlink
+                | ArtifactKind::DanglingSymlink
+                | ArtifactKind::WrapperShim
+        ) {
+            continue;
+        }
+        if !artifact.path.is_absolute() {
+            continue;
+        }
+        if is_managed_external_target(&artifact.path) != ManagedBy::None {
+            continue;
+        }
+        let Some(name) = artifact.path.file_name().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        if is_companion_binary(name) {
+            continue;
+        }
+        let allowed_name = is_legacy_binary_name(name)
+            || name == "package-variants"
+            || name == "voxtype-backend-upgrade"
+            || name == "voxtype";
+        if !allowed_name {
+            continue;
+        }
+        let Some(parent) = artifact.path.parent() else {
+            continue;
+        };
+        let parent_ok = allowed_parents.contains(parent)
+            || std::fs::canonicalize(parent)
+                .ok()
+                .is_some_and(|c| allowed_parents.contains(&c));
+        if !parent_ok {
+            continue;
+        }
+        let Ok(meta) = std::fs::symlink_metadata(&artifact.path) else {
+            continue;
+        };
+        if meta.is_dir() && !meta.file_type().is_symlink() {
+            continue;
+        }
+        if meta.file_type().is_symlink() {
+            if let Ok(target) = std::fs::read_link(&artifact.path) {
+                if is_managed_external_target(&target) != ManagedBy::None {
+                    continue;
+                }
+            }
+        }
+        if name == "voxtype"
+            && artifact.kind != ArtifactKind::DanglingSymlink
+            && !has_other_working_voxtype(paths, &artifact.path)
+        {
+            continue;
+        }
+        if seen_keys.insert(canonical_entry_key(&artifact.path)) {
+            verified.push(artifact.path.clone());
+        }
+    }
+
+    verified
+}
+
 /// Remove/repair user-writable legacy artifacts safely. Never touches
 /// root-owned files, `/nix/store` targets, or dotfiles symlinks; never runs `sudo`.
 pub fn cleanup(paths: &SystemPaths, dry_run: bool) -> CleanupOutcome {
-    let report = inspect(paths);
+    cleanup_with_options(paths, dry_run, false)
+}
+
+/// Remove/repair legacy artifacts. Always cleans user-writable safe artifacts
+/// first without prompting. When `elevate` is true and safe unowned root-owned
+/// shims remain, removes them via one `pkexec rm -f -- <verified_paths...>` call.
+pub fn cleanup_with_options(paths: &SystemPaths, dry_run: bool, elevate: bool) -> CleanupOutcome {
+    if paths.sysroot.is_some() {
+        cleanup_with_providers(
+            paths,
+            dry_run,
+            elevate,
+            &NoopPackageOwnerProbe,
+            &SystemPkexecRemover,
+        )
+    } else {
+        let probe = SystemPackageOwnerProbe::detect();
+        cleanup_with_providers(paths, dry_run, elevate, &probe, &SystemPkexecRemover)
+    }
+}
+
+/// Full injectable entry point for deterministic unit tests covering package
+/// ownership and elevated `pkexec` removal.
+pub fn cleanup_with_providers(
+    paths: &SystemPaths,
+    dry_run: bool,
+    elevate: bool,
+    probe: &dyn PackageOwnerProbe,
+    remover: &dyn ElevatedRemover,
+) -> CleanupOutcome {
+    let report = inspect_with_probe(paths, probe);
     let mut outcome = CleanupOutcome::default();
+    let mut pending_elevated = Vec::new();
 
     for artifact in report.artifacts {
-        if !(artifact.writable_by_user && artifact.safe_auto_fix) {
-            outcome.skipped_manual.push(artifact);
+        if !artifact.is_user_auto_fixable() {
+            if elevate && artifact.is_elevated_auto_fixable() {
+                pending_elevated.push(artifact);
+            } else {
+                outcome.skipped_manual.push(artifact);
+            }
             continue;
         }
 
@@ -1123,6 +1885,38 @@ pub fn cleanup(paths: &SystemPaths, dry_run: bool) -> CleanupOutcome {
             }
             ArtifactKind::LaunchAgent => {
                 outcome.skipped_manual.push(artifact);
+            }
+        }
+    }
+
+    if elevate && !pending_elevated.is_empty() {
+        let verified = verified_elevated_removal_paths(paths, &pending_elevated);
+        let verified_set: BTreeSet<PathBuf> = verified.iter().cloned().collect();
+        let mut eligible_artifacts = Vec::new();
+        for artifact in pending_elevated {
+            if verified_set.contains(&artifact.path) {
+                eligible_artifacts.push(artifact);
+            } else {
+                outcome.skipped_manual.push(artifact);
+            }
+        }
+
+        if !verified.is_empty() {
+            if dry_run {
+                outcome.removed_paths.extend(verified);
+            } else {
+                match remover.remove_paths(&verified) {
+                    ElevatedRemovalResult::Removed => {
+                        outcome
+                            .removed_paths
+                            .extend(eligible_artifacts.into_iter().map(|a| a.path));
+                    }
+                    ElevatedRemovalResult::Unavailable(msg)
+                    | ElevatedRemovalResult::Failed(msg) => {
+                        outcome.errors.push(msg);
+                        outcome.skipped_manual.extend(eligible_artifacts);
+                    }
+                }
             }
         }
     }
@@ -1264,10 +2058,21 @@ mod tests {
                 "companion {companion} was falsely flagged!"
             );
         }
-        assert!(report
-            .artifacts
-            .iter()
-            .all(|a| !a.writable_by_user && !a.safe_auto_fix));
+        assert!(report.artifacts.iter().all(|a| !a.writable_by_user));
+        // Unowned root files/markers are eligible for elevated cleanup, while
+        // root directories (cuda-12, cuda-13, migraphx) stay manual so
+        // `pkexec rm -f` never runs recursive directory removal.
+        for a in &report.artifacts {
+            assert_eq!(a.owned_by_package, None);
+            if a.kind == ArtifactKind::LegacyDirectory {
+                assert!(!a.safe_auto_fix, "root dir must stay manual: {a:?}");
+            } else {
+                assert!(
+                    a.safe_auto_fix && a.is_elevated_auto_fixable(),
+                    "unowned root file should be elevated-fixable: {a:?}"
+                );
+            }
+        }
     }
 
     #[test]
@@ -1516,5 +2321,375 @@ mod tests {
         assert!(!updated.contains("ExecStart="), "{updated}");
         // 20-exec-only.conf had nothing left after dropping ExecStart= + legacy ExecStart -> deleted.
         assert!(!reset_only.exists());
+    }
+
+    #[test]
+    fn deduplicates_usr_lib_and_usr_lib64_symlink_preferring_usr_lib() {
+        let (dir, mut paths) = sysroot_paths();
+        let usr_lib = dir.path().join("usr/lib/voxtype");
+        std::fs::create_dir_all(&usr_lib).unwrap();
+        // On Arch/Omarchy and Fedora, /usr/lib64 -> /usr/lib (relative "lib").
+        symlink("lib", dir.path().join("usr/lib64")).unwrap();
+
+        let files = [
+            "voxtype-avx2",
+            "voxtype-avx512",
+            "voxtype-vulkan",
+            "voxtype-rocm",
+            "voxtype-cuda-12",
+            "voxtype-gguf-worker",
+            "package-variants",
+        ];
+        for name in files {
+            std::fs::write(usr_lib.join(name), b"stub").unwrap();
+        }
+
+        // Standard order (/usr/lib before /usr/lib64): each physical file reported ONCE.
+        let report = inspect(&paths);
+        assert_eq!(
+            report.artifacts.len(),
+            files.len(),
+            "duplicates reported across /usr/lib and /usr/lib64: {:?}",
+            report.artifacts
+        );
+        for a in &report.artifacts {
+            assert!(
+                a.path.starts_with(&usr_lib),
+                "expected /usr/lib display path, got {:?}",
+                a.path
+            );
+        }
+
+        // Reversed order (/usr/lib64 before /usr/lib): STILL deduplicated and STILL prefers /usr/lib!
+        paths.system_lib_dirs = vec![
+            dir.path().join("usr/lib64/voxtype"),
+            dir.path().join("usr/lib/voxtype"),
+        ];
+        let reversed = inspect(&paths);
+        assert_eq!(reversed.artifacts.len(), files.len());
+        for a in &reversed.artifacts {
+            assert!(
+                a.path.starts_with(&usr_lib),
+                "expected /usr/lib preferred over /usr/lib64 even when listed second, got {:?}",
+                a.path
+            );
+        }
+    }
+
+    #[test]
+    fn parses_pacman_dpkg_and_rpm_package_owners() {
+        let pacman = parse_pacman_owner(
+            "/usr/lib/voxtype/voxtype-avx512 is owned by voxtype-bin-rc 1.4.2.rc3-1\n",
+        )
+        .unwrap();
+        assert_eq!(pacman.display, "voxtype-bin-rc 1.4.2.rc3-1");
+        assert_eq!(pacman.package_name, "voxtype-bin-rc");
+        assert_eq!(pacman.manager, PackageManager::Pacman);
+        assert_eq!(
+            parse_pacman_owner("error: No package owns /usr/lib/voxtype/foo"),
+            None
+        );
+
+        let dpkg = parse_dpkg_owner("voxtype:amd64: /usr/lib/voxtype/voxtype-avx2\n").unwrap();
+        assert_eq!(dpkg.display, "voxtype:amd64");
+        assert_eq!(dpkg.package_name, "voxtype");
+        assert_eq!(dpkg.manager, PackageManager::Dpkg);
+        assert_eq!(
+            parse_dpkg_owner("diversion by foo from: /usr/bin/voxtype\n"),
+            None
+        );
+
+        let rpm = parse_rpm_owner("voxtype\tvoxtype-1.4.2-1.fc42\n").unwrap();
+        assert_eq!(rpm.display, "voxtype-1.4.2-1.fc42");
+        assert_eq!(rpm.package_name, "voxtype");
+        assert_eq!(rpm.manager, PackageManager::Rpm);
+        assert_eq!(
+            parse_rpm_owner("file /usr/lib/voxtype/foo is not owned by any package\n"),
+            None
+        );
+    }
+
+    struct MapOwnerProbe(std::collections::HashMap<PathBuf, PackageOwner>);
+
+    impl PackageOwnerProbe for MapOwnerProbe {
+        fn owner_of(&self, path: &Path) -> Option<PackageOwner> {
+            self.0.get(path).cloned()
+        }
+    }
+
+    struct RecordingRemover {
+        calls: std::cell::RefCell<Vec<Vec<PathBuf>>>,
+        result: ElevatedRemovalResult,
+        delete_files: bool,
+    }
+
+    impl ElevatedRemover for RecordingRemover {
+        fn remove_paths(&self, verified_paths: &[PathBuf]) -> ElevatedRemovalResult {
+            self.calls.borrow_mut().push(verified_paths.to_vec());
+            if self.delete_files && self.result == ElevatedRemovalResult::Removed {
+                for p in verified_paths {
+                    let _ = std::fs::remove_file(p);
+                }
+            }
+            self.result.clone()
+        }
+    }
+
+    #[test]
+    fn distinguishes_package_owned_vs_unowned_root_artifacts_and_guards_active_bin() {
+        let (dir, paths) = sysroot_paths();
+        let usr_lib = dir.path().join("usr/lib/voxtype");
+        let usr_bin = dir.path().join("usr/bin");
+        let local_bin = dir.path().join("home/tester/.local/bin");
+        std::fs::create_dir_all(&usr_lib).unwrap();
+        std::fs::create_dir_all(&usr_bin).unwrap();
+        std::fs::create_dir_all(&local_bin).unwrap();
+
+        // Package-owned 1.x binary under /usr/lib/voxtype
+        std::fs::write(usr_lib.join("voxtype-avx512"), b"1.x").unwrap();
+        // Unowned leftover 1.x binary & marker
+        std::fs::write(usr_lib.join("voxtype-vulkan"), b"leftover").unwrap();
+        std::fs::write(usr_lib.join("package-variants"), b"avx512\n").unwrap();
+        // Unowned /usr/bin/voxtype symlink -> /usr/lib/voxtype/voxtype-avx512
+        symlink(usr_lib.join("voxtype-avx512"), usr_bin.join("voxtype")).unwrap();
+
+        let mut owners = std::collections::HashMap::new();
+        owners.insert(
+            PathBuf::from("/usr/lib/voxtype/voxtype-avx512"),
+            PackageOwner {
+                display: "voxtype-bin-rc 1.4.2.rc3-1".into(),
+                package_name: "voxtype-bin-rc".into(),
+                manager: PackageManager::Pacman,
+            },
+        );
+        let probe = MapOwnerProbe(owners);
+
+        // Case 1: NO other working voxtype binary exists -> /usr/bin/voxtype must NOT be auto-fixable!
+        let report_no_other = inspect_with_probe(&paths, &probe);
+        let owned = report_no_other
+            .artifacts
+            .iter()
+            .find(|a| a.path == usr_lib.join("voxtype-avx512"))
+            .unwrap();
+        assert_eq!(
+            owned.owned_by_package.as_deref(),
+            Some("voxtype-bin-rc 1.4.2.rc3-1")
+        );
+        assert!(!owned.safe_auto_fix);
+        assert!(!owned.writable_by_user);
+        assert!(owned.detail.contains("voxtype-bin-rc 1.4.2.rc3-1"));
+        assert!(owned
+            .remediation_command
+            .contains("sudo pacman -R voxtype-bin-rc"));
+
+        let unowned_bin = report_no_other
+            .artifacts
+            .iter()
+            .find(|a| a.path == usr_lib.join("voxtype-vulkan"))
+            .unwrap();
+        assert_eq!(unowned_bin.owned_by_package, None);
+        assert!(!unowned_bin.writable_by_user);
+        assert!(unowned_bin.safe_auto_fix);
+        assert!(unowned_bin.is_elevated_auto_fixable());
+
+        let active_without_backup = report_no_other
+            .artifacts
+            .iter()
+            .find(|a| a.path == usr_bin.join("voxtype"))
+            .unwrap();
+        assert_eq!(active_without_backup.owned_by_package, None);
+        assert!(
+            !active_without_backup.safe_auto_fix,
+            "must never delete sole non-dangling /usr/bin/voxtype"
+        );
+
+        // Case 2: Working 2.0 binary exists at ~/.local/bin/voxtype -> unowned /usr/bin/voxtype IS elevated-fixable!
+        std::fs::write(local_bin.join("voxtype"), b"\x7fELF\x02\x01\x01\x00").unwrap();
+        let report_with_backup = inspect_with_probe(&paths, &probe);
+        let active_with_backup = report_with_backup
+            .artifacts
+            .iter()
+            .find(|a| a.path == usr_bin.join("voxtype"))
+            .unwrap();
+        assert!(
+            active_with_backup.safe_auto_fix && active_with_backup.is_elevated_auto_fixable(),
+            "unowned legacy /usr/bin/voxtype should be elevated-fixable when 2.0 binary exists: {active_with_backup:?}"
+        );
+    }
+
+    #[test]
+    fn verified_elevated_paths_whitelists_safe_only_and_excludes_companions_and_owned() {
+        let (dir, paths) = sysroot_paths();
+        let usr_lib = dir.path().join("usr/lib/voxtype");
+        let usr_bin = dir.path().join("usr/bin");
+        let local_bin = dir.path().join("home/tester/.local/bin");
+        let etc_dir = dir.path().join("etc");
+        std::fs::create_dir_all(&usr_lib).unwrap();
+        std::fs::create_dir_all(&usr_bin).unwrap();
+        std::fs::create_dir_all(&local_bin).unwrap();
+        std::fs::create_dir_all(&etc_dir).unwrap();
+
+        let safe_legacy = usr_lib.join("voxtype-avx2");
+        let companion = usr_lib.join("voxtype-osd");
+        let companion_gtk = usr_lib.join("voxtype-meetings-gtk4");
+        let owned = usr_lib.join("voxtype-avx512");
+        let nix_link = usr_lib.join("voxtype-vulkan");
+        let real_dir = usr_lib.join("cuda-13");
+        let foreign = etc_dir.join("passwd");
+
+        std::fs::write(&safe_legacy, b"old").unwrap();
+        std::fs::write(&companion, b"osd").unwrap();
+        std::fs::write(&companion_gtk, b"gtk").unwrap();
+        std::fs::write(&owned, b"pkg").unwrap();
+        symlink("/nix/store/000-voxtype-1.3.0/bin/voxtype-vulkan", &nix_link).unwrap();
+        std::fs::create_dir_all(&real_dir).unwrap();
+        std::fs::write(&foreign, b"root").unwrap();
+
+        // Craft adversarial LegacyArtifact list trying to smuggle companions,
+        // package-owned files, Nix symlinks, directories, and /etc/passwd.
+        let crafted = vec![
+            LegacyArtifact {
+                kind: ArtifactKind::LegacyBinary,
+                path: safe_legacy.clone(),
+                detail: "safe".into(),
+                writable_by_user: false,
+                safe_auto_fix: true,
+                remediation_command: "sudo rm -f ...".into(),
+                owned_by_package: None,
+            },
+            LegacyArtifact {
+                kind: ArtifactKind::LegacyBinary,
+                path: companion,
+                detail: "companion".into(),
+                writable_by_user: false,
+                safe_auto_fix: true,
+                remediation_command: "".into(),
+                owned_by_package: None,
+            },
+            LegacyArtifact {
+                kind: ArtifactKind::LegacyBinary,
+                path: companion_gtk,
+                detail: "companion".into(),
+                writable_by_user: false,
+                safe_auto_fix: true,
+                remediation_command: "".into(),
+                owned_by_package: None,
+            },
+            LegacyArtifact {
+                kind: ArtifactKind::LegacyBinary,
+                path: owned,
+                detail: "owned".into(),
+                writable_by_user: false,
+                safe_auto_fix: true,
+                remediation_command: "".into(),
+                owned_by_package: Some("voxtype-bin-rc 1.4.2-1".into()),
+            },
+            LegacyArtifact {
+                kind: ArtifactKind::LegacySymlink,
+                path: nix_link,
+                detail: "nix".into(),
+                writable_by_user: false,
+                safe_auto_fix: true,
+                remediation_command: "".into(),
+                owned_by_package: None,
+            },
+            LegacyArtifact {
+                kind: ArtifactKind::LegacyBinary,
+                path: real_dir,
+                detail: "dir".into(),
+                writable_by_user: false,
+                safe_auto_fix: true,
+                remediation_command: "".into(),
+                owned_by_package: None,
+            },
+            LegacyArtifact {
+                kind: ArtifactKind::LegacyBinary,
+                path: foreign,
+                detail: "foreign".into(),
+                writable_by_user: false,
+                safe_auto_fix: true,
+                remediation_command: "".into(),
+                owned_by_package: None,
+            },
+        ];
+
+        let verified = verified_elevated_removal_paths(&paths, &crafted);
+        assert_eq!(verified, vec![safe_legacy.clone()]);
+
+        let argv = build_elevated_rm_argv(&verified);
+        let safe_legacy_str = safe_legacy.to_string_lossy();
+        assert_eq!(argv, vec!["rm", "-f", "--", safe_legacy_str.as_ref()]);
+    }
+
+    #[test]
+    fn elevated_cleanup_batches_single_call_and_preserves_user_cleanup_on_cancel() {
+        let (dir, paths) = sysroot_paths();
+        let usr_lib = dir.path().join("usr/lib/voxtype");
+        let local_bin = dir.path().join("home/tester/.local/bin");
+        std::fs::create_dir_all(&usr_lib).unwrap();
+        std::fs::create_dir_all(&local_bin).unwrap();
+
+        let user_stale = local_bin.join("voxtype-avx2");
+        let root_unowned_a = usr_lib.join("voxtype-vulkan");
+        let root_unowned_b = usr_lib.join("package-variants");
+        let root_owned = usr_lib.join("voxtype-avx512");
+        let companion = usr_lib.join("voxtype-osd");
+
+        std::fs::write(&user_stale, b"user").unwrap();
+        std::fs::write(&root_unowned_a, b"root-a").unwrap();
+        std::fs::write(&root_unowned_b, b"root-b").unwrap();
+        std::fs::write(&root_owned, b"pkg").unwrap();
+        std::fs::write(&companion, b"osd").unwrap();
+
+        let mut owners = std::collections::HashMap::new();
+        owners.insert(
+            PathBuf::from("/usr/lib/voxtype/voxtype-avx512"),
+            PackageOwner {
+                display: "voxtype-bin-rc 1.4.2.rc3-1".into(),
+                package_name: "voxtype-bin-rc".into(),
+                manager: PackageManager::Pacman,
+            },
+        );
+        let probe = MapOwnerProbe(owners);
+
+        // 1. Cancelled pkexec: user-writable file is still cleaned; root unowned + package-owned returned in skipped_manual.
+        let cancelled = RecordingRemover {
+            calls: std::cell::RefCell::new(Vec::new()),
+            result: ElevatedRemovalResult::Failed("cancelled".into()),
+            delete_files: false,
+        };
+        let out_cancel = cleanup_with_providers(&paths, false, true, &probe, &cancelled);
+        assert!(!user_stale.exists(), "user-writable cleanup must succeed");
+        assert!(out_cancel.removed_paths.contains(&user_stale));
+        assert_eq!(cancelled.calls.borrow().len(), 1, "one batched pkexec call");
+        assert_eq!(cancelled.calls.borrow()[0].len(), 2);
+        assert!(root_unowned_a.exists());
+        assert!(root_unowned_b.exists());
+        assert!(root_owned.exists());
+        assert!(companion.exists());
+        assert_eq!(out_cancel.skipped_manual.len(), 3);
+        assert_eq!(out_cancel.errors, vec!["cancelled".to_string()]);
+
+        // 2. Successful pkexec: unowned root files removed in one call, package-owned + companion untouched!
+        let ok_remover = RecordingRemover {
+            calls: std::cell::RefCell::new(Vec::new()),
+            result: ElevatedRemovalResult::Removed,
+            delete_files: true,
+        };
+        let out_ok = cleanup_with_providers(&paths, false, true, &probe, &ok_remover);
+        assert!(out_ok.errors.is_empty(), "{:?}", out_ok.errors);
+        assert_eq!(ok_remover.calls.borrow().len(), 1);
+        assert!(!root_unowned_a.exists());
+        assert!(!root_unowned_b.exists());
+        assert!(
+            root_owned.exists(),
+            "package-owned file must NEVER be deleted"
+        );
+        assert!(companion.exists(), "companion binary must NEVER be deleted");
+        assert_eq!(out_ok.skipped_manual.len(), 1);
+        assert_eq!(
+            out_ok.skipped_manual[0].owned_by_package.as_deref(),
+            Some("voxtype-bin-rc 1.4.2.rc3-1")
+        );
     }
 }

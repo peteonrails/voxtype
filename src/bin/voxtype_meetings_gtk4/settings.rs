@@ -3453,7 +3453,7 @@ impl App {
                     }
                 } else if tag == "cleanup-binaries" {
                     d.binary_cleanup_result = parsed;
-                    d.health_notice = "Cleaned up user-writable 1.x artifacts.".into();
+                    d.health_notice = "Cleaned up 1.x artifacts.".into();
                 } else if tag == "benchmark" {
                     d.health_notice = "Local residency benchmark completed.".into();
                 } else if tag == "undo" {
@@ -3474,8 +3474,15 @@ impl App {
     }
 
     fn build_health(self: &Rc<Self>, page: &gtk4::Box) {
-        let (health_opt, reviews, busy, notice, err, cleanup_res) = {
+        let (health_opt, reviews, busy, notice, err, cleanup_res, legacy_artifacts) = {
             let d = self.data.borrow();
+            let legacy_artifacts = d
+                .upgrade_status
+                .as_ref()
+                .and_then(|u| u.get("legacy_artifacts"))
+                .and_then(Json::as_array)
+                .cloned()
+                .unwrap_or_default();
             (
                 d.health.clone(),
                 d.health_reviews.clone(),
@@ -3483,6 +3490,7 @@ impl App {
                 d.health_notice.clone(),
                 d.health_error.clone(),
                 d.binary_cleanup_result.clone(),
+                legacy_artifacts,
             )
         };
         let Some(health) = health_opt else {
@@ -3606,8 +3614,24 @@ impl App {
             cr.append(&dim(&format!(
                 "Removed {removed} stale path(s), updated {updated} systemd unit/drop-in(s)."
             )));
+            if let Some(errs) = res.get("errors").and_then(Json::as_array) {
+                for err_val in errs {
+                    if let Some(msg) = err_val.as_str() {
+                        let l = text(msg);
+                        l.add_css_class("settings-notice");
+                        cr.append(&l);
+                    }
+                }
+            }
             if let Some(manual) = res.get("skipped_manual").and_then(Json::as_array) {
                 for item in manual {
+                    if let Some(pkg) = item.get("owned_by_package").and_then(Json::as_str) {
+                        let pkg_note = text(&format!(
+                            "Owned by package {pkg} — upgrade or remove with your package manager instead of deleting files directly."
+                        ));
+                        pkg_note.add_css_class("settings-notice");
+                        cr.append(&pkg_note);
+                    }
                     if let Some(detail) = item.get("detail").and_then(Json::as_str) {
                         cr.append(&dim(detail));
                     }
@@ -3693,19 +3717,46 @@ impl App {
 
             let row = hbox(8);
             if s.id == "binary.legacy-1x-artifacts" {
-                let clean_btn = gtk4::Button::with_label("Clean up user 1.x artifacts");
-                clean_btn.set_widget_name("healthCleanupBinaries");
-                clean_btn.add_css_class("suggested-action");
-                clean_btn.set_sensitive(!busy);
-                let app = self.clone();
-                clean_btn.connect_clicked(move |_| {
-                    app.run_health_cli(
-                        "cleanup-binaries".into(),
-                        sv::HealthView::cleanup_binaries_args(),
-                        true,
-                    );
-                });
-                row.append(&clean_btn);
+                let mut seen_pkgs = std::collections::BTreeSet::new();
+                for item in &legacy_artifacts {
+                    if let Some(pkg) = item.get("owned_by_package").and_then(Json::as_str) {
+                        if seen_pkgs.insert(pkg.to_string()) {
+                            let pkg_note = text(&format!(
+                                "Some 1.x files are owned by installed package {pkg} — upgrade to voxtype 2.0 or remove that package via your package manager."
+                            ));
+                            pkg_note.add_css_class("settings-notice");
+                            c.append(&pkg_note);
+                            if let Some(cmd) =
+                                item.get("remediation_command").and_then(Json::as_str)
+                            {
+                                c.append(&copy_block(self, cmd, "package remediation"));
+                            }
+                        }
+                    }
+                }
+                let has_cleanable = legacy_artifacts.is_empty()
+                    || legacy_artifacts.iter().any(|item| {
+                        item.get("safe_auto_fix").and_then(Json::as_bool) == Some(true)
+                            && item
+                                .get("owned_by_package")
+                                .and_then(Json::as_str)
+                                .is_none()
+                    });
+                if has_cleanable {
+                    let clean_btn = gtk4::Button::with_label("Clean up 1.x artifacts");
+                    clean_btn.set_widget_name("healthCleanupBinaries");
+                    clean_btn.add_css_class("suggested-action");
+                    clean_btn.set_sensitive(!busy);
+                    let app = self.clone();
+                    clean_btn.connect_clicked(move |_| {
+                        app.run_health_cli(
+                            "cleanup-binaries".into(),
+                            sv::HealthView::cleanup_binaries_args(),
+                            true,
+                        );
+                    });
+                    row.append(&clean_btn);
+                }
             }
             if s.applicable {
                 let review_btn = gtk4::Button::with_label("Preview");

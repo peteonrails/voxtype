@@ -475,6 +475,7 @@ fn basics_surfaces_legacy_1x_artifacts_and_model_migration() {
             writable_by_user: false,
             safe_auto_fix: false,
             remediation_command: "sudo rm -f /usr/lib/voxtype/voxtype-avx2".into(),
+            owned_by_package: None,
         }],
     };
     let rows = basics_rows(&app);

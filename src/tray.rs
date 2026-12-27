@@ -4471,6 +4471,7 @@ mod tests {
             writable_by_user: true,
             safe_auto_fix: true,
             remediation_command: "voxtype setup migrate --cleanup-binaries".into(),
+            owned_by_package: None,
         };
         let unit_guidance = build_tray_guidance(&TrayGuidanceInput {
             config: &clean_cfg,

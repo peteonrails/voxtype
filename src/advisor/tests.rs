@@ -724,6 +724,7 @@ fn advisor_reports_legacy_1x_artifacts_and_r3_model_mappings() {
         writable_by_user: false,
         safe_auto_fix: false,
         remediation_command: "sudo rm -f /usr/lib/voxtype/voxtype-avx2".into(),
+        owned_by_package: None,
     }];
 
     let report = analyze(&input, false);

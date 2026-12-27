@@ -233,7 +233,9 @@ fn r2_sysroot_detects_1x_artifacts_excludes_companions_and_protects_nix_and_root
     let report = legacy_cleanup::inspect(&paths);
     assert!(report.has_active_unit_or_shim());
 
-    // Every expected stale system artifact is detected as root/manual.
+    // Every expected stale system artifact is detected as root-owned (unowned
+    // files/markers are elevated-fixable while root directories stay manual,
+    // and non-elevated `cleanup()` NEVER touches any of them).
     for name in [
         "voxtype-avx2",
         "voxtype-vulkan",
@@ -248,7 +250,12 @@ fn r2_sysroot_detects_1x_artifacts_excludes_companions_and_protects_nix_and_root
             .find(|a| a.path == usr_lib.join(name))
             .unwrap_or_else(|| panic!("missing legacy artifact {name}: {:?}", report.artifacts));
         assert!(!found.writable_by_user, "{found:?}");
-        assert!(!found.safe_auto_fix, "{found:?}");
+        assert_eq!(found.owned_by_package, None, "{found:?}");
+        if found.kind == ArtifactKind::LegacyDirectory {
+            assert!(!found.safe_auto_fix, "{found:?}");
+        } else {
+            assert!(found.safe_auto_fix, "{found:?}");
+        }
     }
     assert!(report
         .artifacts
@@ -428,6 +435,87 @@ fn r2_cli_doctor_and_setup_migrate_detect_and_clean_user_1x_artifacts() {
     assert!(local_bin.join("voxtype-audio-bridge").exists());
     let repaired_unit = std::fs::read_to_string(user_systemd.join("voxtype.service")).unwrap();
     assert!(!repaired_unit.contains("voxtype-vulkan"));
+}
+
+#[test]
+fn r2_elevate_flag_requires_cleanup_binaries_and_dedupes_lib64_in_sysroot() {
+    let sb = CliSandbox::new();
+    sb.write_config("engine = \"whisper\"\n[whisper]\nmodel = \"base.en\"\n");
+
+    // `--elevate` without `--cleanup-binaries` must be rejected by clap (exit 2).
+    let bad = sb.run(&["setup", "migrate", "--elevate"]);
+    assert_eq!(bad.status.code(), Some(2));
+
+    // `--help` documents `--elevate`.
+    let help = sb.run_ok(&["setup", "migrate", "--help"]);
+    assert!(help.contains("--elevate"), "{help}");
+
+    // End-to-end sysroot check: /usr/lib64 -> /usr/lib symlink deduplication +
+    // package-owned protection + single batched elevated removal.
+    let root = tempfile::tempdir().unwrap();
+    let paths = SystemPaths::under_sysroot(root.path(), Path::new("home/tester"));
+    let usr_lib = root.path().join("usr/lib/voxtype");
+    let usr_bin = root.path().join("usr/bin");
+    let local_bin = root.path().join("home/tester/.local/bin");
+    std::fs::create_dir_all(&usr_lib).unwrap();
+    std::fs::create_dir_all(&usr_bin).unwrap();
+    std::fs::create_dir_all(&local_bin).unwrap();
+    symlink("lib", root.path().join("usr/lib64")).unwrap();
+
+    std::fs::write(usr_lib.join("voxtype-avx512"), b"pkg").unwrap();
+    std::fs::write(usr_lib.join("voxtype-vulkan"), b"unowned").unwrap();
+    std::fs::write(usr_lib.join("voxtype-osd"), b"companion").unwrap();
+    std::fs::write(local_bin.join("voxtype"), b"\x7fELF").unwrap();
+    symlink(usr_lib.join("voxtype-avx512"), usr_bin.join("voxtype")).unwrap();
+
+    struct OnePkgProbe;
+    impl legacy_cleanup::PackageOwnerProbe for OnePkgProbe {
+        fn owner_of(&self, path: &Path) -> Option<legacy_cleanup::PackageOwner> {
+            if path == Path::new("/usr/lib/voxtype/voxtype-avx512") {
+                Some(legacy_cleanup::PackageOwner {
+                    display: "voxtype-bin-rc 1.4.2.rc3-1".into(),
+                    package_name: "voxtype-bin-rc".into(),
+                    manager: legacy_cleanup::PackageManager::Pacman,
+                })
+            } else {
+                None
+            }
+        }
+    }
+
+    struct MockRemover(std::cell::RefCell<Vec<Vec<PathBuf>>>);
+    impl legacy_cleanup::ElevatedRemover for MockRemover {
+        fn remove_paths(
+            &self,
+            verified_paths: &[PathBuf],
+        ) -> legacy_cleanup::ElevatedRemovalResult {
+            self.0.borrow_mut().push(verified_paths.to_vec());
+            for p in verified_paths {
+                let _ = std::fs::remove_file(p);
+            }
+            legacy_cleanup::ElevatedRemovalResult::Removed
+        }
+    }
+
+    let report = legacy_cleanup::inspect_with_probe(&paths, &OnePkgProbe);
+    // 3 unique artifacts (NOT duplicated by /usr/lib64 -> /usr/lib), companion excluded.
+    assert_eq!(report.artifacts.len(), 3, "{:?}", report.artifacts);
+    assert_eq!(report.elevated_fixable_count(), 2);
+
+    let remover = MockRemover(std::cell::RefCell::new(Vec::new()));
+    let outcome =
+        legacy_cleanup::cleanup_with_providers(&paths, false, true, &OnePkgProbe, &remover);
+    assert!(outcome.errors.is_empty(), "{:?}", outcome.errors);
+    assert_eq!(remover.0.borrow().len(), 1);
+    assert!(!usr_lib.join("voxtype-vulkan").exists());
+    assert!(!usr_bin.join("voxtype").exists());
+    assert!(usr_lib.join("voxtype-avx512").exists());
+    assert!(usr_lib.join("voxtype-osd").exists());
+    assert_eq!(outcome.skipped_manual.len(), 1);
+    assert_eq!(
+        outcome.skipped_manual[0].owned_by_package.as_deref(),
+        Some("voxtype-bin-rc 1.4.2.rc3-1")
+    );
 }
 
 // ===========================================================================
@@ -1059,16 +1147,33 @@ vocabulary = { terms = ["Voxtype"] }
     assert_eq!(mig["profile_offers"][0]["profile"], "work");
     assert!(!mig["models_dir_artifacts"].as_array().unwrap().is_empty());
 
-    // 3. Failed profile download (target SenseVoiceSmall-Q8_0.gguf not staged) leaves config identical
-    let fail_prof = sb.run(&[
-        "setup",
-        "migrate",
-        "--profile",
-        "work",
-        "--accept",
-        "format-gguf",
-        "--yes",
-    ]);
+    // 3. Failed profile download (target SenseVoiceSmall-Q8_0.gguf not staged, offline curl shim)
+    //    leaves config identical
+    let offline_bin = sb.dir.path().join("offline-bin");
+    std::fs::create_dir_all(&offline_bin).unwrap();
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let fake_curl = offline_bin.join("curl");
+        std::fs::write(&fake_curl, "#!/bin/sh\nexit 22\n").unwrap();
+        std::fs::set_permissions(&fake_curl, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let offline_path = format!(
+        "{}:{}",
+        offline_bin.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let fail_prof = sb.run_with_env(
+        &[
+            "setup",
+            "migrate",
+            "--profile",
+            "work",
+            "--accept",
+            "format-gguf",
+            "--yes",
+        ],
+        &[("PATH", &offline_path)],
+    );
     assert!(!fail_prof.status.success());
     assert_eq!(sb.read_config(), initial_cfg);
 
@@ -1231,6 +1336,7 @@ fn r1_advisor_recommendations_variants_and_calibrate_dry_run() {
         writable_by_user: false,
         safe_auto_fix: false,
         remediation_command: "sudo rm -f /usr/bin/voxtype".into(),
+        owned_by_package: None,
     };
     let report = advisor::analyze(
         &AdvisorInput {
@@ -1322,8 +1428,13 @@ fn install_mock_curl_shim(bin_dir: &Path, addr: std::net::SocketAddr) {
     use std::os::unix::fs::PermissionsExt;
     std::fs::create_dir_all(bin_dir).unwrap();
     let curl_path = bin_dir.join("curl");
+    let python_shebang = if Path::new("/usr/bin/python3").is_file() {
+        "#!/usr/bin/python3"
+    } else {
+        "#!/usr/bin/env python3"
+    };
     let script = format!(
-        r#"#!/usr/bin/env python3
+        r#"{python_shebang}
 import sys, urllib.request, urllib.error
 
 args = sys.argv[1:]

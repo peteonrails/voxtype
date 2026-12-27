@@ -3336,6 +3336,7 @@ mod tests {
                 writable_by_user: false,
                 safe_auto_fix: false,
                 remediation_command: "sudo rm -f /usr/lib/voxtype/voxtype-avx2".into(),
+                owned_by_package: None,
             }],
         };
         assert_eq!(legacy_artifacts_check(&inert).severity, Severity::Warn);
@@ -3348,6 +3349,7 @@ mod tests {
                 writable_by_user: true,
                 safe_auto_fix: true,
                 remediation_command: "voxtype setup migrate --cleanup-binaries --yes".into(),
+                owned_by_package: None,
             }],
         };
         assert_eq!(legacy_artifacts_check(&active).severity, Severity::Error);

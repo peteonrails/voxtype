@@ -435,7 +435,9 @@ pub enum SetupAction {
         when a valid 2.0 model is configured and you confirm (--yes).\n\n\
         --cleanup-binaries removes user-writable leftover 1.x binaries, shims, \
         and systemd unit overrides after confirmation, and prints exact commands \
-        for root-owned system files.\n\n\
+        for root-owned system files. Add --elevate to also remove unowned \
+        root-owned 1.x shims via one pkexec prompt (files owned by an installed \
+        package are never deleted directly).\n\n\
         Exit codes: 0 on success, 2 for invalid usage or missing confirmation, 1 \
         for any other failure.\n\n\
         Examples:\n  \
@@ -447,7 +449,8 @@ pub enum SetupAction {
         voxtype setup migrate --decline\n  \
         voxtype setup migrate --decline parakeet-ultra\n  \
         voxtype setup migrate --cleanup\n  \
-        voxtype setup migrate --cleanup-binaries")]
+        voxtype setup migrate --cleanup-binaries\n  \
+        voxtype setup migrate --cleanup-binaries --elevate")]
     Migrate {
         /// Print migration status (including legacy_artifacts) as JSON
         #[arg(long)]
@@ -478,6 +481,11 @@ pub enum SetupAction {
         /// Remove user-writable leftover 1.x binaries/shims/systemd overrides
         #[arg(long)]
         cleanup_binaries: bool,
+
+        /// Also request administrator permission via pkexec to remove unowned
+        /// root-owned 1.x shims (never touches package-owned or companion files)
+        #[arg(long, requires = "cleanup_binaries")]
+        elevate: bool,
 
         /// Accept without asking for confirmation (required without a terminal)
         #[arg(long, short = 'y')]

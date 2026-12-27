@@ -484,6 +484,7 @@ pub(crate) async fn dispatch(
                     decline,
                     cleanup,
                     cleanup_binaries,
+                    elevate,
                     yes,
                     progress_format: migrate_progress,
                 }) => {
@@ -505,6 +506,7 @@ pub(crate) async fn dispatch(
                             decline,
                             cleanup,
                             cleanup_binaries,
+                            elevate,
                             yes,
                             json_progress,
                         },

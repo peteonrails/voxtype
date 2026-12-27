@@ -1291,7 +1291,7 @@ Item {
   }
 
   function cleanupBinaries() {
-    root.runMigrate("cleanup-binaries", [root.bin, "setup", "migrate", "--cleanup-binaries", "--yes", "--json"])
+    root.runMigrate("cleanup-binaries", [root.bin, "setup", "migrate", "--cleanup-binaries", "--yes", "--elevate", "--json"])
   }
 
   function runMigrate(action, args) {

@@ -89,19 +89,28 @@ SCENARIOS = {
         "legacy_artifacts": [
             {
                 "path": "/home/u/.local/bin/voxtype-onnx-avx2",
-                "kind": "user_binary",
+                "kind": "legacy_binary",
                 "detail": "/home/u/.local/bin/voxtype-onnx-avx2 (1.x legacy binary)",
                 "writable_by_user": True,
                 "safe_auto_fix": True,
                 "remediation_command": "rm -f '/home/u/.local/bin/voxtype-onnx-avx2'",
             },
             {
+                "path": "/usr/lib/voxtype/voxtype-avx512",
+                "kind": "legacy_binary",
+                "detail": "/usr/lib/voxtype/voxtype-avx512 (unowned 1.x binary)",
+                "writable_by_user": False,
+                "safe_auto_fix": True,
+                "remediation_command": "sudo rm -f /usr/lib/voxtype/voxtype-avx512",
+            },
+            {
                 "path": "/usr/lib/voxtype/voxtype-onnx-cuda",
-                "kind": "system_binary",
-                "detail": "/usr/lib/voxtype/voxtype-onnx-cuda (system-owned 1.x binary)",
+                "kind": "legacy_binary",
+                "detail": "/usr/lib/voxtype/voxtype-onnx-cuda (owned by package voxtype-bin-rc 1.4.2.rc3-1)",
                 "writable_by_user": False,
                 "safe_auto_fix": False,
-                "remediation_command": "sudo rm -f '/usr/lib/voxtype/voxtype-onnx-cuda'",
+                "owned_by_package": "voxtype-bin-rc 1.4.2.rc3-1",
+                "remediation_command": "Owned by package voxtype-bin-rc 1.4.2.rc3-1: upgrade to voxtype 2.0 or remove with `sudo pacman -R voxtype-bin-rc`",
             },
         ],
     },
@@ -231,7 +240,7 @@ def run(scenario, shell, evidence):
     elif scenario == "r2r3":
         expected_accept = [["setup", "migrate", "--profile", "meeting", "--accept", "format-gguf",
                             "--yes", "--progress-format", "json"]]
-        expected_bin = [["setup", "migrate", "--cleanup-binaries", "--yes", "--json"]]
+        expected_bin = [["setup", "migrate", "--cleanup-binaries", "--yes", "--elevate", "--json"]]
         bin_calls = [c for c in calls if c[:3] == ["setup", "migrate", "--cleanup-binaries"]]
         if migrate != expected_accept:
             problems.append("profile migrate calls " + json.dumps(migrate))

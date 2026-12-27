@@ -18,6 +18,7 @@ pub(crate) struct MigrateArgs {
     pub decline: Option<String>,
     pub cleanup: bool,
     pub cleanup_binaries: bool,
+    pub elevate: bool,
     pub yes: bool,
     /// stdout carries NDJSON download events only.
     pub json_progress: bool,
@@ -140,14 +141,22 @@ fn print_summary(status: &UpgradeStatus, legacy: &voxtype::setup::legacy_cleanup
             legacy.artifacts.len()
         );
         for item in &legacy.artifacts {
-            let scope = if item.writable_by_user && item.safe_auto_fix {
-                "user-fixable"
+            let scope = if item.is_user_auto_fixable() {
+                "user-fixable".to_string()
+            } else if let Some(ref pkg) = item.owned_by_package {
+                format!("package: {pkg}")
+            } else if item.is_elevated_auto_fixable() {
+                "root-unowned".to_string()
             } else {
-                "manual"
+                "manual".to_string()
             };
             println!("  [{scope}] {}", item.detail);
         }
-        println!("Clean up with: voxtype setup migrate --cleanup-binaries");
+        if legacy.elevated_fixable_count() > 0 {
+            println!("Clean up with: voxtype setup migrate --cleanup-binaries --elevate");
+        } else {
+            println!("Clean up with: voxtype setup migrate --cleanup-binaries");
+        }
     }
 }
 
@@ -205,24 +214,39 @@ pub(crate) fn run(
             return Ok(());
         }
         let user_count = legacy.user_fixable_count();
-        if user_count > 0 && !args.yes {
+        let elevated_count = if args.elevate {
+            legacy.elevated_fixable_count()
+        } else {
+            0
+        };
+        if (user_count > 0 || elevated_count > 0) && !args.yes {
             if !std::io::stdin().is_terminal() {
                 fail(
                     MigrateError {
-                        message: "Confirmation required. Pass --yes to remove user-writable 1.x artifacts without a prompt.".into(),
+                        message: "Confirmation required. Pass --yes to remove 1.x artifacts without a prompt.".into(),
                         code: 2,
                     },
                     "cleanup-binaries",
                 );
             }
-            for item in legacy
-                .artifacts
-                .iter()
-                .filter(|a| a.writable_by_user && a.safe_auto_fix)
-            {
+            for item in legacy.artifacts.iter().filter(|a| a.is_user_auto_fixable()) {
                 println!("  Remove/repair: {}", item.detail);
             }
-            if !confirm("Clean up these user-writable 1.x artifacts?") {
+            if args.elevate {
+                for item in legacy
+                    .artifacts
+                    .iter()
+                    .filter(|a| a.is_elevated_auto_fixable())
+                {
+                    println!("  Remove via pkexec: {}", item.detail);
+                }
+            }
+            let question = if elevated_count > 0 {
+                "Clean up these 1.x artifacts (administrator password will be requested for unowned system shims)?"
+            } else {
+                "Clean up these user-writable 1.x artifacts?"
+            };
+            if !confirm(question) {
                 fail(
                     MigrateError {
                         message: "Cancelled. Legacy artifacts unchanged.".into(),
@@ -232,7 +256,11 @@ pub(crate) fn run(
                 );
             }
         }
-        let outcome = voxtype::setup::legacy_cleanup::cleanup(&legacy_paths, false);
+        let outcome = voxtype::setup::legacy_cleanup::cleanup_with_options(
+            &legacy_paths,
+            false,
+            args.elevate,
+        );
         if outcome.systemd_reload_needed {
             let _ = std::process::Command::new("systemctl")
                 .args(["--user", "daemon-reload"])
@@ -252,10 +280,16 @@ pub(crate) fn run(
             println!("Reloaded systemd user daemon.");
         }
         if !outcome.skipped_manual.is_empty() {
-            println!("\nManual remediation required for system/externally managed paths:");
+            println!(
+                "\nManual remediation required for system/package-owned/externally managed paths:"
+            );
             let mut cmds = std::collections::BTreeSet::new();
             for item in &outcome.skipped_manual {
-                println!("  - {}", item.detail);
+                if let Some(ref pkg) = item.owned_by_package {
+                    println!("  - [package: {pkg}] {}", item.detail);
+                } else {
+                    println!("  - {}", item.detail);
+                }
                 cmds.insert(&item.remediation_command);
             }
             println!("\nRun as needed:");
@@ -476,6 +510,7 @@ fn choose(status: &UpgradeStatus) -> Option<MigrateArgs> {
         decline: None,
         cleanup: false,
         cleanup_binaries: false,
+        elevate: false,
         // Choosing an offer from this menu is the confirmation.
         yes: true,
         json_progress: false,

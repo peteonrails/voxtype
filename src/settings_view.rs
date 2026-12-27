@@ -2504,6 +2504,7 @@ impl HealthView {
             "migrate".into(),
             "--cleanup-binaries".into(),
             "--yes".into(),
+            "--elevate".into(),
             "--json".into(),
         ]
     }
@@ -3441,7 +3442,14 @@ not a grep line";
         assert!(!hv.report.healthy);
         assert_eq!(
             HealthView::cleanup_binaries_args(),
-            ["setup", "migrate", "--cleanup-binaries", "--yes", "--json"]
+            [
+                "setup",
+                "migrate",
+                "--cleanup-binaries",
+                "--yes",
+                "--elevate",
+                "--json"
+            ]
         );
         assert_eq!(
             HealthView::apply_args("output.kde-wayland-driver"),

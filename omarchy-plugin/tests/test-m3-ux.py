@@ -154,11 +154,18 @@ elif args[:2] == ["advise", "benchmark"]:
     save(state)
     print(json.dumps(state["benchmark"]))
 elif args[:3] == ["setup", "migrate", "--cleanup-binaries"]:
-    state["legacy_artifacts"] = [a for a in state.get("legacy_artifacts", [])
-                                 if not (a.get("writable_by_user") and a.get("safe_auto_fix"))]
+    elevate = "--elevate" in args
+    def _cleanable(a):
+        if a.get("owned_by_package"):
+            return False
+        if a.get("writable_by_user") and a.get("safe_auto_fix"):
+            return True
+        return elevate and bool(a.get("safe_auto_fix"))
+    removed = [a["path"] for a in state.get("legacy_artifacts", []) if _cleanable(a)]
+    state["legacy_artifacts"] = [a for a in state.get("legacy_artifacts", []) if not _cleanable(a)]
     save(state)
-    print(json.dumps({"removed_paths": ["/home/u/.local/bin/voxtype-avx2"], "updated_paths": [],
-                      "skipped_manual": state["legacy_artifacts"]}))
+    print(json.dumps({"removed_paths": removed, "updated_paths": [],
+                      "skipped_manual": state["legacy_artifacts"], "errors": []}))
 elif args[:2] == ["setup", "migrate"]:
     print(json.dumps({"schema": 1, "current": {"engine": "cohere", "model": "cohere-transcribe-03-2026-Q4_K_M.gguf", "format": "gguf"},
                       "offers": [], "cleanup": None, "legacy_artifacts": state.get("legacy_artifacts", [])}))
@@ -186,11 +193,16 @@ def run(scenario, shell):
         firstrun_mode=(scenario == "firstrun"),
         driver_order=["wtype", "dotool"],
         legacy_artifacts=[
-            {"path": "/home/u/.local/bin/voxtype-avx2", "kind": "user_binary",
+            {"path": "/home/u/.local/bin/voxtype-avx2", "kind": "legacy_binary",
              "detail": "user-writable 1.x binary", "writable_by_user": True, "safe_auto_fix": True},
-            {"path": "/usr/lib/voxtype/voxtype-cuda", "kind": "system_binary",
-             "detail": "root-owned 1.x binary", "writable_by_user": False, "safe_auto_fix": False,
-             "remediation_command": "sudo rm -f '/usr/lib/voxtype/voxtype-cuda'"},
+            {"path": "/usr/lib/voxtype/voxtype-avx512", "kind": "legacy_binary",
+             "detail": "unowned root 1.x binary", "writable_by_user": False, "safe_auto_fix": True,
+             "remediation_command": "sudo rm -f /usr/lib/voxtype/voxtype-avx512"},
+            {"path": "/usr/lib/voxtype/voxtype-cuda", "kind": "legacy_binary",
+             "detail": "root-owned 1.x binary (owned by package voxtype-bin-rc 1.4.2.rc3-1)",
+             "writable_by_user": False, "safe_auto_fix": False,
+             "owned_by_package": "voxtype-bin-rc 1.4.2.rc3-1",
+             "remediation_command": "Owned by package voxtype-bin-rc 1.4.2.rc3-1: upgrade to voxtype 2.0 or remove with `sudo pacman -R voxtype-bin-rc`"},
         ],
         suggestions=[
             {
@@ -234,7 +246,7 @@ def run(scenario, shell):
         for expected in (["advise", "--json"], ["advise", "review", "output.kwin-type", "--json"],
                          ["advise", "apply", "output.kwin-type", "--yes", "--json"],
                          ["advise", "undo", "--json"],
-                         ["setup", "migrate", "--cleanup-binaries", "--yes", "--json"],
+                         ["setup", "migrate", "--cleanup-binaries", "--yes", "--elevate", "--json"],
                          ["advise", "dismiss", "binary.legacy-1x-artifacts", "--json"],
                          ["advise", "benchmark", "--consent", "--json"]):
             if expected not in calls:

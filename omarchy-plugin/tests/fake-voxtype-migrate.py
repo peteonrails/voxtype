@@ -550,14 +550,25 @@ def main():
             return 2
         if "--cleanup-binaries" in args:
             artifacts = state.get("legacy_artifacts") or []
-            removed = [a["path"] for a in artifacts if a.get("writable_by_user") and a.get("safe_auto_fix")]
-            kept = [a for a in artifacts if not (a.get("writable_by_user") and a.get("safe_auto_fix"))]
+            elevate = "--elevate" in args
+
+            def can_clean(a):
+                if a.get("owned_by_package"):
+                    return False
+                if a.get("writable_by_user") and a.get("safe_auto_fix"):
+                    return True
+                return elevate and bool(a.get("safe_auto_fix"))
+
+            removed = [a["path"] for a in artifacts if can_clean(a)]
+            kept = [a for a in artifacts if not can_clean(a)]
             state["legacy_artifacts"] = kept
             save(state)
             print(json.dumps({
                 "removed_paths": removed,
                 "updated_paths": [],
                 "skipped_manual": kept,
+                "errors": [],
+                "systemd_reload_needed": False,
             }))
             return 0
         if "--json" in args:

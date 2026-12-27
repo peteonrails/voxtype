@@ -45,9 +45,37 @@ Item {
     if (!raw || raw.length === undefined) return false
     for (var i = 0; i < raw.length; i++) {
       var item = raw[i]
-      if (item && item.writable_by_user === true && item.safe_auto_fix === true) return true
+      if (item && item.writable_by_user === true && item.safe_auto_fix === true && !item.owned_by_package) return true
     }
     return false
+  }
+  readonly property bool hasElevatedFixableLegacy: {
+    var raw = root.legacyArtifacts
+    if (!raw || raw.length === undefined) return false
+    for (var i = 0; i < raw.length; i++) {
+      var item = raw[i]
+      if (item && item.writable_by_user !== true && item.safe_auto_fix === true && !item.owned_by_package) return true
+    }
+    return false
+  }
+  readonly property bool hasCleanableLegacy: hasUserFixableLegacy || hasElevatedFixableLegacy
+  readonly property var packageOwnedLegacy: {
+    var raw = root.legacyArtifacts
+    if (!raw || raw.length === undefined) return []
+    var seen = ({})
+    var out = []
+    for (var i = 0; i < raw.length; i++) {
+      var item = raw[i]
+      if (!item || !item.owned_by_package) continue
+      var pkg = String(item.owned_by_package)
+      if (seen[pkg]) continue
+      seen[pkg] = true
+      out.push({
+        pkg: pkg,
+        remediation: String(item.remediation_command || "")
+      })
+    }
+    return out
   }
   readonly property var undoInfo: root.report && root.report.undo_available ? root.report.undo_available : null
   readonly property var benchmarkInfo: root.report && root.report.benchmark ? root.report.benchmark : null
@@ -289,12 +317,39 @@ Item {
         }
 
         Repeater {
+          model: root.cleanupResult ? root.arrayCopy(root.cleanupResult.errors) : []
+
+          Text {
+            required property var modelData
+            width: parent.width
+            text: String(modelData || "")
+            color: ShellTheme.Color.urgent
+            font.family: Style.font.family
+            font.pixelSize: Style.font.caption
+            wrapMode: Text.WordWrap
+          }
+        }
+
+        Repeater {
           model: root.cleanupResult ? root.arrayCopy(root.cleanupResult.skipped_manual) : []
 
           Column {
             required property var modelData
             width: parent.width
             spacing: Style.spacing.xxs
+
+            Text {
+              visible: !!modelData.owned_by_package
+              width: parent.width
+              text: modelData.owned_by_package
+                ? ("Owned by package " + String(modelData.owned_by_package) + " — upgrade or remove with your package manager instead of deleting files directly.")
+                : ""
+              color: ShellTheme.Color.foreground
+              font.family: Style.font.family
+              font.pixelSize: Style.font.caption
+              font.bold: true
+              wrapMode: Text.WordWrap
+            }
 
             Text {
               width: parent.width
@@ -453,14 +508,48 @@ Item {
             wrapMode: TextEdit.Wrap
           }
 
+          Repeater {
+            model: card.isLegacyBinaries ? root.packageOwnedLegacy : []
+
+            Column {
+              required property var modelData
+              width: parent.width
+              spacing: Style.spacing.xxs
+
+              Text {
+                width: parent.width
+                text: "Owned by package " + String(modelData.pkg || "")
+                  + " — upgrade to voxtype 2.0 or remove that package via your package manager."
+                color: ShellTheme.Color.foreground
+                font.family: Style.font.family
+                font.pixelSize: Style.font.caption
+                font.bold: true
+                wrapMode: Text.WordWrap
+              }
+
+              TextEdit {
+                visible: text !== ""
+                width: parent.width
+                readOnly: true
+                selectByMouse: true
+                text: String(modelData.remediation || "")
+                color: ShellTheme.Color.accent
+                selectionColor: Util.alpha(ShellTheme.Color.accent, 0.45)
+                font.family: Style.font.family
+                font.pixelSize: Style.font.caption
+                wrapMode: TextEdit.Wrap
+              }
+            }
+          }
+
           Flow {
             width: parent.width
             spacing: Style.spacing.controlGap
 
             Button {
               objectName: "healthCleanupBinaries:" + card.suggestionId
-              visible: card.isLegacyBinaries && root.hasUserFixableLegacy
-              text: root.busy === "cleanup-binaries" ? "Cleaning up…" : "Clean up user 1.x artifacts"
+              visible: card.isLegacyBinaries && root.hasCleanableLegacy
+              text: root.busy === "cleanup-binaries" ? "Cleaning up…" : "Clean up 1.x artifacts"
               bordered: true
               enabled: !root.locked
               onClicked: root.cleanupBinariesRequested()

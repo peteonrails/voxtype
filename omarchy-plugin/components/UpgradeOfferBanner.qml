@@ -154,10 +154,18 @@ Item {
   readonly property bool hasUserFixableLegacy: {
     for (var i = 0; i < root.legacyArtifactList.length; i++) {
       var item = root.legacyArtifactList[i]
-      if (item.writable_by_user === true && item.safe_auto_fix === true) return true
+      if (item.writable_by_user === true && item.safe_auto_fix === true && !item.owned_by_package) return true
     }
     return false
   }
+  readonly property bool hasElevatedFixableLegacy: {
+    for (var i = 0; i < root.legacyArtifactList.length; i++) {
+      var item = root.legacyArtifactList[i]
+      if (item.writable_by_user !== true && item.safe_auto_fix === true && !item.owned_by_package) return true
+    }
+    return false
+  }
+  readonly property bool hasCleanableLegacy: hasUserFixableLegacy || hasElevatedFixableLegacy
 
   readonly property bool hasOffers: offers.length > 0
   readonly property bool hasProfileOffers: profileOffers.length > 0
@@ -542,9 +550,29 @@ Item {
 
             Text {
               width: parent.width
-              text: "[" + ((modelData.writable_by_user && modelData.safe_auto_fix) ? "user-fixable" : "manual") + "] "
-                + String(modelData.detail || "")
+              text: {
+                var scope = modelData.owned_by_package
+                  ? ("package: " + String(modelData.owned_by_package))
+                  : (modelData.writable_by_user && modelData.safe_auto_fix)
+                    ? "user-fixable"
+                    : modelData.safe_auto_fix
+                      ? "root-unowned"
+                      : "manual"
+                return "[" + scope + "] " + String(modelData.detail || "")
+              }
               color: ShellTheme.Color.foreground
+              font.family: Style.font.family
+              font.pixelSize: Style.font.caption
+              wrapMode: Text.WordWrap
+            }
+
+            Text {
+              visible: !!modelData.owned_by_package
+              width: parent.width
+              text: modelData.owned_by_package
+                ? ("Owned by installed package " + String(modelData.owned_by_package) + " — upgrade to voxtype 2.0 or remove with your package manager rather than deleting files directly.")
+                : ""
+              color: root.dim
               font.family: Style.font.family
               font.pixelSize: Style.font.caption
               wrapMode: Text.WordWrap
@@ -567,10 +595,10 @@ Item {
 
         Button {
           objectName: "upgradeCleanupBinariesButton"
-          visible: root.hasUserFixableLegacy
+          visible: root.hasCleanableLegacy
           enabled: !root.locked
           opacity: root.locked ? 0.45 : 1.0
-          text: root.cleaningUpBinaries ? "Cleaning up…" : "Clean up user 1.x artifacts"
+          text: root.cleaningUpBinaries ? "Cleaning up…" : "Clean up 1.x artifacts"
           bordered: true
           onClicked: root.cleanupBinariesRequested()
         }
