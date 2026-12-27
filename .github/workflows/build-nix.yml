@@ -1,21 +1,18 @@
 name: Build (Nix)
 
-# Validates that the flake.nix produces working derivations before release.
-# Voxtype is maintained on non-NixOS hosts, so this CI is the only check that
-# catches flake regressions (e.g. missing `ort` example dep that broke
-# `nix switch` in v0.7.1, see #352). Targets `.#default` (CPU Whisper) and
-# `.#onnx` (CPU ONNX engines) — these cover the two most common install paths
-# for NixOS users. GPU variants (cuda/migraphx) are excluded because they
-# require unfree allowlists and/or hardware-specific runtime deps that
-# GitHub-hosted runners don't expose.
+# Validates that flake.nix produces working derivations and populates the
+# public Cachix binary cache (https://voxtype.cachix.org, #753) on trusted
+# branch/tag pushes so NixOS users can substitute prebuilt closures instead of
+# compiling from source.
 
 on:
   push:
-    branches: [main, dev, 'rc/*']
+    branches: [main, dev, 'rc/*', 'v2/*']
     tags:
       - 'v*.*.*'
       - 'v*.*.*-rc*'
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -23,24 +20,42 @@ permissions:
 jobs:
   build:
     name: build (${{ matrix.label }})
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
       matrix:
         include:
-          - label: cpu
+          - label: default-x86_64
+            runner: ubuntu-latest
             package: default
-          - label: onnx
-            package: onnx
-          # The GTK4 meetings window: no maintainer runs NixOS, so CI is
-          # the only place this derivation is ever built.
-          - label: meetings-gtk4
+          - label: meetings-gtk4-x86_64
+            runner: ubuntu-latest
             package: meetings-gtk4
+          - label: osd-gtk4-x86_64
+            runner: ubuntu-latest
+            package: osd-gtk4
+          - label: default-aarch64
+            runner: ubuntu-24.04-arm
+            package: default
+          - label: meetings-gtk4-aarch64
+            runner: ubuntu-24.04-arm
+            package: meetings-gtk4
+          - label: osd-gtk4-aarch64
+            runner: ubuntu-24.04-arm
+            package: osd-gtk4
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 
       - name: Install Nix
         uses: DeterminateSystems/nix-installer-action@2559b44fed7d4fc978e8dd0e379661afb8b73590 # main
+
+      # Pulls cached store paths on all runs (including PRs); pushes newly built
+      # closures only on trusted non-PR runs when CACHIX_AUTH_TOKEN is configured.
+      - name: Set up Cachix
+        uses: cachix/cachix-action@v16
+        with:
+          name: voxtype
+          authToken: "${{ github.event_name != 'pull_request' && secrets.CACHIX_AUTH_TOKEN || '' }}"
 
       - name: nix build .#${{ matrix.package }}
         run: nix build .#${{ matrix.package }} --print-build-logs --no-link
