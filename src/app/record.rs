@@ -257,7 +257,15 @@ pub(crate) fn send_record_command(
     // the daemon handles the signal still cancels it instead of being swept
     // up as a leftover.
     let start_request = runtime_dir_file(START_REQUEST_FILE);
+    let no_feedback_override = runtime_dir_file("no_feedback_override");
     if signal == libc::SIGUSR1 {
+        // Write the audio feedback suppression sentinel only when starting a
+        // recording so `record toggle --no-feedback` on stop never leaves a
+        // stale file behind for the next recording (#1141).
+        if action.suppress_feedback() {
+            std::fs::write(&no_feedback_override, "true")
+                .map_err(|e| anyhow::anyhow!("Failed to write no_feedback override: {}", e))?;
+        }
         std::fs::write(&start_request, trigger_stamp())
             .map_err(|e| anyhow::anyhow!("Failed to write start request: {}", e))?;
     }
@@ -266,6 +274,9 @@ pub(crate) fn send_record_command(
     if result != 0 {
         if signal == libc::SIGUSR1 {
             let _ = std::fs::remove_file(&start_request);
+            if action.suppress_feedback() {
+                let _ = std::fs::remove_file(&no_feedback_override);
+            }
         }
         return Err(anyhow::anyhow!(
             "Failed to send signal to daemon: {}",

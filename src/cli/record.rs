@@ -88,6 +88,13 @@ pub enum RecordAction {
         #[arg(long)]
         no_osd: bool,
 
+        /// Suppress audio feedback tones for this recording only
+        ///
+        /// Leaves `audio.feedback.enabled` in config.toml untouched. Suppresses
+        /// start, stop, completion, cancel, and error cues for this recording.
+        #[arg(long)]
+        no_feedback: bool,
+
         /// Enable smart auto-submit for this recording (say "submit" to press Enter)
         #[arg(long, conflicts_with = "no_smart_auto_submit")]
         smart_auto_submit: bool,
@@ -208,6 +215,13 @@ pub enum RecordAction {
         /// overlay on top of it.
         #[arg(long)]
         no_osd: bool,
+
+        /// Suppress audio feedback tones for this recording only
+        ///
+        /// Leaves `audio.feedback.enabled` in config.toml untouched. Suppresses
+        /// start, stop, completion, cancel, and error cues for this recording.
+        #[arg(long)]
+        no_feedback: bool,
 
         /// Enable smart auto-submit for this recording (say "submit" to press Enter)
         #[arg(long, conflicts_with = "no_smart_auto_submit")]
@@ -344,6 +358,16 @@ impl RecordAction {
     pub fn suppress_osd(&self) -> bool {
         match self {
             RecordAction::Start { no_osd, .. } | RecordAction::Toggle { no_osd, .. } => *no_osd,
+            RecordAction::Stop { .. } | RecordAction::Cancel => false,
+        }
+    }
+
+    /// Get the audio feedback suppression request from --no-feedback (#1141).
+    pub fn suppress_feedback(&self) -> bool {
+        match self {
+            RecordAction::Start { no_feedback, .. } | RecordAction::Toggle { no_feedback, .. } => {
+                *no_feedback
+            }
             RecordAction::Stop { .. } | RecordAction::Cancel => false,
         }
     }
@@ -916,6 +940,71 @@ mod tests {
             Some(Commands::Record { action }) => {
                 assert!(action.suppress_osd());
                 assert_eq!(action.auto_submit_override(), Some(false));
+            }
+            _ => panic!("Expected Record command"),
+        }
+    }
+
+    /// #1141: --no-feedback suppresses audio cues for one recording. Parsed on
+    /// both start and toggle, absent by default, and rejected on stop.
+    #[test]
+    fn test_record_no_feedback_flag() {
+        for sub in ["start", "toggle"] {
+            let cli = Cli::parse_from(["voxtype", "record", sub, "--no-feedback"]);
+            match cli.command {
+                Some(Commands::Record { action }) => {
+                    assert!(
+                        action.suppress_feedback(),
+                        "--no-feedback not honored on {}",
+                        sub
+                    );
+                }
+                _ => panic!("Expected Record command"),
+            }
+        }
+        assert!(Cli::try_parse_from(["voxtype", "record", "stop", "--no-feedback"]).is_err());
+    }
+
+    #[test]
+    fn test_record_no_feedback_defaults_off() {
+        for args in [
+            vec!["voxtype", "record", "start"],
+            vec!["voxtype", "record", "toggle"],
+            vec!["voxtype", "record", "stop"],
+            vec!["voxtype", "record", "cancel"],
+        ] {
+            let cli = Cli::parse_from(args.clone());
+            match cli.command {
+                Some(Commands::Record { action }) => {
+                    assert!(
+                        !action.suppress_feedback(),
+                        "unexpected feedback suppression for {:?}",
+                        args
+                    );
+                }
+                _ => panic!("Expected Record command"),
+            }
+        }
+    }
+
+    #[test]
+    fn test_record_no_feedback_composes_with_other_overrides() {
+        let cli = Cli::parse_from([
+            "voxtype",
+            "record",
+            "start",
+            "--no-feedback",
+            "--no-osd",
+            "--file",
+        ]);
+        match cli.command {
+            Some(Commands::Record { action }) => {
+                assert!(action.suppress_feedback());
+                assert!(action.suppress_osd());
+                assert_eq!(
+                    action.output_mode_override(),
+                    Some(OutputModeOverride::File)
+                );
             }
             _ => panic!("Expected Record command"),
         }

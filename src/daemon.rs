@@ -648,7 +648,12 @@ fn discard_recording_overrides_in(runtime_dir: &std::path::Path) {
 /// this daemon is written after this sweep and survives it.
 fn clear_previous_daemon_files(runtime_dir: &Path, state_file: Option<&Path>) {
     discard_recording_overrides_in(runtime_dir);
-    for name in ["no_osd_override", "cancel", START_REQUEST_FILE] {
+    for name in [
+        "no_osd_override",
+        "no_feedback_override",
+        "cancel",
+        START_REQUEST_FILE,
+    ] {
         let _ = std::fs::remove_file(runtime_dir.join(name));
     }
     if let Some(path) = state_file {
@@ -1692,6 +1697,9 @@ pub struct Daemon {
     osd_limit_reached: bool,
     osd_session_started_at_ms: u64,
     osd_session_suppressed: std::sync::atomic::AtomicBool,
+    /// True while the current recording suppresses audio feedback via
+    /// `voxtype record start|toggle --no-feedback` (#1141).
+    feedback_session_suppressed: std::sync::atomic::AtomicBool,
     /// When the daemon last went idle after being busy, as a trigger stamp
     /// (nanoseconds since the epoch; 0 while it has been idle since
     /// startup). A start request issued before this was issued while the
@@ -2001,6 +2009,7 @@ impl Daemon {
             osd_limit_reached: false,
             osd_session_started_at_ms: 0,
             osd_session_suppressed: std::sync::atomic::AtomicBool::new(false),
+            feedback_session_suppressed: std::sync::atomic::AtomicBool::new(false),
             idle_since: std::sync::atomic::AtomicU64::new(0),
             last_state_idle: std::sync::atomic::AtomicBool::new(true),
             osd_outcome_sent: std::sync::atomic::AtomicBool::new(false),
@@ -2145,8 +2154,14 @@ impl Daemon {
             .commit(pending);
     }
 
-    /// Play audio feedback sound if enabled
+    /// Play audio feedback sound if enabled and not suppressed for this recording
     fn play_feedback(&self, event: SoundEvent) {
+        if self
+            .feedback_session_suppressed
+            .load(std::sync::atomic::Ordering::Relaxed)
+        {
+            return;
+        }
         if let Some(ref feedback) = self.audio_feedback {
             feedback.play(event);
         }
@@ -2308,6 +2323,10 @@ impl Daemon {
                 self.osd_session_suppressed
                     .store(suppressed, std::sync::atomic::Ordering::Relaxed);
                 set_osd_suppressed(suppressed);
+                if let Some(feedback_suppressed) = read_bool_override("no_feedback") {
+                    self.feedback_session_suppressed
+                        .store(feedback_suppressed, std::sync::atomic::Ordering::Relaxed);
+                }
             }
             "idle" | "stopped" => {
                 #[cfg(target_os = "linux")]
@@ -2316,6 +2335,8 @@ impl Daemon {
                     crate::output::preview::clear_file(&path);
                 }
                 self.history_commit();
+                self.feedback_session_suppressed
+                    .store(false, std::sync::atomic::Ordering::Relaxed);
                 set_osd_suppressed(false);
                 if self.state_file_path.is_some() {
                     osd::session::clear_session(&Config::runtime_dir());
@@ -4057,8 +4078,8 @@ impl Daemon {
             *state = State::Idle;
             *eager_transcriber = None;
             self.publish_osd_outcome(osd::session::OutcomeKind::Cancelled, 0);
-            self.update_state("idle");
             self.play_feedback(SoundEvent::Cancelled);
+            self.update_state("idle");
 
             // Run post_output_command to reset compositor submap
             if let Some(cmd) = &self.config.output.post_output_command {
@@ -4100,8 +4121,8 @@ impl Daemon {
             self.discard_recording_overrides();
             *state = State::Idle;
             self.publish_osd_outcome(osd::session::OutcomeKind::Cancelled, 0);
-            self.update_state("idle");
             self.play_feedback(SoundEvent::Cancelled);
+            self.update_state("idle");
 
             // Run post_output_command to reset compositor submap
             if let Some(cmd) = &self.config.output.post_output_command {
@@ -4188,6 +4209,7 @@ impl Daemon {
         streaming_chain: &mut Option<Vec<Box<dyn TextOutput>>>,
         notification_body: &str,
     ) {
+        self.play_feedback(SoundEvent::Cancelled);
         self.teardown_streaming_to_idle(
             state,
             audio_capture,
@@ -4197,7 +4219,6 @@ impl Daemon {
             osd::session::OutcomeKind::Cancelled,
         )
         .await;
-        self.play_feedback(SoundEvent::Cancelled);
 
         if let Some(cmd) = &self.config.output.post_output_command {
             if let Err(e) =
@@ -4236,6 +4257,7 @@ impl Daemon {
             write_result_sidecar(&path, &TranscriptOutcome::error("Microphone silent"));
         }
 
+        self.play_feedback(SoundEvent::Error);
         if state.is_streaming() {
             self.teardown_streaming_to_idle(
                 state,
@@ -4290,7 +4312,6 @@ impl Daemon {
 
         self.show_tray_error();
 
-        self.play_feedback(SoundEvent::Error);
         notification::close_persistent().await;
         let source = audio::input_guard::source_label(&self.config.audio.device).await;
         tracing::warn!(
@@ -4410,6 +4431,8 @@ impl Daemon {
     fn discard_recording_profile(&mut self) {
         cleanup_profile_override();
         self.recording_profile = None;
+        self.feedback_session_suppressed
+            .store(false, std::sync::atomic::Ordering::Relaxed);
     }
 
     fn active_profile_vocabulary_terms(&mut self) -> Vec<String> {
@@ -4424,6 +4447,12 @@ impl Daemon {
     /// or warm the preloaded transcriber (spawning the gpu_isolation worker).
     /// An override the active transcriber can't serve loads its own instead.
     fn prepare_for_recording(&mut self, model_override: Option<&str>) {
+        // Consume per-recording audio feedback suppression before capture
+        // starts so start, error, stop, complete, and cancel cues are all
+        // silenced for this recording only (#1141).
+        let suppress_feedback = read_bool_override("no_feedback").unwrap_or(false);
+        self.feedback_session_suppressed
+            .store(suppress_feedback, std::sync::atomic::Ordering::Relaxed);
         // A new recording carries only the profile its own override names.
         self.recording_profile = read_profile_override();
         let vocabulary = self.active_profile_vocabulary_terms();
@@ -12707,6 +12736,7 @@ mod tests {
         fs::write(runtime.join("model_override"), "large-v3").unwrap();
         fs::write(runtime.join("profile_override"), "slack").unwrap();
         fs::write(runtime.join("no_osd_override"), "true").unwrap();
+        fs::write(runtime.join("no_feedback_override"), "true").unwrap();
         fs::write(runtime.join("cancel"), "1").unwrap();
         fs::write(runtime.join(START_REQUEST_FILE), "1").unwrap();
         let state_file = runtime.join("state");
@@ -12720,6 +12750,7 @@ mod tests {
 
         for name in RECORDING_OVERRIDE_FILES.iter().copied().chain([
             "no_osd_override",
+            "no_feedback_override",
             "cancel",
             START_REQUEST_FILE,
             "state",
@@ -13697,6 +13728,82 @@ mod tests {
         assert_eq!(
             log.text().matches("Failed to play feedback sound").count(),
             1
+        );
+    }
+
+    /// #1141: `no_feedback_override` suppresses every cue (start, stop,
+    /// complete, cancel, error) for that recording only and leaves subsequent
+    /// recordings with feedback enabled.
+    #[tokio::test]
+    async fn no_feedback_override_suppresses_only_one_recording() {
+        if !own_scratch_process("daemon::tests::no_feedback_override_suppresses_only_one_recording")
+        {
+            return;
+        }
+        let dir = TempDir::new().unwrap();
+        for cue in [
+            "start.wav",
+            "stop.wav",
+            "complete.wav",
+            "cancel.wav",
+            "error.wav",
+        ] {
+            fs::write(dir.path().join(cue), b"not a wav").unwrap();
+        }
+        let feedback_config = crate::config::AudioFeedbackConfig {
+            enabled: true,
+            theme: dir.path().to_string_lossy().into_owned(),
+            ..Default::default()
+        };
+        let mut config = Config::default();
+        config.whisper.on_demand_loading = false;
+        let mut daemon = Daemon::new(config, None);
+        daemon.audio_feedback = Some(AudioFeedback::new(&feedback_config).unwrap());
+        let log = crate::test_support::LogCapture::at(tracing::Level::WARN);
+
+        let runtime_dir = Config::runtime_dir();
+        fs::create_dir_all(&runtime_dir).unwrap();
+        let override_path = runtime_dir.join("no_feedback_override");
+        fs::write(&override_path, "true").unwrap();
+
+        daemon.prepare_for_recording(None);
+        assert!(
+            !override_path.exists(),
+            "no_feedback_override should be consumed at recording start"
+        );
+        daemon.update_state("recording");
+        daemon.play_feedback(SoundEvent::RecordingStart);
+        daemon.play_feedback(SoundEvent::RecordingStop);
+        daemon.play_feedback(SoundEvent::TranscriptionComplete);
+        daemon.play_feedback(SoundEvent::Error);
+
+        // Cancelling the suppressed recording must also stay silent and reset
+        // suppression when returning to idle.
+        let mut state = State::Recording {
+            started_at: std::time::Instant::now(),
+            model_override: None,
+        };
+        daemon
+            .cancel_requested_session(
+                &mut state, &mut None, &mut None, &mut None, &mut None, &mut None,
+            )
+            .await;
+        assert!(state.is_idle());
+        assert_eq!(
+            log.text().matches("Failed to play feedback sound").count(),
+            0,
+            "every cue during the --no-feedback recording must be suppressed"
+        );
+
+        // Next recording without the override plays feedback normally again.
+        daemon.prepare_for_recording(None);
+        daemon.update_state("recording");
+        daemon.play_feedback(SoundEvent::RecordingStart);
+        daemon.play_feedback(SoundEvent::RecordingStop);
+        assert_eq!(
+            log.text().matches("Failed to play feedback sound").count(),
+            2,
+            "subsequent recordings must play feedback normally"
         );
     }
 
