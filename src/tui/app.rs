@@ -61,6 +61,12 @@ pub struct App {
     pub build_cursor: usize,
     /// Row under the cursor on the Basics page.
     pub basics_cursor: usize,
+    /// Row under the cursor on the Health page.
+    pub health_cursor: usize,
+    /// Whether the Health page is showing an apply preview for the focused row.
+    pub health_preview: bool,
+    /// Cached advisor report for the Health page.
+    pub health: Option<crate::advisor::AdvisorReport>,
     /// Hidden testing flag: render as Package install even when running from a
     /// source build, so the Build page can be exercised in dev.
     pub force_package_mode: bool,
@@ -182,6 +188,9 @@ impl App {
             inventory,
             build_cursor,
             basics_cursor: 0,
+            health_cursor: 0,
+            health_preview: false,
+            health: None,
             force_package_mode,
             current_section: Section::Basics,
             sidebar_cursor: 0,
@@ -239,6 +248,7 @@ impl App {
             Section::Osd => &[Section::Osd],
             Section::Waybar => &[Section::Waybar],
             Section::Advanced => &[Section::Advanced],
+            Section::Health => &[Section::Health],
             Section::Build => &[],
         };
         for section in wanted {
@@ -249,6 +259,9 @@ impl App {
     fn load_section(&mut self, section: Section) {
         match section {
             Section::Hotkey if self.hotkey.is_none() => self.hotkey = HotkeyState::load().ok(),
+            Section::Health if self.health.is_none() => {
+                self.health = Some(super::health::load_report())
+            }
             Section::Audio if self.audio.is_none() => self.audio = AudioState::load().ok(),
             Section::Engine if self.engine.is_none() => self.engine = EngineState::load().ok(),
             Section::Cloud if self.cloud.is_none() => {
@@ -338,7 +351,7 @@ impl App {
             ]
             .iter()
             .any(|s| self.section_dirty(*s)),
-            Section::Build => false,
+            Section::Build | Section::Health => false,
             Section::Engine => self.engine.as_ref().is_some_and(|s| s.dirty_since_load),
             Section::Cloud => self.cloud.as_ref().is_some_and(|s| s.dirty_since_load),
             Section::Hotkey => self.hotkey.as_ref().is_some_and(|s| s.dirty_since_load),
@@ -406,7 +419,7 @@ impl App {
     pub fn section_rows(&self, section: Section) -> Option<Vec<FormRowSpec>> {
         match section {
             Section::Basics => Some(super::basics::rows(self)),
-            Section::Build => None,
+            Section::Build | Section::Health => None,
             Section::Engine => self.engine.as_ref().map(engine::rows),
             Section::Cloud => self.cloud.as_ref().map(super::cloud::rows),
             Section::Hotkey => self.hotkey.as_ref().map(hotkey::rows),
@@ -555,7 +568,7 @@ impl App {
                 Section::Osd => self.osd.as_mut().map(|s| s.save()),
                 Section::Waybar => self.waybar.as_mut().map(|s| s.save()),
                 Section::Advanced => self.advanced.as_mut().map(|s| s.save()),
-                Section::Basics | Section::Build => None,
+                Section::Basics | Section::Health | Section::Build => None,
             };
             if let Some(action) = action.filter(|a| *a != Action::None) {
                 actions.push(action);

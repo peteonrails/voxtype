@@ -1973,6 +1973,77 @@ pub fn parse_progress(line: &str) -> Option<Progress> {
     }
 }
 
+/// Configuration Health section name shared by the GTK settings window,
+/// terminal settings, and external panels (#1016).
+pub const HEALTH_SECTION: &str = "Health";
+
+/// Pure view model for the Configuration Health page in graphical settings,
+/// parsed directly from `voxtype advise --json` so CLI, TUI, and GUI never
+/// disagree.
+#[derive(Debug, Clone, PartialEq)]
+pub struct HealthView {
+    pub report: crate::advisor::AdvisorReport,
+}
+
+impl HealthView {
+    /// Parse the JSON document printed by `voxtype advise --json`.
+    pub fn parse(doc: &Json) -> Result<Self, String> {
+        let report: crate::advisor::AdvisorReport = serde_json::from_value(doc.clone())
+            .map_err(|e| format!("invalid advisor report JSON: {e}"))?;
+        Ok(Self { report })
+    }
+
+    /// Build directly from an in-process [`crate::advisor::AdvisorReport`].
+    pub fn from_report(report: crate::advisor::AdvisorReport) -> Self {
+        Self { report }
+    }
+
+    /// CLI arguments to invoke for each user action on a suggestion, so the
+    /// graphical settings app delegates writes/dismiss/undo to the same CLI
+    /// path without duplicating config mutation logic.
+    pub fn review_args(id: &str) -> Vec<String> {
+        vec!["advise".into(), "review".into(), id.into(), "--json".into()]
+    }
+
+    pub fn apply_args(id: &str) -> Vec<String> {
+        vec![
+            "advise".into(),
+            "apply".into(),
+            id.into(),
+            "--yes".into(),
+            "--json".into(),
+        ]
+    }
+
+    pub fn dismiss_args(id: &str, snooze_days: Option<u64>) -> Vec<String> {
+        let mut args = vec!["advise".into(), "dismiss".into(), id.into()];
+        if let Some(days) = snooze_days {
+            args.push("--snooze-days".into());
+            args.push(days.to_string());
+        }
+        args.push("--json".into());
+        args
+    }
+
+    pub fn undo_args() -> Vec<String> {
+        vec!["advise".into(), "undo".into(), "--json".into()]
+    }
+
+    /// One-line summary for a sidebar badge or status banner.
+    pub fn summary_banner(&self) -> String {
+        if self.report.healthy {
+            "All good — no configuration suggestions".into()
+        } else {
+            let n = self.report.suggestions.len();
+            if n == 1 {
+                "1 configuration suggestion available".into()
+            } else {
+                format!("{n} configuration suggestions available")
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

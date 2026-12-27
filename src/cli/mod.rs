@@ -5,6 +5,7 @@
 // under `src/cli/`; this module re-exports them so external code can
 // continue to import `crate::cli::Cli` etc. unchanged.
 
+mod advise;
 mod cloud;
 mod commands;
 mod config;
@@ -17,6 +18,7 @@ mod record;
 mod root;
 mod setup;
 
+pub use advise::AdviseAction;
 pub use cloud::{CloudAction, CLOUD_AFTER_HELP};
 pub use commands::Commands;
 pub use config::ConfigAction;

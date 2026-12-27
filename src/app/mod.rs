@@ -17,6 +17,7 @@
 use std::path::PathBuf;
 use voxtype::{config, Cli};
 
+mod advise;
 mod cloud;
 mod config_get;
 mod config_schema;

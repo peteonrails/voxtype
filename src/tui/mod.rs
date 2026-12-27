@@ -15,6 +15,7 @@ mod common;
 mod compositor_bindings;
 mod config_editor;
 mod engine;
+mod health;
 mod history_section;
 pub mod history_view;
 mod hotkey;
@@ -37,6 +38,8 @@ mod waybar_section;
 // Exported beyond the crate so the binary's `voxtype config` handlers write
 // through the same atomic-save-and-validate path the TUI uses, rather than
 // growing a second config writer.
+#[allow(unused_imports)]
+pub use app::{busy_reason as app_busy_reason, Busy as BusyKind};
 #[allow(unused_imports)]
 pub use config_editor::{ConfigEditor, EditorError, OverlayChange};
 
@@ -486,6 +489,7 @@ fn section_key(app: &mut App, key: KeyEvent) -> Action {
     }
     match app.current_section {
         Section::Basics => basics::handle_key(app, key),
+        Section::Health => health::handle_key(app, key),
         Section::Build => build::handle_key(app, key),
         Section::Hotkey => hotkey::handle_key(app, key),
         Section::Audio => audio::handle_key(app, key),
@@ -526,6 +530,7 @@ fn draw(f: &mut Frame, app: &App) {
 fn render_section(f: &mut Frame, area: Rect, app: &App) {
     match app.current_section {
         Section::Basics => basics::render(f, area, app),
+        Section::Health => health::render(f, area, app),
         Section::Build => build::render(f, area, app),
         Section::Hotkey => hotkey::render(f, area, app),
         Section::Audio => audio::render(f, area, app),

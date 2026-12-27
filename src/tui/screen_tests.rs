@@ -79,6 +79,10 @@ fn every_page_loads_from_an_old_config() {
         if *section == Section::Build {
             continue;
         }
+        if *section == Section::Health {
+            assert!(app.health.is_some(), "Health didn't load");
+            continue;
+        }
         let rows = app.section_rows(*section);
         assert!(
             rows.is_some_and(|r| !r.is_empty()),

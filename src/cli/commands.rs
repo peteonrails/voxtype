@@ -4,8 +4,8 @@ use clap::builder::PossibleValuesParser;
 use clap::Subcommand;
 
 use super::{
-    CloudAction, ConfigAction, HistoryAction, InfoAction, MeetingAction, OsdAction, RecordAction,
-    SetupAction,
+    AdviseAction, CloudAction, ConfigAction, HistoryAction, InfoAction, MeetingAction, OsdAction,
+    RecordAction, SetupAction,
 };
 
 #[derive(Subcommand)]
@@ -149,6 +149,38 @@ EXAMPLES:
         /// ids such as "transcription.model" are stable for scripts.
         #[arg(long)]
         json: bool,
+    },
+
+    /// Inspect effective settings and suggest configuration improvements
+    ///
+    /// Checks your effective settings (with provenance from config file,
+    /// environment, CLI flags, or defaults), detected hardware/session, and
+    /// verified runtime acceleration, then recommends concrete improvements
+    /// for output drivers, models, acceleration, and model residency.
+    ///
+    /// Opening or running `voxtype advise` never modifies config.toml,
+    /// downloads models, or records audio.
+    #[command(after_help = "\
+EXAMPLES:
+  voxtype advise                             Inspect configuration and show suggestions
+  voxtype advise --json                      Machine-readable advisor report
+  voxtype advise review <ID>                 Preview exact config diff before applying
+  voxtype advise apply <ID>                  Apply a suggestion (preserves comments)
+  voxtype advise dismiss <ID>                Dismiss until evidence changes
+  voxtype advise dismiss <ID> --snooze-days 7  Snooze for 7 days
+  voxtype advise undo                        Restore previous config from last apply
+  voxtype advise benchmark --consent         Run local synthetic-audio benchmark")]
+    Advise {
+        #[command(subcommand)]
+        action: Option<AdviseAction>,
+
+        /// Machine-readable JSON output (accepted by every subcommand)
+        #[arg(long, global = true)]
+        json: bool,
+
+        /// Include dismissed and snoozed suggestions in the report
+        #[arg(long)]
+        show_dismissed: bool,
     },
 
     /// Show or modify configuration

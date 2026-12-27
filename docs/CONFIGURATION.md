@@ -7681,3 +7681,21 @@ incompatible hints fail without modifying the file. Model paths are preserved
 literally and resolved like the worker: an existing current-directory path wins,
 otherwise the models directory is searched. Existing `config set` contracts are
 unchanged.
+
+## Configuration Advisor state
+
+`voxtype advise` does not add keys to `config.toml` until you explicitly run
+`voxtype advise apply <ID>` (or apply a suggestion in `voxtype configure` →
+**Health**). Advisor state is persisted separately in
+`$XDG_STATE_HOME/voxtype/advisor.json`:
+
+- **Dismissed and snoozed suggestions** are keyed by suggestion ID and an
+  evidence fingerprint. A dismissed suggestion stays hidden until its snooze
+  expires or the underlying observed evidence changes.
+- **Undo snapshot** stores the exact previous `config.toml` contents before the
+  last applied suggestion so `voxtype advise undo` restores comments and
+  formatting verbatim, even after a restart.
+- **Local benchmark results** from `voxtype advise benchmark --consent` are
+  stored locally and feed measured resident vs. subprocess-isolation numbers
+  into `voxtype advise`. Remove them anytime with
+  `voxtype advise benchmark --clear`.

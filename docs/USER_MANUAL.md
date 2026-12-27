@@ -4579,3 +4579,41 @@ leaves configuration unchanged. Restart separately when ready to apply it.
 Other engine catalogs remain browsable, but this local hotfix only adds
 cross-engine activation for generic GGUF. Existing configured-engine Use and
 terminal configuration retain their RC2 behavior.
+
+## Configuration Advisor (`voxtype advise`)
+
+The Configuration Advisor inspects your effective settings (including where each
+value came from: config file, environment variable, CLI flag, or built-in
+default), your detected hardware and desktop session, and verified runtime
+acceleration, then recommends concrete improvements for output drivers, models,
+acceleration, and model residency.
+
+```bash
+voxtype advise                             # Human-readable report (read-only)
+voxtype advise --json                      # Machine-readable report for scripts/UI
+voxtype advise review <ID>                 # Preview exact config diff
+voxtype advise apply <ID>                  # Apply change (preserves comments)
+voxtype advise dismiss <ID>                # Hide until observed evidence changes
+voxtype advise dismiss <ID> --snooze-days 7
+voxtype advise undo                        # Restore previous config verbatim
+voxtype advise benchmark --consent         # Optional local synthetic-audio benchmark
+voxtype advise benchmark --clear           # Delete stored benchmark measurements
+```
+
+The same advisor data powers the **Health** page in `voxtype configure` and
+graphical settings views.
+
+- **Read-only by default:** Opening the Health view or running `voxtype advise`
+  never writes `config.toml`, downloads models, or records audio.
+- **Evidence vs. estimates:** Every suggestion separates observed facts
+  (`measured`) from heuristic expectations (`estimate`). Configured settings,
+  detected hardware, and verified runtime acceleration are always reported
+  separately.
+- **Consent-gated benchmark:** `voxtype advise benchmark` requires explicit
+  consent (`--consent` or interactive confirmation), uses a short synthetic
+  local WAV clip that is deleted immediately after the run, and never uploads
+  audio or runs against cloud/remote engines.
+- **Safe apply and undo:** Applying validates engine, model, backend, and
+  language atomically, preserves comments and unrelated settings, defers daemon
+  restarts during active dictation or meetings, and stores an undo snapshot in
+  `$XDG_STATE_HOME/voxtype/advisor.json` that survives restarts.

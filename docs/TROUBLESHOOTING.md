@@ -3598,6 +3598,7 @@ journalctl --user -u pulseaudio -n 20
 If you're still having issues:
 
 1. **Run the health check:** `voxtype doctor` (attach `voxtype doctor --json` to bug reports)
+2. **Run the configuration advisor:** `voxtype advise` (or `voxtype advise --json`) to inspect effective setting provenance, detected devices vs. verified runtime acceleration, probe notes, and upgrade suggestions. If an applied suggestion causes trouble, revert it with `voxtype advise undo`.
 2. **Gather debug logs:** `voxtype -vv 2>&1 | tee debug.log`. Debug logs include the text of what you dictate while they are on, so read the file before you attach it
 3. **Check system info:**
    ```bash

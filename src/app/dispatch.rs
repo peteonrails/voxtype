@@ -74,6 +74,9 @@ pub(crate) async fn dispatch(
     #[cfg(not(target_os = "macos"))]
     let default_command = Commands::Daemon;
 
+    // Capture advisor CLI override provenance before consuming cli.command.
+    let advisor_cli_overrides = voxtype::advisor::CliOverrides::from_cli(&cli);
+
     // Run the appropriate command
     match cli.command.unwrap_or(default_command) {
         Commands::Daemon => {
@@ -789,6 +792,22 @@ pub(crate) async fn dispatch(
             if setup::doctor::run_cli(&config, config_path.as_deref(), json).await {
                 std::process::exit(1);
             }
+        }
+
+        Commands::Advise {
+            action,
+            json,
+            show_dismissed,
+        } => {
+            super::advise::run_advise(
+                action,
+                json,
+                show_dismissed,
+                &advisor_cli_overrides,
+                &config,
+                config_path,
+                cli.config.clone(),
+            )?;
         }
 
         Commands::Learn {

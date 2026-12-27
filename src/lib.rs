@@ -68,6 +68,7 @@
 //!                                   └──────────────┘
 //! ```
 
+pub mod advisor;
 pub mod audio;
 pub mod cli;
 pub mod cloud;
@@ -119,9 +120,9 @@ pub mod vad;
 pub mod window;
 
 pub use cli::{
-    AssistantAction, CalendarAction, Cli, CloudAction, Commands, CompositorType, ConfigAction,
-    HistoryAction, InfoAction, MeetingAction, OsdAction, OutputModeOverride, RecordAction,
-    SetupAction, TodoistAction,
+    AdviseAction, AssistantAction, CalendarAction, Cli, CloudAction, Commands, CompositorType,
+    ConfigAction, HistoryAction, InfoAction, MeetingAction, OsdAction, OutputModeOverride,
+    RecordAction, SetupAction, TodoistAction,
 };
 pub use config::Config;
 // At the crate root so `src/cli/` names it as `crate::TranscriptionEngine`,
