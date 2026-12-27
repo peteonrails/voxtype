@@ -7,7 +7,7 @@
 mod batch;
 mod realtime;
 
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 
 use reqwest::header::{HeaderName, HeaderValue};
 
@@ -21,6 +21,9 @@ use batch::validate_batch_input;
 const SAMPLE_RATE: u32 = 16_000;
 const MAX_PROVIDER_ERROR_CHARS: usize = 512;
 const API_KEY_HEADER: HeaderName = HeaderName::from_static("xi-api-key");
+/// ElevenLabs Scribe batch API limits for `keyterms`.
+const MAX_KEYTERMS: usize = 1_000;
+const MAX_KEYTERM_CHARS: usize = 50;
 
 fn api_origin(region: ElevenLabsRegion) -> &'static str {
     match region {
@@ -90,6 +93,8 @@ pub struct ElevenLabsTranscriber {
     config: ElevenLabsConfig,
     api_key: String,
     batch_client: OnceLock<reqwest::Client>,
+    /// Vocabulary terms set per recording by the daemon, sent as `keyterms`.
+    active_vocabulary: Mutex<Vec<String>>,
 }
 
 /// Check an `[elevenlabs]` config the way the engine does at startup: the
@@ -134,8 +139,56 @@ impl ElevenLabsTranscriber {
             config: config.clone(),
             api_key,
             batch_client: OnceLock::new(),
+            active_vocabulary: Mutex::new(Vec::new()),
         })
     }
+
+    pub(super) fn vocabulary_snapshot(&self) -> Vec<String> {
+        self.active_vocabulary
+            .lock()
+            .map(|terms| terms.clone())
+            .unwrap_or_default()
+    }
+}
+
+/// Trim, deduplicate, and enforce ElevenLabs' batch `keyterms` constraints
+/// (at most 1,000 terms, each up to 50 characters).
+pub(super) fn normalize_keyterms(terms: &[String]) -> Vec<String> {
+    let mut kept: Vec<String> = Vec::new();
+    let mut dropped_long: usize = 0;
+    let mut dropped_overflow: usize = 0;
+
+    for raw in terms {
+        let term = raw.trim();
+        if term.is_empty() {
+            continue;
+        }
+        if term.chars().count() > MAX_KEYTERM_CHARS {
+            dropped_long += 1;
+            continue;
+        }
+        if kept.iter().any(|existing| existing == term) {
+            continue;
+        }
+        if kept.len() >= MAX_KEYTERMS {
+            dropped_overflow += 1;
+            continue;
+        }
+        kept.push(term.to_string());
+    }
+
+    if dropped_long > 0 {
+        tracing::warn!(
+            "Dropped {dropped_long} ElevenLabs keyterm(s) exceeding the {MAX_KEYTERM_CHARS}-character limit"
+        );
+    }
+    if dropped_overflow > 0 {
+        tracing::warn!(
+            "Dropped {dropped_overflow} ElevenLabs keyterm(s) beyond the {MAX_KEYTERMS}-term limit"
+        );
+    }
+
+    kept
 }
 
 impl Transcriber for ElevenLabsTranscriber {
@@ -161,6 +214,12 @@ impl Transcriber for ElevenLabsTranscriber {
                     })?;
                 runtime.block_on(run)
             }
+        }
+    }
+
+    fn set_vocabulary(&self, terms: &[String]) {
+        if let Ok(mut active) = self.active_vocabulary.lock() {
+            *active = normalize_keyterms(terms);
         }
     }
 

@@ -38,7 +38,8 @@ impl ElevenLabsTranscriber {
         validate_batch_input(samples)?;
 
         let client = self.batch_client()?;
-        let upload = BatchUpload::new(samples, &self.config);
+        let keyterms = self.vocabulary_snapshot();
+        let upload = BatchUpload::new(samples, &self.config, &keyterms);
         let request = build_batch_request(client, &self.config, &self.api_key, upload)?;
         let response = client.execute(request).await.map_err(|error| {
             TranscribeError::NetworkError(format!(
@@ -80,6 +81,8 @@ pub(super) fn validate_batch_input(samples: &[f32]) -> Result<(), TranscribeErro
 struct BatchUpload {
     pcm16le: Vec<u8>,
     language_code: Option<String>,
+    secondary_language_codes: Vec<String>,
+    keyterms: Vec<String>,
     model_id: String,
     file_format: &'static str,
     no_verbatim: bool,
@@ -89,10 +92,16 @@ struct BatchUpload {
 }
 
 impl BatchUpload {
-    fn new(samples: &[f32], config: &ElevenLabsConfig) -> Self {
+    fn new(samples: &[f32], config: &ElevenLabsConfig, keyterms: &[String]) -> Self {
         Self {
             pcm16le: f32_to_pcm16le(samples),
             language_code: config.language_code.clone(),
+            secondary_language_codes: config
+                .effective_secondary_language_codes()
+                .into_iter()
+                .map(str::to_string)
+                .collect(),
+            keyterms: keyterms.to_vec(),
             model_id: config.model.clone(),
             file_format: BATCH_FILE_FORMAT,
             no_verbatim: config.no_verbatim,
@@ -118,6 +127,12 @@ impl BatchUpload {
             .text("model_id", self.model_id);
         if let Some(language_code) = self.language_code {
             form = form.text("language_code", language_code);
+        }
+        for code in self.secondary_language_codes {
+            form = form.text("secondary_language_codes", code);
+        }
+        for term in self.keyterms {
+            form = form.text("keyterms", term);
         }
 
         Ok(form
@@ -430,10 +445,12 @@ mod tests {
                 ..batch_config(ElevenLabsRegion::Global)
             };
             assert_eq!(
-                BatchUpload::new(&samples, &config),
+                BatchUpload::new(&samples, &config, &[]),
                 BatchUpload {
                     pcm16le: expected_pcm.clone(),
                     language_code: Some("en".to_string()),
+                    secondary_language_codes: Vec::new(),
+                    keyterms: Vec::new(),
                     model_id: "scribe_v3".to_string(),
                     file_format: "pcm_s16le_16",
                     no_verbatim,
@@ -486,7 +503,7 @@ mod tests {
                 request
             });
 
-            let form = BatchUpload::new(&[0.0; MIN_BATCH_SAMPLES], config)
+            let form = BatchUpload::new(&[0.0; MIN_BATCH_SAMPLES], config, &[])
                 .into_multipart()
                 .unwrap();
             let response = reqwest::Client::new()
@@ -533,7 +550,7 @@ mod tests {
 
         for (region, expected_host) in cases {
             let config = batch_config(region);
-            let upload = BatchUpload::new(&[0.0; MIN_BATCH_SAMPLES], &config);
+            let upload = BatchUpload::new(&[0.0; MIN_BATCH_SAMPLES], &config, &[]);
             let request = build_batch_request(&client, &config, API_KEY, upload).unwrap();
             let uri = request.url().as_str();
 
@@ -673,5 +690,67 @@ mod tests {
         assert!(surfaced.contains("[REDACTED]"));
         assert!(surfaced.ends_with("..."));
         assert!(surfaced.chars().count() <= MAX_PROVIDER_ERROR_CHARS + 100);
+    }
+
+    #[test]
+    fn sends_secondary_language_codes_and_vocabulary_keyterms_in_batch_multipart() {
+        let (host, server) = fake_batch_api(
+            "200 OK",
+            r#"{"language_code":"eng","language_probability":0.98,"text":"Voxtype on Hyprland","words":[]}"#,
+        );
+        let _origin = super::super::test_origin::set(host);
+
+        let mut config = batch_config(ElevenLabsRegion::Global);
+        config.set_secondary_language_codes(["ru", "en", "de"]);
+        let transcriber =
+            ElevenLabsTranscriber::with_api_key(&config, API_KEY.to_string()).unwrap();
+        transcriber.set_vocabulary(&[
+            " Voxtype ".to_string(),
+            "Hyprland".to_string(),
+            "Voxtype".to_string(),
+            " ".to_string(),
+            "x".repeat(51),
+        ]);
+
+        let text = transcriber.transcribe(&[0.1; 16_000]).unwrap();
+        let request = server.join().unwrap();
+
+        assert_eq!(text, "Voxtype on Hyprland");
+        assert!(
+            request.contains("name=\"secondary_language_codes\"\r\n\r\nru\r\n"),
+            "{request}"
+        );
+        assert!(
+            request.contains("name=\"secondary_language_codes\"\r\n\r\nde\r\n"),
+            "{request}"
+        );
+        assert!(
+            !request.contains("name=\"secondary_language_codes\"\r\n\r\nen\r\n"),
+            "primary language_code should not be duplicated in secondary_language_codes: {request}"
+        );
+        assert_eq!(
+            request
+                .matches("name=\"keyterms\"\r\n\r\nVoxtype\r\n")
+                .count(),
+            1,
+            "{request}"
+        );
+        assert!(
+            request.contains("name=\"keyterms\"\r\n\r\nHyprland\r\n"),
+            "{request}"
+        );
+        assert!(
+            !request.contains(&"x".repeat(51)),
+            "terms over 50 chars must be dropped: {request}"
+        );
+    }
+
+    #[test]
+    fn caps_keyterms_at_elevenlabs_limit() {
+        let terms: Vec<String> = (0..1_050).map(|i| format!("term-{i}")).collect();
+        let kept = super::super::normalize_keyterms(&terms);
+        assert_eq!(kept.len(), 1_000);
+        assert_eq!(kept.first().map(String::as_str), Some("term-0"));
+        assert_eq!(kept.last().map(String::as_str), Some("term-999"));
     }
 }

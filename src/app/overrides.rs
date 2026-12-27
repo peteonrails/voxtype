@@ -526,6 +526,7 @@ fn apply_cloud_provider_overrides(config: &mut config::Config, cli: &Cli) {
     if cli.elevenlabs_api_key_file.is_some()
         || cli.elevenlabs_region.is_some()
         || cli.elevenlabs_language.is_some()
+        || cli.elevenlabs_secondary_languages.is_some()
         || cli.elevenlabs_mode.is_some()
         || cli.elevenlabs_model.is_some()
         || cli.elevenlabs_realtime_model.is_some()
@@ -548,6 +549,9 @@ fn apply_cloud_provider_overrides(config: &mut config::Config, cli: &Cli) {
         }
         if let Some(ref language) = cli.elevenlabs_language {
             elevenlabs.set_language_code(language);
+        }
+        if let Some(ref languages) = cli.elevenlabs_secondary_languages {
+            elevenlabs.set_secondary_language_codes_csv(languages);
         }
         if let Some(ref mode) = cli.elevenlabs_mode {
             elevenlabs.mode = mode
@@ -915,10 +919,11 @@ mod tests {
     use std::sync::Mutex;
 
     static ENV_MUTEX: Mutex<()> = Mutex::new(());
-    const ELEVENLABS_ENV_VARS: [&str; 9] = [
+    const ELEVENLABS_ENV_VARS: [&str; 10] = [
         "VOXTYPE_ELEVENLABS_API_KEY_FILE",
         "VOXTYPE_ELEVENLABS_REGION",
         "VOXTYPE_ELEVENLABS_LANGUAGE",
+        "VOXTYPE_ELEVENLABS_SECONDARY_LANGUAGES",
         "VOXTYPE_ELEVENLABS_MODE",
         "VOXTYPE_ELEVENLABS_MODEL",
         "VOXTYPE_ELEVENLABS_REALTIME_MODEL",

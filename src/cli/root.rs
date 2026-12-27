@@ -614,6 +614,15 @@ pub struct Cli {
     )]
     pub elevenlabs_language: Option<String>,
 
+    /// Additional language hints for ElevenLabs mixed-language speech (comma-separated, e.g., ru,de)
+    #[arg(
+        long,
+        value_name = "LANGS",
+        help_heading = "ElevenLabs",
+        hide_short_help = true
+    )]
+    pub elevenlabs_secondary_languages: Option<String>,
+
     /// ElevenLabs dictation mode: batch, realtime, or partials
     #[arg(
         long,

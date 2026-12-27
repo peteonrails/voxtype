@@ -2714,6 +2714,19 @@ Available regions: `global`, `us`, `eu`, `india`, and `singapore`.
 
 An ISO 639-1 or ISO 639-3 language hint such as `"en"`.
 
+### secondary_language_codes
+
+**Type:** Array of strings
+**Default:** `[]`
+
+Additional ISO 639-1 or ISO 639-3 language hints for mixed-language speech (for example `secondary_language_codes = ["ru"]` alongside `language_code = "en"`). Sent as `secondary_language_codes` in `mode = "batch"` and `secondary_languages` in `mode = "realtime"` / `"partials"`. Any entry matching `language_code` is skipped automatically.
+
+You can also pass a comma-separated list via `--language en,ru`, `--elevenlabs-secondary-languages ru,de`, or `VOXTYPE_ELEVENLABS_SECONDARY_LANGUAGES=ru,de`.
+
+### Vocabulary (`keyterms`)
+
+Profile vocabulary (`[profiles.<name>.vocabulary]`) reaches ElevenLabs in `mode = "batch"` as repeated `keyterms` multipart fields (up to 1,000 terms, each up to 50 characters; terms exceeding those limits are dropped with a warning).
+
 ### mode
 
 **Type:** String
