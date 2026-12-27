@@ -375,7 +375,65 @@ impl VoxtypeTray {
         )
     }
 
-    /// The meeting entries, next to the dictation ones.
+    /// The history entry: a single compact submenu when enabled so history
+    /// controls do not expand the top-level menu past compact tray heights.
+    fn history_item(&self) -> ksni::MenuItem<Self> {
+        if !self.history.enabled {
+            return StandardItem {
+                label: "Enable History".into(),
+                activate: Box::new(|this: &mut Self| (this.actions)(TrayAction::EnableHistory)),
+                ..Default::default()
+            }
+            .into();
+        }
+        SubMenu {
+            label: if self.history.paused {
+                "History (paused)"
+            } else {
+                "History"
+            }
+            .into(),
+            submenu: vec![
+                StandardItem {
+                    label: "Open History...".into(),
+                    activate: Box::new(|this: &mut Self| (this.actions)(TrayAction::OpenHistory)),
+                    ..Default::default()
+                }
+                .into(),
+                StandardItem {
+                    label: "Copy last transcript".into(),
+                    activate: Box::new(|this: &mut Self| {
+                        (this.actions)(TrayAction::CopyLastTranscript)
+                    }),
+                    ..Default::default()
+                }
+                .into(),
+                StandardItem {
+                    label: if self.history.paused {
+                        "Resume History (paused)"
+                    } else {
+                        "Pause History"
+                    }
+                    .into(),
+                    activate: Box::new(|this: &mut Self| {
+                        (this.actions)(if this.history.paused {
+                            TrayAction::ResumeHistory
+                        } else {
+                            TrayAction::PauseHistory
+                        })
+                    }),
+                    ..Default::default()
+                }
+                .into(),
+            ],
+            ..Default::default()
+        }
+        .into()
+    }
+
+    /// The meeting entries: one compact `Meetings` submenu while idle so the
+    /// tray menu fits comfortably inside 420px popups, expanding to direct
+    /// top-level `Stop`/`Pause`/`Resume` controls only while a meeting is active.
     fn meeting_items(&self) -> Vec<ksni::MenuItem<Self>> {
         fn entry(
             label: &str,
@@ -436,42 +494,74 @@ impl VoxtypeTray {
                 can_start,
             )];
         }
+        let open_meetings = StandardItem {
+            label: "Meetings...".into(),
+            activate: Box::new(|this: &mut Self| (this.actions)(TrayAction::OpenMeetings)),
+            ..Default::default()
+        }
+        .into();
         match self.meeting_state() {
-            MeetingTrayState::Idle => vec![StandardItem {
-                label: "Start Meeting".into(),
-                enabled: can_start(self),
-                activate: Box::new(|this: &mut VoxtypeTray| {
-                    if can_start(this) {
-                        this.starting = Some(std::time::Instant::now());
-                        if let Some(tx) = &this.start_clicked {
-                            let _ = tx.send(());
-                        }
-                        (this.actions)(TrayAction::StartMeeting);
+            MeetingTrayState::Idle => vec![SubMenu {
+                label: "Meetings".into(),
+                submenu: vec![
+                    StandardItem {
+                        label: "Start Meeting".into(),
+                        enabled: can_start(self),
+                        activate: Box::new(|this: &mut VoxtypeTray| {
+                            if can_start(this) {
+                                this.starting = Some(std::time::Instant::now());
+                                if let Some(tx) = &this.start_clicked {
+                                    let _ = tx.send(());
+                                }
+                                (this.actions)(TrayAction::StartMeeting);
+                            }
+                        }),
+                        ..Default::default()
                     }
-                }),
+                    .into(),
+                    open_meetings,
+                ],
                 ..Default::default()
             }
             .into()],
-            MeetingTrayState::Starting => vec![entry(
-                "Starting Meeting...",
-                false,
-                TrayAction::StartMeeting,
-                |_| false,
-            )],
+            MeetingTrayState::Starting => vec![SubMenu {
+                label: "Meetings".into(),
+                submenu: vec![
+                    entry(
+                        "Starting Meeting...",
+                        false,
+                        TrayAction::StartMeeting,
+                        |_| false,
+                    ),
+                    open_meetings,
+                ],
+                ..Default::default()
+            }
+            .into()],
+            MeetingTrayState::Finalizing => vec![SubMenu {
+                label: "Meetings".into(),
+                submenu: vec![
+                    entry(
+                        "Finishing Meeting...",
+                        false,
+                        TrayAction::StopMeeting,
+                        |_| false,
+                    ),
+                    open_meetings,
+                ],
+                ..Default::default()
+            }
+            .into()],
             MeetingTrayState::Recording => vec![
                 entry("Stop Meeting", true, TrayAction::StopMeeting, active),
                 entry("Pause Meeting", true, TrayAction::PauseMeeting, recording),
+                open_meetings,
             ],
             MeetingTrayState::Paused => vec![
                 entry("Stop Meeting", true, TrayAction::StopMeeting, active),
                 entry("Resume Meeting", true, TrayAction::ResumeMeeting, paused),
+                open_meetings,
             ],
-            MeetingTrayState::Finalizing => vec![entry(
-                "Finishing Meeting...",
-                false,
-                TrayAction::StopMeeting,
-                |_| false,
-            )],
         }
     }
 
@@ -648,35 +738,59 @@ impl VoxtypeTray {
                     TrayAction::OpenCalibration,
                 ),
             };
+            let mut submenu: Vec<ksni::MenuItem<Self>> = vec![
+                StandardItem {
+                    label: primary_label.into(),
+                    icon_data: MENU_ICON_UPDATE.to_vec(),
+                    activate: Box::new(move |this: &mut Self| (this.actions)(primary_action)),
+                    ..Default::default()
+                }
+                .into(),
+                StandardItem {
+                    label: "Dismiss reminder".into(),
+                    activate: Box::new(|this: &mut Self| {
+                        (this.actions)(TrayAction::DismissGuidance)
+                    }),
+                    ..Default::default()
+                }
+                .into(),
+            ];
+            // Keep alerts to at most ONE top-level row by folding pending model
+            // cleanup inside the active guidance submenu.
+            if self.upgrade.cleanup {
+                submenu.push(MenuItem::Separator);
+                submenu.push(
+                    StandardItem {
+                        label: "Remove old model files".into(),
+                        icon_data: MENU_ICON_TRASH.to_vec(),
+                        activate: Box::new(|this: &mut Self| {
+                            (this.actions)(TrayAction::CleanupOldModels)
+                        }),
+                        ..Default::default()
+                    }
+                    .into(),
+                );
+                submenu.push(
+                    StandardItem {
+                        label: "Keep old files (dismiss)".into(),
+                        activate: Box::new(|this: &mut Self| {
+                            (this.actions)(TrayAction::DismissCleanup)
+                        }),
+                        ..Default::default()
+                    }
+                    .into(),
+                );
+            }
             items.push(
                 SubMenu {
                     label: g.label.clone(),
                     icon_data: MENU_ICON_UPDATE.to_vec(),
-                    submenu: vec![
-                        StandardItem {
-                            label: primary_label.into(),
-                            icon_data: MENU_ICON_UPDATE.to_vec(),
-                            activate: Box::new(move |this: &mut Self| {
-                                (this.actions)(primary_action)
-                            }),
-                            ..Default::default()
-                        }
-                        .into(),
-                        StandardItem {
-                            label: "Dismiss reminder".into(),
-                            activate: Box::new(|this: &mut Self| {
-                                (this.actions)(TrayAction::DismissGuidance)
-                            }),
-                            ..Default::default()
-                        }
-                        .into(),
-                    ],
+                    submenu,
                     ..Default::default()
                 }
                 .into(),
             );
-        }
-        if self.upgrade.cleanup {
+        } else if self.upgrade.cleanup {
             items.push(
                 SubMenu {
                     label: "Remove old model files".into(),
@@ -784,69 +898,11 @@ impl Tray for VoxtypeTray {
             .into(),
         );
         menu.extend(self.guidance_items());
+        menu.push(self.history_item());
+        menu.extend(self.meeting_items());
+        menu.push(self.language_menu());
+        menu.push(MenuItem::Separator);
         menu.push(
-            StandardItem {
-                label: if self.history.enabled {
-                    "History"
-                } else {
-                    "Enable History"
-                }
-                .into(),
-                activate: Box::new(|this: &mut Self| {
-                    (this.actions)(if this.history.enabled {
-                        TrayAction::OpenHistory
-                    } else {
-                        TrayAction::EnableHistory
-                    })
-                }),
-                ..Default::default()
-            }
-            .into(),
-        );
-        if self.history.enabled {
-            menu.push(
-                StandardItem {
-                    label: "Copy last transcript".into(),
-                    activate: Box::new(|this: &mut Self| {
-                        (this.actions)(TrayAction::CopyLastTranscript)
-                    }),
-                    ..Default::default()
-                }
-                .into(),
-            );
-            menu.push(
-                StandardItem {
-                    label: if self.history.paused {
-                        "Resume History (paused)"
-                    } else {
-                        "Pause History"
-                    }
-                    .into(),
-                    activate: Box::new(|this: &mut Self| {
-                        (this.actions)(if this.history.paused {
-                            TrayAction::ResumeHistory
-                        } else {
-                            TrayAction::PauseHistory
-                        })
-                    }),
-                    ..Default::default()
-                }
-                .into(),
-            );
-        }
-        if self.meeting.enabled {
-            menu.push(
-                StandardItem {
-                    label: "Meetings...".into(),
-                    activate: Box::new(|this: &mut Self| (this.actions)(TrayAction::OpenMeetings)),
-                    ..Default::default()
-                }
-                .into(),
-            );
-        }
-        menu.extend([
-            self.language_menu(),
-            MenuItem::Separator,
             StandardItem {
                 label: if self.state == TrayState::Recording {
                     "Stop Recording"
@@ -863,20 +919,22 @@ impl Tray for VoxtypeTray {
                 ..Default::default()
             }
             .into(),
-            StandardItem {
-                label: "Cancel".into(),
-                enabled: matches!(self.state, TrayState::Recording | TrayState::Transcribing),
-                activate: Box::new(|this: &mut Self| {
-                    if matches!(this.state, TrayState::Recording | TrayState::Transcribing) {
-                        (this.actions)(TrayAction::Cancel);
-                    }
-                }),
-                ..Default::default()
-            }
-            .into(),
-            MenuItem::Separator,
-        ]);
-        menu.extend(self.meeting_items());
+        );
+        if matches!(self.state, TrayState::Recording | TrayState::Transcribing) {
+            menu.push(
+                StandardItem {
+                    label: "Cancel".into(),
+                    enabled: true,
+                    activate: Box::new(|this: &mut Self| {
+                        if matches!(this.state, TrayState::Recording | TrayState::Transcribing) {
+                            (this.actions)(TrayAction::Cancel);
+                        }
+                    }),
+                    ..Default::default()
+                }
+                .into(),
+            );
+        }
         menu.push(MenuItem::Separator);
         menu.push(
             StandardItem {
@@ -1948,7 +2006,7 @@ async fn run_cleanup() {
     }
     let result = async {
         Command::new(std::env::current_exe()?)
-            .args(["setup", "migrate", "--cleanup"])
+            .args(["setup", "migrate", "--cleanup", "--yes"])
             .stdin(std::process::Stdio::null())
             .status()
             .await
@@ -3198,9 +3256,30 @@ mod tests {
         }
     }
 
-    /// The meeting entries as `(label, enabled)`.
+    /// Every standard menu item, including items inside submenus, for tests
+    /// that inspect or activate actions regardless of submenu nesting.
+    fn all_standard_items(tray: &VoxtypeTray) -> Vec<ksni::menu::StandardItem<VoxtypeTray>> {
+        let mut out = Vec::new();
+        for item in tray.menu() {
+            match item {
+                ksni::MenuItem::Standard(i) => out.push(i),
+                ksni::MenuItem::SubMenu(s) => {
+                    for child in s.submenu {
+                        if let ksni::MenuItem::Standard(i) = child {
+                            out.push(i);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        out
+    }
+
+    /// The meeting entries as `(label, enabled)` across top-level and the
+    /// compact `Meetings` submenu.
     fn meeting_entries(tray: &VoxtypeTray) -> Vec<(String, bool)> {
-        standard_items(tray)
+        all_standard_items(tray)
             .into_iter()
             .filter(|i| {
                 i.label.contains("Meeting")
@@ -3212,7 +3291,7 @@ mod tests {
     }
 
     fn click(tray: &mut VoxtypeTray, label: &str) {
-        let item = standard_items(tray)
+        let item = all_standard_items(tray)
             .into_iter()
             .find(|i| i.label == label)
             .unwrap_or_else(|| panic!("no menu item {label}"));
@@ -3260,15 +3339,27 @@ mod tests {
     }
 
     #[test]
-    fn meeting_entries_sit_after_the_dictation_entries() {
-        let tray = meeting_tray(
+    fn meeting_entries_sit_compactly_under_meetings_when_idle_and_top_level_when_active() {
+        let idle = meeting_tray(
             TrayState::Idle,
             on(MeetingTrayState::Idle),
             Arc::new(Mutex::new(Vec::new())),
         );
-        let labels: Vec<String> = standard_items(&tray).into_iter().map(|i| i.label).collect();
-        let pos = |l: &str| labels.iter().position(|x| x == l).unwrap();
-        assert_eq!(pos("Start Meeting"), pos("Cancel") + 1);
+        assert!(
+            submenus(&idle).iter().any(|s| s.label == "Meetings"),
+            "idle meeting controls live in one compact Meetings submenu"
+        );
+        let active = meeting_tray(
+            TrayState::Idle,
+            on(MeetingTrayState::Recording),
+            Arc::new(Mutex::new(Vec::new())),
+        );
+        let labels: Vec<String> = standard_items(&active)
+            .into_iter()
+            .map(|i| i.label)
+            .collect();
+        assert!(labels.iter().any(|l| l == "Stop Meeting"));
+        assert!(labels.iter().any(|l| l == "Pause Meeting"));
     }
 
     #[test]
@@ -3398,14 +3489,12 @@ mod tests {
         let log = Arc::new(Mutex::new(Vec::new()));
         for state in [MeetingTrayState::Idle, MeetingTrayState::Recording] {
             let mut tray = meeting_tray(TrayState::Idle, on(state), log.clone());
-            let labels: Vec<String> = standard_items(&tray).into_iter().map(|i| i.label).collect();
-            let pos = |l: &str| labels.iter().position(|x| x == l);
-            assert_eq!(
-                pos("Meetings..."),
-                pos("Enable History").map(|p| p + 1),
-                "{labels:?}"
+            assert!(
+                all_standard_items(&tray)
+                    .iter()
+                    .any(|i| i.label == "Meetings..."),
+                "Meetings... must be reachable in {state:?}"
             );
-            assert_eq!(pos("Enable History"), pos("Settings...").map(|p| p + 1));
             click(&mut tray, "Meetings...");
         }
         assert_eq!(
@@ -3415,7 +3504,7 @@ mod tests {
         for menu in [off(true, false), off(false, false), off(false, true)] {
             let tray = meeting_tray(TrayState::Idle, menu, log.clone());
             assert!(
-                standard_items(&tray)
+                all_standard_items(&tray)
                     .iter()
                     .all(|i| i.label != "Meetings..."),
                 "no Meetings... while meeting mode is off"
@@ -3767,13 +3856,7 @@ mod tests {
             "no Start Meeting while the offer shows"
         );
         let labels: Vec<_> = standard_items(&tray).into_iter().map(|i| i.label).collect();
-        assert_eq!(
-            labels
-                .iter()
-                .position(|l| l == "Turn on meetings...")
-                .unwrap(),
-            labels.iter().position(|l| l == "Cancel").unwrap() + 1
-        );
+        assert!(labels.iter().any(|l| l == "Turn on meetings..."));
         click(&mut tray, "Turn on meetings...");
         assert_eq!(*log.lock().unwrap(), vec![TrayAction::EnableMeetings]);
     }
@@ -3858,10 +3941,14 @@ mod tests {
         assert!(!standard_items(&tray)
             .iter()
             .any(|i| i.label == "Enable History"));
-        click(&mut tray, "History");
+        assert!(submenus(&tray).iter().any(|s| s.label == "History"));
+        click(&mut tray, "Open History...");
         click(&mut tray, "Copy last transcript");
         click(&mut tray, "Pause History");
         tray.history.paused = true;
+        assert!(submenus(&tray)
+            .iter()
+            .any(|s| s.label == "History (paused)"));
         click(&mut tray, "Resume History (paused)");
         assert_eq!(
             *log.lock().unwrap(),
@@ -3993,13 +4080,58 @@ mod tests {
                 .unwrap_or_else(|| panic!("missing menu item {expected_label:?}"));
             check_png(expected_label, &item.icon_data);
         }
-        for expected_label in ["Model update available...", "Remove old model files"] {
-            let sub = subs
-                .iter()
-                .find(|s| s.label == expected_label)
-                .unwrap_or_else(|| panic!("missing submenu {expected_label:?}"));
-            check_png(expected_label, &sub.icon_data);
-        }
+        let guidance_sub = subs
+            .iter()
+            .find(|s| s.label == "Model update available...")
+            .expect("missing guidance submenu");
+        check_png("Model update available...", &guidance_sub.icon_data);
+        let cleanup_item = submenu_standard_items(guidance_sub)
+            .into_iter()
+            .find(|i| i.label == "Remove old model files")
+            .expect("cleanup should fold into the single guidance submenu");
+        check_png("Remove old model files", &cleanup_item.icon_data);
+    }
+
+    #[test]
+    fn tray_menu_stays_compact_even_with_all_features_and_alerts_active() {
+        let mut tray = tray_with(
+            UpgradeMenu {
+                offers: vec!["parakeet-ultra-Q8_0.gguf".into()],
+                cleanup: true,
+            },
+            Arc::default(),
+        );
+        tray.history.enabled = true;
+        tray.meeting.enabled = true;
+        tray.dictation = Some(crate::status_json::DictationStatus {
+            source: "local".into(),
+            engine: "parakeet".into(),
+            model: "parakeet-ultra-Q8_0.gguf".into(),
+            local_engine: Some("parakeet".into()),
+            cloud_engine: None,
+            local: Some(crate::status_json::SideStatus {
+                label: "Parakeet".into(),
+                ready: true,
+                problem: None,
+            }),
+            cloud: None,
+            fell_back: false,
+            live: true,
+            ready: true,
+            problem: None,
+            needs_choice: false,
+        });
+
+        let top_level = tray.menu();
+        assert!(
+            top_level.len() <= 11,
+            "idle tray menu must stay compact (<=11 items) so Quit/Meetings are never truncated in 420px popups; got {}",
+            top_level.len()
+        );
+        // Cancel is hidden while idle and shown only while recording/transcribing.
+        assert!(!standard_items(&tray).iter().any(|i| i.label == "Cancel"));
+        tray.state = TrayState::Recording;
+        assert!(standard_items(&tray).iter().any(|i| i.label == "Cancel"));
     }
 
     // ── consolidated low-nag tray guidance ────────────────────────────────────
