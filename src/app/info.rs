@@ -73,6 +73,10 @@ fn run_accel(json: bool, config: &Config) -> anyhow::Result<()> {
             println!("  {}", line);
         }
     }
+    let hex = setup::npu::probe_hexagon_npu();
+    if hex.detected {
+        setup::npu::print_hexagon_status(&hex);
+    }
     Ok(())
 }
 
@@ -627,6 +631,10 @@ fn print_variants_text(inv: &setup::binary::Inventory, config: &Config) {
         "  GPU:           NVIDIA={}, AMD={}, Intel={}",
         inv.gpus.nvidia, inv.gpus.amd, inv.gpus.intel
     );
+    let hex = setup::npu::probe_hexagon_npu();
+    if hex.detected {
+        println!("  Hexagon NPU:   {}", hex.summary_line());
+    }
 
     println!();
     println!("Recommended for this hardware");

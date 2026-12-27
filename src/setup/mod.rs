@@ -1128,6 +1128,13 @@ pub async fn run_setup(
 
     let models_dir = Config::models_dir();
 
+    if !quiet {
+        let hex = npu::probe_hexagon_npu();
+        if hex.detected {
+            npu::print_hexagon_status(&hex);
+        }
+    }
+
     // Set when the run ends with a model on disk that can't be loaded, so the
     // summary doesn't report success over it.
     let mut left_damaged = false;
