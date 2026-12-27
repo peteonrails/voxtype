@@ -76,6 +76,22 @@ pub enum InfoAction {
         json: bool,
     },
 
+    /// Recommend the best local model for a language on this machine's hardware
+    ///
+    /// Probes usable accelerators (Vulkan GPUs, Apple Metal, Intel/Hexagon NPUs,
+    /// CPU SIMD) and selects an evidence-backed primary model and working
+    /// fallback from the Voxtype 2.0 model matrix.
+    Recommend {
+        /// Target language code (e.g. en, fr, de, ru, zh, ja, auto).
+        /// Defaults to the configured dictation language or `auto`.
+        #[arg(long, value_name = "CODE")]
+        language: Option<String>,
+
+        /// Emit machine-readable JSON instead of human-readable text
+        #[arg(long)]
+        json: bool,
+    },
+
     /// List installed OSD styles (Quickshell frontend)
     ///
     /// The values `voxtype config set osd.style` accepts: the built-in

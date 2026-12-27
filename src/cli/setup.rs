@@ -331,6 +331,11 @@ pub enum SetupAction {
         voxtype setup first-run --download\n  \
         voxtype setup first-run --download --progress-format json")]
     FirstRun {
+        /// Target language code for language-first model recommendation
+        /// (e.g. en, fr, de, ru, zh, ja, auto)
+        #[arg(long, value_name = "CODE")]
+        language: Option<String>,
+
         /// Print the state as JSON: needs_choice, local_model_ready,
         /// cloud_configured, recommended {engine, model, download_bytes, reason}
         #[arg(long, conflicts_with = "download")]

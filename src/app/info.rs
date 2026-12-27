@@ -34,9 +34,85 @@ pub(crate) fn run_info_command(action: InfoAction, config: &Config) -> anyhow::R
         } => run_models(json, engine.as_deref(), verify)?,
         InfoAction::Accel { json } => run_accel(json, config)?,
         InfoAction::Engines { json } => run_engines(json, config)?,
+        InfoAction::Recommend { language, json } => {
+            run_recommend(language.as_deref(), json, config)?
+        }
         InfoAction::Styles { json } => run_styles(json, config)?,
         InfoAction::Presets { json } => run_presets(json, config)?,
     }
+    Ok(())
+}
+
+fn run_recommend(language: Option<&str>, json: bool, config: &Config) -> anyhow::Result<()> {
+    let effective_lang = language.or_else(|| config.text.declared_language());
+    let probe = voxtype::recommend::HardwareProbe::detect();
+    let rec = voxtype::recommend::recommend_for_language_and_hardware(effective_lang, &probe);
+    let plan = voxtype::recommend::plan_language_selection(
+        config,
+        &rec.requested_language,
+        &probe,
+        &Config::models_dir(),
+    );
+
+    if json {
+        let doc = serde_json::json!({
+            "recommendation": rec,
+            "plan": {
+                "existing_engine": plan.existing_engine,
+                "existing_model": plan.existing_model,
+                "existing_config_ready": plan.existing_config_ready,
+                "existing_config_compatible": plan.existing_config_compatible,
+                "requires_download": plan.requires_download,
+                "consent_required": plan.consent_required,
+                "applies_between_utterances": plan.applies_between_utterances,
+            },
+            "languages": voxtype::recommend::advertised_languages(),
+        });
+        println!("{}", serde_json::to_string_pretty(&doc)?);
+        return Ok(());
+    }
+
+    println!("Language & Hardware Recommendation");
+    println!("  Language:  {}", rec.requested_language);
+    println!("  Hardware:  {}", rec.device_tier.label());
+    println!();
+    println!("Primary recommendation:");
+    println!(
+        "  Model:     {} ({})",
+        rec.primary.display_name, rec.primary.model
+    );
+    println!("  Engine:    {}", rec.primary.engine);
+    println!(
+        "  Backend:   {} on {}",
+        rec.primary.backend, rec.primary.device
+    );
+    println!(
+        "  Download:  {:.0} MB",
+        rec.primary.download_bytes as f64 / 1e6
+    );
+    println!("  Why:       {}", rec.primary.reason);
+    println!();
+    println!("Working fallback:");
+    println!(
+        "  Model:     {} ({})",
+        rec.fallback.display_name, rec.fallback.model
+    );
+    println!(
+        "  Backend:   {} on {}",
+        rec.fallback.backend, rec.fallback.device
+    );
+    if !rec.unavailable_accelerators.is_empty() {
+        println!();
+        println!("Unavailable acceleration:");
+        for reason in &rec.unavailable_accelerators {
+            println!("  - {}", reason);
+        }
+    }
+    println!();
+    println!(
+        "Download with: voxtype setup first-run --language {} --download",
+        rec.requested_language
+    );
     Ok(())
 }
 

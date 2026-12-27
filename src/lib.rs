@@ -103,6 +103,7 @@ pub mod notification;
 pub mod osd;
 pub mod output;
 pub mod process_identity;
+pub mod recommend;
 pub mod settings_view;
 pub mod setup;
 pub mod state;

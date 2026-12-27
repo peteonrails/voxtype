@@ -426,6 +426,7 @@ pub(crate) async fn dispatch(
                     }
                 }
                 Some(SetupAction::FirstRun {
+                    language,
                     json,
                     download,
                     progress_format: first_run_progress,
@@ -439,6 +440,7 @@ pub(crate) async fn dispatch(
                     super::first_run::run(
                         &config,
                         cli.config.clone(),
+                        language.as_deref(),
                         json,
                         download,
                         json_progress,

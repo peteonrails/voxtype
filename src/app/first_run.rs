@@ -11,11 +11,12 @@ use voxtype::setup;
 pub(crate) async fn run(
     config: &Config,
     cli_config: Option<PathBuf>,
+    language: Option<&str>,
     json: bool,
     download: bool,
     json_progress: bool,
 ) -> anyhow::Result<()> {
-    let status = first_run::status(config);
+    let status = first_run::status_for_language(config, language);
     if json {
         println!("{}", serde_json::to_string_pretty(&status)?);
         return Ok(());
