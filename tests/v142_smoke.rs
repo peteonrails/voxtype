@@ -111,11 +111,10 @@ fn setup_model_list_groups_models_across_engines() {
     let mut whisper = b"lmgg".to_vec();
     whisper.extend_from_slice(&[0u8; 60]);
     fs::write(models_dir.join("ggml-base.en.bin"), whisper).unwrap();
-    // SenseVoice ONNX model fixture
-    let sv_dir = models_dir.join("sensevoice-small");
-    fs::create_dir_all(&sv_dir).unwrap();
-    fs::write(sv_dir.join("model.int8.onnx"), b"onnx").unwrap();
-    fs::write(sv_dir.join("tokens.txt"), b"token").unwrap();
+    // Parakeet GGUF model fixture (valid GGUF header + catalog size)
+    let mut parakeet = fs::File::create(models_dir.join("parakeet-ultra-Q8_0.gguf")).unwrap();
+    parakeet.set_len(740_363_168).unwrap();
+    parakeet.write_all(b"GGUF").unwrap();
 
     let out = Command::new(voxtype_bin())
         .args(["setup", "model", "--list"])
@@ -135,12 +134,12 @@ fn setup_model_list_groups_models_across_engines() {
     );
     assert!(stdout.contains("base.en"), "missing base.en:\n{stdout}");
     assert!(
-        stdout.contains("SenseVoice:"),
-        "missing SenseVoice heading:\n{stdout}"
+        stdout.contains("Parakeet:"),
+        "missing Parakeet heading:\n{stdout}"
     );
     assert!(
-        stdout.contains("sensevoice-small"),
-        "missing sensevoice-small model:\n{stdout}"
+        stdout.contains("parakeet-ultra-Q8_0.gguf"),
+        "missing parakeet-ultra-Q8_0.gguf model:\n{stdout}"
     );
 }
 
