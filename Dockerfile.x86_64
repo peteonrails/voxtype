@@ -6,7 +6,7 @@
 # baseline so the same binary runs on 2008+ x86_64 CPUs up through Zen 5.
 FROM ubuntu:22.04
 
-ARG VERSION=2.0.0-rc.2
+ARG VERSION=2.0.0-rc.3
 ARG DEBIAN_FRONTEND=noninteractive
 ENV VERSION=${VERSION}
 
