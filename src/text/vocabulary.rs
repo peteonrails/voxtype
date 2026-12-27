@@ -7,6 +7,8 @@ use serde_json::Value;
 use std::collections::HashSet;
 use std::fs;
 use std::io;
+use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 /// Prepared profile vocabulary. Empty or invalid entries are ignored.
 pub struct Vocabulary {
@@ -27,27 +29,7 @@ impl Vocabulary {
     pub fn load(config: &VocabularyConfig) -> Result<Self, VocabularyLoadError> {
         let mut terms = config.terms.clone();
         if let Some(path) = &config.terms_file {
-            let contents =
-                fs::read_to_string(path).map_err(|source| VocabularyLoadError::Read {
-                    path: path.display().to_string(),
-                    source,
-                })?;
-            let parsed: Value =
-                serde_json::from_str(&contents).map_err(|source| VocabularyLoadError::Json {
-                    path: path.display().to_string(),
-                    source,
-                })?;
-            let values = parsed
-                .as_array()
-                .ok_or_else(|| VocabularyLoadError::Shape {
-                    path: path.display().to_string(),
-                })?;
-            for value in values {
-                let term = value.as_str().ok_or_else(|| VocabularyLoadError::Shape {
-                    path: path.display().to_string(),
-                })?;
-                terms.push(term.to_string());
-            }
+            terms.extend(read_terms_file(path)?);
         }
         Ok(Self::from_terms(terms))
     }
@@ -207,6 +189,162 @@ fn phonetic_encoder() -> DoubleMetaphone {
     DoubleMetaphone::new(None)
 }
 
+fn read_terms_file(path: &Path) -> Result<Vec<String>, VocabularyLoadError> {
+    let contents = fs::read_to_string(path).map_err(|source| VocabularyLoadError::Read {
+        path: path.display().to_string(),
+        source,
+    })?;
+    let parsed: Value =
+        serde_json::from_str(&contents).map_err(|source| VocabularyLoadError::Json {
+            path: path.display().to_string(),
+            source,
+        })?;
+    let values = parsed
+        .as_array()
+        .ok_or_else(|| VocabularyLoadError::Shape {
+            path: path.display().to_string(),
+        })?;
+    let mut terms = Vec::with_capacity(values.len());
+    for value in values {
+        let term = value.as_str().ok_or_else(|| VocabularyLoadError::Shape {
+            path: path.display().to_string(),
+        })?;
+        terms.push(term.to_string());
+    }
+    Ok(terms)
+}
+
+fn build_vocabulary(
+    inline_terms: &[String],
+    file_terms: Option<Vec<String>>,
+) -> Option<Vocabulary> {
+    let mut terms = inline_terms.to_vec();
+    if let Some(extra) = file_terms {
+        terms.extend(extra);
+    }
+    if terms.is_empty() {
+        return None;
+    }
+    let vocabulary = Vocabulary::from_terms(terms);
+    (!vocabulary.terms.is_empty()).then_some(vocabulary)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct FileStamp {
+    modified: Option<SystemTime>,
+    len: u64,
+}
+
+impl FileStamp {
+    fn from_metadata(meta: &fs::Metadata) -> Self {
+        Self {
+            modified: meta.modified().ok(),
+            len: meta.len(),
+        }
+    }
+}
+
+/// Profile vocabulary that reloads its `terms_file` when the file changes on
+/// disk (#1194). Checking an unchanged file costs a single `stat`; a missing
+/// file disables only file terms until it returns, and a parse failure keeps
+/// the previous terms intact.
+pub struct ReloadingVocabulary {
+    inline_terms: Vec<String>,
+    terms_file: Option<PathBuf>,
+    vocabulary: Option<Vocabulary>,
+    last_stamp: Option<FileStamp>,
+}
+
+impl ReloadingVocabulary {
+    /// Load a profile's vocabulary at startup, returning any initial error
+    /// loading `terms_file` while keeping inline terms active.
+    pub fn load(config: &VocabularyConfig) -> (Self, Option<VocabularyLoadError>) {
+        let Some(path) = &config.terms_file else {
+            return (
+                Self {
+                    inline_terms: config.terms.clone(),
+                    terms_file: None,
+                    vocabulary: build_vocabulary(&config.terms, None),
+                    last_stamp: None,
+                },
+                None,
+            );
+        };
+
+        let (vocabulary, last_stamp, error) = match fs::metadata(path) {
+            Ok(meta) => {
+                let stamp = FileStamp::from_metadata(&meta);
+                match read_terms_file(path) {
+                    Ok(file_terms) => (
+                        build_vocabulary(&config.terms, Some(file_terms)),
+                        Some(stamp),
+                        None,
+                    ),
+                    Err(err) => (build_vocabulary(&config.terms, None), None, Some(err)),
+                }
+            }
+            Err(source) => (
+                build_vocabulary(&config.terms, None),
+                None,
+                Some(VocabularyLoadError::Read {
+                    path: path.display().to_string(),
+                    source,
+                }),
+            ),
+        };
+
+        (
+            Self {
+                inline_terms: config.terms.clone(),
+                terms_file: Some(path.clone()),
+                vocabulary,
+                last_stamp,
+            },
+            error,
+        )
+    }
+
+    /// `stat` the profile's `terms_file` and reload it if its mtime or size
+    /// changed. Returns `Ok(true)` when the active vocabulary changed,
+    /// `Ok(false)` when unchanged, or `Err` on a read/parse failure (keeping
+    /// the previous vocabulary unchanged).
+    pub fn refresh(&mut self) -> Result<bool, VocabularyLoadError> {
+        let Some(path) = &self.terms_file else {
+            return Ok(false);
+        };
+
+        match fs::metadata(path) {
+            Err(source) if source.kind() == io::ErrorKind::NotFound => {
+                if self.last_stamp.take().is_some() {
+                    self.vocabulary = build_vocabulary(&self.inline_terms, None);
+                    Ok(true)
+                } else {
+                    Ok(false)
+                }
+            }
+            Err(source) => Err(VocabularyLoadError::Read {
+                path: path.display().to_string(),
+                source,
+            }),
+            Ok(meta) => {
+                let stamp = FileStamp::from_metadata(&meta);
+                if self.last_stamp == Some(stamp) {
+                    return Ok(false);
+                }
+                let file_terms = read_terms_file(path)?;
+                self.vocabulary = build_vocabulary(&self.inline_terms, Some(file_terms));
+                self.last_stamp = Some(stamp);
+                Ok(true)
+            }
+        }
+    }
+
+    /// The currently active vocabulary matcher, if any terms are loaded.
+    pub fn vocabulary(&self) -> Option<&Vocabulary> {
+        self.vocabulary.as_ref()
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum VocabularyLoadError {
     #[error("cannot read vocabulary file '{path}': {source}")]
@@ -306,5 +444,115 @@ mod tests {
             vocabulary.correct("Vox tipe uses pipe wire and tail scale"),
             "Voxtype uses PipeWire and Tailscale"
         );
+    }
+
+    fn set_mtime_offset_secs(path: &std::path::Path, secs: u64) {
+        let target = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000 + secs);
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_modified(target)
+            .unwrap();
+    }
+
+    fn active_terms(reloading: &super::ReloadingVocabulary) -> Vec<String> {
+        reloading
+            .vocabulary()
+            .map(|v| v.terms().map(str::to_string).collect())
+            .unwrap_or_default()
+    }
+
+    #[test]
+    fn reloading_vocabulary_reloads_on_mtime_change_and_skips_when_unchanged() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("terms.json");
+        std::fs::write(&path, r#"["PipeWire"]"#).unwrap();
+        set_mtime_offset_secs(&path, 10);
+
+        let (mut vocab, err) = super::ReloadingVocabulary::load(&VocabularyConfig {
+            terms: vec!["Voxtype".to_string()],
+            terms_file: Some(path.clone()),
+        });
+        assert!(err.is_none());
+        assert_eq!(active_terms(&vocab), vec!["Voxtype", "PipeWire"]);
+
+        // Same mtime and size: no reload.
+        assert!(!vocab.refresh().unwrap());
+        assert_eq!(active_terms(&vocab), vec!["Voxtype", "PipeWire"]);
+
+        // Same length, different mtime: reloads.
+        std::fs::write(&path, r#"["Hyprland"]"#).unwrap();
+        set_mtime_offset_secs(&path, 20);
+        assert!(vocab.refresh().unwrap());
+        assert_eq!(active_terms(&vocab), vec!["Voxtype", "Hyprland"]);
+        assert!(!vocab.refresh().unwrap());
+    }
+
+    #[test]
+    fn reloading_vocabulary_missing_file_disables_file_terms_until_it_returns() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("dynamic.json");
+
+        // Missing at startup: reports error, keeps inline terms active.
+        let (mut vocab, err) = super::ReloadingVocabulary::load(&VocabularyConfig {
+            terms: vec!["Voxtype".to_string()],
+            terms_file: Some(path.clone()),
+        });
+        assert!(err.is_some());
+        assert_eq!(active_terms(&vocab), vec!["Voxtype"]);
+        assert!(!vocab.refresh().unwrap());
+
+        // File appears later: loads file terms alongside inline terms.
+        std::fs::write(&path, r#"["PipeWire"]"#).unwrap();
+        set_mtime_offset_secs(&path, 10);
+        assert!(vocab.refresh().unwrap());
+        assert_eq!(active_terms(&vocab), vec!["Voxtype", "PipeWire"]);
+
+        // File removed: drops file terms while preserving inline terms.
+        std::fs::remove_file(&path).unwrap();
+        assert!(vocab.refresh().unwrap());
+        assert_eq!(active_terms(&vocab), vec!["Voxtype"]);
+        // Repeated checks while still missing are a no-op.
+        assert!(!vocab.refresh().unwrap());
+
+        // File returns with updated terms.
+        std::fs::write(&path, r#"["Tailscale"]"#).unwrap();
+        set_mtime_offset_secs(&path, 20);
+        assert!(vocab.refresh().unwrap());
+        assert_eq!(active_terms(&vocab), vec!["Voxtype", "Tailscale"]);
+    }
+
+    #[test]
+    fn reloading_vocabulary_invalid_json_keeps_previous_terms() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("terms.json");
+        std::fs::write(&path, r#"["PipeWire"]"#).unwrap();
+        set_mtime_offset_secs(&path, 10);
+
+        let (mut vocab, err) = super::ReloadingVocabulary::load(&VocabularyConfig {
+            terms: vec!["Voxtype".to_string()],
+            terms_file: Some(path.clone()),
+        });
+        assert!(err.is_none());
+        assert_eq!(active_terms(&vocab), vec!["Voxtype", "PipeWire"]);
+
+        // Malformed JSON returns Err and preserves previous terms.
+        std::fs::write(&path, r#"["unterminated"#).unwrap();
+        set_mtime_offset_secs(&path, 20);
+        assert!(vocab.refresh().is_err());
+        assert_eq!(active_terms(&vocab), vec!["Voxtype", "PipeWire"]);
+
+        // Wrong JSON shape also returns Err and preserves previous terms.
+        std::fs::write(&path, r#"{"terms": ["Hyprland"]}"#).unwrap();
+        set_mtime_offset_secs(&path, 30);
+        assert!(vocab.refresh().is_err());
+        assert_eq!(active_terms(&vocab), vec!["Voxtype", "PipeWire"]);
+
+        // Once fixed, the next refresh picks up the new terms.
+        std::fs::write(&path, r#"["Hyprland"]"#).unwrap();
+        set_mtime_offset_secs(&path, 40);
+        assert!(vocab.refresh().unwrap());
+        assert_eq!(active_terms(&vocab), vec!["Voxtype", "Hyprland"]);
     }
 }

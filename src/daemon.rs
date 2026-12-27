@@ -24,7 +24,7 @@ use crate::output::post_process::PostProcessor;
 use crate::output::streaming::StreamingSession;
 use crate::output::TextOutput;
 use crate::state::{ChunkResult, State};
-use crate::text::vocabulary::Vocabulary;
+use crate::text::vocabulary::{ReloadingVocabulary, Vocabulary};
 use crate::text::TextProcessor;
 use crate::transcribe::{StreamHandle, StreamingEvent, Transcriber};
 use crate::window;
@@ -1470,8 +1470,9 @@ pub struct Daemon {
     /// that is not known to be English, so English-only cleanup is skipped
     /// for it. See `override_text_is_english`.
     session_text_is_english: bool,
-    /// Vocabulary matchers prepared once at startup, keyed by profile name.
-    profile_vocabularies: HashMap<String, Vocabulary>,
+    /// Vocabulary matchers keyed by profile name, reloading `terms_file` on
+    /// mtime change at recording start (#1194).
+    profile_vocabularies: HashMap<String, ReloadingVocabulary>,
     /// The `--profile` of the current recording, kept from its override
     /// file for every stage of the dictation. See `recording_profile`.
     recording_profile: Option<String>,
@@ -1800,15 +1801,13 @@ impl Daemon {
             .filter(|(_, profile)| {
                 !profile.vocabulary.terms.is_empty() || profile.vocabulary.terms_file.is_some()
             })
-            .filter_map(
-                |(name, profile)| match Vocabulary::load(&profile.vocabulary) {
-                    Ok(vocabulary) => Some((name.clone(), vocabulary)),
-                    Err(error) => {
-                        tracing::warn!(profile = %name, %error, "Profile vocabulary disabled");
-                        None
-                    }
-                },
-            )
+            .map(|(name, profile)| {
+                let (vocabulary, error) = ReloadingVocabulary::load(&profile.vocabulary);
+                if let Some(error) = error {
+                    tracing::warn!(profile = %name, %error, "Profile vocabulary disabled");
+                }
+                (name.clone(), vocabulary)
+            })
             .collect();
         if config.text.spoken_punctuation {
             tracing::info!("Spoken punctuation enabled");
@@ -3166,8 +3165,8 @@ impl Daemon {
                         let typed = if s.processes_partials() {
                             let profile = self.recording_profile();
                             let vocabulary = profile
-                                .as_ref()
-                                .and_then(|name| self.profile_vocabularies.get(name));
+                                .as_deref()
+                                .and_then(|name| self.profile_vocabulary(name));
                             let pre = self.config.output.pre_output_command.as_deref();
                             let post = self.config.output.post_output_command.as_deref();
                             s.type_processed_delta(
@@ -3227,8 +3226,8 @@ impl Daemon {
                     } else if let Some(chain) = streaming_chain.as_ref() {
                         let profile = self.recording_profile();
                         let vocabulary = profile
-                            .as_ref()
-                            .and_then(|name| self.profile_vocabularies.get(name));
+                            .as_deref()
+                            .and_then(|name| self.profile_vocabulary(name));
                         let pre = self.config.output.pre_output_command.as_deref();
                         let post = self.config.output.post_output_command.as_deref();
                         let committed = if s.processes_partials() {
@@ -3280,8 +3279,8 @@ impl Daemon {
                     } else if let Some(chain) = streaming_chain.as_ref() {
                         let profile = self.recording_profile();
                         let vocabulary = profile
-                            .as_ref()
-                            .and_then(|name| self.profile_vocabularies.get(name));
+                            .as_deref()
+                            .and_then(|name| self.profile_vocabulary(name));
                         if let Err(e) = s
                             .replace_and_commit(
                                 chain,
@@ -3540,8 +3539,8 @@ impl Daemon {
                     }
                     let profile = self.recording_profile();
                     let vocabulary = profile
-                        .as_ref()
-                        .and_then(|name| self.profile_vocabularies.get(name));
+                        .as_deref()
+                        .and_then(|name| self.profile_vocabulary(name));
                     let output = &self.config.output;
                     let wait_for_modifier_release = disowned && output.wait_for_modifier_release;
                     let modifier_release_timeout = if disowned {
@@ -3623,8 +3622,8 @@ impl Daemon {
             {
                 let profile = self.recording_profile();
                 let vocabulary = profile
-                    .as_ref()
-                    .and_then(|name| self.profile_vocabularies.get(name));
+                    .as_deref()
+                    .and_then(|name| self.profile_vocabulary(name));
                 let output = &self.config.output;
                 if let Err(e) = session
                     .deliver_held(
@@ -3671,8 +3670,8 @@ impl Daemon {
             // text, same as the batch path does before writing (#669).
             let profile = self.recording_profile();
             let vocabulary = profile
-                .as_ref()
-                .and_then(|name| self.profile_vocabularies.get(name));
+                .as_deref()
+                .and_then(|name| self.profile_vocabulary(name));
             let raw_text = held;
             let final_text = self
                 .text_processor
@@ -4411,6 +4410,7 @@ impl Daemon {
     /// it, so a profile named only at stop still applies.
     fn recording_profile(&mut self) -> Option<String> {
         if let Some(name) = read_profile_override() {
+            self.refresh_profile_vocabulary(&name);
             self.recording_profile = Some(name);
         }
         self.recording_profile.clone()
@@ -4435,10 +4435,36 @@ impl Daemon {
             .store(false, std::sync::atomic::Ordering::Relaxed);
     }
 
+    fn profile_vocabulary(&self, name: &str) -> Option<&Vocabulary> {
+        self.profile_vocabularies
+            .get(name)
+            .and_then(ReloadingVocabulary::vocabulary)
+    }
+
+    /// Reload the active profile's `terms_file` if it changed on disk (#1194).
+    fn refresh_profile_vocabulary(&mut self, name: &str) {
+        let Some(entry) = self.profile_vocabularies.get_mut(name) else {
+            return;
+        };
+        match entry.refresh() {
+            Ok(true) => {
+                tracing::info!(profile = %name, "Reloaded profile vocabulary terms_file");
+            }
+            Ok(false) => {}
+            Err(error) => {
+                tracing::warn!(
+                    profile = %name,
+                    %error,
+                    "Failed to reload profile vocabulary terms_file; keeping previous terms"
+                );
+            }
+        }
+    }
+
     fn active_profile_vocabulary_terms(&mut self) -> Vec<String> {
         self.recording_profile()
-            .as_ref()
-            .and_then(|name| self.profile_vocabularies.get(name))
+            .as_deref()
+            .and_then(|name| self.profile_vocabulary(name))
             .map(|vocabulary| vocabulary.terms().map(str::to_string).collect())
             .unwrap_or_default()
     }
@@ -4455,6 +4481,9 @@ impl Daemon {
             .store(suppress_feedback, std::sync::atomic::Ordering::Relaxed);
         // A new recording carries only the profile its own override names.
         self.recording_profile = read_profile_override();
+        if let Some(name) = self.recording_profile.clone() {
+            self.refresh_profile_vocabulary(&name);
+        }
         let vocabulary = self.active_profile_vocabulary_terms();
         self.recording_language = read_language_override()
             .and_then(|language| self.resolve_language_override(model_override, &language));
@@ -7652,8 +7681,8 @@ impl Daemon {
 
                     // Apply text processing (replacements, punctuation)
                     let vocabulary = profile_override
-                        .as_ref()
-                        .and_then(|name| self.profile_vocabularies.get(name));
+                        .as_deref()
+                        .and_then(|name| self.profile_vocabulary(name));
                     let processed_text = self.text_processor.process_recording(
                         &text,
                         vocabulary,
@@ -10954,6 +10983,139 @@ mod tests {
             );
         }
 
+        /// #1194: editing a profile's `terms_file` takes effect on the next
+        /// recording without restarting the daemon, while invalid JSON keeps
+        /// the previous terms and a missing file disables file terms until it
+        /// returns. Only the active profile is checked.
+        #[tokio::test]
+        async fn profile_terms_file_reloads_on_change_at_recording_start() {
+            if !in_scratch_runtime("profile_terms_file_reloads_on_change_at_recording_start") {
+                return;
+            }
+            let dir = TempDir::new().unwrap();
+            let target = dir.path().join("dictation.txt");
+            let terms_path = dir.path().join("code-terms.json");
+            let other_terms_path = dir.path().join("other-terms.json");
+            fs::write(&terms_path, r#"["PipeWire"]"#).unwrap();
+            fs::write(&other_terms_path, r#"["Waybar"]"#).unwrap();
+
+            let set_mtime = |path: &Path, secs: u64| {
+                let ts =
+                    std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000 + secs);
+                fs::OpenOptions::new()
+                    .write(true)
+                    .open(path)
+                    .unwrap()
+                    .set_modified(ts)
+                    .unwrap();
+            };
+            set_mtime(&terms_path, 10);
+            set_mtime(&other_terms_path, 10);
+
+            let mut cfg = config(&target);
+            cfg.output.post_process = None;
+            cfg.profiles.insert(
+                "code".to_string(),
+                Profile {
+                    vocabulary: VocabularyConfig {
+                        terms: vec!["Voxtype".to_string()],
+                        terms_file: Some(terms_path.clone()),
+                    },
+                    ..Profile::default()
+                },
+            );
+            cfg.profiles.insert(
+                "other".to_string(),
+                Profile {
+                    vocabulary: VocabularyConfig {
+                        terms: Vec::new(),
+                        terms_file: Some(other_terms_path.clone()),
+                    },
+                    ..Profile::default()
+                },
+            );
+
+            let mut daemon = Daemon::new(cfg, None);
+
+            // Take 1: initial file terms apply to biasing and post-hoc cleanup.
+            cli_names_profile("code");
+            daemon.prepare_for_recording(None);
+            assert_eq!(
+                prepare_transcriber(&mut daemon),
+                vec!["Voxtype", "PipeWire"]
+            );
+            deliver(&mut daemon, "Vox tipe uses pipe wire").await;
+            assert_eq!(
+                fs::read_to_string(&target).unwrap(),
+                "Voxtype uses PipeWire\n"
+            );
+
+            // Edit both files; take 2 runs `code` so only `code` reloads.
+            fs::write(&terms_path, r#"["Hyprland"]"#).unwrap();
+            set_mtime(&terms_path, 20);
+            fs::write(&other_terms_path, r#"["Tailscale"]"#).unwrap();
+            set_mtime(&other_terms_path, 20);
+
+            cli_names_profile("code");
+            daemon.prepare_for_recording(None);
+            assert_eq!(
+                prepare_transcriber(&mut daemon),
+                vec!["Voxtype", "Hyprland"]
+            );
+            let other_terms: Vec<String> = daemon
+                .profile_vocabulary("other")
+                .map(|v| v.terms().map(str::to_string).collect())
+                .unwrap_or_default();
+            assert_eq!(
+                other_terms,
+                vec!["Waybar"],
+                "unrelated profile terms_file must not be stat'd or reloaded"
+            );
+            deliver(&mut daemon, "Vox tipe runs hyper land").await;
+            assert_eq!(
+                fs::read_to_string(&target).unwrap(),
+                "Voxtype runs Hyprland\n"
+            );
+
+            // Invalid JSON keeps the previous terms.
+            fs::write(&terms_path, "{broken json").unwrap();
+            set_mtime(&terms_path, 30);
+            cli_names_profile("code");
+            daemon.prepare_for_recording(None);
+            assert_eq!(
+                prepare_transcriber(&mut daemon),
+                vec!["Voxtype", "Hyprland"]
+            );
+            deliver(&mut daemon, "hyper land stays").await;
+            assert_eq!(fs::read_to_string(&target).unwrap(), "Hyprland stays\n");
+
+            // Missing file disables file terms while keeping inline terms.
+            fs::remove_file(&terms_path).unwrap();
+            cli_names_profile("code");
+            daemon.prepare_for_recording(None);
+            assert_eq!(prepare_transcriber(&mut daemon), vec!["Voxtype"]);
+            deliver(&mut daemon, "Vox tipe and hyper land").await;
+            assert_eq!(
+                fs::read_to_string(&target).unwrap(),
+                "Voxtype and hyper land\n"
+            );
+
+            // File returns with new terms.
+            fs::write(&terms_path, r#"["Tailscale"]"#).unwrap();
+            set_mtime(&terms_path, 40);
+            cli_names_profile("code");
+            daemon.prepare_for_recording(None);
+            assert_eq!(
+                prepare_transcriber(&mut daemon),
+                vec!["Voxtype", "Tailscale"]
+            );
+            deliver(&mut daemon, "Vox tipe over tail scale").await;
+            assert_eq!(
+                fs::read_to_string(&target).unwrap(),
+                "Voxtype over Tailscale\n"
+            );
+        }
+
         #[tokio::test]
         async fn profile_output_mode_reaches_output() {
             if !in_scratch_runtime("profile_output_mode_reaches_output") {
@@ -11027,8 +11189,8 @@ mod tests {
             for segment in ["pipe wire starts", "pipe wire stops"] {
                 let profile = daemon.recording_profile();
                 let vocabulary = profile
-                    .as_ref()
-                    .and_then(|name| daemon.profile_vocabularies.get(name));
+                    .as_deref()
+                    .and_then(|name| daemon.profile_vocabulary(name));
                 session
                     .commit_segment(
                         &chain,
