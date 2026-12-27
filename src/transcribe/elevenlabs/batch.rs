@@ -281,7 +281,20 @@ fn map_batch_status(status: StatusCode, body: &str, api_key: &str) -> Transcribe
         }
     };
 
-    TranscribeError::InferenceFailed(message)
+    if matches!(
+        status,
+        StatusCode::BAD_REQUEST | StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN
+    ) {
+        TranscribeError::ConfigError(message)
+    } else if matches!(
+        status,
+        StatusCode::REQUEST_TIMEOUT | StatusCode::TOO_MANY_REQUESTS
+    ) || status.is_server_error()
+    {
+        TranscribeError::RemoteError(message)
+    } else {
+        TranscribeError::InferenceFailed(message)
+    }
 }
 
 #[cfg(test)]
@@ -625,34 +638,34 @@ mod tests {
             (
                 StatusCode::UNAUTHORIZED,
                 r#"{"detail":{"status":"invalid_api_key","message":"Invalid xi-api-key"}}"#,
-                "Transcription failed: ElevenLabs authentication failed: check ELEVENLABS_API_KEY or the file named by [elevenlabs] api_key_file",
+                "Configuration error: ElevenLabs authentication failed: check ELEVENLABS_API_KEY or the file named by [elevenlabs] api_key_file",
             ),
             (
                 // The body ElevenLabs returned on 2026-11-28 for a key scoped
                 // to text-to-speech.
                 StatusCode::UNAUTHORIZED,
                 r#"{"detail":{"type":"authentication_error","code":"unauthorized","message":"The API key you used is missing the permission speech_to_text to execute this operation.","status":"missing_permissions","request_id":"x"}}"#,
-                "Transcription failed: ElevenLabs API key is missing the speech_to_text permission: enable Speech to Text for this key in the ElevenLabs dashboard (API keys), or use a key that has it",
+                "Configuration error: ElevenLabs API key is missing the speech_to_text permission: enable Speech to Text for this key in the ElevenLabs dashboard (API keys), or use a key that has it",
             ),
             (
                 StatusCode::FORBIDDEN,
                 r#"{"detail":{"status":"unaccepted_terms","message":"Forbidden"}}"#,
-                "Transcription failed: ElevenLabs Scribe terms have not been accepted: accept them in the ElevenLabs dashboard",
+                "Configuration error: ElevenLabs Scribe terms have not been accepted: accept them in the ElevenLabs dashboard",
             ),
             (
                 StatusCode::FORBIDDEN,
                 r#"{"detail":{"status":"forbidden","message":"API key terminated"}}"#,
-                "Transcription failed: ElevenLabs authentication failed: check ELEVENLABS_API_KEY or the file named by [elevenlabs] api_key_file",
+                "Configuration error: ElevenLabs authentication failed: check ELEVENLABS_API_KEY or the file named by [elevenlabs] api_key_file",
             ),
             (
                 StatusCode::TOO_MANY_REQUESTS,
                 r#"{"detail":{"status":"rate_limited","message":"Too many requests"}}"#,
-                "Transcription failed: ElevenLabs rate limit exceeded: wait and try again",
+                "Remote server error: ElevenLabs rate limit exceeded: wait and try again",
             ),
             (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 r#"{"detail":{"status":"server_error","message":"temporary provider failure"}}"#,
-                "Transcription failed: ElevenLabs batch request failed (HTTP 500 Internal Server Error): temporary provider failure",
+                "Remote server error: ElevenLabs batch request failed (HTTP 500 Internal Server Error): temporary provider failure",
             ),
         ];
 

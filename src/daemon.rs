@@ -2268,7 +2268,7 @@ impl Daemon {
         self.override_cache = None;
         self.config = next;
         self.model_manager = (self.config.engine == crate::config::TranscriptionEngine::Whisper)
-            .then(|| ModelManager::new(&self.config.whisper, self.config_path.clone()));
+            .then(|| ModelManager::for_config(&self.config, self.config_path.clone()));
         self.text_processor = TextProcessor::new_for_config(
             &self.config.text,
             self.config.text_language(),
@@ -8993,7 +8993,7 @@ impl Daemon {
         drop(default_chain); // Not used; chain is created per-transcription
 
         // Initialize model manager for multi-model support (Whisper only)
-        let mut model_manager = ModelManager::new(&self.config.whisper, self.config_path.clone());
+        let mut model_manager = ModelManager::for_config(&self.config, self.config_path.clone());
 
         // A previous daemon's verdict on the model is not this one's.
         let _ = std::fs::remove_file(

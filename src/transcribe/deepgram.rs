@@ -754,10 +754,12 @@ fn map_request_error(error: ureq::Error) -> TranscribeError {
     match error {
         ureq::Error::Status(code, response) => {
             let detail = response.into_string().unwrap_or_default();
-            TranscribeError::RemoteError(status_message(
-                code,
-                (!detail.is_empty()).then(|| truncate_detail(&detail)),
-            ))
+            let message =
+                status_message(code, (!detail.is_empty()).then(|| truncate_detail(&detail)));
+            match code {
+                400 | 401 | 403 => TranscribeError::ConfigError(message),
+                _ => TranscribeError::RemoteError(message),
+            }
         }
         ureq::Error::Transport(error) => {
             TranscribeError::NetworkError(format!("Deepgram request failed: {}", error))

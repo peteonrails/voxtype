@@ -1086,6 +1086,12 @@ impl Config {
                 ),
             }
         }
+        if let Some(value) = env.var("VOXTYPE_LOCAL_FALLBACK") {
+            self.dictation.local_fallback = crate::config::load::parse_bool_env(&value);
+        }
+        if let Some(value) = env.var("VOXTYPE_FALLBACK_ON_EMPTY") {
+            self.dictation.fallback_on_empty = crate::config::load::parse_bool_env(&value);
+        }
     }
 
     /// Apply `VOXTYPE_ENGINE` and then `VOXTYPE_LANGUAGE`, which sets the

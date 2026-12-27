@@ -52,6 +52,16 @@ fn apply_dictation_flags(config: &mut config::Config, cli: &Cli) {
             config.set_dictation_source(source);
         }
     }
+    apply_bool_override(
+        &mut config.dictation.local_fallback,
+        cli.local_fallback,
+        cli.no_local_fallback,
+    );
+    apply_bool_override(
+        &mut config.dictation.fallback_on_empty,
+        cli.fallback_on_empty,
+        cli.no_fallback_on_empty,
+    );
 }
 
 /// Point `config` at the engine and model a `transcribe --model` names.

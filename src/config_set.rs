@@ -739,7 +739,12 @@ pub fn set_key(path: PathBuf, key: &str, raw: &str) -> Result<SetOutcome, Config
     }
 
     let found = lookup(key)?;
-    if found.spec().table == "dictation" {
+    if found.spec().table == "dictation"
+        && matches!(
+            found.spec().field,
+            "source" | "local_engine" | "cloud_engine"
+        )
+    {
         return set_dictation_key(path, found, raw);
     }
     let spec = found.spec();

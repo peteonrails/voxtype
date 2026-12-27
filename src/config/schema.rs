@@ -415,6 +415,24 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         "The engine Cloud dictates with: a cloud provider, or remote for an OpenAI-compatible server.",
     )
     .live(),
+    spec(
+        "dictation.local_fallback",
+        "dictation",
+        "local_fallback",
+        KeyType::Bool,
+        "Engine",
+        "Local fallback",
+        "Fall back to the configured local engine when a cloud provider fails transiently (network error, timeout, 408/429/5xx).",
+    ),
+    spec(
+        "dictation.fallback_on_empty",
+        "dictation",
+        "fallback_on_empty",
+        KeyType::Bool,
+        "Engine",
+        "Fallback on empty",
+        "When local fallback is on and a cloud provider returns an empty transcript, retry locally.",
+    ),
     // whisper
     spec(
         "whisper.model",
@@ -4504,6 +4522,8 @@ pub fn resolve(key: &str, cfg: &Config) -> Option<Json> {
         "dictation.cloud_engine" => cfg
             .setup_engine(super::DictationSource::Cloud)
             .map_or(Json::Null, |e| json!(e.name())),
+        "dictation.local_fallback" => json!(cfg.dictation.local_fallback),
+        "dictation.fallback_on_empty" => json!(cfg.dictation.fallback_on_empty),
 
         "whisper.model" => json!(cfg.whisper.model),
         "whisper.secondary_model" => opt_str(cfg.whisper.secondary_model.as_ref()),
