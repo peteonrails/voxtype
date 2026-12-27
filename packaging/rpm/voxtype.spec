@@ -1,5 +1,5 @@
 Name:           voxtype
-Version:        1.4.2
+Version:        1.4.3
 Release:        1%{?dist}
 Summary:        Push-to-talk voice-to-text for Linux
 
@@ -375,6 +375,12 @@ fi
 %{vt_libdir}/voxtype-meetings-gtk4
 
 %changelog
+* Sat Dec 26 2026 Peter Jackson <pete@peteonrails.com> - 1.4.3-1
+- Stop Quickshell OSD from relaunching in a tight loop when Wayland is
+  unavailable (#1282)
+- Fix macOS build (add HotkeyEvent::TooShort and gate Linux-only window tests)
+- Fix VitePress docs build on docs/TROUBLESHOOTING.md
+
 * Sat Dec 26 2026 Peter Jackson <pete@peteonrails.com> - 1.4.2-1
 - Add native voxasr support for GigaAM-v4 and Cohere Transcribe 2.0 / 2.0 Nano
 - Fix Intel Vulkan SIMD8 transcription in voxasr

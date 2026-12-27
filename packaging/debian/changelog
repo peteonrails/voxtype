@@ -1,3 +1,12 @@
+voxtype (1.4.3-1) unstable; urgency=medium
+
+  * Stop Quickshell OSD from relaunching in a tight loop when Wayland is
+    unavailable (#1282).
+  * Fix macOS compilation (HotkeyEvent::TooShort and Linux-only window tests)
+    and VitePress docs build.
+
+ -- Peter Jackson <pete@peteonrails.com>  Sat, 26 Dec 2026 20:45:00 -0500
+
 voxtype (1.4.2-1) unstable; urgency=medium
 
   * Native voxasr support for GigaAM-v4 and Cohere Transcribe 2.0 / 2.0 Nano,
