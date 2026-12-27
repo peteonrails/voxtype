@@ -174,6 +174,7 @@ fn run_devices(json: bool) -> anyhow::Result<()> {
 
 /// One model's line in the listing, with whatever the integrity checks found.
 struct ModelStatus {
+    engine: &'static str,
     name: &'static str,
     health: ModelHealth,
     /// The `--model` value that fetches this entry, when one exists.
@@ -186,7 +187,7 @@ struct ModelStatus {
 }
 
 impl ModelStatus {
-    fn check(engine: &str, name: &'static str, verify: bool) -> Self {
+    fn check(engine: &'static str, name: &'static str, verify: bool) -> Self {
         let health = model_catalog::model_health(engine, name);
         // Hashing a model that isn't there has nothing to say.
         let verification = match (verify, &health) {
@@ -195,6 +196,7 @@ impl ModelStatus {
             (false, _) => None,
         };
         Self {
+            engine,
             name,
             health,
             download_arg: model_catalog::download_arg(engine, name),
@@ -247,7 +249,11 @@ impl ModelStatus {
 
     fn json(&self) -> serde_json::Value {
         let mut o = serde_json::Map::new();
+        let family = model_catalog::model_family(self.engine, self.name);
         o.insert("name".into(), serde_json::json!(self.name));
+        o.insert("engine".into(), serde_json::json!(self.engine));
+        o.insert("family".into(), serde_json::json!(family.id));
+        o.insert("family_label".into(), serde_json::json!(family.label));
         if let Some(metadata) = voxtype::setup::model::handy_pending_gguf_models()
             .iter()
             .find(|entry| entry.name == self.name)
@@ -304,35 +310,39 @@ impl ModelStatus {
 }
 
 fn run_models(json: bool, only: Option<&str>, verify: bool) -> anyhow::Result<()> {
-    let engines: Vec<&str> = match only {
+    let engines: Vec<&'static str> = match only {
         Some(name) => {
-            if !model_catalog::CATALOG_ENGINES.contains(&name) {
+            let Some(&known) = model_catalog::CATALOG_ENGINES.iter().find(|&&e| e == name) else {
                 eprintln!(
                     "error: unknown engine '{}'. Valid engines: {}",
                     name,
                     model_catalog::CATALOG_ENGINES.join(", ")
                 );
                 std::process::exit(2);
-            }
-            vec![name]
+            };
+            vec![known]
         }
         None => model_catalog::CATALOG_ENGINES.to_vec(),
     };
 
-    let checked: Vec<(&str, Vec<ModelStatus>)> = engines
+    let checked: Vec<(&'static str, Vec<ModelStatus>)> = engines
         .iter()
-        .map(|engine| {
+        .map(|&engine| {
             let statuses = model_catalog::supported_model_catalog(engine)
                 .into_iter()
                 .map(|name| ModelStatus::check(engine, name, verify))
                 .collect();
-            (*engine, statuses)
+            (engine, statuses)
         })
         .collect();
 
     if json {
         let mut map = serde_json::Map::new();
+        let mut present_families = std::collections::HashSet::new();
         for (engine, statuses) in &checked {
+            for s in statuses {
+                present_families.insert(model_catalog::model_family(s.engine, s.name).id);
+            }
             let models: Vec<serde_json::Value> = statuses.iter().map(ModelStatus::json).collect();
             map.insert(
                 engine.to_string(),
@@ -342,7 +352,23 @@ fn run_models(json: bool, only: Option<&str>, verify: bool) -> anyhow::Result<()
                 }),
             );
         }
+        let families: Vec<serde_json::Value> = model_catalog::MODEL_FAMILIES
+            .iter()
+            .filter(|f| present_families.contains(f.id))
+            .map(|f| {
+                serde_json::json!({
+                    "id": f.id,
+                    "label": f.label,
+                })
+            })
+            .collect();
         let doc = serde_json::json!({
+            "local_backend": {
+                "id": model_catalog::LOCAL_BACKEND_ID,
+                "label": model_catalog::LOCAL_BACKEND_LABEL,
+                "description": model_catalog::LOCAL_BACKEND_DESCRIPTION,
+            },
+            "families": families,
             "engines": serde_json::Value::Object(map),
             "verified": verify,
             "pending_gguf": voxtype::setup::model::handy_pending_gguf_models()

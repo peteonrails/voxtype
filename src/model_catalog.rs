@@ -15,6 +15,144 @@ use crate::setup::model;
 /// Every active 2.0 engine name that has a downloadable model catalog.
 pub const CATALOG_ENGINES: &[&str] = &["whisper", "parakeet", "cohere", "gguf"];
 
+/// User-facing metadata for the unified 2.0 local speech backend.
+pub const LOCAL_BACKEND_ID: &str = "voxasr";
+pub const LOCAL_BACKEND_LABEL: &str = "VoxASR";
+pub const LOCAL_BACKEND_DESCRIPTION: &str = "Native GGUF speech runtime";
+
+/// Model family shown in Settings filters across all local VoxASR models.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ModelFamily {
+    pub id: &'static str,
+    pub label: &'static str,
+}
+
+/// Curated display order for local model families in Settings pickers.
+pub const MODEL_FAMILIES: &[ModelFamily] = &[
+    ModelFamily {
+        id: "whisper",
+        label: "Whisper",
+    },
+    ModelFamily {
+        id: "parakeet",
+        label: "Parakeet",
+    },
+    ModelFamily {
+        id: "cohere",
+        label: "Cohere",
+    },
+    ModelFamily {
+        id: "nemotron",
+        label: "Nemotron",
+    },
+    ModelFamily {
+        id: "canary",
+        label: "Canary",
+    },
+    ModelFamily {
+        id: "moonshine",
+        label: "Moonshine",
+    },
+    ModelFamily {
+        id: "paraformer",
+        label: "Paraformer",
+    },
+    ModelFamily {
+        id: "sensevoice",
+        label: "SenseVoice",
+    },
+    ModelFamily {
+        id: "dolphin",
+        label: "Dolphin",
+    },
+    ModelFamily {
+        id: "omnilingual",
+        label: "Omnilingual",
+    },
+    ModelFamily {
+        id: "qwen3_asr",
+        label: "Qwen3-ASR",
+    },
+    ModelFamily {
+        id: "gigaam",
+        label: "GigaAM",
+    },
+    ModelFamily {
+        id: "kyutai",
+        label: "Kyutai",
+    },
+    ModelFamily {
+        id: "voxtral",
+        label: "Voxtral",
+    },
+];
+
+/// Classify any local model into its user-facing model family.
+pub fn model_family(engine: &str, model: &str) -> ModelFamily {
+    let lower = model.to_ascii_lowercase();
+    let find = |id: &str| {
+        MODEL_FAMILIES
+            .iter()
+            .copied()
+            .find(|f| f.id == id)
+            .expect("BUG: known family id must exist in MODEL_FAMILIES")
+    };
+    if lower.contains("nemotron") {
+        return find("nemotron");
+    }
+    if lower.contains("canary") {
+        return find("canary");
+    }
+    if lower.contains("moonshine") {
+        return find("moonshine");
+    }
+    if lower.contains("paraformer") {
+        return find("paraformer");
+    }
+    if lower.contains("sensevoice") {
+        return find("sensevoice");
+    }
+    if lower.contains("dolphin") {
+        return find("dolphin");
+    }
+    if lower.contains("omnilingual") {
+        return find("omnilingual");
+    }
+    if lower.contains("qwen3") {
+        return find("qwen3_asr");
+    }
+    if lower.contains("gigaam") {
+        return find("gigaam");
+    }
+    if lower.contains("kyutai") {
+        return find("kyutai");
+    }
+    if lower.contains("voxtral") {
+        return find("voxtral");
+    }
+    if lower.contains("parakeet") {
+        return find("parakeet");
+    }
+    if lower.contains("cohere") {
+        return find("cohere");
+    }
+    match engine {
+        "whisper" => find("whisper"),
+        "parakeet" => find("parakeet"),
+        "cohere" => find("cohere"),
+        "moonshine" => find("moonshine"),
+        "paraformer" => find("paraformer"),
+        "sensevoice" => find("sensevoice"),
+        "dolphin" => find("dolphin"),
+        "omnilingual" => find("omnilingual"),
+        _ if lower.contains("whisper") || lower.starts_with("ggml-") => find("whisper"),
+        _ => ModelFamily {
+            id: "gguf",
+            label: "Other GGUF",
+        },
+    }
+}
+
 /// Whether `engine` is a retired 1.x ONNX-only engine kept solely so 1.x
 /// configs deserialize cleanly and trigger migration.
 pub const fn is_retired_onnx_engine(engine: &str) -> bool {
@@ -1305,5 +1443,18 @@ mod tests {
         assert!(language_override_config(&parakeet, None, "en")
             .unwrap()
             .is_none());
+    }
+
+    #[test]
+    fn every_catalog_model_maps_to_a_curated_family() {
+        for engine in CATALOG_ENGINES {
+            for name in model_catalog(engine) {
+                let family = model_family(engine, name);
+                assert!(
+                    MODEL_FAMILIES.contains(&family),
+                    "{engine}/{name} fell back to {family:?}"
+                );
+            }
+        }
     }
 }
