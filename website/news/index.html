@@ -9,16 +9,16 @@
     <!-- Open Graph / Social Media -->
     <meta property="og:type" content="website">
     <meta property="og:url" content="https://voxtype.io/news/">
-    <meta property="og:title" content="Voxtype v1.4.2: GigaAM-v4, Cohere Transcribe 2.0, voxtype learn, and New Linux Output Drivers">
-    <meta property="og:description" content="Native voxasr support for GigaAM-v4 and Cohere Transcribe 2.0 / 2.0 Nano, Intel Vulkan SIMD8 fix, Linux rtkit SIGKILL protection, voxtype learn, three new opt-in Linux output drivers, and 34 contributor PRs.">
+    <meta property="og:title" content="Voxtype v1.4.3: Quickshell OSD Wayland Guard and macOS Build Fix">
+    <meta property="og:description" content="Patch release stopping Quickshell OSD from crash-looping when the Wayland display is unavailable, plus macOS build and documentation fixes.">
     <meta property="og:image" content="https://voxtype.io/images/gpu-isolation.png">
     <meta property="og:image:width" content="1200">
     <meta property="og:image:height" content="630">
 
     <!-- Twitter Card -->
     <meta name="twitter:card" content="summary_large_image">
-    <meta name="twitter:title" content="Voxtype v1.4.2: GigaAM-v4, Cohere Transcribe 2.0, voxtype learn, and New Linux Output Drivers">
-    <meta name="twitter:description" content="Native voxasr support for GigaAM-v4 and Cohere Transcribe 2.0 / 2.0 Nano, Intel Vulkan SIMD8 fix, Linux rtkit SIGKILL protection, voxtype learn, three new opt-in Linux output drivers, and 34 contributor PRs.">
+    <meta name="twitter:title" content="Voxtype v1.4.3: Quickshell OSD Wayland Guard and macOS Build Fix">
+    <meta name="twitter:description" content="Patch release stopping Quickshell OSD from crash-looping when the Wayland display is unavailable, plus macOS build and documentation fixes.">
     <meta name="twitter:image" content="https://voxtype.io/images/gpu-isolation.png">
 
     <title>News & Updates | Voxtype</title>
@@ -74,6 +74,31 @@
     <!-- News Articles -->
     <main class="news-content">
         <div class="container">
+
+            <article class="news-article" id="v143">
+                <div class="article-meta">
+                    <time datetime="2026-12-26">December 26, 2026</time>
+                    <span class="article-tag">Release</span>
+                </div>
+                <h2>v1.4.3: Quickshell OSD Wayland Guard and macOS Build Fix</h2>
+                <div class="article-body">
+                    <p>Voxtype 1.4.3 is a fast follow-up patch release for 1.4.2. It prevents the Quickshell OSD supervisor from relaunching in a tight crash loop when the Wayland display is unavailable and restores the macOS universal build.</p>
+                    <p>Linux x86_64 and aarch64 binaries, DEB/RPM packages, macOS universal DMG, and GPG-signed checksums are attached on <a href="https://github.com/peteonrails/voxtype/releases/tag/v1.4.3">GitHub Releases</a>.</p>
+
+                    <h3>Stop Quickshell OSD crash loop when Wayland is unavailable (#1282)</h3>
+                    <p>When a Wayland compositor crashed or exited while leaving a stale <code>wayland-N</code> socket file in <code>XDG_RUNTIME_DIR</code>, the OSD supervisor saw the file on disk and kept relaunching <code>voxtype-osd-quickshell</code> every 30 seconds, where Qt aborted at startup.</p>
+                    <ul>
+                        <li><strong>Live socket probing:</strong> The supervisor now verifies that a candidate <code>wayland-N</code> socket actually accepts Unix connections before spawning a Wayland OSD frontend, skipping stale socket files left behind by crashed compositors.</li>
+                        <li><strong>Consecutive crash cap:</strong> Immediate startup exits (under 10 seconds) are counted across backoff sleeps and stop respawning after 5 consecutive failures instead of looping indefinitely.</li>
+                    </ul>
+
+                    <h3>macOS build and documentation fixes</h3>
+                    <ul>
+                        <li><strong>macOS build restored:</strong> Added <code>HotkeyEvent::TooShort</code> to the macOS hotkey enum, gated Linux-only window parser tests, and cleaned up a macOS clippy lint in <code>focused_window</code>.</li>
+                        <li><strong>Docs build:</strong> Fixed an unescaped angle-bracket placeholder in <code>docs/TROUBLESHOOTING.md</code> that broke the VitePress documentation build.</li>
+                    </ul>
+                </div>
+            </article>
 
             <article class="news-article" id="v142">
                 <div class="article-meta">
