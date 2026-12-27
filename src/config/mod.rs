@@ -66,7 +66,7 @@ pub use history::{
 };
 pub use hotkey::{ActivationMode, HotkeyConfig};
 pub use inference::{EngineRuntime, GpuRelease, InferenceConfig};
-pub use language::{LanguageConfig, COHERE_LANGUAGES};
+pub use language::{cohere_model_supports_auto_language, LanguageConfig, COHERE_LANGUAGES};
 pub use load::{load_config, resolve_config_file, save_config};
 pub use meeting::{
     MeetingActionsConfig, MeetingAudioConfig, MeetingCalendarConfig, MeetingConfig,

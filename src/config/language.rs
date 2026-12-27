@@ -7,6 +7,20 @@ pub const COHERE_LANGUAGES: &[&str] = &[
     "ar", "de", "el", "en", "es", "fr", "it", "ja", "ko", "nl", "pl", "pt", "vi", "zh",
 ];
 
+/// Whether a Cohere Transcribe model identifier supports native automatic
+/// language detection (`language = "auto"`).
+///
+/// Cohere Transcribe 2.0 and 2.0 Nano (`cohere_v2`) include an auto-language
+/// prompt token; 1.0 (`cohere-transcribe-03-2026`) requires an explicit code.
+pub fn cohere_model_supports_auto_language(model: &str) -> bool {
+    let basename = std::path::Path::new(model.trim())
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or(model.trim())
+        .to_ascii_lowercase();
+    basename.contains("cohere-transcribe-2.0") || basename.contains("cohere_v2")
+}
+
 /// Language configuration supporting single language or array of allowed languages
 ///
 /// Supports three modes:
