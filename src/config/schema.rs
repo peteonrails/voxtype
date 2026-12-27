@@ -264,7 +264,7 @@ const DEEPGRAM_LANG_CHOICES: &[&str] = &[
 ];
 const SENSEVOICE_LANG_CHOICES: &[&str] = &["auto", "zh", "en", "ja", "ko", "yue"];
 const COHERE_LANG_CHOICES: &[&str] = &[
-    "ar", "de", "en", "es", "fr", "hi", "it", "ja", "ko", "nl", "pt", "ru", "tr", "zh",
+    "auto", "ar", "de", "en", "es", "fr", "hi", "it", "ja", "ko", "nl", "pt", "ru", "tr", "zh",
 ];
 const OPENVINO_DEVICE_CHOICES: &[&str] = &["NPU", "GPU", "CPU", "AUTO"];
 const PARAKEET_MODEL_TYPE_CHOICES: &[&str] = &["tdt", "ctc"];
@@ -938,7 +938,7 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         closed(COHERE_LANG_CHOICES),
         "Engine",
         "Language",
-        "Cohere Transcribe language code. Cohere supports 14 languages.",
+        "Cohere Transcribe language code. Use 'auto' with Cohere Transcribe 2.0 / 2.0 Nano, or choose one of the 14 supported languages.",
     )
     .for_onnx_engine("cohere"),
     spec(

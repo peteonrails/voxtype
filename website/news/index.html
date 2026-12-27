@@ -9,16 +9,16 @@
     <!-- Open Graph / Social Media -->
     <meta property="og:type" content="website">
     <meta property="og:url" content="https://voxtype.io/news/">
-    <meta property="og:title" content="Voxtype v1.4.3: Quickshell OSD Wayland Guard and macOS Build Fix">
-    <meta property="og:description" content="Patch release stopping Quickshell OSD from crash-looping when the Wayland display is unavailable, plus macOS build and documentation fixes.">
+    <meta property="og:title" content="Voxtype v1.4.4: Cohere 2.0 Auto Language Detection and Four Bug Fixes">
+    <meta property="og:description" content="Native automatic language detection for Cohere Transcribe 2.0 and 2.0 Nano, plus fixes for push-to-talk standby mic/OSD behavior, dotool non-ASCII layouts, and remote key checking.">
     <meta property="og:image" content="https://voxtype.io/images/gpu-isolation.png">
     <meta property="og:image:width" content="1200">
     <meta property="og:image:height" content="630">
 
     <!-- Twitter Card -->
     <meta name="twitter:card" content="summary_large_image">
-    <meta name="twitter:title" content="Voxtype v1.4.3: Quickshell OSD Wayland Guard and macOS Build Fix">
-    <meta name="twitter:description" content="Patch release stopping Quickshell OSD from crash-looping when the Wayland display is unavailable, plus macOS build and documentation fixes.">
+    <meta name="twitter:title" content="Voxtype v1.4.4: Cohere 2.0 Auto Language Detection and Four Bug Fixes">
+    <meta name="twitter:description" content="Native automatic language detection for Cohere Transcribe 2.0 and 2.0 Nano, plus fixes for push-to-talk standby mic/OSD behavior, dotool non-ASCII layouts, and remote key checking.">
     <meta name="twitter:image" content="https://voxtype.io/images/gpu-isolation.png">
 
     <title>News & Updates | Voxtype</title>
@@ -74,6 +74,32 @@
     <!-- News Articles -->
     <main class="news-content">
         <div class="container">
+
+            <article class="news-article" id="v144">
+                <div class="article-meta">
+                    <time datetime="2026-12-27">December 27, 2026</time>
+                    <span class="article-tag">Release</span>
+                </div>
+                <h2>v1.4.4: Cohere 2.0 Auto Language Detection and Four Bug Fixes</h2>
+                <div class="article-body">
+                    <p>Voxtype 1.4.4 adds native automatic language detection for Cohere Transcribe 2.0 and 2.0 Nano and fixes four user-reported regressions and bugs across push-to-talk capture, <code>dotool</code> keyboard layouts, and remote API key handling.</p>
+                    <p>Linux x86_64 and aarch64 binaries, DEB/RPM packages, macOS universal DMG, and GPG-signed checksums are attached on <a href="https://github.com/peteonrails/voxtype/releases/tag/v1.4.4">GitHub Releases</a>.</p>
+
+                    <h3>Cohere Transcribe 2.0 automatic language detection (#1284)</h3>
+                    <p>Cohere Transcribe 2.0 and 2.0 Nano (<code>cohere_v2</code>) now accept <code>language = "auto"</code> in <code>[cohere]</code>, via <code>--language auto</code> / <code>voxtype record start --language auto</code>, and in the tray and settings language picker, using the model's native auto-language prompt token. Cohere 1.0 checkpoints continue to require an explicit language code.</p>
+
+                    <h3>Bug fixes</h3>
+                    <ul>
+                        <li><strong>Push-to-talk mic and GTK4 OSD during transcription (#1285):</strong> Queued push-to-talk standby capture now opens on demand when you press the hotkey again during transcription instead of eagerly on release, so the microphone closes and the GTK4 OSD hides immediately on hotkey release.</li>
+                        <li><strong>Restore <code>dotool</code> for non-ASCII XKB layouts (#1290):</strong> Removed <code>dotool</code> from the unconditional non-ASCII skip introduced in 1.4.2 so European and other XKB layouts configured with <code>DOTOOL_XKB_LAYOUT</code> type accented characters through <code>dotool</code> instead of bouncing to <code>eitype</code> and triggering KDE portal popups.</li>
+                        <li><strong>Fix <code>voxtype keys check</code> doubled URL (#1287, #1289):</strong> Hosted preset checks for Groq, OpenAI, Together, and Mistral now route through <code>remote_provider</code> instead of duplicating <code>/v1/audio/transcriptions</code>.</li>
+                        <li><strong>Send saved <code>custom</code> keys during dictation (#1288):</strong> Custom OpenAI-compatible remote endpoints now fall back to <code>~/.config/voxtype/keys/custom</code> saved by <code>voxtype keys set custom</code> when no explicit key, env var, or key file is configured.</li>
+                        <li><strong>macOS CI tests:</strong> Gated Linux-only <code>fcitx5</code> and <code>uinput</code> unit tests on <code>target_os = "linux"</code>.</li>
+                    </ul>
+
+                    <p>Thanks to @gysi (#1284), @STRRL (#1285), @yigitcanozdemir (#1287, #1288, and PR #1289), and @materemias (#1290) for the detailed bug reports, diagnosis, and fixes.</p>
+                </div>
+            </article>
 
             <article class="news-article" id="v143">
                 <div class="article-meta">

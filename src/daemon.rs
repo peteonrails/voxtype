@@ -7479,12 +7479,12 @@ impl Daemon {
                     self.transcription_task = Some(tokio::task::spawn_blocking(move || {
                         transcriber.transcribe(&samples)
                     }));
-                    if self.pipelines_dictation() && self.standby_capture.is_none() {
-                        match self.start_recording_capture(false).await {
-                            Ok(capture) => self.standby_capture = Some(capture),
-                            Err(()) => tracing::debug!("Standby capture didn't start"),
-                        }
-                    }
+                    // Do not open `standby_capture` eagerly on hotkey release:
+                    // keeping a mic stream open with `level_hub` attached leaves
+                    // mic-in-use indicators lit and keeps the GTK4 OSD visible
+                    // during transcription and post-processing (#1285). Instead,
+                    // `HotkeyEvent::Pressed` opens `standby_capture` on demand if
+                    // the user starts a queued push-to-talk take while transcribing.
                     true
                 }
                 Err(e) => {
@@ -9111,8 +9111,21 @@ impl Daemon {
                             tracing::debug!("Received HotkeyEvent::Pressed (push-to-talk), state.is_idle() = {}, model_override = {:?}, profile_override = {:?}",
                                 state.is_idle(), model_override, profile_override);
                             self.hotkey_down = true;
-                            if matches!(state, State::Transcribing { .. }) && self.standby_capture.is_some() {
-                                tracing::debug!("Busy transcribing; recording continues on the standby capture");
+                            if matches!(state, State::Transcribing { .. })
+                                && self.pipelines_dictation()
+                            {
+                                if self.standby_capture.is_none() {
+                                    match self.start_recording_capture(false).await {
+                                        Ok(capture) => self.standby_capture = Some(capture),
+                                        Err(()) => {
+                                            tracing::debug!(
+                                                "Queued push-to-talk standby capture didn't start"
+                                            );
+                                            continue;
+                                        }
+                                    }
+                                }
+                                tracing::debug!("Busy transcribing; recording queued on standby capture");
                                 held_events.push(HotkeyEvent::Pressed { model_override, profile_override });
                                 continue;
                             }
@@ -9479,6 +9492,7 @@ impl Daemon {
                             self.hotkey_down = false;
                             if !held_events.is_empty() {
                                 held_events.clear();
+                                self.stop_standby_capture().await;
                             }
                             self.flush_deferred_output().await;
                             tracing::trace!(
@@ -9495,6 +9509,7 @@ impl Daemon {
                             // dictation being transcribed.
                             if !held_events.is_empty() {
                                 held_events.clear();
+                                self.stop_standby_capture().await;
                                 continue;
                             }
                             self.flush_deferred_output().await;

@@ -525,7 +525,10 @@ pub(super) async fn run_chain(
             continue;
         }
 
-        if !text.is_ascii() && matches!(output.name(), "dotool" | "xdotool" | "ydotool") {
+        // ydotool and xdotool cannot reliably type non-ASCII characters; dotool
+        // supports XKB keyboard layouts (DOTOOL_XKB_LAYOUT / dotool_xkb_layout)
+        // so it must not be skipped for non-ASCII text (#1290).
+        if !text.is_ascii() && matches!(output.name(), "xdotool" | "ydotool") {
             tracing::debug!("{} skipped for non-ASCII text", output.name());
             continue;
         }
@@ -956,5 +959,33 @@ mod tests {
         assert!(!first.exists());
         assert!(twin.exists());
         assert!(third.exists());
+    }
+
+    #[tokio::test]
+    async fn dotool_is_not_skipped_for_non_ascii_while_ydotool_is() {
+        struct Stub {
+            name: &'static str,
+        }
+        #[async_trait::async_trait]
+        impl TextOutput for Stub {
+            async fn output(&self, _text: &str) -> Result<(), OutputError> {
+                Ok(())
+            }
+            async fn is_available(&self) -> bool {
+                true
+            }
+            fn name(&self) -> &'static str {
+                self.name
+            }
+        }
+
+        // ydotool is skipped for non-ASCII text, falling through to dotool (#1290).
+        let chain: Vec<Box<dyn TextOutput>> = vec![
+            Box::new(Stub { name: "ydotool" }),
+            Box::new(Stub { name: "dotool" }),
+            Box::new(Stub { name: "eitype" }),
+        ];
+        let (_, delivered) = run_chain(&chain, "szöveg őrült", false, None).await;
+        assert_eq!(delivered.unwrap().driver, "dotool");
     }
 }

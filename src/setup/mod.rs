@@ -1798,6 +1798,7 @@ mod tests {
         );
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn primary_method_names_the_native_driver_when_configured() {
         let cfg = output(OutputMode::Type, Some(vec![OutputDriver::Uinput]));

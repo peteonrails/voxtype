@@ -152,17 +152,30 @@ fn resolve_api_key_with_source(
                     key,
                     "environment variable VOXTYPE_WHISPER_API_KEY".to_string(),
                 ))
-            } else {
-                match key_file {
-                    None => None,
-                    Some(file) => {
-                        let path = crate::llm::expand_home(file);
-                        let key = crate::llm::read_key(&path).map_err(|e| {
-                            TranscribeError::ConfigError(format!("remote_api_key_file: {}", e))
-                        })?;
-                        Some((key, format!("key file {}", path.display())))
-                    }
+            } else if let Some(file) = key_file {
+                let path = crate::llm::expand_home(file);
+                let key = crate::llm::read_key(&path).map_err(|e| {
+                    TranscribeError::ConfigError(format!("remote_api_key_file: {}", e))
+                })?;
+                Some((key, format!("key file {}", path.display())))
+            } else if let Some(path) = default_key_file_for_id("custom", env) {
+                // `voxtype keys set custom` saves to ~/.config/voxtype/keys/custom
+                // (or $XDG_CONFIG_HOME/voxtype/keys/custom); use it when no explicit
+                // key, env var, or key file is configured (#1288).
+                if path.exists() {
+                    let key = crate::llm::read_key(&path).map_err(|e| {
+                        TranscribeError::ConfigError(format!(
+                            "default key file {}: {}",
+                            path.display(),
+                            e
+                        ))
+                    })?;
+                    Some((key, format!("default key file {}", path.display())))
+                } else {
+                    None
                 }
+            } else {
+                None
             }
         }
         Some(p) => {
@@ -274,11 +287,15 @@ pub fn preset_default_key_file(p: &RemoteProvider) -> Option<PathBuf> {
 }
 
 fn default_key_file(p: &RemoteProvider, env: &impl Fn(&str) -> Option<String>) -> Option<PathBuf> {
+    default_key_file_for_id(p.id, env)
+}
+
+fn default_key_file_for_id(id: &str, env: &impl Fn(&str) -> Option<String>) -> Option<PathBuf> {
     env("XDG_CONFIG_HOME")
         .map(PathBuf::from)
         .filter(|d| d.is_absolute())
         .or_else(|| home_dir(env).map(|h| h.join(".config")))
-        .map(|d| d.join("voxtype").join("keys").join(p.id))
+        .map(|d| d.join("voxtype").join("keys").join(id))
 }
 
 /// `HOME` from `env`, or the account's home directory.
@@ -2725,5 +2742,41 @@ mod tests {
             assert!(!debug.contains("remote-debug-secret"), "{debug}");
             assert!(debug.contains("<redacted>"), "{debug}");
         }
+    }
+
+    /// `voxtype keys set custom` saves to `$XDG_CONFIG_HOME/voxtype/keys/custom`.
+    /// Dictation against a custom endpoint (no `remote_provider`) must read it
+    /// when no explicit key, env var, or `remote_api_key_file` is set (#1288).
+    #[test]
+    fn custom_endpoint_reads_default_saved_custom_key_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let keys_dir = dir.path().join("voxtype").join("keys");
+        std::fs::create_dir_all(&keys_dir).unwrap();
+        let key_path = keys_dir.join("custom");
+        std::fs::write(&key_path, "saved-custom-key\n").unwrap();
+
+        let config = WhisperConfig {
+            remote_endpoint: Some("http://127.0.0.1:18973".into()),
+            remote_model: Some("whisper-1".into()),
+            ..WhisperConfig::default()
+        };
+        let xdg = dir.path().to_string_lossy().to_string();
+        let resolved =
+            resolve_api_key_with_source(&config, None, Some("http://127.0.0.1:18973"), &|name| {
+                (name == "XDG_CONFIG_HOME").then(|| xdg.clone())
+            })
+            .unwrap();
+        let (key, source) = resolved.expect("saved custom key should be resolved");
+        assert_eq!(key, "saved-custom-key");
+        assert!(source.contains("default key file"), "{source}");
+
+        // Without the file, custom endpoints still work unauthenticated.
+        std::fs::remove_file(&key_path).unwrap();
+        let resolved =
+            resolve_api_key_with_source(&config, None, Some("http://127.0.0.1:18973"), &|name| {
+                (name == "XDG_CONFIG_HOME").then(|| xdg.clone())
+            })
+            .unwrap();
+        assert!(resolved.is_none());
     }
 }
