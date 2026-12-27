@@ -249,6 +249,13 @@ A source never falls back to the other one:
 engine this build has: `voxtype config schema --json` lists them), or
 `remote` for Whisper's
 OpenAI-compatible remote mode, which uses the `[whisper]` remote settings
+(`remote_endpoint`, `remote_model`, `remote_api_key`)
+**Default:** the `engine` key when that engine is a cloud engine, or remote
+Whisper
+
+`local_engine = "whisper"` and `cloud_engine = "remote"` share the `[whisper]`
+table: Local runs Whisper locally (or through whisper-cli with
+`mode = "cli"`), Cloud runs it against the remote server.
 
 ### local_fallback
 
@@ -277,13 +284,6 @@ When `local_fallback` (or `[whisper] remote_fallback`) is enabled and the cloud
 provider returns an empty transcript for non-empty audio, retry the recording
 with the local fallback engine. Can also be set via `--fallback-on-empty` /
 `--no-fallback-on-empty` or `VOXTYPE_FALLBACK_ON_EMPTY=true`.
-(`remote_endpoint`, `remote_model`, `remote_api_key`)
-**Default:** the `engine` key when that engine is a cloud engine, or remote
-Whisper
-
-`local_engine = "whisper"` and `cloud_engine = "remote"` share the `[whisper]`
-table: Local runs Whisper locally (or through whisper-cli with
-`mode = "cli"`), Cloud runs it against the remote server.
 
 ### Resolution
 
