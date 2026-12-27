@@ -617,6 +617,7 @@ mod tests {
         assert!(bus.calls().is_empty());
     }
 
+    #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn availability_costs_no_d_bus_call() {
         let down = FakeBus::default();
