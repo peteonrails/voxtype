@@ -94,6 +94,9 @@ fn realtime_url(config: &ElevenLabsConfig) -> Result<reqwest::Url, TranscribeErr
         if let Some(language_code) = config.language_code.as_deref() {
             query.append_pair("language_code", language_code);
         }
+        for code in config.effective_secondary_language_codes() {
+            query.append_pair("secondary_languages", code);
+        }
     }
 
     Ok(url)
@@ -2573,6 +2576,23 @@ mod tests {
         let surfaced = error.to_string();
         assert!(surfaced.contains("cannot be used in an HTTP header"));
         assert!(!surfaced.contains("invalid"));
+    }
+
+    #[test]
+    fn sends_secondary_languages_as_repeated_realtime_query_params() {
+        let mut config = ElevenLabsConfig {
+            language_code: Some("en".to_string()),
+            ..ElevenLabsConfig::default()
+        };
+        config.set_secondary_language_codes(["ru", "en", "de"]);
+        let request = realtime_request(&config, API_KEY).unwrap();
+        let url = reqwest::Url::parse(&request.uri().to_string()).unwrap();
+        let secondary: Vec<String> = url
+            .query_pairs()
+            .filter(|(k, _)| k == "secondary_languages")
+            .map(|(_, v)| v.into_owned())
+            .collect();
+        assert_eq!(secondary, vec!["ru", "de"]);
     }
 
     #[test]

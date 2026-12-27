@@ -2612,6 +2612,19 @@ Available regions: `global`, `us`, `eu`, `india`, and `singapore`.
 
 An ISO 639-1 or ISO 639-3 language hint such as `"en"`.
 
+### secondary_language_codes
+
+**Type:** Array of strings
+**Default:** `[]`
+
+Additional ISO 639-1 or ISO 639-3 language hints for mixed-language speech (for example `secondary_language_codes = ["ru"]` alongside `language_code = "en"`). Requires Scribe v3 (`scribe_v3` / `scribe_v3_live`). Sent as `secondary_language_codes` in `mode = "batch"` and `secondary_languages` in `mode = "realtime"` / `"partials"`. Any entry matching `language_code` is skipped automatically.
+
+You can also pass a comma-separated list via `--language en,ru`, `--elevenlabs-secondary-languages ru,de`, or `VOXTYPE_ELEVENLABS_SECONDARY_LANGUAGES=ru,de`.
+
+### Vocabulary (`keyterms`)
+
+Top-level (`[vocabulary]`) and profile (`[profiles.<name>.vocabulary]`) vocabulary reaches ElevenLabs in `mode = "batch"` as repeated `keyterms` multipart fields (up to 1,000 terms, each up to 50 characters and 5 words; terms exceeding those limits are dropped with a warning).
+
 ### mode
 
 **Type:** String
@@ -4612,8 +4625,8 @@ terms_file = "~/.config/voxtype/vocabulary.json"
 Voxtype sends the terms through each backend's native vocabulary mechanism
 when one exists: the local Whisper and whisper-cli prompts, the
 OpenAI-compatible remote `prompt` field, Soniox `context.terms`, Deepgram
-`keyterm` (nova-3) or `keywords` (older models), and AssemblyAI
-`keyterms_prompt`. An explicit `[whisper] initial_prompt` or `[soniox] terms`
+`keyterm` (nova-3) or `keywords` (older models), AssemblyAI `keyterms_prompt`,
+and ElevenLabs `keyterms` (in `mode = "batch"`). An explicit `[whisper] initial_prompt` or `[soniox] terms`
 list is preserved and the terms are appended. `voxtype transcribe` uses them
 too. Meeting mode does not: a meeting starts without the vocabulary, also when
 it shares dictation's loaded model.
