@@ -710,6 +710,8 @@ mod tests {
             "Voxtype".to_string(),
             " ".to_string(),
             "x".repeat(51),
+            "one two three four five".to_string(),
+            "one two three four five six".to_string(),
         ]);
 
         let text = transcriber.transcribe(&[0.1; 16_000]).unwrap();
@@ -742,6 +744,14 @@ mod tests {
         assert!(
             !request.contains(&"x".repeat(51)),
             "terms over 50 chars must be dropped: {request}"
+        );
+        assert!(
+            request.contains("name=\"keyterms\"\r\n\r\none two three four five\r\n"),
+            "5-word terms must be kept: {request}"
+        );
+        assert!(
+            !request.contains("one two three four five six"),
+            "terms over 5 words must be dropped: {request}"
         );
     }
 

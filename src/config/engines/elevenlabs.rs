@@ -297,12 +297,17 @@ impl super::EngineSection for ElevenLabsConfig {
     /// One code or a comma-separated set (`en,ru` sets `language_code = "en"`
     /// and `secondary_language_codes = ["ru"]`); `auto` clears both so
     /// ElevenLabs detects the language.
-    fn set_language(&mut self, language: &str, _key: &str) -> Result<(), String> {
+    fn set_language(&mut self, language: &str, key: &str) -> Result<(), String> {
         let codes = normalize_secondary_language_codes(language.split(','));
         if codes.is_empty() || (codes.len() == 1 && codes[0].eq_ignore_ascii_case("auto")) {
             self.language_code = None;
             self.secondary_language_codes.clear();
             return Ok(());
+        }
+        if codes.iter().any(|code| code.eq_ignore_ascii_case("auto")) {
+            return Err(format!(
+                "{key}: 'auto' cannot be combined with other language codes"
+            ));
         }
         let mut iter = codes.into_iter();
         self.language_code = iter.next();
@@ -680,5 +685,9 @@ mod tests {
             .unwrap();
         assert_eq!(dynamic.language_code, None);
         assert!(dynamic.secondary_language_codes.is_empty());
+
+        assert!(dynamic
+            .set_language("auto, ru", "elevenlabs.language_code")
+            .is_err());
     }
 }

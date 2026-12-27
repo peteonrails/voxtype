@@ -24,6 +24,7 @@ const API_KEY_HEADER: HeaderName = HeaderName::from_static("xi-api-key");
 /// ElevenLabs Scribe batch API limits for `keyterms`.
 const MAX_KEYTERMS: usize = 1_000;
 const MAX_KEYTERM_CHARS: usize = 50;
+const MAX_KEYTERM_WORDS: usize = 5;
 
 fn api_origin(region: ElevenLabsRegion) -> &'static str {
     match region {
@@ -152,10 +153,11 @@ impl ElevenLabsTranscriber {
 }
 
 /// Trim, deduplicate, and enforce ElevenLabs' batch `keyterms` constraints
-/// (at most 1,000 terms, each up to 50 characters).
+/// (at most 1,000 terms, each up to 50 characters and 5 words).
 pub(super) fn normalize_keyterms(terms: &[String]) -> Vec<String> {
     let mut kept: Vec<String> = Vec::new();
     let mut dropped_long: usize = 0;
+    let mut dropped_many_words: usize = 0;
     let mut dropped_overflow: usize = 0;
 
     for raw in terms {
@@ -165,6 +167,10 @@ pub(super) fn normalize_keyterms(terms: &[String]) -> Vec<String> {
         }
         if term.chars().count() > MAX_KEYTERM_CHARS {
             dropped_long += 1;
+            continue;
+        }
+        if term.split_whitespace().count() > MAX_KEYTERM_WORDS {
+            dropped_many_words += 1;
             continue;
         }
         if kept.iter().any(|existing| existing == term) {
@@ -180,6 +186,11 @@ pub(super) fn normalize_keyterms(terms: &[String]) -> Vec<String> {
     if dropped_long > 0 {
         tracing::warn!(
             "Dropped {dropped_long} ElevenLabs keyterm(s) exceeding the {MAX_KEYTERM_CHARS}-character limit"
+        );
+    }
+    if dropped_many_words > 0 {
+        tracing::warn!(
+            "Dropped {dropped_many_words} ElevenLabs keyterm(s) exceeding the {MAX_KEYTERM_WORDS}-word limit"
         );
     }
     if dropped_overflow > 0 {
