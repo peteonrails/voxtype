@@ -149,6 +149,46 @@ pub struct Cli {
     )]
     pub cloud_engine: Option<String>,
 
+    /// Fall back to [dictation] local_engine on transient cloud failures
+    #[arg(
+        long,
+        help_heading = "Transcription",
+        conflicts_with = "no_local_fallback",
+        hide_short_help = true,
+        long_help = "Fall back to [dictation] local_engine (such as Parakeet or local Whisper)\n\
+        when a cloud provider fails transiently (network error, timeout, 408/429/5xx).\n\
+        Applies to every cloud engine (ElevenLabs, Deepgram, xAI, AssemblyAI, Soniox,\n\
+        Voxtype Cloud, and Whisper remote). Overrides [dictation] local_fallback."
+    )]
+    pub local_fallback: bool,
+
+    /// Disable cloud-to-local fallback (overrides [dictation] local_fallback)
+    #[arg(
+        long,
+        help_heading = "Transcription",
+        conflicts_with = "local_fallback",
+        hide_short_help = true
+    )]
+    pub no_local_fallback: bool,
+
+    /// Also fall back locally when a cloud provider returns an empty transcript
+    #[arg(
+        long,
+        help_heading = "Transcription",
+        conflicts_with = "no_fallback_on_empty",
+        hide_short_help = true
+    )]
+    pub fallback_on_empty: bool,
+
+    /// Do not fall back on empty cloud transcripts (overrides [dictation] fallback_on_empty)
+    #[arg(
+        long,
+        help_heading = "Transcription",
+        conflicts_with = "fallback_on_empty",
+        hide_short_help = true
+    )]
+    pub no_fallback_on_empty: bool,
+
     /// Recover lost streaming dictation with the configured batch backend
     /// (enabled by default). Use --streaming-recovery=false to disable.
     #[arg(

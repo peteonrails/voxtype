@@ -317,6 +317,10 @@ mod tests {
             Value("VOXTYPE_LOCAL_ENGINE", "parakeet", |c| {
                 c.dictation.local_engine.as_deref() == Some("parakeet")
             }),
+            Flag("VOXTYPE_LOCAL_FALLBACK", |c| c.dictation.local_fallback),
+            Flag("VOXTYPE_FALLBACK_ON_EMPTY", |c| {
+                c.dictation.fallback_on_empty
+            }),
             Value("VOXTYPE_CLOUD_ENGINE", "deepgram", |c| {
                 c.dictation.cloud_engine.as_deref() == Some("deepgram")
             }),

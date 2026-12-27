@@ -257,6 +257,34 @@ Whisper
 table: Local runs Whisper locally (or through whisper-cli with
 `mode = "cli"`), Cloud runs it against the remote server.
 
+### local_fallback
+
+**Type:** Boolean
+**Default:** `false`
+
+When `true` and dictating with any cloud engine (`elevenlabs`, `deepgram`,
+`xai`, `assemblyai`, `soniox`, `voxtype-cloud`, or `remote`), transient cloud
+failures (network/transport errors, timeouts, HTTP 408/429/5xx) automatically
+fall back to `local_engine` (such as `parakeet` or local `whisper`, defaulting
+to local `whisper` when unset). Configuration and authentication errors (HTTP
+400/401/403) are not swallowed. The local model loads lazily on the first
+outage and announces the fallback once per outage.
+
+Note: local fallback covers batch transcription (`[elevenlabs] mode = "batch"`,
+`[deepgram] streaming = false`, `xai`, `assemblyai`, `voxtype-cloud`, `remote`).
+Can also be set via `--local-fallback` / `--no-local-fallback` or
+`VOXTYPE_LOCAL_FALLBACK=true`.
+
+### fallback_on_empty
+
+**Type:** Boolean
+**Default:** `false`
+
+When `local_fallback` (or `[whisper] remote_fallback`) is enabled and the cloud
+provider returns an empty transcript for non-empty audio, retry the recording
+with the local fallback engine. Can also be set via `--fallback-on-empty` /
+`--no-fallback-on-empty` or `VOXTYPE_FALLBACK_ON_EMPTY=true`.
+
 ### Resolution
 
 Highest first:
