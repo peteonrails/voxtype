@@ -261,6 +261,12 @@ codegen-units = 1
 strip = true
 opt-level = 3
 
+# Faster local release builds (Thin LTO + parallel codegen); CI keeps full Fat LTO.
+[profile.release-fast]
+inherits = "release"
+lto = "thin"
+codegen-units = 16
+
 [profile.dev]
 opt-level = 1  # Faster dev builds, whisper still usable
 
