@@ -8419,57 +8419,120 @@ impl Daemon {
         self.post_failure_notice(&notice).await;
     }
 
-    /// Fire a desktop notification when the running binary can't service
-    /// the configured engine (e.g. `engine = "parakeet"` but the wrapper
-    /// dispatches to a CPU Whisper variant — the Ryan case from #450).
-    /// Logged at WARN regardless, so journalctl users see it too.
-    /// Also covers a GGUF model whose `gguf_backend` this build's worker
-    /// lacks (`gguf_backend = "vulkan"` on voxtype-avx512), which otherwise
-    /// surfaces only as a worker "backend error" in the journal.
-    /// Returns whether it notified.
-    fn warn_on_variant_mismatch(&self) -> bool {
-        let inventory = crate::setup::binary::inventory();
-        let Some(mismatch) = crate::setup::variant_check::detect_mismatch(&self.config, &inventory)
-        else {
-            return self.warn_on_gguf_backend_mismatch();
-        };
-
-        let active = mismatch
-            .active_variant_name
-            .as_deref()
-            .unwrap_or("the running binary");
-        let title = format!("Voxtype: {} unavailable", mismatch.configured_engine);
-        let body = mismatch.explanation();
-
-        tracing::warn!(
-            engine = mismatch.configured_engine,
-            feature = mismatch.required_feature,
-            active = active,
-            "Variant mismatch at daemon startup: {}",
-            body
-        );
-        crate::notification::send_sync(&title, &body);
-        true
+    /// Inspect 1.x multi-binary/shim/systemd artifacts once per startup.
+    /// Logs actionable warnings and sends a single deduplicated desktop
+    /// notification (via `$XDG_STATE_HOME/voxtype/legacy-binary-notified`) when
+    /// an active systemd unit or `voxtype` shim points to a stale 1.x target.
+    fn warn_on_legacy_1x_artifacts(&self) {
+        let paths = crate::setup::legacy_cleanup::SystemPaths::live();
+        let report = crate::setup::legacy_cleanup::inspect(&paths);
+        if report.is_empty() {
+            let _ = crate::setup::legacy_cleanup::startup_notification_if_needed(&paths, &report);
+            return;
+        }
+        for item in &report.artifacts {
+            tracing::warn!(
+                path = %item.path.display(),
+                fix = %item.remediation_command,
+                "Legacy 1.x artifact detected: {}",
+                item.detail
+            );
+        }
+        if let Some((title, body)) =
+            crate::setup::legacy_cleanup::startup_notification_if_needed(&paths, &report)
+        {
+            crate::notification::send_sync(&title, &body);
+        }
     }
 
-    /// The GGUF half of [`Self::warn_on_variant_mismatch`]. Returns whether
-    /// it notified.
-    fn warn_on_gguf_backend_mismatch(&self) -> bool {
-        let Some(mismatch) = crate::setup::variant_check::gguf_backend_mismatch(&self.config)
-        else {
+    /// Inspect configured engine, `[dictation] local_engine`, `[profiles.*]`,
+    /// and `models_dir` for retired 1.x ONNX models or deprecated Whisper
+    /// quantizations before preloading. Returns `true` if the active local
+    /// engine itself was removed in 2.0 and a notification was emitted.
+    fn warn_on_legacy_1x_models(&self) -> bool {
+        let status = crate::model_upgrade::status_for_config(&self.config);
+        let marker = Config::state_dir().join("legacy-model-notified");
+        let active_removed = status.removal_notice.is_some();
+
+        if let Some(notice) = &status.removal_notice {
+            tracing::warn!("{}", notice.message);
+        }
+        for prof in &status.profile_offers {
+            tracing::warn!(
+                profile = %prof.profile,
+                engine = %prof.current.engine,
+                model = %prof.current.model,
+                "Profile uses 1.x model removed in 2.0; run `voxtype setup migrate --profile {}`",
+                prof.profile
+            );
+        }
+        if !status.models_dir_artifacts.is_empty() {
+            tracing::info!(
+                count = status.models_dir_artifacts.len(),
+                "Found unused 1.x model artifacts in models_dir (kept until `voxtype setup migrate --cleanup`)"
+            );
+        }
+
+        let Some(notice) = status.removal_notice.as_ref() else {
+            if status.profile_offers.is_empty() {
+                let _ = std::fs::remove_file(&marker);
+                return false;
+            }
+            let fp = status
+                .profile_offers
+                .iter()
+                .map(|p| format!("{}:{}:{}", p.profile, p.current.engine, p.current.model))
+                .collect::<Vec<_>>()
+                .join(",");
+            if std::fs::read_to_string(&marker)
+                .ok()
+                .as_deref()
+                .map(str::trim)
+                != Some(fp.as_str())
+            {
+                if let Some(dir) = marker.parent() {
+                    let _ = std::fs::create_dir_all(dir);
+                }
+                let _ = std::fs::write(&marker, format!("{fp}\n"));
+                let names = status
+                    .profile_offers
+                    .iter()
+                    .map(|p| p.profile.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                crate::notification::send_sync(
+                    "Voxtype: 1.x profile model needs migration",
+                    &format!(
+                        "Profile(s) [{names}] use 1.x models removed in voxtype 2.0. \
+                         Run `voxtype setup migrate` to update."
+                    ),
+                );
+            }
             return false;
         };
-        let title = format!("Voxtype: {} unavailable", mismatch.backend_label());
-        let body = mismatch.explanation();
-        tracing::warn!(
-            section = mismatch.section,
-            backend = %mismatch.requested,
-            worker = %mismatch.worker,
-            "GGUF backend mismatch at daemon startup: {}",
-            body
-        );
-        crate::notification::send_sync(&title, &body);
-        true
+
+        let fp = format!("{}|{}", status.current.engine, status.current.model);
+        if std::fs::read_to_string(&marker)
+            .ok()
+            .as_deref()
+            .map(str::trim)
+            != Some(fp.as_str())
+        {
+            if let Some(dir) = marker.parent() {
+                let _ = std::fs::create_dir_all(dir);
+            }
+            let _ = std::fs::write(&marker, format!("{fp}\n"));
+            let offer_hint = status
+                .offers
+                .first()
+                .map(|o| format!(" Run `voxtype setup migrate --accept {}`.", o.id))
+                .unwrap_or_else(|| " Run `voxtype setup migrate`.".to_string());
+            crate::notification::send_sync(
+                "Voxtype: 1.x model removed in 2.0",
+                &format!("{}{offer_hint}", notice.message),
+            );
+        }
+        active_removed
     }
 
     /// Fire a desktop notification when the daemon has no WAYLAND_DISPLAY or
@@ -8489,39 +8552,6 @@ impl Daemon {
         let (title, body) = output::session::display_env_notice(under_systemd);
         tracing::warn!("{}: {}", title, body.replace('\n', " "));
         crate::notification::send_sync(&title, &body);
-    }
-
-    /// Say loudly, once per start, when this is a GPU build whose execution
-    /// provider cannot load (e.g. cuDNN missing for voxtype-onnx-cuda).
-    /// ONNX Runtime would otherwise fall back to CPU with only a raw dlopen
-    /// error in the journal, and dictation would just be slow for no
-    /// visible reason. Dictation keeps working on CPU either way.
-    fn warn_on_unloadable_gpu_provider(&self) {
-        let Ok(exe) = std::env::current_exe() else {
-            return;
-        };
-        let Some(missing) = crate::setup::gpu::unresolved_provider_deps_at(&exe) else {
-            return;
-        };
-        if missing.is_empty() {
-            return;
-        }
-        let binary = exe
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        let fix = crate::setup::gpu::provider_fix_lines(&binary, &missing);
-        tracing::error!(
-            "GPU acceleration unavailable: {} cannot load its GPU execution provider \
-             (missing {}), falling back to CPU. {}",
-            binary,
-            missing.join(", "),
-            fix.join(" ")
-        );
-        crate::notification::send_sync(
-            "Voxtype: GPU unavailable, using CPU",
-            &format!("Missing {}.\n{}", missing.join(", "), fix.join("\n")),
-        );
     }
 
     /// Run the daemon main loop
@@ -8701,16 +8731,12 @@ impl Daemon {
         // Before any model load: did the previous daemon die on the GPU?
         self.check_gpu_quarantine().await;
 
-        // Engine-vs-binary mismatch check at startup so users see a desktop
-        // notification before the first transcription attempt would fail.
-        // create_transcriber() below will surface the same error in logs,
-        // but logs go to journald and most users never see them. A
-        // notify-send pops up where the user is actually looking. See
-        // #450 — the silent v0.6.x to v0.7.0 wrapper-flip incident.
-        let variant_mismatch_notified = self.warn_on_variant_mismatch();
+        // Check for leftover 1.x multi-binary/shim/systemd artifacts and
+        // removed 1.x ONNX/quantization models before preloading.
+        self.warn_on_legacy_1x_artifacts();
+        let variant_mismatch_notified = self.warn_on_legacy_1x_models();
         #[cfg(target_os = "linux")]
         self.warn_on_missing_display_env();
-        self.warn_on_unloadable_gpu_provider();
 
         // On Omarchy, link the packaged Settings panel on first start and
         // rescan it after a package upgrade. Runs on its own thread; it never

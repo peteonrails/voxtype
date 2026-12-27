@@ -89,6 +89,8 @@ fn make_input(
         verified_acceleration,
         configured_model_installed: true,
         recommended_model_installed: true,
+        legacy_artifacts: Vec::new(),
+        deprecated_whisper_quant: false,
         state: AdvisorState::default(),
         now_epoch_secs: 1_750_000_000,
     }
@@ -682,4 +684,64 @@ fn dismiss_and_snooze_persist_and_resurface_on_expiry_or_evidence_change() {
     let r4 = analyze(&input, false);
     assert!(!r4.healthy);
     assert!(r4.find_suggestion("accel.vulkan-unused").is_some());
+}
+
+#[test]
+fn advisor_reports_legacy_1x_artifacts_and_r3_model_mappings() {
+    use crate::setup::legacy_cleanup::{ArtifactKind, LegacyArtifact};
+
+    let mut cfg = Config {
+        engine: TranscriptionEngine::Moonshine,
+        moonshine: Some(crate::config::MoonshineConfig {
+            model: "base-ja".into(),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let mut input = make_input(
+        cfg.clone(),
+        healthy_hardware(),
+        healthy_detected(),
+        VerifiedAcceleration::unknown_not_running(),
+    );
+    input.legacy_artifacts = vec![LegacyArtifact {
+        kind: ArtifactKind::LegacyBinary,
+        path: PathBuf::from("/usr/lib/voxtype/voxtype-avx2"),
+        detail: "stale 1.x binary".into(),
+        writable_by_user: false,
+        safe_auto_fix: false,
+        remediation_command: "sudo rm -f /usr/lib/voxtype/voxtype-avx2".into(),
+    }];
+
+    let report = analyze(&input, false);
+    let legacy = report
+        .find_suggestion("binary.legacy-1x-artifacts")
+        .unwrap();
+    assert!(!legacy.applicable);
+    assert!(legacy
+        .unavailable_reason
+        .as_deref()
+        .unwrap()
+        .contains("sudo rm -f"));
+
+    let migration = report.find_suggestion("model.onnx-to-gguf").unwrap();
+    assert_eq!(migration.changes[0].raw_value, "gguf");
+    assert_eq!(
+        migration.changes[1].raw_value,
+        "moonshine-base-ja-Q8_0.gguf"
+    );
+
+    // Deprecated Whisper quantization also maps through model.onnx-to-gguf -> standard Whisper.
+    cfg.engine = TranscriptionEngine::Whisper;
+    cfg.whisper.model = "base.en-q4_0".into();
+    let input2 = make_input(
+        cfg,
+        healthy_hardware(),
+        healthy_detected(),
+        VerifiedAcceleration::unknown_not_running(),
+    );
+    let report2 = analyze(&input2, false);
+    let w_mig = report2.find_suggestion("model.onnx-to-gguf").unwrap();
+    assert_eq!(w_mig.changes[0].raw_value, "whisper");
+    assert_eq!(w_mig.changes[1].raw_value, "base.en");
 }

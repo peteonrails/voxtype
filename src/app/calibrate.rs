@@ -219,10 +219,29 @@ pub(crate) async fn run(
             print!("{}", format_recommendation_summary(&report, &current));
         }
         if let Some(ref path) = applied_path {
-            println!("Saved configuration to {}.", path.display());
+            if let Some((rec_engine, rec_model)) = report.suggested_candidate() {
+                println!(
+                    "Calibration complete: activated {rec_engine}:{rec_model} in {}.",
+                    path.display()
+                );
+            } else {
+                println!(
+                    "Calibration complete: saved configuration to {}.",
+                    path.display()
+                );
+            }
             println!("Restart the daemon if running: systemctl --user restart voxtype");
         } else if args.dry_run {
-            println!("Dry-run complete: config.toml was left unchanged.");
+            if let Some((rec_engine, rec_model)) = report.suggested_candidate() {
+                println!(
+                    "Dry-run complete: recommended {rec_engine}:{rec_model}. config.toml was left unchanged."
+                );
+                println!(
+                    "Apply it anytime with: voxtype config select-model {rec_engine} {rec_model}"
+                );
+            } else {
+                println!("Dry-run complete: config.toml was left unchanged.");
+            }
         } else {
             println!(
                 "Kept current setup ({}:{}). config.toml was left unchanged.",

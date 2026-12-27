@@ -107,10 +107,10 @@ pub(crate) async fn dispatch(
 
             // Kill any existing instances
             let _ = std::process::Command::new("pkill")
-                .args(["-9", "-f", "voxtype-bin daemon"])
+                .args(["-9", "-f", "voxtype daemon"])
                 .status();
             let _ = std::process::Command::new("pkill")
-                .args(["-9", "-f", "voxtype-bin menubar"])
+                .args(["-9", "-f", "voxtype menubar"])
                 .status();
             let runtime_dir = config::Config::runtime_dir();
             let _ = std::fs::remove_file(runtime_dir.join("voxtype.lock"));
@@ -371,25 +371,22 @@ pub(crate) async fn dispatch(
                     }
                 }
                 Some(SetupAction::Variant { to }) => {
-                    // Accept the short name too ("baseline"): the SIGILL
-                    // handler and the startup CPU check advise `--to baseline`.
-                    let variant = setup::binary::Variant::from_binary_name(&to)
-                        .or_else(|| {
-                            setup::binary::Variant::from_binary_name(&format!("voxtype-{to}"))
-                        })
-                        .ok_or_else(|| {
-                            anyhow::anyhow!(
-                                "Unknown variant '{}'. Expected one of: {}",
-                                to,
-                                setup::binary::Variant::ALL
-                                    .iter()
-                                    .map(|v| v.binary_name())
-                                    .collect::<Vec<_>>()
-                                    .join(", ")
-                            )
-                        })?;
-                    setup::binary::switch_to(variant)?;
-                    println!("Switched /usr/bin/voxtype to {}.", variant.binary_name());
+                    eprintln!(
+                        "Note: `voxtype setup variant` is deprecated in voxtype 2.0 (single unified binary; ignoring `--to {to}`)."
+                    );
+                    let legacy =
+                        setup::legacy_cleanup::inspect(&setup::legacy_cleanup::SystemPaths::live());
+                    if legacy.is_empty() {
+                        println!(
+                            "Voxtype 2.0 runs as a single binary; no variant switching is needed."
+                        );
+                    } else {
+                        println!(
+                            "Found {} leftover 1.x binary/shim/systemd artifact(s).",
+                            legacy.artifacts.len()
+                        );
+                        println!("Clean up with: voxtype setup migrate --cleanup-binaries");
+                    }
                 }
                 Some(SetupAction::Onnx {
                     enable,
@@ -402,6 +399,9 @@ pub(crate) async fn dispatch(
                     status,
                 }) => {
                     warn_if_root("onnx");
+                    eprintln!(
+                        "Note: `voxtype setup onnx` / `parakeet` is deprecated in voxtype 2.0 (ONNX Runtime was removed in favor of native GGUF)."
+                    );
                     if status {
                         setup::parakeet::show_status();
                     } else if enable {
@@ -409,7 +409,6 @@ pub(crate) async fn dispatch(
                     } else if disable {
                         setup::parakeet::disable()?;
                     } else {
-                        // Default: show status
                         setup::parakeet::show_status();
                     }
                 }
@@ -481,12 +480,16 @@ pub(crate) async fn dispatch(
                 Some(SetupAction::Migrate {
                     json,
                     accept,
+                    profile,
                     decline,
                     cleanup,
+                    cleanup_binaries,
                     yes,
                     progress_format: migrate_progress,
                 }) => {
-                    warn_if_root("migrate");
+                    if !json {
+                        warn_if_root("migrate");
+                    }
                     let json_progress =
                         json_progress || migrate_progress.as_deref() == Some("json");
                     if json_progress {
@@ -498,8 +501,10 @@ pub(crate) async fn dispatch(
                         super::migrate::MigrateArgs {
                             json,
                             accept,
+                            profile,
                             decline,
                             cleanup,
+                            cleanup_binaries,
                             yes,
                             json_progress,
                         },

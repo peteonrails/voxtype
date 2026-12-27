@@ -186,13 +186,19 @@ mod tests {
         let d5 = tempfile::tempdir().unwrap();
         let sibling_q8 = d5.path().join(MODEL_GGUF_Q8_NAME);
         std::fs::write(&sibling_q8, b"GGUF").unwrap();
-        assert_eq!(resolve_model_file(&d5.path().join(MODEL_DIR)), Some(sibling_q8));
+        assert_eq!(
+            resolve_model_file(&d5.path().join(MODEL_DIR)),
+            Some(sibling_q8)
+        );
 
         // Sibling *.gguf next to the model dir name
         let d6 = tempfile::tempdir().unwrap();
         let sibling = d6.path().join(MODEL_GGUF_NAME);
         std::fs::write(&sibling, b"GGUF").unwrap();
-        assert_eq!(resolve_model_file(&d6.path().join(MODEL_DIR)), Some(sibling));
+        assert_eq!(
+            resolve_model_file(&d6.path().join(MODEL_DIR)),
+            Some(sibling)
+        );
 
         // Empty dir or non-GGUF file returns None
         let empty = tempfile::tempdir().unwrap();
@@ -207,7 +213,10 @@ mod tests {
             .err()
             .expect("empty dir must fail");
         assert!(matches!(err, TranscribeError::ModelNotFound(_)), "{err}");
-        assert!(err.to_string().contains("voxtype setup punctuation"), "{err}");
+        assert!(
+            err.to_string().contains("voxtype setup punctuation"),
+            "{err}"
+        );
     }
 
     #[test]

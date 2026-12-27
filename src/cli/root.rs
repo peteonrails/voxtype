@@ -51,10 +51,11 @@ QUICK START:
   voxtype config              Show current configuration
 
 EXAMPLES:
-  voxtype setup model         Interactive model selection (Whisper, Parakeet, or Moonshine)
+  voxtype setup model         Interactive model selection (Whisper, Parakeet, Cohere, or GGUF)
+  voxtype setup migrate       Migrate 1.x models/binaries to 2.0 single-binary GGUF
   voxtype setup waybar        Show Waybar integration config
-  voxtype setup gpu           Manage GPU acceleration (Vulkan/CUDA/MIGraphX)
-  voxtype setup onnx          Switch between Whisper and ONNX engines
+  voxtype setup gpu           Check GPU acceleration status (Vulkan/Metal/CUDA/ROCm)
+  voxtype config set cohere.transcript_mode clean   Switch Cohere 2.0 between verbatim and clean
   voxtype status --follow --format json   Waybar integration
 
 See 'voxtype <command> --help' for more info on a command.
@@ -96,10 +97,9 @@ pub struct Cli {
         help_heading = "Transcription",
         long_help = "Override model for transcription.\n\
         Whisper: tiny, base, small, medium, large-v3, large-v3-turbo (and .en variants).\n\
-        Parakeet: parakeet-tdt-0.6b-v3, parakeet-tdt-0.6b-v3-int8.\n\
-        Other engines take the directory-form names from `voxtype info models`\n\
-        (e.g. moonshine-base, cohere-transcribe-q4f16). A model from another\n\
-        engine selects that engine; a Whisper name only sets [whisper] model.\n\
+        Parakeet: parakeet-ultra-Q8_0.gguf, parakeet-tdt-0.6b-v3-Q8_0.gguf.\n\
+        Cohere: cohere-transcribe-03-2026-Q4_K_M.gguf (set cohere.transcript_mode = clean|verbatim).\n\
+        Other engines take the .gguf filenames from `voxtype info models`.\n\
         With `record start`, applies to that one recording on any engine."
     )]
     pub model: Option<String>,
@@ -132,9 +132,10 @@ pub struct Cli {
         long,
         value_name = "ENGINE",
         help_heading = "Transcription",
-        long_help = "Engine of the local setup, overriding [dictation] local_engine. Any engine\n\
-        that runs on this machine: whisper, parakeet, moonshine, sensevoice, paraformer,\n\
-        dolphin, omnilingual, cohere, gguf, openvino. Its settings stay in its own table."
+        long_help = "Engine of the local setup, overriding [dictation] local_engine. Active\n\
+        2.0 local engines: whisper, parakeet, cohere, gguf. Retired 1.x ONNX engines\n\
+        (moonshine, sensevoice, paraformer, dolphin, omnilingual) are kept for config\n\
+        migration via `voxtype setup migrate`. Its settings stay in its own table."
     )]
     pub local_engine: Option<String>,
 

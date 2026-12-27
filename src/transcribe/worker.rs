@@ -148,7 +148,11 @@ pub fn run_worker(config: &WhisperConfig) -> anyhow::Result<()> {
         load_start.elapsed().as_secs_f32()
     );
 
-    run_loaded_worker(transcriber.as_ref(), &mut io::stdin().lock(), &mut stdout_lock)
+    run_loaded_worker(
+        transcriber.as_ref(),
+        &mut io::stdin().lock(),
+        &mut stdout_lock,
+    )
 }
 
 /// Loaded-engine protocol with injectable private IO for regression tests.

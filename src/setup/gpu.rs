@@ -1342,10 +1342,8 @@ fn show_nix_status(config: &crate::config::Config) {
     }
 }
 
-/// Hints for a GGUF engine. The model runs in voxtype-gguf-worker on
-/// `<section>.gguf_backend`, so `setup gpu --enable` only helps when the
-/// current variant's worker cannot use Vulkan at all: the Vulkan variant and
-/// every ONNX variant ship a Vulkan-capable worker, the CPU variants do not.
+/// Hints for a GGUF engine. The model runs in-process via `voxasr` on
+/// `<section>.gguf_backend`.
 pub(crate) fn gguf_status_hint(
     active: &crate::config::ActiveGguf,
     worker_has_vulkan: bool,
@@ -1358,17 +1356,12 @@ pub(crate) fn gguf_status_hint(
         "cpu" | "cpu_accel"
     );
     let mut lines = vec![format!(
-        "GGUF model: the {section} engine runs {} with {key} = \"{}\".",
-        if worker_has_vulkan {
-            "natively via voxasr"
-        } else {
-            "in voxtype-gguf-worker"
-        },
+        "GGUF model: the {section} engine runs natively via voxasr with {key} = \"{}\".",
         active.backend
     )];
     if worker_has_vulkan {
         lines.push(format!(
-            "  This variant's worker can use Vulkan, so {key} decides, not the variant."
+            "  Vulkan GPU acceleration is built in, so {key} decides the device."
         ));
         lines.push("  See what it is running on: voxtype info accel".to_string());
         if on_cpu {
@@ -1379,7 +1372,7 @@ pub(crate) fn gguf_status_hint(
             lines.push(format!("  voxtype config set {key} cpu"));
         }
     } else {
-        lines.push("  This variant's worker runs on the CPU only.".to_string());
+        lines.push("  This build runs GGUF models on the CPU only.".to_string());
         lines.push("  See what it is running on: voxtype info accel".to_string());
         if vulkan_variant_available {
             lines.push("To enable GPU acceleration:".to_string());

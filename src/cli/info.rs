@@ -4,7 +4,7 @@ use clap::Subcommand;
 
 #[derive(Subcommand)]
 pub enum InfoAction {
-    /// Show installed binary variants and which one is active
+    /// [Deprecated in 2.0] Show single-binary status (2.0 removed 1.x multi-binary variants)
     Variants {
         /// Emit machine-readable JSON instead of human-readable text
         #[arg(long)]

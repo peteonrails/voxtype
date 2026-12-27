@@ -4,7 +4,8 @@
 //! before anything writes it and restored byte for byte if any later step
 //! fails (activation, the restart check, or the restarted daemon not coming
 //! up). Downloads and checksum checks run before the snapshot, so a failure
-//! there never touches the config at all. The old model's files are kept.
+//! there never touches the config at all. The old model's files are kept
+//! unless the user explicitly runs `--cleanup`.
 //!
 //! Side effects go through [`MigrateEnv`], so tests drive every failure path
 //! with a fake downloader and daemon, without network or systemd.
@@ -13,9 +14,10 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
 use super::{
-    contained_model_path, model_location, Accepted, Decline, Offer, UpgradeState, UpgradeStatus,
+    contained_model_path, migration_target_language, model_location, Accepted, Decline, Offer,
+    UpgradeState, UpgradeStatus,
 };
-use crate::config::Config;
+use crate::config::{Config, DictationSource};
 
 /// A failed migrate action: the message to print and the exit code.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -59,10 +61,10 @@ pub struct MigratePaths {
 
 /// Every side effect accepting an offer has.
 pub trait MigrateEnv {
-    /// Download a catalog GGUF into the models directory and verify its
-    /// sha256 before it replaces anything.
+    /// Download a catalog model into the models directory and verify it
+    /// before replacing anything.
     fn download(&mut self, model: &str) -> anyhow::Result<()>;
-    /// Verify the sha256 of a catalog GGUF already on disk.
+    /// Verify a catalog model already on disk.
     fn verify(&mut self, model: &str) -> anyhow::Result<()>;
     /// Called once the download is done and before `config.toml` is touched.
     /// From here to the end the transaction must run to completion or roll
@@ -74,6 +76,36 @@ pub trait MigrateEnv {
     fn ensure_idle(&mut self) -> Result<(), String>;
     /// Switch engine and model in one validated config write.
     fn activate(&mut self, config: &Path, engine: &str, model: &str) -> Result<(), String>;
+    /// Switch a specific `[profiles.<name>]` entry's engine and model without
+    /// clobbering unrelated profile keys (`vocabulary`, `language`, `streaming`,
+    /// `post_process_command`, etc.).
+    fn activate_profile(
+        &mut self,
+        config: &Path,
+        profile: &str,
+        engine: &str,
+        model: &str,
+    ) -> Result<(), String> {
+        let mut editor = crate::tui::ConfigEditor::load_from_path(config.to_path_buf())
+            .map_err(|e| e.to_string())?;
+        let table = format!("profiles.{profile}");
+        editor.set_string(&table, "engine", engine);
+        editor.set_string(&table, "model", model);
+        editor.save().map_err(|e| e.to_string())
+    }
+    /// Optional hook to apply migration context (such as dropping deprecated
+    /// `[parakeet] model_type` or preserving `gguf.language`). Default is a no-op
+    /// for fake test environments.
+    fn finalize_migration_config(
+        &mut self,
+        _config: &Path,
+        _previous_engine: &str,
+        _previous_model: &str,
+        _target_engine: &str,
+        _target_model: &str,
+    ) -> Result<(), String> {
+        Ok(())
+    }
     /// Check the written config is one the daemon can start with.
     fn validate_saved(&mut self, config: &Path) -> Result<(), String>;
     /// Restart the daemon and wait until it is ready again.
@@ -90,29 +122,118 @@ pub struct AcceptOutcome {
     pub restarted: bool,
 }
 
-fn unknown_offer(status: &UpgradeStatus, id: &str) -> MigrateError {
+enum ResolvedOffer<'a> {
+    Root(&'a Offer),
+    Profile {
+        profile: &'a str,
+        previous_engine: &'a str,
+        previous_model: &'a str,
+        offer: &'a Offer,
+    },
+}
+
+fn unknown_offer(status: &UpgradeStatus, id: &str, profile_override: Option<&str>) -> MigrateError {
+    if let Some(profile) = profile_override {
+        let offers = status
+            .profile_offers
+            .iter()
+            .find(|p| p.profile == profile)
+            .map(|p| p.offers.iter().map(|o| o.id.as_str()).collect::<Vec<_>>())
+            .unwrap_or_default();
+        return if offers.is_empty() {
+            MigrateError::usage(format!(
+                "Profile '{profile}' has no pending model upgrade offers, so there is no offer '{id}'."
+            ))
+        } else {
+            MigrateError::usage(format!(
+                "Unknown offer '{id}'. Offers for profile '{profile}': {}",
+                offers.join(", ")
+            ))
+        };
+    }
+
     let known: Vec<&str> = status
         .offers
         .iter()
         .map(|offer| offer.id.as_str())
         .collect();
-    if known.is_empty() {
+    if known.is_empty() && status.profile_offers.is_empty() {
         MigrateError::usage(format!(
             "No model upgrade is offered for {} / {}, so there is no offer '{id}'.",
             status.current.engine, status.current.model
         ))
     } else {
+        let mut all: Vec<String> = known.into_iter().map(str::to_string).collect();
+        for prof in &status.profile_offers {
+            for o in &prof.offers {
+                all.push(format!("profile:{}:{}", prof.profile, o.id));
+            }
+        }
         MigrateError::usage(format!(
             "Unknown offer '{id}'. Offers for {}: {}",
             status.current.model,
-            known.join(", ")
+            all.join(", ")
         ))
     }
 }
 
 /// Look up an offer by id, with a message naming the valid ids.
+/// Also accepts `profile:<name>:<id>` for profile-scoped offers.
 pub fn find_offer<'a>(status: &'a UpgradeStatus, id: &str) -> Result<&'a Offer, MigrateError> {
-    status.offer(id).ok_or_else(|| unknown_offer(status, id))
+    find_offer_for_profile(status, id, None)
+}
+
+/// [`find_offer`] scoped to an optional `--profile <name>`.
+pub fn find_offer_for_profile<'a>(
+    status: &'a UpgradeStatus,
+    id: &str,
+    profile_override: Option<&str>,
+) -> Result<&'a Offer, MigrateError> {
+    match resolve_offer(status, id, profile_override)? {
+        ResolvedOffer::Root(o) => Ok(o),
+        ResolvedOffer::Profile { offer, .. } => Ok(offer),
+    }
+}
+
+fn resolve_offer<'a>(
+    status: &'a UpgradeStatus,
+    id: &str,
+    profile_override: Option<&str>,
+) -> Result<ResolvedOffer<'a>, MigrateError> {
+    if let Some(profile) = profile_override {
+        if let Some(p) = status.profile_offers.iter().find(|p| p.profile == profile) {
+            if let Some(offer) = p.offers.iter().find(|o| o.id == id) {
+                return Ok(ResolvedOffer::Profile {
+                    profile: &p.profile,
+                    previous_engine: &p.current.engine,
+                    previous_model: &p.current.model,
+                    offer,
+                });
+            }
+        }
+        return Err(unknown_offer(status, id, Some(profile)));
+    }
+
+    if let Some(rest) = id.strip_prefix("profile:") {
+        if let Some((profile, offer_id)) = rest.split_once(':') {
+            if let Some(p) = status.profile_offers.iter().find(|p| p.profile == profile) {
+                if let Some(offer) = p.offers.iter().find(|o| o.id == offer_id) {
+                    return Ok(ResolvedOffer::Profile {
+                        profile: &p.profile,
+                        previous_engine: &p.current.engine,
+                        previous_model: &p.current.model,
+                        offer,
+                    });
+                }
+            }
+        }
+        return Err(unknown_offer(status, id, None));
+    }
+
+    status
+        .offer(id)
+        .map(ResolvedOffer::Root)
+        .ok_or_else(|| unknown_offer(status, id, None))
 }
 
 /// Restore `config` to exactly `snapshot`. `None` means the file did not
@@ -127,7 +248,6 @@ fn restore_config(config: &Path, snapshot: &Option<Vec<u8>>) -> std::io::Result<
                 .parent()
                 .filter(|p| !p.as_os_str().is_empty())
                 .unwrap_or(Path::new("."));
-            // Private until the snapshot's bytes are in place, like a save.
             let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
             tmp.write_all(bytes)?;
             if let Ok(metadata) = std::fs::metadata(&target) {
@@ -145,10 +265,9 @@ fn restore_config(config: &Path, snapshot: &Option<Vec<u8>>) -> std::io::Result<
     }
 }
 
-fn unchanged(offer: &Offer) -> String {
+fn unchanged(offer_id: &str) -> String {
     format!(
-        "Your config is unchanged and the offer stays available. Retry with: voxtype setup migrate --accept {}",
-        offer.id
+        "Your config is unchanged and the offer stays available. Retry with: voxtype setup migrate --accept {offer_id}"
     )
 }
 
@@ -160,7 +279,39 @@ pub fn accept(
     status: &UpgradeStatus,
     offer_id: &str,
 ) -> Result<AcceptOutcome, MigrateError> {
-    let offer = find_offer(status, offer_id)?;
+    accept_for_profile(env, paths, status, offer_id, None)
+}
+
+/// [`accept`] with an optional explicit `--profile` target.
+pub fn accept_for_profile(
+    env: &mut dyn MigrateEnv,
+    paths: &MigratePaths,
+    status: &UpgradeStatus,
+    offer_id: &str,
+    profile_name: Option<&str>,
+) -> Result<AcceptOutcome, MigrateError> {
+    let resolved = resolve_offer(status, offer_id, profile_name)?;
+    let (offer, target_profile, prev_engine, prev_model, retry_id) = match resolved {
+        ResolvedOffer::Root(o) => (
+            o,
+            None,
+            status.current.engine.as_str(),
+            status.current.model.as_str(),
+            o.id.clone(),
+        ),
+        ResolvedOffer::Profile {
+            profile,
+            previous_engine,
+            previous_model,
+            offer,
+        } => (
+            offer,
+            Some(profile),
+            previous_engine,
+            previous_model,
+            format!("profile:{profile}:{}", offer.id),
+        ),
+    };
 
     let mut downloaded = false;
     let ready = offer.download_bytes == 0 && env.verify(&offer.model).is_ok();
@@ -171,7 +322,7 @@ pub fn accept(
                 "Download of {} failed: {}. A partial download is discarded. {}",
                 offer.model,
                 error.trim_end_matches('.'),
-                unchanged(offer)
+                unchanged(&retry_id)
             ))
         })?;
         downloaded = true;
@@ -183,7 +334,7 @@ pub fn accept(
         env.ensure_idle().map_err(|error| {
             MigrateError::failed(format!(
                 "{error} The model is downloaded. {}",
-                unchanged(offer)
+                unchanged(&retry_id)
             ))
         })?;
     }
@@ -195,13 +346,13 @@ pub fn accept(
             return Err(MigrateError::failed(format!(
                 "Cannot read {}: {error}. {}",
                 paths.config.display(),
-                unchanged(offer)
+                unchanged(&retry_id)
             )))
         }
     };
     let rollback = |reason: String| -> MigrateError {
         match restore_config(&paths.config, &snapshot) {
-            Ok(()) => MigrateError::failed(format!("{reason} {}", unchanged(offer))),
+            Ok(()) => MigrateError::failed(format!("{reason} {}", unchanged(&retry_id))),
             Err(error) => MigrateError::failed(format!(
                 "{reason} Restoring {} also failed ({error}); check that file before restarting voxtype.",
                 paths.config.display()
@@ -209,30 +360,46 @@ pub fn accept(
         }
     };
 
-    env.activate(&paths.config, &offer.engine, &offer.model)
-        .map_err(|error| rollback(format!("Could not switch to {}: {error}", offer.model)))?;
+    if let Some(profile) = target_profile {
+        env.activate_profile(&paths.config, profile, &offer.engine, &offer.model)
+            .map_err(|error| {
+                rollback(format!(
+                    "Could not switch profile '{profile}' to {}: {error}",
+                    offer.model
+                ))
+            })?;
+    } else {
+        env.activate(&paths.config, &offer.engine, &offer.model)
+            .map_err(|error| rollback(format!("Could not switch to {}: {error}", offer.model)))?;
+        env.finalize_migration_config(
+            &paths.config,
+            prev_engine,
+            prev_model,
+            &offer.engine,
+            &offer.model,
+        )
+        .map_err(|error| rollback(format!("Could not finalize {}: {error}", offer.model)))?;
+    }
+
     env.validate_saved(&paths.config)
         .map_err(|error| rollback(format!("The new selection is not ready to start: {error}")))?;
 
-    // Record the acceptance before the restart: the restarted daemon reads it
-    // once at startup to know its first successful transcription unlocks
-    // cleanup. Written after the restart, the new daemon would only ever see
-    // the previous record. A failed restart puts the old record back.
     let state_snapshot = std::fs::read(&paths.state).ok();
-    let mut state = UpgradeState::load(&paths.state);
-    state.accepted = Some(Accepted {
-        id: offer.id.clone(),
-        engine: offer.engine.clone(),
-        model: offer.model.clone(),
-        previous_engine: status.current.engine.clone(),
-        previous_model: status.current.model.clone(),
-        version: env!("CARGO_PKG_VERSION").to_string(),
-        first_success: false,
-        cleaned: false,
-    });
-    if let Err(error) = state.save(&paths.state) {
-        // Not fatal: the switch can still go ahead; only the cleanup offer is lost.
-        tracing::warn!(%error, path = %paths.state.display(), "Could not record the accepted model upgrade");
+    if target_profile.is_none() {
+        let mut state = UpgradeState::load(&paths.state);
+        state.accepted = Some(Accepted {
+            id: offer.id.clone(),
+            engine: offer.engine.clone(),
+            model: offer.model.clone(),
+            previous_engine: prev_engine.to_string(),
+            previous_model: prev_model.to_string(),
+            version: env!("CARGO_PKG_VERSION").to_string(),
+            first_success: false,
+            cleaned: false,
+        });
+        if let Err(error) = state.save(&paths.state) {
+            tracing::warn!(%error, path = %paths.state.display(), "Could not record the accepted model upgrade");
+        }
     }
 
     if was_running {
@@ -242,15 +409,14 @@ pub fn accept(
                 offer.model
             ));
             restore_state(&paths.state, &state_snapshot);
-            // Bring dictation back on the previous model.
             return Err(match env.restart() {
                 Ok(()) => MigrateError::failed(format!(
                     "{} voxtype is running again with {}.",
-                    error.message, status.current.model
+                    error.message, prev_model
                 )),
                 Err(again) => MigrateError::failed(format!(
                     "{} Restarting with {} also failed ({again}); run: systemctl --user restart voxtype",
-                    error.message, status.current.model
+                    error.message, prev_model
                 )),
             });
         }
@@ -259,7 +425,7 @@ pub fn accept(
     Ok(AcceptOutcome {
         engine: offer.engine.clone(),
         model: offer.model.clone(),
-        previous_model: status.current.model.clone(),
+        previous_model: prev_model.to_string(),
         downloaded,
         restarted: was_running,
     })
@@ -270,7 +436,7 @@ fn restore_state(path: &Path, snapshot: &Option<Vec<u8>>) {
     let result = match snapshot {
         Some(bytes) => std::fs::write(path, bytes),
         None => match std::fs::remove_file(path) {
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => Ok(()),
             other => other,
         },
     };
@@ -314,60 +480,79 @@ pub fn decline(
     Ok(ids)
 }
 
-/// Delete the previous model's files, only inside the models directory and
-/// only after the accepted model transcribed successfully. Returns the
-/// model removed and the bytes freed.
+/// Delete old 1.x model files from `models_dir`, strictly enforcing
+/// `contained_model_path` + `symlink_metadata`. Never follows symlinks.
 pub fn cleanup(
     paths: &MigratePaths,
     status: &UpgradeStatus,
 ) -> Result<(String, u64), MigrateError> {
     let mut state = UpgradeState::load(&paths.state);
-    let Some(accepted) = state.accepted.as_ref() else {
-        return Err(MigrateError::failed(
-            "Nothing to clean up: no model upgrade has been accepted.",
-        ));
-    };
-    if accepted.cleaned {
-        return Err(MigrateError::failed(format!(
-            "{} was already removed.",
-            accepted.previous_model
-        )));
+    if let Some(accepted) = state.accepted.as_ref() {
+        if accepted.cleaned && status.cleanup.is_none() {
+            return Err(MigrateError::failed(format!(
+                "{} was already removed.",
+                accepted.previous_model
+            )));
+        }
+        if !accepted.cleaned && accepted.model == status.current.model && !accepted.first_success {
+            return Err(MigrateError::failed(format!(
+                "Keeping {} until voxtype has transcribed successfully with {}. Dictate once, then run this again.",
+                accepted.previous_model, accepted.model
+            )));
+        }
+        if accepted.model != status.current.model && status.cleanup.is_none() {
+            return Err(MigrateError::failed(format!(
+                "The configured model is {}, not the accepted {}. Keeping {}.",
+                status.current.model, accepted.model, accepted.previous_model
+            )));
+        }
     }
-    if accepted.model != status.current.model {
-        return Err(MigrateError::failed(format!(
-            "The configured model is {}, not the accepted {}. Keeping {}.",
-            status.current.model, accepted.model, accepted.previous_model
-        )));
-    }
-    if !accepted.first_success {
-        return Err(MigrateError::failed(format!(
-            "Keeping {} until voxtype has transcribed successfully with {}. Dictate once, then run this again.",
-            accepted.previous_model, accepted.model
-        )));
-    }
+
     let Some(cleanup) = status.cleanup.as_ref() else {
+        if state.accepted.is_none()
+            && !super::is_valid_2_0_configured_model(
+                &status.current.engine,
+                &status.current.model,
+                &paths.models_dir,
+            )
+        {
+            return Err(MigrateError::failed(
+                "Migrate to a 2.0 GGUF or Whisper model first before cleaning up old model files.",
+            ));
+        }
         return Err(MigrateError::failed(format!(
             "No old models are left in {}, so there is nothing to remove.",
             paths.models_dir.display()
         )));
     };
-    let engine_models = crate::model_catalog::model_catalog(&accepted.engine);
+
     let mut bytes = 0;
     let mut removed_models = Vec::new();
     for name in &cleanup.models {
         if *name == status.current.model {
             continue;
         }
-        let engine = if engine_models.contains(&name.as_str()) {
-            accepted.engine.as_str()
-        } else {
-            accepted.previous_engine.as_str()
-        };
-        if super::model_format(engine, name) != "onnx" && *name != accepted.previous_model {
-            continue;
-        }
-        let location = model_location(&paths.models_dir, engine, name);
-        let path = contained_model_path(&paths.models_dir, &location)
+        // Locate candidate path either from the scanned `models_dir_artifacts`
+        // or from the legacy ONNX directory table / accepted previous engine.
+        let candidate_path = status
+            .models_dir_artifacts
+            .iter()
+            .find(|a| a.name == *name)
+            .map(|a| a.path.clone())
+            .unwrap_or_else(|| {
+                if let Some((eng, _)) = super::LEGACY_ONNX_MODEL_DIRS
+                    .iter()
+                    .find(|(_, d)| *d == name)
+                {
+                    model_location(&paths.models_dir, eng, name)
+                } else if let Some(accepted) = state.accepted.as_ref() {
+                    model_location(&paths.models_dir, &accepted.previous_engine, name)
+                } else {
+                    paths.models_dir.join(name)
+                }
+            });
+
+        let path = contained_model_path(&paths.models_dir, &candidate_path)
             .map_err(|error| MigrateError::failed(format!("Not removing {name}: {error}")))?;
         let size = super::disk_usage(&path);
         let removed = if path.is_dir() {
@@ -381,12 +566,15 @@ pub fn cleanup(
         bytes += size;
         removed_models.push(name.clone());
     }
+
     let model = removed_models.join(", ");
     if let Some(accepted) = state.accepted.as_mut() {
-        accepted.cleaned = true;
-    }
-    if let Err(error) = state.save(&paths.state) {
-        tracing::warn!(%error, "Could not record the model cleanup");
+        if accepted.model == status.current.model {
+            accepted.cleaned = true;
+            if let Err(error) = state.save(&paths.state) {
+                tracing::warn!(%error, "Could not record the model cleanup");
+            }
+        }
     }
     Ok((model, bytes))
 }
@@ -395,7 +583,7 @@ pub fn cleanup(
 
 /// The real environment: catalog downloads with the same progress output as
 /// `voxtype setup --download`, the `config select-model` transaction, and
-/// `systemctl --user restart voxtype`, the restart Settings already uses.
+/// `systemctl --user restart voxtype`.
 pub struct SystemEnv {
     pub config: Config,
     pub models_dir: PathBuf,
@@ -424,22 +612,113 @@ impl SystemEnv {
     }
 }
 
+fn preserve_backup_path(models_dir: &Path, filename: &str) -> PathBuf {
+    let base = models_dir.join(format!("{filename}.1x-deprecated"));
+    if std::fs::symlink_metadata(&base).is_err() {
+        return base;
+    }
+    for n in 1..1000u32 {
+        let candidate = models_dir.join(format!("{filename}.1x-deprecated.{n}"));
+        if std::fs::symlink_metadata(&candidate).is_err() {
+            return candidate;
+        }
+    }
+    base
+}
+
+fn download_whisper_preserving_deprecated(models_dir: &Path, model: &str) -> anyhow::Result<()> {
+    let artifact = crate::setup::model::whisper_mirror_file(model)
+        .ok_or_else(|| anyhow::anyhow!("'{model}' is not a downloadable Whisper model"))?;
+    let dest = models_dir.join(&artifact.file);
+    let existing_is_deprecated = std::fs::symlink_metadata(&dest).is_ok()
+        && crate::transcribe::native::deprecated_whisper_quant_ftype(&dest).is_some();
+
+    if !existing_is_deprecated {
+        std::fs::create_dir_all(models_dir)?;
+        return crate::setup::model::download_mirrored_file(&artifact, &dest, model);
+    }
+
+    // Never clobber an existing deprecated Whisper checkpoint in place:
+    // download & verify to a sibling staging file first, preserve the old
+    // file under `.1x-deprecated`, then move the verified 2.0 model into `dest`.
+    std::fs::create_dir_all(models_dir)?;
+    let staging = models_dir.join(format!(".{}.migrate-tmp", artifact.file));
+    if std::fs::symlink_metadata(&staging).is_ok() {
+        let _ = std::fs::remove_file(&staging);
+    }
+    if let Err(err) = crate::setup::model::download_mirrored_file(&artifact, &staging, model) {
+        let _ = std::fs::remove_file(&staging);
+        return Err(err);
+    }
+    if let Err(err) = crate::setup::model::validate_download(
+        &staging,
+        None,
+        crate::setup::model::ContentCheck::Ggml,
+    ) {
+        let _ = std::fs::remove_file(&staging);
+        return Err(err);
+    }
+    if let Some(ftype) = crate::transcribe::native::deprecated_whisper_quant_ftype(&staging) {
+        let _ = std::fs::remove_file(&staging);
+        anyhow::bail!(
+            "downloaded {} still uses deprecated weight type {ftype}",
+            artifact.file
+        );
+    }
+
+    let backup = preserve_backup_path(models_dir, &artifact.file);
+    std::fs::rename(&dest, &backup).map_err(|e| {
+        let _ = std::fs::remove_file(&staging);
+        anyhow::anyhow!(
+            "could not preserve deprecated {} at {}: {e}",
+            dest.display(),
+            backup.display()
+        )
+    })?;
+    if let Err(e) = std::fs::rename(&staging, &dest) {
+        let _ = std::fs::rename(&backup, &dest);
+        let _ = std::fs::remove_file(&staging);
+        anyhow::bail!(
+            "could not move verified {} into {}: {e}",
+            staging.display(),
+            dest.display()
+        );
+    }
+    Ok(())
+}
+
 impl MigrateEnv for SystemEnv {
     fn download(&mut self, model: &str) -> anyhow::Result<()> {
-        crate::setup::model::download_gguf_model(model)
+        if crate::setup::model::is_valid_model(model) {
+            download_whisper_preserving_deprecated(&self.models_dir, model)
+        } else {
+            crate::setup::model::download_gguf_model(model)
+        }
     }
 
     fn verify(&mut self, model: &str) -> anyhow::Result<()> {
+        if crate::setup::model::is_valid_model(model) {
+            let filename = crate::transcribe::whisper::get_model_filename(model);
+            let path = self.models_dir.join(filename);
+            crate::setup::model::validate_download(
+                &path,
+                None,
+                crate::setup::model::ContentCheck::Ggml,
+            )?;
+            if let Some(ftype) = crate::transcribe::native::deprecated_whisper_quant_ftype(&path) {
+                anyhow::bail!(
+                    "{} uses deprecated 1.x weight type {ftype} (only F32, F16, and Q8_0 are supported in voxtype 2.0)",
+                    path.display()
+                );
+            }
+            return Ok(());
+        }
         let entry = crate::setup::model::find_gguf_model(model)
             .ok_or_else(|| anyhow::anyhow!("{model} is not in the catalog"))?;
         crate::setup::model::verify_gguf_model(&self.models_dir.join(entry.name), entry)
     }
 
     fn begin_commit(&mut self) {
-        // Cancelling during the download is safe (nothing has been written)
-        // and stays possible. After it, a signal could land between the
-        // config write and the rollback, so ignore the cancel signals for
-        // the rest of this short-lived process.
         #[cfg(unix)]
         unsafe {
             libc::signal(libc::SIGTERM, libc::SIG_IGN);
@@ -457,12 +736,55 @@ impl MigrateEnv for SystemEnv {
     }
 
     fn activate(&mut self, config: &Path, engine: &str, model: &str) -> Result<(), String> {
-        crate::config_set::select_model(config.to_path_buf(), engine, model, None, false)
+        let keep_source = self.config.dictation_source() == DictationSource::Cloud;
+        crate::config_set::select_model(config.to_path_buf(), engine, model, None, keep_source)
             .map(|_| ())
             .map_err(|error| error.to_string())
     }
 
+    fn finalize_migration_config(
+        &mut self,
+        config: &Path,
+        previous_engine: &str,
+        previous_model: &str,
+        target_engine: &str,
+        target_model: &str,
+    ) -> Result<(), String> {
+        let mut editor = crate::tui::ConfigEditor::load_from_path(config.to_path_buf())
+            .map_err(|e| e.to_string())?;
+        let mut changed = false;
+
+        if target_engine == "parakeet" && editor.remove_key("parakeet", "model_type") {
+            changed = true;
+        }
+        if let Some(lang) = migration_target_language(
+            previous_engine,
+            previous_model,
+            target_engine,
+            target_model,
+            &self.config,
+        ) {
+            editor.set_string("gguf", "language", &lang);
+            changed = true;
+        }
+
+        if changed {
+            editor.save().map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    }
+
     fn validate_saved(&mut self, config: &Path) -> Result<(), String> {
+        let text = std::fs::read_to_string(config).map_err(|error| error.to_string())?;
+        let parsed: Config = toml::from_str(&text).map_err(|error| error.to_string())?;
+        if parsed.dictation_source() == DictationSource::Cloud {
+            // Validate the local setup even when dictation.source = "cloud" is preserved.
+            if let Ok(local) = parsed.for_source(DictationSource::Local) {
+                crate::model_selection::validate_config_backend(&local)?;
+                crate::model_selection::validate_ready(local.engine.name(), local.model_name())?;
+            }
+            return crate::model_selection::validate_idle_for_restart(&parsed);
+        }
         crate::model_selection::validate_saved_for_restart(config)
     }
 
@@ -478,9 +800,6 @@ impl MigrateEnv for SystemEnv {
                 "systemctl --user restart voxtype exited with {status}"
             ));
         }
-        // The daemon writes "idle" only after its model has loaded, so a
-        // fresh idle state is the readiness signal. Without a state file the
-        // best available signal is the unit staying up.
         let state_file = self.config.resolve_state_file();
         let deadline = Instant::now() + self.ready_timeout;
         let mut active_since: Option<Instant> = None;

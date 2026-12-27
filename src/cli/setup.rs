@@ -200,7 +200,7 @@ pub enum SetupAction {
         restart: bool,
     },
 
-    /// Manage GPU acceleration (Vulkan for Whisper, CUDA/MIGraphX for Parakeet)
+    /// Manage GPU acceleration (unified Vulkan backend for Whisper, Parakeet, Cohere, and GGUF)
     Gpu {
         /// Enable GPU acceleration (auto-detects best backend)
         #[arg(long)]
@@ -269,30 +269,31 @@ pub enum SetupAction {
         status: bool,
     },
 
-    /// Switch the active binary variant (used by `voxtype configure` via pkexec)
+    /// [Deprecated in 2.0] Single binary; check or clean up leftover 1.x variants
     #[command(hide = true)]
     Variant {
-        /// Variant binary name (e.g., voxtype-avx512, voxtype-onnx-cuda)
+        /// Variant binary name (deprecated in 2.0)
         #[arg(long, value_name = "NAME")]
         to: String,
     },
 
-    /// Switch between Whisper and ONNX transcription engines
+    /// [Deprecated in 2.0] Legacy alias; 2.0 is a single binary without ONNX Runtime
+    #[command(hide = true)]
     Onnx {
-        /// Enable ONNX engine (switch to ONNX binary)
+        /// Show 2.0 single-binary migration guidance
         #[arg(long)]
         enable: bool,
 
-        /// Disable ONNX engine (switch back to Whisper binary)
+        /// Switch config to Whisper
         #[arg(long)]
         disable: bool,
 
-        /// Show current ONNX backend status
+        /// Show current binary and legacy artifact status
         #[arg(long)]
         status: bool,
     },
 
-    /// Hidden alias for 'onnx' (backwards compatibility)
+    /// [Deprecated in 2.0] Hidden alias for 'onnx' (backwards compatibility)
     #[command(hide = true)]
     Parakeet {
         #[arg(long)]
@@ -417,50 +418,48 @@ pub enum SetupAction {
         timeout_secs: Option<u64>,
     },
 
-    /// Show, accept or decline model upgrade offers (ONNX to GGUF, Parakeet Ultra)
+    /// Migrate 1.x models, profiles, and leftover multi-binary artifacts to 2.0
     #[command(long_about = "\
-        Show, accept or decline model upgrade offers\n\n\
-        Voxtype offers two kinds of upgrade. A format update redownloads the \
-        model you already use in the GGUF format, for better performance. \
-        Parakeet v2 and v3 users are also offered Parakeet Ultra, a different \
-        model covering the same 25 European languages as Parakeet v3. Nothing \
-        changes until you accept an offer.\n\n\
-        With no action, prints the offers for the configured model and, in \
-        a terminal, asks which one to take. Models \
-        that run on ONNX Runtime also get a notice: ONNX support is removed in \
-        voxtype 2.0, and the notice gives the command that pins voxtype to \
-        this version for your install method.\n\n\
-        --accept downloads the model (showing its size and asking first \
-        unless --yes is given), verifies its sha256, switches engine and model \
-        in one validated write and restarts the daemon if it is running. Any \
-        failure, including a cancelled download, leaves config.toml exactly \
-        as it was and keeps the offer. The previous model's files are kept.\n\n\
-        --decline records \"keep current model\" in \
-        ~/.local/state/voxtype/model_upgrade.json, never in config.toml. \
-        Declined offers stay listed, marked declined, so you can accept them \
-        later.\n\n\
-        --cleanup deletes the previous model's files from the models \
-        directory, and only after voxtype has transcribed successfully with \
-        the accepted model.\n\n\
-        Exit codes: 0 on success, 2 for an unknown offer id, 1 for any other \
-        failure.\n\n\
+        Show, accept, decline, or clean up 1.x-to-2.0 upgrades\n\n\
+        Voxtype 2.0 is a single unified binary using native GGUF and Whisper \
+        (F16/Q8_0) models. Support for ONNX Runtime engines and older Whisper \
+        quantizations (Q4_0, Q4_1, Q5_0, Q5_1, Q6_K) was removed in 2.0. Nothing \
+        changes until you explicitly accept an offer or request cleanup.\n\n\
+        With no action, prints migration offers for the configured engine, \
+        [dictation] local_engine, [profiles.*], and leftover 1.x binaries or \
+        systemd overrides.\n\n\
+        --accept downloads the 2.0 model (asking first unless --yes is given), \
+        verifies its sha256, updates config.toml (preserving [dictation] source \
+        and unrelated profile keys), and restarts the daemon if running.\n\n\
+        --cleanup deletes unused 1.x model files from the models directory only \
+        when a valid 2.0 model is configured and you confirm (--yes).\n\n\
+        --cleanup-binaries removes user-writable leftover 1.x binaries, shims, \
+        and systemd unit overrides after confirmation, and prints exact commands \
+        for root-owned system files.\n\n\
+        Exit codes: 0 on success, 2 for invalid usage or missing confirmation, 1 \
+        for any other failure.\n\n\
         Examples:\n  \
         voxtype setup migrate\n  \
         voxtype setup migrate --json\n  \
         voxtype setup migrate --accept parakeet-ultra\n  \
+        voxtype setup migrate --profile work --accept format-gguf --yes\n  \
         voxtype setup migrate --accept format-gguf --yes --progress-format json\n  \
         voxtype setup migrate --decline\n  \
         voxtype setup migrate --decline parakeet-ultra\n  \
-        voxtype setup migrate --cleanup")]
+        voxtype setup migrate --cleanup\n  \
+        voxtype setup migrate --cleanup-binaries")]
     Migrate {
-        /// Print the upgrade status object as JSON (the same object as
-        /// `voxtype status --format json --extended` reports as model_upgrade)
+        /// Print migration status (including legacy_artifacts) as JSON
         #[arg(long)]
         json: bool,
 
         /// Accept an offer by id (parakeet-ultra or format-gguf)
-        #[arg(long, value_name = "OFFER", conflicts_with_all = ["decline", "cleanup"])]
+        #[arg(long, value_name = "OFFER", conflicts_with_all = ["decline", "cleanup", "cleanup_binaries"])]
         accept: Option<String>,
+
+        /// Target a specific [profiles.<NAME>] section when accepting an offer
+        #[arg(long, value_name = "NAME", requires = "accept")]
+        profile: Option<String>,
 
         /// Keep the current model. With no OFFER, declines every current offer
         #[arg(
@@ -468,13 +467,17 @@ pub enum SetupAction {
             value_name = "OFFER",
             num_args = 0..=1,
             default_missing_value = "",
-            conflicts_with = "cleanup"
+            conflicts_with_all = ["cleanup", "cleanup_binaries"]
         )]
         decline: Option<String>,
 
-        /// Delete the previous model's files after a successful switch
-        #[arg(long)]
+        /// Delete unused 1.x model files from models_dir after confirmation
+        #[arg(long, conflicts_with = "cleanup_binaries")]
         cleanup: bool,
+
+        /// Remove user-writable leftover 1.x binaries/shims/systemd overrides
+        #[arg(long)]
+        cleanup_binaries: bool,
 
         /// Accept without asking for confirmation (required without a terminal)
         #[arg(long, short = 'y')]

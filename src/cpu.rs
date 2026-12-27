@@ -127,10 +127,9 @@ const GENERIC_SIGILL_MESSAGE: &str = concat!(
     "  • Using the AVX-512 binary on a CPU without AVX-512 support\n",
     "\n",
     "  Solutions:\n",
-    "  1. If using voxtype-bin, switch to the AVX2 binary:\n",
-    "        sudo ln -sf /usr/lib/voxtype/voxtype-avx2 /usr/bin/voxtype\n",
+    "  1. Build from source for this CPU: RUSTFLAGS=\"-C target-cpu=native\"\n",
     "\n",
-    "  2. If running in a VM, enable CPU passthrough or use the AVX2 binary\n",
+    "  2. If running in a VM, enable CPU passthrough for host features\n",
     "\n",
     "  3. Run 'voxtype setup check' to verify system compatibility\n",
     "\n",
@@ -253,7 +252,7 @@ pub fn check_cpu_compatibility() -> Option<String> {
     if !has_avx2 && BUILT_REQUIRING_AVX2 {
         return Some(
             "WARNING: Your CPU does not support AVX2, which this binary requires. \
-             Install the baseline variant: voxtype setup variant --to baseline"
+             Use a baseline (x86-64-v2) build or compile from source with RUSTFLAGS=\"-C target-cpu=native\"."
                 .to_string(),
         );
     }
@@ -263,10 +262,10 @@ pub fn check_cpu_compatibility() -> Option<String> {
         return None;
     }
 
-    // If we're in a VM and don't have AVX-512, warn that the AVX-512 binary won't work
+    // If we're in a VM and don't have AVX-512, warn clearly
     if in_vm && !has_avx512f {
         return Some(
-            "NOTE: Running in a VM without AVX-512. Use the AVX2 binary for best compatibility."
+            "NOTE: Running in a VM without AVX-512. Use an x86-64-v2 baseline build or enable CPU passthrough for best compatibility."
                 .to_string(),
         );
     }
@@ -347,13 +346,7 @@ const PRE_AVX2_MESSAGE: &str = concat!(
     "  This CPU does not support AVX2, and the binary you are running\n",
     "  requires it.\n",
     "\n",
-    "  Switch to the baseline variant, which is built for x86-64-v2 and\n",
-    "  runs without AVX2:\n",
-    "\n",
-    "        voxtype setup variant --to baseline\n",
-    "\n",
-    "  If your install has no baseline binary, download\n",
-    "  voxtype-<version>-linux-x86_64-baseline from the release, or build\n",
+    "  Use a baseline (x86-64-v2) build that runs without AVX2, or build\n",
     "  from source with RUSTFLAGS=\"-C target-cpu=native\".\n",
     "\n",
     "  If this is a VM, the host may well have AVX2 and the hypervisor may\n",

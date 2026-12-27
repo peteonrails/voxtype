@@ -1,20 +1,14 @@
 //! Speech-to-text transcription module
 //!
 //! Provides transcription via:
-//! - Local whisper.cpp inference (whisper-rs crate)
+//! - Native Whisper and GGUF inference in-process via `voxasr` (CPU + Vulkan)
 //! - Remote OpenAI-compatible Whisper API (whisper.cpp server, OpenAI, etc.)
-//! - CLI subprocess using whisper-cli (fallback for glibc 2.42+ compatibility)
+//! - CLI subprocess using whisper-cli
 //! - Subprocess isolation for GPU memory release
 //! - ElevenLabs Scribe cloud transcription, batch or realtime streaming
-//! - Optionally NVIDIA Parakeet via ONNX Runtime (when `parakeet` feature is enabled)
-//!   or transcribe.cpp GGUF in voxtype-gguf-worker (when `parakeet-gguf` is enabled)
-//! - Optionally Moonshine via ONNX Runtime (when `moonshine` feature is enabled)
-//! - Optionally SenseVoice via ONNX Runtime (when `sensevoice` feature is enabled)
-//! - Optionally Paraformer via ONNX Runtime (when `paraformer` feature is enabled)
-//! - Optionally Dolphin via ONNX Runtime (when `dolphin` feature is enabled)
-//! - Optionally Omnilingual via ONNX Runtime (when `omnilingual` feature is enabled)
+//! - Parakeet, Cohere, and curated ASR families via native GGUF (`voxasr`)
 //! - Optionally OpenVINO Whisper for Intel NPU/CPU/GPU (when `openvino-whisper` feature is enabled)
-//! - Deepgram cloud transcription, streamed over WebSocket or sent whole over HTTPS (available in every binary)
+//! - Deepgram, Soniox, xAI, AssemblyAI, and Voxtype Cloud transcription (available in every binary)
 
 pub mod audio;
 pub mod bridge;
@@ -783,8 +777,9 @@ mod tests {
     #[test]
     fn parakeet_onnx_models_are_rejected_in_v2() {
         let err = init_error(&parakeet_config("/nonexistent/voxtype/parakeet-tdt"));
-        assert!(err.contains("--features parakeet"), "{err}");
-        assert!(!err.contains("parakeet-gguf"), "{err}");
+        assert!(err.contains("removed in voxtype 2.0"), "{err}");
+        assert!(err.contains("voxtype setup migrate"), "{err}");
+        assert!(!err.contains("--features parakeet"), "{err}");
     }
 
     #[test]
@@ -823,8 +818,9 @@ mod tests {
                 assert!(err.contains(model), "{err}");
                 assert!(!err.contains("--features cohere"), "{err}");
             } else {
-                assert!(!err.contains("cohere-gguf"), "{err}");
-                assert!(err.contains("--features cohere"), "{err}");
+                assert!(err.contains("removed in voxtype 2.0"), "{err}");
+                assert!(err.contains("voxtype setup migrate"), "{err}");
+                assert!(!err.contains("--features cohere"), "{err}");
             }
         }
     }

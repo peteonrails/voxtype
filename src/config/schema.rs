@@ -1837,6 +1837,15 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         "type simulates keystrokes, clipboard copies, paste copies then presses the paste keys, file appends to output.file_path.",
     ),
     spec(
+        "output.driver_order",
+        "output",
+        "driver_order",
+        KeyType::StringList,
+        "Output",
+        "Output driver order",
+        "Comma-separated typing drivers to try in order (e.g. wtype, dotool, ydotool, clipboard).",
+    ),
+    spec(
         "output.fallback_to_clipboard",
         "output",
         "fallback_to_clipboard",
@@ -2170,9 +2179,15 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         "Word replacements",
         "Case-insensitive substitutions applied to the transcription, keyed by the spoken form.",
     ),
-    // The `voxtype configure` TUI has no row for this one yet; `config set`
-    // and the Omarchy settings form reach it. `vocabulary.terms` is a list,
-    // a hand edit.
+    spec(
+        "vocabulary.terms",
+        "vocabulary",
+        "terms",
+        KeyType::StringList,
+        "Text cleanup",
+        "Vocabulary terms",
+        "Comma-separated list of custom terms to bias the engine and correct final text.",
+    ),
     spec(
         "vocabulary.terms_file",
         "vocabulary",
@@ -4315,10 +4330,40 @@ pub fn validate_value(spec: &KeySpec, raw: &str) -> Result<TypedValue, ValueErro
             })
         }
         KeyType::StringList => {
-            let items = super::AssemblyAiConfig::parse_language_codes(raw);
-            super::AssemblyAiConfig::check_language_codes(items.iter().map(String::as_str))
-                .map_err(ValueError::InvalidSetting)?;
-            Ok(TypedValue::StringList(items))
+            if spec.key == "output.driver_order" {
+                let mut drivers = Vec::new();
+                for part in raw.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+                    let parsed = part
+                        .parse::<super::OutputDriver>()
+                        .map_err(ValueError::InvalidSetting)?;
+                    drivers.push(parsed.to_string());
+                }
+                if drivers.is_empty() {
+                    return Err(ValueError::InvalidSetting(
+                        "output.driver_order cannot be empty; use `voxtype config unset output.driver_order` to restore the default order".to_string(),
+                    ));
+                }
+                Ok(TypedValue::StringList(drivers))
+            } else if spec.key == "vocabulary.terms" {
+                let trimmed = raw.trim();
+                let terms: Vec<String> = if trimmed.starts_with('[') {
+                    serde_json::from_str(trimmed).map_err(|e| {
+                        ValueError::InvalidSetting(format!("invalid JSON term list: {e}"))
+                    })?
+                } else {
+                    raw.split(',')
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string)
+                        .collect()
+                };
+                Ok(TypedValue::StringList(terms))
+            } else {
+                let items = super::AssemblyAiConfig::parse_language_codes(raw);
+                super::AssemblyAiConfig::check_language_codes(items.iter().map(String::as_str))
+                    .map_err(ValueError::InvalidSetting)?;
+                Ok(TypedValue::StringList(items))
+            }
         }
         KeyType::String | KeyType::DynamicEnum { .. } | KeyType::MapString => {
             if raw.is_empty() && spec.key != "history.exclude_apps" {
@@ -4346,13 +4391,24 @@ pub fn validate_value(spec: &KeySpec, raw: &str) -> Result<TypedValue, ValueErro
 fn ensure_required_siblings(editor: &mut ConfigEditor, spec: &KeySpec) {
     let Some(engine) = spec.engine else { return };
     // Whisper's table is not optional and its `model` has a serde default.
-    // An engine with no catalog default (Soniox) defaults `model` in serde.
+    // Cloud engines default `model` in serde; retired ONNX/OpenVINO tables
+    // require a `model` string field when materialized.
     let default = crate::model_catalog::default_model(engine);
-    if engine == "whisper" || spec.field == "model" || default.is_empty() {
+    if engine == "whisper" || spec.field == "model" {
         return;
     }
+    let fallback = if !default.is_empty() {
+        default
+    } else if matches!(
+        engine,
+        "moonshine" | "sensevoice" | "paraformer" | "dolphin" | "omnilingual" | "openvino"
+    ) {
+        ""
+    } else {
+        return;
+    };
     if editor.get_string(spec.table, "model").is_none() {
-        editor.set_string(spec.table, "model", default);
+        editor.set_string(spec.table, "model", fallback);
     }
 }
 
@@ -4654,6 +4710,10 @@ pub fn resolve(key: &str, cfg: &Config) -> Option<Json> {
         "audio.feedback.volume" => f32_json(cfg.audio.feedback.volume),
 
         "output.mode" => serde_json::to_value(cfg.output.mode.clone()).ok()?,
+        "output.driver_order" => match &cfg.output.driver_order {
+            Some(list) => json!(list.iter().map(|d| d.to_string()).collect::<Vec<_>>()),
+            None => Json::Array(Vec::new()),
+        },
         "output.uinput_xkb_layout" => opt_str(cfg.output.uinput_xkb_layout.as_ref()),
         "output.uinput_xkb_variant" => opt_str(cfg.output.uinput_xkb_variant.as_ref()),
         "output.uinput_ready_command" => opt_str(cfg.output.uinput_ready_command.as_ref()),
@@ -4703,6 +4763,7 @@ pub fn resolve(key: &str, cfg: &Config) -> Option<Json> {
                 .collect();
             Json::Object(map)
         }
+        "vocabulary.terms" => json!(cfg.vocabulary.terms),
         "vocabulary.terms_file" => match &cfg.vocabulary.terms_file {
             Some(p) => json!(p.to_string_lossy()),
             None => Json::Null,
@@ -5217,7 +5278,11 @@ mod tests {
             } => "remote".to_string(),
             KeyType::DynamicEnum { .. } => "test-value".to_string(),
             KeyType::String => "test-value".to_string(),
-            KeyType::StringList => "en, es".to_string(),
+            KeyType::StringList => match spec.key {
+                "output.driver_order" => "wtype, dotool".to_string(),
+                "vocabulary.terms" => "Voxtype, PipeWire".to_string(),
+                _ => "en, es".to_string(),
+            },
             KeyType::MapString => "test-value".to_string(),
         }
     }
@@ -5398,6 +5463,43 @@ mod tests {
         assert_eq!(error.exit_code(), 2);
         assert!(error.to_string().contains("en-US"));
         assert_eq!(fs::read_to_string(&path).unwrap(), before);
+    }
+
+    #[test]
+    fn output_driver_order_validates_drivers_and_round_trips() {
+        let (_dir, path) = temp_config();
+        let written =
+            config_set::set_key(path.clone(), "output.driver_order", "kwintype, wtype").unwrap();
+        assert_eq!(written.value.to_json(), json!(["kwin-type", "wtype"]));
+        let cfg = load_config(Some(&path)).unwrap();
+        assert_eq!(
+            cfg.output.driver_order,
+            Some(vec![
+                crate::config::OutputDriver::KwinType,
+                crate::config::OutputDriver::Wtype,
+            ])
+        );
+
+        let before = fs::read_to_string(&path).unwrap();
+        let err =
+            config_set::set_key(path.clone(), "output.driver_order", "wtype, bogus").unwrap_err();
+        assert_eq!(err.exit_code(), 2);
+        assert!(err.to_string().contains("bogus"));
+        assert_eq!(fs::read_to_string(&path).unwrap(), before);
+
+        let empty_err =
+            config_set::set_key(path.clone(), "output.driver_order", " , ").unwrap_err();
+        assert_eq!(empty_err.exit_code(), 2);
+    }
+
+    #[test]
+    fn vocabulary_terms_round_trips_via_config_set() {
+        let (_dir, path) = temp_config();
+        let written =
+            config_set::set_key(path.clone(), "vocabulary.terms", "Voxtype, Omarchy menu").unwrap();
+        assert_eq!(written.value.to_json(), json!(["Voxtype", "Omarchy menu"]));
+        let cfg = load_config(Some(&path)).unwrap();
+        assert_eq!(cfg.vocabulary.terms, vec!["Voxtype", "Omarchy menu"]);
     }
 
     /// Invariant 3: every closed enum choice deserializes.
@@ -6068,7 +6170,6 @@ mod tests {
         "inference.gpu_release",
         "inference.gpu_idle_secs",
         // Lists, which need a hand edit.
-        "output.driver_order",
         "soniox.terms",
     ];
 

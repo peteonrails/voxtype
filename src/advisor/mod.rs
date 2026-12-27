@@ -326,6 +326,8 @@ pub struct AdvisorInput {
     pub verified_acceleration: VerifiedAcceleration,
     pub configured_model_installed: bool,
     pub recommended_model_installed: bool,
+    pub legacy_artifacts: Vec<crate::setup::legacy_cleanup::LegacyArtifact>,
+    pub deprecated_whisper_quant: bool,
     pub state: AdvisorState,
     pub now_epoch_secs: u64,
 }
@@ -479,6 +481,14 @@ pub fn gather_input(
     );
     let recommended_model_installed =
         is_model_installed_for(&recommended.engine, &recommended.model);
+    let legacy_artifacts =
+        crate::setup::legacy_cleanup::inspect(&crate::setup::legacy_cleanup::SystemPaths::live())
+            .artifacts;
+    let deprecated_whisper_quant = config.engine == TranscriptionEngine::Whisper
+        && crate::model_upgrade::is_deprecated_whisper_quant(
+            &crate::config::Config::models_dir(),
+            config.model_name(),
+        );
 
     let state = AdvisorState::load(state_path);
 
@@ -491,6 +501,8 @@ pub fn gather_input(
         verified_acceleration,
         configured_model_installed,
         recommended_model_installed,
+        legacy_artifacts,
+        deprecated_whisper_quant,
         state,
         now_epoch_secs: now_epoch_secs(),
     }

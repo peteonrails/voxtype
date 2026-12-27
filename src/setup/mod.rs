@@ -28,6 +28,7 @@ pub mod icons;
 pub mod install_hint;
 pub mod lard;
 pub mod launchd;
+pub mod legacy_cleanup;
 #[cfg(target_os = "macos")]
 pub mod macos;
 pub mod manifest;
@@ -979,13 +980,21 @@ fn report_missing_engine(display: &str, model: &str, feature: &'static str) -> a
     anyhow::anyhow!("{feature} feature not enabled")
 }
 
+/// Report that a retired 1.x ONNX model/engine was removed in voxtype 2.0 and
+/// point the user to `voxtype setup migrate`.
+fn report_retired_onnx_engine(display: &str, model: &str) -> anyhow::Error {
+    print_failure(&format!(
+        "{display} ONNX model '{model}' is not supported in voxtype 2.0 (ONNX Runtime was removed)"
+    ));
+    println!("       Run `voxtype setup migrate` to switch to a 2.0 GGUF or Whisper model.");
+    anyhow::anyhow!("{display} ONNX was removed in voxtype 2.0")
+}
+
 struct OnnxSetupRoute {
     /// Name shown in status lines.
     display: &'static str,
     /// Engine name written to the config on --activate.
     engine: &'static str,
-    /// Cargo feature that compiles the engine's transcriber.
-    feature: &'static str,
     /// Whether this binary can run the engine. The registry and downloader
     /// are compiled unconditionally, but fetching a model the binary can't
     /// load helps nobody, so the gate matches the older per-engine branches.
@@ -1005,7 +1014,6 @@ fn onnx_setup_route(kind: ModelKind) -> Option<OnnxSetupRoute> {
         ModelKind::Moonshine => Some(OnnxSetupRoute {
             display: "Moonshine",
             engine: "moonshine",
-            feature: "moonshine",
             enabled: false,
             dir_name: model::moonshine_dir_name,
             config_value: model::moonshine_config_name,
@@ -1015,7 +1023,6 @@ fn onnx_setup_route(kind: ModelKind) -> Option<OnnxSetupRoute> {
         ModelKind::Paraformer => Some(OnnxSetupRoute {
             display: "Paraformer",
             engine: "paraformer",
-            feature: "paraformer",
             enabled: false,
             dir_name: model::paraformer_dir_name,
             config_value: model::paraformer_dir_name,
@@ -1025,7 +1032,6 @@ fn onnx_setup_route(kind: ModelKind) -> Option<OnnxSetupRoute> {
         ModelKind::Dolphin => Some(OnnxSetupRoute {
             display: "Dolphin",
             engine: "dolphin",
-            feature: "dolphin",
             enabled: false,
             dir_name: model::dolphin_dir_name,
             config_value: model::dolphin_dir_name,
@@ -1035,7 +1041,6 @@ fn onnx_setup_route(kind: ModelKind) -> Option<OnnxSetupRoute> {
         ModelKind::Omnilingual => Some(OnnxSetupRoute {
             display: "Omnilingual",
             engine: "omnilingual",
-            feature: "omnilingual",
             enabled: false,
             dir_name: model::omnilingual_dir_name,
             config_value: model::omnilingual_dir_name,
@@ -1045,7 +1050,6 @@ fn onnx_setup_route(kind: ModelKind) -> Option<OnnxSetupRoute> {
         ModelKind::Cohere => Some(OnnxSetupRoute {
             display: "Cohere Transcribe",
             engine: "cohere",
-            feature: "cohere",
             enabled: false,
             dir_name: model::cohere_dir_name,
             config_value: model::cohere_dir_name,
@@ -1162,11 +1166,7 @@ pub async fn run_setup(
         }
 
         if !route.enabled {
-            return Err(report_missing_engine(
-                route.display,
-                model_name,
-                route.feature,
-            ));
+            return Err(report_retired_onnx_engine(route.display, model_name));
         }
 
         let dir_name = (route.dir_name)(model_name).unwrap(); // Safe: classifier matched

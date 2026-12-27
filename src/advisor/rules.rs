@@ -39,11 +39,79 @@ pub fn evidence_fingerprint(evidence: &[EvidenceItem]) -> String {
 /// Evaluate all advisor rules against `input`.
 pub fn evaluate(input: &AdvisorInput) -> Vec<Suggestion> {
     let mut out = Vec::new();
+    evaluate_legacy_artifacts(input, &mut out);
     evaluate_output_driver(input, &mut out);
     evaluate_model_and_language(input, &mut out);
     evaluate_acceleration(input, &mut out);
     evaluate_isolation_and_residency(input, &mut out);
     out
+}
+
+// ---------------------------------------------------------------------------
+// 0. Legacy 1.x multi-binary / shim / systemd artifact cleanup (R2)
+// ---------------------------------------------------------------------------
+
+fn evaluate_legacy_artifacts(input: &AdvisorInput, out: &mut Vec<Suggestion>) {
+    if input.legacy_artifacts.is_empty() {
+        return;
+    }
+    let evidence: Vec<EvidenceItem> = input
+        .legacy_artifacts
+        .iter()
+        .take(8)
+        .map(|a| EvidenceItem {
+            source: "legacy_cleanup".into(),
+            detail: a.detail.clone(),
+            measured: true,
+        })
+        .collect();
+    let fp = evidence_fingerprint(&evidence);
+    let user_fixable = input
+        .legacy_artifacts
+        .iter()
+        .any(|a| a.writable_by_user && a.safe_auto_fix);
+    let mut remediations = Vec::new();
+    if user_fixable {
+        remediations.push("voxtype setup migrate --cleanup-binaries".to_string());
+    }
+    for a in &input.legacy_artifacts {
+        if !(a.writable_by_user && a.safe_auto_fix)
+            && !remediations.contains(&a.remediation_command)
+        {
+            remediations.push(a.remediation_command.clone());
+        }
+    }
+    let cmd_summary = remediations.join(" ; ");
+    out.push(Suggestion {
+        id: "binary.legacy-1x-artifacts".into(),
+        category: Category::Acceleration,
+        title: format!(
+            "Clean up {} leftover 1.x binary/service artifact(s)",
+            input.legacy_artifacts.len()
+        ),
+        summary: "Voxtype 2.0 runs as a single unified binary. Leftover 1.x variants, shims, or systemd overrides can launch the wrong binary or fail startup.".into(),
+        evidence,
+        evidence_fingerprint: fp,
+        benefit: "Ensures systemd and PATH invoke the unified 2.0 binary cleanly without legacy worker or wrapper errors.".into(),
+        downside: "Removes only stale 1.x binaries/overrides (companion OSD and audio-bridge binaries are preserved).".into(),
+        confidence: Confidence::High,
+        is_estimate: false,
+        prerequisites: vec![Prerequisite {
+            kind: "cleanup".into(),
+            description: "Run guided 1.x artifact cleanup".into(),
+            met: false,
+            download_bytes: None,
+            license: None,
+            command: Some(cmd_summary.clone()),
+        }],
+        download_bytes: 0,
+        license: None,
+        restart_required: true,
+        applicable: false,
+        unavailable_reason: Some(format!("Run: {cmd_summary}")),
+        changes: Vec::new(),
+        status: SuggestionStatus::Open,
+    });
 }
 
 // ---------------------------------------------------------------------------
@@ -363,7 +431,8 @@ fn evaluate_model_and_language(input: &AdvisorInput, out: &mut Vec<Suggestion>) 
         rec.download_bytes
     };
 
-    // 2a. Legacy ONNX engine or non-GGUF Parakeet/Cohere checkpoint in 2.0.
+    // 2a. Legacy ONNX engine, non-GGUF Parakeet/Cohere checkpoint, deprecated
+    // Whisper quantization, or unsupported OpenVINO build in 2.0.
     let is_retired_onnx_engine = matches!(
         engine,
         TranscriptionEngine::Moonshine
@@ -376,89 +445,125 @@ fn evaluate_model_and_language(input: &AdvisorInput, out: &mut Vec<Suggestion>) 
         engine,
         TranscriptionEngine::Parakeet | TranscriptionEngine::Cohere
     ) && !is_gguf(model);
+    let is_deprecated_whisper = engine == TranscriptionEngine::Whisper
+        && (input.deprecated_whisper_quant
+            || crate::transcribe::native::strip_deprecated_whisper_quant_name(model).is_some());
+    let is_unavailable_openvino =
+        engine == TranscriptionEngine::OpenVino && !cfg!(feature = "openvino-whisper");
 
-    if is_retired_onnx_engine || is_legacy_onnx_checkpoint {
+    if is_retired_onnx_engine
+        || is_legacy_onnx_checkpoint
+        || is_deprecated_whisper
+        || is_unavailable_openvino
+    {
+        let (target_engine, target_model) = if is_deprecated_whisper {
+            (
+                "whisper".to_string(),
+                crate::model_upgrade::closest_supported_whisper_model(model).to_string(),
+            )
+        } else if let Some((te, tm)) =
+            crate::model_upgrade::deterministic_migration_target(engine_name, model)
+        {
+            (te.to_string(), tm.to_string())
+        } else {
+            (rec.engine.clone(), rec.model.clone())
+        };
+        let target_gguf_meta = crate::setup::model::find_gguf_model(&target_model);
+        let target_license = target_gguf_meta
+            .map(|m| m.license.to_string())
+            .or_else(|| rec_license.clone());
+        let target_download_bytes = if target_model == rec.model {
+            rec_download_bytes
+        } else if target_engine == "whisper" {
+            crate::setup::model::whisper_model_size_mb(&target_model)
+                .map_or(0, |mb| u64::from(mb) * 1_000_000)
+        } else {
+            target_gguf_meta.map(|m| m.size).unwrap_or(0)
+        };
+        let target_ready = target_model == rec.model && input.recommended_model_installed;
+
+        let legacy_kind = if is_deprecated_whisper {
+            "deprecated Whisper quantization"
+        } else if is_unavailable_openvino {
+            "unavailable OpenVINO configuration"
+        } else {
+            "legacy ONNX format"
+        };
         let evidence = vec![
             EvidenceItem {
                 source: "config".into(),
-                detail: format!("Configured {engine_name} / '{model}' uses legacy ONNX format"),
+                detail: format!("Configured {engine_name} / '{model}' uses {legacy_kind}"),
                 measured: true,
             },
             EvidenceItem {
                 source: "runtime_capabilities".into(),
-                detail: "Voxtype 2.0 removed ONNX Runtime in favor of native GGUF/voxasr engines"
-                    .into(),
+                detail: "Voxtype 2.0 removed ONNX Runtime and legacy 1.x Whisper quantizations in favor of native GGUF and standard Whisper F16/Q8_0 models".into(),
                 measured: true,
             },
         ];
         let fp = evidence_fingerprint(&evidence);
-        let download_cmd = crate::model_catalog::download_command(&rec.engine, &rec.model);
+        let download_cmd = crate::model_catalog::download_command(&target_engine, &target_model);
         let prereq = Prerequisite {
             kind: "model_download".into(),
-            description: if input.recommended_model_installed {
-                format!("Recommended model '{}' is already installed", rec.model)
+            description: if target_ready {
+                format!("Target model '{}' is already installed", target_model)
             } else {
                 format!(
-                    "Download '{}' (~{} MB)",
-                    rec.model,
-                    rec_download_bytes / 1_000_000
+                    "Download '{}' (~{} MB) or run `voxtype setup migrate`",
+                    target_model,
+                    target_download_bytes / 1_000_000
                 )
             },
-            met: input.recommended_model_installed,
-            download_bytes: Some(rec_download_bytes),
-            license: rec_license.clone(),
-            command: (!input.recommended_model_installed).then_some(download_cmd),
+            met: target_ready,
+            download_bytes: Some(target_download_bytes),
+            license: target_license.clone(),
+            command: (!target_ready).then_some(download_cmd),
         };
-        let target_model_key = format!("{}.model", rec.engine);
+        let target_model_key = format!("{target_engine}.model");
         out.push(Suggestion {
             id: "model.onnx-to-gguf".into(),
             category: Category::Model,
-            title: format!("Migrate from legacy ONNX to {} / {}", rec.engine, rec.model),
+            title: format!("Migrate from 1.x {engine_name} to {target_engine} / {target_model}"),
             summary: format!(
-                "Your config selects legacy ONNX model '{model}' on '{engine_name}'. Voxtype 2.0 \
-                 runs native GGUF models; {} is recommended for this hardware.",
-                rec.model
+                "Your config selects '{model}' on '{engine_name}' ({legacy_kind}), which was \
+                 removed in Voxtype 2.0. Closest 2.0 replacement: {target_engine} / {target_model}."
             ),
             evidence,
             evidence_fingerprint: fp,
-            benefit: format!(
-                "{} Native GGUF runs without ONNX Runtime and supports Vulkan GPU acceleration.",
-                rec.reason
-            ),
-            downside: if input.recommended_model_installed {
+            benefit: "Uses Voxtype 2.0's native GGUF/Whisper runtime with Vulkan GPU acceleration and zero ONNX Runtime dependencies.".into(),
+            downside: if target_ready {
                 "Switches active engine/model in config.toml (restart required).".into()
             } else {
                 format!(
                     "Requires downloading ~{} MB before applying (restart required).",
-                    rec_download_bytes / 1_000_000
+                    target_download_bytes / 1_000_000
                 )
             },
             confidence: Confidence::High,
             is_estimate: true,
             prerequisites: vec![prereq],
-            download_bytes: rec_download_bytes,
-            license: rec_license,
+            download_bytes: target_download_bytes,
+            license: target_license,
             restart_required: true,
-            applicable: input.recommended_model_installed,
-            unavailable_reason: (!input.recommended_model_installed).then(|| {
+            applicable: target_ready,
+            unavailable_reason: (!target_ready).then(|| {
                 format!(
-                    "Recommended model '{}' is not downloaded yet; download it first before \
-                     applying.",
-                    rec.model
+                    "Target model '{}' is not downloaded yet; run `voxtype setup migrate` first.",
+                    target_model
                 )
             }),
             changes: vec![
                 SettingChange {
                     key: "engine".into(),
                     from: json!(engine_name),
-                    to: json!(rec.engine),
-                    raw_value: rec.engine.clone(),
+                    to: json!(target_engine),
+                    raw_value: target_engine,
                 },
                 SettingChange {
                     key: target_model_key,
                     from: json!(model),
-                    to: json!(rec.model),
-                    raw_value: rec.model.clone(),
+                    to: json!(target_model),
+                    raw_value: target_model,
                 },
             ],
             status: SuggestionStatus::Open,

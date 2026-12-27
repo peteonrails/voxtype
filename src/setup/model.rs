@@ -870,6 +870,179 @@ const HANDY_PENDING_GGUF_MODELS: &[PendingGgufModelInfo] = &[
     },
 ];
 
+const VOXTYPE_GGUF_METADATA: &[PendingGgufModelInfo] = &[
+    PendingGgufModelInfo {
+        name: "canary-1b-v2-Q8_0.gguf",
+        arch: "canary",
+        origin_repo: "models.voxtype.io",
+        origin_revision: "v2.0",
+        size: 1_032_091_616,
+        sha256: "a792d55377aed5108c495c61f291318d51c289138b191a0bbbc894ebc9be3102",
+        r2_dir: Some("canary-1b-v2-q8_0-gguf"),
+        runnable: true,
+        license_gated: false,
+        languages: &[
+            "auto", "bg", "hr", "cs", "da", "nl", "en", "et", "fi", "fr", "de", "el", "hu", "it",
+            "lv", "lt", "mt", "pl", "pt", "ro", "sk", "sl", "es", "sv", "ru", "uk",
+        ],
+    },
+    PendingGgufModelInfo {
+        name: "canary-1b-v2-Q4_K_M.gguf",
+        arch: "canary",
+        origin_repo: "models.voxtype.io",
+        origin_revision: "v2.0",
+        size: 610_236_384,
+        sha256: "00af9086ac72e3544908f491d76fb17dc5e613659f732a73dd4a8a1028ddcb8c",
+        r2_dir: Some("canary-1b-v2-q4_k_m-gguf"),
+        runnable: true,
+        license_gated: false,
+        languages: &[
+            "auto", "bg", "hr", "cs", "da", "nl", "en", "et", "fi", "fr", "de", "el", "hu", "it",
+            "lv", "lt", "mt", "pl", "pt", "ro", "sk", "sl", "es", "sv", "ru", "uk",
+        ],
+    },
+    PendingGgufModelInfo {
+        name: "kyutai-stt-1b-Q8_0.gguf",
+        arch: "kyutai_stt",
+        origin_repo: "models.voxtype.io",
+        origin_revision: "v2.0",
+        size: 1_115_693_472,
+        sha256: "b3d04963d179043f80e13816e4fbe7763b7d59eaf22f0f214d07db60677c4dba",
+        r2_dir: Some("kyutai-stt-1b-q8_0-gguf"),
+        runnable: true,
+        license_gated: false,
+        languages: &["auto", "en", "fr"],
+    },
+    PendingGgufModelInfo {
+        name: "kyutai-stt-1b-Q4_K_M.gguf",
+        arch: "kyutai_stt",
+        origin_repo: "models.voxtype.io",
+        origin_revision: "v2.0",
+        size: 632_854_464,
+        sha256: "2b8f23adf1b0b0689d141ff5d5fc5a40daaf7c0771a6eaf3db2897095ecfadd3",
+        r2_dir: Some("kyutai-stt-1b-q4_k_m-gguf"),
+        runnable: true,
+        license_gated: false,
+        languages: &["auto", "en", "fr"],
+    },
+    PendingGgufModelInfo {
+        name: "voxtral-mini-3b-Q4_K_M.gguf",
+        arch: "voxtral",
+        origin_repo: "models.voxtype.io",
+        origin_revision: "v2.0",
+        size: 2_851_110_496,
+        sha256: "5980921310d369f75678e22e9466c4c12f157b6e7d624a890e1bb2a2e00b9cbf",
+        r2_dir: Some("voxtral-mini-3b-q4_k_m-gguf"),
+        runnable: true,
+        license_gated: false,
+        languages: &["auto", "en", "fr", "de", "es", "it", "pt", "nl", "hi"],
+    },
+    PendingGgufModelInfo {
+        name: "voxtral-mini-3b-Q8_0.gguf",
+        arch: "voxtral",
+        origin_repo: "models.voxtype.io",
+        origin_revision: "v2.0",
+        size: 4_978_087_616,
+        sha256: "89c5827f28294bd9a6e186791a608bc851bc52f045a63a62f9dfbbc61d7c59e0",
+        r2_dir: Some("voxtral-mini-3b-q8_0-gguf"),
+        runnable: true,
+        license_gated: false,
+        languages: &["auto", "en", "fr", "de", "es", "it", "pt", "nl", "hi"],
+    },
+    PendingGgufModelInfo {
+        name: "qwen3-asr-0.6b-Q4_K_M.gguf",
+        arch: "qwen3_asr",
+        origin_repo: "models.voxtype.io",
+        origin_revision: "v2.0",
+        size: 580_512_160,
+        sha256: "cde3d522e432545a1c0b5f390c8c6d324dff860e3fbc0a1e24bcbe27dbf85710",
+        r2_dir: Some("qwen3-asr-0.6b-q4_k_m-gguf"),
+        runnable: true,
+        license_gated: false,
+        languages: &[
+            "auto", "zh", "en", "yue", "ar", "de", "fr", "es", "pt", "id", "it", "ko", "ru", "th",
+            "vi", "ja", "tr", "hi", "ms", "nl", "sv", "da", "fi", "pl", "cs", "fil", "fa", "el",
+            "ro", "hu", "mk",
+        ],
+    },
+    PendingGgufModelInfo {
+        name: "paraformer-en-Q8_0.gguf",
+        arch: "paraformer",
+        origin_repo: "models.voxtype.io",
+        origin_revision: "v2.0",
+        size: 230_548_896,
+        sha256: "d86b0111edf01ca5f5a04744e174559a7de7543b1fc3b7ef65bef3bb899dbd5e",
+        r2_dir: Some("paraformer-en-q8_0-gguf"),
+        runnable: true,
+        license_gated: false,
+        languages: &["auto", "en"],
+    },
+    PendingGgufModelInfo {
+        name: "paraformer-zh-Q8_0.gguf",
+        arch: "paraformer",
+        origin_repo: "models.voxtype.io",
+        origin_revision: "v2.0",
+        size: 232_889_984,
+        sha256: "db382a2c375960fbcc73d82b267ab12992966c9a7cddaf72ac1e6f59c0900210",
+        r2_dir: Some("paraformer-zh-q8_0-gguf"),
+        runnable: true,
+        license_gated: false,
+        languages: &["auto", "zh", "en"],
+    },
+    PendingGgufModelInfo {
+        name: "moonshine-tiny-Q8_0.gguf",
+        arch: "moonshine",
+        origin_repo: "models.voxtype.io",
+        origin_revision: "v2.0",
+        size: 29_487_392,
+        sha256: "8401eaf94ccb8d83f140079ac71ab1a73d9d1876689313382b18e5fc41995beb",
+        r2_dir: Some("moonshine-tiny-q8_0-gguf"),
+        runnable: true,
+        license_gated: false,
+        languages: &["auto", "en"],
+    },
+    PendingGgufModelInfo {
+        name: "moonshine-base-Q8_0.gguf",
+        arch: "moonshine",
+        origin_repo: "models.voxtype.io",
+        origin_revision: "v2.0",
+        size: 66_202_848,
+        sha256: "7e69e4b1d8ca1dfae4bf10c5b2e43400f4e485943d3fc8dc4adb10c750c32871",
+        r2_dir: Some("moonshine-base-q8_0-gguf"),
+        runnable: true,
+        license_gated: false,
+        languages: &["auto", "en"],
+    },
+    PendingGgufModelInfo {
+        name: "omnilingual-300m-Q8_0.gguf",
+        arch: "omnilingual",
+        origin_repo: "models.voxtype.io",
+        origin_revision: "v2.0",
+        size: 346_995_200,
+        sha256: "baa62d33e283ec4221988263c114744030d9667cbed02745bc338a3ad8432a76",
+        r2_dir: Some("omnilingual-300m-q8_0-gguf"),
+        runnable: true,
+        license_gated: false,
+        languages: &["*", "auto"],
+    },
+    PendingGgufModelInfo {
+        name: "dolphin-base-Q8_0.gguf",
+        arch: "dolphin",
+        origin_repo: "models.voxtype.io",
+        origin_revision: "v2.0",
+        size: 80_798_976,
+        sha256: "bccb00f1eb15d3bb7e6209da523f9fd39dcc691f8a777228cb2e93ce526a9fe3",
+        r2_dir: Some("dolphin-base-q8_0-gguf"),
+        runnable: true,
+        license_gated: false,
+        languages: &[
+            "auto", "zh", "yue", "ja", "ko", "th", "vi", "id", "ms", "hi", "ur", "bn", "ta", "te",
+            "kn", "ml", "gu", "mr", "pa", "ne", "si", "my", "km", "lo", "tl", "jv", "su", "ar",
+            "fa", "tr", "kk", "uz", "mn", "ug", "bo", "en",
+        ],
+    },
+];
+
 pub fn handy_pending_gguf_models() -> &'static [PendingGgufModelInfo] {
     HANDY_PENDING_GGUF_MODELS
 }
@@ -881,6 +1054,7 @@ pub(crate) fn find_pending_gguf_model(name: &str) -> Option<&'static PendingGguf
         .unwrap_or(name);
     HANDY_PENDING_GGUF_MODELS
         .iter()
+        .chain(VOXTYPE_GGUF_METADATA.iter())
         .find(|model| model.name == basename)
 }
 
@@ -2365,6 +2539,7 @@ pub fn model_only_language(engine: TranscriptionEngine, model: &str) -> Option<&
             .and_then(|entry| single_language(entry.languages)),
         TranscriptionEngine::Gguf => HANDY_PENDING_GGUF_MODELS
             .iter()
+            .chain(VOXTYPE_GGUF_METADATA.iter())
             .find(|entry| entry.name == model)
             .and_then(|entry| only_base_language(entry.languages)),
         TranscriptionEngine::OpenVino => {
@@ -2409,7 +2584,9 @@ fn only_base_language(languages: &[&'static str]) -> Option<&'static str> {
         .filter(|code| **code != "auto")
         .map(|code| code.split(['-', '_']).next().unwrap_or(code));
     let first = bases.next()?;
-    bases.all(|base| base == first).then_some(first)
+    let is_code =
+        (2..=3).contains(&first.len()) && first.bytes().all(|byte| byte.is_ascii_lowercase());
+    (is_code && bases.all(|base| base == first)).then_some(first)
 }
 
 /// Which engines this binary lists in the interactive picker.
@@ -2596,15 +2773,29 @@ impl PickerSection {
                 for (i, model) in PARAKEET_GGUF_MODELS.iter().enumerate() {
                     lines.push(gray(format!("  [{:>2}] {}", offset + i + 1, model.name)));
                 }
-                lines.push(gray(format!("(ONNX Parakeet models: {hint})")));
+                lines.push(gray(
+                    "(ONNX Parakeet models were removed in 2.0; use Parakeet GGUF above or `voxtype setup migrate`)".into(),
+                ));
             }
             PickerSection::Cohere if availability.cohere_gguf => {
                 lines.push(gray(
                     "This binary runs Cohere Transcribe as GGUF; see Cohere Transcribe GGUF below."
                         .into(),
                 ));
-                lines.push(gray(format!("(ONNX Cohere models: {hint})")));
+                lines.push(gray(
+                    "(ONNX Cohere models were removed in 2.0; use Cohere Transcribe GGUF below or `voxtype setup migrate`)".into(),
+                ));
             }
+            PickerSection::Moonshine
+            | PickerSection::SenseVoice
+            | PickerSection::Paraformer
+            | PickerSection::Dolphin
+            | PickerSection::Omnilingual => lines.push(gray(
+                "(ONNX models were removed in 2.0; GGUF equivalents are listed under Handy/Voxtype GGUF models below)".into(),
+            )),
+            PickerSection::OpenVino => lines.push(gray(
+                "(deferred past voxtype 2.0; use Whisper or GGUF models)".into(),
+            )),
             _ => lines.push(gray(format!("(not available - {hint})"))),
         }
         lines
@@ -3429,6 +3620,12 @@ pub(crate) fn validate_download(
             format,
             expected_magic,
             magic
+        );
+    }
+    if check == ContentCheck::Ggml && len < 48 {
+        anyhow::bail!(
+            "incomplete ggml model header: got {} bytes, expected at least 48",
+            len
         );
     }
     Ok(())
@@ -6581,6 +6778,19 @@ mode = "type"
         std::fs::write(&empty, b"").unwrap();
         let err = validate_download(&empty, None, ContentCheck::Ggml).unwrap_err();
         assert!(err.to_string().contains("empty"), "got: {}", err);
+
+        for truncated_len in [6usize, 47] {
+            let trunc = dir.path().join(format!("trunc-{truncated_len}.bin"));
+            let mut trunc_bytes = GGML_MAGIC.to_vec();
+            trunc_bytes.resize(truncated_len, 0);
+            std::fs::write(&trunc, &trunc_bytes).unwrap();
+            let err = validate_download(&trunc, None, ContentCheck::Ggml).unwrap_err();
+            assert!(
+                err.to_string().contains("incomplete ggml model header"),
+                "got: {}",
+                err
+            );
+        }
     }
 
     #[test]
@@ -7308,11 +7518,10 @@ on_demand_loading = false
             .replace("\x1b[0m", "")
     }
 
-    /// The Whisper package picker outline, with `fix` as the remediation
-    /// for every engine the binary lacks.
-    fn whisper_package_outline(fix: &str) -> String {
-        format!(
-            "\
+    /// The Whisper package picker outline, with `openvino_fix` as the
+    /// remediation for OpenVINO when uncompiled.
+    fn whisper_package_outline() -> &'static str {
+        "\
 --- Whisper (OpenAI, 99+ languages) ---
 
 
@@ -7324,32 +7533,32 @@ on_demand_loading = false
     [17] parakeet-ultra-F16.gguf
     [18] parakeet-ultra-Q8_0.gguf
     [19] parakeet-ultra-Q4_K_M.gguf
-  (ONNX Parakeet models: {fix})
+  (ONNX Parakeet models were removed in 2.0; use Parakeet GGUF above or `voxtype setup migrate`)
 
 --- Moonshine (Moonshine AI, encoder-decoder ASR) ---
 
-  (not available - {fix})
+  (ONNX models were removed in 2.0; GGUF equivalents are listed under Handy/Voxtype GGUF models below)
 
 --- SenseVoice (Alibaba FunAudioLLM, CJK + English) ---
 
-  (not available - {fix})
+  (ONNX models were removed in 2.0; GGUF equivalents are listed under Handy/Voxtype GGUF models below)
 
 --- Paraformer (FunASR, Chinese + English) ---
 
-  (not available - {fix})
+  (ONNX models were removed in 2.0; GGUF equivalents are listed under Handy/Voxtype GGUF models below)
 
 --- Dolphin (dictation-optimized CTC) ---
 
-  (not available - {fix})
+  (ONNX models were removed in 2.0; GGUF equivalents are listed under Handy/Voxtype GGUF models below)
 
 --- Omnilingual (FunASR, 50+ languages) ---
 
-  (not available - {fix})
+  (ONNX models were removed in 2.0; GGUF equivalents are listed under Handy/Voxtype GGUF models below)
 
 --- Cohere Transcribe ONNX ---
 
   This binary runs Cohere Transcribe as GGUF; see Cohere Transcribe GGUF below.
-  (ONNX Cohere models: {fix})
+  (ONNX Cohere models were removed in 2.0; use Cohere Transcribe GGUF below or `voxtype setup migrate`)
 
 --- Cohere Transcribe GGUF (transcribe.cpp, Vulkan-capable) ---
 
@@ -7362,8 +7571,7 @@ on_demand_loading = false
 
 --- OpenVINO Whisper (Intel NPU/CPU/GPU via OpenVINO) ---
 
-  (not available - {fix})"
-        )
+  (deferred past voxtype 2.0; use Whisper or GGUF models)"
     }
 
     #[test]
@@ -7373,8 +7581,7 @@ on_demand_loading = false
             &[crate::setup::binary::Variant::OnnxAvx512],
             None,
         );
-        let expected = whisper_package_outline("run `sudo voxtype setup onnx --enable`");
-        assert_eq!(outline, expected, "\n{outline}");
+        assert_eq!(outline, whisper_package_outline(), "\n{outline}");
         assert_eq!(
             WHISPER_PACKAGE.parakeet_gguf_offset(),
             MODELS.len() + COHERE_GGUF_MODELS.len()
@@ -7388,12 +7595,7 @@ on_demand_loading = false
             &[],
             Some("install_method=aur-bin\nincluded=avx2 baseline vulkan\n"),
         );
-        let expected = whisper_package_outline(
-            "rebuild voxtype-bin with the onnx-avx512 variant, which this build left out: \
-             `VOXTYPE_VARIANTS=onnx-avx512 yay -S --rebuild voxtype-bin` \
-             (or `VOXTYPE_VARIANTS=onnx-avx512 makepkg -si` in a clone of the AUR repo)",
-        );
-        assert_eq!(outline, expected, "\n{outline}");
+        assert_eq!(outline, whisper_package_outline(), "\n{outline}");
     }
 
     #[test]
@@ -7409,7 +7611,7 @@ on_demand_loading = false
     }
 
     #[test]
-    fn installed_openvino_models_keep_selectable_names() {
+    fn installed_openvino_models_are_excluded_from_2_0_catalog_picker() {
         let tmp = tempfile::tempdir().unwrap();
         let model = &OPENVINO_MODELS[0];
         let model_dir = tmp.path().join(model.dir_name);
@@ -7418,12 +7620,7 @@ on_demand_loading = false
             std::fs::write(model_dir.join(name), b"fixture").unwrap();
         }
         let entries = installed_model_entries_in(tmp.path());
-        let entry = entries
-            .iter()
-            .find(|entry| entry.engine == "openvino")
-            .unwrap();
-        assert_eq!(entry.name, model.name);
-        assert!(is_openvino_model(&entry.name));
+        assert!(!entries.iter().any(|entry| entry.engine == "openvino"));
     }
 
     #[cfg(unix)]
@@ -7448,7 +7645,7 @@ on_demand_loading = false
     }
 
     #[test]
-    fn installed_model_entries_include_non_whisper_and_gguf_engines() {
+    fn installed_model_entries_include_2_0_engines_and_exclude_retired_onnx() {
         let tmp = tempfile::tempdir().unwrap();
 
         let mut whisper = GGML_MAGIC.to_vec();
@@ -7459,6 +7656,12 @@ on_demand_loading = false
         std::fs::create_dir_all(&sensevoice).unwrap();
         std::fs::write(sensevoice.join("model.int8.onnx"), b"onnx").unwrap();
         std::fs::write(sensevoice.join("tokens.txt"), b"token").unwrap();
+
+        let parakeet = &PARAKEET_GGUF_MODELS[0];
+        let p_path = crate::model_selection::model_path_in(tmp.path(), parakeet.name);
+        let mut p_file = std::fs::File::create(&p_path).unwrap();
+        p_file.write_all(b"GGUF").unwrap();
+        p_file.set_len(parakeet.size).unwrap();
 
         let gguf = &HANDY_GGUF_MODELS[0];
         let gguf_path = crate::model_selection::model_path_in(tmp.path(), gguf.name);
@@ -7473,7 +7676,8 @@ on_demand_loading = false
             .any(|entry| entry.engine == "whisper" && entry.name == "base"));
         assert!(entries
             .iter()
-            .any(|entry| { entry.engine == "sensevoice" && entry.name == "sensevoice-small" }));
+            .any(|entry| entry.engine == "parakeet" && entry.name == parakeet.name));
+        assert!(!entries.iter().any(|entry| entry.engine == "sensevoice"));
         let gguf_entry = entries
             .iter()
             .find(|entry| entry.engine == "gguf" && entry.name == gguf.name)

@@ -10,11 +10,10 @@ pub enum ConfigAction {
         downloading or restarting\n\n\
         Sets `engine` and `<ENGINE>.model` together, so a frontend can move \
         from one engine's model to another's in a single validated save. \
-        Works for every engine `voxtype config set engine` accepts: whisper, \
-        parakeet, moonshine, sensevoice, paraformer, dolphin, omnilingual, \
-        cohere, gguf and openvino. The model must already be downloaded \
-        (`voxtype info models` shows what is installed), and the engine must \
-        be compiled into this binary.\n\n\
+        Works for every local engine `voxtype config set engine` accepts: \
+        whisper, parakeet, cohere, and gguf. The model must already be \
+        downloaded (`voxtype info models` shows what is installed), and \
+        the engine must be compiled into this binary.\n\n\
         Nothing is written when the selection is refused: the config file is \
         left byte-identical. Restart the daemon separately to apply it.\n\n\
         Exit codes: 0 on success, 2 for an unknown engine, an engine this \
@@ -22,11 +21,11 @@ pub enum ConfigAction {
         filesystem errors.\n\n\
         Examples:\n  \
         voxtype config select-model parakeet parakeet-ultra-Q8_0.gguf\n  \
-        voxtype config select-model omnilingual omnilingual-300m\n  \
+        voxtype config select-model gguf omnilingual-300m-Q8_0.gguf\n  \
         voxtype config select-model whisper large-v3-turbo\n  \
         voxtype config select-model gguf Qwen3-ASR-0.6B-Q8_0.gguf --language en")]
     SelectModel {
-        /// Engine to switch to, e.g. parakeet, whisper, moonshine, gguf
+        /// Engine to switch to, e.g. parakeet, cohere, whisper, gguf
         engine: String,
         /// Installed model of that engine, as `voxtype info models` names it, or a model path
         model: String,
@@ -39,7 +38,7 @@ pub enum ConfigAction {
         keep_source: bool,
     },
 
-    /// Check the active engine/model/backend and installed worker without loading audio
+    /// Check the active engine/model/backend and acceleration backend without loading audio
     ValidateSelection {
         /// Refuse while a running daemon is busy or its idle state cannot be verified
         #[arg(long)]

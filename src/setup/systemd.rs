@@ -18,6 +18,11 @@ fn service_path() -> PathBuf {
     service_dir().join(SERVICE_NAME)
 }
 
+/// Return the 2.0 single-binary systemd user unit content.
+pub fn service_file_content() -> String {
+    generate_service_file()
+}
+
 /// Generate the systemd service file content
 fn generate_service_file() -> String {
     let voxtype_path = get_voxtype_service_path();
@@ -209,18 +214,27 @@ pub async fn status() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Regenerate the service file content (used after backend switches)
+/// Regenerate the service file content (used after backend/upgrade migration)
 ///
 /// Returns true if the service file was updated, false if no service was installed.
 pub fn regenerate_service_file() -> anyhow::Result<bool> {
-    let service_path = service_path();
+    regenerate_service_file_at(&service_path())
+}
 
-    if !service_path.exists() {
+/// Regenerate a specific systemd unit file without following symlinks.
+pub fn regenerate_service_file_at(service_path: &std::path::Path) -> anyhow::Result<bool> {
+    let Ok(meta) = std::fs::symlink_metadata(service_path) else {
         return Ok(false); // No service installed, nothing to update
+    };
+    if meta.file_type().is_symlink() {
+        anyhow::bail!(
+            "{} is a symbolic link; update its source instead of overwriting through the link",
+            service_path.display()
+        );
     }
 
     let content = generate_service_file();
-    std::fs::write(&service_path, &content)?;
+    std::fs::write(service_path, &content)?;
     Ok(true)
 }
 

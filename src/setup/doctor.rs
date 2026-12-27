@@ -117,6 +117,8 @@ pub enum Scope {
 #[derive(Debug, Clone, Serialize)]
 pub struct Report {
     pub checks: Vec<Check>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub legacy_artifacts: Vec<super::legacy_cleanup::LegacyArtifact>,
 }
 
 impl Report {
@@ -148,7 +150,7 @@ pub fn cpu_check(warning: Option<String>, in_vm: bool) -> Check {
             if in_vm {
                 "Running in a virtual machine: pass the host CPU features through (e.g. host-passthrough)"
             } else {
-                "Install a voxtype variant built for this CPU: sudo voxtype setup gpu --disable"
+                "Build voxtype from source for this CPU (e.g. RUSTFLAGS='-C target-cpu=native') or install a matching baseline package"
             },
         ),
         None if in_vm => Check::ok(
@@ -515,6 +517,22 @@ fn model_presence_check(
     };
     if let Some(path) = explicit {
         return if path.exists() {
+            if engine == "whisper" {
+                if let Ok(mut f) = std::fs::File::open(&path) {
+                    use std::io::Read;
+                    let mut head = [0u8; 48];
+                    let n = f.read(&mut head).unwrap_or(0);
+                    if n >= 4 && &head[..4] == b"lmgg" && n < 48 {
+                        return fail(
+                            format!(
+                                "{engine} model '{}' has a truncated ggml header ({n} of 48 bytes)",
+                                path.display()
+                            ),
+                            "Re-download the model or run: voxtype setup model".to_string(),
+                        );
+                    }
+                }
+            }
             Check::ok(id, format!("{engine} model: {}", path.display()))
         } else {
             fail(
@@ -1396,6 +1414,145 @@ fn probe_api(api: &crate::config::ApiConfig) -> Result<bool, String> {
     }
 }
 
+/// Check for leftover 1.x multi-binary/shim/systemd artifacts.
+pub fn legacy_artifacts_check(report: &super::legacy_cleanup::LegacyReport) -> Check {
+    const ID: &str = "binary.legacy_artifacts";
+    if report.is_empty() {
+        return Check::ok(ID, "No leftover 1.x binaries, shims, or service overrides");
+    }
+    let count = report.artifacts.len();
+    let user_fixable = report.user_fixable_count();
+    let mut fixes = Vec::new();
+    if user_fixable > 0 {
+        fixes.push("Run: voxtype setup migrate --cleanup-binaries".to_string());
+    }
+    fixes.extend(report.manual_remediations());
+    let fix = if fixes.is_empty() {
+        "Run: voxtype setup migrate --cleanup-binaries".to_string()
+    } else {
+        fixes.join("; ")
+    };
+    let summary = format!(
+        "Found {count} leftover 1.x binary/shim/systemd artifact(s) ({})",
+        report
+            .artifacts
+            .iter()
+            .take(3)
+            .map(|a| a.path.display().to_string())
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
+    if report.has_active_unit_or_shim() {
+        Check::error(ID, summary, fix)
+    } else {
+        Check::warn(ID, summary, fix)
+    }
+}
+
+/// Check KDE Plasma Wayland `kwin-type` readiness when running on KDE Wayland.
+pub fn kwin_type_check(
+    config: &Config,
+    is_kde_wayland: bool,
+    kwin_type_installed: bool,
+) -> Option<Check> {
+    const ID: &str = "output.kwin_type";
+    if !is_kde_wayland || config.output.mode == OutputMode::File {
+        return None;
+    }
+    let configured = config
+        .output
+        .driver_order
+        .as_ref()
+        .is_some_and(|list| list.contains(&crate::config::OutputDriver::KwinType));
+    Some(match (configured, kwin_type_installed) {
+        (true, true) => Check::ok(
+            ID,
+            "KDE Wayland: kwin-type is configured and installed for typing",
+        ),
+        (true, false) => Check::error(
+            ID,
+            "KDE Wayland: driver_order configures kwin-type, but `kwin-type` was not found on PATH",
+            "Install kwin-type (KWin >= 6.8), or choose another driver: voxtype config set output.driver_order \"eitype, wtype, clipboard\"",
+        ),
+        (false, true) => Check::ok(
+            ID,
+            "KDE Wayland: `kwin-type` is installed (opt in via `voxtype config set output.driver_order \"kwin-type, eitype, clipboard\"`)",
+        ),
+        (false, false) => Check::warn(
+            ID,
+            "KDE Wayland detected without `kwin-type` installed",
+            "Install `kwin-type` (KWin >= 6.8) or ensure `eitype` / `ydotool` is available for typing on KDE Wayland",
+        ),
+    })
+}
+
+/// Check configured engines, profiles, and `models_dir` for retired 1.x ONNX
+/// models, deprecated Whisper quantizations, and utility ONNX artifacts.
+pub fn model_upgrade_checks(config: &Config, models_dir: &Path) -> Vec<Check> {
+    let state = crate::model_upgrade::UpgradeState::load(&crate::model_upgrade::state_path());
+    let status = crate::model_upgrade::status_for_config_in(
+        config,
+        models_dir,
+        &state,
+        crate::model_upgrade::system_pin_command,
+    );
+    let mut checks = Vec::new();
+    if let Some(notice) = &status.removal_notice {
+        let fix = if let Some(first) = status.offers.first() {
+            format!(
+                "Migrate to {} / {}: voxtype setup migrate --accept {}",
+                first.engine, first.model, first.id
+            )
+        } else {
+            "Run: voxtype setup migrate".to_string()
+        };
+        checks.push(Check::error(
+            "transcription.legacy_model",
+            notice.message.clone(),
+            fix,
+        ));
+    }
+    for prof in &status.profile_offers {
+        let target_hint = prof
+            .offers
+            .first()
+            .map(|o| {
+                format!(
+                    "Migrate [profiles.{}] to {} / {}: voxtype setup migrate --profile {} --accept {}",
+                    prof.profile, o.engine, o.model, prof.profile, o.id
+                )
+            })
+            .unwrap_or_else(|| "Run: voxtype setup migrate".to_string());
+        checks.push(Check::error(
+            "transcription.legacy_profile",
+            format!(
+                "Profile [profiles.{}] uses 1.x {} model '{}' ({}), which is not supported in 2.0",
+                prof.profile, prof.current.engine, prof.current.model, prof.current.format
+            ),
+            target_hint,
+        ));
+    }
+    if !status.models_dir_artifacts.is_empty() {
+        let sample: Vec<&str> = status
+            .models_dir_artifacts
+            .iter()
+            .take(4)
+            .map(|a| a.name.as_str())
+            .collect();
+        checks.push(Check::warn(
+            "transcription.legacy_disk_models",
+            format!(
+                "Found {} unused 1.x model artifact(s) in {}: {} (never auto-deleted)",
+                status.models_dir_artifacts.len(),
+                models_dir.display(),
+                sample.join(", ")
+            ),
+            "Once migrated to a 2.0 model, clean up explicitly with: voxtype setup migrate --cleanup",
+        ));
+    }
+    checks
+}
+
 /// Turn a configured engine the running binary can't serve into a check.
 pub fn variant_check(mismatch: Option<&super::variant_check::VariantMismatch>) -> Check {
     const ID: &str = "binary.variant";
@@ -1518,43 +1675,39 @@ pub async fn run(config: &Config, config_path: Option<&Path>, scope: Scope) -> R
             let exists = path.exists();
             checks.push(path_check("config.file", "Config file", &path, exists));
         }
-        let inventory = super::binary::inventory();
-        checks.push(variant_check(
-            super::variant_check::detect_mismatch(config, &inventory).as_ref(),
-        ));
-        if let Some(active) = config.active_gguf() {
-            checks.push(gguf_backend_check(
-                super::variant_check::gguf_backend_mismatch(config).as_ref(),
-                active.section,
-                || {
-                    super::install_hint::hint(super::install_hint::Need::Variant(
-                        super::binary::Variant::WhisperVulkan,
-                    ))
-                },
-            ));
-        }
+        let legacy_report =
+            super::legacy_cleanup::inspect(&super::legacy_cleanup::SystemPaths::live());
+        checks.push(legacy_artifacts_check(&legacy_report));
 
         if linux {
-            // What `/usr/bin/voxtype` dispatches to. Unified 2.0 binaries always
-            // include Vulkan support via `voxasr`.
-            let variant = inventory
-                .active_variant
-                .map(|v| v.binary_name().to_string())
-                .or_else(|| Some("voxtype-vulkan".to_string()));
-            let provider_missing = variant
-                .as_deref()
-                .filter(|v| v.starts_with("voxtype-onnx-"))
-                .and_then(super::gpu::unresolved_provider_deps);
-            let vulkan_ok =
-                variant.as_deref() == Some("voxtype-vulkan") && super::gpu::check_vulkan_runtime();
-            checks.extend(gpu_check(
-                variant.as_deref(),
+            let needs_vulkan_hint = matches!(
                 config.engine,
-                provider_missing,
-                vulkan_ok,
-                distro,
-            ));
+                TranscriptionEngine::Whisper
+                    | TranscriptionEngine::Parakeet
+                    | TranscriptionEngine::Cohere
+                    | TranscriptionEngine::Gguf
+            );
+            if needs_vulkan_hint {
+                let vulkan_ok = super::gpu::check_vulkan_runtime();
+                checks.push(if vulkan_ok {
+                    Check::ok("gpu.runtime", "Vulkan runtime available")
+                } else {
+                    Check::warn(
+                        "gpu.runtime",
+                        "Vulkan runtime (libvulkan.so.1) not detected; GPU acceleration falls back to CPU",
+                        format!(
+                            "Install the Vulkan loader and your GPU driver ({}) for GPU acceleration",
+                            install_command(distro, &VULKAN_LOADER)
+                        ),
+                    )
+                });
+            }
         }
+    }
+
+    let legacy_report = super::legacy_cleanup::inspect(&super::legacy_cleanup::SystemPaths::live());
+    if scope == Scope::Startup && !legacy_report.is_empty() {
+        checks.push(legacy_artifacts_check(&legacy_report));
     }
 
     checks.push(engine_model_check(
@@ -1562,6 +1715,7 @@ pub async fn run(config: &Config, config_path: Option<&Path>, scope: Scope) -> R
         &models_dir,
         env_set("SONIOX_API_KEY"),
     ));
+    checks.extend(model_upgrade_checks(config, &models_dir));
     checks.extend(cloud_key_file_check(config));
     checks.extend(secondary_model_check(config, &models_dir));
     checks.extend(voxtype_cloud_checks(config));
@@ -1628,6 +1782,15 @@ pub async fn run(config: &Config, config_path: Option<&Path>, scope: Scope) -> R
             Scope::Startup => super::detect_output_chain_quick(),
         };
         checks.push(output_check(&status, config, distro));
+        if linux {
+            if let Some(kwin_check) = kwin_type_check(
+                config,
+                crate::output::kwtype::is_kde_wayland(),
+                status.kwin_type.installed,
+            ) {
+                checks.push(kwin_check);
+            }
+        }
     }
 
     // At startup the evdev listener reports its own failure (and exits), so
@@ -1692,7 +1855,10 @@ pub async fn run(config: &Config, config_path: Option<&Path>, scope: Scope) -> R
         checks.extend(skill_check(&super::skill::needs_attention()));
     }
 
-    Report { checks }
+    Report {
+        checks,
+        legacy_artifacts: legacy_report.artifacts,
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1774,6 +1940,7 @@ pub fn render_json(report: &Report) -> String {
         "errors": report.count(Severity::Error),
         "warnings": report.count(Severity::Warn),
         "checks": report.checks,
+        "legacy_artifacts": report.legacy_artifacts,
     });
     serde_json::to_string_pretty(&value).unwrap_or_default()
 }
@@ -2015,6 +2182,29 @@ mod tests {
         let check = engine_model_check(&Config::default(), dir.path(), false);
         assert_eq!(check.severity, Severity::Error);
         assert!(check.message.contains("damaged"), "{}", check.message);
+    }
+
+    #[test]
+    fn truncated_lmgg_whisper_model_is_flagged_not_ok() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("ggml-base.en.bin"), b"lmgg\x00\x00").unwrap();
+        let check = engine_model_check(&Config::default(), dir.path(), false);
+        assert_ne!(check.severity, Severity::Ok);
+        assert!(check.message.contains("incomplete"), "{}", check.message);
+
+        let mut explicit_cfg = Config::default();
+        let explicit_path = dir.path().join("custom-trunc.bin");
+        let mut trunc = b"lmgg".to_vec();
+        trunc.resize(47, 0);
+        std::fs::write(&explicit_path, trunc).unwrap();
+        explicit_cfg.whisper.model = explicit_path.display().to_string();
+        let explicit_check = engine_model_check(&explicit_cfg, dir.path(), false);
+        assert_ne!(explicit_check.severity, Severity::Ok);
+        assert!(
+            explicit_check.message.contains("truncated ggml header"),
+            "{}",
+            explicit_check.message
+        );
     }
 
     #[test]
@@ -3070,7 +3260,55 @@ mod tests {
     }
 
     fn report(checks: Vec<Check>) -> Report {
-        Report { checks }
+        Report {
+            checks,
+            legacy_artifacts: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn legacy_artifacts_check_distinguishes_active_shim_from_inert_binaries() {
+        use super::super::legacy_cleanup::{ArtifactKind, LegacyArtifact, LegacyReport};
+        assert_eq!(
+            legacy_artifacts_check(&LegacyReport::default()).severity,
+            Severity::Ok
+        );
+        let inert = LegacyReport {
+            artifacts: vec![LegacyArtifact {
+                kind: ArtifactKind::LegacyBinary,
+                path: PathBuf::from("/usr/lib/voxtype/voxtype-avx2"),
+                detail: "stale".into(),
+                writable_by_user: false,
+                safe_auto_fix: false,
+                remediation_command: "sudo rm -f /usr/lib/voxtype/voxtype-avx2".into(),
+            }],
+        };
+        assert_eq!(legacy_artifacts_check(&inert).severity, Severity::Warn);
+
+        let active = LegacyReport {
+            artifacts: vec![LegacyArtifact {
+                kind: ArtifactKind::SystemdUnit,
+                path: PathBuf::from("/home/u/.config/systemd/user/voxtype.service"),
+                detail: "stale".into(),
+                writable_by_user: true,
+                safe_auto_fix: true,
+                remediation_command: "voxtype setup migrate --cleanup-binaries --yes".into(),
+            }],
+        };
+        assert_eq!(legacy_artifacts_check(&active).severity, Severity::Error);
+    }
+
+    #[test]
+    fn kwin_type_check_reports_kde_wayland_status() {
+        let mut cfg = Config::default();
+        assert!(kwin_type_check(&cfg, false, false).is_none());
+        let warn = kwin_type_check(&cfg, true, false).unwrap();
+        assert_eq!(warn.severity, Severity::Warn);
+        let ok = kwin_type_check(&cfg, true, true).unwrap();
+        assert_eq!(ok.severity, Severity::Ok);
+        cfg.output.driver_order = Some(vec![crate::config::OutputDriver::KwinType]);
+        let err = kwin_type_check(&cfg, true, false).unwrap();
+        assert_eq!(err.severity, Severity::Error);
     }
 
     #[test]

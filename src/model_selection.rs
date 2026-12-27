@@ -74,7 +74,7 @@ pub fn validate_gguf_choice(
             checkpoint.name, checkpoint.arch, architecture
         ));
     }
-    if !checkpoint.languages.contains(&language) {
+    if !checkpoint.languages.contains(&"*") && !checkpoint.languages.contains(&language) {
         return Err(unsupported_language_message(checkpoint, language));
     }
     Ok(())
@@ -158,16 +158,19 @@ pub fn validate_backend(engine: &str, model: &str) -> Result<(), String> {
         return Ok(());
     }
     let format = if is_gguf(model) { "GGUF" } else { "ONNX" };
-    let feature = if engine == "gguf" {
-        "gguf".to_string()
-    } else if is_gguf(model) {
-        format!("{engine}-gguf")
-    } else {
-        engine.to_string()
-    };
     let default = crate::model_catalog::default_model(engine);
+    if !is_gguf(model) {
+        if default.is_empty() {
+            return Err(format!(
+                "{engine} ONNX model '{model}' was removed in voxtype 2.0. Run `voxtype setup migrate` to switch to its 2.0 GGUF equivalent under [gguf]. Config unchanged."
+            ));
+        }
+        return Err(format!(
+            "{engine} ONNX model '{model}' was removed in voxtype 2.0. Switch to a GGUF checkpoint with `voxtype setup migrate` or `voxtype config set {engine}.model {default}` (download first with `voxtype setup --download --model {default}`). Config unchanged."
+        ));
+    }
     Err(format!(
-        "{engine} model '{model}' selects the {format} backend, which is not compiled into this binary (requires --features {feature}). GGUF and ONNX require different backend features. Choose a compatible model with `voxtype config set {engine}.model {default}` (download first with `voxtype setup --download --model {default}`), or install a build supporting this explicit {format} model. Config unchanged."
+        "{engine} model '{model}' selects the {format} backend, which is unavailable for '{engine}'. Choose a compatible GGUF model with `voxtype setup migrate` or `voxtype config set {engine}.model {default}`. Config unchanged."
     ))
 }
 

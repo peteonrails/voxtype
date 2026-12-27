@@ -508,12 +508,21 @@ fn run_engines(json: bool, config: &Config) -> anyhow::Result<()> {
 
     println!("Transcription engines");
     for name in ENGINE_NAMES {
+        let retired = voxtype::model_catalog::is_retired_onnx_engine(name);
         let compiled = if engine_feature_compiled(name) {
             "compiled"
+        } else if retired {
+            "retired "
         } else {
             "        "
         };
-        let mark = if *name == active { " ● active" } else { "" };
+        let mark = if *name == active {
+            " ● active"
+        } else if retired {
+            " (1.x ONNX retired in 2.0; migrate via `voxtype setup migrate`)"
+        } else {
+            ""
+        };
         match cloud_key_status(name, config) {
             Some(key) => println!("  {}  {} (cloud: {}){}", compiled, name, key, mark),
             None => println!("  {}  {}{}", compiled, name, mark),
@@ -542,6 +551,7 @@ fn engine_json(name: &str, active: bool, config: &Config) -> serde_json::Value {
     let cloud = info.location == voxtype::config::EngineLocation::Cloud;
     entry["display_name"] = serde_json::json!(info.display_name);
     entry["location"] = serde_json::json!(engine_location_label(engine, config));
+    entry["retired_onnx"] = serde_json::json!(voxtype::model_catalog::is_retired_onnx_engine(name));
     if cloud {
         entry["credentials"] = serde_json::json!(credentials_text(engine, config));
         // The configured model, or the engine's default without a table,
@@ -659,21 +669,19 @@ fn run_styles(json: bool, config: &Config) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// GGUF models run in voxtype-gguf-worker on their own `gguf_backend`. The
-/// variant only decides which worker: the Vulkan and ONNX variants ship one
-/// that can use Vulkan, the CPU variants one that cannot.
+/// GGUF models run natively in-process via `voxasr` on `<engine>.gguf_backend`.
 fn gguf_variant_note(config: &Config) -> [String; 2] {
     let first = match config.active_gguf() {
         Some(active) => format!(
-            "the {section} GGUF model runs in voxtype-gguf-worker with {section}.gguf_backend = \"{backend}\"",
+            "the {section} GGUF model runs natively in-process with {section}.gguf_backend = \"{backend}\"",
             section = active.section,
             backend = active.backend
         ),
-        None => "GGUF models run in voxtype-gguf-worker with <engine>.gguf_backend".to_string(),
+        None => "GGUF models run natively in-process with <engine>.gguf_backend".to_string(),
     };
     [
         first,
-        "(the Vulkan and ONNX variants' workers can use Vulkan; the CPU variants' cannot)"
+        "(single unified 2.0 binary includes Vulkan and CPU backends; no external GGUF worker needed)"
             .to_string(),
     ]
 }
@@ -712,111 +720,28 @@ fn print_variants_text(inv: &setup::binary::Inventory, config: &Config) {
         println!("  Hexagon NPU:   {}", hex.summary_line());
     }
 
-    println!();
-    println!("Recommended for this hardware");
-    let rec = &inv.recommendation;
-    println!(
-        "  Whisper:       ★ {}  — {}",
-        rec.whisper.display(),
-        rec.whisper_reason
-    );
-    // A CPU without AVX2 gets the baseline whether or not it is installed,
-    // since nothing else runs there, so say how to get it when it is missing.
-    let whisper_missing = inv
-        .variants
-        .iter()
-        .any(|s| s.variant == rec.whisper && !s.installed);
-    if rec.whisper == setup::binary::Variant::WhisperBaseline && whisper_missing {
-        use setup::install_hint::{hint, Need};
+    let legacy = setup::legacy_cleanup::inspect(&setup::legacy_cleanup::SystemPaths::live());
+    if !legacy.is_empty() {
+        println!();
         println!(
-            "                 To install it, {}.",
-            hint(Need::Variant(rec.whisper))
+            "Leftover 1.x multi-binary/shim artifacts ({}): run `voxtype setup migrate --cleanup-binaries`",
+            legacy.artifacts.len()
         );
     }
-    match rec.onnx {
-        Some(onnx) => println!(
-            "  ONNX:          ★ {}  — {}",
-            onnx.display(),
-            rec.onnx_reason
-        ),
-        None => println!("  ONNX:          none for this CPU  — {}", rec.onnx_reason),
-    }
     let [gguf, workers] = gguf_variant_note(config);
+    println!();
     println!("  GGUF:          {}", gguf);
     println!("                 {}", workers);
 
     println!();
-    if matches!(inv.install_kind, InstallKind::Source) {
-        if setup::install_hint::is_nix_store_path(&inv.binary_path) {
-            let running = setup::install_hint::running_nix_package();
-            for line in setup::install_hint::nix_status_lines(&inv.binary_path, running) {
-                println!("{line}");
-            }
-            return;
+    println!(
+        "Note: voxtype 2.0 is a single unified binary (1.x multi-binary variants were removed)."
+    );
+    if setup::install_hint::is_nix_store_path(&inv.binary_path) {
+        let running = setup::install_hint::running_nix_package();
+        for line in setup::install_hint::nix_status_lines(&inv.binary_path, running) {
+            println!("{line}");
         }
-        println!("Source build: variant switching not applicable.");
-        println!("To enable a different engine, rebuild with the appropriate Cargo features.");
-        return;
-    }
-
-    println!("Variants");
-    // Two different facts, previously conflated under "Active": what the
-    // daemon is executing right now, and what /usr/bin/voxtype would launch
-    // next. They diverge after a variant switch with no restart, or when
-    // something other than the symlink started the daemon.
-    match (inv.running_variant, inv.daemon_pid) {
-        (Some(running), Some(pid)) => {
-            println!(
-                "  Running:       {} ({})  — daemon pid {}",
-                running.display(),
-                running.binary_name(),
-                pid
-            );
-        }
-        (None, Some(pid)) => {
-            println!(
-                "  Running:       not a packaged variant  — daemon pid {}",
-                pid
-            );
-        }
-        _ => {
-            println!("  Running:       no daemon");
-        }
-    }
-
-    match inv.active_variant {
-        Some(next) => println!(
-            "  Next launch:   {} ({})",
-            next.display(),
-            next.binary_name()
-        ),
-        None => println!("  Next launch:   unknown (symlink missing or unrecognized)"),
-    }
-
-    if let (Some(running), Some(next)) = (inv.running_variant, inv.active_variant) {
-        if running != next {
-            println!();
-            println!("  The running daemon and the symlink disagree.");
-            println!("  Restart voxtype to pick up {}:", next.display());
-            println!("    systemctl --user restart voxtype");
-        }
-    }
-
-    println!();
-    println!("  Available:");
-    for status in &inv.variants {
-        let mark = if status.active {
-            "● active"
-        } else if !status.installed {
-            "  not installed"
-        } else if !status.runs_on_this_cpu {
-            "  installed (won't run on this CPU)"
-        } else if !status.gpu_available {
-            "  installed (no compatible GPU detected)"
-        } else {
-            "  installed"
-        };
-        println!("    {:<22} {}", status.variant.display(), mark);
     }
 }
 

@@ -13,6 +13,7 @@ pub struct MoonshineConfig {
     /// Model name or path to directory containing ONNX model files
     /// Expects: encoder_model.onnx, decoder_model_merged.onnx, tokenizer.json
     /// Short names: "tiny" (27M params), "base" (61M params)
+    #[serde(default)]
     pub model: String,
 
     /// Use quantized model variants for faster CPU inference (default: true)
@@ -32,7 +33,7 @@ pub struct MoonshineConfig {
 impl Default for MoonshineConfig {
     fn default() -> Self {
         Self {
-            model: "base".to_string(),
+            model: String::new(),
             quantized: true,
             threads: None,
             on_demand_loading: false,

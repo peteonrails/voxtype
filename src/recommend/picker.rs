@@ -328,7 +328,11 @@ mod tests {
         let probe = HardwareProbe::synthetic_discrete_gpu("AMD Radeon RX 7800 XT", 16_384);
 
         // Existing working Whisper English setup.
-        std::fs::write(tmp.path().join("ggml-base.en.bin"), b"lmgg\x00\x01\x02\x03").unwrap();
+        std::fs::write(
+            tmp.path().join("ggml-base.en.bin"),
+            [b"lmgg".as_slice(), &[0u8; 44]].concat(),
+        )
+        .unwrap();
         let mut existing: Config =
             toml::from_str("[whisper]\nmodel = \"base.en\"\nlanguage = \"en\"\n").unwrap();
         existing.resolve_dictation();
@@ -389,7 +393,7 @@ mod tests {
         let probe = HardwareProbe::synthetic_fast_cpu(16_384);
         std::fs::write(
             tmp.path().join("ggml-small.en.bin"),
-            b"lmgg\x00\x01\x02\x03",
+            [b"lmgg".as_slice(), &[0u8; 44]].concat(),
         )
         .unwrap();
         let mut existing: Config =

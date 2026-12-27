@@ -1863,12 +1863,8 @@ PID    \tPROCESS NAME   \tGPU(s)\tVRAM USED\tSDMA USED\tCU OCCUPANCY\t
         assert_eq!(backend, Some("metal"));
         assert_eq!(dev.as_deref(), Some("Apple M3 Max"));
 
-        let (state, backend, dev, detail) = native_accel_outcome(
-            "Parakeet",
-            "hexagon (Qualcomm Hexagon NPU)",
-            false,
-            false,
-        );
+        let (state, backend, dev, detail) =
+            native_accel_outcome("Parakeet", "hexagon (Qualcomm Hexagon NPU)", false, false);
         assert_eq!(state, AccelState::Gpu);
         assert_eq!(backend, Some("hexagon"));
         assert_eq!(dev.as_deref(), Some("Qualcomm Hexagon NPU"));

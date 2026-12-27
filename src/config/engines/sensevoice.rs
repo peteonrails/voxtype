@@ -13,6 +13,7 @@ pub struct SenseVoiceConfig {
     /// Model name or path to directory containing ONNX model files
     /// Expects: model.int8.onnx (or model.onnx), tokens.txt
     /// Short name: "sensevoice-small" (default)
+    #[serde(default)]
     pub model: String,
 
     /// Language for transcription: "auto", "zh", "en", "ja", "ko", "yue" (default: "auto")
@@ -39,7 +40,7 @@ fn default_sensevoice_language() -> String {
 impl Default for SenseVoiceConfig {
     fn default() -> Self {
         Self {
-            model: "sensevoice-small".to_string(),
+            model: String::new(),
             language: "auto".to_string(),
             use_itn: true,
             threads: None,

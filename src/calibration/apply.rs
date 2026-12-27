@@ -266,12 +266,11 @@ mod tests {
         let cfg_path = dir.path().join("config.toml");
         let models_dir = dir.path().join("models");
         std::fs::create_dir_all(&models_dir).unwrap();
-        // Create a valid fake ggml file for whisper base.en.
-        std::fs::write(
-            models_dir.join("ggml-base.en.bin"),
-            b"lmgg\x00\x01\x02\x03fake-weights",
-        )
-        .unwrap();
+        // Create a valid 48-byte fake ggml header (ftype = 1 / F16) for whisper base.en.
+        let mut fake_ggml = b"lmgg".to_vec();
+        fake_ggml.resize(44, 0);
+        fake_ggml.extend_from_slice(&1i32.to_le_bytes());
+        std::fs::write(models_dir.join("ggml-base.en.bin"), fake_ggml).unwrap();
 
         let original =
             "# Keep this comment!\nengine = \"whisper\"\n\n[whisper]\nmodel = \"tiny.en\"\n";

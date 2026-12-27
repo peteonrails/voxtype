@@ -72,9 +72,7 @@ pub enum Commands {
 
         /// Specify which model to download (use with --download).
         /// Whisper: tiny, base, small, medium, large-v3, large-v3-turbo (and .en variants).
-        /// Parakeet: parakeet-tdt-0.6b-v3, parakeet-tdt-0.6b-v3-int8.
-        /// Other engines take the names shown by `voxtype info models`:
-        /// directory names for ONNX models, or a .gguf filename for Cohere and Parakeet.
+        /// Parakeet/Cohere/GGUF: .gguf filenames shown by `voxtype info models`.
         #[arg(long, value_name = "NAME")]
         model: Option<String>,
 
@@ -119,16 +117,16 @@ pub enum Commands {
     /// your config, so features you have not enabled are not checked.
     ///
     /// Covered: CPU compatibility, config and models directories, the config
-    /// file, the installed binary variant against the configured engine, a
-    /// GGUF model's gguf_backend against the build's GGUF worker, GPU
-    /// runtime libraries (Vulkan, CUDA, MIGraphX), the configured engine's
-    /// model (and the Whisper secondary model), the VAD model when VAD is on,
-    /// the audio input device, WAYLAND_DISPLAY/DISPLAY in the systemd user
-    /// environment, the text output method, /dev/input access for the
-    /// built-in hotkey, desktop notifications, the OSD frontend (and
-    /// Quickshell's `qs`) when the OSD is on, pactl/parec when meeting mode is
-    /// on, the systemd user service, and the voxtype-setup skill for coding
-    /// agents it finds.
+    /// file, leftover 1.x multi-binary/shim/systemd artifacts, legacy 1.x ONNX
+    /// or deprecated-quantization models, GPU runtime libraries (Vulkan), the
+    /// configured engine's model (and the Whisper secondary model), the VAD
+    /// model when VAD is on, the audio input device, WAYLAND_DISPLAY/DISPLAY
+    /// in the systemd user environment, the text output method (including KDE
+    /// Wayland kwin-type readiness), /dev/input access for the built-in hotkey,
+    /// desktop notifications, the OSD frontend (and Quickshell's `qs`) when the
+    /// OSD is on, pactl/parec when meeting mode is on, the systemd user
+    /// service (and drop-ins), and the voxtype-setup skill for coding agents
+    /// it finds.
     ///
     /// Nothing is downloaded and nothing is changed. The daemon runs the
     /// quick subset of these checks at startup and sends one notification

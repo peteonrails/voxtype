@@ -38,11 +38,8 @@ pub enum ConfigSetError {
     UnknownEngine(String),
 
     #[error(
-        "engine '{0}' is not compiled into this binary.\n  \
-         Rebuild voxtype with the matching Cargo feature:\n    \
-         cargo build --release --features {0}\n  \
-         Or install a prebuilt variant that includes it (see \
-         `voxtype info variants`)."
+        "engine '{0}' is not available in this voxtype 2.0 binary.\n  \
+         Use an active engine (`voxtype info engines`) or run `voxtype setup migrate` if migrating from 1.x."
     )]
     FeatureNotCompiled(String),
 
@@ -66,9 +63,8 @@ pub enum ConfigSetError {
     EngineNotCompiled { engine: String, hint: String },
 
     #[error(
-        "'{key}' belongs to the '{feature}' engine, which is not compiled into \
-         this binary.\n  Install a variant that includes it (see \
-         `voxtype info variants`) or rebuild with --features {feature}."
+        "'{key}' belongs to '{feature}', which is not enabled in this voxtype 2.0 binary.\n  \
+         Run `voxtype info engines` for active backends, or `voxtype setup migrate` if migrating from 1.x."
     )]
     KeyFeatureNotCompiled {
         key: &'static str,
@@ -179,6 +175,22 @@ pub fn active_engine_model(config: &crate::config::Config) -> String {
         Ok::<_, std::convert::Infallible>(section.model().to_string())
     });
     model
+}
+
+fn engine_not_compiled_hint(engine: TranscriptionEngine) -> String {
+    if matches!(
+        engine,
+        TranscriptionEngine::Moonshine
+            | TranscriptionEngine::SenseVoice
+            | TranscriptionEngine::Paraformer
+            | TranscriptionEngine::Dolphin
+            | TranscriptionEngine::Omnilingual
+    ) {
+        "switch to a 2.0 GGUF or Whisper backend (`voxtype setup migrate`); ONNX engines were removed in voxtype 2.0".to_string()
+    } else {
+        crate::setup::install_hint::hint(crate::setup::install_hint::Need::Feature(engine.name()))
+            .to_string()
+    }
 }
 
 /// Set the active engine in the config file at `path`.
@@ -300,6 +312,11 @@ pub(crate) fn select_model_in(
     let Some(parsed) = parse_engine(engine) else {
         return Err(ConfigSetError::UnknownEngine(engine.to_string()));
     };
+    if crate::model_catalog::is_retired_onnx_engine(engine) {
+        return Err(ConfigSetError::IncompatibleModel(format!(
+            "{engine} ONNX support was removed in voxtype 2.0. Use `voxtype setup migrate` or choose a 2.0 GGUF model. Config unchanged."
+        )));
+    }
     if !crate::model_catalog::CATALOG_ENGINES.contains(&engine) {
         return Err(ConfigSetError::IncompatibleModel(format!(
             "select-model selects a downloaded model, and {engine} has none. Use `voxtype config set engine {engine}`. Config unchanged."
@@ -311,12 +328,9 @@ pub(crate) fn select_model_in(
         ));
     }
     if !engine_feature_compiled(engine) {
-        let hint = crate::setup::install_hint::hint(crate::setup::install_hint::Need::Feature(
-            parsed.name(),
-        ));
         return Err(ConfigSetError::EngineNotCompiled {
             engine: engine.to_string(),
-            hint: hint.to_string(),
+            hint: engine_not_compiled_hint(parsed),
         });
     }
     crate::model_selection::validate_ready_in(engine, model, models_dir)
@@ -547,10 +561,7 @@ fn set_dictation_key(path: PathBuf, found: Found, raw: &str) -> Result<SetOutcom
             if !engine.info().compiled {
                 return Err(ConfigSetError::EngineNotCompiled {
                     engine: engine.name().to_string(),
-                    hint: crate::setup::install_hint::hint(
-                        crate::setup::install_hint::Need::Feature(engine.name()),
-                    )
-                    .to_string(),
+                    hint: engine_not_compiled_hint(engine),
                 });
             }
         }
@@ -608,10 +619,7 @@ fn set_profile_key(
             if !engine.info().compiled {
                 return Err(ConfigSetError::EngineNotCompiled {
                     engine: engine.name().to_string(),
-                    hint: crate::setup::install_hint::hint(
-                        crate::setup::install_hint::Need::Feature(engine.name()),
-                    )
-                    .to_string(),
+                    hint: engine_not_compiled_hint(engine),
                 });
             }
         }
@@ -1263,7 +1271,7 @@ gguf_backend = "cpu"
         let models = tempfile::tempdir().unwrap();
         let model = models.path().join("my-finetune.bin");
         let (_dir, path) = temp_config("engine = \"soniox\"\n[soniox]\nmodel = \"stt-rt-v3\"\n");
-        fs::write(&model, b"lmgg\x00\x01\x02\x03").unwrap();
+        fs::write(&model, [b"lmgg".as_slice(), &[0u8; 44]].concat()).unwrap();
         let custom = model.to_str().unwrap();
         select_model_in(path.clone(), "whisper", custom, None, models.path(), true).unwrap();
         let config = crate::config::load_config(Some(&path)).unwrap();
@@ -2398,7 +2406,7 @@ type_delay_ms = 5
         if engine == "whisper" {
             fs::write(
                 models.join(format!("ggml-{model}.bin")),
-                b"lmgg\x00\x01\x02\x03",
+                [b"lmgg".as_slice(), &[0u8; 44]].concat(),
             )
             .unwrap();
             return;
@@ -2484,31 +2492,45 @@ type_delay_ms = 5
         }
     }
 
-    /// An engine this binary lacks is refused with the install hint, even
-    /// when its model files are on disk.
+    /// Retired 1.x ONNX and uncompiled engines are refused before touching config.
     #[test]
     fn select_model_refuses_an_engine_not_compiled_in() {
         for &engine in OTHER_ENGINES
             .iter()
             .filter(|engine| !engine_feature_compiled(engine))
         {
-            let model = crate::model_catalog::default_model(engine);
+            let catalog_default = crate::model_catalog::default_model(engine);
+            let model = if catalog_default.is_empty() {
+                "legacy-model"
+            } else {
+                catalog_default
+            };
             let (_dir, path) = temp_config(PARAKEET_CONFIG);
             let models = tempfile::tempdir().unwrap();
-            install_model(models.path(), engine, model);
+            if !catalog_default.is_empty() {
+                install_model(models.path(), engine, model);
+            }
 
             let error = select_model_in(path.clone(), engine, model, None, models.path(), false)
                 .expect_err(engine);
-            assert!(
-                matches!(error, ConfigSetError::EngineNotCompiled { .. }),
-                "{engine}: {error}"
-            );
             assert_eq!(error.exit_code(), 2);
             let message = error.to_string();
-            assert!(
-                message.contains("not compiled into this binary. To use it, "),
-                "{engine}: {message}"
-            );
+            if crate::model_catalog::is_retired_onnx_engine(engine) {
+                assert!(
+                    matches!(error, ConfigSetError::IncompatibleModel(_)),
+                    "{engine}: {error}"
+                );
+                assert!(
+                    message.contains("removed in voxtype 2.0"),
+                    "{engine}: {message}"
+                );
+            } else {
+                assert!(
+                    matches!(error, ConfigSetError::IncompatibleModel(_))
+                        || matches!(error, ConfigSetError::EngineNotCompiled { .. }),
+                    "{engine}: {error}"
+                );
+            }
             assert_eq!(fs::read_to_string(&path).unwrap(), PARAKEET_CONFIG);
         }
     }
@@ -2526,7 +2548,7 @@ type_delay_ms = 5
         assert!(error.to_string().contains("missing"), "{error}");
         assert_eq!(fs::read_to_string(&path).unwrap(), PARAKEET_CONFIG);
 
-        fs::write(custom, b"lmgg\x00\x01\x02\x03").unwrap();
+        fs::write(custom, [b"lmgg".as_slice(), &[0u8; 44]].concat()).unwrap();
         select_model_in(path.clone(), "whisper", custom, None, models.path(), false).unwrap();
         let config = reload(&path);
         assert_eq!(config.engine.name(), "whisper");

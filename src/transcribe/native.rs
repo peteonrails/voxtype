@@ -1142,14 +1142,52 @@ impl Drop for NativeWhisper {
     }
 }
 
-/// Weight types the engine reads from a ggml `.bin` (F32, F16, Q8_0);
-/// whisper.cpp's other quantizations stay on whisper.cpp.
-const NATIVE_WHISPER_FTYPES: [i32; 3] = [0, 1, 7];
+/// Weight types the native 2.0 Whisper engine reads from a ggml `.bin` (F32, F16, Q8_0);
+/// other 1.x Whisper quantizations (q4_0, q4_1, q5_0, q5_1, q6_k) were removed in voxtype 2.0.
+pub const NATIVE_WHISPER_FTYPES: [i32; 3] = [0, 1, 7];
+
+/// Deprecated 1.x GGML quantization suffixes that `voxasr` does not support.
+const DEPRECATED_WHISPER_QUANT_SUFFIXES: &[&str] = &["-q4_0", "-q4_1", "-q5_0", "-q5_1", "-q6_k"];
+
+/// If `name` carries a deprecated 1.x Whisper quantization suffix, return the
+/// stripped base model name (e.g. `"ggml-base.en-q5_0.bin"` -> `Some("base.en")`).
+pub fn strip_deprecated_whisper_quant_name(name: &str) -> Option<String> {
+    let base_file = std::path::Path::new(name)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or(name);
+    let stem = base_file
+        .strip_suffix(".bin")
+        .unwrap_or(base_file)
+        .strip_prefix("ggml-")
+        .unwrap_or_else(|| base_file.strip_suffix(".bin").unwrap_or(base_file));
+    let lower = stem.to_ascii_lowercase();
+    for suffix in DEPRECATED_WHISPER_QUANT_SUFFIXES {
+        if lower.ends_with(suffix) {
+            let cut = stem.len() - suffix.len();
+            return Some(stem[..cut].to_string());
+        }
+    }
+    None
+}
+
+/// Inspect a Whisper ggml `.bin` header (`lmgg`, LE `i32` `ftype` at offset 44..48).
+/// Returns `Some(ftype % 1000)` when the file is a valid `lmgg` binary whose weight
+/// type is outside [`NATIVE_WHISPER_FTYPES`].
+pub fn deprecated_whisper_quant_ftype(path: &std::path::Path) -> Option<i32> {
+    let mut head = [0u8; 48];
+    let mut f = std::fs::File::open(path).ok()?;
+    std::io::Read::read_exact(&mut f, &mut head).ok()?;
+    if &head[..4] != b"lmgg" {
+        return None;
+    }
+    let ftype = i32::from_le_bytes([head[44], head[45], head[46], head[47]]) % 1000;
+    (!NATIVE_WHISPER_FTYPES.contains(&ftype)).then_some(ftype)
+}
 
 impl NativeWhisper {
-    /// Why this configuration has to stay on whisper.cpp, if it does: the
-    /// engine honours every setting voxtype's whisper-rs path does except
-    /// these.
+    /// Why this Whisper configuration cannot run on voxtype 2.0's native
+    /// `voxasr` engine, if it cannot.
     pub fn unsupported(config: &WhisperConfig) -> Option<String> {
         let path = match super::whisper::resolve_model_path_in(&Config::models_dir(), &config.model)
         {
@@ -1169,7 +1207,7 @@ impl NativeWhisper {
         let ftype = i32::from_le_bytes([head[44], head[45], head[46], head[47]]) % 1000;
         if !NATIVE_WHISPER_FTYPES.contains(&ftype) {
             return Some(format!(
-                "{} uses weight type {ftype}; the native engine reads F32, F16 and Q8_0",
+                "{} uses deprecated weight type {ftype} (only F32, F16, and Q8_0 are supported in voxtype 2.0); run `voxtype setup migrate` to switch to a supported Whisper or Parakeet GGUF model",
                 path.display()
             ));
         }

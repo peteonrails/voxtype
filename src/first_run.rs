@@ -833,7 +833,7 @@ mod tests {
             !local_model_ready_in(&config, models.path()),
             "a damaged download counted as ready"
         );
-        std::fs::write(&file, b"lmgg\x00\x01\x02\x03").unwrap();
+        std::fs::write(&file, [b"lmgg".as_slice(), &[0u8; 44]].concat()).unwrap();
         assert!(local_model_ready_in(&config, models.path()));
     }
 
@@ -846,7 +846,7 @@ mod tests {
         let config = whisper_config("ggml-large-v3-turbo-q5_0.bin");
         assert!(!local_model_ready_in(&config, models.path()));
         let file = models.path().join("ggml-large-v3-turbo-q5_0.bin");
-        std::fs::write(&file, b"lmgg\x00\x01\x02\x03").unwrap();
+        std::fs::write(&file, [b"lmgg".as_slice(), &[0u8; 44]].concat()).unwrap();
         assert!(local_model_ready_in(&config, models.path()));
     }
 

@@ -1410,6 +1410,8 @@ mod tests {
                 pin_command: "p".into(),
             }),
             cleanup: None,
+            profile_offers: Vec::new(),
+            models_dir_artifacts: Vec::new(),
         }
     }
 
