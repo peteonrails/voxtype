@@ -145,7 +145,7 @@ impl Daemon {
         if has_local_model(&config) || config.on_demand_loading() {
             return;
         }
-        let manager = ModelManager::new(&config.whisper, self.config_path.clone());
+        let manager = ModelManager::for_config(&config, self.config_path.clone());
         let preloaded = build_cloud_transcriber(&config);
         let text_processor =
             TextProcessor::new_for_config(&config.text, config.text_language(), &config);
@@ -409,7 +409,7 @@ impl Daemon {
                 false,
             ),
             None => (
-                Some(ModelManager::new(&config.whisper, self.config_path.clone())),
+                Some(ModelManager::for_config(&config, self.config_path.clone())),
                 None,
                 TextProcessor::new_for_config(&config.text, config.text_language(), &config),
                 true,
@@ -473,7 +473,7 @@ impl Daemon {
             if config.engine == crate::config::TranscriptionEngine::Whisper
                 && !config.whisper.streaming
             {
-                let mut manager = ModelManager::new(&config.whisper, config_path);
+                let mut manager = ModelManager::for_config(&config, config_path);
                 manager.get_transcriber(None)
             } else {
                 crate::transcribe::create_transcriber(&config).map(Arc::from)

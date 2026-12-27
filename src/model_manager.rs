@@ -6,7 +6,7 @@
 //! - Fresh subprocess per model (when gpu_isolation = true)
 //! - Remote backend model selection
 
-use crate::config::{WhisperConfig, WhisperMode};
+use crate::config::{Config, WhisperConfig, WhisperMode};
 use crate::error::TranscribeError;
 use crate::transcribe::{self, Transcriber};
 use std::collections::HashMap;
@@ -36,6 +36,10 @@ pub struct ModelManager {
     /// The remote transcriber with local fallback, kept across recordings
     /// so its local model and outage notice survive (`remote_fallback`).
     remote_fallback: Option<Arc<dyn Transcriber>>,
+    /// Full config snapshot used when `[dictation] local_fallback` or
+    /// `local_engine` routes remote Whisper fallbacks to another local engine
+    /// (e.g. Parakeet).
+    local_fallback_target: Option<(Box<Config>, bool)>,
 }
 
 impl ModelManager {
@@ -48,7 +52,22 @@ impl ModelManager {
             max_loaded: config.max_loaded_models,
             cold_timeout: Duration::from_secs(config.cold_model_timeout_secs),
             remote_fallback: None,
+            local_fallback_target: None,
         }
+    }
+
+    /// Create a model manager from the full root config so remote Whisper
+    /// fallbacks honor `[dictation] local_fallback`, `local_engine`, and
+    /// `fallback_on_empty`.
+    pub fn for_config(config: &Config, config_path: Option<PathBuf>) -> Self {
+        let mut manager = Self::new(&config.whisper, config_path);
+        if config.cloud_fallback_enabled() {
+            manager.local_fallback_target = Some((
+                Box::new(config.local_fallback_config()),
+                config.dictation.fallback_on_empty,
+            ));
+        }
+        manager
     }
 
     /// Check if a model is available (configured as primary, secondary, or in available_models)
@@ -116,17 +135,25 @@ impl ModelManager {
         if let Some(model) = model_override {
             config.remote_model = Some(model.to_string());
         }
-        if config.remote_fallback {
+        if config.remote_fallback || self.local_fallback_target.is_some() {
             if model_override.is_none() {
                 if let Some(cached) = &self.remote_fallback {
                     return Ok(cached.clone());
                 }
             }
-            let transcriber: Arc<dyn Transcriber> =
-                Arc::new(transcribe::remote_fallback::RemoteFallbackTranscriber::new(
+            let transcriber: Arc<dyn Transcriber> = match &self.local_fallback_target {
+                Some((local_cfg, fallback_on_empty)) => Arc::new(
+                    transcribe::remote_fallback::RemoteFallbackTranscriber::with_local_config(
+                        &config,
+                        (**local_cfg).clone(),
+                        *fallback_on_empty,
+                    )?,
+                ),
+                None => Arc::new(transcribe::remote_fallback::RemoteFallbackTranscriber::new(
                     &config,
                     self.config_path.clone(),
-                )?);
+                )?),
+            };
             if model_override.is_none() {
                 self.remote_fallback = Some(transcriber.clone());
             }

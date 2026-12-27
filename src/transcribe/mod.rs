@@ -347,8 +347,18 @@ pub fn create_engine_transcriber(config: &Config) -> Result<Box<dyn Transcriber>
     crate::model_selection::validate_config_backend(config).map_err(TranscribeError::InitFailed)?;
     match config.engine {
         TranscriptionEngine::Whisper => {
-            let transcriber =
-                create_transcriber_with_inference(&config.whisper, None, Some(&config.inference))?;
+            let transcriber: Box<dyn Transcriber> = if config.whisper.effective_mode()
+                == WhisperMode::Remote
+                && config.cloud_fallback_enabled()
+            {
+                Box::new(remote_fallback::RemoteFallbackTranscriber::with_local_config(
+                    &config.whisper,
+                    config.local_fallback_config(),
+                    config.dictation.fallback_on_empty,
+                )?)
+            } else {
+                create_transcriber_with_inference(&config.whisper, None, Some(&config.inference))?
+            };
             if config.streaming_enabled() {
                 Ok(Box::new(SlidingWindowStreamingTranscriber::new(
                     Arc::from(transcriber),
@@ -557,15 +567,15 @@ pub fn create_engine_transcriber(config: &Config) -> Result<Box<dyn Transcriber>
                     "Soniox engine selected but [soniox] config section is missing".to_string(),
                 )
             })?;
-            Ok(Box::new(soniox::SonioxTranscriber::new(cfg.clone())?))
+            wrap_cloud_fallback(config, Box::new(soniox::SonioxTranscriber::new(cfg.clone())?))
         }
         TranscriptionEngine::Xai => {
             let cfg = config.xai.clone().unwrap_or_default();
-            Ok(Box::new(xai::XaiTranscriber::new(&cfg)?))
+            wrap_cloud_fallback(config, Box::new(xai::XaiTranscriber::new(&cfg)?))
         }
         TranscriptionEngine::AssemblyAi => {
             let cfg = config.assemblyai.clone().unwrap_or_default();
-            Ok(Box::new(assemblyai::AssemblyAiTranscriber::new(&cfg)?))
+            wrap_cloud_fallback(config, Box::new(assemblyai::AssemblyAiTranscriber::new(&cfg)?))
         }
         #[cfg(feature = "openvino-whisper")]
         TranscriptionEngine::OpenVino => {
@@ -588,22 +598,44 @@ pub fn create_engine_transcriber(config: &Config) -> Result<Box<dyn Transcriber>
         )),
         // Every [elevenlabs] field has a default and the key can come from
         // the environment, so a missing table means the defaults.
-        TranscriptionEngine::ElevenLabs => Ok(Box::new(elevenlabs::ElevenLabsTranscriber::new(
-            &config.elevenlabs.clone().unwrap_or_default(),
-        )?)),
+        TranscriptionEngine::ElevenLabs => wrap_cloud_fallback(
+            config,
+            Box::new(elevenlabs::ElevenLabsTranscriber::new(
+                &config.elevenlabs.clone().unwrap_or_default(),
+            )?),
+        ),
         // Every [deepgram] field has a default and the key can come from
         // the environment, so a missing table means the defaults.
-        TranscriptionEngine::Deepgram => Ok(Box::new(deepgram::DeepgramTranscriber::new(
-            config.deepgram.clone().unwrap_or_default(),
-        )?)),
-        TranscriptionEngine::VoxtypeCloud => Ok(Box::new(
-            voxtype_cloud::VoxtypeCloudTranscriber::new(
+        TranscriptionEngine::Deepgram => wrap_cloud_fallback(
+            config,
+            Box::new(deepgram::DeepgramTranscriber::new(
+                config.deepgram.clone().unwrap_or_default(),
+            )?),
+        ),
+        TranscriptionEngine::VoxtypeCloud => wrap_cloud_fallback(
+            config,
+            Box::new(voxtype_cloud::VoxtypeCloudTranscriber::new(
                 config
                     .voxtype_cloud
                     .as_ref()
                     .unwrap_or_else(|| crate::config::VoxtypeCloudConfig::defaults()),
-            )?,
-        )),
+            )?),
+        ),
+    }
+}
+
+fn wrap_cloud_fallback(
+    config: &Config,
+    cloud: Box<dyn Transcriber>,
+) -> Result<Box<dyn Transcriber>, TranscribeError> {
+    if config.cloud_fallback_enabled() {
+        Ok(Box::new(remote_fallback::CloudFallbackTranscriber::new(
+            cloud,
+            config.local_fallback_config(),
+            config.dictation.fallback_on_empty,
+        )))
+    } else {
+        Ok(cloud)
     }
 }
 
