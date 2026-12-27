@@ -121,7 +121,8 @@ mod tests {
     fn gaps_separate_groups_when_they_fit() {
         let all = rows(40);
         assert_eq!(all[0], Row::Item(0));
-        assert_eq!(all[1], Row::Gap);
+        assert_eq!(all[1], Row::Item(1));
+        assert_eq!(all[2], Row::Gap);
         assert_eq!(
             all.iter().filter(|r| matches!(r, Row::Item(_))).count(),
             Section::ALL.len()
@@ -141,8 +142,9 @@ mod tests {
         let area = Rect::new(0, 0, WIDTH, 30);
         assert_eq!(item_at(area, 0, 0), None);
         assert_eq!(item_at(area, 0, TOP), Some(0));
-        assert_eq!(item_at(area, 0, TOP + 1), None);
-        assert_eq!(item_at(area, 0, TOP + 2), Some(1));
+        assert_eq!(item_at(area, 0, TOP + 1), Some(1));
+        assert_eq!(item_at(area, 0, TOP + 2), None);
+        assert_eq!(item_at(area, 0, TOP + 3), Some(2));
     }
 
     #[test]
