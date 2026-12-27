@@ -444,6 +444,9 @@ pub enum OutputDriver {
     Xdotool,
     /// kwtype - KDE Plasma Wayland via KWin's Fake Input protocol
     Kwtype,
+    /// kwin-type - KDE Plasma Wayland via KWin's Fake Input + Keystate protocols (KWin >= 6.8)
+    #[serde(rename = "kwin-type")]
+    KwinType,
     /// ydotool - Works on X11/Wayland/TTY, requires daemon
     Ydotool,
     /// Clipboard via wl-copy (Wayland)
@@ -477,6 +480,7 @@ impl std::fmt::Display for OutputDriver {
             OutputDriver::Dotool => write!(f, "dotool"),
             OutputDriver::Xdotool => write!(f, "xdotool"),
             OutputDriver::Kwtype => write!(f, "kwtype"),
+            OutputDriver::KwinType => write!(f, "kwin-type"),
             OutputDriver::Ydotool => write!(f, "ydotool"),
             OutputDriver::Clipboard => write!(f, "clipboard"),
             OutputDriver::Xclip => write!(f, "xclip"),
@@ -499,13 +503,14 @@ impl std::str::FromStr for OutputDriver {
             "dotool" => Ok(OutputDriver::Dotool),
             "xdotool" => Ok(OutputDriver::Xdotool),
             "kwtype" => Ok(OutputDriver::Kwtype),
+            "kwin-type" | "kwintype" => Ok(OutputDriver::KwinType),
             "ydotool" => Ok(OutputDriver::Ydotool),
             "clipboard" => Ok(OutputDriver::Clipboard),
             "xclip" => Ok(OutputDriver::Xclip),
             "hyprland" => Ok(OutputDriver::Hyprland),
             "fcitx5" => Ok(OutputDriver::Fcitx5),
             _ => Err(format!(
-                "Unknown driver '{}'. Valid options: uinput, wtype, eitype, portal, dotool, xdotool, kwtype, ydotool, clipboard, xclip, hyprland, fcitx5",
+                "Unknown driver '{}'. Valid options: uinput, wtype, eitype, portal, dotool, xdotool, kwtype, kwin-type, ydotool, clipboard, xclip, hyprland, fcitx5",
                 s
             )),
         }
@@ -933,6 +938,14 @@ mod tests {
             OutputDriver::Kwtype
         );
         assert_eq!(
+            "kwin-type".parse::<OutputDriver>().unwrap(),
+            OutputDriver::KwinType
+        );
+        assert_eq!(
+            "KWinType".parse::<OutputDriver>().unwrap(),
+            OutputDriver::KwinType
+        );
+        assert_eq!(
             "ydotool".parse::<OutputDriver>().unwrap(),
             OutputDriver::Ydotool
         );
@@ -967,6 +980,7 @@ mod tests {
         assert_eq!(OutputDriver::Dotool.to_string(), "dotool");
         assert_eq!(OutputDriver::Xdotool.to_string(), "xdotool");
         assert_eq!(OutputDriver::Kwtype.to_string(), "kwtype");
+        assert_eq!(OutputDriver::KwinType.to_string(), "kwin-type");
         assert_eq!(OutputDriver::Ydotool.to_string(), "ydotool");
         assert_eq!(OutputDriver::Clipboard.to_string(), "clipboard");
         assert_eq!(OutputDriver::Xclip.to_string(), "xclip");

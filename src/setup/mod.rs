@@ -95,6 +95,7 @@ pub struct OutputChainStatus {
     pub xdotool: OutputToolStatus,
     /// Opt-in only, never in the default chain; reported when installed.
     pub kwtype: OutputToolStatus,
+    pub kwin_type: OutputToolStatus,
     pub ydotool: OutputToolStatus,
     pub ydotool_daemon: bool,
     pub wl_copy: OutputToolStatus,
@@ -274,6 +275,7 @@ const OUTPUT_CHAIN_TOOLS: &[&str] = &[
     "dotool",
     "xdotool",
     "kwtype",
+    "kwin-type",
     "ydotool",
     "wl-copy",
     "xclip",
@@ -401,6 +403,13 @@ pub fn build_output_chain(
     let kwtype_note =
         (kwtype_installed && !on_kde_wayland).then(|| "KDE Plasma Wayland only".to_string());
 
+    // Check kwin-type: also KDE Plasma Wayland only (KWin >= 6.8).
+    let kwin_type_path = lookup("kwin-type");
+    let kwin_type_installed = kwin_type_path.is_some();
+    let kwin_type_available = kwin_type_installed && on_kde_wayland;
+    let kwin_type_note =
+        (kwin_type_installed && !on_kde_wayland).then(|| "KDE Plasma Wayland only".to_string());
+
     // Check ydotool
     let ydotool_path = lookup("ydotool");
     let ydotool_installed = ydotool_path.is_some();
@@ -524,6 +533,13 @@ pub fn build_output_chain(
             path: kwtype_path,
             note: kwtype_note,
         },
+        kwin_type: OutputToolStatus {
+            name: "kwin-type",
+            installed: kwin_type_installed,
+            available: kwin_type_available,
+            path: kwin_type_path,
+            note: kwin_type_note,
+        },
         ydotool: OutputToolStatus {
             name: "ydotool",
             installed: ydotool_installed,
@@ -618,6 +634,7 @@ pub fn configured_primary_method(
             OutputDriver::Dotool => status.dotool.available,
             OutputDriver::Xdotool => status.xdotool.available,
             OutputDriver::Kwtype => status.kwtype.available,
+            OutputDriver::KwinType => status.kwin_type.available,
             OutputDriver::Ydotool => status.ydotool.available,
             OutputDriver::Clipboard => status.wl_copy.available,
             OutputDriver::Xclip => status.xclip.available,
@@ -689,6 +706,11 @@ pub fn print_output_chain_status(status: &OutputChainStatus) {
         // kwtype: opt-in through driver_order, so shown only when installed.
         if status.kwtype.installed {
             print_tool_status(&status.kwtype, true);
+        }
+
+        // kwin-type: opt-in through driver_order, so shown only when installed.
+        if status.kwin_type.installed {
+            print_tool_status(&status.kwin_type, true);
         }
 
         // portal (compiled-in feature, opt-in through driver_order)
@@ -768,6 +790,7 @@ pub fn print_output_chain_status(status: &OutputChainStatus) {
             "dotool" => "dotool (keyboard layouts via dotool_xkb_layout)",
             "xdotool" => "xdotool (X11 via XTEST)",
             "kwtype" => "kwtype (KDE Plasma Wayland via KWin)",
+            "kwin-type" => "kwin-type (KDE Plasma Wayland via KWin >= 6.8)",
             "ydotool" => "ydotool (CJK not supported)",
             "clipboard" => "clipboard (requires manual paste)",
             "fcitx5" => "fcitx5 (input method, no key presses)",
@@ -1674,6 +1697,7 @@ mod tests {
             dotool: tool("dotool", true),
             xdotool: tool("xdotool", false),
             kwtype: tool("kwtype", false),
+            kwin_type: tool("kwin-type", false),
             ydotool: tool("ydotool", false),
             ydotool_daemon: false,
             wl_copy: tool("wl-copy", true),

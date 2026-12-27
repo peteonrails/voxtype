@@ -39,6 +39,7 @@ pub mod hyprland;
 #[cfg(all(feature = "portal", not(target_os = "macos")))]
 pub mod portal;
 // modifier_guard is evdev-based; macOS has its own osascript modifier handling.
+pub mod kwin_type;
 pub mod kwtype;
 #[cfg(target_os = "linux")]
 pub mod modifier_guard;
@@ -404,6 +405,12 @@ fn create_driver_output(
         )),
         OutputDriver::Kwtype => Box::new(kwtype::KwtypeOutput::new(
             config.type_delay_ms,
+            pre_type_delay_ms,
+            config.auto_submit,
+            config.append_text.clone(),
+            config.shift_enter_newlines,
+        )),
+        OutputDriver::KwinType => Box::new(kwin_type::KwinTypeOutput::new(
             pre_type_delay_ms,
             config.auto_submit,
             config.append_text.clone(),
@@ -858,7 +865,15 @@ pub struct OutputOptions<'a> {
 fn is_keystroke_method(name: &str) -> bool {
     matches!(
         name,
-        "uinput" | "wtype" | "eitype" | "dotool" | "xdotool" | "kwtype" | "ydotool" | "portal"
+        "uinput"
+            | "wtype"
+            | "eitype"
+            | "dotool"
+            | "xdotool"
+            | "kwtype"
+            | "kwin-type"
+            | "ydotool"
+            | "portal"
     ) || name.starts_with("paste")
 }
 
@@ -1247,6 +1262,7 @@ mod tests {
     fn opt_in_drivers_are_never_in_the_default_chain() {
         assert!(!DEFAULT_DRIVER_ORDER.contains(&OutputDriver::Xdotool));
         assert!(!DEFAULT_DRIVER_ORDER.contains(&OutputDriver::Kwtype));
+        assert!(!DEFAULT_DRIVER_ORDER.contains(&OutputDriver::KwinType));
         assert_eq!(
             DEFAULT_DRIVER_ORDER,
             &[
@@ -1268,6 +1284,7 @@ mod tests {
         assert!(is_keystroke_method("ydotool"));
         assert!(is_keystroke_method("xdotool"));
         assert!(is_keystroke_method("kwtype"));
+        assert!(is_keystroke_method("kwin-type"));
         assert!(is_keystroke_method("paste (clipboard + keystroke)"));
         assert!(!is_keystroke_method("clipboard (wl-copy)"));
         assert!(!is_keystroke_method("clipboard (xclip/xsel)"));

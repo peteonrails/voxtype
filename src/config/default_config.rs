@@ -364,7 +364,7 @@ fallback_to_clipboard = true
 # Custom driver order for type mode (optional)
 # Default order: wtype -> dotool -> ydotool -> clipboard
 # Customize to prefer a specific driver or change the fallback order.
-# Available drivers: wtype, eitype, portal, dotool, xdotool, kwtype, ydotool, clipboard, xclip, fcitx5
+# Available drivers: wtype, eitype, portal, dotool, xdotool, kwtype, kwin-type, ydotool, clipboard, xclip, fcitx5
 # fcitx5 (opt-in) commits text through the fcitx5 input method and the
 # separate fcitx5-dictation add-on, without key presses; with no text field
 # focused, the next driver (clipboard) takes the text:
