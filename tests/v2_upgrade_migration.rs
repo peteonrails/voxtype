@@ -1422,14 +1422,9 @@ fn install_mock_curl_shim(bin_dir: &Path, addr: std::net::SocketAddr) {
     use std::os::unix::fs::PermissionsExt;
     std::fs::create_dir_all(bin_dir).unwrap();
     let curl_path = bin_dir.join("curl");
-    let python_shebang = if Path::new("/usr/bin/python3").is_file() {
-        "#!/usr/bin/python3"
-    } else {
-        "#!/usr/bin/env python3"
-    };
+    let py_path = bin_dir.join("mock_curl.py");
     let script = format!(
-        r#"{python_shebang}
-import sys, urllib.request, urllib.error
+        r#"import sys, urllib.request, urllib.error
 
 args = sys.argv[1:]
 out_path = None
@@ -1473,7 +1468,22 @@ except urllib.error.HTTPError:
     sys.exit(22)
 "#,
     );
-    std::fs::write(&curl_path, script).unwrap();
+    std::fs::write(&py_path, script).unwrap();
+    // Use #!/bin/sh rather than #!/usr/bin/env python3 so the shim executes
+    // inside Nix's FHS-less build sandbox (where /usr/bin/env is absent and
+    // execvp would otherwise fall through to the real curl on PATH). Prefer
+    // /usr/bin/python3 when present to bypass version-manager shims (mise/pyenv)
+    // that fail under sandboxed HOME/XDG_CONFIG_HOME.
+    let python_cmd = if Path::new("/usr/bin/python3").is_file() {
+        "/usr/bin/python3"
+    } else {
+        "python3"
+    };
+    let wrapper = format!(
+        "#!/bin/sh\nexec {python_cmd} \"{}\" \"$@\"\n",
+        py_path.display()
+    );
+    std::fs::write(&curl_path, wrapper).unwrap();
     std::fs::set_permissions(&curl_path, std::fs::Permissions::from_mode(0o755)).unwrap();
 }
 
