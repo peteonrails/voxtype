@@ -722,6 +722,7 @@ fn create_transcriber_with_inference(
             Ok(Box::new(remote_fallback::RemoteFallbackTranscriber::new(
                 config,
                 config_path,
+                inference,
             )?))
         }
         WhisperMode::Remote => {

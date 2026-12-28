@@ -4506,11 +4506,13 @@ impl Daemon {
             match self.dispatch_engine() {
                 crate::config::TranscriptionEngine::Whisper => {
                     let config = self.config.whisper.clone();
+                    let inference = self.config.inference.clone();
                     let config_path = self.config_path.clone();
                     let model_to_load = model_override.map(str::to_string);
                     let vocabulary = vocabulary.clone();
                     self.model_load_task = Some(tokio::task::spawn_blocking(move || {
-                        let mut temp_manager = ModelManager::new(&config, config_path);
+                        let mut temp_manager =
+                            ModelManager::new(&config, config_path).with_inference(&inference);
                         let transcriber = temp_manager.get_transcriber(model_to_load.as_deref())?;
                         transcriber.set_vocabulary(&vocabulary);
                         Ok(transcriber)
