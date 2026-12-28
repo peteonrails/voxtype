@@ -733,8 +733,16 @@ async fn run_recording_session(
                 .transcriber
                 .transcribe(&samples)
                 .context("Transcription failed")?;
+            let detected_lang = pipeline.transcriber.last_detected_language();
             let vocab = pipeline.vocabularies.for_profile(profile_name.as_deref());
-            let processed = pipeline.text_processor.process_with_vocabulary(&raw, vocab);
+            let processed = pipeline
+                .text_processor
+                .process_recording_with_detected_language(
+                    &raw,
+                    vocab,
+                    true,
+                    detected_lang.as_deref(),
+                );
             Ok((raw, processed, pipeline.vocabularies))
         })
         .await

@@ -305,17 +305,45 @@ fn map_load_error(path: PathBuf, custom: bool, error: DisfluencyLoadError) -> Pr
     }
 }
 
-/// Load the disfluency model (LARD VXDF or ELECTRA DCL1) the way the daemon
-/// will, for a config that has the stage on. `language` is what
+/// True when `language` is unset (`None`) or `"auto"`, allowing `DCL1` models
+/// to load and rely on runtime English detection (`is_english_text` / ASR
+/// detected language).
+fn is_auto_language(language: Option<&str>) -> bool {
+    match language.map(str::trim).filter(|s| !s.is_empty()) {
+        None => true,
+        Some(lang) => lang.eq_ignore_ascii_case("auto"),
+    }
+}
+
+/// Whether the model at `path` may run under `language` without triggering the
+/// English-only guard:
+/// - `DCL2` is multilingual (14 languages) and runs for any language.
+/// - `DCL1` runs for explicit English or `auto`/undeclared (runtime-gated by
+///   `is_english_text` and the transcriber's detected language).
+/// - `VXDFL001` (LARD) and missing/unrecognized files keep the strict explicit
+///   English check.
+fn allowed_for_language(path: &Path, language: Option<&str>) -> bool {
+    if is_english(language) {
+        return true;
+    }
+    match crate::text::sniff_electra_format(path) {
+        Some(crate::text::electra_cleanup::ElectraFormat::Dcl2) => true,
+        Some(crate::text::electra_cleanup::ElectraFormat::Dcl1) => is_auto_language(language),
+        None => false,
+    }
+}
+
+/// Load the disfluency model (LARD VXDF or ELECTRA DCL1/DCL2) the way the
+/// daemon will, for a config that has the stage on. `language` is what
 /// [`Config::text_language`] resolved to. `Err` says why the stage would be
 /// skipped; [`problem`] says it in terms of the whole configuration.
 pub fn load_tagger(text: &TextConfig, language: Option<&str>) -> Result<DisfluencyModel, Problem> {
-    if !is_english(language) {
+    let (path, custom) = resolved_model_path(text);
+    if !allowed_for_language(&path, language) {
         return Err(Problem::NotEnglish(NotEnglish::Unexplained {
             language: language.map(str::to_string),
         }));
     }
-    let (path, custom) = resolved_model_path(text);
     DisfluencyModel::from_file(&path).map_err(|error| map_load_error(path, custom, error))
 }
 
@@ -328,12 +356,12 @@ pub fn problem_for(text: &TextConfig, language: Option<&str>) -> Option<Problem>
     if !text.lard_disfluency {
         return None;
     }
-    if !is_english(language) {
+    let (path, custom) = resolved_model_path(text);
+    if !allowed_for_language(&path, language) {
         return Some(Problem::NotEnglish(NotEnglish::Unexplained {
             language: language.map(str::to_string),
         }));
     }
-    let (path, custom) = resolved_model_path(text);
     DisfluencyModel::validate_file(&path)
         .err()
         .map(|error| map_load_error(path, custom, error))

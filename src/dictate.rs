@@ -20,7 +20,7 @@
 
 use crate::config::{Config, VadBackend};
 use crate::error::VadError;
-use crate::vad::{self, EnergyVad, VadInit};
+use crate::vad::{self, VadInit, VadResult, VoiceActivityDetector};
 use std::fs::{File, OpenOptions};
 use std::io;
 use std::mem::ManuallyDrop;
@@ -360,14 +360,188 @@ pub fn wait_for_unlock(runtime_dir: &Path, timeout: Duration) -> io::Result<()> 
     }
 }
 
+/// Sample rate expected by [`DictateSpeechGate`] and [`ChunkSpeechGate`].
+const DICTATE_SAMPLE_RATE: usize = 16_000;
+/// 30 ms analysis frame (480 samples at 16 kHz), matching `omarchy-dictation`.
+const DICTATE_FRAME_MS: usize = 30;
+const DICTATE_FRAME_SAMPLES: usize = DICTATE_SAMPLE_RATE * DICTATE_FRAME_MS / 1000;
+/// Adaptive quiet-mic speech gate bounds (ported from `omarchy-dictation`):
+/// `least = min(-50 dB, max(-68 dB, 3 * p10_bg))`.
+const QUIET_MIC_CEILING: f32 = 0.003; // ~-50 dBFS
+const QUIET_MIC_FLOOR: f32 = 0.0004; // ~-68 dBFS
+const QUIET_MIC_BG_MULTIPLE: f32 = 3.0;
+const QUIET_MIC_MIN_SPEECH_FRAMES: usize = 6; // 180 ms
+const QUIET_MIC_MIN_RUN_FRAMES: usize = 3; // 90 ms (rejects isolated clicks)
+const TRAILING_TAIL_MAX_SAMPLES: usize = 5 * DICTATE_SAMPLE_RATE;
+
+fn frame_rms_30ms(samples: &[f32]) -> Vec<f32> {
+    samples
+        .as_chunks::<DICTATE_FRAME_SAMPLES>()
+        .0
+        .iter()
+        .map(|chunk| {
+            let sum: f32 = chunk.iter().map(|&s| s * s).sum();
+            (sum / DICTATE_FRAME_SAMPLES as f32).sqrt()
+        })
+        .collect()
+}
+
+fn adaptive_quiet_threshold(frame_rms: &[f32]) -> f32 {
+    if frame_rms.is_empty() {
+        return QUIET_MIC_FLOOR;
+    }
+    let mut sorted = frame_rms.to_vec();
+    sorted.sort_by(|a, b| a.total_cmp(b));
+    let p10 = sorted[sorted.len() / 10];
+    (QUIET_MIC_BG_MULTIPLE * p10).clamp(QUIET_MIC_FLOOR, QUIET_MIC_CEILING)
+}
+
+/// Stateful per-chunk speech gate for pause-segmented dictations, porting
+/// `omarchy-dictation`'s `has_speech` + `Loud` trailing-tail guard
+/// (`no-made-up-endings`).
+///
+/// Tracks the 90th-percentile loudness of prior spoken chunks so a short
+/// (`<= 5s`) trailing chunk after a pause only passes if its peak exceeds
+/// `loud / 4`.
+#[derive(Debug, Default, Clone)]
+pub struct ChunkSpeechGate {
+    loud: f32,
+}
+
+impl ChunkSpeechGate {
+    pub fn new() -> Self {
+        Self { loud: 0.0 }
+    }
+
+    pub fn reset(&mut self) {
+        self.loud = 0.0;
+    }
+
+    /// Return `true` when `samples` contains real speech rather than silence,
+    /// clicks, or a quiet trailing tail left over after a pause.
+    pub fn has_speech(&mut self, samples: &[f32], is_last: bool) -> bool {
+        let frame_rms = frame_rms_30ms(samples);
+        if frame_rms.is_empty() {
+            return false;
+        }
+        let mut sorted = frame_rms.clone();
+        sorted.sort_by(|a, b| a.total_cmp(b));
+        let p10 = sorted[sorted.len() / 10];
+        let least = (QUIET_MIC_BG_MULTIPLE * p10).clamp(QUIET_MIC_FLOOR, QUIET_MIC_CEILING);
+
+        let mut spoken = 0usize;
+        let mut longest_run = 0usize;
+        let mut run = 0usize;
+        for &rms in &frame_rms {
+            if rms > least {
+                spoken += 1;
+                run += 1;
+                longest_run = longest_run.max(run);
+            } else {
+                run = 0;
+            }
+        }
+
+        let peak = *sorted.last().unwrap_or(&0.0);
+        let speech = spoken >= QUIET_MIC_MIN_SPEECH_FRAMES
+            && longest_run >= QUIET_MIC_MIN_RUN_FRAMES
+            && (!is_last || samples.len() > TRAILING_TAIL_MAX_SAMPLES || peak > self.loud / 4.0);
+        if speech {
+            self.loud = sorted[sorted.len() * 9 / 10];
+        }
+        speech
+    }
+}
+
+/// Zero-daemon adaptive speech gate for `voxtype dictate` / `--oneshot`.
+///
+/// Combines two portable optimizations from `omarchy-dictation`:
+/// 1. **Quiet-mic 10th-percentile adaptive floor**: accepts speech down to
+///    `-68 dBFS` when it rises `3×` above the recording's 10th-percentile
+///    background noise (capped at `-50 dBFS`), while requiring `>= 6` speech
+///    frames (180 ms) with at least a 3-frame (90 ms) contiguous run so steady
+///    hum and isolated clicks are still rejected.
+/// 2. **Trailing-silence tail guard (`no-made-up-endings`)**: reports
+///    `last_speech_end_secs` while discarding short (`<= 5s`) post-pause
+///    low-energy tails (`peak <= loud / 4` of the preceding 90th-percentile
+///    loudness), so `vad::trim_trailing_silence` trims them before inference.
+#[derive(Debug, Default, Clone)]
+pub struct DictateSpeechGate;
+
+impl VoiceActivityDetector for DictateSpeechGate {
+    fn detect(&self, samples: &[f32]) -> Result<VadResult, VadError> {
+        let frame_rms = frame_rms_30ms(samples);
+        if frame_rms.is_empty() {
+            return Ok(VadResult {
+                has_speech: false,
+                speech_duration_secs: 0.0,
+                speech_ratio: 0.0,
+                rms_energy: 0.0,
+                last_speech_end_secs: None,
+            });
+        }
+
+        let total_frames = frame_rms.len();
+        let threshold = adaptive_quiet_threshold(&frame_rms);
+
+        let mut speech_frames = 0usize;
+        let mut runs: Vec<(usize, usize)> = Vec::new();
+        let mut run = 0usize;
+        for (idx, &rms) in frame_rms.iter().enumerate() {
+            if rms > threshold {
+                run += 1;
+            } else {
+                if run >= QUIET_MIC_MIN_RUN_FRAMES {
+                    speech_frames += run;
+                    runs.push((idx - run, idx));
+                }
+                run = 0;
+            }
+        }
+        if run >= QUIET_MIC_MIN_RUN_FRAMES {
+            speech_frames += run;
+            runs.push((total_frames - run, total_frames));
+        }
+
+        let avg_rms = frame_rms.iter().sum::<f32>() / total_frames as f32;
+        let speech_duration_secs = (speech_frames * DICTATE_FRAME_MS) as f32 / 1000.0;
+        let speech_ratio = speech_frames as f32 / total_frames as f32;
+        let has_speech = speech_frames >= QUIET_MIC_MIN_SPEECH_FRAMES;
+        let last_speech_end_secs = if has_speech {
+            vad::last_speech_end_with_tail_guard(&frame_rms, &runs, DICTATE_FRAME_MS)
+        } else {
+            None
+        };
+
+        tracing::debug!(
+            "DictateSpeechGate result: has_speech={}, speech_duration={:.2}s ({} frames), \
+             avg_rms={:.5}, threshold={:.5}, last_speech_end={:?}",
+            has_speech,
+            speech_duration_secs,
+            speech_frames,
+            avg_rms,
+            threshold,
+            last_speech_end_secs
+        );
+
+        Ok(VadResult {
+            has_speech,
+            speech_duration_secs,
+            speech_ratio,
+            rms_energy: avg_rms,
+            last_speech_end_secs,
+        })
+    }
+}
+
 /// Build the VAD detector used by zero-daemon `voxtype dictate`.
 ///
 /// - When `--no-vad` is passed (`disabled == true`), returns `Ok(None)`.
 /// - When `[vad] enabled = true`, uses `vad::create_vad(config)` so Silero /
 ///   configured backend settings apply.
-/// - When `[vad] enabled = false` (the backwards-compatible default), still
-///   activates Voxtype's real adaptive `EnergyVad` so silent one-shot
-///   recordings never hallucinate text.
+/// - When `[vad] enabled = false` (the backwards-compatible default), activates
+///   [`DictateSpeechGate`] so quiet microphones work down to `-68 dBFS` while
+///   silence, clicks, and low-energy post-pause tails never hallucinate text.
 pub fn create_dictate_vad(config: &Config, disabled: bool) -> Result<Option<VadInit>, VadError> {
     if disabled {
         return Ok(None);
@@ -376,7 +550,7 @@ pub fn create_dictate_vad(config: &Config, disabled: bool) -> Result<Option<VadI
         return vad::create_vad(config);
     }
     Ok(Some(VadInit {
-        detector: Box::new(EnergyVad::new(&config.vad)),
+        detector: Box::new(DictateSpeechGate),
         backend: VadBackend::Energy,
     }))
 }
@@ -505,5 +679,85 @@ mod tests {
 
         // --no-vad disables it cleanly
         assert!(create_dictate_vad(&config, true).unwrap().is_none());
+    }
+
+    #[test]
+    fn quiet_mic_speech_down_to_minus_60_db_is_accepted_while_clicks_are_rejected() {
+        let gate = DictateSpeechGate;
+
+        // Ultra-quiet mic: -75 dBFS background (~0.00018 amp) with 0.5s speech
+        // at -60 dBFS (~0.0014 amp, RMS ~0.001 > 0.0004 floor & > 3x p10).
+        let mut quiet_mic = vec![0.00015_f32; 2 * DICTATE_SAMPLE_RATE];
+        for (i, s) in quiet_mic[8_000..16_000].iter_mut().enumerate() {
+            *s += 0.0014 * (2.0 * std::f32::consts::PI * 300.0 * i as f32 / 16_000.0).sin();
+        }
+        let res = gate.detect(&quiet_mic).unwrap();
+        assert!(res.has_speech, "quiet-mic speech should pass: {res:?}");
+
+        // Isolated 1-frame (30ms) clicks spaced out must still be rejected.
+        let mut clicks = vec![0.0_f32; 3 * DICTATE_SAMPLE_RATE];
+        for k in 0..8 {
+            let start = k * 4_800;
+            for (i, s) in clicks[start..start + DICTATE_FRAME_SAMPLES]
+                .iter_mut()
+                .enumerate()
+            {
+                *s = 0.25 * (2.0 * std::f32::consts::PI * 1000.0 * i as f32 / 16_000.0).sin();
+            }
+        }
+        assert!(
+            !gate.detect(&clicks).unwrap().has_speech,
+            "isolated clicks must not count as speech"
+        );
+    }
+
+    #[test]
+    fn dictate_gate_trims_short_quiet_trailing_tail_and_chunk_gate_matches_loud_ratio() {
+        let gate = DictateSpeechGate;
+
+        // 2.0s loud speech (amp 0.30) + 1.0s silence + 1.0s quiet tail (amp 0.01)
+        let mut samples = vec![0.0_f32; 4 * DICTATE_SAMPLE_RATE];
+        for (i, s) in samples[0..2 * DICTATE_SAMPLE_RATE].iter_mut().enumerate() {
+            *s = 0.30 * (2.0 * std::f32::consts::PI * 300.0 * i as f32 / 16_000.0).sin();
+        }
+        for (i, s) in samples[3 * DICTATE_SAMPLE_RATE..].iter_mut().enumerate() {
+            *s = 0.01 * (2.0 * std::f32::consts::PI * 300.0 * i as f32 / 16_000.0).sin();
+        }
+        let res = gate.detect(&samples).unwrap();
+        assert!(res.has_speech);
+        let end = res.last_speech_end_secs.expect("must set speech end");
+        assert!(
+            (end - 2.0).abs() < 0.1,
+            "short quiet tail after pause must trim back to ~2.0s, got {end:.2}s"
+        );
+
+        // Stateful ChunkSpeechGate mirrors dictate.c's Loud guard directly:
+        let mut chunks = ChunkSpeechGate::new();
+        let loud_chunk: Vec<f32> = (0..2 * DICTATE_SAMPLE_RATE)
+            .map(|i| 0.30 * (2.0 * std::f32::consts::PI * 300.0 * i as f32 / 16_000.0).sin())
+            .collect();
+        let quiet_short_tail: Vec<f32> = (0..2 * DICTATE_SAMPLE_RATE)
+            .map(|i| 0.01 * (2.0 * std::f32::consts::PI * 300.0 * i as f32 / 16_000.0).sin())
+            .collect();
+        let quiet_long_tail: Vec<f32> = (0..6 * DICTATE_SAMPLE_RATE)
+            .map(|i| 0.01 * (2.0 * std::f32::consts::PI * 300.0 * i as f32 / 16_000.0).sin())
+            .collect();
+        let loud_short_tail: Vec<f32> = (0..2 * DICTATE_SAMPLE_RATE)
+            .map(|i| 0.15 * (2.0 * std::f32::consts::PI * 300.0 * i as f32 / 16_000.0).sin())
+            .collect();
+
+        assert!(chunks.has_speech(&loud_chunk, false));
+        assert!(
+            !chunks.has_speech(&quiet_short_tail, true),
+            "short final tail <= loud/4 must be rejected"
+        );
+        assert!(
+            chunks.has_speech(&quiet_long_tail, true),
+            "final chunk > 5s must be accepted even when quiet"
+        );
+        assert!(
+            chunks.has_speech(&loud_short_tail, true),
+            "short final chunk > loud/4 must be accepted"
+        );
     }
 }

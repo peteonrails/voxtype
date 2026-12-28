@@ -78,6 +78,83 @@ const MAX_ADAPTIVE_DROP: f32 = 10.0;
 /// 20ms frames each, add up to the minimum speech duration.
 const MIN_RUN_FRAMES: usize = 3;
 
+/// Minimum pause duration (ms) that separates a trailing low-energy tail from
+/// the speech before it when computing `last_speech_end_secs`.
+const TRAILING_PAUSE_MS: usize = 500;
+/// Maximum duration (seconds) of a trailing segment after a pause that is
+/// subjected to the `loud / 4` trailing-tail guard (ported from
+/// `omarchy-dictation`'s `no-made-up-endings`). Longer quiet speech is kept.
+const TRAILING_TAIL_MAX_SECS: f32 = 5.0;
+/// A short trailing segment (`<= 5s`) after a pause must reach at least this
+/// fraction of the 90th-percentile loudness of the preceding speech to count
+/// as real speech rather than breath/noise that triggers ending hallucinations.
+const TRAILING_TAIL_LOUD_RATIO: f32 = 0.25;
+
+/// Compute the 90th-percentile frame RMS (how loud the loud parts of speech
+/// before a pause were).
+pub(crate) fn percentile_loudness(
+    frame_rms: &[f32],
+    percentile_num: usize,
+    percentile_den: usize,
+) -> f32 {
+    if frame_rms.is_empty() {
+        return 0.0;
+    }
+    let mut sorted = frame_rms.to_vec();
+    sorted.sort_by(|a, b| a.total_cmp(b));
+    let idx = (sorted.len() * percentile_num / percentile_den).min(sorted.len() - 1);
+    sorted[idx]
+}
+
+/// Find the end time (in seconds) of the last real speech run, rejecting short
+/// (`<= 5s`) low-energy trailing tails after a `>= 0.5s` pause whose peak RMS
+/// stays at or below a quarter of the preceding speech's 90th-percentile
+/// loudness (`loud / 4`).
+pub(crate) fn last_speech_end_with_tail_guard(
+    frame_rms: &[f32],
+    runs: &[(usize, usize)],
+    frame_ms: usize,
+) -> Option<f32> {
+    if runs.is_empty() || frame_rms.is_empty() {
+        return None;
+    }
+
+    let pause_frames = TRAILING_PAUSE_MS.div_ceil(frame_ms).max(1);
+    let mut end_idx = runs.len();
+
+    while end_idx >= 2 {
+        // Locate the last pause (>= 500ms) separating earlier speech from a
+        // trailing cluster of runs.
+        let Some(split) = (1..end_idx)
+            .rev()
+            .find(|&i| runs[i].0.saturating_sub(runs[i - 1].1) >= pause_frames)
+        else {
+            break;
+        };
+
+        let tail_start = runs[split].0;
+        let tail_secs = ((frame_rms.len() - tail_start) * frame_ms) as f32 / 1000.0;
+        if tail_secs > TRAILING_TAIL_MAX_SECS {
+            break;
+        }
+
+        let loud = percentile_loudness(&frame_rms[..tail_start], 9, 10);
+        let tail_peak = frame_rms[tail_start..]
+            .iter()
+            .copied()
+            .fold(0.0_f32, f32::max);
+
+        if tail_peak <= loud * TRAILING_TAIL_LOUD_RATIO {
+            end_idx = split;
+        } else {
+            break;
+        }
+    }
+
+    let last_end_frame = runs[end_idx - 1].1;
+    Some((last_end_frame * frame_ms) as f32 / 1000.0)
+}
+
 /// Map config threshold (0.0-1.0) to energy threshold
 ///
 /// - 0.0 = very sensitive (energy threshold ~0.001, detects quiet whispers)
@@ -113,21 +190,26 @@ impl VoiceActivityDetector for EnergyVad {
         let total_frames = frame_rms.len();
         let threshold = self.effective_threshold(&frame_rms);
 
-        // Count loud frames only in runs long enough to be speech.
+        // Count loud frames only in runs long enough to be speech, and track
+        // run boundaries so `last_speech_end_secs` can trim trailing silence
+        // and reject short low-energy trailing tails after a pause.
         let mut speech_frames = 0usize;
+        let mut runs: Vec<(usize, usize)> = Vec::new();
         let mut run = 0usize;
-        for &rms in &frame_rms {
+        for (idx, &rms) in frame_rms.iter().enumerate() {
             if rms >= threshold {
                 run += 1;
             } else {
                 if run >= MIN_RUN_FRAMES {
                     speech_frames += run;
+                    runs.push((idx - run, idx));
                 }
                 run = 0;
             }
         }
         if run >= MIN_RUN_FRAMES {
             speech_frames += run;
+            runs.push((total_frames - run, total_frames));
         }
 
         let avg_rms = frame_rms.iter().sum::<f32>() / total_frames as f32;
@@ -142,17 +224,24 @@ impl VoiceActivityDetector for EnergyVad {
         // Determine if there's enough speech
         let min_speech_secs = self.min_speech_duration_ms as f32 / 1000.0;
         let has_speech = speech_duration_secs >= min_speech_secs;
+        let last_speech_end_secs = if has_speech {
+            last_speech_end_with_tail_guard(&frame_rms, &runs, FRAME_MS)
+        } else {
+            None
+        };
 
         tracing::debug!(
             "VAD result: has_speech={}, speech_duration={:.2}s ({} frames), \
-             speech_ratio={:.1}%, avg_rms={:.4}, threshold={:.4} (configured {:.4})",
+             speech_ratio={:.1}%, avg_rms={:.4}, threshold={:.4} (configured {:.4}), \
+             last_speech_end={:?}",
             has_speech,
             speech_duration_secs,
             speech_frames,
             speech_ratio * 100.0,
             avg_rms,
             threshold,
-            self.threshold
+            self.threshold,
+            last_speech_end_secs
         );
 
         Ok(VadResult {
@@ -160,7 +249,7 @@ impl VoiceActivityDetector for EnergyVad {
             speech_duration_secs,
             speech_ratio,
             rms_energy: avg_rms,
-            last_speech_end_secs: None,
+            last_speech_end_secs,
         })
     }
 }
@@ -391,5 +480,35 @@ mod tests {
             .collect();
         let rms = EnergyVad::calculate_rms(&sine);
         assert!((rms - 0.707).abs() < 0.01);
+    }
+
+    #[test]
+    fn trailing_low_energy_tail_after_pause_is_trimmed_while_long_quiet_speech_is_kept() {
+        let vad = EnergyVad::new(&VadConfig::default());
+
+        // 2.0s loud speech + 1.0s silence + 1.0s low-energy breath/noise (RMS ~0.014,
+        // above 0.01 threshold, but well below loud / 4 ~= 0.053).
+        let mut with_tail = vec![0.0_f32; 4 * 16_000];
+        add_burst(&mut with_tail, 0, 2 * 16_000, 0.30);
+        add_burst(&mut with_tail, 3 * 16_000, 16_000, 0.02);
+        let res = vad.detect(&with_tail).unwrap();
+        assert!(res.has_speech);
+        let end = res.last_speech_end_secs.expect("should report speech end");
+        assert!(
+            (end - 2.0).abs() < 0.05,
+            "expected trailing low-energy tail trimmed back to ~2.0s, got {end:.2}s"
+        );
+
+        // Same loud speech + 1.0s silence + 6.0s quiet speech (> 5s): kept!
+        let mut with_long_quiet = vec![0.0_f32; 9 * 16_000];
+        add_burst(&mut with_long_quiet, 0, 2 * 16_000, 0.30);
+        add_burst(&mut with_long_quiet, 3 * 16_000, 6 * 16_000, 0.02);
+        let res = vad.detect(&with_long_quiet).unwrap();
+        assert!(res.has_speech);
+        let end = res.last_speech_end_secs.expect("should report speech end");
+        assert!(
+            (end - 9.0).abs() < 0.05,
+            "expected >5s quiet speech after pause to be kept (~9.0s), got {end:.2}s"
+        );
     }
 }

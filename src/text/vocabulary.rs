@@ -1,5 +1,15 @@
 //! Conservative post-hoc spelling correction for the top-level and
 //! profile vocabularies.
+//!
+//! Combines exact normalized matching, Double Metaphone + Levenshtein, and
+//! confusion-weighted phonetic edit distance (doubled-letter squashing,
+//! confusable phonetic groups, and 1–3 word spans ported from
+//! `omarchy-dictation`'s `words.c`).
+//!
+//! Follow-up: `words.c` also pairs candidate spans with an acoustic
+//! log-probability rescorer (`revise`); adding that rescorer is deferred until
+//! `voxasr` exposes a forced-alignment / transcript log-probability scoring
+//! hook.
 
 use crate::config::{Config, VocabularyConfig};
 use regex::Regex;
@@ -145,6 +155,7 @@ pub struct Vocabulary {
 struct Term {
     display: String,
     letters: String,
+    squashed: String,
     words: usize,
     primary: String,
     alternate: String,
@@ -186,11 +197,13 @@ impl Vocabulary {
                     return None;
                 }
                 let words = display.split_whitespace().count().max(1);
+                let squashed = squash_phonetic(&display);
                 Some(Term {
                     primary: encoder.encode(&letters),
                     alternate: encoder.encode_alternate(&letters),
                     display,
                     letters,
+                    squashed,
                     words,
                 })
             })
@@ -217,14 +230,26 @@ impl Vocabulary {
         let mut edits = Vec::new();
 
         for start in 0..tokens.len() {
-            let mut matches = Vec::new();
+            let mut matches: Vec<(usize, usize, &str)> = Vec::new();
             for term in &self.terms {
                 let min_words = term.words.saturating_sub(1).max(1);
-                let max_words = term.words + 1;
+                // Allow up to 3 words even for single-word terms so ASR splits
+                // like "oh mar key" -> "Omarchy" or "hi per land" -> "Hyprland"
+                // can match, provided the tokens are only separated by spaces,
+                // hyphens, or apostrophes (never across clause punctuation).
+                let max_words = (term.words + 1).max(3);
+                // Pick at most one best span per `(start, term)` so a fuzzy
+                // shorter/longer span never collides with an exact match for
+                // the same term, while different terms that both match still
+                // tie-break to no edit.
+                let mut best_for_term: Option<(f32, usize, usize)> = None;
                 for count in min_words..=max_words {
                     let Some(last) = tokens.get(start + count - 1) else {
                         continue;
                     };
+                    if count > 1 && !span_joins_cleanly(text, &tokens[start..start + count]) {
+                        continue;
+                    }
                     let first = tokens[start];
                     let candidate = &text[first.start()..last.end()];
                     if protected(text, first.start(), last.end()) {
@@ -237,27 +262,52 @@ impl Vocabulary {
                         continue;
                     }
                     let letters = letters_only(candidate);
-                    if letters.eq_ignore_ascii_case(&term.letters) {
-                        matches.push((first.start(), last.end(), &term.display));
-                        continue;
-                    }
-                    if term.letters.len() <= 5 || common_word(&letters) {
-                        continue;
-                    }
-                    let distance = strsim::levenshtein(&letters, &term.letters);
-                    let limit = if term.letters.len() == 6 {
-                        1
+                    let score = if letters.eq_ignore_ascii_case(&term.letters) {
+                        Some(0.0_f32)
+                    } else if term.letters.len() <= 5 || common_word(&letters) {
+                        None
                     } else {
-                        (term.letters.len() / 4).max(1)
+                        let distance = strsim::levenshtein(&letters, &term.letters);
+                        let limit = if term.letters.len() == 6 {
+                            1
+                        } else {
+                            (term.letters.len() / 4).max(1)
+                        };
+                        let dm_score = if distance <= limit {
+                            let primary = encoder.encode(&letters);
+                            let alternate = encoder.encode_alternate(&letters);
+                            phonetic_match(&primary, &alternate, term).then(|| {
+                                distance as f32 / letters.len().max(term.letters.len()) as f32
+                            })
+                        } else {
+                            None
+                        };
+                        let confusion_score = phonetic_confusion_score(
+                            text,
+                            &tokens[start..start + count],
+                            candidate,
+                            &letters,
+                            term,
+                        );
+                        match (dm_score, confusion_score) {
+                            (Some(a), Some(b)) => Some(a.min(b)),
+                            (Some(a), None) | (None, Some(a)) => Some(a),
+                            (None, None) => None,
+                        }
                     };
-                    if distance > limit {
-                        continue;
+
+                    if let Some(score) = score {
+                        let replace = match best_for_term {
+                            None => true,
+                            Some((best_score, _, _)) => score < best_score,
+                        };
+                        if replace {
+                            best_for_term = Some((score, first.start(), last.end()));
+                        }
                     }
-                    let primary = encoder.encode(&letters);
-                    let alternate = encoder.encode_alternate(&letters);
-                    if phonetic_match(&primary, &alternate, term) {
-                        matches.push((first.start(), last.end(), &term.display));
-                    }
+                }
+                if let Some((_, from, to)) = best_for_term {
+                    matches.push((from, to, &term.display));
                 }
             }
             matches.sort_unstable_by_key(|(from, to, _)| (*from, *to));
@@ -335,6 +385,153 @@ fn protected(text: &str, from: usize, to: usize) -> bool {
         .find(char::is_whitespace)
         .map_or(text.len(), |index| to + index);
     text[start..end].contains(['@', '/', '\\'])
+}
+
+/// Confusable phonetic letter groups from `omarchy-dictation`'s `words.c`.
+/// Substitutions within a group cost `0.4` instead of `1.0`.
+const PHONETIC_GROUPS: &[&str] = &[
+    "aeiouyhw", "ckgqx", "szcx", "dt", "bp", "vfw", "mn", "jgyi", "lr",
+];
+/// Maximum normalized confusion-weighted edit distance accepted without an
+/// acoustic rescorer. Conservative enough to keep trap words (`gitlab` vs
+/// `GitHub` = 0.233) untouched while catching real ASR phonetic splits like
+/// `oh mar key` -> `Omarchy` (0.114), `hi per land` -> `Hyprland` (0.133),
+/// and `Vokstype` -> `Voxtype` (0.150).
+const PHONETIC_CONFUSION_MAX_OFF: f32 = 0.22;
+
+fn span_joins_cleanly(text: &str, tokens: &[regex::Match<'_>]) -> bool {
+    tokens.windows(2).all(|pair| {
+        let between = &text[pair[0].end()..pair[1].start()];
+        !between.is_empty() && between.chars().all(|c| matches!(c, ' ' | '-' | '\'' | '’'))
+    })
+}
+
+/// Lowercase ASCII alphanumerics with consecutive duplicate characters
+/// collapsed (`"kuber netees"` -> `"kubernetes"`, `"terraform"` -> `"teraform"`).
+fn squash_phonetic(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    let mut prev: Option<u8> = None;
+    for b in value.bytes() {
+        if b.is_ascii_alphanumeric() {
+            let lower = b.to_ascii_lowercase();
+            if prev != Some(lower) {
+                out.push(lower as char);
+                prev = Some(lower);
+            }
+        }
+    }
+    out
+}
+
+fn same_or_confusable_letter(a: u8, b: u8) -> bool {
+    if a == b {
+        return true;
+    }
+    PHONETIC_GROUPS
+        .iter()
+        .any(|group| group.as_bytes().contains(&a) && group.as_bytes().contains(&b))
+}
+
+fn phonetic_swap_cost(a: u8, b: u8) -> f32 {
+    if a == b {
+        0.0
+    } else if same_or_confusable_letter(a, b) {
+        0.4
+    } else {
+        1.0
+    }
+}
+
+/// Confusion-weighted edit distance (`0.4` within phonetic group, `0.8`
+/// insertion/deletion, `1.0` other substitution).
+fn phonetic_distance(a: &[u8], b: &[u8]) -> f32 {
+    let m = b.len();
+    let mut row: Vec<f32> = (0..=m).map(|j| 0.8 * j as f32).collect();
+    for (i, &ac) in a.iter().enumerate() {
+        let mut corner = row[0];
+        row[0] = 0.8 * (i + 1) as f32;
+        for (j, &bc) in b.iter().enumerate() {
+            let sub = corner + phonetic_swap_cost(ac, bc);
+            let ins_del = 0.8 + row[j + 1].min(row[j]);
+            let best = sub.min(ins_del);
+            corner = row[j + 1];
+            row[j + 1] = best;
+        }
+    }
+    row[m]
+}
+
+fn ends_with_possessive_s(s: &str) -> bool {
+    let lower = s.to_ascii_lowercase();
+    lower.ends_with("'s") || lower.ends_with("’s")
+}
+
+/// Conservative phonetic confusion match using doubled-letter squashing and
+/// `words.c`'s confusion-weighted edit distance. Returns the normalized
+/// distance in `[0.0, PHONETIC_CONFUSION_MAX_OFF]` on a match.
+fn phonetic_confusion_score(
+    text: &str,
+    span_tokens: &[regex::Match<'_>],
+    candidate: &str,
+    letters: &str,
+    term: &Term,
+) -> Option<f32> {
+    if term.squashed.len() < 6 {
+        return None;
+    }
+    // Never strip a possessive "'s" or turn a plural ending in "s" into a
+    // singular term that doesn't end in s/z/x (e.g. "agents" vs "agent-c").
+    if ends_with_possessive_s(candidate) && !ends_with_possessive_s(&term.display) {
+        return None;
+    }
+    if letters.ends_with('s') && !term.letters.ends_with(['s', 'z', 'x']) {
+        return None;
+    }
+
+    let heard = squash_phonetic(candidate);
+    if heard.is_empty() {
+        return None;
+    }
+    let hb = heard.as_bytes();
+    let tb = term.squashed.as_bytes();
+    if !same_or_confusable_letter(hb[0], tb[0])
+        || !same_or_confusable_letter(hb[hb.len() - 1], tb[tb.len() - 1])
+    {
+        return None;
+    }
+    let max_len = hb.len().max(tb.len());
+    let len_diff = hb.len().abs_diff(tb.len());
+    if (len_diff as f32) * 0.8 > PHONETIC_CONFUSION_MAX_OFF * max_len as f32 {
+        return None;
+    }
+    let raw_dist = phonetic_distance(hb, tb);
+    let off = raw_dist / max_len as f32;
+    if off > PHONETIC_CONFUSION_MAX_OFF {
+        return None;
+    }
+
+    // For multi-word spans, every edge token must genuinely contribute to the
+    // match: never absorb a neighboring word ("on hyper land", "pipe wire and")
+    // when dropping the first or last token already gives an equal or lower
+    // normalized distance.
+    if span_tokens.len() > 1 {
+        let without_last = squash_phonetic(
+            &text[span_tokens[0].start()..span_tokens[span_tokens.len() - 2].end()],
+        );
+        let without_first = squash_phonetic(
+            &text[span_tokens[1].start()..span_tokens[span_tokens.len() - 1].end()],
+        );
+        let sub_off = |sub: &str| {
+            let sb = sub.as_bytes();
+            let denom = sb.len().max(tb.len()).max(1) as f32;
+            phonetic_distance(sb, tb) / denom
+        };
+        if off >= sub_off(&without_last) || off >= sub_off(&without_first) {
+            return None;
+        }
+    }
+
+    Some(off)
 }
 
 fn phonetic_match(primary: &str, alternate: &str, term: &Term) -> bool {
@@ -551,6 +748,25 @@ mod tests {
             vocabulary.correct("Hyper land uses pipe wire and VoxType by Shay Wilde."),
             "Hyprland uses PipeWire and Voxtype by Shae Wilde."
         );
+    }
+
+    #[test]
+    fn phonetic_confusion_corrects_three_word_splits_doubled_letters_and_near_sounds() {
+        let vocab = vocabulary(&["Omarchy", "Hyprland", "Kubernetes", "Terraform", "Voxtype"]);
+        assert_eq!(
+            vocab.correct(
+                "Run oh mar key on hi per land with kuber netees, tera form, and Vokstype."
+            ),
+            "Run Omarchy on Hyprland with Kubernetes, Terraform, and Voxtype."
+        );
+        // Never merge spans across clause punctuation.
+        assert_eq!(
+            vocab.correct("Say oh, mar key please."),
+            "Say oh, mar key please."
+        );
+        // Never absorb unrelated neighbor words or rewrite shorter prefixes.
+        let agent_vocab = vocabulary(&["agent-c"]);
+        assert_eq!(agent_vocab.correct("The agent ran."), "The agent ran.");
     }
 
     #[test]

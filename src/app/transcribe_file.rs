@@ -269,9 +269,15 @@ pub(crate) async fn transcribe_file(
 
     let (processed, vocabulary) = tokio::task::spawn_blocking(move || -> anyhow::Result<_> {
         let raw_text = pipeline.transcriber.transcribe(&final_samples)?;
+        let detected_lang = pipeline.transcriber.last_detected_language();
         let processed = pipeline
             .text_processor
-            .process_with_vocabulary(&raw_text, pipeline.vocabulary.as_ref());
+            .process_recording_with_detected_language(
+                &raw_text,
+                pipeline.vocabulary.as_ref(),
+                true,
+                detected_lang.as_deref(),
+            );
         Ok((processed, pipeline.vocabulary))
     })
     .await
