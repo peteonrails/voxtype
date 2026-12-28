@@ -18,7 +18,7 @@
 
 use super::remote::{RemoteFailure, RemoteTranscriber};
 use super::{StreamingTranscriber, TimedSegment, Transcriber};
-use crate::config::{Config, WhisperConfig, WhisperMode};
+use crate::config::{Config, InferenceConfig, WhisperConfig, WhisperMode};
 use crate::error::TranscribeError;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -29,6 +29,25 @@ type LocalFactory =
 
 /// Tells the user, once per outage, that the local model was used.
 type Notify = Arc<dyn Fn(&str, &str) + Send + Sync + 'static>;
+
+/// Local Whisper from the remote `config`, loaded with `inference`.
+fn local_whisper_factory(
+    config: &WhisperConfig,
+    config_path: Option<std::path::PathBuf>,
+    inference: Option<&InferenceConfig>,
+) -> LocalFactory {
+    let mut local_config = config.clone();
+    local_config.mode = Some(WhisperMode::Local);
+    local_config.backend = None;
+    let inference = inference.cloned();
+    Box::new(move || {
+        super::create_transcriber_with_inference(
+            &local_config,
+            config_path.clone(),
+            inference.as_ref(),
+        )
+    })
+}
 
 pub struct RemoteFallbackTranscriber {
     remote: RemoteTranscriber,
@@ -48,21 +67,18 @@ pub struct RemoteFallbackTranscriber {
 
 impl RemoteFallbackTranscriber {
     /// Remote transcription with local Whisper (`config.model`) as the
-    /// fallback, announced with a desktop notification.
+    /// fallback, announced with a desktop notification. `inference` is the
+    /// `[inference]` section the local model loads with.
     pub fn new(
         config: &WhisperConfig,
         config_path: Option<std::path::PathBuf>,
+        inference: Option<&InferenceConfig>,
     ) -> Result<Self, TranscribeError> {
-        let mut local_config = config.clone();
-        local_config.mode = Some(WhisperMode::Local);
-        local_config.backend = None;
         let notify: Notify = Arc::new(crate::notification::send_sync);
         Self::with_parts(
             RemoteTranscriber::new(config)?,
             config.model.clone(),
-            Box::new(move || {
-                super::create_transcriber_with_config_path(&local_config, config_path.clone())
-            }),
+            local_whisper_factory(config, config_path, inference),
             notify,
             false,
         )
@@ -690,6 +706,44 @@ mod tests {
         assert!(super::super::create_transcriber_with_config_path(&config, None).is_ok());
         config.remote_fallback = true;
         assert!(super::super::create_transcriber_with_config_path(&config, None).is_ok());
+    }
+
+    /// #1297: the local fallback model loads with `[inference]`. The native
+    /// engine reads the device before it opens the model, and says so when
+    /// it does not have that device, so no model file is needed.
+    #[cfg(feature = "native-engine")]
+    #[test]
+    fn the_local_fallback_loads_with_the_inference_section() {
+        use crate::test_support::{own_process, LogCapture};
+        if !own_process(
+            "transcribe::remote_fallback::tests::the_local_fallback_loads_with_the_inference_section",
+            |child| {
+                child
+                    .env("VOXTYPE_RUNTIME", "native")
+                    .env_remove("VOXTYPE_VULKAN_DEVICE");
+            },
+        ) {
+            return;
+        }
+        let config = WhisperConfig {
+            mode: Some(WhisperMode::Remote),
+            remote_endpoint: Some("http://localhost:9".into()),
+            model: "/nonexistent/ggml-none.bin".into(),
+            gpu_wait_secs: 0,
+            ..Default::default()
+        };
+        let inference = InferenceConfig {
+            device: Some("warp".into()),
+            ..Default::default()
+        };
+        let capture = LogCapture::at(tracing::Level::WARN);
+        let make_local = local_whisper_factory(&config, None, Some(&inference));
+        assert!(make_local().is_err(), "no such model");
+        let logged = capture.text();
+        assert!(
+            logged.contains("[inference] device = \"warp\" is not a device"),
+            "{logged}"
+        );
     }
 
     struct FakeCloud {

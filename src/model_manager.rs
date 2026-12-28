@@ -6,7 +6,7 @@
 //! - Fresh subprocess per model (when gpu_isolation = true)
 //! - Remote backend model selection
 
-use crate::config::{Config, WhisperConfig, WhisperMode};
+use crate::config::{Config, InferenceConfig, WhisperConfig, WhisperMode};
 use crate::error::TranscribeError;
 use crate::transcribe::{self, Transcriber};
 use std::collections::HashMap;
@@ -25,6 +25,9 @@ struct LoadedModel {
 pub struct ModelManager {
     /// Whisper configuration
     config: WhisperConfig,
+    /// `[inference]`: the device, threads and GPU memory policy a local
+    /// model is loaded with.
+    inference: InferenceConfig,
     /// Path to config file (for subprocess transcribers)
     config_path: Option<PathBuf>,
     /// Loaded models (keyed by model name)
@@ -47,6 +50,7 @@ impl ModelManager {
     pub fn new(config: &WhisperConfig, config_path: Option<PathBuf>) -> Self {
         Self {
             config: config.clone(),
+            inference: InferenceConfig::default(),
             config_path,
             loaded_models: HashMap::new(),
             max_loaded: config.max_loaded_models,
@@ -60,7 +64,7 @@ impl ModelManager {
     /// fallbacks honor `[dictation] local_fallback`, `local_engine`, and
     /// `fallback_on_empty`.
     pub fn for_config(config: &Config, config_path: Option<PathBuf>) -> Self {
-        let mut manager = Self::new(&config.whisper, config_path);
+        let mut manager = Self::new(&config.whisper, config_path).with_inference(&config.inference);
         if config.cloud_fallback_enabled() {
             manager.local_fallback_target = Some((
                 Box::new(config.local_fallback_config()),
@@ -68,6 +72,14 @@ impl ModelManager {
             ));
         }
         manager
+    }
+
+    /// Load local models with `[inference]` from the root config. A manager
+    /// made by [`Self::new`] has only `[whisper]`, and loads as if the
+    /// section were empty.
+    pub fn with_inference(mut self, inference: &InferenceConfig) -> Self {
+        self.inference = inference.clone();
+        self
     }
 
     /// Check if a model is available (configured as primary, secondary, or in available_models)
@@ -152,6 +164,7 @@ impl ModelManager {
                 None => Arc::new(transcribe::remote_fallback::RemoteFallbackTranscriber::new(
                     &config,
                     self.config_path.clone(),
+                    Some(&self.inference),
                 )?),
             };
             if model_override.is_none() {
@@ -203,9 +216,10 @@ impl ModelManager {
         let mut config = self.config.clone();
         config.model = model.to_string();
 
-        let engine = transcribe::local_whisper(&config, None)?;
+        let inference = self.inference.clone();
+        let engine = transcribe::local_whisper(&config, Some(&inference))?;
         let transcriber = transcribe::guarded::Guarded::new("Whisper", engine, move || {
-            transcribe::local_whisper(&config, None)
+            transcribe::local_whisper(&config, Some(&inference))
         });
         let is_primary = model == self.config.model;
 
@@ -616,6 +630,76 @@ mod tests {
             !Arc::ptr_eq(&first, &second),
             "unchanged without the fallback"
         );
+    }
+
+    /// What the native engine logs when `[inference] device` names a device
+    /// it does not have. It reads the setting before it opens the model, so
+    /// a load of a model that does not exist still shows whether the section
+    /// reached it.
+    #[cfg(feature = "native-engine")]
+    const UNKNOWN_DEVICE_WARNING: &str = "[inference] device = \"warp\" is not a device";
+
+    #[cfg(feature = "native-engine")]
+    fn config_with_unknown_inference_device() -> Config {
+        Config {
+            whisper: WhisperConfig {
+                model: "/nonexistent/ggml-none.bin".to_string(),
+                ..test_config()
+            },
+            inference: InferenceConfig {
+                device: Some("warp".to_string()),
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+    }
+
+    #[cfg(feature = "native-engine")]
+    fn native_runtime(child: &mut std::process::Command) {
+        child
+            .env("VOXTYPE_RUNTIME", "native")
+            .env_remove("VOXTYPE_VULKAN_DEVICE");
+    }
+
+    /// #1297: the daemon's manager loaded Whisper without `[inference]`, so
+    /// the native engine picked its device as if the section were empty.
+    #[cfg(feature = "native-engine")]
+    #[test]
+    fn a_cached_load_gives_the_engine_the_inference_section() {
+        use crate::test_support::{own_process, LogCapture};
+        if !own_process(
+            "model_manager::tests::a_cached_load_gives_the_engine_the_inference_section",
+            native_runtime,
+        ) {
+            return;
+        }
+        let config = config_with_unknown_inference_device();
+        let capture = LogCapture::at(tracing::Level::WARN);
+        let mut manager = ModelManager::for_config(&config, None);
+        assert!(manager.get_transcriber(None).is_err(), "no such model");
+        let logged = capture.text();
+        assert!(logged.contains(UNKNOWN_DEVICE_WARNING), "{logged}");
+    }
+
+    /// The on-demand path builds its manager from `[whisper]` alone and
+    /// hands it the section separately.
+    #[cfg(feature = "native-engine")]
+    #[test]
+    fn a_manager_built_from_the_whisper_section_takes_the_inference_section() {
+        use crate::test_support::{own_process, LogCapture};
+        if !own_process(
+            "model_manager::tests::a_manager_built_from_the_whisper_section_takes_the_inference_section",
+            native_runtime,
+        ) {
+            return;
+        }
+        let config = config_with_unknown_inference_device();
+        let capture = LogCapture::at(tracing::Level::WARN);
+        let mut manager =
+            ModelManager::new(&config.whisper, None).with_inference(&config.inference);
+        assert!(manager.get_transcriber(None).is_err(), "no such model");
+        let logged = capture.text();
+        assert!(logged.contains(UNKNOWN_DEVICE_WARNING), "{logged}");
     }
 
     #[test]

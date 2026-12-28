@@ -1,11 +1,11 @@
 //! Shared inference settings: `[inference]`.
 //!
 //! Settings here apply across engines rather than to one of them. The
-//! section is read and validated today, but no engine acts on it yet: each
-//! keeps using its own per-engine `threads`, `gguf_backend` and
-//! `gpu_isolation`. Every field defaults to "not set", so a config without
-//! the section, or with a value this version does not know, behaves exactly
-//! as before.
+//! native engine (`transcribe::native`) acts on them. whisper.cpp, ONNX
+//! Runtime and the GGUF worker do not: each keeps using its own per-engine
+//! `threads`, `gguf_backend` and `gpu_isolation`. Every field defaults to
+//! "not set", so a config without the section, or with a value this version
+//! does not know, behaves exactly as before.
 
 use serde::{Deserialize, Deserializer, Serialize};
 
@@ -132,7 +132,7 @@ fn default_gpu_idle_secs() -> u64 {
 }
 
 /// An unknown `gpu_release` value is logged and treated as unset, so a typo
-/// in a setting no engine reads yet cannot stop the daemon from starting.
+/// cannot stop the daemon from starting.
 fn lenient_gpu_release<'de, D>(deserializer: D) -> Result<Option<GpuRelease>, D::Error>
 where
     D: Deserializer<'de>,

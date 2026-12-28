@@ -416,15 +416,19 @@ or `VOXTYPE_GGUF_ON_DEMAND_LOADING=false`.
 ## [inference]
 
 Device, thread and GPU memory settings meant to apply to every engine at
-once, instead of per engine. **This version reads and checks the section
-but no engine acts on it yet.** Each engine keeps using its own settings
-(`threads`, `gguf_backend`, `[whisper] gpu_isolation` and so on), so adding
-the section changes nothing today. It is documented now so configs written
-for a later version still load in this one.
+once, instead of per engine. **Only Voxtype's native engine acts on the
+section today.** The log says `Using the native engine for Whisper` when it
+is the one loading your model, in the daemon as well as in one-shot commands
+such as `voxtype transcribe`. Models that run on whisper.cpp (for example
+with `[whisper] gpu_isolation = true`), ONNX Runtime or the GGUF worker keep
+using their own settings (`threads`, `gguf_backend`, `[whisper]
+gpu_isolation` and so on) and ignore the section.
+
+To keep the native engine off the GPU, set `device = "cpu"`.
 
 ```toml
 [inference]
-device = "auto"          # e.g. "auto", "cpu", "gpu", "vulkan"
+device = "auto"          # "auto", "cpu", "gpu", "vulkan" or "vulkan:N"
 threads = 8
 gpu_release = "idle"     # "never", "idle" or "after_each"
 gpu_idle_secs = 300
@@ -439,8 +443,10 @@ gpu_idle_secs = 300
 
 Unknown keys in the section are ignored, and an unknown `gpu_release`
 value is logged as a warning and treated as unset, so the daemon always
-starts. `voxtype config set` and the settings panels do not offer these
-keys while nothing reads them; edit the file by hand.
+starts. A `device` the native engine does not have is logged as a warning
+too, and the engine picks the best device it finds. `voxtype config get`,
+`voxtype config set` and the settings panels do not offer these keys yet;
+edit the file by hand.
 
 ---
 

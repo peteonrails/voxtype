@@ -6071,8 +6071,8 @@ mod tests {
         "openvino.streaming_partial_min_words",
         "openvino.streaming_revision_mode",
         "openvino.streaming_type_partials",
-        // [inference] is parsed ahead of any engine reading it. A settings
-        // row would offer a choice that changes nothing.
+        // [inference] is read by the native engine only and has no settings
+        // rows yet: a hand edit.
         "inference.device",
         "inference.threads",
         "inference.gpu_release",
