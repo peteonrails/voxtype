@@ -707,7 +707,7 @@ impl MeetingDaemon {
             .config
             .diarization
             .as_ref()
-            .is_some_and(|c| c.native.sortformer)
+            .is_some_and(|c| c.native.remote_diarizer().is_some())
         {
             if let Some(running) = self.diarizer.as_ref().map(|d| d.describe()) {
                 return Some(running);

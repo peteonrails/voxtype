@@ -345,8 +345,10 @@ pub struct MeetingDiarizationConfig {
 
     // Hidden while voxtype's own engine is private: read only by builds
     // with the native-engine feature.
-    /// Hidden: "sortformer" segments the remote side with Sortformer, with
-    /// ECAPA deciding who each of its slots is. Unset: ECAPA clustering.
+    /// Hidden: `"sortformer"` (4 speakers, 80 ms) or `"nemotron3"` /
+    /// `"nemotron3_diar"` (8 speakers, 10 ms) segments the remote side with a
+    /// streaming neural diarizer, with ECAPA deciding who each slot is.
+    /// Unset: ECAPA clustering.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub remote: Option<String>,
 
@@ -359,7 +361,8 @@ pub struct MeetingDiarizationConfig {
     )]
     pub runtime: Option<super::EngineRuntime>,
 
-    /// Hidden: the Sortformer GGUF (default: in the models directory).
+    /// Hidden: the neural remote diarizer GGUF (Sortformer or
+    /// Nemotron-3-Diarization; default: in the models directory).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub remote_model: Option<String>,
 

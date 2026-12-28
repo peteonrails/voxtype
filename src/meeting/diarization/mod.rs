@@ -233,14 +233,58 @@ pub struct DiarizationConfig {
     pub native: NativeDiarization,
 }
 
-/// Diarization on voxtype's own engine (`native-engine` builds only).
+/// Which native streaming neural diarizer segments the remote track.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NativeRemoteDiarizer {
+    /// NVIDIA Sortformer v2.1 (4 speakers, 80 ms frame resolution).
+    Sortformer,
+    /// NVIDIA Nemotron-3-Diarization (8 speakers, 10 ms frame resolution).
+    Nemotron3,
+}
+
+impl NativeRemoteDiarizer {
+    /// Parse `[meeting.diarization] remote` (`"sortformer"` or `"nemotron3"` /
+    /// `"nemotron3_diar"` / `"nemotron3-diar"` / `"nemotron"`).
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "sortformer" => Some(Self::Sortformer),
+            "nemotron3" | "nemotron3_diar" | "nemotron3-diar" | "nemotron" => Some(Self::Nemotron3),
+            _ => None,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Sortformer => "sortformer",
+            Self::Nemotron3 => "nemotron3",
+        }
+    }
+
+    pub fn display_name(self) -> &'static str {
+        match self {
+            Self::Sortformer => "Sortformer",
+            Self::Nemotron3 => "Nemotron-3",
+        }
+    }
+
+    pub fn default_model(self) -> &'static str {
+        match self {
+            Self::Sortformer => sortformer::DEFAULT_MODEL,
+            Self::Nemotron3 => sortformer::DEFAULT_NEMOTRON3_MODEL,
+        }
+    }
+}
+
+/// Diarization on voxtype's own engine (`voxasr`).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct NativeDiarization {
-    /// Segment the remote side with Sortformer
+    /// Legacy boolean mirror for Sortformer (prefer [`Self::remote_diarizer`]).
     pub sortformer: bool,
+    /// Selected streaming neural diarizer (`sortformer` or `nemotron3`).
+    pub remote: Option<NativeRemoteDiarizer>,
     /// Which implementation runs the ECAPA embedder
     pub runtime: crate::config::EngineRuntime,
-    /// The Sortformer GGUF, when not the default
+    /// The Sortformer or Nemotron-3 GGUF, when not the default
     pub sortformer_model: Option<String>,
     /// The ECAPA GGUF for the native embedder, when not the default
     pub embedder_model: Option<String>,
@@ -251,13 +295,22 @@ pub struct NativeDiarization {
 impl NativeDiarization {
     /// From `[meeting.diarization]`, with `VOXTYPE_RUNTIME` applied.
     pub fn from_config(d: &crate::config::MeetingDiarizationConfig, retain_audio: bool) -> Self {
+        let remote = d.remote.as_deref().and_then(NativeRemoteDiarizer::parse);
         Self {
-            sortformer: d.remote.as_deref() == Some("sortformer"),
+            sortformer: remote == Some(NativeRemoteDiarizer::Sortformer),
+            remote,
             runtime: crate::config::EngineRuntime::effective(d.runtime),
             sortformer_model: d.remote_model.clone(),
             embedder_model: d.embedder_model.clone(),
             retain_audio,
         }
+    }
+
+    /// Active streaming neural remote diarizer, honoring both `remote` and
+    /// direct `sortformer = true` struct construction in existing callers/tests.
+    pub fn remote_diarizer(&self) -> Option<NativeRemoteDiarizer> {
+        self.remote
+            .or_else(|| self.sortformer.then_some(NativeRemoteDiarizer::Sortformer))
     }
 }
 
@@ -284,9 +337,13 @@ impl Default for DiarizationConfig {
 /// in for it, the second value says why and how to fix it, so the daemon can
 /// tell the user instead of quietly producing coarser speaker labels.
 pub fn create_diarizer(config: &DiarizationConfig) -> (Box<dyn Diarizer>, Option<String>) {
-    let mut sortformer_notice = None;
-    if config.native.sortformer && matches!(config.backend.as_str(), "ml" | "hybrid") {
-        match load_sortformer(config) {
+    let mut neural_notice = None;
+    if let Some(kind) = config
+        .native
+        .remote_diarizer()
+        .filter(|_| matches!(config.backend.as_str(), "ml" | "hybrid"))
+    {
+        match load_neural_diarizer(config, kind) {
             Ok((diarizer, notice)) => {
                 let diarizer: Box<dyn Diarizer> = if config.backend == "hybrid" {
                     Box::new(hybrid::HybridDiarizer::new(diarizer))
@@ -297,15 +354,16 @@ pub fn create_diarizer(config: &DiarizationConfig) -> (Box<dyn Diarizer>, Option
             }
             Err(reason) => {
                 let notice = format!(
-                    "Sortformer diarization is unavailable ({}); using ECAPA clustering",
+                    "{} diarization is unavailable ({}); using ECAPA clustering",
+                    kind.display_name(),
                     reason
                 );
                 tracing::warn!("{}", notice);
-                sortformer_notice = Some(notice);
+                neural_notice = Some(notice);
             }
         }
     }
-    if let Some(notice) = sortformer_notice {
+    if let Some(notice) = neural_notice {
         let (diarizer, fallback) = create_clustering_diarizer(config);
         return (
             diarizer,
@@ -315,43 +373,53 @@ pub fn create_diarizer(config: &DiarizationConfig) -> (Box<dyn Diarizer>, Option
     create_clustering_diarizer(config)
 }
 
-/// Sortformer on the remote side, with ECAPA slot identity when an embedder
-/// can load. The second value says what is missing when it cannot.
-fn load_sortformer(
+/// Sortformer (4 speakers, 80 ms) or Nemotron-3 (8 speakers, 10 ms) on the
+/// remote side, with ECAPA slot identity when an embedder can load. The second
+/// value says what is missing when it cannot.
+fn load_neural_diarizer(
     config: &DiarizationConfig,
+    kind: NativeRemoteDiarizer,
 ) -> Result<(Box<dyn Diarizer>, Option<String>), String> {
     let path = config.native.sortformer_model.clone().unwrap_or_else(|| {
         crate::config::Config::models_dir()
-            .join(sortformer::DEFAULT_MODEL)
+            .join(kind.default_model())
             .to_string_lossy()
             .into_owned()
     });
     if !std::path::Path::new(&path).exists() {
-        return Err(format!("the Sortformer model {path} is missing"));
+        return Err(format!(
+            "the {} model {path} is missing",
+            kind.display_name()
+        ));
     }
-    // On the CPU: about 50x real time at 4 threads, and it leaves the GPU
-    // to the transcriber.
+    // On the CPU: leaves the GPU to the transcriber while staying well ahead of real time.
     let stream = sortformer::NativeStream::open(&path, voxasr::device::Choice::Cpu, 4)?;
+    let max_slots = stream.n_speakers();
+    let backend_name = kind.name();
     match speaker_embedder(config) {
         Ok(embedder) => {
-            let l2 = Box::new(sortformer::SortformerDiarizer::with_identity(
+            let l2 = Box::new(sortformer::SortformerDiarizer::with_identity_for(
                 Box::new(stream),
                 embedder,
                 config.native.retain_audio,
+                backend_name,
+                max_slots,
             ));
-            // Fixed ECAPA as a shadow, for meetings with more voices than
-            // Sortformer has slots.
+            // Fixed ECAPA as a shadow, for meetings with more voices than the
+            // neural diarizer has slots (5+ for Sortformer, 9+ for Nemotron-3).
             match speaker_embedder(config) {
                 Ok(e) => Ok((
-                    Box::new(crowd::CrowdPolicy::new(
+                    Box::new(crowd::CrowdPolicy::with_slots(
                         l2,
                         Box::new(ml::MlDiarizer::with_embedder(config, e)),
+                        max_slots,
                     )),
                     None,
                 )),
                 Err(reason) => {
                     tracing::warn!(
-                        "No ECAPA shadow for crowded meetings ({reason}); Sortformer labels them alone"
+                        "No ECAPA shadow for crowded meetings ({reason}); {} labels them alone",
+                        kind.display_name()
                     );
                     Ok((l2, None))
                 }
@@ -359,12 +427,17 @@ fn load_sortformer(
         }
         Err(reason) => {
             let notice = format!(
-                "Sortformer runs without telling its speaker slots apart by voice: {}",
+                "{} runs without telling its speaker slots apart by voice: {}",
+                kind.display_name(),
                 reason
             );
             tracing::warn!("{}", notice);
             Ok((
-                Box::new(sortformer::SortformerDiarizer::new(Box::new(stream))),
+                Box::new(sortformer::SortformerDiarizer::new_for(
+                    Box::new(stream),
+                    backend_name,
+                    max_slots,
+                )),
                 Some(notice),
             ))
         }
@@ -652,5 +725,35 @@ mod tests {
             "tiny hop should clamp to 100ms, got {} windows",
             out.len()
         );
+    }
+
+    #[test]
+    fn native_diarization_parses_sortformer_and_nemotron3_variants() {
+        for (raw, expected) in [
+            ("sortformer", Some(NativeRemoteDiarizer::Sortformer)),
+            ("nemotron3", Some(NativeRemoteDiarizer::Nemotron3)),
+            ("nemotron3_diar", Some(NativeRemoteDiarizer::Nemotron3)),
+            ("nemotron3-diar", Some(NativeRemoteDiarizer::Nemotron3)),
+            ("Nemotron", Some(NativeRemoteDiarizer::Nemotron3)),
+            ("unknown", None),
+        ] {
+            let cfg = crate::config::MeetingDiarizationConfig {
+                remote: Some(raw.to_string()),
+                ..Default::default()
+            };
+            let native = NativeDiarization::from_config(&cfg, false);
+            assert_eq!(native.remote_diarizer(), expected, "{raw}");
+        }
+
+        // Missing Nemotron-3 model falls back cleanly with a Nemotron-3 notice.
+        let mut cfg = config_with_backend("hybrid");
+        cfg.native.remote = Some(NativeRemoteDiarizer::Nemotron3);
+        cfg.native.sortformer_model = Some("/nonexistent/voxtype/nemotron3.gguf".into());
+        cfg.native.embedder_model = Some("/nonexistent/voxtype/ecapa.gguf".into());
+        let (diarizer, notice) = create_diarizer(&cfg);
+        assert_eq!(diarizer.name(), "simple");
+        let notice = notice.expect("fallback notice expected");
+        assert!(notice.contains("Nemotron-3"), "{notice}");
+        assert!(notice.contains("missing"), "{notice}");
     }
 }
