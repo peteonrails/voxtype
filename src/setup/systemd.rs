@@ -29,7 +29,10 @@ pub fn service_file_content() -> String {
 /// Generate the systemd service file content
 fn generate_service_file() -> String {
     let voxtype_path = get_voxtype_service_path();
+    generate_service_file_for(&voxtype_path)
+}
 
+fn generate_service_file_for(voxtype_path: &str) -> String {
     format!(
         r#"[Unit]
 Description=Voxtype push-to-talk voice-to-text daemon
@@ -425,6 +428,16 @@ pub fn regenerate_service_file() -> anyhow::Result<bool> {
 
 /// Regenerate a specific systemd unit file without following symlinks.
 pub fn regenerate_service_file_at(service_path: &std::path::Path) -> anyhow::Result<bool> {
+    regenerate_service_file_at_with_bin(service_path, None)
+}
+
+/// Like [`regenerate_service_file_at`], but allows callers (such as sysroot
+/// tests) to supply the `ExecStart` binary path instead of probing the host's
+/// `/usr/bin/voxtype`.
+pub fn regenerate_service_file_at_with_bin(
+    service_path: &std::path::Path,
+    voxtype_bin: Option<&str>,
+) -> anyhow::Result<bool> {
     let Ok(meta) = std::fs::symlink_metadata(service_path) else {
         return Ok(false); // No service installed, nothing to update
     };
@@ -435,7 +448,10 @@ pub fn regenerate_service_file_at(service_path: &std::path::Path) -> anyhow::Res
         );
     }
 
-    let content = generate_service_file();
+    let content = match voxtype_bin {
+        Some(bin) => generate_service_file_for(bin),
+        None => generate_service_file(),
+    };
     std::fs::write(service_path, &content)?;
     Ok(true)
 }

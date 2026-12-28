@@ -132,6 +132,11 @@ let
 
     LIBCLANG_PATH = "${pkgs.llvmPackages.libclang.lib}/lib";
 
+    # Use Thin LTO in Nix builds so checkPhase test linking stays within
+    # 4-core ARM runner memory/time budgets while keeping opt-level = 3.
+    CARGO_PROFILE_RELEASE_LTO = "thin";
+    CARGO_PROFILE_RELEASE_CODEGEN_UNITS = "8";
+
     # Portable x86-64-v2 baseline; voxasr-x86 runtime-dispatches AVX2 and
     # AVX-512 kernels.
     RUSTFLAGS = pkgs.lib.optionalString (pkgs.stdenv.hostPlatform.system == "x86_64-linux")

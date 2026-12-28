@@ -1335,7 +1335,7 @@ fn inspect_systemd_file(
                 .and_then(|s| s.to_str())
                 .unwrap_or("");
             let is_legacy_target = is_legacy_binary_name(basename)
-                || exec_bin.contains("/usr/lib/voxtype/")
+                || is_legacy_lib_target(Path::new(exec_bin))
                 || exec_bin.contains("voxtype-wrapper.sh");
 
             let resolved = paths.resolve_unit_exec_path(exec_bin);
@@ -1582,7 +1582,7 @@ fn flush_dropin_section<'a>(
                 .and_then(|s| s.to_str())
                 .unwrap_or("");
             let is_legacy = is_legacy_binary_name(basename)
-                || exec_bin.contains("/usr/lib/voxtype/")
+                || is_legacy_lib_target(Path::new(exec_bin))
                 || exec_bin.contains("voxtype-wrapper.sh");
             let missing = Path::new(exec_bin).is_absolute()
                 && std::fs::symlink_metadata(paths.resolve_unit_exec_path(exec_bin)).is_err();
@@ -1873,7 +1873,15 @@ pub fn cleanup_with_providers(
                     outcome.skipped_manual.push(artifact);
                     continue;
                 }
-                match super::systemd::regenerate_service_file_at(&artifact.path) {
+                let sysroot_bin = paths.sysroot.as_ref().and_then(|root| {
+                    std::fs::symlink_metadata(root.join("usr/bin/voxtype"))
+                        .ok()
+                        .map(|_| "/usr/bin/voxtype")
+                });
+                match super::systemd::regenerate_service_file_at_with_bin(
+                    &artifact.path,
+                    sysroot_bin,
+                ) {
                     Ok(true) => {
                         outcome.updated_paths.push(artifact.path);
                         outcome.systemd_reload_needed = true;
