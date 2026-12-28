@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 
 use crate::config::{Config, TextConfig};
 use crate::text::disfluency::DisfluencyTagger;
+use crate::text::{DisfluencyLoadError, DisfluencyModel};
 
 pub const MODEL_SHA256: &str = "f11b45d644b2d829349df2ac2ad3d69c9cf19cd3fae888c69268bddf64cfb354";
 const MODEL_SIZE: u64 = 65_560;
@@ -291,44 +292,51 @@ fn resolved_model_path(text: &TextConfig) -> (PathBuf, bool) {
     }
 }
 
-/// Load the tagger the way the daemon will, for a config that has the stage
-/// on. `language` is what [`Config::text_language`] resolved to. `Err` says
-/// why the stage would be skipped; [`problem`] says it in terms of the whole
-/// configuration.
-pub fn load_tagger(text: &TextConfig, language: Option<&str>) -> Result<DisfluencyTagger, Problem> {
+fn map_load_error(path: PathBuf, custom: bool, error: DisfluencyLoadError) -> Problem {
+    match error {
+        DisfluencyLoadError::Io(io) if io.kind() == std::io::ErrorKind::NotFound => {
+            Problem::ModelMissing { path, custom }
+        }
+        other => Problem::ModelInvalid {
+            path,
+            error: other.to_string(),
+            custom,
+        },
+    }
+}
+
+/// Load the disfluency model (LARD VXDF or ELECTRA DCL1) the way the daemon
+/// will, for a config that has the stage on. `language` is what
+/// [`Config::text_language`] resolved to. `Err` says why the stage would be
+/// skipped; [`problem`] says it in terms of the whole configuration.
+pub fn load_tagger(text: &TextConfig, language: Option<&str>) -> Result<DisfluencyModel, Problem> {
     if !is_english(language) {
         return Err(Problem::NotEnglish(NotEnglish::Unexplained {
             language: language.map(str::to_string),
         }));
     }
     let (path, custom) = resolved_model_path(text);
-    let bytes = match std::fs::read(&path) {
-        Ok(bytes) => bytes,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return Err(Problem::ModelMissing { path, custom });
-        }
-        Err(error) => {
-            return Err(Problem::ModelInvalid {
-                path,
-                error: error.to_string(),
-                custom,
-            });
-        }
-    };
-    DisfluencyTagger::from_bytes(&bytes).map_err(|error| Problem::ModelInvalid {
-        path,
-        error: error.to_string(),
-        custom,
-    })
+    DisfluencyModel::from_file(&path).map_err(|error| map_load_error(path, custom, error))
 }
 
 /// Why the stage is not running for `text` when the dictation language is
 /// `language`, or `None` when it is off or working.
+///
+/// Validates the model file header/metadata without loading large weight
+/// payloads into RAM.
 pub fn problem_for(text: &TextConfig, language: Option<&str>) -> Option<Problem> {
     if !text.lard_disfluency {
         return None;
     }
-    load_tagger(text, language).err()
+    if !is_english(language) {
+        return Some(Problem::NotEnglish(NotEnglish::Unexplained {
+            language: language.map(str::to_string),
+        }));
+    }
+    let (path, custom) = resolved_model_path(text);
+    DisfluencyModel::validate_file(&path)
+        .err()
+        .map(|error| map_load_error(path, custom, error))
 }
 
 /// Why the stage is not running for a whole configuration, or `None` when it
