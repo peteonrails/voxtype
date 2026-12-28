@@ -416,6 +416,8 @@ fn gguf_label(backend: &str) -> String {
         "ROCm"
     } else if lower.contains("metal") {
         "Metal"
+    } else if lower.contains("hexagon") || lower.contains("htp") {
+        "Hexagon NPU"
     } else if lower.starts_with("cpu") {
         "CPU"
     } else {
@@ -1498,6 +1500,8 @@ mod tests {
         assert_eq!(gguf_backend_label(&onnx, true, runtime.path()), None);
         assert_eq!(gguf_label("cpu"), "GGUF CPU (transcribe.cpp)");
         assert_eq!(gguf_label("CUDA0"), "GGUF CUDA (transcribe.cpp)");
+        assert_eq!(gguf_label("hexagon"), "GGUF Hexagon NPU (transcribe.cpp)");
+        assert_eq!(gguf_label("HTP0"), "GGUF Hexagon NPU (transcribe.cpp)");
     }
 
     /// The native engine's own report names the runtime in use, whatever

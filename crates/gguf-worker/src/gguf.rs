@@ -11,8 +11,56 @@ use std::io::Read;
 use std::path::PathBuf;
 use std::sync::{Mutex, MutexGuard};
 use transcribe_cpp::{
-    Backend, Model, ModelOptions, RunOptions, Session, SessionOptions, Transcript,
+    devices, Backend, Device, Model, ModelOptions, RunOptions, Session, SessionOptions, Transcript,
 };
+
+/// Parsed `<section>.gguf_backend` request.
+///
+/// `transcribe-cpp` does not yet expose `Backend::Hexagon` as its own enum
+/// variant; when built with `GGML_HEXAGON=ON`, `ggml-hexagon` registers `HTP0`
+/// as a `GPU` device (`kind = "gpu"`), which we pin explicitly via
+/// `ModelOptions::device`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RequestedBackend {
+    Transcribe(Backend),
+    Hexagon,
+}
+
+fn is_hexagon_device_fields(name: &str, kind: &str, description: &str) -> bool {
+    let name_lower = name.to_ascii_lowercase();
+    let kind_lower = kind.to_ascii_lowercase();
+    let desc_lower = description.to_ascii_lowercase();
+    name_lower.starts_with("htp")
+        || kind_lower == "hexagon"
+        || kind_lower == "htp"
+        || desc_lower.contains("hexagon")
+}
+
+fn is_hexagon_device(device: &Device) -> bool {
+    is_hexagon_device_fields(&device.name, &device.kind, &device.description)
+}
+
+fn find_hexagon_device(engine_name: &str) -> Result<Device, TranscribeError> {
+    let available = devices();
+    if let Some(dev) = available.iter().find(|d| is_hexagon_device(d)) {
+        return Ok(dev.clone());
+    }
+    let summary = if available.is_empty() {
+        "none".to_string()
+    } else {
+        available
+            .iter()
+            .map(|d| format!("{} [{}]", d.name, d.kind))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    Err(TranscribeError::InitFailed(format!(
+        "{engine_name} requested Qualcomm Hexagon NPU (gguf_backend = \"hexagon\"), but no HTP \
+         device is registered in transcribe.cpp (found: {summary}). Ensure voxtype-gguf-worker \
+         was built with GGML_HEXAGON=ON, libcdsprpc.so and libggml-htp-*.so are on \
+         ADSP_LIBRARY_PATH, and /dev/fastrpc-cdsp + /dev/dma_heap/system are accessible."
+    )))
+}
 
 /// The engine a GGUF session is loaded for, as it appears to the user.
 pub(crate) struct GgufEngine {
@@ -57,19 +105,26 @@ impl GgufSession {
             )));
         }
 
-        let backend = parse_backend(load.backend, engine.section)?;
+        let requested = parse_backend(load.backend, engine.section)?;
+        let (backend, explicit_device) = match requested {
+            RequestedBackend::Transcribe(b) => (b, None),
+            RequestedBackend::Hexagon => (Backend::Auto, Some(find_hexagon_device(engine.name)?)),
+        };
+        // transcribe-cpp 0.5.2+ adds fields to ModelOptions.
+        #[allow(clippy::needless_update)]
         let model = Model::load_with(
             &model_path,
             &ModelOptions {
                 backend,
-                ..Default::default()
+                device: explicit_device,
+                ..ModelOptions::default()
             },
         )
         .map_err(|e| TranscribeError::InitFailed(format!("GGUF model load: {e}")))?;
         let device = model
             .device()
             .map_err(|e| TranscribeError::InitFailed(format!("GGUF device query: {e}")))?;
-        if backend == Backend::Vulkan {
+        if requested == RequestedBackend::Transcribe(Backend::Vulkan) {
             let name = format!("{} {}", device.name, device.description).to_ascii_lowercase();
             if device.kind != "vulkan"
                 || ["llvmpipe", "lavapipe", "swiftshader", "software"]
@@ -82,14 +137,25 @@ impl GgufSession {
                 )));
             }
         }
+        if requested == RequestedBackend::Hexagon && !is_hexagon_device(&device) {
+            return Err(TranscribeError::InitFailed(format!(
+                "{} requested Qualcomm Hexagon NPU but transcribe.cpp selected {} [{}] ({})",
+                engine.name, device.name, device.kind, device.description
+            )));
+        }
+        let reported_backend = if is_hexagon_device(&device) {
+            "hexagon".to_string()
+        } else {
+            model.backend()
+        };
         tracing::info!(
             "{} GGUF loaded on {} [{}] ({})",
             engine.name,
             device.name,
-            model.backend(),
+            reported_backend,
             device.description
         );
-        report_backend(&model_path, &model.backend(), &device);
+        report_backend(&model_path, &reported_backend, &device);
         let session = model
             .session_with(&SessionOptions {
                 n_threads: load.threads.unwrap_or(0).try_into().map_err(|_| {
@@ -159,15 +225,19 @@ pub(crate) fn run(
 }
 
 /// Parse a `<section>.gguf_backend` value, case-insensitively.
-pub(crate) fn parse_backend(value: &str, section: &str) -> Result<Backend, TranscribeError> {
+pub(crate) fn parse_backend(
+    value: &str,
+    section: &str,
+) -> Result<RequestedBackend, TranscribeError> {
     match value.to_ascii_lowercase().as_str() {
-        "auto" => Ok(Backend::Auto),
-        "cpu" => Ok(Backend::Cpu),
-        "cpu_accel" => Ok(Backend::CpuAccel),
-        "vulkan" => Ok(Backend::Vulkan),
-        "metal" => Ok(Backend::Metal),
-        "cuda" => Ok(Backend::Cuda),
-        "rocm" => Ok(Backend::Rocm),
+        "auto" => Ok(RequestedBackend::Transcribe(Backend::Auto)),
+        "cpu" => Ok(RequestedBackend::Transcribe(Backend::Cpu)),
+        "cpu_accel" => Ok(RequestedBackend::Transcribe(Backend::CpuAccel)),
+        "vulkan" => Ok(RequestedBackend::Transcribe(Backend::Vulkan)),
+        "metal" => Ok(RequestedBackend::Transcribe(Backend::Metal)),
+        "cuda" => Ok(RequestedBackend::Transcribe(Backend::Cuda)),
+        "rocm" => Ok(RequestedBackend::Transcribe(Backend::Rocm)),
+        "hexagon" => Ok(RequestedBackend::Hexagon),
         _ => Err(TranscribeError::ConfigError(format!(
             "Invalid {section}.gguf_backend: {value}"
         ))),
@@ -182,10 +252,31 @@ mod tests {
     fn backend_errors_name_the_engine_section() {
         assert_eq!(
             parse_backend("Cpu_Accel", "parakeet").unwrap(),
-            Backend::CpuAccel
+            RequestedBackend::Transcribe(Backend::CpuAccel)
+        );
+        assert_eq!(
+            parse_backend("Hexagon", "parakeet").unwrap(),
+            RequestedBackend::Hexagon
         );
         let err = parse_backend("opencl", "parakeet").unwrap_err().to_string();
         assert!(err.contains("parakeet.gguf_backend"), "{err}");
+    }
+
+    #[test]
+    fn hexagon_device_matching_recognizes_htp_and_rejects_other_backends() {
+        assert!(is_hexagon_device_fields("HTP0", "gpu", "Hexagon"));
+        assert!(is_hexagon_device_fields(
+            "HTP0:0",
+            "gpu",
+            "Qualcomm Hexagon v73"
+        ));
+        assert!(is_hexagon_device_fields("NPU0", "hexagon", "CDSP"));
+        assert!(!is_hexagon_device_fields(
+            "Vulkan0",
+            "vulkan",
+            "Turnip Adreno 740"
+        ));
+        assert!(!is_hexagon_device_fields("CPU", "cpu", "ARMv9"));
     }
 
     #[test]
