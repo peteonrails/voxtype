@@ -97,7 +97,7 @@ sha2 = "0.10"
 rodio = { version = "0.19", default-features = false, features = ["wav"] }
 
 # Native speech-to-text, diarization, and embeddings engine (CPU + Vulkan + Metal/Hexagon)
-voxasr = { git = "https://github.com/peteonrails/voxasr", rev = "c72b31ce1b348c09577a6049f7c59f92b8926c70" }
+voxasr = { git = "https://github.com/peteonrails/voxasr", rev = "083f868041ebb1cdfefbbe958469b08d309664ff" }
 
 # Inverse text normalization: spoken-form numbers/dates/currency to written
 # form ("twenty five dollars" -> "$25"). Pure Rust port of NeMo text

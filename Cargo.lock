@@ -1222,7 +1222,7 @@ version = "0.5.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ab8ecd87370524b461f8557c119c405552c396ed91fc0a8eec68679eab26f94a"
 dependencies = [
- "libloading 0.8.9",
+ "libloading 0.7.4",
 ]
 
 [[package]]
@@ -5855,7 +5855,7 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 [[package]]
 name = "voxasr"
 version = "0.1.0"
-source = "git+https://github.com/peteonrails/voxasr?rev=c72b31ce1b348c09577a6049f7c59f92b8926c70#c72b31ce1b348c09577a6049f7c59f92b8926c70"
+source = "git+https://github.com/peteonrails/voxasr?rev=083f868041ebb1cdfefbbe958469b08d309664ff#083f868041ebb1cdfefbbe958469b08d309664ff"
 dependencies = [
  "voxasr-arm",
  "voxasr-core",
@@ -5868,7 +5868,7 @@ dependencies = [
 [[package]]
 name = "voxasr-arm"
 version = "0.1.0"
-source = "git+https://github.com/peteonrails/voxasr?rev=c72b31ce1b348c09577a6049f7c59f92b8926c70#c72b31ce1b348c09577a6049f7c59f92b8926c70"
+source = "git+https://github.com/peteonrails/voxasr?rev=083f868041ebb1cdfefbbe958469b08d309664ff#083f868041ebb1cdfefbbe958469b08d309664ff"
 dependencies = [
  "voxasr-core",
 ]
@@ -5876,22 +5876,22 @@ dependencies = [
 [[package]]
 name = "voxasr-core"
 version = "0.1.0"
-source = "git+https://github.com/peteonrails/voxasr?rev=c72b31ce1b348c09577a6049f7c59f92b8926c70#c72b31ce1b348c09577a6049f7c59f92b8926c70"
+source = "git+https://github.com/peteonrails/voxasr?rev=083f868041ebb1cdfefbbe958469b08d309664ff#083f868041ebb1cdfefbbe958469b08d309664ff"
 
 [[package]]
 name = "voxasr-hexagon"
 version = "0.1.0"
-source = "git+https://github.com/peteonrails/voxasr?rev=c72b31ce1b348c09577a6049f7c59f92b8926c70#c72b31ce1b348c09577a6049f7c59f92b8926c70"
+source = "git+https://github.com/peteonrails/voxasr?rev=083f868041ebb1cdfefbbe958469b08d309664ff#083f868041ebb1cdfefbbe958469b08d309664ff"
 
 [[package]]
 name = "voxasr-metal"
 version = "0.1.0"
-source = "git+https://github.com/peteonrails/voxasr?rev=c72b31ce1b348c09577a6049f7c59f92b8926c70#c72b31ce1b348c09577a6049f7c59f92b8926c70"
+source = "git+https://github.com/peteonrails/voxasr?rev=083f868041ebb1cdfefbbe958469b08d309664ff#083f868041ebb1cdfefbbe958469b08d309664ff"
 
 [[package]]
 name = "voxasr-vk"
 version = "0.1.0"
-source = "git+https://github.com/peteonrails/voxasr?rev=c72b31ce1b348c09577a6049f7c59f92b8926c70#c72b31ce1b348c09577a6049f7c59f92b8926c70"
+source = "git+https://github.com/peteonrails/voxasr?rev=083f868041ebb1cdfefbbe958469b08d309664ff#083f868041ebb1cdfefbbe958469b08d309664ff"
 dependencies = [
  "ash",
  "voxasr-core",
@@ -5900,7 +5900,7 @@ dependencies = [
 [[package]]
 name = "voxasr-x86"
 version = "0.1.0"
-source = "git+https://github.com/peteonrails/voxasr?rev=c72b31ce1b348c09577a6049f7c59f92b8926c70#c72b31ce1b348c09577a6049f7c59f92b8926c70"
+source = "git+https://github.com/peteonrails/voxasr?rev=083f868041ebb1cdfefbbe958469b08d309664ff#083f868041ebb1cdfefbbe958469b08d309664ff"
 dependencies = [
  "voxasr-core",
 ]

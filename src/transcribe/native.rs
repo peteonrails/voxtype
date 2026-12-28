@@ -1142,12 +1142,17 @@ impl Drop for NativeWhisper {
     }
 }
 
-/// Weight types the native 2.0 Whisper engine reads from a ggml `.bin` (F32, F16, Q8_0);
-/// other 1.x Whisper quantizations (q4_0, q4_1, q5_0, q5_1, q6_k) were removed in voxtype 2.0.
-pub const NATIVE_WHISPER_FTYPES: [i32; 3] = [0, 1, 7];
+/// Weight types the native 2.0 Whisper engine reads from a ggml `.bin`
+/// (F32, F16, Q4_0, Q4_1, Q4_1_SOME_F16, Q8_0, Q5_0, Q5_1, Q2_K, Q3_K,
+/// Q4_K, Q5_K, Q6_K, BF16 — matching `voxasr::whisper::Runtime::load_whisper`).
+pub const NATIVE_WHISPER_FTYPES: [i32; 14] = [0, 1, 2, 3, 4, 7, 8, 9, 10, 11, 12, 13, 14, 24];
 
 /// Deprecated 1.x GGML quantization suffixes that `voxasr` does not support.
-const DEPRECATED_WHISPER_QUANT_SUFFIXES: &[&str] = &["-q4_0", "-q4_1", "-q5_0", "-q5_1", "-q6_k"];
+/// Empty since `voxasr` natively loads `Q4_0`, `Q4_1`, `Q5_0`, `Q5_1`, `Q2_K`,
+/// `Q3_K`, `Q4_K`, `Q5_K`, `Q6_K`, `Q8_0`, `BF16`, `F16`, and `F32`; files
+/// using unsupported exotic ggml weight types are still caught by
+/// [`deprecated_whisper_quant_ftype`].
+const DEPRECATED_WHISPER_QUANT_SUFFIXES: &[&str] = &[];
 
 /// If `name` carries a deprecated 1.x Whisper quantization suffix, return the
 /// stripped base model name (e.g. `"ggml-base.en-q5_0.bin"` -> `Some("base.en")`).
@@ -1207,7 +1212,7 @@ impl NativeWhisper {
         let ftype = i32::from_le_bytes([head[44], head[45], head[46], head[47]]) % 1000;
         if !NATIVE_WHISPER_FTYPES.contains(&ftype) {
             return Some(format!(
-                "{} uses deprecated weight type {ftype} (only F32, F16, and Q8_0 are supported in voxtype 2.0); run `voxtype setup migrate` to switch to a supported Whisper or Parakeet GGUF model",
+                "{} uses unsupported ggml weight type {ftype}; run `voxtype setup migrate` to switch to a supported Whisper or Parakeet GGUF model",
                 path.display()
             ));
         }
@@ -1817,14 +1822,21 @@ mod tests {
         ] {
             assert_eq!(NativeWhisper::unsupported(&cfg), None);
         }
-        // A quantization the engine does not read.
+        // Q5_0 (ftype 8, with quantization version 1000) is natively supported now.
         let q5 = WhisperConfig {
             model: ggml_header(&t, 1008),
             ..Default::default()
         };
-        assert!(NativeWhisper::unsupported(&q5)
+        assert_eq!(NativeWhisper::unsupported(&q5), None);
+
+        // An unsupported exotic quantization (ftype 6 = legacy Q4_2) is rejected.
+        let legacy_q4_2 = WhisperConfig {
+            model: ggml_header(&t, 1006),
+            ..Default::default()
+        };
+        assert!(NativeWhisper::unsupported(&legacy_q4_2)
             .unwrap()
-            .contains("weight type 8"));
+            .contains("weight type 6"));
     }
 
     #[test]

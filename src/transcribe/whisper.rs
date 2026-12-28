@@ -719,7 +719,14 @@ fn is_degenerate_transcript(text: &str) -> bool {
     !trimmed.chars().any(|c| c.is_alphanumeric())
 }
 
-pub(crate) fn model_filename(model: &str) -> Option<&str> {
+/// Supported ggml quantization suffixes accepted alongside base Whisper model
+/// names (e.g. `base.en-q5_0` -> `ggml-base.en-q5_0.bin`, matching `voxasr`).
+const WHISPER_QUANT_SUFFIXES: &[&str] = &[
+    "-q4_0", "-q4_1", "-q5_0", "-q5_1", "-q8_0", "-q2_k", "-q3_k", "-q4_k", "-q5_k", "-q6_k",
+    "-bf16", "-f16",
+];
+
+fn base_whisper_model_filename(model: &str) -> Option<&'static str> {
     Some(match model {
         "tiny" => "ggml-tiny.bin",
         "tiny.en" => "ggml-tiny.en.bin",
@@ -733,9 +740,27 @@ pub(crate) fn model_filename(model: &str) -> Option<&str> {
         "large-v2" => "ggml-large-v2.bin",
         "large-v3" => "ggml-large-v3.bin",
         "large-v3-turbo" => "ggml-large-v3-turbo.bin",
-        other if other.ends_with(".bin") => other,
         _ => return None,
     })
+}
+
+pub(crate) fn model_filename(model: &str) -> Option<std::borrow::Cow<'_, str>> {
+    if let Some(known) = base_whisper_model_filename(model) {
+        return Some(std::borrow::Cow::Borrowed(known));
+    }
+    if model.ends_with(".bin") {
+        return Some(std::borrow::Cow::Borrowed(model));
+    }
+    let lower = model.to_ascii_lowercase();
+    for suffix in WHISPER_QUANT_SUFFIXES {
+        if lower.ends_with(suffix) {
+            let base = &model[..model.len() - suffix.len()];
+            if base_whisper_model_filename(base).is_some() {
+                return Some(std::borrow::Cow::Owned(format!("ggml-{model}.bin")));
+            }
+        }
+    }
+    None
 }
 
 /// Resolve local overrides with the same aliases and search paths as inference.
@@ -756,6 +781,7 @@ pub(crate) fn resolve_model_path_in(
             model
         ))
     })?;
+    let model_filename = model_filename.as_ref();
 
     // Look in the data directory
     let model_path = models_dir.join(model_filename);

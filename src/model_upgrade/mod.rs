@@ -339,8 +339,8 @@ pub fn model_format(engine: &str, model: &str) -> &'static str {
     }
 }
 
-/// Check if a Whisper model in `models_dir` uses a deprecated 1.x quantization
-/// (via filename suffix or `lmgg` header `ftype % 1000` outside `[0, 1, 7]`).
+/// Check if a Whisper model in `models_dir` uses an unsupported ggml weight
+/// type (`lmgg` header `ftype % 1000` outside [`NATIVE_WHISPER_FTYPES`]).
 pub fn is_deprecated_whisper_quant(models_dir: &Path, model: &str) -> bool {
     if crate::transcribe::native::strip_deprecated_whisper_quant_name(model).is_some() {
         return true;
@@ -739,7 +739,7 @@ fn offer_copy(
     };
     let detail = if current_engine == "whisper" {
         format!(
-            "{} uses a deprecated 1.x Whisper quantization. {action} to standard Whisper {} (F16/Q8_0) for voxtype 2.0.",
+            "{} uses an unsupported Whisper ggml quantization. {action} to standard Whisper {} for voxtype 2.0.",
             basename(current_model),
             target.model
         )
@@ -1180,7 +1180,7 @@ fn removal_message_for(format: &str, model: &str, pin_command: &str) -> String {
     let base = basename(model);
     match format {
         "ggml-deprecated" => format!(
-            "Support for deprecated Whisper quantization {base} was removed in voxtype {ONNX_REMOVAL_VERSION} - local dictation with this model will not run until you migrate to a supported Whisper (F16/Q8_0) or GGUF model, or downgrade to 1.4.x ({pin_command})."
+            "Support for unsupported Whisper quantization {base} was removed in voxtype {ONNX_REMOVAL_VERSION} - local dictation with this model will not run until you migrate to a supported Whisper or GGUF model, or downgrade to 1.4.x ({pin_command})."
         ),
         "openvino" => format!(
             "OpenVINO support for {base} is not enabled in this voxtype {ONNX_REMOVAL_VERSION} build - local dictation with this model will not run until you migrate to a Whisper or GGUF model, or downgrade to 1.4.x ({pin_command})."

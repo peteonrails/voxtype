@@ -644,12 +644,6 @@ fn r3_deterministic_mapping_covers_all_1x_families_and_utilities() {
             "gguf",
             "omnilingual-300m-Q8_0.gguf",
         ),
-        (
-            "whisper",
-            "ggml-base.en-q5_0.bin",
-            "parakeet",
-            "parakeet-ultra-Q8_0.gguf",
-        ),
         ("openvino", "base.en-int8", "whisper", "base.en"),
     ];
 
@@ -706,10 +700,10 @@ fn r3_deterministic_mapping_covers_all_1x_families_and_utilities() {
         );
     }
 
-    // Verify custom Whisper .bin with deprecated GGML header ftype = 2 (Q4_0) and utility ONNX files
+    // Verify custom Whisper .bin with unsupported GGML header ftype = 6 (legacy Q4_2) and utility ONNX files
     let dir = tempfile::tempdir().unwrap();
     let custom_whisper = dir.path().join("ggml-custom.bin");
-    write_valid_ggml_header(&custom_whisper, 2);
+    write_valid_ggml_header(&custom_whisper, 6);
     std::fs::write(dir.path().join("gtcrn_simple.onnx"), b"util").unwrap();
     std::fs::create_dir_all(dir.path().join("xlm-roberta_punctuation_fullstop_truecase")).unwrap();
     std::fs::write(
@@ -1584,7 +1578,7 @@ fn r3_cli_profile_accept_via_mirror_and_deprecated_whisper_ftype_backup_cleanup(
     );
 
     let standard_bin = sb.models_dir.join("ggml-base.en.bin");
-    write_valid_ggml_header(&standard_bin, 8); // ftype = 8 (Q5_0, deprecated in 2.0)
+    write_valid_ggml_header(&standard_bin, 6); // ftype = 6 (unsupported legacy Q4_2)
     let original_deprecated_bytes = std::fs::read(&standard_bin).unwrap();
     sb.write_config("engine = \"whisper\"\n[whisper]\nmodel = \"base.en\"\n");
 

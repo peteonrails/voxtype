@@ -745,15 +745,20 @@ fn advisor_reports_legacy_1x_artifacts_and_r3_model_mappings() {
         "moonshine-base-ja-Q8_0.gguf"
     );
 
-    // Deprecated Whisper quantization also maps through model.onnx-to-gguf -> standard Whisper.
+    // Unsupported Whisper ggml quantization also maps through model.onnx-to-gguf -> standard Whisper.
     cfg.engine = TranscriptionEngine::Whisper;
     cfg.whisper.model = "base.en-q4_0".into();
-    let input2 = make_input(
+    let mut input2 = make_input(
         cfg,
         healthy_hardware(),
         healthy_detected(),
         VerifiedAcceleration::unknown_not_running(),
     );
+    // Q4_0 itself is natively supported now; only genuinely unsupported ftypes trigger migration.
+    let report_q4_0 = analyze(&input2, false);
+    assert!(report_q4_0.find_suggestion("model.onnx-to-gguf").is_none());
+
+    input2.deprecated_whisper_quant = true;
     let report2 = analyze(&input2, false);
     let w_mig = report2.find_suggestion("model.onnx-to-gguf").unwrap();
     assert_eq!(w_mig.changes[0].raw_value, "whisper");

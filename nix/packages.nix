@@ -36,13 +36,13 @@ let
       "openvino-genai-0.11.0" = "sha256-nQWeHNdLlRk+owh3B6VpArAG2dr66HeBI2RHfDhyvvU=";
       "openvino-genai-sys-0.11.0" = "sha256-nQWeHNdLlRk+owh3B6VpArAG2dr66HeBI2RHfDhyvvU=";
       "openvino-sys-0.11.0" = "sha256-nQWeHNdLlRk+owh3B6VpArAG2dr66HeBI2RHfDhyvvU=";
-      "voxasr-0.1.0" = "sha256-9XAMyavvy/P7Jvepl5wai/x0mcagIl1huV2ClHAIuj0=";
-      "voxasr-arm-0.1.0" = "sha256-9XAMyavvy/P7Jvepl5wai/x0mcagIl1huV2ClHAIuj0=";
-      "voxasr-core-0.1.0" = "sha256-9XAMyavvy/P7Jvepl5wai/x0mcagIl1huV2ClHAIuj0=";
-      "voxasr-hexagon-0.1.0" = "sha256-9XAMyavvy/P7Jvepl5wai/x0mcagIl1huV2ClHAIuj0=";
-      "voxasr-metal-0.1.0" = "sha256-9XAMyavvy/P7Jvepl5wai/x0mcagIl1huV2ClHAIuj0=";
-      "voxasr-vk-0.1.0" = "sha256-9XAMyavvy/P7Jvepl5wai/x0mcagIl1huV2ClHAIuj0=";
-      "voxasr-x86-0.1.0" = "sha256-9XAMyavvy/P7Jvepl5wai/x0mcagIl1huV2ClHAIuj0=";
+      "voxasr-0.1.0" = "sha256-vLlq3ZHw8Zrt3Rg9T89B5jF6jUz9gslUPp6IxrLYGvQ=";
+      "voxasr-arm-0.1.0" = "sha256-vLlq3ZHw8Zrt3Rg9T89B5jF6jUz9gslUPp6IxrLYGvQ=";
+      "voxasr-core-0.1.0" = "sha256-vLlq3ZHw8Zrt3Rg9T89B5jF6jUz9gslUPp6IxrLYGvQ=";
+      "voxasr-hexagon-0.1.0" = "sha256-vLlq3ZHw8Zrt3Rg9T89B5jF6jUz9gslUPp6IxrLYGvQ=";
+      "voxasr-metal-0.1.0" = "sha256-vLlq3ZHw8Zrt3Rg9T89B5jF6jUz9gslUPp6IxrLYGvQ=";
+      "voxasr-vk-0.1.0" = "sha256-vLlq3ZHw8Zrt3Rg9T89B5jF6jUz9gslUPp6IxrLYGvQ=";
+      "voxasr-x86-0.1.0" = "sha256-vLlq3ZHw8Zrt3Rg9T89B5jF6jUz9gslUPp6IxrLYGvQ=";
     };
   };
 

@@ -422,8 +422,9 @@ pub enum SetupAction {
     #[command(long_about = "\
         Show, accept, decline, or clean up 1.x-to-2.0 upgrades\n\n\
         Voxtype 2.0 is a single unified binary using native GGUF and Whisper \
-        (F16/Q8_0) models. Support for ONNX Runtime engines and older Whisper \
-        quantizations (Q4_0, Q4_1, Q5_0, Q5_1, Q6_K) was removed in 2.0. Nothing \
+        ggml models (F32, F16, BF16, Q8_0, Q4_0, Q4_1, Q5_0, Q5_1, and Q2_K..Q6_K). \
+        Support for ONNX Runtime engines and unsupported exotic ggml weight types \
+        was removed in 2.0. Nothing \
         changes until you explicitly accept an offer or request cleanup.\n\n\
         With no action, prints migration offers for the configured engine, \
         [dictation] local_engine, [profiles.*], and leftover 1.x binaries or \

@@ -1115,7 +1115,8 @@ fn legacy_models_are_retired_onnx_and_1x_whisper_quants() {
         "parakeet-ultra-Q8_0.gguf"
     ));
     assert!(!crate::model_upgrade::is_legacy_model("whisper", "base.en"));
-    assert!(crate::model_upgrade::is_legacy_model(
+    // Quantized 1.x Whisper models (q4_0..q6_k, bf16) are natively loadable in voxasr.
+    assert!(!crate::model_upgrade::is_legacy_model(
         "whisper",
         "base.en-q4_0"
     ));
@@ -1219,48 +1220,38 @@ fn a_damaged_state_file_reads_as_empty() {
 }
 
 #[test]
-fn whisper_deprecated_quantizations_get_ultra_and_whisper_fallback() {
-    for (model, target) in [
-        ("base.en-q4_0", "base.en"),
-        ("base.en-q5_1", "base.en"),
-        ("small-q4_1", "small"),
-        ("medium.en-q5_0", "medium.en"),
-        ("large-v3-q6_k", "large-v3"),
-        ("large-v3-turbo-q4_0", "large-v3-turbo"),
+fn whisper_extra_ggml_quantizations_are_natively_supported() {
+    // voxasr natively loads F32, F16, BF16, Q4_0, Q4_1, Q5_0, Q5_1, Q8_0, and
+    // Q2_K..Q6_K Whisper checkpoints, so 1.x quantized Whisper models work out
+    // of the box without forcing migration.
+    for model in [
+        "tiny.en",
+        "base.en-q4_0",
+        "base.en-q5_1",
+        "small-q4_1",
+        "medium.en-q5_0",
+        "large-v3-q6_k",
+        "large-v3-turbo-q4_0",
+        "base.en-q8_0",
+        "large-v3-turbo",
     ] {
         let status = status("whisper", model);
-        assert_eq!(status.current.format, "ggml-deprecated", "{model}");
-        assert_eq!(
-            offer_ids(&status),
-            vec![
-                (OFFER_ULTRA, "parakeet-ultra-Q8_0.gguf"),
-                (OFFER_FORMAT, target),
-            ],
-            "{model}"
-        );
-        assert_eq!(status.offers[1].engine, "whisper", "{model}");
-        assert!(status.removal_notice.is_some(), "{model}");
-    }
-
-    // Supported Whisper quantizations (F16 / Q8_0) get nothing.
-    for model in ["tiny.en", "base.en-q8_0", "large-v3-turbo"] {
-        let status = status("whisper", model);
+        assert_eq!(status.current.format, "ggml", "{model}");
         assert!(!status.has_anything(), "{model}");
     }
 }
 
 #[test]
-fn whisper_deprecated_ftype_in_ggml_header_is_detected() {
+fn whisper_unsupported_ftype_in_ggml_header_is_detected() {
     let dir = tempfile::tempdir().unwrap();
-    // Write a custom filename without -q4_0 suffix, but GGML header ftype = 2 (Q4_0).
+    // Write a custom filename with unsupported GGML header ftype = 6 (legacy Q4_2).
     let bin = dir.path().join("ggml-custom.bin");
     let mut header = Vec::new();
     header.extend_from_slice(b"lmgg");
-    // 10 i32 dims/vocab + ftype=2 at offset 44 (or last i32). Let's write full 12*4 = 48 bytes.
     for _ in 0..10 {
         header.extend_from_slice(&1i32.to_le_bytes());
     }
-    header.extend_from_slice(&2i32.to_le_bytes()); // ftype = 2 (Q4_0 -> deprecated)
+    header.extend_from_slice(&6i32.to_le_bytes()); // ftype = 6 (unsupported)
     std::fs::write(&bin, &header).unwrap();
 
     let status = status_with(
@@ -1275,26 +1266,28 @@ fn whisper_deprecated_ftype_in_ggml_header_is_detected() {
     assert!(!status.offers.is_empty());
     assert!(status.removal_notice.is_some());
 
-    // ftype = 7 (Q8_0) in a clean models_dir is supported.
-    let ok_dir = tempfile::tempdir().unwrap();
-    let ok_bin = ok_dir.path().join("ggml-custom-ok.bin");
-    let mut ok_header = Vec::new();
-    ok_header.extend_from_slice(b"lmgg");
-    for _ in 0..10 {
-        ok_header.extend_from_slice(&1i32.to_le_bytes());
+    // Supported extra quants (Q4_0=2, Q5_0=8, Q8_0=7, BF16=24) are accepted natively.
+    for ftype in [2i32, 7, 8, 24] {
+        let ok_dir = tempfile::tempdir().unwrap();
+        let ok_bin = ok_dir.path().join("ggml-custom-ok.bin");
+        let mut ok_header = Vec::new();
+        ok_header.extend_from_slice(b"lmgg");
+        for _ in 0..10 {
+            ok_header.extend_from_slice(&1i32.to_le_bytes());
+        }
+        ok_header.extend_from_slice(&ftype.to_le_bytes());
+        std::fs::write(&ok_bin, &ok_header).unwrap();
+        let ok_status = status_with(
+            "whisper",
+            &ok_bin.display().to_string(),
+            false,
+            ALL,
+            ok_dir.path(),
+            &UpgradeState::default(),
+        );
+        assert_eq!(ok_status.current.format, "ggml", "ftype={ftype}");
+        assert!(!ok_status.has_anything(), "ftype={ftype}");
     }
-    ok_header.extend_from_slice(&7i32.to_le_bytes());
-    std::fs::write(&ok_bin, &ok_header).unwrap();
-    let ok_status = status_with(
-        "whisper",
-        &ok_bin.display().to_string(),
-        false,
-        ALL,
-        ok_dir.path(),
-        &UpgradeState::default(),
-    );
-    assert_eq!(ok_status.current.format, "ggml");
-    assert!(!ok_status.has_anything());
 }
 
 #[test]
@@ -1311,7 +1304,16 @@ fn scan_models_dir_finds_onnx_utility_and_deprecated_ggml_artifacts() {
         b"old",
     )
     .unwrap();
-    std::fs::write(dir.path().join("ggml-base.en-q4_0.bin"), b"lmgg").unwrap();
+    // Write a genuinely unsupported ggml ftype=6 file on disk.
+    let mut unsupported = b"lmgg".to_vec();
+    unsupported.extend_from_slice(&[0u8; 40]);
+    unsupported.extend_from_slice(&6i32.to_le_bytes());
+    std::fs::write(dir.path().join("ggml-base.en-legacy.bin"), &unsupported).unwrap();
+    // Supported Q4_0 Whisper .bin is NOT flagged as legacy!
+    let mut q4_0 = b"lmgg".to_vec();
+    q4_0.extend_from_slice(&[0u8; 40]);
+    q4_0.extend_from_slice(&2i32.to_le_bytes());
+    std::fs::write(dir.path().join("ggml-base.en-q4_0.bin"), &q4_0).unwrap();
     fake_gguf(dir.path(), "parakeet-ultra-Q8_0.gguf");
 
     let artifacts = scan_models_dir_legacy(dir.path());
@@ -1323,7 +1325,8 @@ fn scan_models_dir_finds_onnx_utility_and_deprecated_ggml_artifacts() {
         names.contains(&"xlm-roberta-punctuation-fullstop-truecase.gguf"),
         "{names:?}"
     );
-    assert!(names.contains(&"ggml-base.en-q4_0.bin"), "{names:?}");
+    assert!(names.contains(&"ggml-base.en-legacy.bin"), "{names:?}");
+    assert!(!names.contains(&"ggml-base.en-q4_0.bin"), "{names:?}");
     assert!(!names.contains(&"parakeet-ultra-Q8_0.gguf"), "{names:?}");
 }
 
@@ -1377,9 +1380,12 @@ model = "base-ja"
 fn cloud_mode_local_migration_still_enforces_first_success_before_cleanup() {
     let dir = tempfile::tempdir().unwrap();
     let paths = paths(dir.path());
+    let mut unsupported_old = b"lmgg".to_vec();
+    unsupported_old.extend_from_slice(&[0u8; 40]);
+    unsupported_old.extend_from_slice(&6i32.to_le_bytes()); // ftype = 6 (unsupported)
     std::fs::write(
         paths.models_dir.join("ggml-base.en-q5_0.bin"),
-        b"lmgg\x00\x01",
+        &unsupported_old,
     )
     .unwrap();
     std::fs::write(
@@ -1449,11 +1455,11 @@ fn standard_whisper_filename_with_deprecated_ftype_reports_nonzero_download_and_
     )
     .unwrap();
 
-    // Put a valid-looking header but deprecated ftype = 8 (Q5_0) in ggml-base.en.bin.
+    // Put a valid-looking header with unsupported ftype = 6 (legacy Q4_2) in ggml-base.en.bin.
     let old_bin = paths.models_dir.join("ggml-base.en.bin");
     let mut old_bytes = b"lmgg".to_vec();
     old_bytes.extend_from_slice(&[0u8; 40]);
-    old_bytes.extend_from_slice(&8i32.to_le_bytes());
+    old_bytes.extend_from_slice(&6i32.to_le_bytes());
     std::fs::write(&old_bin, &old_bytes).unwrap();
 
     let status = status_for_config_in(&cfg, &paths.models_dir, &UpgradeState::default(), || {
@@ -1552,6 +1558,14 @@ fn standard_whisper_filename_with_deprecated_ftype_reports_nonzero_download_and_
 fn accept_for_profile_finds_offer_in_full_status() {
     let dir = tempfile::tempdir().unwrap();
     let paths = paths(dir.path());
+    let mut unsupported_profile = b"lmgg".to_vec();
+    unsupported_profile.extend_from_slice(&[0u8; 40]);
+    unsupported_profile.extend_from_slice(&6i32.to_le_bytes());
+    std::fs::write(
+        paths.models_dir.join("ggml-base.en-q5_0.bin"),
+        &unsupported_profile,
+    )
+    .unwrap();
     std::fs::write(
         &paths.config,
         "engine = \"whisper\"\n\n[whisper]\nmodel = \"base.en\"\n\n[profiles.work]\nengine = \"whisper\"\nmodel = \"base.en-q5_0\"\n",
