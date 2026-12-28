@@ -6,19 +6,21 @@ All notable changes to Voxtype are documented in this file.
 
 ### Architecture and packaging
 
-- Ship one unified Linux binary per architecture (`voxtype-2.0.0-linux-x86_64`, `voxtype-2.0.0-linux-aarch64`) backed by `voxasr`.
+- Ship one unified Linux binary per architecture (`voxtype-2.0.0-linux-x86_64`, `voxtype-2.0.0-linux-aarch64`) backed by `voxasr`, plus single-binary AppImage packages for Fedora Silverblue, Bazzite, and other atomic Linux desktops (`#178`).
 - Ship per-architecture `.deb` (`voxtype_2.0.0-1_amd64.deb`, `voxtype_2.0.0-1_arm64.deb`) and `.rpm` (`voxtype-2.0.0-1.x86_64.rpm`, `voxtype-2.0.0-1.aarch64.rpm`) packages installing directly to `/usr/bin/voxtype`.
 - Drop the 1.x multi-variant binary matrix (`baseline`, `avx2`, `avx512`, `vulkan`, `onnx-avx2`, `onnx-avx512`, `onnx-cuda-12`, `onnx-cuda-13`, `onnx-migraphx`), the CPUID wrapper script, ONNX Runtime companion libraries, and the separate `voxtype-gguf-worker` helper process.
 - Auto-detect hardware acceleration at startup: runtime-dispatched CPU SIMD (AVX-512, AVX2, ARM64 NEON / `FEAT_DotProd` / `FEAT_I8MM`), `dlopen` Vulkan GPU across AMD, NVIDIA, and Intel on both `x86_64` and `aarch64`, and Hexagon NPU detection on Snapdragon X.
 - Detect and guide cleanup of leftover 1.x multi-binary/shim/systemd overrides (`voxtype doctor`, `voxtype setup migrate --cleanup-binaries`) without touching companion binaries (`voxtype-osd*`, `voxtype-audio-bridge`, `voxtype-meetings-gtk4`).
-- Detect retired 1.x ONNX/OpenVINO models and deprecated Whisper quantizations (`Q4_0`/`Q4_1`/`Q5_0`/`Q5_1`/`Q6_K`) across top-level config, `[dictation] local_engine`, `[profiles.*]`, and `models_dir`, offering deterministic GGUF migration (`voxtype setup migrate`) without auto-deleting existing model files on disk.
+- Detect retired 1.x ONNX/OpenVINO models and unsupported exotic ggml weight types across top-level config, `[dictation] local_engine`, `[profiles.*]`, and `models_dir`, offering deterministic GGUF migration (`voxtype setup migrate`) without auto-deleting existing model files on disk.
 
 ### Native GGUF engines and audio pipeline (`voxasr`)
 
 - Add NVIDIA Canary-1B-v2 (25 European languages with speech translation), Qwen3-ASR, Voxtral Mini, and Kyutai STT.
 - Port Paraformer, Moonshine, Omnilingual, and Dolphin to native in-process GGUF via `voxasr`, alongside Whisper, Parakeet (TDT, Ultra, Nemotron streaming), Cohere v1/v2, SenseVoice, and GigaAM v3/v4.
-- Add native `Q5_K` support across CPU and Vulkan, 12-row AVX-512 / 4-row AVX2 K-quant GEMM with vectorized activation quantization, and 3.5x faster Cohere v2 CPU decoding.
-- Run Sortformer + ECAPA speaker diarization, GTCRN speech denoising, XLM-R punctuation restoration, and Silero VAD natively in-process.
+- Restore native support for all standard 1.x Whisper ggml quantizations (`BF16`, `Q4_0`, `Q4_1`, `Q5_0`, `Q5_1`, `Q2_K`, `Q3_K`, `Q4_K`, `Q5_K`, `Q6_K`, `Q8_0`, `F16`, `F32`) and quantized model aliases (e.g. `base.en-q5_0`, `large-v3-turbo-q4_0`).
+- Add read-only `mmap` CPU panel caching (`VXPC0001`) for ~2 ms cold CPU model loads in `--oneshot` mode, native `Q5_K` across CPU and Vulkan, 12-row AVX-512 / 4-row AVX2 K-quant GEMM with vectorized activation quantization, and 3.5x faster Cohere v2 CPU decoding.
+- Wire NVIDIA Nemotron-3-Diarization (8 speakers, 10 ms offline + streaming, CPU + Vulkan) into meeting mode alongside Sortformer (`[meeting.diarization] remote = "nemotron3"`), scaling slot overflow notices and `CrowdPolicy` thresholds to the model's speaker capacity.
+- Run Sortformer / Nemotron-3 + ECAPA speaker diarization, GTCRN speech denoising, XLM-R punctuation restoration, and Silero VAD natively in-process.
 - Include `voxasr-quantize` support from `voxasr`.
 
 ### Voxtype Cloud
@@ -29,9 +31,11 @@ All notable changes to Voxtype are documented in this file.
 
 ### Dictation, output, and UX
 
-- Add zero-daemon one-shot dictation via `voxtype --oneshot record start|stop|toggle|cancel` / `voxtype --oneshot status` (and `voxtype dictate`) with 0 MB idle RAM, crash-safe `flock()` locking (`dictate.lock`), FIFO spoken-order delivery (`dictate.turn`), concurrent mic capture and model loading, and real Voxtype VAD silence filtering.
+- Add zero-daemon one-shot dictation via `voxtype --oneshot record start|stop|toggle|cancel` / `voxtype --oneshot status` (and `voxtype dictate`) with 0 MB idle RAM, crash-safe `flock()` locking (`dictate.lock`), FIFO spoken-order delivery (`dictate.turn`), concurrent mic capture and model loading, and an adaptive quiet-mic speech gate (`-68 dBFS`..`-50 dBFS` 10th-percentile floor) with 90th-percentile trailing-silence trimming to prevent ending hallucinations.
 - Make `voxtype transcribe` pipeable from stdin (`-`) with WAV auto-detection, `--raw` for 16 kHz mono s16le PCM, overlapped model loading, `--plain`, and `--output`.
-- Port ELECTRA int8 disfluency cleanup (`cleanup.bin`) natively into pure Rust, auto-detected alongside LARD under `text.lard_disfluency` / `text.lard_model_path`.
+- Port ELECTRA int8 disfluency cleanup (`cleanup.bin`) natively into pure Rust with `u8 × i8` VNNI/AVX2 GEMM (~3.3 ms for 15 words), supporting both `DCL1` (English-only) and multilingual `DCL2` (14 languages, CJK spacing preservation, multi-script terminators) auto-detected alongside LARD under `text.lard_disfluency` / `text.lard_model_path`.
+- Add auto-English detection (`is_english_text` + ASR detected language) so `language = "auto"` safely applies English ITN and `DCL1` cleanup on English utterances without corrupting other languages.
+- Strengthen `[vocabulary]` matching with doubled-letter squashing, confusion-weighted phonetic edit distance, and 1–3 word span matching.
 - Add Configuration Advisor (`voxtype advise`, `review`, `apply`, `dismiss`, `undo`, `benchmark`) and surface Health recommendations in `voxtype configure` and graphical settings.
 - Add language-first hardware-matched model recommendations (`voxtype info recommend --language <lang>`, `voxtype setup first-run --language <lang>`).
 - Add Guided Voice Calibration (`voxtype setup calibrate`) to benchmark installed local models on your own microphone and voice.
