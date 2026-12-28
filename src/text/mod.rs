@@ -30,7 +30,7 @@ use vocabulary::Vocabulary;
 #[derive(Debug)]
 pub enum DisfluencyModel {
     Lard(disfluency::DisfluencyTagger),
-    Electra(electra_cleanup::ElectraCleaner),
+    Electra(Box<electra_cleanup::ElectraCleaner>),
 }
 
 /// Errors returned while sniffing, validating, or loading a disfluency model.
@@ -77,9 +77,9 @@ impl DisfluencyModel {
     /// Load either a `VXDFL001` LARD model or a `DCL1` ELECTRA cleanup model.
     pub fn from_file(path: &Path) -> Result<Self, DisfluencyLoadError> {
         match sniff_disfluency_format(path)? {
-            DisfluencyFormat::Electra => Ok(Self::Electra(
+            DisfluencyFormat::Electra => Ok(Self::Electra(Box::new(
                 electra_cleanup::ElectraCleaner::from_file(path)?,
-            )),
+            ))),
             DisfluencyFormat::Lard => {
                 let bytes = std::fs::read(path)?;
                 Ok(Self::Lard(disfluency::DisfluencyTagger::from_bytes(

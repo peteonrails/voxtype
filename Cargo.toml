@@ -3,7 +3,7 @@ members = ["xtask"]
 
 [package]
 name = "voxtype"
-version = "2.0.0-rc.3"
+version = "2.0.0-rc.4"
 edition = "2021"
 authors = ["Peter Jackson", "Jean-Paul van Tillo", "Máté Rémiás", "Rob Zolkos", "Dan Heuckeroth", "Igor Warzocha", "Julian Kaiser", "Kevin Miller", "konnsim", "reisset", "Zubair", "Loki Coyote", "Umesh", "Barrett Ruth", "André Silva", "Chmouel Boudjnah", "Christopher Albert", "Phuoc Thinh Vu", "Alexander Bosu-Kellett", "ayoahha", "Toizi", "kakapt", "Rinor Maloku", "Sami Jawhar", "jan Lemata", "Kai Stark", "graysky", "deaiafdeling"]
 description = "Push-to-talk voice-to-text for Wayland"
@@ -97,7 +97,7 @@ sha2 = "0.10"
 rodio = { version = "0.19", default-features = false, features = ["wav"] }
 
 # Native speech-to-text, diarization, and embeddings engine (CPU + Vulkan + Metal/Hexagon)
-voxasr = { git = "https://github.com/peteonrails/voxasr", rev = "631fc83162f9484fc81265da4a6dff8dc70ebfde" }
+voxasr = { git = "https://github.com/peteonrails/voxasr", rev = "c72b31ce1b348c09577a6049f7c59f92b8926c70" }
 
 # Inverse text normalization: spoken-form numbers/dates/currency to written
 # form ("twenty five dollars" -> "$25"). Pure Rust port of NeMo text

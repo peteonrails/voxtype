@@ -6,7 +6,7 @@
 # Base image arm64v8/ubuntu:22.04 caps glibc at 2.35.
 FROM arm64v8/ubuntu:22.04
 
-ARG VERSION=2.0.0-rc.3
+ARG VERSION=2.0.0-rc.4
 ARG DEBIAN_FRONTEND=noninteractive
 ENV VERSION=${VERSION}
 

@@ -1057,6 +1057,7 @@ impl SharedMutBuf {
     /// SAFETY: Caller must guarantee `range.end <= self.len` and no other
     /// thread concurrently reads or writes any index in `range`.
     #[inline]
+    #[allow(clippy::mut_from_ref)]
     unsafe fn slice_mut(&self, range: Range<usize>) -> &mut [f32] {
         debug_assert!(range.end <= self.len);
         std::slice::from_raw_parts_mut(self.ptr.add(range.start), range.end - range.start)
@@ -1071,6 +1072,7 @@ fn split_range(total: usize, parts: usize, idx: usize) -> Range<usize> {
     start..start + len
 }
 
+#[allow(clippy::too_many_arguments)]
 fn attention_range(
     items: Range<usize>,
     q: &[f32],
@@ -1117,6 +1119,7 @@ fn attention_range(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn attention_range_shared(
     items: Range<usize>,
     q: &[f32],

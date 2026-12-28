@@ -17,6 +17,7 @@ All notable changes to Voxtype are documented in this file.
 
 - Add NVIDIA Canary-1B-v2 (25 European languages with speech translation), Qwen3-ASR, Voxtral Mini, and Kyutai STT.
 - Port Paraformer, Moonshine, Omnilingual, and Dolphin to native in-process GGUF via `voxasr`, alongside Whisper, Parakeet (TDT, Ultra, Nemotron streaming), Cohere v1/v2, SenseVoice, and GigaAM v3/v4.
+- Add native `Q5_K` support across CPU and Vulkan, 12-row AVX-512 / 4-row AVX2 K-quant GEMM with vectorized activation quantization, and 3.5x faster Cohere v2 CPU decoding.
 - Run Sortformer + ECAPA speaker diarization, GTCRN speech denoising, XLM-R punctuation restoration, and Silero VAD natively in-process.
 - Include `voxasr-quantize` support from `voxasr`.
 
@@ -28,6 +29,9 @@ All notable changes to Voxtype are documented in this file.
 
 ### Dictation, output, and UX
 
+- Add zero-daemon one-shot dictation via `voxtype --oneshot record start|stop|toggle|cancel` / `voxtype --oneshot status` (and `voxtype dictate`) with 0 MB idle RAM, crash-safe `flock()` locking (`dictate.lock`), FIFO spoken-order delivery (`dictate.turn`), concurrent mic capture and model loading, and real Voxtype VAD silence filtering.
+- Make `voxtype transcribe` pipeable from stdin (`-`) with WAV auto-detection, `--raw` for 16 kHz mono s16le PCM, overlapped model loading, `--plain`, and `--output`.
+- Port ELECTRA int8 disfluency cleanup (`cleanup.bin`) natively into pure Rust, auto-detected alongside LARD under `text.lard_disfluency` / `text.lard_model_path`.
 - Add Configuration Advisor (`voxtype advise`, `review`, `apply`, `dismiss`, `undo`, `benchmark`) and surface Health recommendations in `voxtype configure` and graphical settings.
 - Add language-first hardware-matched model recommendations (`voxtype info recommend --language <lang>`, `voxtype setup first-run --language <lang>`).
 - Add Guided Voice Calibration (`voxtype setup calibrate`) to benchmark installed local models on your own microphone and voice.
