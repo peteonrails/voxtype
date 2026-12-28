@@ -1,22 +1,22 @@
 # Maintainer: Peter Jackson <pete@peteonrails.com>
 #
 # voxtype-bin-rc tracks the latest GitHub pre-release of voxtype (e.g.,
-# v2.0.0-rc.2). Stable users should stay on `voxtype-bin`.
+# v2.0.0-rc.3). Stable users should stay on `voxtype-bin`.
 # This package conflicts with `voxtype-bin` and `voxtype` so users do not
 # accidentally have two daemons fighting over /usr/bin/voxtype.
 #
 # Updating for a new RC tag:
 #   1. Set `pkgver` to the upstream tag with the hyphen before "rc" replaced
 #      by a dot. AUR forbids hyphens in pkgver (they delimit pkgrel), so
-#      "v2.0.0-rc.2" becomes pkgver=2.0.0.rc.2. The `_upstream_ver` line below
+#      "v2.0.0-rc.3" becomes pkgver=2.0.0.rc.3. The `_upstream_ver` line below
 #      reverses the substitution for the GitHub download URLs.
-#   2. Reset `pkgrel=1`. Per AGENTS.md, new binaries always need a fresh
-#      pkgver so AUR helpers re-download instead of trusting their cache.
-#   3. Fill in `sha256sums` from the uploaded release artifacts.
+#   2. Reset `pkgrel=1`. New binaries always need a fresh pkgver so AUR helpers
+#      re-download instead of trusting their cache.
+#   3. Fill in `sha256sums_*` from the uploaded release SHA256SUMS.txt.
 #   4. Run `makepkg --printsrcinfo > .SRCINFO`.
 
 pkgname=voxtype-bin-rc
-pkgver=2.0.0.rc.2
+pkgver=2.0.0.rc.3
 pkgrel=1
 pkgdesc="Push-to-talk voice-to-text for Linux (pre-built unified 2.0 binary, release candidate channel)"
 arch=('x86_64' 'aarch64')
@@ -27,7 +27,6 @@ depends=(
     'curl'
     'glibc'
     'libgcc'
-    'libstdc++'
 )
 optdepends=(
     'wtype: keyboard simulation for Wayland (recommended, best CJK support)'
@@ -41,7 +40,8 @@ optdepends=(
     'vulkan-icd-loader: GPU acceleration via Vulkan (auto-detected at runtime)'
     'ollama: local AI summarization for meeting mode'
     'gtk4-layer-shell: runtime for the GTK4 on-screen mic visualizer (voxtype-osd-gtk4)'
-    'quickshell: Quickshell-based on-screen display frontend (opt in via [osd] frontend = "quickshell")'
+    'gtk4: the meeting/settings window on desktops without Quickshell (voxtype-meetings-gtk4)'
+    'quickshell: Quickshell-based OSD and meeting frontend (opt in via [osd] frontend = "quickshell")'
 )
 provides=('voxtype')
 conflicts=('voxtype' 'voxtype-bin')
@@ -52,17 +52,18 @@ validpgpkeys=(
     # through v0.7.4 and cross-signed the CI primary below.
     'E79F5BAF8CD51A806AA27DBB7DA2709247D75BC6'
     # Voxtype CI release signing primary (cross-signed by E79F5BAF...).
-    # Signs every release asset from v0.7.5 on, including this RC, so it
-    # has to be listed or makepkg rejects the sources on any machine that
-    # does not already trust it. Auto-fetchable by fingerprint.
+    # Signs every release asset from v0.7.5 on, including this RC.
     '9CCF7915B750CAE8B095ED1AA3FC9F33FD209279'
 )
 
 # Reverse the rc-pkgver mangling so GitHub URLs use the real tag name.
-# pkgver=2.0.0.rc.2 -> _upstream_ver=2.0.0-rc.2 -> tag v2.0.0-rc.2.
+# pkgver=2.0.0.rc.3 -> _upstream_ver=2.0.0-rc.3 -> tag v2.0.0-rc.3.
 _upstream_ver="${pkgver/.rc/-rc}"
 _github="https://github.com/peteonrails/voxtype/releases/download/v${_upstream_ver}"
-_raw="https://raw.githubusercontent.com/peteonrails/voxtype/v${_upstream_ver}"
+
+source=(
+    "voxtype-${_upstream_ver}.tar.gz::https://github.com/peteonrails/voxtype/archive/refs/tags/v${_upstream_ver}.tar.gz"
+)
 
 source_x86_64=(
     "voxtype-${pkgname}-${pkgver}-x86_64::${_github}/voxtype-${_upstream_ver}-linux-x86_64"
@@ -94,115 +95,123 @@ source_aarch64=(
     "voxtype-${pkgname}-${pkgver}-aarch64-meetings-gtk4.asc::${_github}/voxtype-${_upstream_ver}-linux-aarch64-meetings-gtk4.asc"
 )
 
-source=(
-    # Config and support files
-    "config-${pkgname}-${pkgver}.toml::${_raw}/config/default.toml"
-    "voxtype-${pkgname}-${pkgver}.service::${_raw}/packaging/systemd/voxtype.service"
-    "voxtype-${pkgname}-${pkgver}.bash::${_raw}/packaging/completions/voxtype.bash"
-    "voxtype-${pkgname}-${pkgver}.zsh::${_raw}/packaging/completions/voxtype.zsh"
-    "voxtype-${pkgname}-${pkgver}.fish::${_raw}/packaging/completions/voxtype.fish"
-    "LICENSE-${pkgname}-${pkgver}::${_raw}/LICENSE"
-    "README-${pkgname}-${pkgver}.md::${_raw}/README.md"
-    # Desktop entries + terminal launcher + native messaging host
-    "voxtype-configure-${pkgname}-${pkgver}.desktop::${_raw}/packaging/voxtype-configure.desktop"
-    "voxtype-configure-launcher-${pkgname}-${pkgver}::${_raw}/packaging/scripts/voxtype-configure-launcher"
-    "voxtype-${pkgname}-${pkgver}.desktop::${_raw}/packaging/voxtype.desktop"
-    "voxtype-meetings-${pkgname}-${pkgver}.desktop::${_raw}/packaging/voxtype-meetings.desktop"
-    "meeting-speaker-host-${pkgname}-${pkgver}::${_raw}/packaging/scripts/meeting-speaker-host"
-    # Quickshell QML tree. voxtype-osd-quickshell probes
-    # /usr/share/voxtype/quickshell/ for shell.qml after user/runtime paths.
-    "quickshell-shell-${pkgname}-${pkgver}.qml::${_raw}/quickshell/shell.qml"
-    "quickshell-OsdSurface-${pkgname}-${pkgver}.qml::${_raw}/quickshell/OsdSurface.qml"
-    "quickshell-EnginePicker-${pkgname}-${pkgver}.qml::${_raw}/quickshell/EnginePicker.qml"
-    "quickshell-MeetingControls-${pkgname}-${pkgver}.qml::${_raw}/quickshell/MeetingControls.qml"
-    "quickshell-README-${pkgname}-${pkgver}.md::${_raw}/quickshell/README.md"
-    "quickshell-voxtype-shared-Theme-${pkgname}-${pkgver}.qml::${_raw}/quickshell/voxtype-shared/Theme.qml"
-    "quickshell-voxtype-shared-StateReader-${pkgname}-${pkgver}.qml::${_raw}/quickshell/voxtype-shared/StateReader.qml"
-    "quickshell-voxtype-shared-AudioBridge-${pkgname}-${pkgver}.qml::${_raw}/quickshell/voxtype-shared/AudioBridge.qml"
-    "quickshell-voxtype-shared-StyleLoader-${pkgname}-${pkgver}.qml::${_raw}/quickshell/voxtype-shared/StyleLoader.qml"
-    "quickshell-voxtype-shared-RecipeRenderer-${pkgname}-${pkgver}.qml::${_raw}/quickshell/voxtype-shared/RecipeRenderer.qml"
-    "quickshell-voxtype-shared-qmldir-${pkgname}-${pkgver}::${_raw}/quickshell/voxtype-shared/qmldir"
+sha256sums=(
+    '8ab7bf74c533ff2f5bf6ae68ffdd019b08f889915e4f2538e86ba2aa83a816fc'
 )
 
-# Initial sums are SKIP placeholders so makepkg --printsrcinfo runs cleanly
-# on a freshly-tagged RC where the artifacts may not be uploaded yet.
-sha256sums_x86_64=('SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP')
-sha256sums_aarch64=('SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP')
-sha256sums=('SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP'
-            'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP'
-            'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP'
-            'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP')
+sha256sums_x86_64=(
+    '4169e5e4d49e627ea7ff78cdde0b26fa68f562dc97ebd9cc9516972e32c06294'
+    'SKIP'
+    '45b4d63b60295081a3f042d2fabf7f3540e82edbaaca501041b7e7c927bd883a'
+    'SKIP'
+    '6ec3b9b4976977a994fb89c49d05330461baa5e5cc2ed37fa1754c0ffb6dfda9'
+    'SKIP'
+    '4c10bf7fddec795c451a7e06f10d8a0275f5fb8a3f24125a228999a6c7f437d9'
+    'SKIP'
+    '1925ec5ad399ba5da1693971139f5aafc7dc95dcb0e6236d9790724e4c442367'
+    'SKIP'
+    '4d973605691403efe8a909d05543acf799d4862d82d78be84cff59065b5bfd4e'
+    'SKIP'
+)
+
+sha256sums_aarch64=(
+    '9e7cab8213471a684d5ba717ca79573ed3f716ea9a5d3baf9121581ab2e5f145'
+    'SKIP'
+    '4d104ab07dde1578354657679a893021a48427b163ad5424f1be7fd50183de9f'
+    'SKIP'
+    'f3f320b201ee23e5e0987bebfdec6efe6402255d3a17a71bd7c9fc4acbfdc076'
+    'SKIP'
+    '72eaf9e7af63d1a5322d225f8b5fa5fcfd258cbcd627faaf2411324528ef9ca6'
+    'SKIP'
+    '048d7335c416423004582323ad3a95380b0a5b3a45f25f6950dfc83d356c08db'
+    'SKIP'
+    '74ec818f53aa1cd3ba230fba93f4b57e54bbd76caa3eecf6128aac5ed57d9bd4'
+    'SKIP'
+)
 
 package() {
     local src="$srcdir/voxtype-${pkgname}-${pkgver}-${CARCH}"
+    local tree="$srcdir/voxtype-${_upstream_ver}"
 
     # Install unified 2.0 binary directly to /usr/bin/voxtype
     install -Dm755 "${src}" "$pkgdir/usr/bin/voxtype"
 
-    # Companion binaries: OSD launcher + frontends + GTK4 meetings window
+    # Companion binaries: OSD launcher + frontends + GTK4 meetings/settings window
     install -Dm755 "${src}-osd" "$pkgdir/usr/lib/voxtype/voxtype-osd"
     install -Dm755 "${src}-osd-gtk4" "$pkgdir/usr/lib/voxtype/voxtype-osd-gtk4"
     install -Dm755 "${src}-osd-quickshell" "$pkgdir/usr/lib/voxtype/voxtype-osd-quickshell"
     install -Dm755 "${src}-meetings-gtk4" "$pkgdir/usr/lib/voxtype/voxtype-meetings-gtk4"
+    install -d "$pkgdir/usr/bin"
     ln -sf /usr/lib/voxtype/voxtype-osd "$pkgdir/usr/bin/voxtype-osd"
 
-    # voxtype-audio-bridge: NDJSON sidecar that streams audio levels over a
-    # UNIX socket to the Quickshell OSD. Lives in /usr/bin because the
-    # quickshell launcher exec's it directly by basename.
+    # voxtype-audio-bridge: NDJSON sidecar for Quickshell OSD
     install -Dm755 "${src}-audio-bridge" "$pkgdir/usr/bin/voxtype-audio-bridge"
 
     # Native messaging host for the meeting speaker browser extension
-    install -Dm755 "$srcdir/meeting-speaker-host-${pkgname}-${pkgver}" \
+    install -Dm755 "$tree/packaging/scripts/meeting-speaker-host" \
         "$pkgdir/usr/lib/voxtype/meeting-speaker-host"
 
-    # Desktop entries for `voxtype configure`, daemon XDG portal app-id, and meetings
-    install -Dm755 "$srcdir/voxtype-configure-launcher-${pkgname}-${pkgver}" \
+    # Quickshell QML tree (OSD and standalone meeting view)
+    install -d "$pkgdir/usr/share/voxtype"
+    cp -a "$tree/quickshell" "$pkgdir/usr/share/voxtype/"
+    find "$pkgdir/usr/share/voxtype/quickshell" -type f -exec chmod 644 {} +
+    find "$pkgdir/usr/share/voxtype/quickshell" -type d -exec chmod 755 {} +
+
+    # Omarchy Settings plugin in versioned layout: io.voxtype.settings/<version>/Panel.qml
+    bash "$tree/scripts/stage-omarchy-plugin.sh" \
+        "$tree/omarchy-plugin" \
+        "$pkgdir/usr/share/voxtype/omarchy-plugin"
+    local _plugin="$pkgdir/usr/share/voxtype/omarchy-plugin/io.voxtype.settings"
+    if [[ ! -f $_plugin/$_upstream_ver/Panel.qml ]] ||
+        ! grep -q "\"version\"[[:space:]]*:[[:space:]]*\"$_upstream_ver\"" "$_plugin/manifest.json"; then
+        printf '==> ERROR: voxtype-bin-rc: Omarchy plugin manifest does not match version %s\n' \
+            "$_upstream_ver" >&2
+        return 1
+    fi
+
+    # OSD style packages, recipes, and browser extension
+    install -d "$pkgdir/usr/share/voxtype/osd" \
+        "$pkgdir/usr/share/voxtype/osd-recipes" \
+        "$pkgdir/usr/share/voxtype/browser-extension"
+    cp -a "$tree/examples/osd-packages/." "$pkgdir/usr/share/voxtype/osd/"
+    find "$pkgdir/usr/share/voxtype/osd" -type f -exec chmod 644 {} +
+    find "$pkgdir/usr/share/voxtype/osd" -type d -exec chmod 755 {} +
+    cp -a "$tree/examples/osd-recipes/." "$pkgdir/usr/share/voxtype/osd-recipes/"
+    find "$pkgdir/usr/share/voxtype/osd-recipes" -type f -exec chmod 644 {} +
+    find "$pkgdir/usr/share/voxtype/osd-recipes" -type d -exec chmod 755 {} +
+    cp -a "$tree/browser-extension/extension/." "$pkgdir/usr/share/voxtype/browser-extension/"
+    find "$pkgdir/usr/share/voxtype/browser-extension" -type f -exec chmod 644 {} +
+    find "$pkgdir/usr/share/voxtype/browser-extension" -type d -exec chmod 755 {} +
+
+    # Desktop entries, terminal launcher, and icons
+    install -Dm755 "$tree/packaging/scripts/voxtype-configure-launcher" \
         "$pkgdir/usr/bin/voxtype-configure-launcher"
-    install -Dm644 "$srcdir/voxtype-configure-${pkgname}-${pkgver}.desktop" \
+    install -Dm644 "$tree/packaging/voxtype-configure.desktop" \
         "$pkgdir/usr/share/applications/voxtype-configure.desktop"
-    install -Dm644 "$srcdir/voxtype-${pkgname}-${pkgver}.desktop" \
+    install -Dm644 "$tree/packaging/voxtype.desktop" \
         "$pkgdir/usr/share/applications/voxtype.desktop"
-    install -Dm644 "$srcdir/voxtype-meetings-${pkgname}-${pkgver}.desktop" \
+    install -Dm644 "$tree/packaging/voxtype-meetings.desktop" \
         "$pkgdir/usr/share/applications/voxtype-meetings.desktop"
+    install -Dm644 "$tree/assets/icon.svg" \
+        "$pkgdir/usr/share/icons/hicolor/scalable/apps/voxtype.svg"
+    install -Dm644 "$tree/assets/icon.png" \
+        "$pkgdir/usr/share/icons/hicolor/128x128/apps/voxtype.png"
 
-    # Install default configuration
-    install -Dm644 "$srcdir/config-${pkgname}-${pkgver}.toml" "$pkgdir/etc/voxtype/config.toml"
+    # Default configuration and systemd user service
+    install -Dm644 "$tree/config/default.toml" "$pkgdir/etc/voxtype/config.toml"
+    install -Dm644 "$tree/packaging/systemd/voxtype.service" \
+        "$pkgdir/usr/lib/systemd/user/voxtype.service"
 
-    # Install systemd user service
-    install -Dm644 "$srcdir/voxtype-${pkgname}-${pkgver}.service" "$pkgdir/usr/lib/systemd/user/voxtype.service"
+    # Documentation and license
+    install -Dm644 "$tree/README.md" "$pkgdir/usr/share/doc/$pkgname/README.md"
+    install -Dm644 "$tree/THIRD_PARTY.md" "$pkgdir/usr/share/doc/$pkgname/THIRD_PARTY.md"
+    install -Dm644 "$tree/LICENSE" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
 
-    # Install documentation
-    install -Dm644 "$srcdir/README-${pkgname}-${pkgver}.md" "$pkgdir/usr/share/doc/$pkgname/README.md"
-
-    # Install license
-    install -Dm644 "$srcdir/LICENSE-${pkgname}-${pkgver}" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
-
-    # Install shell completions
-    install -Dm644 "$srcdir/voxtype-${pkgname}-${pkgver}.bash" "$pkgdir/usr/share/bash-completion/completions/voxtype"
-    install -Dm644 "$srcdir/voxtype-${pkgname}-${pkgver}.zsh" "$pkgdir/usr/share/zsh/site-functions/_voxtype"
-    install -Dm644 "$srcdir/voxtype-${pkgname}-${pkgver}.fish" "$pkgdir/usr/share/fish/vendor_completions.d/voxtype.fish"
-
-    # Install the Quickshell QML tree into /usr/share/voxtype/quickshell/.
-    install -Dm644 "$srcdir/quickshell-shell-${pkgname}-${pkgver}.qml" \
-        "$pkgdir/usr/share/voxtype/quickshell/shell.qml"
-    install -Dm644 "$srcdir/quickshell-OsdSurface-${pkgname}-${pkgver}.qml" \
-        "$pkgdir/usr/share/voxtype/quickshell/OsdSurface.qml"
-    install -Dm644 "$srcdir/quickshell-EnginePicker-${pkgname}-${pkgver}.qml" \
-        "$pkgdir/usr/share/voxtype/quickshell/EnginePicker.qml"
-    install -Dm644 "$srcdir/quickshell-MeetingControls-${pkgname}-${pkgver}.qml" \
-        "$pkgdir/usr/share/voxtype/quickshell/MeetingControls.qml"
-    install -Dm644 "$srcdir/quickshell-README-${pkgname}-${pkgver}.md" \
-        "$pkgdir/usr/share/voxtype/quickshell/README.md"
-    install -Dm644 "$srcdir/quickshell-voxtype-shared-Theme-${pkgname}-${pkgver}.qml" \
-        "$pkgdir/usr/share/voxtype/quickshell/voxtype-shared/Theme.qml"
-    install -Dm644 "$srcdir/quickshell-voxtype-shared-StateReader-${pkgname}-${pkgver}.qml" \
-        "$pkgdir/usr/share/voxtype/quickshell/voxtype-shared/StateReader.qml"
-    install -Dm644 "$srcdir/quickshell-voxtype-shared-AudioBridge-${pkgname}-${pkgver}.qml" \
-        "$pkgdir/usr/share/voxtype/quickshell/voxtype-shared/AudioBridge.qml"
-    install -Dm644 "$srcdir/quickshell-voxtype-shared-StyleLoader-${pkgname}-${pkgver}.qml" \
-        "$pkgdir/usr/share/voxtype/quickshell/voxtype-shared/StyleLoader.qml"
-    install -Dm644 "$srcdir/quickshell-voxtype-shared-RecipeRenderer-${pkgname}-${pkgver}.qml" \
-        "$pkgdir/usr/share/voxtype/quickshell/voxtype-shared/RecipeRenderer.qml"
-    install -Dm644 "$srcdir/quickshell-voxtype-shared-qmldir-${pkgname}-${pkgver}" \
-        "$pkgdir/usr/share/voxtype/quickshell/voxtype-shared/qmldir"
+    # Shell completions
+    install -Dm644 "$tree/packaging/completions/voxtype.bash" \
+        "$pkgdir/usr/share/bash-completion/completions/voxtype"
+    install -Dm644 "$tree/packaging/completions/voxtype.zsh" \
+        "$pkgdir/usr/share/zsh/site-functions/_voxtype"
+    install -Dm644 "$tree/packaging/completions/voxtype.fish" \
+        "$pkgdir/usr/share/fish/vendor_completions.d/voxtype.fish"
 }
