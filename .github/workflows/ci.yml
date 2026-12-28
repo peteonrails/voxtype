@@ -229,12 +229,46 @@ jobs:
       - name: Detector cases
         run: python3 tests/run_unit.py --chromium google-chrome
 
+  # Lean proofs of the invariants in formal/ (see formal/README.md). Runs on
+  # every push, not behind a path filter: ci-success needs it, and a skipped
+  # job would read as a failure there. A cached run takes well under a minute.
+  lean:
+    name: lean
+    runs-on: ubuntu-latest
+    env:
+      ELAN_VERSION: v4.5.0
+      ELAN_SHA256: 797beeb1244d07a6887942f85b32b5c03339c5a69adbb24ffa6ca747eb6bd5e4
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Cache the Lean toolchain
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/.elan
+          key: elan-${{ env.ELAN_VERSION }}-${{ hashFiles('formal/lean-toolchain') }}
+
+      - name: Install elan (pinned)
+        run: |
+          if [ ! -x "$HOME/.elan/bin/elan" ]; then
+            tmp=$(mktemp -d)
+            curl -fsSL -o "$tmp/elan.tar.gz" \
+              "https://github.com/leanprover/elan/releases/download/${ELAN_VERSION}/elan-x86_64-unknown-linux-gnu.tar.gz"
+            echo "${ELAN_SHA256}  $tmp/elan.tar.gz" | sha256sum -c -
+            tar -xzf "$tmp/elan.tar.gz" -C "$tmp"
+            "$tmp/elan-init" -y --default-toolchain none
+          fi
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+
+      - name: Build proofs and check axioms
+        working-directory: formal
+        run: ./scripts/check-axioms.sh
+
   # Aggregator job — branch protection only needs to require `ci-success`.
   # Adding/removing parallel checks above just updates the `needs:` list;
   # the protection rule never needs to be touched.
   ci-success:
     name: ci-success
-    needs: [fmt, clippy, clippy-features, test, macos-check, uinput]
+    needs: [fmt, clippy, clippy-features, test, macos-check, uinput, lean]
     if: always()
     runs-on: ubuntu-latest
     steps:
@@ -247,14 +281,17 @@ jobs:
           test='${{ needs.test.result }}'
           macos='${{ needs.macos-check.result }}'
           uinput='${{ needs.uinput.result }}'
+          lean='${{ needs.lean.result }}'
           echo "fmt:             $fmt"
           echo "clippy:          $clippy"
           echo "clippy-features: $clippy_features"
           echo "test:            $test"
           echo "macos-check:     $macos"
           echo "uinput:          $uinput"
+          echo "lean:            $lean"
           if [[ "$fmt" != success || "$clippy" != success || "$clippy_features" != success \
-                || "$test" != success || "$macos" != success || "$uinput" != success ]]; then
+                || "$test" != success || "$macos" != success || "$uinput" != success \
+                || "$lean" != success ]]; then
             echo "::error::One or more required jobs failed"
             exit 1
           fi

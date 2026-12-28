@@ -1,0 +1,44 @@
+# Which Rust functions each Lean model mirrors. A change to a function listed
+# here must keep its model and proofs in step, in the same PR. Phase 2 adds a
+# drift check that enforces this; until then it is the reviewer's checklist.
+
+[[target]]
+rust = "src/eager.rs::frame_energies"
+lean = ["Formal.Eager.frameStarts", "Formal.Eager.frameEnergy"]
+
+[[target]]
+rust = "src/eager.rs::quietest_cut"
+lean = ["Formal.Eager.quietestCut", "Formal.Eager.pickWindow"]
+
+[[target]]
+rust = "src/eager.rs::chunk_boundaries"
+lean = ["Formal.Eager.chunkBoundaries"]
+
+[[target]]
+rust = "src/eager.rs::EagerConfig::chunk_samples"
+lean = ["Formal.Eager.Cfg.ofSamples"]
+
+[[target]]
+rust = "src/eager.rs::EagerConfig::search_samples"
+lean = ["Formal.Eager.Cfg.ofSamples"]
+
+[[target]]
+rust = "src/eager.rs::chunk_range"
+lean = ["Formal.Eager.chunkRange"]
+
+[[target]]
+rust = "src/eager.rs::tail_start"
+lean = ["Formal.Eager.tailStart"]
+
+[[target]]
+# The sort only. Trimming, smoothing and joining are abstracted as `finish`.
+rust = "src/eager.rs::combine_chunk_results"
+lean = ["Formal.Eager.combineWith"]
+
+[[target]]
+rust = "src/transcribe/sliding_window.rs::typed_len_from"
+lean = ["Formal.Revision.typedLenFrom"]
+
+[[target]]
+rust = "src/transcribe/sliding_window.rs::format_typed"
+lean = ["Formal.Revision.formatTyped"]

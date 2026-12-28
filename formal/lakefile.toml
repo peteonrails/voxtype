@@ -1,0 +1,12 @@
+name = "formal"
+version = "0.1.0"
+defaultTargets = ["Formal"]
+
+[[lean_lib]]
+name = "Formal"
+
+# Conformance oracle (phase 2): reads JSON requests on stdin, answers from the
+# models. The root module is added with the oracle itself.
+[[lean_exe]]
+name = "voxtype-lean-oracle"
+root = "Formal.Oracle.Main"

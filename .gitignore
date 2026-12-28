@@ -66,3 +66,6 @@ __pycache__/
 
 # CodeGraph index + machine-local runtime state (daemon.pid, sockets)
 .codegraph/
+
+# Lean build output
+formal/.lake/
