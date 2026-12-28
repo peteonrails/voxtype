@@ -75,6 +75,25 @@
     <main class="news-content">
         <div class="container">
 
+            <article class="news-article" id="v145">
+                <div class="article-meta">
+                    <time datetime="2026-12-27">December 27, 2026</time>
+                    <span class="article-tag">Release</span>
+                </div>
+                <h2>v1.4.5: Preserve Systemd Runtime Directory for GPU Crash Quarantine</h2>
+                <div class="article-body">
+                    <p>Voxtype 1.4.5 fixes a systemd unit bug where GPU crash quarantine could never trigger under systemd because the runtime directory was wiped before every automatic restart.</p>
+                    <p>Linux x86_64 and aarch64 binaries, DEB/RPM packages, macOS universal DMG, and GPG-signed checksums are attached on <a href="https://github.com/peteonrails/voxtype/releases/tag/v1.4.5">GitHub Releases</a>.</p>
+
+                    <h3>Bug fix</h3>
+                    <ul>
+                        <li><strong>GPU crash quarantine under systemd (#1294):</strong> Added <code>RuntimeDirectoryPreserve=restart</code> to both the packaged <code>voxtype.service</code> unit and <code>voxtype setup systemd</code>. Previously, systemd removed <code>$XDG_RUNTIME_DIR/voxtype</code> (including <code>gpu-inflight</code>) before each restart, so the restarted daemon saw no crash breadcrumb and kept retrying the failing GPU driver instead of falling back to CPU.</li>
+                    </ul>
+
+                    <p>Thanks to @tyanochkuby (#1294) for the clear diagnosis and verification.</p>
+                </div>
+            </article>
+
             <article class="news-article" id="v144">
                 <div class="article-meta">
                     <time datetime="2026-12-27">December 27, 2026</time>
