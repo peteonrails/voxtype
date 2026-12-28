@@ -31,6 +31,10 @@ pub enum HotkeyEvent {
     /// `paste_last_key` yet, so this is never sent on macOS; it exists so the
     /// daemon's match on the Linux variant compiles here too.
     PasteLast,
+    /// The hotkey was released before `min_hold_ms` elapsed. The rdev backend
+    /// does not enforce `min_hold_ms` yet, so this is never sent on macOS; it
+    /// exists so the daemon's match on the Linux variant compiles here too.
+    TooShort,
 }
 
 /// Hotkey listener trait for macOS
