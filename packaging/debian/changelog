@@ -1,3 +1,11 @@
+voxtype (1.4.5-1) unstable; urgency=medium
+
+  * Set RuntimeDirectoryPreserve=restart in the packaged and generated
+    systemd user units so systemd does not delete gpu-inflight before
+    GPU crash quarantine can record a strike on restart (#1294).
+
+ -- Peter Jackson <pete@peteonrails.com>  Sun, 27 Dec 2026 18:10:00 -0500
+
 voxtype (1.4.4-1) unstable; urgency=medium
 
   * Add automatic language detection (language = "auto") for Cohere
