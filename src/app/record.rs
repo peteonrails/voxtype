@@ -21,6 +21,29 @@ pub(crate) fn send_record_command(
 ) -> anyhow::Result<()> {
     use voxtype::OutputModeOverride;
 
+    if let RecordAction::Start {
+        stdout,
+        ref exec,
+        foreground,
+        no_vad,
+        ..
+    }
+    | RecordAction::Toggle {
+        stdout,
+        ref exec,
+        foreground,
+        no_vad,
+        ..
+    } = action
+    {
+        if stdout || !exec.is_empty() || foreground || no_vad {
+            anyhow::bail!(
+                "--stdout, --exec, --foreground, and --no-vad require --oneshot (zero-daemon mode).\n  \
+                 Example: voxtype --oneshot record start --stdout"
+            );
+        }
+    }
+
     // Verify the daemon is alive before writing any override files; the
     // process-existence check (and stale-lockfile cleanup) lives in
     // `daemon_status::check_daemon_running`, so this stays in sync with the

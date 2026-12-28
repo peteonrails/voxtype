@@ -34,6 +34,9 @@ _voxtype() {
             voxtype,daemon)
                 cmd="voxtype__subcmd__daemon"
                 ;;
+            voxtype,dictate)
+                cmd="voxtype__subcmd__dictate"
+                ;;
             voxtype,doctor)
                 cmd="voxtype__subcmd__doctor"
                 ;;
@@ -196,6 +199,42 @@ _voxtype() {
             voxtype__subcmd__config__subcmd__help,validate-selection)
                 cmd="voxtype__subcmd__config__subcmd__help__subcmd__validate__subcmd__selection"
                 ;;
+            voxtype__subcmd__dictate,cancel)
+                cmd="voxtype__subcmd__dictate__subcmd__cancel"
+                ;;
+            voxtype__subcmd__dictate,help)
+                cmd="voxtype__subcmd__dictate__subcmd__help"
+                ;;
+            voxtype__subcmd__dictate,start)
+                cmd="voxtype__subcmd__dictate__subcmd__start"
+                ;;
+            voxtype__subcmd__dictate,status)
+                cmd="voxtype__subcmd__dictate__subcmd__status"
+                ;;
+            voxtype__subcmd__dictate,stop)
+                cmd="voxtype__subcmd__dictate__subcmd__stop"
+                ;;
+            voxtype__subcmd__dictate,toggle)
+                cmd="voxtype__subcmd__dictate__subcmd__toggle"
+                ;;
+            voxtype__subcmd__dictate__subcmd__help,cancel)
+                cmd="voxtype__subcmd__dictate__subcmd__help__subcmd__cancel"
+                ;;
+            voxtype__subcmd__dictate__subcmd__help,help)
+                cmd="voxtype__subcmd__dictate__subcmd__help__subcmd__help"
+                ;;
+            voxtype__subcmd__dictate__subcmd__help,start)
+                cmd="voxtype__subcmd__dictate__subcmd__help__subcmd__start"
+                ;;
+            voxtype__subcmd__dictate__subcmd__help,status)
+                cmd="voxtype__subcmd__dictate__subcmd__help__subcmd__status"
+                ;;
+            voxtype__subcmd__dictate__subcmd__help,stop)
+                cmd="voxtype__subcmd__dictate__subcmd__help__subcmd__stop"
+                ;;
+            voxtype__subcmd__dictate__subcmd__help,toggle)
+                cmd="voxtype__subcmd__dictate__subcmd__help__subcmd__toggle"
+                ;;
             voxtype__subcmd__help,advise)
                 cmd="voxtype__subcmd__help__subcmd__advise"
                 ;;
@@ -213,6 +252,9 @@ _voxtype() {
                 ;;
             voxtype__subcmd__help,daemon)
                 cmd="voxtype__subcmd__help__subcmd__daemon"
+                ;;
+            voxtype__subcmd__help,dictate)
+                cmd="voxtype__subcmd__help__subcmd__dictate"
                 ;;
             voxtype__subcmd__help,doctor)
                 cmd="voxtype__subcmd__help__subcmd__doctor"
@@ -309,6 +351,21 @@ _voxtype() {
                 ;;
             voxtype__subcmd__help__subcmd__config,validate-selection)
                 cmd="voxtype__subcmd__help__subcmd__config__subcmd__validate__subcmd__selection"
+                ;;
+            voxtype__subcmd__help__subcmd__dictate,cancel)
+                cmd="voxtype__subcmd__help__subcmd__dictate__subcmd__cancel"
+                ;;
+            voxtype__subcmd__help__subcmd__dictate,start)
+                cmd="voxtype__subcmd__help__subcmd__dictate__subcmd__start"
+                ;;
+            voxtype__subcmd__help__subcmd__dictate,status)
+                cmd="voxtype__subcmd__help__subcmd__dictate__subcmd__status"
+                ;;
+            voxtype__subcmd__help__subcmd__dictate,stop)
+                cmd="voxtype__subcmd__help__subcmd__dictate__subcmd__stop"
+                ;;
+            voxtype__subcmd__help__subcmd__dictate,toggle)
+                cmd="voxtype__subcmd__help__subcmd__dictate__subcmd__toggle"
                 ;;
             voxtype__subcmd__help__subcmd__history,clear)
                 cmd="voxtype__subcmd__help__subcmd__history__subcmd__clear"
@@ -1382,7 +1439,7 @@ _voxtype() {
 
     case "${cmd}" in
         voxtype)
-            opts="-c -v -q -h -V --config --verbose --tray --omarchy-link-settings-plugin --quiet --model --engine --source --local-engine --cloud-engine --streaming-recovery --streaming-stop-timeout-secs --streaming-commit --streaming-preview-file --streaming-final-pass --gguf-model --gguf-architecture --gguf-language --gguf-backend --gguf-streaming --language --translate --threads --gpu-isolation --gpu-device --gpu-required --on-demand-loading --secondary-model --eager-processing --no-whisper-context-optimization --initial-prompt --flash-attention --whisper-mode --remote-endpoint --remote-provider --remote-path --remote-model --remote-api-key --remote-api-key-file --remote-timeout-secs --remote-send-auto-language --remote-fallback --remote-audio-format --remote-opus-bitrate-kbps --soniox-api-key --soniox-region --deepgram-api-key-file --xai-api-key-file --xai-endpoint --xai-format --xai-timeout-secs --assemblyai-api-key-file --assemblyai-cleanup --assemblyai-endpoint --assemblyai-timeout-secs --assemblyai-stt-prompt --assemblyai-llm-instruction --assemblyai-rewrite-mode --elevenlabs-api-key-file --elevenlabs-region --elevenlabs-language --elevenlabs-mode --elevenlabs-model --elevenlabs-realtime-model --elevenlabs-commit-strategy --elevenlabs-no-verbatim --elevenlabs-verbatim --elevenlabs-vad-silence-threshold-secs --voxtype-cloud-allow-custom-endpoint --voxtype-cloud-timeout-secs --hotkey --toggle --no-hotkey --cancel-key --paste-last-key --model-modifier --audio-device --max-duration --audio-feedback --no-audio-feedback --keep-failed-recordings --no-keep-failed-recordings --pause-media --duck-media --duck-media-volume --duck-media-fade-ms --dead-input-check --no-dead-input-check --dead-input-window --dead-input-threshold --wait-for-device --no-wait-for-device --clipboard --paste --restore-clipboard --restore-clipboard-delay-ms --driver --auto-submit --no-auto-submit --fallback-to-clipboard --no-fallback-to-clipboard --keep-undelivered-text --no-keep-undelivered-text --paste-keys --paste-keys-terminal --file-path --file-mode --pre-type-delay --wtype-delay --wtype-shift-prefix --type-delay --dotool-xkb-layout --dotool-xkb-variant --uinput-xkb-layout --uinput-xkb-variant --uinput-ready-command --eitype-xkb-layout --eitype-xkb-variant --pre-output-command --post-output-command --pre-recording-command --wait-for-modifier-release --no-wait-for-modifier-release --modifier-release-timeout-ms --lard-disfluency --no-lard-disfluency --lard-model-path --text-language --punctuation-casing --no-punctuation-casing --spoken-punctuation --no-spoken-punctuation --collapse-restarts --no-collapse-restarts --repair-sentence-breaks --no-repair-sentence-breaks --format-numbers --no-format-numbers --shift-enter-newlines --no-shift-enter-newlines --smart-auto-submit --no-smart-auto-submit --filter-fillers --no-filter-fillers --strip-model-punctuation --no-strip-model-punctuation --append-text --vad --vad-threshold --vad-backend --vad-min-speech-ms --post-process-backend --post-process-model --post-process-url --post-process-api-key-file --post-process-prompt --post-process-reasoning-effort --summary-backend --summary-omarchy-model --summary-openai-url --summary-openai-model --summary-openai-api-key-file --history --history-paused --history-retention-days --history-exclude-apps --history-record-app --history-record-window-title --api --api-host --api-port --api-max-upload-mb --api-max-audio-secs --api-max-queued-requests --api-key-file --help --version daemon transcribe transcribe-worker setup doctor advise config info keys osd configure settings status stats record meeting paste-last cloud history learn check-update help"
+            opts="-c -v -q -h -V --config --oneshot --verbose --tray --omarchy-link-settings-plugin --quiet --model --engine --source --local-engine --cloud-engine --local-fallback --no-local-fallback --fallback-on-empty --no-fallback-on-empty --streaming-recovery --streaming-stop-timeout-secs --streaming-commit --streaming-preview-file --streaming-final-pass --gguf-model --gguf-architecture --gguf-language --gguf-backend --gguf-streaming --language --translate --threads --gpu-isolation --gpu-device --gpu-required --on-demand-loading --secondary-model --eager-processing --no-whisper-context-optimization --initial-prompt --flash-attention --whisper-mode --remote-endpoint --remote-provider --remote-path --remote-model --remote-api-key --remote-api-key-file --remote-timeout-secs --remote-send-auto-language --remote-fallback --remote-audio-format --remote-opus-bitrate-kbps --soniox-api-key --soniox-region --deepgram-api-key-file --xai-api-key-file --xai-endpoint --xai-format --xai-timeout-secs --assemblyai-api-key-file --assemblyai-cleanup --assemblyai-endpoint --assemblyai-timeout-secs --assemblyai-stt-prompt --assemblyai-llm-instruction --assemblyai-rewrite-mode --elevenlabs-api-key-file --elevenlabs-region --elevenlabs-language --elevenlabs-secondary-languages --elevenlabs-mode --elevenlabs-model --elevenlabs-realtime-model --elevenlabs-commit-strategy --elevenlabs-no-verbatim --elevenlabs-verbatim --elevenlabs-vad-silence-threshold-secs --voxtype-cloud-allow-custom-endpoint --voxtype-cloud-timeout-secs --hotkey --toggle --no-hotkey --cancel-key --paste-last-key --model-modifier --audio-device --max-duration --audio-feedback --no-audio-feedback --keep-failed-recordings --no-keep-failed-recordings --pause-media --duck-media --duck-media-volume --duck-media-fade-ms --dead-input-check --no-dead-input-check --dead-input-window --dead-input-threshold --wait-for-device --no-wait-for-device --clipboard --paste --restore-clipboard --restore-clipboard-delay-ms --driver --auto-submit --no-auto-submit --fallback-to-clipboard --no-fallback-to-clipboard --keep-undelivered-text --no-keep-undelivered-text --paste-keys --paste-keys-terminal --file-path --file-mode --pre-type-delay --wtype-delay --wtype-shift-prefix --type-delay --dotool-xkb-layout --dotool-xkb-variant --uinput-xkb-layout --uinput-xkb-variant --uinput-ready-command --eitype-xkb-layout --eitype-xkb-variant --pre-output-command --post-output-command --pre-recording-command --wait-for-modifier-release --no-wait-for-modifier-release --modifier-release-timeout-ms --lard-disfluency --no-lard-disfluency --lard-model-path --text-language --punctuation-casing --no-punctuation-casing --spoken-punctuation --no-spoken-punctuation --collapse-restarts --no-collapse-restarts --repair-sentence-breaks --no-repair-sentence-breaks --format-numbers --no-format-numbers --shift-enter-newlines --no-shift-enter-newlines --smart-auto-submit --no-smart-auto-submit --filter-fillers --no-filter-fillers --strip-model-punctuation --no-strip-model-punctuation --append-text --vad --vad-threshold --vad-backend --vad-min-speech-ms --post-process-backend --post-process-model --post-process-url --post-process-api-key-file --post-process-prompt --post-process-reasoning-effort --summary-backend --summary-omarchy-model --summary-openai-url --summary-openai-model --summary-openai-api-key-file --history --history-paused --history-retention-days --history-exclude-apps --history-record-app --history-record-window-title --api --api-host --api-port --api-max-upload-mb --api-max-audio-secs --api-max-queued-requests --api-key-file --help --version daemon transcribe dictate transcribe-worker setup doctor advise config info keys osd configure settings status stats record meeting paste-last cloud history learn check-update help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 1 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -1589,6 +1646,10 @@ _voxtype() {
                     return 0
                     ;;
                 --elevenlabs-language)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --elevenlabs-secondary-languages)
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
@@ -1864,7 +1925,7 @@ _voxtype() {
             return 0
             ;;
         voxtype__subcmd__advise)
-            opts="-h --json --show-dismissed --help review apply dismiss undo benchmark help"
+            opts="-h --json --show-dismissed --oneshot --help review apply dismiss undo benchmark help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -1878,7 +1939,7 @@ _voxtype() {
             return 0
             ;;
         voxtype__subcmd__advise__subcmd__apply)
-            opts="-y -h --yes --json --help"
+            opts="-y -h --yes --json --oneshot --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -1892,7 +1953,7 @@ _voxtype() {
             return 0
             ;;
         voxtype__subcmd__advise__subcmd__benchmark)
-            opts="-h --consent --clear --timeout-secs --json --help"
+            opts="-h --consent --clear --timeout-secs --json --oneshot --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -1910,7 +1971,7 @@ _voxtype() {
             return 0
             ;;
         voxtype__subcmd__advise__subcmd__dismiss)
-            opts="-h --snooze-days --json --help"
+            opts="-h --snooze-days --json --oneshot --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -2026,7 +2087,7 @@ _voxtype() {
             return 0
             ;;
         voxtype__subcmd__advise__subcmd__review)
-            opts="-h --json --help"
+            opts="-h --json --oneshot --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -2040,7 +2101,7 @@ _voxtype() {
             return 0
             ;;
         voxtype__subcmd__advise__subcmd__undo)
-            opts="-h --json --help"
+            opts="-h --json --oneshot --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -2054,7 +2115,7 @@ _voxtype() {
             return 0
             ;;
         voxtype__subcmd__check__subcmd__update)
-            opts="-h --help"
+            opts="-h --oneshot --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -2068,7 +2129,7 @@ _voxtype() {
             return 0
             ;;
         voxtype__subcmd__cloud)
-            opts="-h --help trial status device-id plans help"
+            opts="-h --oneshot --help trial status device-id plans help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -2082,7 +2143,7 @@ _voxtype() {
             return 0
             ;;
         voxtype__subcmd__cloud__subcmd__device__subcmd__id)
-            opts="-h --json --help"
+            opts="-h --json --oneshot --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -2180,7 +2241,7 @@ _voxtype() {
             return 0
             ;;
         voxtype__subcmd__cloud__subcmd__plans)
-            opts="-h --json --help"
+            opts="-h --json --oneshot --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -2194,7 +2255,7 @@ _voxtype() {
             return 0
             ;;
         voxtype__subcmd__cloud__subcmd__status)
-            opts="-h --online --json --help"
+            opts="-h --online --json --oneshot --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -2208,7 +2269,7 @@ _voxtype() {
             return 0
             ;;
         voxtype__subcmd__cloud__subcmd__trial)
-            opts="-y -h --yes --bridge --no-activate --json --help"
+            opts="-y -h --yes --bridge --no-activate --json --oneshot --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -2222,7 +2283,7 @@ _voxtype() {
             return 0
             ;;
         voxtype__subcmd__config)
-            opts="-h --help select-model validate-selection set unset rename-profile get schema help"
+            opts="-h --oneshot --help select-model validate-selection set unset rename-profile get schema help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -2236,7 +2297,7 @@ _voxtype() {
             return 0
             ;;
         voxtype__subcmd__config__subcmd__get)
-            opts="-h --json --help"
+            opts="-h --json --oneshot --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -2376,7 +2437,7 @@ _voxtype() {
             return 0
             ;;
         voxtype__subcmd__config__subcmd__rename__subcmd__profile)
-            opts="-h --json --help"
+            opts="-h --json --oneshot --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -2390,7 +2451,7 @@ _voxtype() {
             return 0
             ;;
         voxtype__subcmd__config__subcmd__schema)
-            opts="-h --json --help"
+            opts="-h --json --oneshot --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -2404,7 +2465,7 @@ _voxtype() {
             return 0
             ;;
         voxtype__subcmd__config__subcmd__select__subcmd__model)
-            opts="-h --language --keep-source --help"
+            opts="-h --language --keep-source --oneshot --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -2422,7 +2483,7 @@ _voxtype() {
             return 0
             ;;
         voxtype__subcmd__config__subcmd__set)
-            opts="-h --stdin --json --help"
+            opts="-h --stdin --json --oneshot --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -2436,7 +2497,7 @@ _voxtype() {
             return 0
             ;;
         voxtype__subcmd__config__subcmd__unset)
-            opts="-h --json --help"
+            opts="-h --json --oneshot --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -2450,7 +2511,7 @@ _voxtype() {
             return 0
             ;;
         voxtype__subcmd__config__subcmd__validate__subcmd__selection)
-            opts="-h --require-idle --help"
+            opts="-h --require-idle --oneshot --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -2464,7 +2525,7 @@ _voxtype() {
             return 0
             ;;
         voxtype__subcmd__configure)
-            opts="-h --force-package-mode --probe-audio-devices --help"
+            opts="-h --force-package-mode --probe-audio-devices --oneshot --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -2478,7 +2539,7 @@ _voxtype() {
             return 0
             ;;
         voxtype__subcmd__daemon)
-            opts="-h --help"
+            opts="-h --oneshot --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -2491,8 +2552,238 @@ _voxtype() {
             COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
             return 0
             ;;
+        voxtype__subcmd__dictate)
+            opts="-h --oneshot --help start stop toggle cancel status help"
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        voxtype__subcmd__dictate__subcmd__cancel)
+            opts="-h --oneshot --help"
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        voxtype__subcmd__dictate__subcmd__help)
+            opts="start stop toggle cancel status help"
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        voxtype__subcmd__dictate__subcmd__help__subcmd__cancel)
+            opts=""
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        voxtype__subcmd__dictate__subcmd__help__subcmd__help)
+            opts=""
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        voxtype__subcmd__dictate__subcmd__help__subcmd__start)
+            opts=""
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        voxtype__subcmd__dictate__subcmd__help__subcmd__status)
+            opts=""
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        voxtype__subcmd__dictate__subcmd__help__subcmd__stop)
+            opts=""
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        voxtype__subcmd__dictate__subcmd__help__subcmd__toggle)
+            opts=""
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        voxtype__subcmd__dictate__subcmd__start)
+            opts="-h --stdout --exec --output-mode --file --model --language --profile --foreground --no-vad --no-feedback --oneshot --help"
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                --exec)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --output-mode)
+                    COMPREPLY=($(compgen -W "type clipboard paste file" -- "${cur}"))
+                    return 0
+                    ;;
+                --file)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --model)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --language)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --profile)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        voxtype__subcmd__dictate__subcmd__status)
+            opts="-h --json --oneshot --help"
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        voxtype__subcmd__dictate__subcmd__stop)
+            opts="-h --oneshot --help"
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        voxtype__subcmd__dictate__subcmd__toggle)
+            opts="-h --stdout --exec --output-mode --file --model --language --profile --foreground --no-vad --no-feedback --oneshot --help"
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                --exec)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --output-mode)
+                    COMPREPLY=($(compgen -W "type clipboard paste file" -- "${cur}"))
+                    return 0
+                    ;;
+                --file)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --model)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --language)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --profile)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
         voxtype__subcmd__doctor)
-            opts="-h --json --help"
+            opts="-h --json --oneshot --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -2506,7 +2797,7 @@ _voxtype() {
             return 0
             ;;
         voxtype__subcmd__help)
-            opts="daemon transcribe transcribe-worker setup doctor advise config info keys osd configure settings status stats record meeting paste-last cloud history learn check-update help"
+            opts="daemon transcribe dictate transcribe-worker setup doctor advise config info keys osd configure settings status stats record meeting paste-last cloud history learn check-update help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -2816,6 +3107,90 @@ _voxtype() {
         voxtype__subcmd__help__subcmd__daemon)
             opts=""
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        voxtype__subcmd__help__subcmd__dictate)
+            opts="start stop toggle cancel status"
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        voxtype__subcmd__help__subcmd__dictate__subcmd__cancel)
+            opts=""
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        voxtype__subcmd__help__subcmd__dictate__subcmd__start)
+            opts=""
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        voxtype__subcmd__help__subcmd__dictate__subcmd__status)
+            opts=""
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        voxtype__subcmd__help__subcmd__dictate__subcmd__stop)
+            opts=""
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        voxtype__subcmd__help__subcmd__dictate__subcmd__toggle)
+            opts=""
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
             fi
@@ -4550,7 +4925,7 @@ _voxtype() {
             return 0
             ;;
         voxtype__subcmd__history)
-            opts="-n -h --json --limit --failed --help view list search show copy paste correct delete clear pause resume enable disable rule retention status reindex help"
+            opts="-n -h --json --limit --failed --oneshot --help view list search show copy paste correct delete clear pause resume enable disable rule retention status reindex help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -4572,7 +4947,7 @@ _voxtype() {
             return 0
             ;;
         voxtype__subcmd__history__subcmd__clear)
-            opts="-y -h --before --yes --json --help"
+            opts="-y -h --before --yes --json --oneshot --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -4590,7 +4965,7 @@ _voxtype() {
             return 0
             ;;
         voxtype__subcmd__history__subcmd__copy)
-            opts="-h --json --help"
+            opts="-h --json --oneshot --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -4604,7 +4979,7 @@ _voxtype() {
             return 0
             ;;
         voxtype__subcmd__history__subcmd__correct)
-            opts="-h --json --help"
+            opts="-h --json --oneshot --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -4618,7 +4993,7 @@ _voxtype() {
             return 0
             ;;
         voxtype__subcmd__history__subcmd__delete)
-            opts="-h --json --help"
+            opts="-h --json --oneshot --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -4632,7 +5007,7 @@ _voxtype() {
             return 0
             ;;
         voxtype__subcmd__history__subcmd__disable)
-            opts="-h --json --help"
+            opts="-h --json --oneshot --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -4646,7 +5021,7 @@ _voxtype() {
             return 0
             ;;
         voxtype__subcmd__history__subcmd__enable)
-            opts="-h --json --help"
+            opts="-h --json --oneshot --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -4926,7 +5301,7 @@ _voxtype() {
             return 0
             ;;
         voxtype__subcmd__history__subcmd__list)
-            opts="-n -h --limit --failed --json --help"
+            opts="-n -h --limit --failed --json --oneshot --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -4948,7 +5323,7 @@ _voxtype() {
             return 0
             ;;
         voxtype__subcmd__history__subcmd__paste)
-            opts="-h --delay-ms --json --help"
+            opts="-h --delay-ms --json --oneshot --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -4966,7 +5341,7 @@ _voxtype() {
             return 0
             ;;
         voxtype__subcmd__history__subcmd__pause)
-            opts="-h --json --help"
+            opts="-h --json --oneshot --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -4980,7 +5355,7 @@ _voxtype() {
             return 0
             ;;
         voxtype__subcmd__history__subcmd__reindex)
-            opts="-h --json --help"
+            opts="-h --json --oneshot --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -4994,7 +5369,7 @@ _voxtype() {
             return 0
             ;;
         voxtype__subcmd__history__subcmd__resume)
-            opts="-h --json --help"
+            opts="-h --json --oneshot --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -5008,7 +5383,7 @@ _voxtype() {
             return 0
             ;;
         voxtype__subcmd__history__subcmd__retention)
-            opts="-h --json --help"
+            opts="-h --json --oneshot --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -5022,7 +5397,7 @@ _voxtype() {
             return 0
             ;;
         voxtype__subcmd__history__subcmd__rule)
-            opts="-h --json --help"
+            opts="-h --json --oneshot --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -5036,7 +5411,7 @@ _voxtype() {
             return 0
             ;;
         voxtype__subcmd__history__subcmd__search)
-            opts="-n -h --limit --since --json --help"
+            opts="-n -h --limit --since --json --oneshot --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -5062,7 +5437,7 @@ _voxtype() {
             return 0
             ;;
         voxtype__subcmd__history__subcmd__show)
-            opts="-h --json --help"
+            opts="-h --json --oneshot --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -5076,7 +5451,7 @@ _voxtype() {
             return 0
             ;;
         voxtype__subcmd__history__subcmd__status)
-            opts="-h --json --help"
+            opts="-h --json --oneshot --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -5090,7 +5465,7 @@ _voxtype() {
             return 0
             ;;
         voxtype__subcmd__history__subcmd__view)
-            opts="-h --tui --json --help"
+            opts="-h --tui --json --oneshot --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -5104,7 +5479,7 @@ _voxtype() {
             return 0
             ;;
         voxtype__subcmd__info)
-            opts="-h --help variants devices models accel engines presets recommend styles help"
+            opts="-h --oneshot --help variants devices models accel engines presets recommend styles help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -5118,7 +5493,7 @@ _voxtype() {
             return 0
             ;;
         voxtype__subcmd__info__subcmd__accel)
-            opts="-h --json --help"
+            opts="-h --json --oneshot --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -5132,7 +5507,7 @@ _voxtype() {
             return 0
             ;;
         voxtype__subcmd__info__subcmd__devices)
-            opts="-h --json --help"
+            opts="-h --json --oneshot --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -5146,7 +5521,7 @@ _voxtype() {
             return 0
             ;;
         voxtype__subcmd__info__subcmd__engines)
-            opts="-h --json --help"
+            opts="-h --json --oneshot --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -5300,7 +5675,7 @@ _voxtype() {
             return 0
             ;;
         voxtype__subcmd__info__subcmd__models)
-            opts="-h --json --engine --verify --help"
+            opts="-h --json --engine --verify --oneshot --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -5318,7 +5693,7 @@ _voxtype() {
             return 0
             ;;
         voxtype__subcmd__info__subcmd__presets)
-            opts="-h --json --help"
+            opts="-h --json --oneshot --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -5332,7 +5707,7 @@ _voxtype() {
             return 0
             ;;
         voxtype__subcmd__info__subcmd__recommend)
-            opts="-h --language --json --help"
+            opts="-h --language --json --oneshot --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -5350,7 +5725,7 @@ _voxtype() {
             return 0
             ;;
         voxtype__subcmd__info__subcmd__styles)
-            opts="-h --json --help"
+            opts="-h --json --oneshot --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -5364,7 +5739,7 @@ _voxtype() {
             return 0
             ;;
         voxtype__subcmd__info__subcmd__variants)
-            opts="-h --json --help"
+            opts="-h --json --oneshot --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -5378,7 +5753,7 @@ _voxtype() {
             return 0
             ;;
         voxtype__subcmd__keys)
-            opts="-h --help set remove check status help"
+            opts="-h --oneshot --help set remove check status help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -5392,7 +5767,7 @@ _voxtype() {
             return 0
             ;;
         voxtype__subcmd__keys__subcmd__check)
-            opts="-h --json --help"
+            opts="-h --json --oneshot --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -5490,7 +5865,7 @@ _voxtype() {
             return 0
             ;;
         voxtype__subcmd__keys__subcmd__remove)
-            opts="-h --json --help"
+            opts="-h --json --oneshot --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -5504,7 +5879,7 @@ _voxtype() {
             return 0
             ;;
         voxtype__subcmd__keys__subcmd__set)
-            opts="-h --json --help"
+            opts="-h --json --oneshot --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -5518,7 +5893,7 @@ _voxtype() {
             return 0
             ;;
         voxtype__subcmd__keys__subcmd__status)
-            opts="-h --json --help"
+            opts="-h --json --oneshot --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -5532,7 +5907,7 @@ _voxtype() {
             return 0
             ;;
         voxtype__subcmd__learn)
-            opts="-h --from-selection --from-clipboard --from-stdin --help"
+            opts="-h --from-selection --from-clipboard --from-stdin --oneshot --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -5546,7 +5921,7 @@ _voxtype() {
             return 0
             ;;
         voxtype__subcmd__meeting)
-            opts="-h --help start stop pause resume status list export share actions show delete recover calendar title label suggest reassign edit delete-line announcement notice notes annotate play search my-name waveform view import retranscribe summarize ask watch soundcheck speaker-host assistant todoist help"
+            opts="-h --oneshot --help start stop pause resume status list export share actions show delete recover calendar title label suggest reassign edit delete-line announcement notice notes annotate play search my-name waveform view import retranscribe summarize ask watch soundcheck speaker-host assistant todoist help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -5560,7 +5935,7 @@ _voxtype() {
             return 0
             ;;
         voxtype__subcmd__meeting__subcmd__actions)
-            opts="-h --send --all --pick --mine --resend --in --project --json --help"
+            opts="-h --send --all --pick --mine --resend --in --project --json --oneshot --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -5590,7 +5965,7 @@ _voxtype() {
             return 0
             ;;
         voxtype__subcmd__meeting__subcmd__annotate)
-            opts="-h --highlight --remove --json --help"
+            opts="-h --highlight --remove --json --oneshot --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -5604,7 +5979,7 @@ _voxtype() {
             return 0
             ;;
         voxtype__subcmd__meeting__subcmd__announcement)
-            opts="-h --voice --json --help"
+            opts="-h --voice --json --oneshot --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -5622,7 +5997,7 @@ _voxtype() {
             return 0
             ;;
         voxtype__subcmd__meeting__subcmd__ask)
-            opts="-h --last --json --notify --agent --local --help"
+            opts="-h --last --json --notify --agent --local --oneshot --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -5644,7 +6019,7 @@ _voxtype() {
             return 0
             ;;
         voxtype__subcmd__meeting__subcmd__assistant)
-            opts="-h --help allow revoke status help"
+            opts="-h --oneshot --help allow revoke status help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -5658,7 +6033,7 @@ _voxtype() {
             return 0
             ;;
         voxtype__subcmd__meeting__subcmd__assistant__subcmd__allow)
-            opts="-h --help"
+            opts="-h --oneshot --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -5742,7 +6117,7 @@ _voxtype() {
             return 0
             ;;
         voxtype__subcmd__meeting__subcmd__assistant__subcmd__revoke)
-            opts="-h --help"
+            opts="-h --oneshot --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -5756,7 +6131,7 @@ _voxtype() {
             return 0
             ;;
         voxtype__subcmd__meeting__subcmd__assistant__subcmd__status)
-            opts="-h --json --help"
+            opts="-h --json --oneshot --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -5770,7 +6145,7 @@ _voxtype() {
             return 0
             ;;
         voxtype__subcmd__meeting__subcmd__calendar)
-            opts="-h --help set-ics clear status help"
+            opts="-h --oneshot --help set-ics clear status help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -5784,7 +6159,7 @@ _voxtype() {
             return 0
             ;;
         voxtype__subcmd__meeting__subcmd__calendar__subcmd__clear)
-            opts="-h --json --help"
+            opts="-h --json --oneshot --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -5868,7 +6243,7 @@ _voxtype() {
             return 0
             ;;
         voxtype__subcmd__meeting__subcmd__calendar__subcmd__set__subcmd__ics)
-            opts="-h --no-check --json --help"
+            opts="-h --no-check --json --oneshot --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -5882,7 +6257,7 @@ _voxtype() {
             return 0
             ;;
         voxtype__subcmd__meeting__subcmd__calendar__subcmd__status)
-            opts="-h --json --help"
+            opts="-h --json --oneshot --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -5896,7 +6271,7 @@ _voxtype() {
             return 0
             ;;
         voxtype__subcmd__meeting__subcmd__delete)
-            opts="-f -h --force --help"
+            opts="-f -h --force --oneshot --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -5910,7 +6285,7 @@ _voxtype() {
             return 0
             ;;
         voxtype__subcmd__meeting__subcmd__delete__subcmd__line)
-            opts="-h --restore --json --help"
+            opts="-h --restore --json --oneshot --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -5924,7 +6299,7 @@ _voxtype() {
             return 0
             ;;
         voxtype__subcmd__meeting__subcmd__edit)
-            opts="-h --reset --json --help"
+            opts="-h --reset --json --oneshot --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -5938,7 +6313,7 @@ _voxtype() {
             return 0
             ;;
         voxtype__subcmd__meeting__subcmd__export)
-            opts="-f -o -h --format --output --timestamps --speakers --metadata --help"
+            opts="-f -o -h --format --output --timestamps --speakers --metadata --oneshot --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -6640,7 +7015,7 @@ _voxtype() {
             return 0
             ;;
         voxtype__subcmd__meeting__subcmd__import)
-            opts="-t -h --title --engine --model --language --date --channels --diarization --json --help"
+            opts="-t -h --title --engine --model --language --date --channels --diarization --json --oneshot --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -6686,7 +7061,7 @@ _voxtype() {
             return 0
             ;;
         voxtype__subcmd__meeting__subcmd__label)
-            opts="-h --help"
+            opts="-h --oneshot --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -6700,7 +7075,7 @@ _voxtype() {
             return 0
             ;;
         voxtype__subcmd__meeting__subcmd__list)
-            opts="-l -h --limit --json --help"
+            opts="-l -h --limit --json --oneshot --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -6722,7 +7097,7 @@ _voxtype() {
             return 0
             ;;
         voxtype__subcmd__meeting__subcmd__my__subcmd__name)
-            opts="-h --json --help"
+            opts="-h --json --oneshot --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -6736,7 +7111,7 @@ _voxtype() {
             return 0
             ;;
         voxtype__subcmd__meeting__subcmd__notes)
-            opts="-h --append --set-file --json --help"
+            opts="-h --append --set-file --json --oneshot --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -6758,7 +7133,7 @@ _voxtype() {
             return 0
             ;;
         voxtype__subcmd__meeting__subcmd__notice)
-            opts="-h --ack --json --help"
+            opts="-h --ack --json --oneshot --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -6772,7 +7147,7 @@ _voxtype() {
             return 0
             ;;
         voxtype__subcmd__meeting__subcmd__pause)
-            opts="-h --help"
+            opts="-h --oneshot --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -6786,7 +7161,7 @@ _voxtype() {
             return 0
             ;;
         voxtype__subcmd__meeting__subcmd__play)
-            opts="-h --segment --at --track --stop --status --json --help"
+            opts="-h --segment --at --track --stop --status --json --oneshot --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -6812,7 +7187,7 @@ _voxtype() {
             return 0
             ;;
         voxtype__subcmd__meeting__subcmd__reassign)
-            opts="-h --reset --json --help"
+            opts="-h --reset --json --oneshot --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -6826,7 +7201,7 @@ _voxtype() {
             return 0
             ;;
         voxtype__subcmd__meeting__subcmd__recover)
-            opts="-h --finish --discard --json --help"
+            opts="-h --finish --discard --json --oneshot --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -6848,7 +7223,7 @@ _voxtype() {
             return 0
             ;;
         voxtype__subcmd__meeting__subcmd__resume)
-            opts="-h --help"
+            opts="-h --oneshot --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -6862,7 +7237,7 @@ _voxtype() {
             return 0
             ;;
         voxtype__subcmd__meeting__subcmd__retranscribe)
-            opts="-h --engine --model --language --diarization --keep-edits --discard-edits --json --help"
+            opts="-h --engine --model --language --diarization --keep-edits --discard-edits --json --oneshot --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -6892,7 +7267,7 @@ _voxtype() {
             return 0
             ;;
         voxtype__subcmd__meeting__subcmd__search)
-            opts="-l -h --limit --speaker --since --json --help"
+            opts="-l -h --limit --speaker --since --json --oneshot --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -6922,7 +7297,7 @@ _voxtype() {
             return 0
             ;;
         voxtype__subcmd__meeting__subcmd__share)
-            opts="-f -o -h --transcript --format --to --output --command --preview --json --help"
+            opts="-f -o -h --transcript --format --to --output --command --preview --json --oneshot --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -6960,7 +7335,7 @@ _voxtype() {
             return 0
             ;;
         voxtype__subcmd__meeting__subcmd__show)
-            opts="-h --json --help"
+            opts="-h --json --oneshot --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -6974,7 +7349,7 @@ _voxtype() {
             return 0
             ;;
         voxtype__subcmd__meeting__subcmd__soundcheck)
-            opts="-h --seconds --json --stop --help"
+            opts="-h --seconds --json --stop --oneshot --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -6992,7 +7367,7 @@ _voxtype() {
             return 0
             ;;
         voxtype__subcmd__meeting__subcmd__speaker__subcmd__host)
-            opts="-h --events --help"
+            opts="-h --events --oneshot --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -7010,7 +7385,7 @@ _voxtype() {
             return 0
             ;;
         voxtype__subcmd__meeting__subcmd__start)
-            opts="-t -h --title --engine --model --language --url --window-title --diarization --announce --no-announce --announcement-file --announcement-voice --announcement-volume --speaker-names --speaker-events --help"
+            opts="-t -h --title --engine --model --language --url --window-title --diarization --announce --no-announce --announcement-file --announcement-voice --announcement-volume --speaker-names --speaker-events --oneshot --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -7076,7 +7451,7 @@ _voxtype() {
             return 0
             ;;
         voxtype__subcmd__meeting__subcmd__status)
-            opts="-h --json --help"
+            opts="-h --json --oneshot --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -7090,7 +7465,7 @@ _voxtype() {
             return 0
             ;;
         voxtype__subcmd__meeting__subcmd__stop)
-            opts="-h --help"
+            opts="-h --oneshot --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -7104,7 +7479,7 @@ _voxtype() {
             return 0
             ;;
         voxtype__subcmd__meeting__subcmd__suggest)
-            opts="-h --dry-run --watch --help"
+            opts="-h --dry-run --watch --oneshot --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -7118,7 +7493,7 @@ _voxtype() {
             return 0
             ;;
         voxtype__subcmd__meeting__subcmd__summarize)
-            opts="-f -o -h --format --output --regenerate --agent --local --help"
+            opts="-f -o -h --format --output --regenerate --agent --local --oneshot --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -7152,7 +7527,7 @@ _voxtype() {
             return 0
             ;;
         voxtype__subcmd__meeting__subcmd__title)
-            opts="-h --json --help"
+            opts="-h --json --oneshot --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -7166,7 +7541,7 @@ _voxtype() {
             return 0
             ;;
         voxtype__subcmd__meeting__subcmd__todoist)
-            opts="-h --help connect disconnect status help"
+            opts="-h --oneshot --help connect disconnect status help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -7180,7 +7555,7 @@ _voxtype() {
             return 0
             ;;
         voxtype__subcmd__meeting__subcmd__todoist__subcmd__connect)
-            opts="-h --timeout --no-browser --json --help"
+            opts="-h --timeout --no-browser --json --oneshot --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -7198,7 +7573,7 @@ _voxtype() {
             return 0
             ;;
         voxtype__subcmd__meeting__subcmd__todoist__subcmd__disconnect)
-            opts="-h --json --help"
+            opts="-h --json --oneshot --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -7282,7 +7657,7 @@ _voxtype() {
             return 0
             ;;
         voxtype__subcmd__meeting__subcmd__todoist__subcmd__status)
-            opts="-h --json --help"
+            opts="-h --json --oneshot --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -7296,7 +7671,7 @@ _voxtype() {
             return 0
             ;;
         voxtype__subcmd__meeting__subcmd__view)
-            opts="-h --ask-id --tab --ask --no-open --minimize --expand --help"
+            opts="-h --ask-id --tab --ask --no-open --minimize --expand --oneshot --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -7322,7 +7697,7 @@ _voxtype() {
             return 0
             ;;
         voxtype__subcmd__meeting__subcmd__watch)
-            opts="-h --json --levels --help"
+            opts="-h --json --levels --oneshot --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -7336,7 +7711,7 @@ _voxtype() {
             return 0
             ;;
         voxtype__subcmd__meeting__subcmd__waveform)
-            opts="-h --buckets --json --help"
+            opts="-h --buckets --json --oneshot --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -7354,7 +7729,7 @@ _voxtype() {
             return 0
             ;;
         voxtype__subcmd__osd)
-            opts="-h --help preview help"
+            opts="-h --oneshot --help preview help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -7410,7 +7785,7 @@ _voxtype() {
             return 0
             ;;
         voxtype__subcmd__osd__subcmd__preview)
-            opts="-h --frontend --layout --position --palette --width-px --height-px --margin-px --opacity --gain --duration --stop --probe --json --help"
+            opts="-h --frontend --layout --position --palette --width-px --height-px --margin-px --opacity --gain --duration --stop --probe --json --oneshot --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -7464,7 +7839,7 @@ _voxtype() {
             return 0
             ;;
         voxtype__subcmd__paste__subcmd__last)
-            opts="-h --delay-ms --help"
+            opts="-h --delay-ms --oneshot --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -7482,7 +7857,7 @@ _voxtype() {
             return 0
             ;;
         voxtype__subcmd__record)
-            opts="-h --help start stop toggle cancel help"
+            opts="-h --oneshot --help start stop toggle cancel help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -7496,7 +7871,7 @@ _voxtype() {
             return 0
             ;;
         voxtype__subcmd__record__subcmd__cancel)
-            opts="-h --help"
+            opts="-h --oneshot --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -7594,7 +7969,7 @@ _voxtype() {
             return 0
             ;;
         voxtype__subcmd__record__subcmd__start)
-            opts="-h --type --clipboard --paste --file --model --language --profile --auto-submit --no-auto-submit --shift-enter-newlines --no-shift-enter-newlines --no-osd --no-feedback --smart-auto-submit --no-smart-auto-submit --help"
+            opts="-h --type --clipboard --paste --file --model --language --profile --auto-submit --no-auto-submit --shift-enter-newlines --no-shift-enter-newlines --no-osd --no-feedback --smart-auto-submit --no-smart-auto-submit --stdout --exec --foreground --no-vad --oneshot --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -7616,6 +7991,10 @@ _voxtype() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --exec)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -7624,7 +8003,7 @@ _voxtype() {
             return 0
             ;;
         voxtype__subcmd__record__subcmd__stop)
-            opts="-h --type --clipboard --paste --wait --json --timeout --wait-file --help"
+            opts="-h --type --clipboard --paste --wait --json --timeout --wait-file --oneshot --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -7646,7 +8025,7 @@ _voxtype() {
             return 0
             ;;
         voxtype__subcmd__record__subcmd__toggle)
-            opts="-h --type --clipboard --paste --file --model --language --profile --auto-submit --no-auto-submit --shift-enter-newlines --no-shift-enter-newlines --no-osd --no-feedback --smart-auto-submit --no-smart-auto-submit --help"
+            opts="-h --type --clipboard --paste --file --model --language --profile --auto-submit --no-auto-submit --shift-enter-newlines --no-shift-enter-newlines --no-osd --no-feedback --smart-auto-submit --no-smart-auto-submit --stdout --exec --foreground --no-vad --oneshot --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -7668,6 +8047,10 @@ _voxtype() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --exec)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -7676,7 +8059,7 @@ _voxtype() {
             return 0
             ;;
         voxtype__subcmd__settings)
-            opts="-h --section --setup --help"
+            opts="-h --section --setup --oneshot --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -7698,7 +8081,7 @@ _voxtype() {
             return 0
             ;;
         voxtype__subcmd__setup)
-            opts="-h --download --model --quiet --no-post-install --activate --progress-format --help check systemd icons waybar dms omarchy model gpu remote npu variant onnx parakeet compositor first-run calibrate migrate skill browser-extension vad lard punctuation osd quickshell help"
+            opts="-h --download --model --quiet --no-post-install --activate --progress-format --oneshot --help check systemd icons waybar dms omarchy model gpu remote npu variant onnx parakeet compositor first-run calibrate migrate skill browser-extension vad lard punctuation osd quickshell help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -7720,7 +8103,7 @@ _voxtype() {
             return 0
             ;;
         voxtype__subcmd__setup__subcmd__browser__subcmd__extension)
-            opts="-h --install --status --json --uninstall --browser --help"
+            opts="-h --install --status --json --uninstall --browser --oneshot --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -7738,7 +8121,7 @@ _voxtype() {
             return 0
             ;;
         voxtype__subcmd__setup__subcmd__calibrate)
-            opts="-y -h --json --phrases --candidates --dry-run --yes --keep-recordings --allow-download --max-candidates --timeout-secs --help"
+            opts="-y -h --json --phrases --candidates --dry-run --yes --keep-recordings --allow-download --max-candidates --timeout-secs --oneshot --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -7768,7 +8151,7 @@ _voxtype() {
             return 0
             ;;
         voxtype__subcmd__setup__subcmd__check)
-            opts="-h --help"
+            opts="-h --oneshot --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -7782,7 +8165,7 @@ _voxtype() {
             return 0
             ;;
         voxtype__subcmd__setup__subcmd__compositor)
-            opts="-h --help hyprland sway river help"
+            opts="-h --oneshot --help hyprland sway river help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -7866,7 +8249,7 @@ _voxtype() {
             return 0
             ;;
         voxtype__subcmd__setup__subcmd__compositor__subcmd__hyprland)
-            opts="-h --uninstall --status --show --help"
+            opts="-h --uninstall --status --show --oneshot --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -7880,7 +8263,7 @@ _voxtype() {
             return 0
             ;;
         voxtype__subcmd__setup__subcmd__compositor__subcmd__river)
-            opts="-h --uninstall --status --show --help"
+            opts="-h --uninstall --status --show --oneshot --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -7894,7 +8277,7 @@ _voxtype() {
             return 0
             ;;
         voxtype__subcmd__setup__subcmd__compositor__subcmd__sway)
-            opts="-h --uninstall --status --show --help"
+            opts="-h --uninstall --status --show --oneshot --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -7908,7 +8291,7 @@ _voxtype() {
             return 0
             ;;
         voxtype__subcmd__setup__subcmd__dms)
-            opts="-h --install --uninstall --qml --help"
+            opts="-h --install --uninstall --qml --oneshot --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -7922,7 +8305,7 @@ _voxtype() {
             return 0
             ;;
         voxtype__subcmd__setup__subcmd__first__subcmd__run)
-            opts="-h --language --json --download --progress-format --help"
+            opts="-h --language --json --download --progress-format --oneshot --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -7944,7 +8327,7 @@ _voxtype() {
             return 0
             ;;
         voxtype__subcmd__setup__subcmd__gpu)
-            opts="-h --enable --disable --status --retry --help"
+            opts="-h --enable --disable --status --retry --oneshot --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -8364,7 +8747,7 @@ _voxtype() {
             return 0
             ;;
         voxtype__subcmd__setup__subcmd__icons)
-            opts="-h --uninstall --help"
+            opts="-h --uninstall --oneshot --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -8378,7 +8761,7 @@ _voxtype() {
             return 0
             ;;
         voxtype__subcmd__setup__subcmd__lard)
-            opts="-h --source --url --status --help"
+            opts="-h --source --url --status --oneshot --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -8400,7 +8783,7 @@ _voxtype() {
             return 0
             ;;
         voxtype__subcmd__setup__subcmd__migrate)
-            opts="-y -h --json --accept --profile --decline --cleanup --cleanup-binaries --yes --progress-format --help"
+            opts="-y -h --json --accept --profile --decline --cleanup --cleanup-binaries --elevate --yes --progress-format --oneshot --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -8430,7 +8813,7 @@ _voxtype() {
             return 0
             ;;
         voxtype__subcmd__setup__subcmd__model)
-            opts="-h --list --set --restart --help"
+            opts="-h --list --set --restart --oneshot --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -8448,7 +8831,7 @@ _voxtype() {
             return 0
             ;;
         voxtype__subcmd__setup__subcmd__npu)
-            opts="-h --enable --disable --status --help"
+            opts="-h --enable --disable --status --oneshot --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -8462,7 +8845,7 @@ _voxtype() {
             return 0
             ;;
         voxtype__subcmd__setup__subcmd__omarchy)
-            opts="-y -h --status --json --replace --remove --restart-shell --yes --dismiss-copy --help"
+            opts="-y -h --status --json --replace --remove --restart-shell --yes --dismiss-copy --oneshot --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -8476,7 +8859,7 @@ _voxtype() {
             return 0
             ;;
         voxtype__subcmd__setup__subcmd__onnx)
-            opts="-h --enable --disable --status --help"
+            opts="-h --enable --disable --status --oneshot --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -8490,7 +8873,7 @@ _voxtype() {
             return 0
             ;;
         voxtype__subcmd__setup__subcmd__osd)
-            opts="-h --recipe --list --dry-run --status --json --use-auto --dismiss-offer --help"
+            opts="-h --recipe --list --dry-run --status --json --use-auto --dismiss-offer --oneshot --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -8508,7 +8891,7 @@ _voxtype() {
             return 0
             ;;
         voxtype__subcmd__setup__subcmd__parakeet)
-            opts="-h --enable --disable --status --help"
+            opts="-h --enable --disable --status --oneshot --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -8522,7 +8905,7 @@ _voxtype() {
             return 0
             ;;
         voxtype__subcmd__setup__subcmd__punctuation)
-            opts="-h --status --help"
+            opts="-h --status --oneshot --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -8536,7 +8919,7 @@ _voxtype() {
             return 0
             ;;
         voxtype__subcmd__setup__subcmd__quickshell)
-            opts="-h --target --source --force --print-bindings --bridge --bridge-target --skip-bridge --help"
+            opts="-h --target --source --force --print-bindings --bridge --bridge-target --skip-bridge --oneshot --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -8566,7 +8949,7 @@ _voxtype() {
             return 0
             ;;
         voxtype__subcmd__setup__subcmd__remote)
-            opts="-h --provider --list --status --disable --help"
+            opts="-h --provider --list --status --disable --oneshot --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -8584,7 +8967,7 @@ _voxtype() {
             return 0
             ;;
         voxtype__subcmd__setup__subcmd__skill)
-            opts="-h --status --json --remove --force --target --help"
+            opts="-h --status --json --remove --force --target --oneshot --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -8602,7 +8985,7 @@ _voxtype() {
             return 0
             ;;
         voxtype__subcmd__setup__subcmd__systemd)
-            opts="-h --uninstall --status --help"
+            opts="-h --uninstall --status --oneshot --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -8616,7 +8999,7 @@ _voxtype() {
             return 0
             ;;
         voxtype__subcmd__setup__subcmd__vad)
-            opts="-h --status --help"
+            opts="-h --status --oneshot --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -8630,7 +9013,7 @@ _voxtype() {
             return 0
             ;;
         voxtype__subcmd__setup__subcmd__variant)
-            opts="-h --to --help"
+            opts="-h --to --oneshot --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -8648,7 +9031,7 @@ _voxtype() {
             return 0
             ;;
         voxtype__subcmd__setup__subcmd__waybar)
-            opts="-h --json --css --install --uninstall --help"
+            opts="-h --json --css --install --uninstall --oneshot --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -8662,7 +9045,7 @@ _voxtype() {
             return 0
             ;;
         voxtype__subcmd__stats)
-            opts="-h --lines --format --help"
+            opts="-h --lines --format --oneshot --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -8684,7 +9067,7 @@ _voxtype() {
             return 0
             ;;
         voxtype__subcmd__status)
-            opts="-h --follow --format --extended --icon-theme --help"
+            opts="-h --follow --format --extended --icon-theme --oneshot --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -8706,7 +9089,7 @@ _voxtype() {
             return 0
             ;;
         voxtype__subcmd__transcribe)
-            opts="-h --engine --help"
+            opts="-h --engine --raw --plain --output --oneshot --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -8724,7 +9107,7 @@ _voxtype() {
             return 0
             ;;
         voxtype__subcmd__transcribe__subcmd__worker)
-            opts="-h --model --language --translate --threads --initial-prompt --help"
+            opts="-h --model --language --translate --threads --initial-prompt --oneshot --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0

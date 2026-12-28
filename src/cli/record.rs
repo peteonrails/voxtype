@@ -104,6 +104,29 @@ pub enum RecordAction {
         /// Disable smart auto-submit for this recording
         #[arg(long, conflicts_with = "smart_auto_submit")]
         no_smart_auto_submit: bool,
+
+        /// With `--oneshot`, print the finished transcript to stdout (runs in foreground)
+        #[arg(long, conflicts_with_all = ["exec", "output_mode"])]
+        stdout: bool,
+
+        /// With `--oneshot`, execute a command with the transcript appended as its last argument
+        #[arg(
+            long,
+            value_name = "CMD",
+            num_args = 1..,
+            trailing_var_arg = true,
+            allow_hyphen_values = true,
+            conflicts_with_all = ["stdout", "output_mode"]
+        )]
+        exec: Vec<String>,
+
+        /// With `--oneshot`, stay in the foreground instead of detaching
+        #[arg(long)]
+        foreground: bool,
+
+        /// With `--oneshot`, disable VAD silence filtering for this recording
+        #[arg(long)]
+        no_vad: bool,
     },
     /// Stop recording and transcribe (send SIGUSR2 to daemon)
     Stop {
@@ -234,6 +257,29 @@ pub enum RecordAction {
         /// Disable smart auto-submit for this recording (overrides config)
         #[arg(long, conflicts_with = "smart_auto_submit")]
         no_smart_auto_submit: bool,
+
+        /// With `--oneshot`, print the finished transcript to stdout (runs in foreground)
+        #[arg(long, conflicts_with_all = ["exec", "output_mode"])]
+        stdout: bool,
+
+        /// With `--oneshot`, execute a command with the transcript appended as its last argument
+        #[arg(
+            long,
+            value_name = "CMD",
+            num_args = 1..,
+            trailing_var_arg = true,
+            allow_hyphen_values = true,
+            conflicts_with_all = ["stdout", "output_mode"]
+        )]
+        exec: Vec<String>,
+
+        /// With `--oneshot`, stay in the foreground instead of detaching
+        #[arg(long)]
+        foreground: bool,
+
+        /// With `--oneshot`, disable VAD silence filtering for this recording
+        #[arg(long)]
+        no_vad: bool,
     },
     /// Cancel current recording or transcription (discard without output)
     Cancel,

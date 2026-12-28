@@ -4,8 +4,8 @@ use clap::builder::PossibleValuesParser;
 use clap::Subcommand;
 
 use super::{
-    AdviseAction, CloudAction, ConfigAction, HistoryAction, InfoAction, MeetingAction, OsdAction,
-    RecordAction, SetupAction,
+    AdviseAction, CloudAction, ConfigAction, DictateAction, HistoryAction, InfoAction,
+    MeetingAction, OsdAction, RecordAction, SetupAction,
 };
 
 #[derive(Subcommand)]
@@ -22,9 +22,19 @@ pub enum Commands {
     #[command(hide = true)]
     AppLaunch,
 
-    /// Transcribe an audio file (WAV, 16kHz, mono)
+    /// Transcribe an audio file or stdin (`-`)
+    ///
+    /// Reads a WAV file (or WAV stream on `-`) by default, or raw 16 kHz mono
+    /// signed 16-bit little-endian PCM when `--raw` is passed. When reading
+    /// from stdin, the transcription model loads in parallel with incoming audio.
+    #[command(after_help = "\
+EXAMPLES:
+  voxtype transcribe recording.wav
+  voxtype transcribe --plain recording.wav
+  pw-record --raw --rate=16000 --channels=1 --format=s16 - | voxtype transcribe --raw --plain -
+  voxtype transcribe --raw --output recording.pcm")]
     Transcribe {
-        /// Path to audio file
+        /// Path to audio file, or `-` to read from stdin
         file: std::path::PathBuf,
 
         /// Override transcription engine
@@ -34,6 +44,34 @@ pub enum Commands {
             long_help = format!("Override transcription engine: {}", super::engine_names_csv()),
         )]
         engine: Option<String>,
+
+        /// Treat input as raw 16 kHz mono s16le PCM instead of WAV
+        #[arg(long)]
+        raw: bool,
+
+        /// Print only the processed transcript to stdout (diagnostics go to stderr)
+        #[arg(long)]
+        plain: bool,
+
+        /// Deliver the finished transcript through the configured [output] driver instead of stdout
+        #[arg(long)]
+        output: bool,
+    },
+
+    /// Zero-daemon one-shot dictation (0 MB idle RAM)
+    ///
+    /// Records immediately on `start` or `toggle` while loading VoxASR and
+    /// TextProcessor on a background thread. On `stop`, finishes transcription,
+    /// runs VAD and text cleanup, delivers via your configured output driver
+    /// (or `--stdout` / `--exec`), and exits to 0 MB resident memory.
+    ///
+    /// Uses crash-safe flock() locking (`dictate.lock`) and turn-ordering
+    /// (`dictate.turn`) so a new recording can start while the previous one is
+    /// still transcribing, with text still landing in spoken order.
+    #[command(after_help = super::DICTATE_AFTER_HELP)]
+    Dictate {
+        #[command(subcommand)]
+        action: DictateAction,
     },
 
     /// Internal: Worker process for GPU-isolated transcription

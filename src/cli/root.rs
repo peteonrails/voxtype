@@ -29,32 +29,40 @@ Voxtype is a push-to-talk voice-to-text tool for Linux.\n\
 Optimized for Wayland, works on X11 too.")]
 #[command(after_help = "\
 QUICK START:
-  voxtype                     Start daemon with hotkey detection
-  voxtype record toggle       Toggle recording (for compositor keybindings)
-  voxtype setup model         Interactive model selection
-  voxtype setup gpu           Manage GPU acceleration
-  voxtype status --follow     Watch daemon status (Waybar integration)
-  voxtype doctor              Check the setup and show how to fix problems
+  voxtype                        Start daemon with hotkey detection
+  voxtype record toggle          Toggle recording via daemon (compositor keybinding)
+  voxtype --oneshot record toggle  Zero-daemon one-shot dictation (0 MB idle RAM)
+  voxtype setup model            Interactive model selection
+  voxtype setup gpu              Manage GPU acceleration
+  voxtype status --follow        Watch daemon status (Waybar integration)
+  voxtype doctor                 Check the setup and show how to fix problems
 
 See 'voxtype --help' for all options or 'man voxtype' for full docs.")]
 #[command(after_long_help = "\
 QUICK START:
-  voxtype                     Start daemon with hotkey detection
-  voxtype daemon              Same as above (explicit)
-  voxtype record toggle       Toggle recording (for compositor keybindings)
-  voxtype record start        Start recording
-  voxtype record stop         Stop recording and transcribe
-  voxtype record cancel       Cancel current recording
-  voxtype status              Show daemon status
-  voxtype setup               Check dependencies and download models
-  voxtype doctor              Check the setup and show how to fix problems
-  voxtype config              Show current configuration
+  voxtype                        Start daemon with hotkey detection
+  voxtype daemon                 Same as above (explicit)
+  voxtype record toggle          Toggle recording via daemon (compositor keybinding)
+  voxtype record start           Start recording via daemon
+  voxtype record stop            Stop recording and transcribe
+  voxtype record cancel          Cancel current recording
+  voxtype --oneshot record toggle  Zero-daemon one-shot dictation (0 MB idle RAM)
+  voxtype --oneshot record start   Start zero-daemon recording (loads model while speaking)
+  voxtype --oneshot record stop    Stop zero-daemon recording, transcribe, deliver, exit
+  voxtype --oneshot status         Show zero-daemon recording status ('recording' or 'idle')
+  voxtype status                 Show daemon status
+  voxtype setup                  Check dependencies and download models
+  voxtype doctor                 Check the setup and show how to fix problems
+  voxtype config                 Show current configuration
 
 EXAMPLES:
-  voxtype setup model         Interactive model selection (Whisper, Parakeet, Cohere, or GGUF)
-  voxtype setup migrate       Migrate 1.x models/binaries to 2.0 single-binary GGUF
-  voxtype setup waybar        Show Waybar integration config
-  voxtype setup gpu           Check GPU acceleration status (Vulkan/Metal/CUDA/ROCm)
+  voxtype setup model            Interactive model selection (Whisper, Parakeet, Cohere, or GGUF)
+  voxtype setup migrate          Migrate 1.x models/binaries to 2.0 single-binary GGUF
+  voxtype --oneshot record toggle --paste   Zero-daemon paste dictation
+  voxtype --oneshot record start --stdout   Zero-daemon foreground dictation to stdout
+  voxtype transcribe --raw --plain -        Transcribe raw 16kHz s16le PCM from stdin
+  voxtype setup waybar           Show Waybar integration config
+  voxtype setup gpu              Check GPU acceleration status (Vulkan/Metal/CUDA/ROCm)
   voxtype config set cohere.transcript_mode clean   Switch Cohere 2.0 between verbatim and clean
   voxtype status --follow --format json   Waybar integration
 
@@ -64,6 +72,16 @@ pub struct Cli {
     /// Path to config file
     #[arg(short, long, value_name = "FILE")]
     pub config: Option<std::path::PathBuf>,
+
+    /// Zero-daemon one-shot mode for `record` and `status` (0 MB idle RAM)
+    ///
+    /// Works anywhere on the command line (`voxtype --oneshot record toggle`
+    /// or `voxtype record --oneshot toggle`). Captures audio immediately while
+    /// loading VoxASR and TextProcessor in the background, delivers the result
+    /// on stop using your configured output driver (or `--stdout` / `--exec`),
+    /// and exits cleanly with zero resident memory.
+    #[arg(long, global = true)]
+    pub oneshot: bool,
 
     /// Increase verbosity (-v = debug, -vv = trace). Dictated text is only
     /// logged from debug up
@@ -1922,7 +1940,7 @@ mod tests {
     fn test_transcribe_engine_flag() {
         let cli = Cli::parse_from(["voxtype", "transcribe", "test.wav", "--engine", "moonshine"]);
         match cli.command {
-            Some(Commands::Transcribe { file, engine }) => {
+            Some(Commands::Transcribe { file, engine, .. }) => {
                 assert_eq!(file, std::path::PathBuf::from("test.wav"));
                 assert_eq!(engine, Some("moonshine".to_string()));
             }

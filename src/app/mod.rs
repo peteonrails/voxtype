@@ -24,6 +24,7 @@ mod config_get;
 mod config_schema;
 mod config_set;
 mod config_show;
+mod dictate;
 mod dispatch;
 pub(crate) mod exit;
 mod first_run;

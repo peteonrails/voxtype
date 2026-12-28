@@ -229,11 +229,29 @@ fn apply_engine_overrides(config: &mut config::Config, cli: &Cli) {
             }
         }
     }
-    if let (Some(model), Some(voxtype::Commands::Transcribe { .. })) = (&cli.model, &cli.command) {
-        // `transcribe` runs this one file with the named model, so the name
-        // picks its engine exactly as a per-recording override does in the
-        // daemon, instead of only setting [whisper] model and leaving a
-        // Parakeet config transcribing with Parakeet.
+    if let (
+        Some(model),
+        Some(
+            voxtype::Commands::Transcribe { .. }
+            | voxtype::Commands::Dictate {
+                action: voxtype::DictateAction::Start(_) | voxtype::DictateAction::Toggle(_),
+            },
+        ),
+    ) = (&cli.model, &cli.command)
+    {
+        // `transcribe` and `dictate start|toggle` run this one recording with
+        // the named model, so the name picks its engine exactly as a
+        // per-recording override does in the daemon, instead of only setting
+        // [whisper] model and leaving a Parakeet/Cohere config unchanged.
+        apply_transcribe_model(config, model);
+    } else if let (
+        true,
+        Some(model),
+        Some(voxtype::Commands::Record {
+            action: voxtype::RecordAction::Start { .. } | voxtype::RecordAction::Toggle { .. },
+        }),
+    ) = (cli.oneshot, &cli.model, &cli.command)
+    {
         apply_transcribe_model(config, model);
     } else if let Some(ref model) = cli.model {
         // Another engine's model selects that engine too. A Whisper name

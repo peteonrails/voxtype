@@ -66,6 +66,7 @@ _voxtype() {
 '--elevenlabs-api-key-file=[File holding the ElevenLabs API key (or use VOXTYPE_ELEVENLABS_API_KEY_FILE). ELEVENLABS_API_KEY or VOXTYPE_ELEVENLABS_API_KEY, when set, take precedence]:PATH:_default' \
 '--elevenlabs-region=[ElevenLabs API region]:REGION:(global us eu india singapore)' \
 '--elevenlabs-language=[Language hint for ElevenLabs (ISO 639-1 or ISO 639-3)]:LANG:_default' \
+'--elevenlabs-secondary-languages=[Additional language hints for ElevenLabs mixed-language speech (comma-separated, e.g., ru,de)]:LANGS:_default' \
 '--elevenlabs-mode=[ElevenLabs dictation mode\: batch, realtime, or partials]:MODE:(batch realtime partials)' \
 '--elevenlabs-model=[ElevenLabs model for batch transcription (e.g., scribe_v3)]:MODEL:_default' \
 '--elevenlabs-realtime-model=[ElevenLabs model for realtime and partials modes (e.g., scribe_v3_live)]:MODEL:_default' \
@@ -132,10 +133,15 @@ _voxtype() {
 '--api-max-audio-secs=[Longest audio the local API transcribes, in seconds (default 600)]:SECS:_default' \
 '--api-max-queued-requests=[Local API requests that may wait for a busy model (default 4)]:N:_default' \
 '--api-key-file=[File holding the bearer key local API clients must send]:FILE:_default' \
+'--oneshot[Zero-daemon one-shot mode for \`record\` and \`status\` (0 MB idle RAM)]' \
 '*-v[Increase verbosity (-v = debug, -vv = trace). Dictated text is only logged from debug up]' \
 '*--verbose[Increase verbosity (-v = debug, -vv = trace). Dictated text is only logged from debug up]' \
 '-q[Quiet mode (errors only)]' \
 '--quiet[Quiet mode (errors only)]' \
+'(--no-local-fallback)--local-fallback[Fall back to \[dictation\] local_engine on transient cloud failures]' \
+'(--local-fallback)--no-local-fallback[Disable cloud-to-local fallback (overrides \[dictation\] local_fallback)]' \
+'(--no-fallback-on-empty)--fallback-on-empty[Also fall back locally when a cloud provider returns an empty transcript]' \
+'(--fallback-on-empty)--no-fallback-on-empty[Do not fall back on empty cloud transcripts (overrides \[dictation\] fallback_on_empty)]' \
 '--gguf-streaming[Request native GGUF streaming (currently rejected explicitly)]' \
 '--translate[Translate non-English speech to English]' \
 '--gpu-isolation[Run transcription in a subprocess to release GPU memory after each recording]' \
@@ -208,17 +214,143 @@ _voxtype() {
         case $line[1] in
             (daemon)
 _arguments "${_arguments_options[@]}" : \
-'-h[Print help]' \
-'--help[Print help]' \
+'--oneshot[Zero-daemon one-shot mode for \`record\` and \`status\` (0 MB idle RAM)]' \
+'-h[Print help (see more with '\''--help'\'')]' \
+'--help[Print help (see more with '\''--help'\'')]' \
 && ret=0
 ;;
 (transcribe)
 _arguments "${_arguments_options[@]}" : \
 '--engine=[Override transcription engine]:ENGINE:_default' \
+'--raw[Treat input as raw 16 kHz mono s16le PCM instead of WAV]' \
+'--plain[Print only the processed transcript to stdout (diagnostics go to stderr)]' \
+'--output[Deliver the finished transcript through the configured \[output\] driver instead of stdout]' \
+'--oneshot[Zero-daemon one-shot mode for \`record\` and \`status\` (0 MB idle RAM)]' \
 '-h[Print help (see more with '\''--help'\'')]' \
 '--help[Print help (see more with '\''--help'\'')]' \
-':file -- Path to audio file:_files' \
+':file -- Path to audio file, or `-` to read from stdin:_files' \
 && ret=0
+;;
+(dictate)
+_arguments "${_arguments_options[@]}" : \
+'--oneshot[Zero-daemon one-shot mode for \`record\` and \`status\` (0 MB idle RAM)]' \
+'-h[Print help (see more with '\''--help'\'')]' \
+'--help[Print help (see more with '\''--help'\'')]' \
+":: :_voxtype__subcmd__dictate_commands" \
+"*::: :->dictate" \
+&& ret=0
+
+    case $state in
+    (dictate)
+        words=($line[1] "${words[@]}")
+        (( CURRENT += 1 ))
+        curcontext="${curcontext%:*:*}:voxtype-dictate-command-$line[1]:"
+        case $line[1] in
+            (start)
+_arguments "${_arguments_options[@]}" : \
+'(--stdout --output-mode --file)*--exec=[Execute a command with the finished transcript appended as its last argument]:CMD:_default' \
+'--output-mode=[Override \[output\] mode for this dictation (type, clipboard, paste, file)]:MODE:((type\:"Simulate keyboard typing via the configured driver fallback chain"
+clipboard\:"Copy transcription to the clipboard"
+paste\:"Copy transcription to the clipboard and paste with Ctrl+V"
+file\:"Write transcription to a file (configured \[output\] file_path or --file)"))' \
+'(--stdout --exec)--file=[Write transcription to this file (implies --output-mode file)]:PATH:_files' \
+'--model=[Override transcription model for this dictation]:MODEL:_default' \
+'--language=[Override transcription language for this dictation (e.g. en, de, auto)]:LANG:_default' \
+'--profile=[Use a named profile from config.toml (engine, model, vocabulary, post-processing)]:NAME:_default' \
+'(--exec --output-mode --file)--stdout[Print the finished transcript to stdout instead of typing or pasting]' \
+'--foreground[Stay in the foreground instead of detaching a background recorder process]' \
+'--no-vad[Disable VAD silence filtering for this dictation]' \
+'--no-feedback[Suppress audio feedback cues for this dictation]' \
+'--oneshot[Zero-daemon one-shot mode for \`record\` and \`status\` (0 MB idle RAM)]' \
+'-h[Print help (see more with '\''--help'\'')]' \
+'--help[Print help (see more with '\''--help'\'')]' \
+&& ret=0
+;;
+(stop)
+_arguments "${_arguments_options[@]}" : \
+'--oneshot[Zero-daemon one-shot mode for \`record\` and \`status\` (0 MB idle RAM)]' \
+'-h[Print help (see more with '\''--help'\'')]' \
+'--help[Print help (see more with '\''--help'\'')]' \
+&& ret=0
+;;
+(toggle)
+_arguments "${_arguments_options[@]}" : \
+'(--stdout --output-mode --file)*--exec=[Execute a command with the finished transcript appended as its last argument]:CMD:_default' \
+'--output-mode=[Override \[output\] mode for this dictation (type, clipboard, paste, file)]:MODE:((type\:"Simulate keyboard typing via the configured driver fallback chain"
+clipboard\:"Copy transcription to the clipboard"
+paste\:"Copy transcription to the clipboard and paste with Ctrl+V"
+file\:"Write transcription to a file (configured \[output\] file_path or --file)"))' \
+'(--stdout --exec)--file=[Write transcription to this file (implies --output-mode file)]:PATH:_files' \
+'--model=[Override transcription model for this dictation]:MODEL:_default' \
+'--language=[Override transcription language for this dictation (e.g. en, de, auto)]:LANG:_default' \
+'--profile=[Use a named profile from config.toml (engine, model, vocabulary, post-processing)]:NAME:_default' \
+'(--exec --output-mode --file)--stdout[Print the finished transcript to stdout instead of typing or pasting]' \
+'--foreground[Stay in the foreground instead of detaching a background recorder process]' \
+'--no-vad[Disable VAD silence filtering for this dictation]' \
+'--no-feedback[Suppress audio feedback cues for this dictation]' \
+'--oneshot[Zero-daemon one-shot mode for \`record\` and \`status\` (0 MB idle RAM)]' \
+'-h[Print help (see more with '\''--help'\'')]' \
+'--help[Print help (see more with '\''--help'\'')]' \
+&& ret=0
+;;
+(cancel)
+_arguments "${_arguments_options[@]}" : \
+'--oneshot[Zero-daemon one-shot mode for \`record\` and \`status\` (0 MB idle RAM)]' \
+'-h[Print help (see more with '\''--help'\'')]' \
+'--help[Print help (see more with '\''--help'\'')]' \
+&& ret=0
+;;
+(status)
+_arguments "${_arguments_options[@]}" : \
+'--json[Print status as JSON\: {"state"\:"recording"|"idle"}]' \
+'--oneshot[Zero-daemon one-shot mode for \`record\` and \`status\` (0 MB idle RAM)]' \
+'-h[Print help (see more with '\''--help'\'')]' \
+'--help[Print help (see more with '\''--help'\'')]' \
+&& ret=0
+;;
+(help)
+_arguments "${_arguments_options[@]}" : \
+":: :_voxtype__subcmd__dictate__subcmd__help_commands" \
+"*::: :->help" \
+&& ret=0
+
+    case $state in
+    (help)
+        words=($line[1] "${words[@]}")
+        (( CURRENT += 1 ))
+        curcontext="${curcontext%:*:*}:voxtype-dictate-help-command-$line[1]:"
+        case $line[1] in
+            (start)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(stop)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(toggle)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(cancel)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(status)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(help)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+        esac
+    ;;
+esac
+;;
+        esac
+    ;;
+esac
 ;;
 (transcribe-worker)
 _arguments "${_arguments_options[@]}" : \
@@ -227,8 +359,9 @@ _arguments "${_arguments_options[@]}" : \
 '--threads=[Number of threads for inference (passed from parent process)]:THREADS:_default' \
 '--initial-prompt=[Initial prompt merged with the recording'\''s vocabulary by the parent]:INITIAL_PROMPT:_default' \
 '--translate[Enable translation to English (passed from parent process)]' \
-'-h[Print help]' \
-'--help[Print help]' \
+'--oneshot[Zero-daemon one-shot mode for \`record\` and \`status\` (0 MB idle RAM)]' \
+'-h[Print help (see more with '\''--help'\'')]' \
+'--help[Print help (see more with '\''--help'\'')]' \
 && ret=0
 ;;
 (setup)
@@ -239,6 +372,7 @@ _arguments "${_arguments_options[@]}" : \
 '--quiet[Suppress all output (for scripting/automation)]' \
 '--no-post-install[Suppress only "Next steps" instructions]' \
 '--activate[Also switch the config to use the model, the way the interactive picker does\: sets \`engine\` and \`<engine>.model\`]' \
+'--oneshot[Zero-daemon one-shot mode for \`record\` and \`status\` (0 MB idle RAM)]' \
 '-h[Print help (see more with '\''--help'\'')]' \
 '--help[Print help (see more with '\''--help'\'')]' \
 ":: :_voxtype__subcmd__setup_commands" \
@@ -253,6 +387,7 @@ _arguments "${_arguments_options[@]}" : \
         case $line[1] in
             (check)
 _arguments "${_arguments_options[@]}" : \
+'--oneshot[Zero-daemon one-shot mode for \`record\` and \`status\` (0 MB idle RAM)]' \
 '-h[Print help (see more with '\''--help'\'')]' \
 '--help[Print help (see more with '\''--help'\'')]' \
 && ret=0
@@ -261,15 +396,17 @@ _arguments "${_arguments_options[@]}" : \
 _arguments "${_arguments_options[@]}" : \
 '--uninstall[Uninstall the service instead of installing]' \
 '--status[Show service status]' \
-'-h[Print help]' \
-'--help[Print help]' \
+'--oneshot[Zero-daemon one-shot mode for \`record\` and \`status\` (0 MB idle RAM)]' \
+'-h[Print help (see more with '\''--help'\'')]' \
+'--help[Print help (see more with '\''--help'\'')]' \
 && ret=0
 ;;
 (icons)
 _arguments "${_arguments_options[@]}" : \
 '--uninstall[Remove the installed theme icons]' \
-'-h[Print help]' \
-'--help[Print help]' \
+'--oneshot[Zero-daemon one-shot mode for \`record\` and \`status\` (0 MB idle RAM)]' \
+'-h[Print help (see more with '\''--help'\'')]' \
+'--help[Print help (see more with '\''--help'\'')]' \
 && ret=0
 ;;
 (waybar)
@@ -278,8 +415,9 @@ _arguments "${_arguments_options[@]}" : \
 '--css[Output only the CSS config (for scripting)]' \
 '--install[Install waybar integration (inject config and CSS)]' \
 '--uninstall[Uninstall waybar integration (remove config and CSS)]' \
-'-h[Print help]' \
-'--help[Print help]' \
+'--oneshot[Zero-daemon one-shot mode for \`record\` and \`status\` (0 MB idle RAM)]' \
+'-h[Print help (see more with '\''--help'\'')]' \
+'--help[Print help (see more with '\''--help'\'')]' \
 && ret=0
 ;;
 (dms)
@@ -287,8 +425,9 @@ _arguments "${_arguments_options[@]}" : \
 '--install[Install DMS plugin (create widget directory and QML file)]' \
 '--uninstall[Uninstall DMS plugin (remove widget directory)]' \
 '--qml[Output only the QML content (for scripting)]' \
-'-h[Print help]' \
-'--help[Print help]' \
+'--oneshot[Zero-daemon one-shot mode for \`record\` and \`status\` (0 MB idle RAM)]' \
+'-h[Print help (see more with '\''--help'\'')]' \
+'--help[Print help (see more with '\''--help'\'')]' \
 && ret=0
 ;;
 (omarchy)
@@ -301,6 +440,7 @@ _arguments "${_arguments_options[@]}" : \
 '-y[Answer yes to prompts (required for --replace without a terminal)]' \
 '--yes[Answer yes to prompts (required for --replace without a terminal)]' \
 '(--status --replace --remove --restart-shell)--dismiss-copy[Stop offering to replace your copy ("Not now"); --replace clears it]' \
+'--oneshot[Zero-daemon one-shot mode for \`record\` and \`status\` (0 MB idle RAM)]' \
 '-h[Print help (see more with '\''--help'\'')]' \
 '--help[Print help (see more with '\''--help'\'')]' \
 && ret=0
@@ -310,8 +450,9 @@ _arguments "${_arguments_options[@]}" : \
 '--set=[Set a specific model as default (must already be downloaded)]:NAME:_default' \
 '--list[List installed models instead of interactive selection]' \
 '--restart[Restart the daemon after changing model (use with --set)]' \
-'-h[Print help]' \
-'--help[Print help]' \
+'--oneshot[Zero-daemon one-shot mode for \`record\` and \`status\` (0 MB idle RAM)]' \
+'-h[Print help (see more with '\''--help'\'')]' \
+'--help[Print help (see more with '\''--help'\'')]' \
 && ret=0
 ;;
 (gpu)
@@ -320,8 +461,9 @@ _arguments "${_arguments_options[@]}" : \
 '--disable[Disable GPU acceleration (switch back to CPU)]' \
 '--status[Show current backend status]' \
 '--retry[Use the GPU again after voxtype turned it off because it crashed there. Voxtype keeps a GPU that crashed it twice in a day off until the graphics driver changes; run this after fixing the cause, then restart the daemon\: systemctl --user restart voxtype]' \
-'-h[Print help]' \
-'--help[Print help]' \
+'--oneshot[Zero-daemon one-shot mode for \`record\` and \`status\` (0 MB idle RAM)]' \
+'-h[Print help (see more with '\''--help'\'')]' \
+'--help[Print help (see more with '\''--help'\'')]' \
 && ret=0
 ;;
 (remote)
@@ -330,6 +472,7 @@ _arguments "${_arguments_options[@]}" : \
 '--list[List the provider presets]' \
 '--status[Show the remote configuration and where the API key comes from]' \
 '--disable[Switch Whisper back to local transcription (keeps the preset)]' \
+'--oneshot[Zero-daemon one-shot mode for \`record\` and \`status\` (0 MB idle RAM)]' \
 '-h[Print help (see more with '\''--help'\'')]' \
 '--help[Print help (see more with '\''--help'\'')]' \
 && ret=0
@@ -339,15 +482,17 @@ _arguments "${_arguments_options[@]}" : \
 '--enable[Enable NPU acceleration and configure OpenVINO]' \
 '--disable[Disable NPU acceleration and revert to Whisper]' \
 '--status[Show NPU hardware and configuration status]' \
-'-h[Print help]' \
-'--help[Print help]' \
+'--oneshot[Zero-daemon one-shot mode for \`record\` and \`status\` (0 MB idle RAM)]' \
+'-h[Print help (see more with '\''--help'\'')]' \
+'--help[Print help (see more with '\''--help'\'')]' \
 && ret=0
 ;;
 (variant)
 _arguments "${_arguments_options[@]}" : \
 '--to=[Variant binary name (deprecated in 2.0)]:NAME:_default' \
-'-h[Print help]' \
-'--help[Print help]' \
+'--oneshot[Zero-daemon one-shot mode for \`record\` and \`status\` (0 MB idle RAM)]' \
+'-h[Print help (see more with '\''--help'\'')]' \
+'--help[Print help (see more with '\''--help'\'')]' \
 && ret=0
 ;;
 (onnx)
@@ -355,8 +500,9 @@ _arguments "${_arguments_options[@]}" : \
 '--enable[Show 2.0 single-binary migration guidance]' \
 '--disable[Switch config to Whisper]' \
 '--status[Show current binary and legacy artifact status]' \
-'-h[Print help]' \
-'--help[Print help]' \
+'--oneshot[Zero-daemon one-shot mode for \`record\` and \`status\` (0 MB idle RAM)]' \
+'-h[Print help (see more with '\''--help'\'')]' \
+'--help[Print help (see more with '\''--help'\'')]' \
 && ret=0
 ;;
 (parakeet)
@@ -364,14 +510,16 @@ _arguments "${_arguments_options[@]}" : \
 '--enable[]' \
 '--disable[]' \
 '--status[]' \
-'-h[Print help]' \
-'--help[Print help]' \
+'--oneshot[Zero-daemon one-shot mode for \`record\` and \`status\` (0 MB idle RAM)]' \
+'-h[Print help (see more with '\''--help'\'')]' \
+'--help[Print help (see more with '\''--help'\'')]' \
 && ret=0
 ;;
 (compositor)
 _arguments "${_arguments_options[@]}" : \
-'-h[Print help]' \
-'--help[Print help]' \
+'--oneshot[Zero-daemon one-shot mode for \`record\` and \`status\` (0 MB idle RAM)]' \
+'-h[Print help (see more with '\''--help'\'')]' \
+'--help[Print help (see more with '\''--help'\'')]' \
 ":: :_voxtype__subcmd__setup__subcmd__compositor_commands" \
 "*::: :->compositor" \
 && ret=0
@@ -387,8 +535,9 @@ _arguments "${_arguments_options[@]}" : \
 '--uninstall[Uninstall the compositor integration]' \
 '--status[Show installation status]' \
 '--show[Show config without installing (print to stdout)]' \
-'-h[Print help]' \
-'--help[Print help]' \
+'--oneshot[Zero-daemon one-shot mode for \`record\` and \`status\` (0 MB idle RAM)]' \
+'-h[Print help (see more with '\''--help'\'')]' \
+'--help[Print help (see more with '\''--help'\'')]' \
 && ret=0
 ;;
 (sway)
@@ -396,8 +545,9 @@ _arguments "${_arguments_options[@]}" : \
 '--uninstall[Uninstall the compositor integration]' \
 '--status[Show installation status]' \
 '--show[Show config without installing (print to stdout)]' \
-'-h[Print help]' \
-'--help[Print help]' \
+'--oneshot[Zero-daemon one-shot mode for \`record\` and \`status\` (0 MB idle RAM)]' \
+'-h[Print help (see more with '\''--help'\'')]' \
+'--help[Print help (see more with '\''--help'\'')]' \
 && ret=0
 ;;
 (river)
@@ -405,8 +555,9 @@ _arguments "${_arguments_options[@]}" : \
 '--uninstall[Uninstall the compositor integration]' \
 '--status[Show installation status]' \
 '--show[Show config without installing (print to stdout)]' \
-'-h[Print help]' \
-'--help[Print help]' \
+'--oneshot[Zero-daemon one-shot mode for \`record\` and \`status\` (0 MB idle RAM)]' \
+'-h[Print help (see more with '\''--help'\'')]' \
+'--help[Print help (see more with '\''--help'\'')]' \
 && ret=0
 ;;
 (help)
@@ -451,6 +602,7 @@ _arguments "${_arguments_options[@]}" : \
 '--progress-format=[Download progress\: human, or json for NDJSON events on stdout (the same events as \`voxtype setup --download --progress-format json\`)]:FORMAT:(human json)' \
 '(--download)--json[Print the state as JSON\: needs_choice, local_model_ready, cloud_configured, recommended {engine, model, download_bytes, reason}]' \
 '--download[Download the recommended model and make it the local setup]' \
+'--oneshot[Zero-daemon one-shot mode for \`record\` and \`status\` (0 MB idle RAM)]' \
 '-h[Print help (see more with '\''--help'\'')]' \
 '--help[Print help (see more with '\''--help'\'')]' \
 && ret=0
@@ -467,6 +619,7 @@ _arguments "${_arguments_options[@]}" : \
 '--yes[Accept the top recommendation without prompting (ignored with --dry-run)]' \
 '--keep-recordings[Keep temporary WAV recordings after calibration finishes (deleted by default)]' \
 '--allow-download[Allow downloading shortlisted models that are not yet installed]' \
+'--oneshot[Zero-daemon one-shot mode for \`record\` and \`status\` (0 MB idle RAM)]' \
 '-h[Print help (see more with '\''--help'\'')]' \
 '--help[Print help (see more with '\''--help'\'')]' \
 && ret=0
@@ -480,8 +633,10 @@ _arguments "${_arguments_options[@]}" : \
 '--json[Print migration status (including legacy_artifacts) as JSON]' \
 '(--cleanup-binaries)--cleanup[Delete unused 1.x model files from models_dir after confirmation]' \
 '--cleanup-binaries[Remove user-writable leftover 1.x binaries/shims/systemd overrides]' \
+'--elevate[Also request administrator permission via pkexec to remove unowned root-owned 1.x shims (never touches package-owned or companion files)]' \
 '-y[Accept without asking for confirmation (required without a terminal)]' \
 '--yes[Accept without asking for confirmation (required without a terminal)]' \
+'--oneshot[Zero-daemon one-shot mode for \`record\` and \`status\` (0 MB idle RAM)]' \
 '-h[Print help (see more with '\''--help'\'')]' \
 '--help[Print help (see more with '\''--help'\'')]' \
 && ret=0
@@ -493,6 +648,7 @@ _arguments "${_arguments_options[@]}" : \
 '--json[With --status, print the state as JSON]' \
 '--remove[Remove the skill voxtype installed]' \
 '(--status)--force[Replace or remove a copy you edited, or a different skill at the same path, without asking]' \
+'--oneshot[Zero-daemon one-shot mode for \`record\` and \`status\` (0 MB idle RAM)]' \
 '-h[Print help (see more with '\''--help'\'')]' \
 '--help[Print help (see more with '\''--help'\'')]' \
 && ret=0
@@ -504,6 +660,7 @@ _arguments "${_arguments_options[@]}" : \
 '(--uninstall)--status[Show which browsers are set up and whether events have arrived]' \
 '--json[With --status, print the state as JSON]' \
 '--uninstall[Remove the host manifests voxtype wrote]' \
+'--oneshot[Zero-daemon one-shot mode for \`record\` and \`status\` (0 MB idle RAM)]' \
 '-h[Print help (see more with '\''--help'\'')]' \
 '--help[Print help (see more with '\''--help'\'')]' \
 && ret=0
@@ -511,8 +668,9 @@ _arguments "${_arguments_options[@]}" : \
 (vad)
 _arguments "${_arguments_options[@]}" : \
 '--status[Show VAD model status]' \
-'-h[Print help]' \
-'--help[Print help]' \
+'--oneshot[Zero-daemon one-shot mode for \`record\` and \`status\` (0 MB idle RAM)]' \
+'-h[Print help (see more with '\''--help'\'')]' \
+'--help[Print help (see more with '\''--help'\'')]' \
 && ret=0
 ;;
 (lard)
@@ -520,6 +678,7 @@ _arguments "${_arguments_options[@]}" : \
 '(--url)--source=[Install from a local file instead of downloading (must be the pinned model)]:SOURCE:_files' \
 '--url=[Download from this HTTPS URL instead of the Voxtype mirror (must serve the pinned model)]:URL:_default' \
 '(--source --url)--status[Show the installed model and whether the stage is running, without downloading]' \
+'--oneshot[Zero-daemon one-shot mode for \`record\` and \`status\` (0 MB idle RAM)]' \
 '-h[Print help (see more with '\''--help'\'')]' \
 '--help[Print help (see more with '\''--help'\'')]' \
 && ret=0
@@ -527,8 +686,9 @@ _arguments "${_arguments_options[@]}" : \
 (punctuation)
 _arguments "${_arguments_options[@]}" : \
 '--status[Show model status without downloading it]' \
-'-h[Print help]' \
-'--help[Print help]' \
+'--oneshot[Zero-daemon one-shot mode for \`record\` and \`status\` (0 MB idle RAM)]' \
+'-h[Print help (see more with '\''--help'\'')]' \
+'--help[Print help (see more with '\''--help'\'')]' \
 && ret=0
 ;;
 (osd)
@@ -540,6 +700,7 @@ _arguments "${_arguments_options[@]}" : \
 '--json[With --status, print the state as JSON]' \
 '(--recipe --list --dry-run --dismiss-offer)--use-auto[Set osd.frontend = "auto" and clear a dismissed Quickshell offer]' \
 '(--recipe --list --dry-run)--dismiss-offer[Dismiss the offer to switch to the Quickshell OSD]' \
+'--oneshot[Zero-daemon one-shot mode for \`record\` and \`status\` (0 MB idle RAM)]' \
 '-h[Print help (see more with '\''--help'\'')]' \
 '--help[Print help (see more with '\''--help'\'')]' \
 && ret=0
@@ -553,6 +714,7 @@ _arguments "${_arguments_options[@]}" : \
 '--force[Overwrite an existing install at the target]' \
 '--print-bindings[Skip the file copy; only print the compositor binding examples]' \
 '--skip-bridge[Skip installing the voxtype-audio-bridge symlink]' \
+'--oneshot[Zero-daemon one-shot mode for \`record\` and \`status\` (0 MB idle RAM)]' \
 '-h[Print help (see more with '\''--help'\'')]' \
 '--help[Print help (see more with '\''--help'\'')]' \
 && ret=0
@@ -704,6 +866,7 @@ esac
 (doctor)
 _arguments "${_arguments_options[@]}" : \
 '--json[Print results as JSON\: {ok, errors, warnings, checks\: \[{id, severity, message, fix}\]}. Severity is "ok", "warn" or "error"; ids such as "transcription.model" are stable for scripts]' \
+'--oneshot[Zero-daemon one-shot mode for \`record\` and \`status\` (0 MB idle RAM)]' \
 '-h[Print help (see more with '\''--help'\'')]' \
 '--help[Print help (see more with '\''--help'\'')]' \
 && ret=0
@@ -712,6 +875,7 @@ _arguments "${_arguments_options[@]}" : \
 _arguments "${_arguments_options[@]}" : \
 '--json[Machine-readable JSON output (accepted by every subcommand)]' \
 '--show-dismissed[Include dismissed and snoozed suggestions in the report]' \
+'--oneshot[Zero-daemon one-shot mode for \`record\` and \`status\` (0 MB idle RAM)]' \
 '-h[Print help (see more with '\''--help'\'')]' \
 '--help[Print help (see more with '\''--help'\'')]' \
 ":: :_voxtype__subcmd__advise_commands" \
@@ -727,8 +891,9 @@ _arguments "${_arguments_options[@]}" : \
             (review)
 _arguments "${_arguments_options[@]}" : \
 '--json[Machine-readable JSON output (accepted by every subcommand)]' \
-'-h[Print help]' \
-'--help[Print help]' \
+'--oneshot[Zero-daemon one-shot mode for \`record\` and \`status\` (0 MB idle RAM)]' \
+'-h[Print help (see more with '\''--help'\'')]' \
+'--help[Print help (see more with '\''--help'\'')]' \
 ':id -- Suggestion id (from `voxtype advise` or `voxtype advise --json`):_default' \
 && ret=0
 ;;
@@ -737,8 +902,9 @@ _arguments "${_arguments_options[@]}" : \
 '-y[Apply without prompting for confirmation]' \
 '--yes[Apply without prompting for confirmation]' \
 '--json[Machine-readable JSON output (accepted by every subcommand)]' \
-'-h[Print help]' \
-'--help[Print help]' \
+'--oneshot[Zero-daemon one-shot mode for \`record\` and \`status\` (0 MB idle RAM)]' \
+'-h[Print help (see more with '\''--help'\'')]' \
+'--help[Print help (see more with '\''--help'\'')]' \
 ':id -- Suggestion id to apply:_default' \
 && ret=0
 ;;
@@ -746,16 +912,18 @@ _arguments "${_arguments_options[@]}" : \
 _arguments "${_arguments_options[@]}" : \
 '--snooze-days=[Snooze for this many days instead of dismissing permanently]:DAYS:_default' \
 '--json[Machine-readable JSON output (accepted by every subcommand)]' \
-'-h[Print help]' \
-'--help[Print help]' \
+'--oneshot[Zero-daemon one-shot mode for \`record\` and \`status\` (0 MB idle RAM)]' \
+'-h[Print help (see more with '\''--help'\'')]' \
+'--help[Print help (see more with '\''--help'\'')]' \
 ':id -- Suggestion id to dismiss:_default' \
 && ret=0
 ;;
 (undo)
 _arguments "${_arguments_options[@]}" : \
 '--json[Machine-readable JSON output (accepted by every subcommand)]' \
-'-h[Print help]' \
-'--help[Print help]' \
+'--oneshot[Zero-daemon one-shot mode for \`record\` and \`status\` (0 MB idle RAM)]' \
+'-h[Print help (see more with '\''--help'\'')]' \
+'--help[Print help (see more with '\''--help'\'')]' \
 && ret=0
 ;;
 (benchmark)
@@ -764,6 +932,7 @@ _arguments "${_arguments_options[@]}" : \
 '--consent[Confirm consent to run a local synthetic-audio benchmark]' \
 '--clear[Delete any previously stored local benchmark results]' \
 '--json[Machine-readable JSON output (accepted by every subcommand)]' \
+'--oneshot[Zero-daemon one-shot mode for \`record\` and \`status\` (0 MB idle RAM)]' \
 '-h[Print help (see more with '\''--help'\'')]' \
 '--help[Print help (see more with '\''--help'\'')]' \
 && ret=0
@@ -814,6 +983,7 @@ esac
 ;;
 (config)
 _arguments "${_arguments_options[@]}" : \
+'--oneshot[Zero-daemon one-shot mode for \`record\` and \`status\` (0 MB idle RAM)]' \
 '-h[Print help (see more with '\''--help'\'')]' \
 '--help[Print help (see more with '\''--help'\'')]' \
 ":: :_voxtype__subcmd__config_commands" \
@@ -830,6 +1000,7 @@ _arguments "${_arguments_options[@]}" : \
 _arguments "${_arguments_options[@]}" : \
 '--language=[Explicit GGUF language hint (engine gguf only); omitted preserves a compatible saved hint]:LANGUAGE:_default' \
 '--keep-source[Make the model the local setup'\''s without moving \[dictation\] source, so dictation keeps using the cloud when it is on Cloud]' \
+'--oneshot[Zero-daemon one-shot mode for \`record\` and \`status\` (0 MB idle RAM)]' \
 '-h[Print help (see more with '\''--help'\'')]' \
 '--help[Print help (see more with '\''--help'\'')]' \
 ':engine -- Engine to switch to, e.g. parakeet, cohere, whisper, gguf:_default' \
@@ -839,14 +1010,16 @@ _arguments "${_arguments_options[@]}" : \
 (validate-selection)
 _arguments "${_arguments_options[@]}" : \
 '--require-idle[Refuse while a running daemon is busy or its idle state cannot be verified]' \
-'-h[Print help]' \
-'--help[Print help]' \
+'--oneshot[Zero-daemon one-shot mode for \`record\` and \`status\` (0 MB idle RAM)]' \
+'-h[Print help (see more with '\''--help'\'')]' \
+'--help[Print help (see more with '\''--help'\'')]' \
 && ret=0
 ;;
 (set)
 _arguments "${_arguments_options[@]}" : \
 '--stdin[Read the new value from stdin (trimmed) so secrets stay out of process arguments]' \
 '--json[Print the outcome as JSON on stdout\: key, value, path, restart_required, warning, changed. Errors stay on stderr with the same exit codes]' \
+'--oneshot[Zero-daemon one-shot mode for \`record\` and \`status\` (0 MB idle RAM)]' \
 '-h[Print help (see more with '\''--help'\'')]' \
 '--help[Print help (see more with '\''--help'\'')]' \
 ':key -- Dotted config key, e.g. hotkey.mode or audio.feedback.volume:_default' \
@@ -856,6 +1029,7 @@ _arguments "${_arguments_options[@]}" : \
 (unset)
 _arguments "${_arguments_options[@]}" : \
 '--json[Print the outcome as JSON on stdout (the \`config set --json\` shape)]' \
+'--oneshot[Zero-daemon one-shot mode for \`record\` and \`status\` (0 MB idle RAM)]' \
 '-h[Print help (see more with '\''--help'\'')]' \
 '--help[Print help (see more with '\''--help'\'')]' \
 ':key -- Dotted config key to remove:_default' \
@@ -864,6 +1038,7 @@ _arguments "${_arguments_options[@]}" : \
 (rename-profile)
 _arguments "${_arguments_options[@]}" : \
 '--json[Print the outcome as JSON on stdout\: {"old", "new", "path"}]' \
+'--oneshot[Zero-daemon one-shot mode for \`record\` and \`status\` (0 MB idle RAM)]' \
 '-h[Print help (see more with '\''--help'\'')]' \
 '--help[Print help (see more with '\''--help'\'')]' \
 ':old -- Current profile name:_default' \
@@ -873,6 +1048,7 @@ _arguments "${_arguments_options[@]}" : \
 (get)
 _arguments "${_arguments_options[@]}" : \
 '--json[Emit machine-readable JSON instead of human-readable text]' \
+'--oneshot[Zero-daemon one-shot mode for \`record\` and \`status\` (0 MB idle RAM)]' \
 '-h[Print help (see more with '\''--help'\'')]' \
 '--help[Print help (see more with '\''--help'\'')]' \
 '::key -- Dotted config key. Omit to print every allowlisted key:_default' \
@@ -881,6 +1057,7 @@ _arguments "${_arguments_options[@]}" : \
 (schema)
 _arguments "${_arguments_options[@]}" : \
 '--json[Emit machine-readable JSON instead of human-readable text]' \
+'--oneshot[Zero-daemon one-shot mode for \`record\` and \`status\` (0 MB idle RAM)]' \
 '-h[Print help (see more with '\''--help'\'')]' \
 '--help[Print help (see more with '\''--help'\'')]' \
 && ret=0
@@ -939,8 +1116,9 @@ esac
 ;;
 (info)
 _arguments "${_arguments_options[@]}" : \
-'-h[Print help]' \
-'--help[Print help]' \
+'--oneshot[Zero-daemon one-shot mode for \`record\` and \`status\` (0 MB idle RAM)]' \
+'-h[Print help (see more with '\''--help'\'')]' \
+'--help[Print help (see more with '\''--help'\'')]' \
 ":: :_voxtype__subcmd__info_commands" \
 "*::: :->info" \
 && ret=0
@@ -954,13 +1132,15 @@ _arguments "${_arguments_options[@]}" : \
             (variants)
 _arguments "${_arguments_options[@]}" : \
 '--json[Emit machine-readable JSON instead of human-readable text]' \
-'-h[Print help]' \
-'--help[Print help]' \
+'--oneshot[Zero-daemon one-shot mode for \`record\` and \`status\` (0 MB idle RAM)]' \
+'-h[Print help (see more with '\''--help'\'')]' \
+'--help[Print help (see more with '\''--help'\'')]' \
 && ret=0
 ;;
 (devices)
 _arguments "${_arguments_options[@]}" : \
 '--json[Emit machine-readable JSON instead of human-readable text]' \
+'--oneshot[Zero-daemon one-shot mode for \`record\` and \`status\` (0 MB idle RAM)]' \
 '-h[Print help (see more with '\''--help'\'')]' \
 '--help[Print help (see more with '\''--help'\'')]' \
 && ret=0
@@ -970,6 +1150,7 @@ _arguments "${_arguments_options[@]}" : \
 '--engine=[Restrict output to one engine]:NAME:_default' \
 '--json[Emit machine-readable JSON instead of human-readable text]' \
 '--verify[Also hash installed models against available publisher checksums or recorded manifests. Thorough and slow\: it reads every byte of every model, which is minutes for a full models directory]' \
+'--oneshot[Zero-daemon one-shot mode for \`record\` and \`status\` (0 MB idle RAM)]' \
 '-h[Print help (see more with '\''--help'\'')]' \
 '--help[Print help (see more with '\''--help'\'')]' \
 && ret=0
@@ -977,6 +1158,7 @@ _arguments "${_arguments_options[@]}" : \
 (accel)
 _arguments "${_arguments_options[@]}" : \
 '--json[Emit machine-readable JSON instead of human-readable text]' \
+'--oneshot[Zero-daemon one-shot mode for \`record\` and \`status\` (0 MB idle RAM)]' \
 '-h[Print help (see more with '\''--help'\'')]' \
 '--help[Print help (see more with '\''--help'\'')]' \
 && ret=0
@@ -984,13 +1166,15 @@ _arguments "${_arguments_options[@]}" : \
 (engines)
 _arguments "${_arguments_options[@]}" : \
 '--json[Emit machine-readable JSON instead of human-readable text]' \
-'-h[Print help]' \
-'--help[Print help]' \
+'--oneshot[Zero-daemon one-shot mode for \`record\` and \`status\` (0 MB idle RAM)]' \
+'-h[Print help (see more with '\''--help'\'')]' \
+'--help[Print help (see more with '\''--help'\'')]' \
 && ret=0
 ;;
 (presets)
 _arguments "${_arguments_options[@]}" : \
 '--json[Emit machine-readable JSON instead of human-readable text]' \
+'--oneshot[Zero-daemon one-shot mode for \`record\` and \`status\` (0 MB idle RAM)]' \
 '-h[Print help (see more with '\''--help'\'')]' \
 '--help[Print help (see more with '\''--help'\'')]' \
 && ret=0
@@ -999,6 +1183,7 @@ _arguments "${_arguments_options[@]}" : \
 _arguments "${_arguments_options[@]}" : \
 '--language=[Target language code (e.g. en, fr, de, ru, zh, ja, auto). Defaults to the configured dictation language or \`auto\`]:CODE:_default' \
 '--json[Emit machine-readable JSON instead of human-readable text]' \
+'--oneshot[Zero-daemon one-shot mode for \`record\` and \`status\` (0 MB idle RAM)]' \
 '-h[Print help (see more with '\''--help'\'')]' \
 '--help[Print help (see more with '\''--help'\'')]' \
 && ret=0
@@ -1006,6 +1191,7 @@ _arguments "${_arguments_options[@]}" : \
 (styles)
 _arguments "${_arguments_options[@]}" : \
 '--json[Emit machine-readable JSON instead of human-readable text]' \
+'--oneshot[Zero-daemon one-shot mode for \`record\` and \`status\` (0 MB idle RAM)]' \
 '-h[Print help (see more with '\''--help'\'')]' \
 '--help[Print help (see more with '\''--help'\'')]' \
 && ret=0
@@ -1068,8 +1254,9 @@ esac
 ;;
 (keys)
 _arguments "${_arguments_options[@]}" : \
-'-h[Print help]' \
-'--help[Print help]' \
+'--oneshot[Zero-daemon one-shot mode for \`record\` and \`status\` (0 MB idle RAM)]' \
+'-h[Print help (see more with '\''--help'\'')]' \
+'--help[Print help (see more with '\''--help'\'')]' \
 ":: :_voxtype__subcmd__keys_commands" \
 "*::: :->keys" \
 && ret=0
@@ -1083,6 +1270,7 @@ _arguments "${_arguments_options[@]}" : \
             (set)
 _arguments "${_arguments_options[@]}" : \
 '--json[Machine-readable output]' \
+'--oneshot[Zero-daemon one-shot mode for \`record\` and \`status\` (0 MB idle RAM)]' \
 '-h[Print help (see more with '\''--help'\'')]' \
 '--help[Print help (see more with '\''--help'\'')]' \
 ':engine -- Engine or preset whose key to save (`voxtype keys status` lists them):_default' \
@@ -1091,14 +1279,16 @@ _arguments "${_arguments_options[@]}" : \
 (remove)
 _arguments "${_arguments_options[@]}" : \
 '--json[Machine-readable output]' \
-'-h[Print help]' \
-'--help[Print help]' \
+'--oneshot[Zero-daemon one-shot mode for \`record\` and \`status\` (0 MB idle RAM)]' \
+'-h[Print help (see more with '\''--help'\'')]' \
+'--help[Print help (see more with '\''--help'\'')]' \
 ':engine -- Engine or preset whose key file to remove:_default' \
 && ret=0
 ;;
 (check)
 _arguments "${_arguments_options[@]}" : \
 '--json[Machine-readable output]' \
+'--oneshot[Zero-daemon one-shot mode for \`record\` and \`status\` (0 MB idle RAM)]' \
 '-h[Print help (see more with '\''--help'\'')]' \
 '--help[Print help (see more with '\''--help'\'')]' \
 ':engine -- Engine or preset to check:_default' \
@@ -1107,6 +1297,7 @@ _arguments "${_arguments_options[@]}" : \
 (status)
 _arguments "${_arguments_options[@]}" : \
 '--json[Machine-readable output]' \
+'--oneshot[Zero-daemon one-shot mode for \`record\` and \`status\` (0 MB idle RAM)]' \
 '-h[Print help (see more with '\''--help'\'')]' \
 '--help[Print help (see more with '\''--help'\'')]' \
 '::engine -- One engine only:_default' \
@@ -1154,8 +1345,9 @@ esac
 ;;
 (osd)
 _arguments "${_arguments_options[@]}" : \
-'-h[Print help]' \
-'--help[Print help]' \
+'--oneshot[Zero-daemon one-shot mode for \`record\` and \`status\` (0 MB idle RAM)]' \
+'-h[Print help (see more with '\''--help'\'')]' \
+'--help[Print help (see more with '\''--help'\'')]' \
 ":: :_voxtype__subcmd__osd_commands" \
 "*::: :->osd" \
 && ret=0
@@ -1181,6 +1373,7 @@ _arguments "${_arguments_options[@]}" : \
 '(--frontend --layout --position --palette --width-px --height-px --margin-px --opacity --gain --duration --probe)--stop[Dismiss the sample on screen without starting another]' \
 '(--duration)--probe[Report whether a sample can be shown, and why not when it cannot]' \
 '--json[With --probe, print machine-readable JSON]' \
+'--oneshot[Zero-daemon one-shot mode for \`record\` and \`status\` (0 MB idle RAM)]' \
 '-h[Print help (see more with '\''--help'\'')]' \
 '--help[Print help (see more with '\''--help'\'')]' \
 '::style -- Style name, installed package name, or package path (Quickshell frontend). `voxtype info styles` lists what is installed:_default' \
@@ -1218,14 +1411,16 @@ esac
 _arguments "${_arguments_options[@]}" : \
 '--force-package-mode[Render as if installed from a package (for testing source builds)]' \
 '--probe-audio-devices[Print detected audio input devices (one per line) and exit. Used internally by the TUI to probe devices in a subprocess, so an ALSA hang or crash during probing can'\''t take the TUI with it]' \
-'-h[Print help]' \
-'--help[Print help]' \
+'--oneshot[Zero-daemon one-shot mode for \`record\` and \`status\` (0 MB idle RAM)]' \
+'-h[Print help (see more with '\''--help'\'')]' \
+'--help[Print help (see more with '\''--help'\'')]' \
 && ret=0
 ;;
 (settings)
 _arguments "${_arguments_options[@]}" : \
 '--section=[Open on this section, such as Audio, Output or Profiles]:NAME:_default' \
 '--setup=[Open the Engine section on the local or the cloud setup]:SETUP:(local cloud)' \
+'--oneshot[Zero-daemon one-shot mode for \`record\` and \`status\` (0 MB idle RAM)]' \
 '-h[Print help (see more with '\''--help'\'')]' \
 '--help[Print help (see more with '\''--help'\'')]' \
 && ret=0
@@ -1236,22 +1431,25 @@ _arguments "${_arguments_options[@]}" : \
 '--icon-theme=[Icon theme for JSON output (emoji, nerd-font, material, phosphor, codicons, omarchy, minimal, dots, arrows, text, or path to custom theme)]:THEME:_default' \
 '--follow[Continuously output status changes as JSON (for Waybar exec)]' \
 '--extended[Include extended info in JSON (model, device, backend)]' \
-'-h[Print help]' \
-'--help[Print help]' \
+'--oneshot[Zero-daemon one-shot mode for \`record\` and \`status\` (0 MB idle RAM)]' \
+'-h[Print help (see more with '\''--help'\'')]' \
+'--help[Print help (see more with '\''--help'\'')]' \
 && ret=0
 ;;
 (stats)
 _arguments "${_arguments_options[@]}" : \
 '--lines=[How many recent dictations to list]:LINES:_default' \
 '--format=[Output format\: "text" (default) or "json"]:FORMAT:_default' \
-'-h[Print help]' \
-'--help[Print help]' \
+'--oneshot[Zero-daemon one-shot mode for \`record\` and \`status\` (0 MB idle RAM)]' \
+'-h[Print help (see more with '\''--help'\'')]' \
+'--help[Print help (see more with '\''--help'\'')]' \
 && ret=0
 ;;
 (record)
 _arguments "${_arguments_options[@]}" : \
-'-h[Print help]' \
-'--help[Print help]' \
+'--oneshot[Zero-daemon one-shot mode for \`record\` and \`status\` (0 MB idle RAM)]' \
+'-h[Print help (see more with '\''--help'\'')]' \
+'--help[Print help (see more with '\''--help'\'')]' \
 ":: :_voxtype__subcmd__record_commands" \
 "*::: :->record" \
 && ret=0
@@ -1268,6 +1466,7 @@ _arguments "${_arguments_options[@]}" : \
 '--model=[Use a specific model for this transcription (e.g., large-v3-turbo)]:MODEL:_default' \
 '--language=[Transcribe this recording in this language (e.g., en, de, auto)]:LANG:_default' \
 '--profile=[Use a named profile\: its engine (local, cloud or a name), model, language and streaming, vocabulary and post-processing (e.g., --profile code)]:NAME:_default' \
+'(--stdout --type --clipboard --paste --file)*--exec=[With \`--oneshot\`, execute a command with the transcript appended as its last argument]:CMD:_default' \
 '--type[Override output mode to simulate keyboard typing]' \
 '--clipboard[Override output mode to clipboard only]' \
 '--paste[Override output mode to paste (clipboard + Ctrl+V)]' \
@@ -1279,6 +1478,10 @@ _arguments "${_arguments_options[@]}" : \
 '--no-feedback[Suppress audio feedback tones for this recording only]' \
 '(--no-smart-auto-submit)--smart-auto-submit[Enable smart auto-submit for this recording (say "submit" to press Enter)]' \
 '(--smart-auto-submit)--no-smart-auto-submit[Disable smart auto-submit for this recording]' \
+'(--exec --type --clipboard --paste --file)--stdout[With \`--oneshot\`, print the finished transcript to stdout (runs in foreground)]' \
+'--foreground[With \`--oneshot\`, stay in the foreground instead of detaching]' \
+'--no-vad[With \`--oneshot\`, disable VAD silence filtering for this recording]' \
+'--oneshot[Zero-daemon one-shot mode for \`record\` and \`status\` (0 MB idle RAM)]' \
 '-h[Print help (see more with '\''--help'\'')]' \
 '--help[Print help (see more with '\''--help'\'')]' \
 && ret=0
@@ -1292,6 +1495,7 @@ _arguments "${_arguments_options[@]}" : \
 '--paste[Override output mode to paste (clipboard + Ctrl+V)]' \
 '--wait[Block until the transcription is final instead of returning as soon as the daemon has been signalled]' \
 '--json[With --wait, print one JSON object describing the outcome]' \
+'--oneshot[Zero-daemon one-shot mode for \`record\` and \`status\` (0 MB idle RAM)]' \
 '-h[Print help (see more with '\''--help'\'')]' \
 '--help[Print help (see more with '\''--help'\'')]' \
 && ret=0
@@ -1302,6 +1506,7 @@ _arguments "${_arguments_options[@]}" : \
 '--model=[Use a specific model for this transcription (e.g., large-v3-turbo)]:MODEL:_default' \
 '--language=[Transcribe this recording in this language (e.g., en, de, auto)]:LANG:_default' \
 '--profile=[Use a named profile\: its engine (local, cloud or a name), model, language and streaming, vocabulary and post-processing (e.g., --profile code)]:NAME:_default' \
+'(--stdout --type --clipboard --paste --file)*--exec=[With \`--oneshot\`, execute a command with the transcript appended as its last argument]:CMD:_default' \
 '--type[Override output mode to simulate keyboard typing]' \
 '--clipboard[Override output mode to clipboard only]' \
 '--paste[Override output mode to paste (clipboard + Ctrl+V)]' \
@@ -1313,14 +1518,19 @@ _arguments "${_arguments_options[@]}" : \
 '--no-feedback[Suppress audio feedback tones for this recording only]' \
 '(--no-smart-auto-submit)--smart-auto-submit[Enable smart auto-submit for this recording (say "submit" to press Enter)]' \
 '(--smart-auto-submit)--no-smart-auto-submit[Disable smart auto-submit for this recording (overrides config)]' \
+'(--exec --type --clipboard --paste --file)--stdout[With \`--oneshot\`, print the finished transcript to stdout (runs in foreground)]' \
+'--foreground[With \`--oneshot\`, stay in the foreground instead of detaching]' \
+'--no-vad[With \`--oneshot\`, disable VAD silence filtering for this recording]' \
+'--oneshot[Zero-daemon one-shot mode for \`record\` and \`status\` (0 MB idle RAM)]' \
 '-h[Print help (see more with '\''--help'\'')]' \
 '--help[Print help (see more with '\''--help'\'')]' \
 && ret=0
 ;;
 (cancel)
 _arguments "${_arguments_options[@]}" : \
-'-h[Print help]' \
-'--help[Print help]' \
+'--oneshot[Zero-daemon one-shot mode for \`record\` and \`status\` (0 MB idle RAM)]' \
+'-h[Print help (see more with '\''--help'\'')]' \
+'--help[Print help (see more with '\''--help'\'')]' \
 && ret=0
 ;;
 (help)
@@ -1365,6 +1575,7 @@ esac
 ;;
 (meeting)
 _arguments "${_arguments_options[@]}" : \
+'--oneshot[Zero-daemon one-shot mode for \`record\` and \`status\` (0 MB idle RAM)]' \
 '-h[Print help (see more with '\''--help'\'')]' \
 '--help[Print help (see more with '\''--help'\'')]' \
 ":: :_voxtype__subcmd__meeting_commands" \
@@ -1394,33 +1605,38 @@ _arguments "${_arguments_options[@]}" : \
 '--speaker-events=[The browser extension'\''s event file to read in this meeting. Falls back to \`\[meeting\] speaker_events_path\` (VOXTYPE_MEETING_SPEAKER_EVENTS), else meeting-speakers.ndjson in voxtype'\''s runtime directory]:FILE:_files' \
 '--announce[Announce the recording when the meeting starts\: "This meeting is being recorded and transcribed with Voxtype", mixed into the call app'\''s microphone so the others on the call hear it, and played on your speakers. Waits up to two minutes for a call app to open the mic; without one it plays only on your speakers, and \`meeting status\` says so. A courtesy, not consent\: you remain responsible for the laws on recording calls]' \
 '--no-announce[Do not announce this meeting, whatever the config says]' \
+'--oneshot[Zero-daemon one-shot mode for \`record\` and \`status\` (0 MB idle RAM)]' \
 '-h[Print help (see more with '\''--help'\'')]' \
 '--help[Print help (see more with '\''--help'\'')]' \
 && ret=0
 ;;
 (stop)
 _arguments "${_arguments_options[@]}" : \
-'-h[Print help]' \
-'--help[Print help]' \
+'--oneshot[Zero-daemon one-shot mode for \`record\` and \`status\` (0 MB idle RAM)]' \
+'-h[Print help (see more with '\''--help'\'')]' \
+'--help[Print help (see more with '\''--help'\'')]' \
 && ret=0
 ;;
 (pause)
 _arguments "${_arguments_options[@]}" : \
-'-h[Print help]' \
-'--help[Print help]' \
+'--oneshot[Zero-daemon one-shot mode for \`record\` and \`status\` (0 MB idle RAM)]' \
+'-h[Print help (see more with '\''--help'\'')]' \
+'--help[Print help (see more with '\''--help'\'')]' \
 && ret=0
 ;;
 (resume)
 _arguments "${_arguments_options[@]}" : \
-'-h[Print help]' \
-'--help[Print help]' \
+'--oneshot[Zero-daemon one-shot mode for \`record\` and \`status\` (0 MB idle RAM)]' \
+'-h[Print help (see more with '\''--help'\'')]' \
+'--help[Print help (see more with '\''--help'\'')]' \
 && ret=0
 ;;
 (status)
 _arguments "${_arguments_options[@]}" : \
 '--json[Output as JSON instead of human-readable text]' \
-'-h[Print help]' \
-'--help[Print help]' \
+'--oneshot[Zero-daemon one-shot mode for \`record\` and \`status\` (0 MB idle RAM)]' \
+'-h[Print help (see more with '\''--help'\'')]' \
+'--help[Print help (see more with '\''--help'\'')]' \
 && ret=0
 ;;
 (list)
@@ -1428,8 +1644,9 @@ _arguments "${_arguments_options[@]}" : \
 '-l+[Maximum number of meetings to show]:LIMIT:_default' \
 '--limit=[Maximum number of meetings to show]:LIMIT:_default' \
 '--json[Output as JSON instead of human-readable text]' \
-'-h[Print help]' \
-'--help[Print help]' \
+'--oneshot[Zero-daemon one-shot mode for \`record\` and \`status\` (0 MB idle RAM)]' \
+'-h[Print help (see more with '\''--help'\'')]' \
+'--help[Print help (see more with '\''--help'\'')]' \
 && ret=0
 ;;
 (export)
@@ -1441,8 +1658,9 @@ _arguments "${_arguments_options[@]}" : \
 '--timestamps[Include timestamps in output]' \
 '--speakers[Include speaker labels in output]' \
 '--metadata[Include metadata header in output]' \
-'-h[Print help]' \
-'--help[Print help]' \
+'--oneshot[Zero-daemon one-shot mode for \`record\` and \`status\` (0 MB idle RAM)]' \
+'-h[Print help (see more with '\''--help'\'')]' \
+'--help[Print help (see more with '\''--help'\'')]' \
 ':meeting_id -- Meeting ID (or "latest" for most recent):_default' \
 && ret=0
 ;;
@@ -1457,6 +1675,7 @@ _arguments "${_arguments_options[@]}" : \
 '--transcript[Include the transcript after the notes]' \
 '--preview[Print what would be shared and send nothing]' \
 '--json[Output as JSON]' \
+'--oneshot[Zero-daemon one-shot mode for \`record\` and \`status\` (0 MB idle RAM)]' \
 '-h[Print help (see more with '\''--help'\'')]' \
 '--help[Print help (see more with '\''--help'\'')]' \
 ':meeting_id -- Meeting ID (or "latest" for most recent):_default' \
@@ -1472,6 +1691,7 @@ _arguments "${_arguments_options[@]}" : \
 '--mine[Only your own items\: owned by You or \[meeting\] my_name]' \
 '--resend[Send again items already sent there]' \
 '--json[Output as JSON]' \
+'--oneshot[Zero-daemon one-shot mode for \`record\` and \`status\` (0 MB idle RAM)]' \
 '-h[Print help (see more with '\''--help'\'')]' \
 '--help[Print help (see more with '\''--help'\'')]' \
 ':meeting_id -- Meeting ID (or "latest" for most recent):_default' \
@@ -1480,8 +1700,9 @@ _arguments "${_arguments_options[@]}" : \
 (show)
 _arguments "${_arguments_options[@]}" : \
 '--json[Output as JSON instead of human-readable text]' \
-'-h[Print help]' \
-'--help[Print help]' \
+'--oneshot[Zero-daemon one-shot mode for \`record\` and \`status\` (0 MB idle RAM)]' \
+'-h[Print help (see more with '\''--help'\'')]' \
+'--help[Print help (see more with '\''--help'\'')]' \
 ':meeting_id -- Meeting ID (or "latest" for most recent):_default' \
 && ret=0
 ;;
@@ -1489,8 +1710,9 @@ _arguments "${_arguments_options[@]}" : \
 _arguments "${_arguments_options[@]}" : \
 '-f[Skip confirmation prompt]' \
 '--force[Skip confirmation prompt]' \
-'-h[Print help]' \
-'--help[Print help]' \
+'--oneshot[Zero-daemon one-shot mode for \`record\` and \`status\` (0 MB idle RAM)]' \
+'-h[Print help (see more with '\''--help'\'')]' \
+'--help[Print help (see more with '\''--help'\'')]' \
 ':meeting_id -- Meeting ID:_default' \
 && ret=0
 ;;
@@ -1499,14 +1721,16 @@ _arguments "${_arguments_options[@]}" : \
 '(--discard)--finish=[Finish this meeting (ID or unique prefix)]:ID:_default' \
 '--discard=[Delete this meeting and its folder (ID or unique prefix)]:ID:_default' \
 '--json[Output as JSON]' \
+'--oneshot[Zero-daemon one-shot mode for \`record\` and \`status\` (0 MB idle RAM)]' \
 '-h[Print help (see more with '\''--help'\'')]' \
 '--help[Print help (see more with '\''--help'\'')]' \
 && ret=0
 ;;
 (calendar)
 _arguments "${_arguments_options[@]}" : \
-'-h[Print help]' \
-'--help[Print help]' \
+'--oneshot[Zero-daemon one-shot mode for \`record\` and \`status\` (0 MB idle RAM)]' \
+'-h[Print help (see more with '\''--help'\'')]' \
+'--help[Print help (see more with '\''--help'\'')]' \
 ":: :_voxtype__subcmd__meeting__subcmd__calendar_commands" \
 "*::: :->calendar" \
 && ret=0
@@ -1521,6 +1745,7 @@ _arguments "${_arguments_options[@]}" : \
 _arguments "${_arguments_options[@]}" : \
 '--no-check[Save without fetching it first]' \
 '--json[Output as JSON]' \
+'--oneshot[Zero-daemon one-shot mode for \`record\` and \`status\` (0 MB idle RAM)]' \
 '-h[Print help (see more with '\''--help'\'')]' \
 '--help[Print help (see more with '\''--help'\'')]' \
 ':link -- The link (https\://, http\:// or webcal\://), or - to read it from stdin:_default' \
@@ -1529,15 +1754,17 @@ _arguments "${_arguments_options[@]}" : \
 (clear)
 _arguments "${_arguments_options[@]}" : \
 '--json[Output as JSON]' \
-'-h[Print help]' \
-'--help[Print help]' \
+'--oneshot[Zero-daemon one-shot mode for \`record\` and \`status\` (0 MB idle RAM)]' \
+'-h[Print help (see more with '\''--help'\'')]' \
+'--help[Print help (see more with '\''--help'\'')]' \
 && ret=0
 ;;
 (status)
 _arguments "${_arguments_options[@]}" : \
 '--json[Output as JSON]' \
-'-h[Print help]' \
-'--help[Print help]' \
+'--oneshot[Zero-daemon one-shot mode for \`record\` and \`status\` (0 MB idle RAM)]' \
+'-h[Print help (see more with '\''--help'\'')]' \
+'--help[Print help (see more with '\''--help'\'')]' \
 && ret=0
 ;;
 (help)
@@ -1579,6 +1806,7 @@ esac
 (title)
 _arguments "${_arguments_options[@]}" : \
 '--json[Output as JSON]' \
+'--oneshot[Zero-daemon one-shot mode for \`record\` and \`status\` (0 MB idle RAM)]' \
 '-h[Print help (see more with '\''--help'\'')]' \
 '--help[Print help (see more with '\''--help'\'')]' \
 ':meeting_id -- Meeting ID (or "latest" for most recent):_default' \
@@ -1587,6 +1815,7 @@ _arguments "${_arguments_options[@]}" : \
 ;;
 (label)
 _arguments "${_arguments_options[@]}" : \
+'--oneshot[Zero-daemon one-shot mode for \`record\` and \`status\` (0 MB idle RAM)]' \
 '-h[Print help (see more with '\''--help'\'')]' \
 '--help[Print help (see more with '\''--help'\'')]' \
 ':meeting_id -- Meeting ID (or "latest" for most recent):_default' \
@@ -1598,6 +1827,7 @@ _arguments "${_arguments_options[@]}" : \
 _arguments "${_arguments_options[@]}" : \
 '--dry-run[Print decisions only; never show a notification or start a meeting]' \
 '--watch[Keep running and print each decision]' \
+'--oneshot[Zero-daemon one-shot mode for \`record\` and \`status\` (0 MB idle RAM)]' \
 '-h[Print help (see more with '\''--help'\'')]' \
 '--help[Print help (see more with '\''--help'\'')]' \
 && ret=0
@@ -1606,6 +1836,7 @@ _arguments "${_arguments_options[@]}" : \
 _arguments "${_arguments_options[@]}" : \
 '--reset[Give the segment back to the speaker the diarizer assigned]' \
 '--json[Print the updated segment as JSON]' \
+'--oneshot[Zero-daemon one-shot mode for \`record\` and \`status\` (0 MB idle RAM)]' \
 '-h[Print help (see more with '\''--help'\'')]' \
 '--help[Print help (see more with '\''--help'\'')]' \
 ':meeting_id -- Meeting ID, the start of one, or "latest" for the most recent:_default' \
@@ -1617,6 +1848,7 @@ _arguments "${_arguments_options[@]}" : \
 _arguments "${_arguments_options[@]}" : \
 '--reset[Restore the text as transcribed]' \
 '--json[Print the updated segment as JSON]' \
+'--oneshot[Zero-daemon one-shot mode for \`record\` and \`status\` (0 MB idle RAM)]' \
 '-h[Print help (see more with '\''--help'\'')]' \
 '--help[Print help (see more with '\''--help'\'')]' \
 ':meeting_id -- Meeting ID, the start of one, or "latest" for the most recent:_default' \
@@ -1628,6 +1860,7 @@ _arguments "${_arguments_options[@]}" : \
 _arguments "${_arguments_options[@]}" : \
 '--restore[Bring the line back]' \
 '--json[Print the segment as JSON (with "deleted"\: true when hidden)]' \
+'--oneshot[Zero-daemon one-shot mode for \`record\` and \`status\` (0 MB idle RAM)]' \
 '-h[Print help (see more with '\''--help'\'')]' \
 '--help[Print help (see more with '\''--help'\'')]' \
 ':meeting_id -- Meeting ID, the start of one, or "latest" for the most recent:_default' \
@@ -1638,6 +1871,7 @@ _arguments "${_arguments_options[@]}" : \
 _arguments "${_arguments_options[@]}" : \
 '--voice=[Prepare this voice now\: jessica downloads it (once), kokoro is built in and needs nothing]:VOICE:(kokoro jessica)' \
 '--json[Output as JSON instead of human-readable text]' \
+'--oneshot[Zero-daemon one-shot mode for \`record\` and \`status\` (0 MB idle RAM)]' \
 '-h[Print help (see more with '\''--help'\'')]' \
 '--help[Print help (see more with '\''--help'\'')]' \
 && ret=0
@@ -1646,6 +1880,7 @@ _arguments "${_arguments_options[@]}" : \
 _arguments "${_arguments_options[@]}" : \
 '--ack[Record that you have read the notice, so it is no longer shown]' \
 '--json[Output as JSON\: {"notice", "acknowledged", "acknowledged_at"}]' \
+'--oneshot[Zero-daemon one-shot mode for \`record\` and \`status\` (0 MB idle RAM)]' \
 '-h[Print help (see more with '\''--help'\'')]' \
 '--help[Print help (see more with '\''--help'\'')]' \
 && ret=0
@@ -1655,6 +1890,7 @@ _arguments "${_arguments_options[@]}" : \
 '(--set-file)--append=[Add TEXT as a new line at the end of the notes]:TEXT:_default' \
 '--set-file=[Replace the notes with the contents of PATH ("-" reads stdin)]:PATH:_files' \
 '--json[Print {meeting_id, notes, updated_at} as JSON]' \
+'--oneshot[Zero-daemon one-shot mode for \`record\` and \`status\` (0 MB idle RAM)]' \
 '-h[Print help (see more with '\''--help'\'')]' \
 '--help[Print help (see more with '\''--help'\'')]' \
 ':meeting_id -- Meeting ID, the start of one, or "latest" for the most recent:_default' \
@@ -1665,6 +1901,7 @@ _arguments "${_arguments_options[@]}" : \
 '(--remove)--highlight[Highlight the line, with or without a note]' \
 '--remove[Remove the line'\''s annotation]' \
 '--json[Print the updated segment as JSON]' \
+'--oneshot[Zero-daemon one-shot mode for \`record\` and \`status\` (0 MB idle RAM)]' \
 '-h[Print help (see more with '\''--help'\'')]' \
 '--help[Print help (see more with '\''--help'\'')]' \
 ':meeting_id -- Meeting ID, the start of one, or "latest" for the most recent:_default' \
@@ -1680,6 +1917,7 @@ _arguments "${_arguments_options[@]}" : \
 '(--status --segment --at)--stop[Stop the playback that is running]' \
 '(--segment --at)--status[Report the playback that is running, or the last one]' \
 '--json[Print the result as JSON]' \
+'--oneshot[Zero-daemon one-shot mode for \`record\` and \`status\` (0 MB idle RAM)]' \
 '-h[Print help (see more with '\''--help'\'')]' \
 '--help[Print help (see more with '\''--help'\'')]' \
 '::meeting_id -- Meeting ID, the start of one, or "latest" for the most recent:_default' \
@@ -1692,6 +1930,7 @@ _arguments "${_arguments_options[@]}" : \
 '--speaker=[Only lines spoken by this speaker, as shown in the transcript (case-insensitive). Your \`\[meeting\] my_name\` also finds "You"]:NAME:_default' \
 '--since=[Only meetings started on or after this date (2026-11-01) or time (2026-11-01T09\:00\:00Z)]:DATE:_default' \
 '--json[Output as JSON instead of human-readable text]' \
+'--oneshot[Zero-daemon one-shot mode for \`record\` and \`status\` (0 MB idle RAM)]' \
 '-h[Print help (see more with '\''--help'\'')]' \
 '--help[Print help (see more with '\''--help'\'')]' \
 '*::query -- Words to find:_default' \
@@ -1700,6 +1939,7 @@ _arguments "${_arguments_options[@]}" : \
 (my-name)
 _arguments "${_arguments_options[@]}" : \
 '--json[Output as JSON\: {"my_name"\: ..., "suggestion"\: ...}]' \
+'--oneshot[Zero-daemon one-shot mode for \`record\` and \`status\` (0 MB idle RAM)]' \
 '-h[Print help (see more with '\''--help'\'')]' \
 '--help[Print help (see more with '\''--help'\'')]' \
 && ret=0
@@ -1708,6 +1948,7 @@ _arguments "${_arguments_options[@]}" : \
 _arguments "${_arguments_options[@]}" : \
 '--buckets=[How many buckets to split the meeting into (1 to 100000). Each is a whole number of milliseconds, so there can be fewer]:BUCKETS:_default' \
 '--json[Print the result as JSON\: {"duration_ms", "bucket_ms", "mic"\: \[...\], "loopback"\: \[...\] or null, "mic_track"}]' \
+'--oneshot[Zero-daemon one-shot mode for \`record\` and \`status\` (0 MB idle RAM)]' \
 '-h[Print help (see more with '\''--help'\'')]' \
 '--help[Print help (see more with '\''--help'\'')]' \
 ':meeting_id -- Meeting ID, the start of one, or "latest" for the most recent:_default' \
@@ -1721,6 +1962,7 @@ _arguments "${_arguments_options[@]}" : \
 '--no-open[Do not open the view (with --ask, the answer is a notification)]' \
 '(--expand)--minimize[Collapse the view to its pill (opening it as one if it is closed)]' \
 '--expand[Expand the pill back to the full view]' \
+'--oneshot[Zero-daemon one-shot mode for \`record\` and \`status\` (0 MB idle RAM)]' \
 '-h[Print help (see more with '\''--help'\'')]' \
 '--help[Print help (see more with '\''--help'\'')]' \
 '::meeting_id -- Meeting ID (or "latest"); default\: the current or last meeting:_default' \
@@ -1737,6 +1979,7 @@ _arguments "${_arguments_options[@]}" : \
 '--channels=[How channels map to sides\: \`mono\` (mix them all, the default), or one of mic, loopback or ignore per channel, comma-separated]:MAP:_default' \
 '--diarization=[Diarization backend for this import (default\: the configured one)]:DIARIZATION:(simple ml hybrid)' \
 '--json[Print progress and the result as JSON lines]' \
+'--oneshot[Zero-daemon one-shot mode for \`record\` and \`status\` (0 MB idle RAM)]' \
 '-h[Print help (see more with '\''--help'\'')]' \
 '--help[Print help (see more with '\''--help'\'')]' \
 ':file -- The recording to import, or a Meeting Recorder meeting folder:_files' \
@@ -1751,6 +1994,7 @@ _arguments "${_arguments_options[@]}" : \
 '(--discard-edits)--keep-edits[Carry speaker moves, text corrections and deleted lines over to the new lines they overlap (the default)]' \
 '--discard-edits[Drop speaker moves, text corrections and deleted lines]' \
 '--json[Print progress and the result as JSON lines]' \
+'--oneshot[Zero-daemon one-shot mode for \`record\` and \`status\` (0 MB idle RAM)]' \
 '-h[Print help (see more with '\''--help'\'')]' \
 '--help[Print help (see more with '\''--help'\'')]' \
 ':meeting_id -- Meeting ID, the start of one, or "latest" for the most recent:_default' \
@@ -1765,6 +2009,7 @@ _arguments "${_arguments_options[@]}" : \
 '--agent=[Agent to use for this summary (claude, codex or pi)]:AGENT:_default' \
 '--regenerate[Write a new summary even if the meeting already has one]' \
 '(--agent)--local[Use the local model (Ollama) instead of an agent]' \
+'--oneshot[Zero-daemon one-shot mode for \`record\` and \`status\` (0 MB idle RAM)]' \
 '-h[Print help (see more with '\''--help'\'')]' \
 '--help[Print help (see more with '\''--help'\'')]' \
 ':meeting_id -- Meeting ID (or "latest" for most recent):_default' \
@@ -1777,6 +2022,7 @@ _arguments "${_arguments_options[@]}" : \
 '--json[Print JSON events (one per line) instead of plain text]' \
 '--notify[Also show the answer as a desktop notification. Its Open action raises the meeting view on the Ask tab, or runs \[meeting.assistant\] open_command when that is set]' \
 '(--agent)--local[Use the local model (Ollama) instead of an agent]' \
+'--oneshot[Zero-daemon one-shot mode for \`record\` and \`status\` (0 MB idle RAM)]' \
 '-h[Print help (see more with '\''--help'\'')]' \
 '--help[Print help (see more with '\''--help'\'')]' \
 ':meeting_id -- Meeting ID (or "latest" for most recent):_default' \
@@ -1787,6 +2033,7 @@ _arguments "${_arguments_options[@]}" : \
 _arguments "${_arguments_options[@]}" : \
 '--json[Print the live events as NDJSON instead of drawing the screen]' \
 '--levels[Print the microphone and loopback level events as NDJSON (with --json, alongside every other event)]' \
+'--oneshot[Zero-daemon one-shot mode for \`record\` and \`status\` (0 MB idle RAM)]' \
 '-h[Print help (see more with '\''--help'\'')]' \
 '--help[Print help (see more with '\''--help'\'')]' \
 && ret=0
@@ -1796,6 +2043,7 @@ _arguments "${_arguments_options[@]}" : \
 '--seconds=[How long to run, in seconds (1 to 600)]:SECONDS:_default' \
 '--json[Print NDJSON events instead of meters]' \
 '(--seconds --json)--stop[Stop a running sound check]' \
+'--oneshot[Zero-daemon one-shot mode for \`record\` and \`status\` (0 MB idle RAM)]' \
 '-h[Print help (see more with '\''--help'\'')]' \
 '--help[Print help (see more with '\''--help'\'')]' \
 && ret=0
@@ -1803,6 +2051,7 @@ _arguments "${_arguments_options[@]}" : \
 (speaker-host)
 _arguments "${_arguments_options[@]}" : \
 '--events=[The event file to append to. Falls back to \`\[meeting\] speaker_events_path\` (VOXTYPE_MEETING_SPEAKER_EVENTS)]:FILE:_files' \
+'--oneshot[Zero-daemon one-shot mode for \`record\` and \`status\` (0 MB idle RAM)]' \
 '-h[Print help (see more with '\''--help'\'')]' \
 '--help[Print help (see more with '\''--help'\'')]' \
 '*::browser_args -- What the browser passes\: the calling extension'\''s origin, and on some platforms a parent window:_default' \
@@ -1810,8 +2059,9 @@ _arguments "${_arguments_options[@]}" : \
 ;;
 (assistant)
 _arguments "${_arguments_options[@]}" : \
-'-h[Print help]' \
-'--help[Print help]' \
+'--oneshot[Zero-daemon one-shot mode for \`record\` and \`status\` (0 MB idle RAM)]' \
+'-h[Print help (see more with '\''--help'\'')]' \
+'--help[Print help (see more with '\''--help'\'')]' \
 ":: :_voxtype__subcmd__meeting__subcmd__assistant_commands" \
 "*::: :->assistant" \
 && ret=0
@@ -1824,6 +2074,7 @@ _arguments "${_arguments_options[@]}" : \
         case $line[1] in
             (allow)
 _arguments "${_arguments_options[@]}" : \
+'--oneshot[Zero-daemon one-shot mode for \`record\` and \`status\` (0 MB idle RAM)]' \
 '-h[Print help (see more with '\''--help'\'')]' \
 '--help[Print help (see more with '\''--help'\'')]' \
 ':agent -- Agent\: claude, codex or pi:_default' \
@@ -1831,16 +2082,18 @@ _arguments "${_arguments_options[@]}" : \
 ;;
 (revoke)
 _arguments "${_arguments_options[@]}" : \
-'-h[Print help]' \
-'--help[Print help]' \
+'--oneshot[Zero-daemon one-shot mode for \`record\` and \`status\` (0 MB idle RAM)]' \
+'-h[Print help (see more with '\''--help'\'')]' \
+'--help[Print help (see more with '\''--help'\'')]' \
 ':agent -- Agent\: claude, codex or pi:_default' \
 && ret=0
 ;;
 (status)
 _arguments "${_arguments_options[@]}" : \
 '--json[Output as JSON (for the meeting view and Settings panel)]' \
-'-h[Print help]' \
-'--help[Print help]' \
+'--oneshot[Zero-daemon one-shot mode for \`record\` and \`status\` (0 MB idle RAM)]' \
+'-h[Print help (see more with '\''--help'\'')]' \
+'--help[Print help (see more with '\''--help'\'')]' \
 && ret=0
 ;;
 (help)
@@ -1881,8 +2134,9 @@ esac
 ;;
 (todoist)
 _arguments "${_arguments_options[@]}" : \
-'-h[Print help]' \
-'--help[Print help]' \
+'--oneshot[Zero-daemon one-shot mode for \`record\` and \`status\` (0 MB idle RAM)]' \
+'-h[Print help (see more with '\''--help'\'')]' \
+'--help[Print help (see more with '\''--help'\'')]' \
 ":: :_voxtype__subcmd__meeting__subcmd__todoist_commands" \
 "*::: :->todoist" \
 && ret=0
@@ -1898,6 +2152,7 @@ _arguments "${_arguments_options[@]}" : \
 '--timeout=[Seconds to wait for you to approve]:SECS:_default' \
 '--no-browser[Print the address to open instead of opening a browser]' \
 '--json[Print JSON events, one per line]' \
+'--oneshot[Zero-daemon one-shot mode for \`record\` and \`status\` (0 MB idle RAM)]' \
 '-h[Print help (see more with '\''--help'\'')]' \
 '--help[Print help (see more with '\''--help'\'')]' \
 && ret=0
@@ -1905,15 +2160,17 @@ _arguments "${_arguments_options[@]}" : \
 (disconnect)
 _arguments "${_arguments_options[@]}" : \
 '--json[Output as JSON]' \
-'-h[Print help]' \
-'--help[Print help]' \
+'--oneshot[Zero-daemon one-shot mode for \`record\` and \`status\` (0 MB idle RAM)]' \
+'-h[Print help (see more with '\''--help'\'')]' \
+'--help[Print help (see more with '\''--help'\'')]' \
 && ret=0
 ;;
 (status)
 _arguments "${_arguments_options[@]}" : \
 '--json[Output as JSON]' \
-'-h[Print help]' \
-'--help[Print help]' \
+'--oneshot[Zero-daemon one-shot mode for \`record\` and \`status\` (0 MB idle RAM)]' \
+'-h[Print help (see more with '\''--help'\'')]' \
+'--help[Print help (see more with '\''--help'\'')]' \
 && ret=0
 ;;
 (help)
@@ -2199,14 +2456,16 @@ esac
 (paste-last)
 _arguments "${_arguments_options[@]}" : \
 '--delay-ms=[Wait this long before typing, so the binding'\''s keys are released]:MS:_default' \
+'--oneshot[Zero-daemon one-shot mode for \`record\` and \`status\` (0 MB idle RAM)]' \
 '-h[Print help (see more with '\''--help'\'')]' \
 '--help[Print help (see more with '\''--help'\'')]' \
 && ret=0
 ;;
 (cloud)
 _arguments "${_arguments_options[@]}" : \
-'-h[Print help]' \
-'--help[Print help]' \
+'--oneshot[Zero-daemon one-shot mode for \`record\` and \`status\` (0 MB idle RAM)]' \
+'-h[Print help (see more with '\''--help'\'')]' \
+'--help[Print help (see more with '\''--help'\'')]' \
 ":: :_voxtype__subcmd__cloud_commands" \
 "*::: :->cloud" \
 && ret=0
@@ -2224,6 +2483,7 @@ _arguments "${_arguments_options[@]}" : \
 '(--no-activate)--bridge[Use the cloud only while the local model downloads]' \
 '--no-activate[Start the trial but leave the config unchanged]' \
 '--json[Print the result as JSON]' \
+'--oneshot[Zero-daemon one-shot mode for \`record\` and \`status\` (0 MB idle RAM)]' \
 '-h[Print help (see more with '\''--help'\'')]' \
 '--help[Print help (see more with '\''--help'\'')]' \
 && ret=0
@@ -2232,13 +2492,15 @@ _arguments "${_arguments_options[@]}" : \
 _arguments "${_arguments_options[@]}" : \
 '--online[Also ask the service for this month'\''s usage]' \
 '--json[Print the result as JSON]' \
-'-h[Print help]' \
-'--help[Print help]' \
+'--oneshot[Zero-daemon one-shot mode for \`record\` and \`status\` (0 MB idle RAM)]' \
+'-h[Print help (see more with '\''--help'\'')]' \
+'--help[Print help (see more with '\''--help'\'')]' \
 && ret=0
 ;;
 (device-id)
 _arguments "${_arguments_options[@]}" : \
 '--json[Print the result as JSON]' \
+'--oneshot[Zero-daemon one-shot mode for \`record\` and \`status\` (0 MB idle RAM)]' \
 '-h[Print help (see more with '\''--help'\'')]' \
 '--help[Print help (see more with '\''--help'\'')]' \
 && ret=0
@@ -2246,8 +2508,9 @@ _arguments "${_arguments_options[@]}" : \
 (plans)
 _arguments "${_arguments_options[@]}" : \
 '--json[Print the result as JSON]' \
-'-h[Print help]' \
-'--help[Print help]' \
+'--oneshot[Zero-daemon one-shot mode for \`record\` and \`status\` (0 MB idle RAM)]' \
+'-h[Print help (see more with '\''--help'\'')]' \
+'--help[Print help (see more with '\''--help'\'')]' \
 && ret=0
 ;;
 (help)
@@ -2296,8 +2559,9 @@ _arguments "${_arguments_options[@]}" : \
 '--limit=[Number of recent dictations to show]:LIMIT:_default' \
 '--json[Machine-readable output (accepted by every subcommand)]' \
 '--failed[Only unsuccessful dictations]' \
-'-h[Print help]' \
-'--help[Print help]' \
+'--oneshot[Zero-daemon one-shot mode for \`record\` and \`status\` (0 MB idle RAM)]' \
+'-h[Print help (see more with '\''--help'\'')]' \
+'--help[Print help (see more with '\''--help'\'')]' \
 ":: :_voxtype__subcmd__history_commands" \
 "*::: :->history" \
 && ret=0
@@ -2312,8 +2576,9 @@ _arguments "${_arguments_options[@]}" : \
 _arguments "${_arguments_options[@]}" : \
 '--tui[Explicitly use the terminal viewer]' \
 '--json[Machine-readable output (accepted by every subcommand)]' \
-'-h[Print help]' \
-'--help[Print help]' \
+'--oneshot[Zero-daemon one-shot mode for \`record\` and \`status\` (0 MB idle RAM)]' \
+'-h[Print help (see more with '\''--help'\'')]' \
+'--help[Print help (see more with '\''--help'\'')]' \
 && ret=0
 ;;
 (list)
@@ -2322,8 +2587,9 @@ _arguments "${_arguments_options[@]}" : \
 '--limit=[How many to show]:N:_default' \
 '--failed[Only dictations that failed, were cancelled or heard no speech]' \
 '--json[Machine-readable output (accepted by every subcommand)]' \
-'-h[Print help]' \
-'--help[Print help]' \
+'--oneshot[Zero-daemon one-shot mode for \`record\` and \`status\` (0 MB idle RAM)]' \
+'-h[Print help (see more with '\''--help'\'')]' \
+'--help[Print help (see more with '\''--help'\'')]' \
 && ret=0
 ;;
 (search)
@@ -2332,6 +2598,7 @@ _arguments "${_arguments_options[@]}" : \
 '--limit=[Most results to show]:N:_default' \
 '--since=[Only from this date on (YYYY-MM-DD)]:DATE:_default' \
 '--json[Machine-readable output (accepted by every subcommand)]' \
+'--oneshot[Zero-daemon one-shot mode for \`record\` and \`status\` (0 MB idle RAM)]' \
 '-h[Print help (see more with '\''--help'\'')]' \
 '--help[Print help (see more with '\''--help'\'')]' \
 '*::words -- Words to find:_default' \
@@ -2340,14 +2607,16 @@ _arguments "${_arguments_options[@]}" : \
 (show)
 _arguments "${_arguments_options[@]}" : \
 '--json[Machine-readable output (accepted by every subcommand)]' \
-'-h[Print help]' \
-'--help[Print help]' \
+'--oneshot[Zero-daemon one-shot mode for \`record\` and \`status\` (0 MB idle RAM)]' \
+'-h[Print help (see more with '\''--help'\'')]' \
+'--help[Print help (see more with '\''--help'\'')]' \
 ':id -- Entry ID, as `voxtype history` lists it, or `last`:_default' \
 && ret=0
 ;;
 (copy)
 _arguments "${_arguments_options[@]}" : \
 '--json[Machine-readable output (accepted by every subcommand)]' \
+'--oneshot[Zero-daemon one-shot mode for \`record\` and \`status\` (0 MB idle RAM)]' \
 '-h[Print help (see more with '\''--help'\'')]' \
 '--help[Print help (see more with '\''--help'\'')]' \
 '::id -- Entry ID, or `last`:_default' \
@@ -2357,6 +2626,7 @@ _arguments "${_arguments_options[@]}" : \
 _arguments "${_arguments_options[@]}" : \
 '--delay-ms=[Wait this long before typing, to focus the target window]:MS:_default' \
 '--json[Machine-readable output (accepted by every subcommand)]' \
+'--oneshot[Zero-daemon one-shot mode for \`record\` and \`status\` (0 MB idle RAM)]' \
 '-h[Print help (see more with '\''--help'\'')]' \
 '--help[Print help (see more with '\''--help'\'')]' \
 ':id -- Entry ID, or `last`:_default' \
@@ -2365,6 +2635,7 @@ _arguments "${_arguments_options[@]}" : \
 (correct)
 _arguments "${_arguments_options[@]}" : \
 '--json[Machine-readable output (accepted by every subcommand)]' \
+'--oneshot[Zero-daemon one-shot mode for \`record\` and \`status\` (0 MB idle RAM)]' \
 '-h[Print help (see more with '\''--help'\'')]' \
 '--help[Print help (see more with '\''--help'\'')]' \
 ':id -- Entry ID, or `last`:_default' \
@@ -2374,8 +2645,9 @@ _arguments "${_arguments_options[@]}" : \
 (delete)
 _arguments "${_arguments_options[@]}" : \
 '--json[Machine-readable output (accepted by every subcommand)]' \
-'-h[Print help]' \
-'--help[Print help]' \
+'--oneshot[Zero-daemon one-shot mode for \`record\` and \`status\` (0 MB idle RAM)]' \
+'-h[Print help (see more with '\''--help'\'')]' \
+'--help[Print help (see more with '\''--help'\'')]' \
 ':id -- Entry ID, or `last`:_default' \
 && ret=0
 ;;
@@ -2385,13 +2657,15 @@ _arguments "${_arguments_options[@]}" : \
 '-y[Don'\''t ask for confirmation (required when not on a terminal)]' \
 '--yes[Don'\''t ask for confirmation (required when not on a terminal)]' \
 '--json[Machine-readable output (accepted by every subcommand)]' \
-'-h[Print help]' \
-'--help[Print help]' \
+'--oneshot[Zero-daemon one-shot mode for \`record\` and \`status\` (0 MB idle RAM)]' \
+'-h[Print help (see more with '\''--help'\'')]' \
+'--help[Print help (see more with '\''--help'\'')]' \
 && ret=0
 ;;
 (pause)
 _arguments "${_arguments_options[@]}" : \
 '--json[Machine-readable output (accepted by every subcommand)]' \
+'--oneshot[Zero-daemon one-shot mode for \`record\` and \`status\` (0 MB idle RAM)]' \
 '-h[Print help (see more with '\''--help'\'')]' \
 '--help[Print help (see more with '\''--help'\'')]' \
 && ret=0
@@ -2399,27 +2673,31 @@ _arguments "${_arguments_options[@]}" : \
 (resume)
 _arguments "${_arguments_options[@]}" : \
 '--json[Machine-readable output (accepted by every subcommand)]' \
-'-h[Print help]' \
-'--help[Print help]' \
+'--oneshot[Zero-daemon one-shot mode for \`record\` and \`status\` (0 MB idle RAM)]' \
+'-h[Print help (see more with '\''--help'\'')]' \
+'--help[Print help (see more with '\''--help'\'')]' \
 && ret=0
 ;;
 (enable)
 _arguments "${_arguments_options[@]}" : \
 '--json[Machine-readable output (accepted by every subcommand)]' \
-'-h[Print help]' \
-'--help[Print help]' \
+'--oneshot[Zero-daemon one-shot mode for \`record\` and \`status\` (0 MB idle RAM)]' \
+'-h[Print help (see more with '\''--help'\'')]' \
+'--help[Print help (see more with '\''--help'\'')]' \
 && ret=0
 ;;
 (disable)
 _arguments "${_arguments_options[@]}" : \
 '--json[Machine-readable output (accepted by every subcommand)]' \
-'-h[Print help]' \
-'--help[Print help]' \
+'--oneshot[Zero-daemon one-shot mode for \`record\` and \`status\` (0 MB idle RAM)]' \
+'-h[Print help (see more with '\''--help'\'')]' \
+'--help[Print help (see more with '\''--help'\'')]' \
 && ret=0
 ;;
 (rule)
 _arguments "${_arguments_options[@]}" : \
 '--json[Machine-readable output (accepted by every subcommand)]' \
+'--oneshot[Zero-daemon one-shot mode for \`record\` and \`status\` (0 MB idle RAM)]' \
 '-h[Print help (see more with '\''--help'\'')]' \
 '--help[Print help (see more with '\''--help'\'')]' \
 ':from -- The word or phrase as Voxtype typed it:_default' \
@@ -2429,6 +2707,7 @@ _arguments "${_arguments_options[@]}" : \
 (retention)
 _arguments "${_arguments_options[@]}" : \
 '--json[Machine-readable output (accepted by every subcommand)]' \
+'--oneshot[Zero-daemon one-shot mode for \`record\` and \`status\` (0 MB idle RAM)]' \
 '-h[Print help (see more with '\''--help'\'')]' \
 '--help[Print help (see more with '\''--help'\'')]' \
 ':days -- Days to keep; 0 keeps everything:_default' \
@@ -2437,15 +2716,17 @@ _arguments "${_arguments_options[@]}" : \
 (status)
 _arguments "${_arguments_options[@]}" : \
 '--json[Machine-readable output (accepted by every subcommand)]' \
-'-h[Print help]' \
-'--help[Print help]' \
+'--oneshot[Zero-daemon one-shot mode for \`record\` and \`status\` (0 MB idle RAM)]' \
+'-h[Print help (see more with '\''--help'\'')]' \
+'--help[Print help (see more with '\''--help'\'')]' \
 && ret=0
 ;;
 (reindex)
 _arguments "${_arguments_options[@]}" : \
 '--json[Machine-readable output (accepted by every subcommand)]' \
-'-h[Print help]' \
-'--help[Print help]' \
+'--oneshot[Zero-daemon one-shot mode for \`record\` and \`status\` (0 MB idle RAM)]' \
+'-h[Print help (see more with '\''--help'\'')]' \
+'--help[Print help (see more with '\''--help'\'')]' \
 && ret=0
 ;;
 (help)
@@ -2545,14 +2826,16 @@ _arguments "${_arguments_options[@]}" : \
 '--from-selection[Read corrected text from the Wayland primary selection (default). Falls back to the clipboard if the selection is empty]' \
 '(--from-selection)--from-clipboard[Read corrected text from the clipboard]' \
 '(--from-selection --from-clipboard)--from-stdin[Read corrected text from stdin]' \
+'--oneshot[Zero-daemon one-shot mode for \`record\` and \`status\` (0 MB idle RAM)]' \
 '-h[Print help (see more with '\''--help'\'')]' \
 '--help[Print help (see more with '\''--help'\'')]' \
 && ret=0
 ;;
 (check-update)
 _arguments "${_arguments_options[@]}" : \
-'-h[Print help]' \
-'--help[Print help]' \
+'--oneshot[Zero-daemon one-shot mode for \`record\` and \`status\` (0 MB idle RAM)]' \
+'-h[Print help (see more with '\''--help'\'')]' \
+'--help[Print help (see more with '\''--help'\'')]' \
 && ret=0
 ;;
 (help)
@@ -2574,6 +2857,42 @@ _arguments "${_arguments_options[@]}" : \
 (transcribe)
 _arguments "${_arguments_options[@]}" : \
 && ret=0
+;;
+(dictate)
+_arguments "${_arguments_options[@]}" : \
+":: :_voxtype__subcmd__help__subcmd__dictate_commands" \
+"*::: :->dictate" \
+&& ret=0
+
+    case $state in
+    (dictate)
+        words=($line[1] "${words[@]}")
+        (( CURRENT += 1 ))
+        curcontext="${curcontext%:*:*}:voxtype-help-dictate-command-$line[1]:"
+        case $line[1] in
+            (start)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(stop)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(toggle)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(cancel)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(status)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+        esac
+    ;;
+esac
 ;;
 (transcribe-worker)
 _arguments "${_arguments_options[@]}" : \
@@ -3328,7 +3647,8 @@ esac
 _voxtype_commands() {
     local commands; commands=(
 'daemon:Run as daemon (default if no command specified)' \
-'transcribe:Transcribe an audio file (WAV, 16kHz, mono)' \
+'transcribe:Transcribe an audio file or stdin (\`-\`)' \
+'dictate:Zero-daemon one-shot dictation (0 MB idle RAM)' \
 'transcribe-worker:Internal\: Worker process for GPU-isolated transcription Reads audio from stdin, writes transcription result to stdout' \
 'setup:Setup and installation utilities' \
 'doctor:Check that everything voxtype needs is installed and working' \
@@ -3616,6 +3936,85 @@ _voxtype__subcmd__daemon_commands() {
     local commands; commands=()
     _describe -t commands 'voxtype daemon commands' commands "$@"
 }
+(( $+functions[_voxtype__subcmd__dictate_commands] )) ||
+_voxtype__subcmd__dictate_commands() {
+    local commands; commands=(
+'start:Start a zero-daemon recording (loads model while you speak, exits after delivery)' \
+'stop:Stop the active zero-daemon recording, transcribe, deliver text, and exit' \
+'toggle:Toggle zero-daemon dictation (stop if recording, start otherwise)' \
+'cancel:Cancel the active zero-daemon recording without transcribing or delivering text' \
+'status:Print zero-daemon dictation status ("recording" or "idle")' \
+'help:Print this message or the help of the given subcommand(s)' \
+    )
+    _describe -t commands 'voxtype dictate commands' commands "$@"
+}
+(( $+functions[_voxtype__subcmd__dictate__subcmd__cancel_commands] )) ||
+_voxtype__subcmd__dictate__subcmd__cancel_commands() {
+    local commands; commands=()
+    _describe -t commands 'voxtype dictate cancel commands' commands "$@"
+}
+(( $+functions[_voxtype__subcmd__dictate__subcmd__help_commands] )) ||
+_voxtype__subcmd__dictate__subcmd__help_commands() {
+    local commands; commands=(
+'start:Start a zero-daemon recording (loads model while you speak, exits after delivery)' \
+'stop:Stop the active zero-daemon recording, transcribe, deliver text, and exit' \
+'toggle:Toggle zero-daemon dictation (stop if recording, start otherwise)' \
+'cancel:Cancel the active zero-daemon recording without transcribing or delivering text' \
+'status:Print zero-daemon dictation status ("recording" or "idle")' \
+'help:Print this message or the help of the given subcommand(s)' \
+    )
+    _describe -t commands 'voxtype dictate help commands' commands "$@"
+}
+(( $+functions[_voxtype__subcmd__dictate__subcmd__help__subcmd__cancel_commands] )) ||
+_voxtype__subcmd__dictate__subcmd__help__subcmd__cancel_commands() {
+    local commands; commands=()
+    _describe -t commands 'voxtype dictate help cancel commands' commands "$@"
+}
+(( $+functions[_voxtype__subcmd__dictate__subcmd__help__subcmd__help_commands] )) ||
+_voxtype__subcmd__dictate__subcmd__help__subcmd__help_commands() {
+    local commands; commands=()
+    _describe -t commands 'voxtype dictate help help commands' commands "$@"
+}
+(( $+functions[_voxtype__subcmd__dictate__subcmd__help__subcmd__start_commands] )) ||
+_voxtype__subcmd__dictate__subcmd__help__subcmd__start_commands() {
+    local commands; commands=()
+    _describe -t commands 'voxtype dictate help start commands' commands "$@"
+}
+(( $+functions[_voxtype__subcmd__dictate__subcmd__help__subcmd__status_commands] )) ||
+_voxtype__subcmd__dictate__subcmd__help__subcmd__status_commands() {
+    local commands; commands=()
+    _describe -t commands 'voxtype dictate help status commands' commands "$@"
+}
+(( $+functions[_voxtype__subcmd__dictate__subcmd__help__subcmd__stop_commands] )) ||
+_voxtype__subcmd__dictate__subcmd__help__subcmd__stop_commands() {
+    local commands; commands=()
+    _describe -t commands 'voxtype dictate help stop commands' commands "$@"
+}
+(( $+functions[_voxtype__subcmd__dictate__subcmd__help__subcmd__toggle_commands] )) ||
+_voxtype__subcmd__dictate__subcmd__help__subcmd__toggle_commands() {
+    local commands; commands=()
+    _describe -t commands 'voxtype dictate help toggle commands' commands "$@"
+}
+(( $+functions[_voxtype__subcmd__dictate__subcmd__start_commands] )) ||
+_voxtype__subcmd__dictate__subcmd__start_commands() {
+    local commands; commands=()
+    _describe -t commands 'voxtype dictate start commands' commands "$@"
+}
+(( $+functions[_voxtype__subcmd__dictate__subcmd__status_commands] )) ||
+_voxtype__subcmd__dictate__subcmd__status_commands() {
+    local commands; commands=()
+    _describe -t commands 'voxtype dictate status commands' commands "$@"
+}
+(( $+functions[_voxtype__subcmd__dictate__subcmd__stop_commands] )) ||
+_voxtype__subcmd__dictate__subcmd__stop_commands() {
+    local commands; commands=()
+    _describe -t commands 'voxtype dictate stop commands' commands "$@"
+}
+(( $+functions[_voxtype__subcmd__dictate__subcmd__toggle_commands] )) ||
+_voxtype__subcmd__dictate__subcmd__toggle_commands() {
+    local commands; commands=()
+    _describe -t commands 'voxtype dictate toggle commands' commands "$@"
+}
 (( $+functions[_voxtype__subcmd__doctor_commands] )) ||
 _voxtype__subcmd__doctor_commands() {
     local commands; commands=()
@@ -3625,7 +4024,8 @@ _voxtype__subcmd__doctor_commands() {
 _voxtype__subcmd__help_commands() {
     local commands; commands=(
 'daemon:Run as daemon (default if no command specified)' \
-'transcribe:Transcribe an audio file (WAV, 16kHz, mono)' \
+'transcribe:Transcribe an audio file or stdin (\`-\`)' \
+'dictate:Zero-daemon one-shot dictation (0 MB idle RAM)' \
 'transcribe-worker:Internal\: Worker process for GPU-isolated transcription Reads audio from stdin, writes transcription result to stdout' \
 'setup:Setup and installation utilities' \
 'doctor:Check that everything voxtype needs is installed and working' \
@@ -3777,6 +4177,42 @@ _voxtype__subcmd__help__subcmd__configure_commands() {
 _voxtype__subcmd__help__subcmd__daemon_commands() {
     local commands; commands=()
     _describe -t commands 'voxtype help daemon commands' commands "$@"
+}
+(( $+functions[_voxtype__subcmd__help__subcmd__dictate_commands] )) ||
+_voxtype__subcmd__help__subcmd__dictate_commands() {
+    local commands; commands=(
+'start:Start a zero-daemon recording (loads model while you speak, exits after delivery)' \
+'stop:Stop the active zero-daemon recording, transcribe, deliver text, and exit' \
+'toggle:Toggle zero-daemon dictation (stop if recording, start otherwise)' \
+'cancel:Cancel the active zero-daemon recording without transcribing or delivering text' \
+'status:Print zero-daemon dictation status ("recording" or "idle")' \
+    )
+    _describe -t commands 'voxtype help dictate commands' commands "$@"
+}
+(( $+functions[_voxtype__subcmd__help__subcmd__dictate__subcmd__cancel_commands] )) ||
+_voxtype__subcmd__help__subcmd__dictate__subcmd__cancel_commands() {
+    local commands; commands=()
+    _describe -t commands 'voxtype help dictate cancel commands' commands "$@"
+}
+(( $+functions[_voxtype__subcmd__help__subcmd__dictate__subcmd__start_commands] )) ||
+_voxtype__subcmd__help__subcmd__dictate__subcmd__start_commands() {
+    local commands; commands=()
+    _describe -t commands 'voxtype help dictate start commands' commands "$@"
+}
+(( $+functions[_voxtype__subcmd__help__subcmd__dictate__subcmd__status_commands] )) ||
+_voxtype__subcmd__help__subcmd__dictate__subcmd__status_commands() {
+    local commands; commands=()
+    _describe -t commands 'voxtype help dictate status commands' commands "$@"
+}
+(( $+functions[_voxtype__subcmd__help__subcmd__dictate__subcmd__stop_commands] )) ||
+_voxtype__subcmd__help__subcmd__dictate__subcmd__stop_commands() {
+    local commands; commands=()
+    _describe -t commands 'voxtype help dictate stop commands' commands "$@"
+}
+(( $+functions[_voxtype__subcmd__help__subcmd__dictate__subcmd__toggle_commands] )) ||
+_voxtype__subcmd__help__subcmd__dictate__subcmd__toggle_commands() {
+    local commands; commands=()
+    _describe -t commands 'voxtype help dictate toggle commands' commands "$@"
 }
 (( $+functions[_voxtype__subcmd__help__subcmd__doctor_commands] )) ||
 _voxtype__subcmd__help__subcmd__doctor_commands() {
@@ -4332,7 +4768,7 @@ _voxtype__subcmd__help__subcmd__setup_commands() {
 'dms:DankMaterialShell (DMS) integration' \
 'omarchy:Link the packaged Voxtype panel into Omarchy' \
 'model:Interactive model selection and download' \
-'gpu:Manage GPU acceleration (Vulkan for Whisper, CUDA/MIGraphX for Parakeet)' \
+'gpu:Manage GPU acceleration (unified Vulkan backend for Whisper, Parakeet, Cohere, and GGUF)' \
 'remote:Use a hosted speech-to-text provider with your own API key' \
 'npu:Manage Intel NPU acceleration through OpenVINO' \
 'variant:\[Deprecated in 2.0\] Single binary; check or clean up leftover 1.x variants' \
@@ -5709,7 +6145,7 @@ _voxtype__subcmd__setup_commands() {
 'dms:DankMaterialShell (DMS) integration' \
 'omarchy:Link the packaged Voxtype panel into Omarchy' \
 'model:Interactive model selection and download' \
-'gpu:Manage GPU acceleration (Vulkan for Whisper, CUDA/MIGraphX for Parakeet)' \
+'gpu:Manage GPU acceleration (unified Vulkan backend for Whisper, Parakeet, Cohere, and GGUF)' \
 'remote:Use a hosted speech-to-text provider with your own API key' \
 'npu:Manage Intel NPU acceleration through OpenVINO' \
 'variant:\[Deprecated in 2.0\] Single binary; check or clean up leftover 1.x variants' \
@@ -5825,7 +6261,7 @@ _voxtype__subcmd__setup__subcmd__help_commands() {
 'dms:DankMaterialShell (DMS) integration' \
 'omarchy:Link the packaged Voxtype panel into Omarchy' \
 'model:Interactive model selection and download' \
-'gpu:Manage GPU acceleration (Vulkan for Whisper, CUDA/MIGraphX for Parakeet)' \
+'gpu:Manage GPU acceleration (unified Vulkan backend for Whisper, Parakeet, Cohere, and GGUF)' \
 'remote:Use a hosted speech-to-text provider with your own API key' \
 'npu:Manage Intel NPU acceleration through OpenVINO' \
 'variant:\[Deprecated in 2.0\] Single binary; check or clean up leftover 1.x variants' \

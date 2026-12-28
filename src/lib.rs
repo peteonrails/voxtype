@@ -78,6 +78,7 @@ pub mod config_set;
 pub mod cpu;
 pub mod daemon;
 pub mod daemon_status;
+pub mod dictate;
 pub mod eager;
 pub mod error;
 pub mod failed_recording;
@@ -124,8 +125,8 @@ pub mod window;
 
 pub use cli::{
     AdviseAction, AssistantAction, CalendarAction, Cli, CloudAction, Commands, CompositorType,
-    ConfigAction, HistoryAction, InfoAction, MeetingAction, OsdAction, OutputModeOverride,
-    RecordAction, SetupAction, TodoistAction,
+    ConfigAction, DictateAction, DictateOutputMode, DictateStartArgs, HistoryAction, InfoAction,
+    MeetingAction, OsdAction, OutputModeOverride, RecordAction, SetupAction, TodoistAction,
 };
 pub use config::Config;
 // At the crate root so `src/cli/` names it as `crate::TranscriptionEngine`,

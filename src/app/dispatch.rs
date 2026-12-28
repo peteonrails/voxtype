@@ -14,6 +14,7 @@ use super::config_set::{
     run_setup_osd_status, run_setup_osd_use_auto,
 };
 use super::config_show::show_config;
+use super::dictate::{run_dictate, run_oneshot_record};
 use super::info::run_info_command;
 use super::learn::run_learn;
 use super::meeting::run_meeting_command;
@@ -21,7 +22,7 @@ use super::osd::run_osd_command;
 use super::record::send_record_command;
 use super::stats::run_stats;
 use super::status::run_status;
-use super::transcribe_file::transcribe_file;
+use super::transcribe_file::{transcribe_file, TranscribeOptions};
 use super::updates::check_for_updates;
 
 /// Check if running as root and warn for commands that don't need elevated privileges.
@@ -74,8 +75,17 @@ pub(crate) async fn dispatch(
     #[cfg(not(target_os = "macos"))]
     let default_command = Commands::Daemon;
 
+    if cli.oneshot && cli.command.is_none() {
+        anyhow::bail!(
+            "--oneshot requires a subcommand.\n  \
+             Use: voxtype --oneshot record start|stop|toggle|cancel\n  \
+             Or:  voxtype --oneshot status"
+        );
+    }
+
     // Capture advisor CLI override provenance before consuming cli.command.
     let advisor_cli_overrides = voxtype::advisor::CliOverrides::from_cli(&cli);
+    let oneshot = cli.oneshot;
 
     // Run the appropriate command
     match cli.command.unwrap_or(default_command) {
@@ -133,7 +143,13 @@ pub(crate) async fn dispatch(
             menubar::run(state_file);
         }
 
-        Commands::Transcribe { file, engine } => {
+        Commands::Transcribe {
+            file,
+            engine,
+            raw,
+            plain,
+            output,
+        } => {
             if let Some(engine_name) = engine {
                 match engine_name.parse::<config::TranscriptionEngine>() {
                     Ok(e) => config.engine = e,
@@ -147,7 +163,23 @@ pub(crate) async fn dispatch(
                     }
                 }
             }
-            transcribe_file(&config, &file)?;
+            let opts = TranscribeOptions {
+                raw,
+                plain,
+                quiet: cli.quiet,
+                output,
+            };
+            transcribe_file(&config, &file, opts).await?;
+        }
+
+        Commands::Dictate { action } => {
+            run_dictate(
+                config,
+                action,
+                top_level_model.as_deref(),
+                cli.language.as_deref(),
+            )
+            .await?;
         }
 
         Commands::TranscribeWorker {
@@ -758,7 +790,19 @@ pub(crate) async fn dispatch(
             extended,
             icon_theme,
         } => {
-            run_status(&config, follow, &format, extended, icon_theme).await?;
+            if oneshot {
+                run_dictate(
+                    config,
+                    voxtype::DictateAction::Status {
+                        json: format.eq_ignore_ascii_case("json"),
+                    },
+                    top_level_model.as_deref(),
+                    cli.language.as_deref(),
+                )
+                .await?;
+            } else {
+                run_status(&config, follow, &format, extended, icon_theme).await?;
+            }
         }
 
         Commands::Stats { lines, format } => {
@@ -766,12 +810,22 @@ pub(crate) async fn dispatch(
         }
 
         Commands::Record { action } => {
-            send_record_command(
-                &config,
-                action,
-                top_level_model.as_deref(),
-                cli.language.as_deref(),
-            )?;
+            if oneshot {
+                run_oneshot_record(
+                    config,
+                    action,
+                    top_level_model.as_deref(),
+                    cli.language.as_deref(),
+                )
+                .await?;
+            } else {
+                send_record_command(
+                    &config,
+                    action,
+                    top_level_model.as_deref(),
+                    cli.language.as_deref(),
+                )?;
+            }
         }
 
         Commands::Meeting {
