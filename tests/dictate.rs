@@ -116,6 +116,58 @@ fn dictate_status_stop_and_cancel_when_idle() {
     assert!(oneshot_cancel.status.success(), "{:?}", oneshot_cancel);
 }
 
+/// Spawn a child process that acquires an exclusive `flock` on `lock_file`,
+/// writes its PID to the lock file, and records `INT` or `TERM` into
+/// `signal_file` when signaled before releasing the lock and exiting 0.
+///
+/// Uses Python's stdlib `fcntl.flock` rather than the `flock(1)` CLI so the
+/// test works in minimal environments (Nix build sandboxes, macOS) where
+/// `util-linux` is absent.
+fn spawn_lock_holder(
+    lock_file: &Path,
+    signal_file: &Path,
+    int_delay_secs: f32,
+) -> std::process::Child {
+    let py = r#"
+import fcntl, os, signal, sys, time
+
+lock_path, sig_path, int_delay = sys.argv[1], sys.argv[2], float(sys.argv[3])
+fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+os.ftruncate(fd, 0)
+os.lseek(fd, 0, os.SEEK_SET)
+os.write(fd, f"{os.getpid()}\n".encode())
+
+received = None
+def handle(signum, _frame):
+    global received
+    received = "INT" if signum == signal.SIGINT else "TERM"
+
+signal.signal(signal.SIGINT, handle)
+signal.signal(signal.SIGTERM, handle)
+
+while received is None:
+    time.sleep(0.02)
+
+with open(sig_path, "w") as f:
+    f.write(received + "\n")
+if received == "INT" and int_delay > 0:
+    time.sleep(int_delay)
+os.close(fd)
+"#;
+
+    Command::new("python3")
+        .arg("-c")
+        .arg(py)
+        .arg(lock_file)
+        .arg(signal_file)
+        .arg(format!("{int_delay_secs}"))
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn python3 lock holder")
+}
+
 #[test]
 fn dictate_status_reports_recording_and_cancel_delivers_sigterm() {
     let tmp = TempDir::new().unwrap();
@@ -127,25 +179,7 @@ fn dictate_status_reports_recording_and_cancel_delivers_sigterm() {
     // recording which signal terminated it into a marker file.
     let signal_file = tmp.path().join("received_signal.txt");
     let lock_file = lock_path(&rt);
-    let helper_script = format!(
-        r#"exec 9>"{lock}"
-flock -x 9 || exit 2
-printf '%s\n' "$$" >&9
-trap 'printf "INT\n" > "{sig}"; exec 9>&-; exit 0' INT
-trap 'printf "TERM\n" > "{sig}"; exec 9>&-; exit 0' TERM
-while :; do sleep 0.05; done
-"#,
-        lock = lock_file.display(),
-        sig = signal_file.display(),
-    );
-
-    let mut holder = Command::new("bash")
-        .arg("-c")
-        .arg(&helper_script)
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
+    let mut holder = spawn_lock_holder(&lock_file, &signal_file, 0.0);
 
     // Wait until the helper holds the lock and published its PID.
     let deadline = Instant::now() + Duration::from_secs(3);
@@ -212,25 +246,7 @@ fn dictate_stop_and_toggle_deliver_sigint_and_wait_for_unlock() {
 
     let signal_file = tmp.path().join("received_signal.txt");
     let lock_file = lock_path(&rt);
-    let helper_script = format!(
-        r#"exec 9>"{lock}"
-flock -x 9 || exit 2
-printf '%s\n' "$$" >&9
-trap 'printf "INT\n" > "{sig}"; sleep 0.05; exec 9>&-; exit 0' INT
-trap 'printf "TERM\n" > "{sig}"; exec 9>&-; exit 0' TERM
-while :; do sleep 0.05; done
-"#,
-        lock = lock_file.display(),
-        sig = signal_file.display(),
-    );
-
-    let mut holder = Command::new("bash")
-        .arg("-c")
-        .arg(&helper_script)
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
+    let mut holder = spawn_lock_holder(&lock_file, &signal_file, 0.05);
 
     let deadline = Instant::now() + Duration::from_secs(3);
     while probe_status(&rt).unwrap() != DictateState::Recording
@@ -456,24 +472,7 @@ fn oneshot_record_toggle_signals_sigint_and_requires_flag_for_stdout() {
     // `voxtype --oneshot record toggle` while locked signals SIGINT and waits for unlock
     let signal_file = tmp.path().join("oneshot_sig.txt");
     let lock_file = lock_path(&rt);
-    let helper_script = format!(
-        r#"exec 9>"{lock}"
-flock -x 9 || exit 2
-printf '%s\n' "$$" >&9
-trap 'printf "INT\n" > "{sig}"; exec 9>&-; exit 0' INT
-while :; do sleep 0.05; done
-"#,
-        lock = lock_file.display(),
-        sig = signal_file.display(),
-    );
-
-    let mut holder = Command::new("bash")
-        .arg("-c")
-        .arg(&helper_script)
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
+    let mut holder = spawn_lock_holder(&lock_file, &signal_file, 0.0);
 
     let deadline = Instant::now() + Duration::from_secs(3);
     while probe_status(&rt).unwrap() != DictateState::Recording

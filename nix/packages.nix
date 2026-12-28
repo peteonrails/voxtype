@@ -122,7 +122,11 @@ let
     # curl: the announcement fetch tests run it against file:// URLs.
     # which: the history focus test puts it on its child's PATH for
     # the output driver probes.
-    nativeCheckInputs = with pkgs; [ dbus python3 bubblewrap curl which ];
+    nativeCheckInputs = with pkgs; [ dbus python3 bubblewrap curl which util-linux ];
+
+    # Run checkPhase in debug profile so linking ~20 unit/integration test
+    # binaries takes ~3-4 min instead of ~38 min of release-LTO linking.
+    checkType = "debug";
 
     # This test runs codex inside the real bwrap jail, which bind-mounts
     # the host's /usr. The Nix build sandbox has no /usr.
