@@ -11,3 +11,6 @@ anyhow = "1"
 clap = { version = "4", features = ["derive"] }
 clap_mangen = "0.2"
 toml = "0.8"
+# src/config/engines/variants.rs, included for the engine list in the man pages
+serde = { version = "1", features = ["derive"] }
+strum = { version = "0.26", default-features = false, features = ["derive"] }

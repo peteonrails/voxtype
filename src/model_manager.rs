@@ -6,7 +6,7 @@
 //! - Fresh subprocess per model (when gpu_isolation = true)
 //! - Remote backend model selection
 
-use crate::config::{WhisperConfig, WhisperMode};
+use crate::config::{Config, InferenceConfig, WhisperConfig, WhisperMode};
 use crate::error::TranscribeError;
 use crate::transcribe::{self, Transcriber};
 use std::collections::HashMap;
@@ -25,6 +25,9 @@ struct LoadedModel {
 pub struct ModelManager {
     /// Whisper configuration
     config: WhisperConfig,
+    /// `[inference]`: the device, threads and GPU memory policy a local
+    /// model is loaded with.
+    inference: InferenceConfig,
     /// Path to config file (for subprocess transcribers)
     config_path: Option<PathBuf>,
     /// Loaded models (keyed by model name)
@@ -33,6 +36,13 @@ pub struct ModelManager {
     max_loaded: usize,
     /// Timeout before evicting idle models
     cold_timeout: Duration,
+    /// The remote transcriber with local fallback, kept across recordings
+    /// so its local model and outage notice survive (`remote_fallback`).
+    remote_fallback: Option<Arc<dyn Transcriber>>,
+    /// Full config snapshot used when `[dictation] local_fallback` or
+    /// `local_engine` routes remote Whisper fallbacks to another local engine
+    /// (e.g. Parakeet).
+    local_fallback_target: Option<(Box<Config>, bool)>,
 }
 
 impl ModelManager {
@@ -40,11 +50,36 @@ impl ModelManager {
     pub fn new(config: &WhisperConfig, config_path: Option<PathBuf>) -> Self {
         Self {
             config: config.clone(),
+            inference: InferenceConfig::default(),
             config_path,
             loaded_models: HashMap::new(),
             max_loaded: config.max_loaded_models,
             cold_timeout: Duration::from_secs(config.cold_model_timeout_secs),
+            remote_fallback: None,
+            local_fallback_target: None,
         }
+    }
+
+    /// Create a model manager from the full root config so remote Whisper
+    /// fallbacks honor `[dictation] local_fallback`, `local_engine`, and
+    /// `fallback_on_empty`.
+    pub fn for_config(config: &Config, config_path: Option<PathBuf>) -> Self {
+        let mut manager = Self::new(&config.whisper, config_path).with_inference(&config.inference);
+        if config.cloud_fallback_enabled() {
+            manager.local_fallback_target = Some((
+                Box::new(config.local_fallback_config()),
+                config.dictation.fallback_on_empty,
+            ));
+        }
+        manager
+    }
+
+    /// Load local models with `[inference]` from the root config. A manager
+    /// made by [`Self::new`] has only `[whisper]`, and loads as if the
+    /// section were empty.
+    pub fn with_inference(mut self, inference: &InferenceConfig) -> Self {
+        self.inference = inference.clone();
+        self
     }
 
     /// Check if a model is available (configured as primary, secondary, or in available_models)
@@ -105,12 +140,37 @@ impl ModelManager {
 
     /// Create a remote transcriber with optional runtime model override
     fn create_remote_transcriber(
-        &self,
+        &mut self,
         model_override: Option<&str>,
     ) -> Result<Arc<dyn Transcriber>, TranscribeError> {
         let mut config = self.config.clone();
         if let Some(model) = model_override {
             config.remote_model = Some(model.to_string());
+        }
+        if config.remote_fallback || self.local_fallback_target.is_some() {
+            if model_override.is_none() {
+                if let Some(cached) = &self.remote_fallback {
+                    return Ok(cached.clone());
+                }
+            }
+            let transcriber: Arc<dyn Transcriber> = match &self.local_fallback_target {
+                Some((local_cfg, fallback_on_empty)) => Arc::new(
+                    transcribe::remote_fallback::RemoteFallbackTranscriber::with_local_config(
+                        &config,
+                        (**local_cfg).clone(),
+                        *fallback_on_empty,
+                    )?,
+                ),
+                None => Arc::new(transcribe::remote_fallback::RemoteFallbackTranscriber::new(
+                    &config,
+                    self.config_path.clone(),
+                    Some(&self.inference),
+                )?),
+            };
+            if model_override.is_none() {
+                self.remote_fallback = Some(transcriber.clone());
+            }
+            return Ok(transcriber);
         }
         let transcriber = transcribe::remote::RemoteTranscriber::new(&config)?;
         Ok(Arc::new(transcriber))
@@ -156,7 +216,11 @@ impl ModelManager {
         let mut config = self.config.clone();
         config.model = model.to_string();
 
-        let transcriber = transcribe::whisper::WhisperTranscriber::new(&config)?;
+        let inference = self.inference.clone();
+        let engine = transcribe::local_whisper(&config, Some(&inference))?;
+        let transcriber = transcribe::guarded::Guarded::new("Whisper", engine, move || {
+            transcribe::local_whisper(&config, Some(&inference))
+        });
         let is_primary = model == self.config.model;
 
         self.loaded_models.insert(
@@ -201,8 +265,11 @@ impl ModelManager {
     /// is_primary flag, because the point is to discard a suspect instance
     /// rather than to reclaim memory (#643).
     pub fn drop_loaded_models(&mut self) -> usize {
-        let count = self.loaded_models.len();
+        // The remote fallback holds its own local model, which may be the
+        // one that panicked.
+        let count = self.loaded_models.len() + usize::from(self.remote_fallback.is_some());
         self.loaded_models.clear();
+        self.remote_fallback = None;
         count
     }
 
@@ -266,6 +333,9 @@ impl ModelManager {
     /// caller must await before invoking transcription, so that we don't
     /// race against the in-flight prepare and end up spawning a second
     /// worker.
+    ///
+    /// A local model that is already loaded creates its Whisper state, which
+    /// takes most of a second on the GPU the first time.
     pub fn prepare_model(
         &mut self,
         model: Option<&str>,
@@ -305,7 +375,34 @@ impl ModelManager {
             return Ok(Some(handle));
         }
 
+        if let Some(loaded) = self.loaded_models.get(&model_name) {
+            let transcriber = loaded.transcriber.clone();
+            let handle = tokio::task::spawn_blocking(move || {
+                transcriber.prepare();
+            });
+            return Ok(Some(handle));
+        }
+
         Ok(None)
+    }
+
+    /// The primary model for the local API, without loading one: `None`
+    /// when a local model would have to be loaded first. Remote, CLI and
+    /// gpu_isolation transcribers cost nothing to create, so those are
+    /// always returned.
+    pub fn resident_transcriber(
+        &mut self,
+    ) -> Result<Option<Arc<dyn Transcriber>>, TranscribeError> {
+        if self.config.effective_mode() != WhisperMode::Local || self.config.gpu_isolation {
+            return self.get_transcriber(None).map(Some);
+        }
+        Ok(self
+            .loaded_models
+            .get_mut(&self.config.model)
+            .map(|loaded| {
+                loaded.last_used = Instant::now();
+                Arc::clone(&loaded.transcriber)
+            }))
     }
 
     /// Get a prepared transcriber (if available) or create one
@@ -330,6 +427,20 @@ impl ModelManager {
         // No prepared transcriber, get normally. Preserve None so remote mode
         // can use whisper.remote_model instead of the local default model.
         self.get_transcriber(model)
+    }
+
+    /// Keep a primary-model transcriber that was loaded elsewhere (in the
+    /// background, when a dictation setup was first chosen), so the next
+    /// recording finds it loaded.
+    pub fn adopt_primary(&mut self, transcriber: Arc<dyn Transcriber>) {
+        self.loaded_models.insert(
+            self.config.model.clone(),
+            LoadedModel {
+                transcriber,
+                last_used: Instant::now(),
+                is_primary: true,
+            },
+        );
     }
 
     /// Register an already-constructed transcriber as a cached model, so
@@ -488,6 +599,107 @@ mod tests {
         assert_eq!(manager.max_loaded, 2);
         assert_eq!(manager.cold_timeout, Duration::from_secs(300));
         assert!(manager.loaded_models.is_empty());
+    }
+
+    /// The fallback keeps its loaded local model and outage notice across
+    /// recordings, so the manager hands out one instance.
+    #[test]
+    fn remote_fallback_transcriber_is_reused_across_recordings() {
+        let config = WhisperConfig {
+            mode: Some(WhisperMode::Remote),
+            remote_endpoint: Some("http://127.0.0.1:9".to_string()),
+            remote_fallback: true,
+            ..Default::default()
+        };
+        let mut manager = ModelManager::new(&config, None);
+        let first = manager.get_transcriber(None).unwrap();
+        let second = manager.get_transcriber(None).unwrap();
+        assert!(Arc::ptr_eq(&first, &second));
+        assert_eq!(manager.drop_loaded_models(), 1);
+        let third = manager.get_transcriber(None).unwrap();
+        assert!(!Arc::ptr_eq(&first, &third), "dropped after a panic");
+
+        let config = WhisperConfig {
+            remote_fallback: false,
+            ..config
+        };
+        let mut manager = ModelManager::new(&config, None);
+        let first = manager.get_transcriber(None).unwrap();
+        let second = manager.get_transcriber(None).unwrap();
+        assert!(
+            !Arc::ptr_eq(&first, &second),
+            "unchanged without the fallback"
+        );
+    }
+
+    /// What the native engine logs when `[inference] device` names a device
+    /// it does not have. It reads the setting before it opens the model, so
+    /// a load of a model that does not exist still shows whether the section
+    /// reached it.
+    #[cfg(feature = "native-engine")]
+    const UNKNOWN_DEVICE_WARNING: &str = "[inference] device = \"warp\" is not a device";
+
+    #[cfg(feature = "native-engine")]
+    fn config_with_unknown_inference_device() -> Config {
+        Config {
+            whisper: WhisperConfig {
+                model: "/nonexistent/ggml-none.bin".to_string(),
+                ..test_config()
+            },
+            inference: InferenceConfig {
+                device: Some("warp".to_string()),
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+    }
+
+    #[cfg(feature = "native-engine")]
+    fn native_runtime(child: &mut std::process::Command) {
+        child
+            .env("VOXTYPE_RUNTIME", "native")
+            .env_remove("VOXTYPE_VULKAN_DEVICE");
+    }
+
+    /// #1297: the daemon's manager loaded Whisper without `[inference]`, so
+    /// the native engine picked its device as if the section were empty.
+    #[cfg(feature = "native-engine")]
+    #[test]
+    fn a_cached_load_gives_the_engine_the_inference_section() {
+        use crate::test_support::{own_process, LogCapture};
+        if !own_process(
+            "model_manager::tests::a_cached_load_gives_the_engine_the_inference_section",
+            native_runtime,
+        ) {
+            return;
+        }
+        let config = config_with_unknown_inference_device();
+        let capture = LogCapture::at(tracing::Level::WARN);
+        let mut manager = ModelManager::for_config(&config, None);
+        assert!(manager.get_transcriber(None).is_err(), "no such model");
+        let logged = capture.text();
+        assert!(logged.contains(UNKNOWN_DEVICE_WARNING), "{logged}");
+    }
+
+    /// The on-demand path builds its manager from `[whisper]` alone and
+    /// hands it the section separately.
+    #[cfg(feature = "native-engine")]
+    #[test]
+    fn a_manager_built_from_the_whisper_section_takes_the_inference_section() {
+        use crate::test_support::{own_process, LogCapture};
+        if !own_process(
+            "model_manager::tests::a_manager_built_from_the_whisper_section_takes_the_inference_section",
+            native_runtime,
+        ) {
+            return;
+        }
+        let config = config_with_unknown_inference_device();
+        let capture = LogCapture::at(tracing::Level::WARN);
+        let mut manager =
+            ModelManager::new(&config.whisper, None).with_inference(&config.inference);
+        assert!(manager.get_transcriber(None).is_err(), "no such model");
+        let logged = capture.text();
+        assert!(logged.contains(UNKNOWN_DEVICE_WARNING), "{logged}");
     }
 
     #[test]

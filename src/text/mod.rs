@@ -3,11 +3,13 @@
 //! Provides post-transcription text transformations including:
 //! - Spoken punctuation conversion (e.g., "period" → ".")
 //! - Custom word replacements
+//! - Filler-word removal and stripping the model's own punctuation
 
 pub mod diff;
 pub mod disfluency;
 #[cfg(feature = "itn")]
 pub mod itn;
+pub mod learn;
 #[cfg(feature = "punctuation-casing")]
 pub mod punctuation;
 pub mod restarts;
@@ -29,8 +31,10 @@ pub struct TextProcessor {
     spoken_punctuation: bool,
     /// Marks that take no space before them, for the active language
     tight_punctuation: &'static [char],
-    /// Custom word replacements (lowercase key → replacement value)
-    replacements: HashMap<String, String>,
+    /// Custom word replacements: a word-bounded, case-insensitive regex for
+    /// each key, and its replacement. Compiled once, since streaming runs
+    /// the processor on every chunk.
+    replacements: Vec<(Regex, String)>,
     /// Whether smart auto-submit is enabled
     smart_auto_submit: bool,
     /// Pre-compiled regex for submit trigger detection
@@ -63,6 +67,21 @@ pub struct TextProcessor {
     /// up directly before a sentence terminator (".!?") after filler removal,
     /// e.g. "hello world, uh." -> "hello world,." -> "hello world.".
     filler_connector_before_term_re: Regex,
+    /// Whether to remove the model's own punctuation before anything else.
+    strip_model_punctuation: bool,
+    /// Pre-compiled regex matching sentence punctuation before whitespace or
+    /// the end. Punctuation inside a token ("3.5", "10:30") is left alone.
+    model_punctuation_re: Regex,
+    /// Pre-compiled regex matching every spoken punctuation phrase together
+    /// with the punctuation an engine may have added around it.
+    spoken_re: Regex,
+    /// Lowercase phrases that streamed text may still be growing into:
+    /// replacement keys, spoken punctuation phrases and filler words, each
+    /// only when its feature is on. See [`stable_prefix_len`](Self::stable_prefix_len).
+    hold_keys: Vec<String>,
+    /// The same phrases as one word-bounded alternation, `None` when there
+    /// are none. Finds whole matches that a cut must not split.
+    hold_key_re: Option<Regex>,
 }
 
 /// Default filler entries that are ordinary vocabulary in a given language.
@@ -74,7 +93,7 @@ pub struct TextProcessor {
 fn filler_collisions(language: Option<&str>) -> &'static [&'static str] {
     match language.map(|l| l.split(['-', '_']).next().unwrap_or(l)) {
         Some("pt") => &["um"],
-        Some("de") => &["um"],
+        Some("de") => &["um", "er", "eh"],
         _ => &[],
     }
 }
@@ -107,6 +126,22 @@ fn elongated_filler_pattern(word: &str) -> String {
     }
 }
 
+/// Whether this process has not logged `line` before, recording it.
+fn first_lard_notice(line: &str) -> bool {
+    static SEEN: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+    note_once(&mut SEEN.lock().unwrap_or_else(|e| e.into_inner()), line)
+}
+
+/// [`first_lard_notice`] against `seen`.
+fn note_once(seen: &mut Vec<String>, line: &str) -> bool {
+    if seen.iter().any(|known| known == line) {
+        false
+    } else {
+        seen.push(line.to_string());
+        true
+    }
+}
+
 impl TextProcessor {
     /// Create a new text processor from configuration
     /// Build a processor for a language-agnostic context.
@@ -129,22 +164,37 @@ impl TextProcessor {
     /// Only the built-in default is narrowed. A user who lists filler words
     /// explicitly gets exactly what they asked for.
     pub fn new_for_language(config: &TextConfig, language: Option<&str>) -> Self {
-        Self::build(config, language, false)
+        Self::build(config, language, false, None)
     }
 
     /// Build a processor for finished output from the active transcription
     /// configuration. Punctuation restoration is activated only when both
     /// the user opted in and that exact engine configuration emits plain CTC
     /// output (for example SenseVoice with its own ITN disabled).
+    ///
+    /// `language` is the language of the text, which callers take from
+    /// [`Config::text_language`](crate::config::Config::text_language): the
+    /// engine's language, else a single-language model's, else the one the
+    /// user declared.
     pub fn new_for_config(
         config: &TextConfig,
         language: Option<&str>,
         root: &crate::config::Config,
     ) -> Self {
-        Self::build(config, language, root.needs_punctuation_casing())
+        Self::build(
+            config,
+            language,
+            root.needs_punctuation_casing(),
+            Some(root),
+        )
     }
 
-    fn build(config: &TextConfig, language: Option<&str>, engine_needs_punctuation: bool) -> Self {
+    fn build(
+        config: &TextConfig,
+        language: Option<&str>,
+        engine_needs_punctuation: bool,
+        root: Option<&crate::config::Config>,
+    ) -> Self {
         #[cfg(not(feature = "punctuation-casing"))]
         if config.punctuation_casing && engine_needs_punctuation {
             tracing::warn!(
@@ -154,7 +204,7 @@ impl TextProcessor {
         }
 
         // Normalize replacement keys to lowercase for case-insensitive matching
-        let replacements = config
+        let replacements: HashMap<String, String> = config
             .replacements
             .iter()
             .map(|(k, v)| (k.to_lowercase(), v.clone()))
@@ -212,34 +262,76 @@ impl TextProcessor {
         let filler_connector_before_term_re = Regex::new(r"[,;:]+(\s*)([.!?])").expect(
             "BUG: connector-before-terminator regex is a compile-time constant and must be valid",
         );
+        let model_punctuation_re = Regex::new(r"[.,?!;:…]+(\s|$)")
+            .expect("BUG: model punctuation regex is a compile-time constant and must be valid");
+        let spoken_re = Regex::new(&spoken_punctuation_pattern())
+            .expect("BUG: spoken punctuation regex is a compile-time constant and must be valid");
 
+        // Fail open: a stage that cannot run leaves the text alone. The same
+        // `Problem` drives `voxtype doctor` and the startup notification, so
+        // this log line is no longer the only sign (#696).
         let disfluency_tagger = if config.lard_disfluency {
-            if language.and_then(|l| l.split(['-', '_']).next()) == Some("en") {
-                let path = config
-                    .lard_model_path
-                    .clone()
-                    .unwrap_or_else(crate::setup::lard::model_path);
-                match std::fs::read(&path)
-                    .map_err(|e| e.to_string())
-                    .and_then(|bytes| {
-                        disfluency::DisfluencyTagger::from_bytes(&bytes).map_err(|e| e.to_string())
-                    }) {
-                    Ok(model) => Some(model),
-                    Err(error) => {
-                        tracing::warn!(path = %path.display(), %error,
-                            "LARD cleanup unavailable; preserving text. Run voxtype setup lard --source <verified-model.vxdf>");
-                        None
+            match crate::setup::lard::load_tagger(config, language) {
+                Ok(model) => Some(model),
+                Err(problem) => {
+                    // With the whole configuration at hand, say what in it
+                    // makes the dictation not English.
+                    let problem = root
+                        .and_then(crate::setup::lard::problem)
+                        .unwrap_or(problem);
+                    let line = format!(
+                        "LARD cleanup unavailable; preserving text. {}. Fix: {}",
+                        problem.message(),
+                        problem.fix()
+                    );
+                    // A processor is built per run and per setup, so the
+                    // same reason would repeat; `voxtype doctor` keeps
+                    // reporting it. A changed reason warns again.
+                    if first_lard_notice(&line) {
+                        tracing::warn!("{line}");
+                    } else {
+                        tracing::info!("{line}");
                     }
+                    None
                 }
-            } else {
-                tracing::warn!(
-                    "LARD cleanup requires an explicit English language; preserving text"
-                );
-                None
             }
         } else {
             None
         };
+
+        let mut hold_keys: Vec<String> = replacements.keys().cloned().collect();
+        if config.spoken_punctuation {
+            hold_keys.extend(
+                PUNCTUATION_MAP
+                    .iter()
+                    .map(|(phrase, _, _)| phrase.to_string()),
+            );
+        }
+        if filler_re.is_some() {
+            hold_keys.extend(
+                effective_fillers
+                    .iter()
+                    .map(|w| w.trim().to_lowercase())
+                    .filter(|w| !w.is_empty()),
+            );
+        }
+        hold_keys.sort_by_key(|k| std::cmp::Reverse(k.len()));
+        hold_keys.dedup();
+        let hold_key_re = if hold_keys.is_empty() {
+            None
+        } else {
+            let alternation = hold_keys
+                .iter()
+                .map(|k| regex::escape(k))
+                .collect::<Vec<_>>()
+                .join("|");
+            Regex::new(&format!(r"(?i)\b(?:{})\b", alternation)).ok()
+        };
+
+        let replacements = replacements
+            .into_iter()
+            .filter_map(|(from, to)| Some((phrase_regex(&from)?, to)))
+            .collect();
 
         Self {
             disfluency_tagger,
@@ -263,6 +355,11 @@ impl TextProcessor {
             filler_punct_re,
             filler_dup_punct_re,
             filler_connector_before_term_re,
+            strip_model_punctuation: config.strip_model_punctuation,
+            model_punctuation_re,
+            spoken_re,
+            hold_keys,
+            hold_key_re,
         }
     }
 
@@ -273,7 +370,33 @@ impl TextProcessor {
 
     /// Process text with the vocabulary selected by the active profile.
     pub fn process_with_vocabulary(&self, text: &str, vocabulary: Option<&Vocabulary>) -> String {
+        self.process_recording(text, vocabulary, true)
+    }
+
+    /// Process the text of one recording. `english` is false when this
+    /// recording came from a model other than the configured one (a
+    /// `--model` override) and that model's text is not known to be English:
+    /// the English-only LARD stage is then skipped for it, whatever language
+    /// this processor was built for. It deletes words, so it must never run
+    /// on text that may not be English (#696). Every other stage runs as
+    /// configured.
+    pub fn process_recording(
+        &self,
+        text: &str,
+        vocabulary: Option<&Vocabulary>,
+        english: bool,
+    ) -> String {
         let mut result = text.to_string();
+
+        // Drop the model's punctuation before anything adds its own, so the
+        // only punctuation left is what spoken_punctuation and replacements
+        // put there.
+        if self.strip_model_punctuation {
+            result = self
+                .model_punctuation_re
+                .replace_all(&result, "$1")
+                .into_owned();
+        }
 
         // Vocabulary is the first cleanup stage so every later stage sees the
         // canonical spelling. User replacements still run at the end and can
@@ -300,30 +423,15 @@ impl TextProcessor {
             result = self.apply_spoken_punctuation(&result);
         }
 
-        // Restart collapsing keys on sentence boundaries, so it has to run
-        // after spoken punctuation has turned a dictated "period" into a real
-        // ".". Running it earlier would make every boundary invisible for
-        // anyone using spoken_punctuation. Filler removal has already gone,
-        // so a filler mid-stutter ("the uh the point") cannot hide the repeat
-        // either, and the replacements pass below still gets the last word.
-        if let Some(tagger) = &self.disfluency_tagger {
-            let tokens = tagger.tag(&result);
-            let mut cleaned = String::with_capacity(result.len());
-            let mut cursor = 0;
-            for token in tokens.iter().filter(|token| token.disfluent) {
-                cleaned.push_str(&result[cursor..token.start]);
-                cursor = token.end;
-                while result[cursor..].starts_with(char::is_whitespace) {
-                    cursor += result[cursor..].chars().next().unwrap().len_utf8();
-                }
-            }
-            cleaned.push_str(&result[cursor..]);
-            // A model that labels everything must never erase a dictation.
-            if !cleaned.trim().is_empty() {
-                // Segment separators belong to the streaming protocol. Do not
-                // trim them or adjacent fluent Final events will join words.
-                result = cleaned;
-            }
+        // Disfluency removal and restart collapsing both key on sentence
+        // boundaries, so they have to run after spoken punctuation has turned
+        // a dictated "period" into a real ".". Running them earlier would
+        // make every boundary invisible for anyone using spoken_punctuation.
+        // Filler removal has already gone, so a filler mid-stutter ("the uh
+        // the point") cannot hide the repeat either, and the replacements
+        // pass below still gets the last word.
+        if let Some(tagger) = self.disfluency_tagger.as_ref().filter(|_| english) {
+            result = remove_disfluencies(&result, &tagger.tag(&result));
         }
 
         if self.collapse_restarts {
@@ -367,6 +475,56 @@ impl TextProcessor {
         result
     }
 
+    /// Length in bytes of the longest prefix of `text` that can be processed
+    /// now and come out the same as it will once more text follows.
+    ///
+    /// Streaming engines deliver text a few words at a time, so a phrase can
+    /// arrive split across chunks: "question" now and " mark" next, or even
+    /// "com" then "ma". The tail that could still grow into a replacement
+    /// key, a spoken punctuation phrase or a filler word is held back, with
+    /// the whitespace before it, and so is any whole match the cut would
+    /// split. Once the stream ends, process all of it.
+    pub fn stable_prefix_len(&self, text: &str) -> usize {
+        let Some(longest) = self.hold_keys.first().map(|k| k.len()) else {
+            return text.len();
+        };
+
+        // The earliest word start whose remaining text is the beginning of
+        // a key. A tail longer than the longest key can't be, so only look
+        // that far back (4 bytes per char covers any UTF-8).
+        let mut window = text.len().saturating_sub(longest * 4);
+        while !text.is_char_boundary(window) {
+            window += 1;
+        }
+        let mut cut = text.len();
+        for (offset, c) in text[window..].char_indices() {
+            let i = window + offset;
+            let word_start =
+                is_word_char(c) && !text[..i].chars().next_back().is_some_and(is_word_char);
+            if !word_start {
+                continue;
+            }
+            let tail = text[i..].to_lowercase();
+            if self.hold_keys.iter().any(|k| k.starts_with(&tail)) {
+                cut = i;
+                break;
+            }
+        }
+
+        // A whole match that starts before the cut and ends after it would
+        // be processed in two halves. Move the cut to its start.
+        if let Some(re) = &self.hold_key_re {
+            while let Some(m) = re
+                .find_iter(text)
+                .find(|m| m.start() < cut && m.end() > cut)
+            {
+                cut = m.start();
+            }
+        }
+
+        text[..cut].trim_end_matches(char::is_whitespace).len()
+    }
+
     /// Check if text ends with the submit trigger word.
     ///
     /// Returns `(stripped_text, should_submit)`. Handles trailing punctuation (e.g.,
@@ -400,65 +558,10 @@ impl TextProcessor {
 
     /// Apply spoken punctuation conversions
     fn apply_spoken_punctuation(&self, text: &str) -> String {
-        let mut result = text.to_string();
-
-        // Order matters: longer phrases first to avoid partial matches
-        // Using word boundaries to avoid replacing parts of words
-        let punctuation_map: &[(&str, &str)] = &[
-            // Multi-word phrases first
-            ("question mark", "?"),
-            ("exclamation mark", "!"),
-            ("exclamation point", "!"),
-            ("open parenthesis", ATTACH_OPEN_PAREN),
-            ("close parenthesis", ATTACH_CLOSE_PAREN),
-            ("open paren", ATTACH_OPEN_PAREN),
-            ("close paren", ATTACH_CLOSE_PAREN),
-            ("open bracket", ATTACH_OPEN_BRACKET),
-            ("close bracket", ATTACH_CLOSE_BRACKET),
-            ("open brace", ATTACH_OPEN_BRACE),
-            ("close brace", ATTACH_CLOSE_BRACE),
-            ("at sign", ATTACH_AT),
-            ("at symbol", ATTACH_AT),
-            ("dollar sign", ATTACH_DOLLAR),
-            ("percent sign", "%"),
-            ("plus sign", "+"),
-            ("equals sign", "="),
-            ("forward slash", "/"),
-            ("single quote", "'"),
-            ("double quote", "\""),
-            ("new paragraph", "\n\n"),
-            ("new line", "\n"),
-            // Single words
-            ("period", "."),
-            ("comma", ","),
-            ("colon", ":"),
-            ("semicolon", ";"),
-            ("dash", "-"),
-            ("hyphen", "-"),
-            ("underscore", "_"),
-            ("hash", ATTACH_HASH),
-            ("hashtag", ATTACH_HASH),
-            ("percent", "%"),
-            ("ampersand", "&"),
-            ("asterisk", "*"),
-            ("plus", "+"),
-            ("equals", "="),
-            ("slash", "/"),
-            ("backslash", "\\"),
-            ("pipe", "|"),
-            ("tilde", "~"),
-            ("backtick", "`"),
-            ("tab", "\t"),
-        ];
-
-        for (phrase, symbol) in punctuation_map {
-            result = replace_phrase_case_insensitive(&result, phrase, symbol);
-        }
-
-        // Clean up spacing around punctuation
-        result = clean_punctuation_spacing(&result, self.tight_punctuation);
-
-        result
+        clean_punctuation_spacing(
+            &self.convert_spoken_punctuation(text),
+            self.tight_punctuation,
+        )
     }
 
     /// Remove filler words and clean up the punctuation/whitespace they leave
@@ -535,12 +638,25 @@ impl TextProcessor {
     fn apply_replacements(&self, text: &str) -> String {
         let mut result = text.to_string();
 
-        for (word, replacement) in &self.replacements {
-            result = replace_phrase_case_insensitive(&result, word, replacement);
+        for (re, replacement) in &self.replacements {
+            result = re
+                .replace_all(&result, regex::NoExpand(replacement.as_str()))
+                .into_owned();
         }
 
         result
     }
+}
+
+/// A character that `\b` in a regex treats as part of a word.
+fn is_word_char(c: char) -> bool {
+    c.is_alphanumeric() || c == '_'
+}
+
+/// A case-insensitive regex matching `phrase` on word boundaries. `None` if it
+/// can't compile; that phrase is then skipped, as it always has been.
+fn phrase_regex(phrase: &str) -> Option<Regex> {
+    Regex::new(&format!(r"(?i)\b{}\b", regex::escape(phrase))).ok()
 }
 
 #[cfg(feature = "punctuation-casing")]
@@ -572,8 +688,9 @@ fn load_punctuation_caser(
     }
 }
 
-/// Stand-ins for a removed filler while its surroundings are cleaned up.
-/// Private-use code points, so they cannot collide with transcribed text.
+/// Stand-ins for a removed filler or disfluent word while its surroundings
+/// are cleaned up. Private-use code points, so they cannot collide with
+/// transcribed text.
 const FILLER_UPPER: char = '\u{E000}';
 const FILLER_LOWER: char = '\u{E001}';
 
@@ -725,17 +842,240 @@ fn finish_filler_runs(text: String) -> String {
     }
 }
 
-/// Replace a word/phrase case-insensitively using regex for proper word boundaries
-fn replace_phrase_case_insensitive(text: &str, from: &str, to: &str) -> String {
-    // Escape regex special characters in the search phrase
-    let escaped = regex::escape(from);
+/// Remove the words the disfluency tagger labeled and repair the
+/// punctuation and capital they leave behind.
+///
+/// The tagger labels tokens. What a label may delete is decided here, and it
+/// is less than the model asks for:
+///
+/// - Whole written words only. The model splits "that's", "1.2" and
+///   "well-known" into several tokens and can label one of them, which used
+///   to leave "'s", ".2" or "-known" in the text. A word goes when every
+///   part of it is labeled, and not otherwise.
+/// - Never a punctuation mark by its label. A labeled comma used to be cut
+///   out along with the space after it, joining its neighbours ("a flight,
+///   no" became "a flightno"). A removed word takes the connector that
+///   closes it, and the rest is settled by `remove_filler_runs`, the same
+///   rules that tidy up after a filler: the capital of a removed sentence
+///   opener moves to the word that now opens the sentence, a connector
+///   stranded at either end of a sentence goes, and no space is left in
+///   front of a full stop.
+/// - Never a whole sentence. If the model labels every word of one, that
+///   sentence is kept as it was, so a dictation cannot be erased either.
+fn remove_disfluencies(text: &str, tokens: &[disfluency::TaggedToken]) -> String {
+    let spoken = |token: &&disfluency::TaggedToken| token.text.contains(char::is_alphanumeric);
 
-    // Build regex with word boundaries (case-insensitive)
-    let pattern = format!(r"(?i)\b{}\b", escaped);
+    let sentences = tokens.last().map_or(0, |token| token.sentence + 1);
+    let mut keeps_a_word = vec![false; sentences];
+    for token in tokens.iter().filter(spoken) {
+        keeps_a_word[token.sentence] |= !token.disfluent;
+    }
 
-    match Regex::new(&pattern) {
-        Ok(re) => re.replace_all(text, to).into_owned(),
-        Err(_) => text.to_string(),
+    let mut marked = String::with_capacity(text.len());
+    let mut cursor = 0;
+    // The tokenizer covers every character that is not whitespace, so tokens
+    // that touch make up one written word with its punctuation.
+    for word in tokens.chunk_by(|left, right| left.end == right.start) {
+        let (Some(first), Some(last)) = (word.iter().find(spoken), word.iter().rfind(spoken))
+        else {
+            continue;
+        };
+        let labeled = word.iter().filter(spoken).all(|token| token.disfluent);
+        if !labeled || !keeps_a_word[first.sentence] {
+            continue;
+        }
+        marked.push_str(&text[cursor..first.start]);
+        marked.push(if first.text.starts_with(char::is_uppercase) {
+            FILLER_UPPER
+        } else {
+            FILLER_LOWER
+        });
+        // A connector that closes a removed word marks where the speaker
+        // broke off, so it goes with the word ("to the store, the store on
+        // Main Street").
+        cursor = word
+            .iter()
+            .skip_while(|token| token.end <= last.end)
+            .take_while(|token| token.text.chars().all(is_connector))
+            .last()
+            .map_or(last.end, |token| token.end);
+    }
+    // Fluent streaming deltas carry their own separators. With nothing
+    // removed there is nothing to clean up.
+    if cursor == 0 {
+        return text.to_string();
+    }
+    marked.push_str(&text[cursor..]);
+
+    // Only discard separators created by removing a word, not the original
+    // segment boundary carried by a streaming backend.
+    let leading = &text[..text.len() - text.trim_start().len()];
+    let trailing = &text[text.trim_end().len()..];
+    format!("{leading}{}{trailing}", remove_filler_runs(&marked).trim())
+}
+
+/// Where a converted symbol sits in relation to the words around it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Attachment {
+    /// `clean_punctuation_spacing` decides the spacing.
+    Free,
+    /// Attaches to the word that follows, like an opening bracket.
+    Opening,
+    /// Attaches to the word before, like a closing bracket or a comma.
+    Closing,
+    /// Ends a sentence: attaches to the word before, and the next letter is
+    /// capitalised.
+    Terminator,
+}
+
+/// Spoken phrases and the symbols they convert to.
+///
+/// The phrases become one regex alternation, which matches its branches in
+/// order. Where one phrase is a prefix of another, the longer phrase must come
+/// first, or only its prefix is matched.
+const PUNCTUATION_MAP: &[(&str, &str, Attachment)] = {
+    use Attachment::{Closing, Free, Opening, Terminator};
+
+    &[
+        // Multi-word phrases first
+        ("full stop", ".", Terminator),
+        ("question mark", "?", Terminator),
+        ("exclamation mark", "!", Terminator),
+        ("exclamation point", "!", Terminator),
+        ("open parenthesis", ATTACH_OPEN_PAREN, Opening),
+        ("close parenthesis", ATTACH_CLOSE_PAREN, Closing),
+        ("open paren", ATTACH_OPEN_PAREN, Opening),
+        ("close paren", ATTACH_CLOSE_PAREN, Closing),
+        ("open bracket", ATTACH_OPEN_BRACKET, Opening),
+        ("close bracket", ATTACH_CLOSE_BRACKET, Closing),
+        ("open brace", ATTACH_OPEN_BRACE, Opening),
+        ("close brace", ATTACH_CLOSE_BRACE, Closing),
+        ("at sign", ATTACH_AT, Free),
+        ("at symbol", ATTACH_AT, Free),
+        ("dollar sign", ATTACH_DOLLAR, Free),
+        ("percent sign", "%", Free),
+        ("plus sign", "+", Free),
+        ("equals sign", "=", Free),
+        ("forward slash", "/", Free),
+        ("single quote", "'", Free),
+        ("double quote", "\"", Free),
+        ("new paragraph", "\n\n", Free),
+        ("new line", "\n", Free),
+        // Single words
+        ("period", ".", Terminator),
+        ("comma", ",", Closing),
+        ("colon", ":", Closing),
+        ("semicolon", ";", Closing),
+        ("dash", "-", Free),
+        ("hyphen", "-", Free),
+        ("underscore", "_", Free),
+        ("hash", ATTACH_HASH, Free),
+        ("hashtag", ATTACH_HASH, Free),
+        ("percent", "%", Free),
+        ("ampersand", "&", Free),
+        ("asterisk", "*", Free),
+        ("plus", "+", Free),
+        ("equals", "=", Free),
+        ("slash", "/", Free),
+        ("backslash", "\\", Free),
+        ("pipe", "|", Free),
+        ("tilde", "~", Free),
+        ("backtick", "`", Free),
+        ("tab", "\t", Free),
+    ]
+};
+
+/// Characters a sentence can open with before its first letter.
+const SENTENCE_OPENERS: [char; 5] = ['"', '\'', '(', '[', '{'];
+
+/// The pattern that finds every spoken phrase in one pass, together with the
+/// punctuation an engine may have added around it.
+///
+/// The punctuation around a phrase is captured rather than baked in, so one
+/// pattern serves every attachment and the caller decides what to keep.
+fn spoken_punctuation_pattern() -> String {
+    let phrases = PUNCTUATION_MAP
+        .iter()
+        .map(|(phrase, _, _)| regex::escape(phrase))
+        .collect::<Vec<_>>()
+        .join("|");
+
+    format!(r"(?i)(?P<lead>[.,;:!?]?[ \t]*)\b(?P<phrase>{phrases})\b[.,!?;:]?(?P<trail>[ \t]*)")
+}
+
+/// Push `text`, capitalising its first letter when a dictated terminator
+/// precedes it.
+///
+/// Whitespace and opening symbols are passed over, so the letter after
+/// `. "` or `. (` is the one capitalised. Any other character ends the search,
+/// whether or not it has an upper-case form.
+fn push_capitalising(result: &mut String, capitalise_next: &mut bool, text: &str) {
+    if *capitalise_next {
+        for (offset, character) in text.char_indices() {
+            if character.is_whitespace() || SENTENCE_OPENERS.contains(&character) {
+                continue;
+            }
+
+            *capitalise_next = false;
+            result.push_str(&text[..offset]);
+            result.extend(character.to_uppercase());
+            result.push_str(&text[offset + character.len_utf8()..]);
+            return;
+        }
+    }
+
+    result.push_str(text);
+}
+
+impl TextProcessor {
+    /// Convert phrases in one pass so a later conversion cannot consume an
+    /// inserted symbol as engine-added punctuation.
+    fn convert_spoken_punctuation(&self, text: &str) -> String {
+        let mut result = String::with_capacity(text.len());
+        let mut capitalise_next = false;
+        let mut converted_to = 0;
+        let mut trailing_spacing = 0;
+
+        for captures in self.spoken_re.captures_iter(text) {
+            let (Some(whole), Some(phrase)) = (captures.get(0), captures.name("phrase")) else {
+                continue;
+            };
+            let Some((_, symbol, attachment)) = PUNCTUATION_MAP
+                .iter()
+                .find(|(spoken, _, _)| spoken.eq_ignore_ascii_case(phrase.as_str()))
+            else {
+                continue;
+            };
+
+            if whole.start() == converted_to
+                && matches!(attachment, Attachment::Closing | Attachment::Terminator)
+            {
+                result.truncate(result.len() - trailing_spacing);
+            }
+            push_capitalising(
+                &mut result,
+                &mut capitalise_next,
+                &text[converted_to..whole.start()],
+            );
+            if !matches!(attachment, Attachment::Closing | Attachment::Terminator) {
+                let lead = captures.name("lead").map_or("", |lead| lead.as_str());
+                push_capitalising(&mut result, &mut capitalise_next, lead);
+            }
+            push_capitalising(&mut result, &mut capitalise_next, symbol);
+            if matches!(attachment, Attachment::Terminator) {
+                capitalise_next = true;
+            }
+            trailing_spacing = 0;
+            if !matches!(attachment, Attachment::Opening) {
+                let trail = captures.name("trail").map_or("", |trail| trail.as_str());
+                push_capitalising(&mut result, &mut capitalise_next, trail);
+                trailing_spacing = trail.len();
+            }
+            converted_to = whole.end();
+        }
+        push_capitalising(&mut result, &mut capitalise_next, &text[converted_to..]);
+
+        result
     }
 }
 
@@ -815,6 +1155,23 @@ fn clean_punctuation_spacing(text: &str, tight: &[char]) -> String {
 
 #[cfg(test)]
 mod tests {
+    /// The same LARD notice warns once per process; a different one (the
+    /// configuration changed) warns again.
+    #[test]
+    fn a_lard_notice_warns_once_per_reason() {
+        let mut seen = Vec::new();
+        assert!(super::note_once(
+            &mut seen,
+            "nothing says your Soniox dictation is English"
+        ));
+        assert!(!super::note_once(
+            &mut seen,
+            "nothing says your Soniox dictation is English"
+        ));
+        assert!(super::note_once(&mut seen, "text.language is de"));
+        assert!(!super::note_once(&mut seen, "text.language is de"));
+    }
+
     fn lard_processor(language: &str, model: &std::path::Path) -> super::TextProcessor {
         let config: crate::config::TextConfig = toml::from_str(&format!(
             "lard_disfluency = true\nlard_model_path = {:?}\nfilter_filler_words = false",
@@ -822,6 +1179,149 @@ mod tests {
         ))
         .unwrap();
         super::TextProcessor::new_for_language(&config, Some(language))
+    }
+
+    /// The daemon's processor for a whole configuration with LARD on and the
+    /// pinned model: what `Daemon::new` builds.
+    fn lard_processor_for(mut config: crate::config::Config) -> super::TextProcessor {
+        config.text.lard_disfluency = true;
+        config.text.filter_filler_words = false;
+        config.text.lard_model_path = Some(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("assets/models/lard-disfluency-v1.vxdf"),
+        );
+        super::TextProcessor::new_for_config(&config.text, config.text_language(), &config)
+    }
+
+    const DISFLUENT: &str = "I need a flight no I need a hotel";
+    const CLEANED: &str = "I need a hotel";
+
+    fn engine_config(
+        engine: crate::config::TranscriptionEngine,
+        model: &str,
+    ) -> crate::config::Config {
+        let mut config = crate::config::Config::default();
+        config.set_model_for(engine, model);
+        config
+    }
+
+    /// LARD used to be unreachable for engines with no language setting.
+    /// It now runs when the model can only write English.
+    #[test]
+    fn lard_runs_for_an_english_only_model_without_a_language_setting() {
+        use crate::config::TranscriptionEngine::*;
+        for (engine, model) in [
+            (Parakeet, "parakeet-tdt-0.6b-v2"),
+            (Parakeet, "parakeet-tdt-0.6b-v2-int8"),
+            (Parakeet, "parakeet-unified-en-0.6b"),
+            (Moonshine, "base"),
+            (Moonshine, "tiny"),
+            (Paraformer, "paraformer-en"),
+        ] {
+            let processor = lard_processor_for(engine_config(engine, model));
+            assert_eq!(processor.process(DISFLUENT), CLEANED, "{model}");
+        }
+
+        // Engines with a language key left on automatic detection.
+        let mut whisper = engine_config(Whisper, "base.en");
+        whisper.whisper.language = crate::config::LanguageConfig::Single("auto".into());
+        assert_eq!(lard_processor_for(whisper).process(DISFLUENT), CLEANED);
+        let gguf = engine_config(Gguf, "moonshine-streaming-small-Q8_0.gguf");
+        assert_eq!(gguf.gguf.as_ref().unwrap().language, "auto");
+        assert_eq!(lard_processor_for(gguf).process(DISFLUENT), CLEANED);
+        let mut openvino = engine_config(OpenVino, "base.en-int8");
+        openvino.openvino.as_mut().unwrap().language = "auto".into();
+        assert_eq!(lard_processor_for(openvino).process(DISFLUENT), CLEANED);
+    }
+
+    /// The default that must not move: a multilingual model on automatic
+    /// detection with nothing declared keeps every word.
+    #[test]
+    fn lard_stays_off_for_a_multilingual_model_on_automatic() {
+        use crate::config::TranscriptionEngine::*;
+        for (engine, model) in [
+            (Parakeet, "parakeet-tdt-0.6b-v3"),
+            (Parakeet, "parakeet-tdt-0.6b-v3-int8"),
+            (Parakeet, "parakeet-ultra-Q8_0.gguf"),
+            (Parakeet, "/models/parakeet-tdt-0.6b-v2"),
+            (Moonshine, "base-ja"),
+            (SenseVoice, "sensevoice-small"),
+            (Paraformer, "paraformer-zh"),
+            (Dolphin, "dolphin-base"),
+            (Omnilingual, "omnilingual-300m"),
+            (Gguf, "Qwen3-ASR-0.6B-Q8_0.gguf"),
+            (Soniox, "stt-rt-v4"),
+        ] {
+            let processor = lard_processor_for(engine_config(engine, model));
+            assert_eq!(processor.process(DISFLUENT), DISFLUENT, "{model}");
+        }
+        let mut whisper = engine_config(Whisper, "large-v3-turbo");
+        whisper.whisper.language = crate::config::LanguageConfig::Single("auto".into());
+        assert_eq!(lard_processor_for(whisper).process(DISFLUENT), DISFLUENT);
+    }
+
+    /// Declaring the dictation language is what turns it on for those
+    /// models, and only a declaration of English does.
+    #[test]
+    fn lard_runs_for_a_multilingual_model_once_english_is_declared() {
+        use crate::config::TranscriptionEngine::*;
+        for (engine, model) in [
+            (Parakeet, "parakeet-tdt-0.6b-v3"),
+            (Parakeet, "parakeet-ultra-Q8_0.gguf"),
+            (SenseVoice, "sensevoice-small"),
+            (Dolphin, "dolphin-base"),
+            (Omnilingual, "omnilingual-300m"),
+            (Soniox, "stt-rt-v4"),
+        ] {
+            for (declared, expected) in [
+                ("en", CLEANED),
+                ("en-US", CLEANED),
+                ("fr", DISFLUENT),
+                ("auto", DISFLUENT),
+            ] {
+                let mut config = engine_config(engine, model);
+                config.text.language = declared.into();
+                assert_eq!(
+                    lard_processor_for(config).process(DISFLUENT),
+                    expected,
+                    "{model} / {declared}"
+                );
+            }
+        }
+
+        // A declaration never overrides what the engine was told, or a
+        // model that only writes another language.
+        let mut french = engine_config(Whisper, "large-v3-turbo");
+        french.whisper.language = crate::config::LanguageConfig::Single("fr".into());
+        french.text.language = "en".into();
+        assert_eq!(lard_processor_for(french).process(DISFLUENT), DISFLUENT);
+        let mut japanese = engine_config(Moonshine, "base-ja");
+        japanese.text.language = "en".into();
+        assert_eq!(lard_processor_for(japanese).process(DISFLUENT), DISFLUENT);
+    }
+
+    /// A `--model` override recording whose model is not known to write
+    /// English skips LARD and nothing else.
+    #[test]
+    fn a_recording_that_is_not_english_skips_lard_only() {
+        let mut config = engine_config(
+            crate::config::TranscriptionEngine::Parakeet,
+            "parakeet-tdt-0.6b-v2",
+        );
+        config
+            .text
+            .replacements
+            .insert("hotel".into(), "Hotel".into());
+        let processor = lard_processor_for(config);
+        assert_eq!(processor.process(DISFLUENT), "I need a Hotel");
+        assert_eq!(
+            processor.process_recording(DISFLUENT, None, true),
+            "I need a Hotel"
+        );
+        assert_eq!(
+            processor.process_recording(DISFLUENT, None, false),
+            "I need a flight no I need a Hotel"
+        );
     }
 
     #[test]
@@ -861,6 +1361,183 @@ mod tests {
             lard_processor("en", &path).process("Please book a hotel in Boston for Tuesday"),
             "Please book a hotel in Boston for Tuesday"
         );
+    }
+
+    fn lard(text: &str) -> String {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("assets/models/lard-disfluency-v1.vxdf");
+        lard_processor("en", &path).process(text)
+    }
+
+    /// Reported against 1.3.1-rc1: the first "owl" was deleted because the
+    /// word comes back in the next sentence, leaving "an old gray . The owl".
+    /// Whether "that that" should lose a "that" is the model's call and not
+    /// what this test is about.
+    #[test]
+    fn lard_keeps_a_word_that_the_next_sentence_repeats() {
+        assert_eq!(
+            lard(
+                "After that, the fox walked slowly back to the forest, where it met an old \
+                 gray owl. The owl said that that was the best story it had heard all week."
+            ),
+            "After that, the fox walked slowly back to the forest, where it met an old \
+             gray owl. The owl said that was the best story it had heard all week."
+        );
+        for text in [
+            "Send it to Bob. Bob will know.",
+            "It works! It works really well.",
+            "Is it done? It is done. Good. Good work everyone.",
+        ] {
+            assert_eq!(lard(text), text);
+        }
+    }
+
+    /// Reported against 1.3.1-rc1: the first "Hello world" went and
+    /// ", hello world!" was typed.
+    #[test]
+    fn lard_repairs_the_punctuation_and_capital_a_deletion_leaves() {
+        assert_eq!(lard("Hello world, hello world!"), "Hello world!");
+    }
+
+    #[test]
+    fn lard_keeps_numbers_that_differ() {
+        for text in [
+            "between 10 and 20 people came",
+            "In 2025 and 2026 we shipped a lot.",
+            "It costs 4.50 dollars",
+        ] {
+            assert_eq!(lard(text), text);
+        }
+        assert_eq!(lard("a table for 2 for 2 people"), "a table for 2 people");
+    }
+
+    #[test]
+    fn lard_still_removes_a_restart_inside_a_sentence() {
+        assert_eq!(lard("I want I want to go"), "I want to go");
+        assert_eq!(
+            lard("Okay. I want I want to go home. That is all."),
+            "Okay. I want to go home. That is all."
+        );
+        assert_eq!(
+            lard("Can you can you hear me? I can hear you."),
+            "Can you hear me? I can hear you."
+        );
+        assert_eq!(
+            lard("We went to the the store. The store was closed."),
+            "We went to the store. The store was closed."
+        );
+    }
+
+    /// Run the removal step on hand-labeled text: `[word]` is a token the
+    /// model labeled. The real tagger supplies the tokens and sentences, and
+    /// its own labels are thrown away.
+    fn removal(labeled: &str) -> String {
+        let model = include_bytes!("../../assets/models/lard-disfluency-v1.vxdf");
+        let tagger = super::disfluency::DisfluencyTagger::from_bytes(model).unwrap();
+        let mut text = String::new();
+        let mut spans = Vec::new();
+        for (index, part) in labeled.split(['[', ']']).enumerate() {
+            if index % 2 == 1 {
+                spans.push(text.len()..text.len() + part.len());
+            }
+            text.push_str(part);
+        }
+        let mut tokens = tagger.tag(&text);
+        for token in &mut tokens {
+            token.disfluent = spans
+                .iter()
+                .any(|span| span.start <= token.start && token.end <= span.end);
+        }
+        super::remove_disfluencies(&text, &tokens)
+    }
+
+    #[test]
+    fn removing_a_sentence_opener_hands_on_its_capital() {
+        assert_eq!(removal("[Hello] [world], hello world!"), "Hello world!");
+        assert_eq!(removal("[The] the owl sat."), "The owl sat.");
+        assert_eq!(
+            removal("Okay. [I] [want] I want to go."),
+            "Okay. I want to go."
+        );
+        assert_eq!(
+            removal("[I] [need] [a] [flight][,] [no][,] I need a hotel"),
+            "I need a hotel"
+        );
+        // Lower case stays lower case: plain CTC output has no capitals.
+        assert_eq!(removal("[i] [want] i want to go"), "i want to go");
+        // A capital in the middle of a sentence is a name, not an opener.
+        assert_eq!(removal("so [I] I think so"), "so I think so");
+    }
+
+    #[test]
+    fn removing_the_end_of_a_sentence_leaves_no_space_before_the_mark() {
+        assert_eq!(
+            removal("an old gray [owl]. The owl said"),
+            "an old gray. The owl said"
+        );
+        assert_eq!(removal("We can go, [we] [can]."), "We can go.");
+        assert_eq!(removal("Is that it [it]? Yes."), "Is that it? Yes.");
+    }
+
+    #[test]
+    fn a_removed_word_takes_the_connector_that_closes_it() {
+        assert_eq!(
+            removal("I went to [the] [store], the store on Main Street"),
+            "I went to the store on Main Street"
+        );
+        assert_eq!(
+            removal("we could go, [we] [could], we could leave"),
+            "we could go, we could leave"
+        );
+        assert_eq!(removal("(see [above], above)"), "(see above)");
+    }
+
+    /// A label on a punctuation mark alone used to delete the mark and the
+    /// space after it, joining two words.
+    #[test]
+    fn a_labeled_punctuation_mark_is_not_removed() {
+        for text in [
+            "I need a flight[,] no, I need a hotel.",
+            "It is done[.] No more.",
+            "a push[-]to-talk tool",
+            "Wait[.].. what",
+        ] {
+            assert_eq!(removal(text), text.replace(['[', ']'], ""));
+        }
+    }
+
+    #[test]
+    fn only_whole_words_are_removed() {
+        for text in [
+            "It costs [4].50 dollars",
+            "[that]'s fine",
+            "a [well]-known tool",
+            "at [3]:30 today",
+        ] {
+            assert_eq!(removal(text), text.replace(['[', ']'], ""));
+        }
+        assert_eq!(removal("[That]['s] that's fine"), "That's fine");
+        assert_eq!(
+            removal("a [well][-][known] well-known tool"),
+            "a well-known tool"
+        );
+    }
+
+    #[test]
+    fn a_sentence_the_model_labels_whole_is_kept() {
+        assert_eq!(
+            removal("It is done. [Good]. Good work."),
+            "It is done. Good. Good work."
+        );
+        assert_eq!(removal("[No] [no] [no]"), "No no no");
+        assert_eq!(removal("[Yes][.] [Yes] yes I can."), "Yes. Yes I can.");
+    }
+
+    #[test]
+    fn removal_keeps_streaming_segment_separators() {
+        assert_eq!(removal(" [I] [want] I want to go "), " I want to go ");
+        assert_eq!(removal(" I want to go [go] "), " I want to go ");
+        assert_eq!(removal(" nothing labeled "), " nothing labeled ");
     }
 
     /// #566: "um" is the masculine indefinite article in Portuguese, so the
@@ -1059,6 +1736,23 @@ mod tests {
 
         assert_eq!(processor.process("I love RUST"), "I love Rust");
         assert_eq!(processor.process("rust is great"), "Rust is great");
+    }
+
+    #[test]
+    fn test_word_replacements_keep_dollar_sign() {
+        let config = make_config(
+            false,
+            &[
+                ("my home", "$HOME"),
+                ("five bucks", "$5"),
+                ("one dollar", "$1"),
+            ],
+        );
+        let processor = TextProcessor::new(&config);
+
+        assert_eq!(processor.process("echo my home"), "echo $HOME");
+        assert_eq!(processor.process("it costs five bucks"), "it costs $5");
+        assert_eq!(processor.process("it costs one dollar"), "it costs $1");
     }
 
     #[test]
@@ -1639,5 +2333,298 @@ mod tests {
         let processor = TextProcessor::new(&config);
 
         assert_eq!(processor.process("well um I think period"), "well I think.");
+    }
+
+    /// SenseVoice's GGUF arrives with transcribe.cpp's ITN already applied:
+    /// cased, punctuated, numbers as digits. With every cleanup stage that
+    /// could redo that work turned on, the daemon's processor must hand the
+    /// text back as the engine wrote it.
+    #[test]
+    fn gguf_sensevoice_itn_output_is_not_normalized_twice() {
+        let mut config = engine_config(
+            crate::config::TranscriptionEngine::Gguf,
+            "SenseVoiceSmall-Q8_0.gguf",
+        );
+        config.text.punctuation_casing = true;
+        config.text.format_numbers = true;
+        config.text.repair_sentence_breaks = true;
+        config.text.collapse_restarts = true;
+        let processor =
+            super::TextProcessor::new_for_config(&config.text, config.text_language(), &config);
+        for s in [
+            "And so my fellow Americans ask not what your country can do for you, ask what you can do for your country.",
+            "However, due to the slow communication channels, styles in the West could lag behind by 25 to 30 years.",
+            "开饭时间早上9点至下午5点。",
+            "うちの中学は弁当制で持っていきない場合は50円の学校販売のパンを買う。",
+        ] {
+            assert_eq!(processor.process(s), s);
+        }
+    }
+
+    #[test]
+    fn spoken_punctuation_drops_whisper_commas_and_duplicate_periods() {
+        let config = make_config(true, &[]);
+        let processor = TextProcessor::new(&config);
+
+        assert_eq!(
+            processor.process("Hello, period, period, period, lol."),
+            "Hello... Lol."
+        );
+        assert_eq!(
+            processor.process("Hello, comma, world, period."),
+            "Hello, world."
+        );
+        assert_eq!(
+            processor.process("Are you coming, question mark."),
+            "Are you coming?"
+        );
+        // Ordinary punctuation without spoken words stays intact.
+        assert_eq!(processor.process("Wait... really?"), "Wait... really?");
+    }
+
+    #[test]
+    fn strip_model_punctuation_keeps_only_spoken_punctuation() {
+        let config = TextConfig {
+            strip_model_punctuation: true,
+            ..make_config(true, &[])
+        };
+        let tp = TextProcessor::new(&config);
+
+        assert_eq!(
+            tp.process("Hello, how are you? Fine. Thanks comma Pat period"),
+            "Hello how are you Fine Thanks, Pat."
+        );
+        // Punctuation inside a token is part of it, not a sentence mark.
+        assert_eq!(
+            tp.process("Version 3.5 ships at 10:30."),
+            "Version 3.5 ships at 10:30"
+        );
+        // What the model types for a spoken word is replaced, not stripped.
+        assert_eq!(tp.process("Wait, question mark."), "Wait?");
+    }
+
+    #[test]
+    fn strip_model_punctuation_keeps_replacement_output() {
+        let config = TextConfig {
+            strip_model_punctuation: true,
+            ..make_config(false, &[("sign off", "Cheers.")])
+        };
+        let tp = TextProcessor::new(&config);
+        assert_eq!(tp.process("Thanks. Sign off."), "Thanks Cheers.");
+    }
+
+    #[test]
+    fn model_punctuation_is_kept_by_default() {
+        let tp = TextProcessor::new(&make_config(false, &[]));
+        assert_eq!(tp.process("Hello, world."), "Hello, world.");
+    }
+
+    #[test]
+    fn test_spoken_punctuation_absorbs_engine_punctuation() {
+        let config = make_config(true, &[]);
+        let processor = TextProcessor::new(&config);
+
+        assert_eq!(
+            processor.process(
+                "Hello World Full Stop. This is a really lovely piece of software. Full stop."
+            ),
+            "Hello World. This is a really lovely piece of software."
+        );
+    }
+
+    #[test]
+    fn test_spoken_punctuation_absorbs_a_connector_before_a_terminator() {
+        let config = make_config(true, &[]);
+        let processor = TextProcessor::new(&config);
+
+        assert_eq!(
+            processor.process(
+                "Hello world, full stop. this is a really lovely piece of software, full stop."
+            ),
+            "Hello world. This is a really lovely piece of software."
+        );
+    }
+
+    #[test]
+    fn test_spoken_terminator_capitalises_the_next_sentence() {
+        let config = make_config(true, &[]);
+        let processor = TextProcessor::new(&config);
+
+        assert_eq!(
+            processor.process("one thing period another thing"),
+            "one thing. Another thing"
+        );
+        // An opening symbol between the terminator and the next word is
+        // passed over.
+        assert_eq!(
+            processor.process("one thing full stop \"another thing\""),
+            "one thing. \"Another thing\""
+        );
+        // Casing elsewhere in the engine's text is left alone.
+        assert_eq!(
+            processor.process("one thing. another thing"),
+            "one thing. another thing"
+        );
+    }
+
+    #[test]
+    fn test_spoken_punctuation_period_absorbs_engine_punctuation() {
+        let config = make_config(true, &[]);
+        let processor = TextProcessor::new(&config);
+
+        assert_eq!(processor.process("Stop period. Next"), "Stop. Next");
+    }
+
+    #[test]
+    fn test_spoken_punctuation_words_in_sequence_keep_both_symbols() {
+        let config = make_config(true, &[]);
+        let processor = TextProcessor::new(&config);
+
+        // Each phrase absorbs only the character touching it, so dictating two
+        // punctuation words in a row still produces both symbols.
+        assert_eq!(processor.process("full stop comma"), ".,");
+        assert_eq!(processor.process("Full stop. Comma."), ".,");
+    }
+
+    #[test]
+    fn test_bare_quote_and_unquote_are_not_converted() {
+        let config = make_config(true, &[]);
+        let processor = TextProcessor::new(&config);
+
+        assert_eq!(
+            processor.process("get a quote for the job"),
+            "get a quote for the job"
+        );
+        assert_eq!(processor.process("unquote"), "unquote");
+        // "double quote" still converts on its own.
+        assert_eq!(processor.process("a double quote b"), "a \" b");
+    }
+
+    #[test]
+    fn test_spoken_punctuation_absorbs_decoration_around_each_phrase() {
+        let config = make_config(true, &[]);
+        let processor = TextProcessor::new(&config);
+
+        // (raw engine output, typed text)
+        let cases = [
+            // The engine ended the sentence before the dictated terminator.
+            ("Hello world. Full stop.", "Hello world."),
+            // A connector before a symbol that attaches to the word before it.
+            ("world, comma next", "world, next"),
+            ("world, colon next", "world: next"),
+            ("close paren.", ")"),
+            // A free-standing symbol drops only the decoration after it.
+            ("new line.", "\n"),
+            ("hash.", "#"),
+            // The engine's own sentence end survives before a free-standing
+            // symbol.
+            ("Hello world. New line", "Hello world.\n"),
+        ];
+        for (input, expected) in cases {
+            assert_eq!(processor.process(input), expected, "input: {input:?}");
+        }
+    }
+
+    /// Feed `deltas` the way a streaming session does: process the stable
+    /// prefix after each one, then everything at the end. Fails if text
+    /// already at the cursor would have to be taken back.
+    fn stream_through(tp: &TextProcessor, deltas: &[&str]) -> String {
+        let mut source = String::new();
+        let mut typed = String::new();
+        for delta in deltas {
+            source.push_str(delta);
+            let wanted = tp.process(&source[..tp.stable_prefix_len(&source)]);
+            assert!(
+                wanted.starts_with(&typed),
+                "{deltas:?}: typed {typed:?}, then processing wanted {wanted:?}"
+            );
+            typed = wanted;
+        }
+        let all = tp.process(&source);
+        assert!(
+            all.starts_with(&typed),
+            "{deltas:?}: typed {typed:?}, but the whole transcript is {all:?}"
+        );
+        all
+    }
+
+    #[test]
+    fn stable_prefix_is_everything_when_nothing_could_match() {
+        let config = TextConfig {
+            filter_filler_words: false,
+            ..make_config(false, &[])
+        };
+        let tp = TextProcessor::new(&config);
+        assert_eq!(tp.stable_prefix_len("Hello com"), "Hello com".len());
+    }
+
+    #[test]
+    fn stable_prefix_holds_back_a_phrase_still_arriving() {
+        let tp = TextProcessor::new(&make_config(true, &[("fox type", "voxtype")]));
+        let held = |text: &'static str| &text[tp.stable_prefix_len(text)..];
+
+        assert_eq!(held("Hello com"), " com");
+        assert_eq!(held("Hello comma"), " comma"); // could still be "commas"
+        assert_eq!(held("Is it done question"), " question");
+        assert_eq!(held("I use fox"), " fox");
+        assert_eq!(held("Hello world"), "");
+        assert_eq!(held("The command"), "");
+        assert_eq!(held("Hello comma how"), "");
+    }
+
+    #[test]
+    fn stable_prefix_does_not_split_a_whole_match() {
+        // "sign of" might become the replacement "sign off", but cutting
+        // there would split "dollar sign" from its first word.
+        let tp = TextProcessor::new(&make_config(true, &[("sign off", "bye")]));
+        let text = "pay dollar sign of";
+        assert_eq!(&text[..tp.stable_prefix_len(text)], "pay");
+    }
+
+    #[test]
+    fn streamed_phrases_split_across_chunks_still_convert() {
+        let tp = TextProcessor::new(&make_config(true, &[("fox type", "voxtype")]));
+
+        assert_eq!(
+            stream_through(
+                &tp,
+                &["Hello", " com", "ma how", " are you", " question", " mark"]
+            ),
+            "Hello, how are you?"
+        );
+        assert_eq!(
+            stream_through(&tp, &["I use fox", " type", " daily period"]),
+            "I use voxtype daily."
+        );
+        assert_eq!(
+            stream_through(&tp, &["um", " so new", " line next"]),
+            "so\nnext"
+        );
+        assert_eq!(
+            stream_through(&tp, &["The command", " works"]),
+            "The command works"
+        );
+    }
+
+    /// Every way of splitting a transcript into two or three chunks must
+    /// type the same text as batch processing, without taking any back.
+    #[test]
+    fn streaming_matches_batch_for_every_split() {
+        let tp = TextProcessor::new(&make_config(true, &[("fox type", "voxtype")]));
+        for transcript in [
+            "Hello comma how are you question mark",
+            "um I use fox type at sign home new line Thanks, Pat.",
+        ] {
+            let batch = tp.process(transcript);
+            let cuts: Vec<usize> = transcript.char_indices().map(|(i, _)| i).skip(1).collect();
+            for (n, &a) in cuts.iter().enumerate() {
+                let (first, rest) = transcript.split_at(a);
+                assert_eq!(stream_through(&tp, &[first, rest]), batch);
+                for &b in &cuts[n + 1..] {
+                    let (second, third) = rest.split_at(b - a);
+                    assert_eq!(stream_through(&tp, &[first, second, third]), batch);
+                }
+            }
+        }
     }
 }

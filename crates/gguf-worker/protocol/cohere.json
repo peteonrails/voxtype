@@ -1,0 +1,17 @@
+{
+  "default": {
+    "gguf_backend": "auto",
+    "max_chunk_secs": 35,
+    "boundary_search_secs": 2.5,
+    "language": "en",
+    "threads": null
+  },
+  "sample": {
+    "model": "/models/cohere.gguf",
+    "gguf_backend": "vulkan",
+    "max_chunk_secs": 20,
+    "boundary_search_secs": 1.5,
+    "language": "fr",
+    "threads": 6
+  }
+}

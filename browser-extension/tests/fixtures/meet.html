@@ -1,0 +1,34 @@
+<!doctype html>
+<!-- A stand-in for Google Meet's call DOM, built from the hooks recorded by
+     the projects listed in browser-extension/README.md: tiles carrying
+     data-participant-id (with a nested duplicate), the name in
+     span.notranslate, data-self-name on the user's own tile, the audio
+     meter inside each tile, the participants panel as a role=list. The
+     obfuscated class names are made up, except the speaking classes the
+     extension looks for. Only the hooks the extension reads are reproduced.
+     ?scenario=classes|activity|broken|spotlight|presenting|panel picks a
+     timeline in meet.js. -->
+<html data-voxtype-fixture="meet">
+<head>
+<meta charset="utf-8">
+<title>Meet fixture</title>
+<style>
+  body { margin: 0; font: 13px sans-serif; background: #202124; color: #fff; }
+  #root { display: flex; }
+  .fx-grid { flex: 1; display: grid; grid-template-columns: repeat(3, 320px); gap: 8px; align-content: start; }
+  .fx-grid.spotlight { grid-template-columns: 800px 160px; }
+  .fx-tile { position: relative; width: 320px; height: 180px; background: #3c4043; border-radius: 8px; }
+  .fx-grid.spotlight .fx-tile { width: 160px; height: 90px; }
+  .fx-grid.spotlight .fx-tile.fx-big { width: 800px; height: 450px; }
+  .fx-inner { position: absolute; inset: 0; }
+  .fx-inner img { width: 64px; height: 64px; margin: 40px auto; display: block; }
+  .fx-label { position: absolute; left: 8px; bottom: 8px; }
+  .fx-meter { position: absolute; right: 8px; top: 8px; width: 16px; height: 16px; }
+  .fx-panel { width: 280px; }
+</style>
+</head>
+<body>
+<div id="root"><div class="fx-grid" id="grid"></div><div class="fx-panel" id="panel"></div></div>
+<script src="meet.js"></script>
+</body>
+</html>

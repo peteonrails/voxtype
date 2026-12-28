@@ -278,12 +278,21 @@ else
             exit 1
         fi
     else
-        if [[ ! -f "${RELEASE_DIR}/voxtype-${VERSION}-linux-aarch64" ]]; then
-            echo "Error: Binary not found: ${RELEASE_DIR}/voxtype-${VERSION}-linux-aarch64"
+        # Accept the published -cpu asset pair (Dockerfile.aarch64-cpu) as well
+        # as the legacy suffixless pair written by local builds (#1204).
+        if [[ -f "${RELEASE_DIR}/voxtype-${VERSION}-linux-aarch64-cpu" ]]; then
+            AARCH64_BIN="${RELEASE_DIR}/voxtype-${VERSION}-linux-aarch64-cpu"
+            AARCH64_WORKER="${RELEASE_DIR}/voxtype-${VERSION}-linux-aarch64-cpu.gguf-worker"
+        else
+            AARCH64_BIN="${RELEASE_DIR}/voxtype-${VERSION}-linux-aarch64"
+            AARCH64_WORKER="${RELEASE_DIR}/voxtype-${VERSION}-linux-aarch64.gguf-worker"
+        fi
+        if [[ ! -f "$AARCH64_BIN" ]]; then
+            echo "Error: Binary not found: $AARCH64_BIN"
             exit 1
         fi
-        if [[ ! -f "${RELEASE_DIR}/voxtype-${VERSION}-linux-aarch64.gguf-worker" ]]; then
-            echo "Error: GGUF worker not found: ${RELEASE_DIR}/voxtype-${VERSION}-linux-aarch64.gguf-worker"
+        if [[ ! -f "$AARCH64_WORKER" ]]; then
+            echo "Error: GGUF worker not found: $AARCH64_WORKER"
             exit 1
         fi
     fi
@@ -298,11 +307,26 @@ if [[ "$TARGET_ARCH" == "x86_64" ]]; then
     verify_no_forbidden_instructions() {
         local binary="$1"
         local name="$2"
+        local mode="${3:-full}"
         if ! command -v objdump &> /dev/null; then
             echo "  Warning: objdump not found, skipping instruction verification"
             return 0
         fi
         local zmm_count avx512_count gfni_count
+        # Check for GFNI instructions
+        gfni_count=$(objdump -d "$binary" 2>/dev/null | grep -cE 'vgf2p8|gf2p8') || gfni_count=0
+        if [[ "$mode" == "gfni-only" ]]; then
+            # Main binaries carry runtime-CPUID-dispatched voxasr_x86 AVX-512/VNNI
+            # kernels and were already symbol-filtered unstripped inside their
+            # Dockerfiles; after strip, gate GFNI (which voxasr_x86 never emits).
+            if [[ "$gfni_count" -gt 0 ]]; then
+                echo "  ERROR: $name has $gfni_count GFNI instructions!"
+                echo "         This binary will crash on CPUs without GFNI (e.g., Zen 3)."
+                return 1
+            fi
+            echo "  ✓ $name: no GFNI instructions (AVX-512 verified unstripped in Docker)"
+            return 0
+        fi
         # Check for 512-bit zmm registers
         zmm_count=$(objdump -d "$binary" 2>/dev/null | grep -c zmm) || zmm_count=0
         # Check for AVX-512 specific instructions (can use xmm/ymm with EVEX encoding)
@@ -311,8 +335,6 @@ if [[ "$TARGET_ARCH" == "x86_64" ]]; then
         # vpcmp (AVX-512 form), vpmull, vpmadd52, vpdp, vpopcnt, vpshld, vpshrd
         # Also check for EVEX broadcast syntax {1to4}, {1to8}, {1to16}, {z}, {k
         avx512_count=$(objdump -d "$binary" 2>/dev/null | grep -cE 'vpternlog|vpermt2|vpblendm|vptestm|vpcompres|vpexpand|vrangep|vreduce|vrndscale|vscalef|vfixup|vgetexp|vgetmant|vfpclass|vpmadd52|vpdp|vpopcnt|vpshld|vpshrd|\{1to[0-9]+\}|\{z\}|\{k[0-7]\}') || avx512_count=0
-        # Check for GFNI instructions
-        gfni_count=$(objdump -d "$binary" 2>/dev/null | grep -cE 'vgf2p8|gf2p8') || gfni_count=0
         local failed=false
         if [[ "$zmm_count" -gt 0 ]]; then
             echo "  ERROR: $name has $zmm_count AVX-512 (zmm) instructions!"
@@ -361,13 +383,13 @@ if [[ "$TARGET_ARCH" == "x86_64" ]]; then
     # Baseline gets the same static gate as avx2: AVX-512 must be zero. Per
     # the Dockerfile.baseline notes, ymm/FMA counts cannot be gated statically
     # (runtime-dispatched kernels); only execution on a pre-AVX2 CPU proves it.
-    if ! verify_no_forbidden_instructions "${RELEASE_DIR}/voxtype-${VERSION}-linux-x86_64-baseline" "voxtype-baseline"; then
+    if ! verify_no_forbidden_instructions "${RELEASE_DIR}/voxtype-${VERSION}-linux-x86_64-baseline" "voxtype-baseline" "gfni-only"; then
         VERIFY_FAILED=true
     fi
     if ! verify_no_forbidden_instructions "${RELEASE_DIR}/voxtype-${VERSION}-linux-x86_64-baseline.gguf-worker" "voxtype-baseline GGUF worker"; then
         VERIFY_FAILED=true
     fi
-    if ! verify_no_forbidden_instructions "${RELEASE_DIR}/voxtype-${VERSION}-linux-x86_64-avx2" "voxtype-avx2"; then
+    if ! verify_no_forbidden_instructions "${RELEASE_DIR}/voxtype-${VERSION}-linux-x86_64-avx2" "voxtype-avx2" "gfni-only"; then
         VERIFY_FAILED=true
     fi
     if ! verify_no_forbidden_instructions "${RELEASE_DIR}/voxtype-${VERSION}-linux-x86_64-avx2.gguf-worker" "voxtype-avx2 GGUF worker"; then
@@ -377,7 +399,7 @@ if [[ "$TARGET_ARCH" == "x86_64" ]]; then
     # Vulkan binary MUST NOT have AVX-512 or GFNI instructions (strict)
     # Since we now build Vulkan in Docker on TrueNAS (i9-9900KF), it should be clean
     echo ""
-    if ! verify_no_forbidden_instructions "${RELEASE_DIR}/voxtype-${VERSION}-linux-x86_64-vulkan" "voxtype-vulkan"; then
+    if ! verify_no_forbidden_instructions "${RELEASE_DIR}/voxtype-${VERSION}-linux-x86_64-vulkan" "voxtype-vulkan" "gfni-only"; then
         VERIFY_FAILED=true
     fi
     if ! verify_no_forbidden_instructions "${RELEASE_DIR}/voxtype-${VERSION}-linux-x86_64-vulkan.gguf-worker" "voxtype-vulkan GGUF worker"; then
@@ -556,12 +578,18 @@ if [[ "$TARGET_ARCH" == "x86_64" ]]; then
     cp "${SCRIPT_DIR}/voxtype-wrapper.sh" "$STAGING/usr/bin/voxtype"
     chmod 755 "$STAGING/usr/bin/voxtype"
 else
-    # aarch64: Single binary
-    cp "${RELEASE_DIR}/voxtype-${VERSION}-linux-aarch64" "$STAGING/usr/lib/voxtype/voxtype"
+    # aarch64: Single binary (prefer published -cpu pair if present, #1204)
+    AARCH64_BIN="${AARCH64_BIN:-${RELEASE_DIR}/voxtype-${VERSION}-linux-aarch64}"
+    AARCH64_WORKER="${AARCH64_WORKER:-${RELEASE_DIR}/voxtype-${VERSION}-linux-aarch64.gguf-worker}"
+    if [[ ! -f "$AARCH64_BIN" && -f "${RELEASE_DIR}/voxtype-${VERSION}-linux-aarch64-cpu" ]]; then
+        AARCH64_BIN="${RELEASE_DIR}/voxtype-${VERSION}-linux-aarch64-cpu"
+        AARCH64_WORKER="${RELEASE_DIR}/voxtype-${VERSION}-linux-aarch64-cpu.gguf-worker"
+    fi
+    cp "$AARCH64_BIN" "$STAGING/usr/lib/voxtype/voxtype"
     chmod 755 "$STAGING/usr/lib/voxtype/voxtype"
 
     install -Dm755 \
-        "${RELEASE_DIR}/voxtype-${VERSION}-linux-aarch64.gguf-worker" \
+        "$AARCH64_WORKER" \
         "$STAGING/usr/lib/voxtype/voxtype-gguf-worker"
 
     # Install wrapper script as /usr/bin/voxtype
@@ -590,10 +618,19 @@ install_companion_binary() {
 }
 install_companion_binary osd "$STAGING/usr/lib/voxtype/voxtype-osd"
 install_companion_binary osd-gtk4 "$STAGING/usr/lib/voxtype/voxtype-osd-gtk4"
+# The meeting window for desktops without Quickshell. `voxtype meeting view`
+# finds it beside the running binary, like the OSD launcher finds its
+# frontends, and only uses it when libgtk-4 loads.
+install_companion_binary meetings-gtk4 "$STAGING/usr/lib/voxtype/voxtype-meetings-gtk4"
 install_companion_binary osd-quickshell "$STAGING/usr/lib/voxtype/voxtype-osd-quickshell"
 if [[ -f "$STAGING/usr/lib/voxtype/voxtype-osd" ]]; then
     ln -sf /usr/lib/voxtype/voxtype-osd "$STAGING/usr/bin/voxtype-osd"
 fi
+# Native messaging host for the meeting speaker browser extension: a host
+# manifest cannot pass arguments, so this wrapper runs `voxtype meeting
+# speaker-host`.
+install -Dm755 packaging/scripts/meeting-speaker-host \
+    "$STAGING/usr/lib/voxtype/meeting-speaker-host"
 
 # voxtype-audio-bridge: NDJSON sidecar that streams audio levels over a
 # UNIX socket to the Quickshell OSD. Lives in /usr/bin because the
@@ -642,6 +679,23 @@ if [[ "$PLUGIN_VERSION" != "$VERSION" ]]; then
     exit 1
 fi
 
+# The source RPM spec and Debian source package are what COPR and other
+# from-source builds use. Nothing exercised them, so both sat at 0.4.2 for a
+# year without the OSD. Their versions cannot carry the -rcN suffix, so
+# compare the release part.
+SPEC_VERSION=$(sed -n 's/^Version:[[:space:]]*//p' "$PROJECT_DIR/packaging/rpm/voxtype.spec")
+if [[ "$SPEC_VERSION" != "${VERSION%%-*}" ]]; then
+    echo "Error: packaging/rpm/voxtype.spec Version is '$SPEC_VERSION', expected '${VERSION%%-*}'."
+    echo "Bump it together with Cargo.toml, and add a %changelog entry."
+    exit 1
+fi
+DEB_SOURCE_VERSION=$(sed -n '1s/^voxtype (\([^-)]*\).*/\1/p' "$PROJECT_DIR/packaging/debian/changelog")
+if [[ "$DEB_SOURCE_VERSION" != "${VERSION%%-*}" ]]; then
+    echo "Error: packaging/debian/changelog is at '$DEB_SOURCE_VERSION', expected '${VERSION%%-*}'."
+    echo "Add a changelog entry for the release together with the Cargo.toml bump."
+    exit 1
+fi
+
 # OSD style packages and recipes. The style resolver searches
 # /usr/share/voxtype/osd/<name> after the user paths, so shipping the
 # examples gives `[osd] style = "<name>"` something to resolve out of the
@@ -670,6 +724,21 @@ if [[ -d examples/osd-recipes ]]; then
     find "$STAGING/usr/share/voxtype/osd-recipes" -type f -exec chmod 644 {} \;
     find "$STAGING/usr/share/voxtype/osd-recipes" -type d -exec chmod 755 {} \;
 fi
+# Meeting speaker browser extension, unpacked. `voxtype setup
+# browser-extension` points Chrome's "Load unpacked" here; the manifest's
+# key gives this copy the ID the native host manifest allows.
+if [[ -d browser-extension/extension ]]; then
+    mkdir -p "$STAGING/usr/share/voxtype/browser-extension"
+    tar -cf - \
+        --exclude='.git' \
+        --exclude='.gitignore' \
+        --exclude='.*.swp' \
+        --exclude='*~' \
+        --exclude='.DS_Store' \
+        -C browser-extension/extension . | tar -xf - -C "$STAGING/usr/share/voxtype/browser-extension"
+    find "$STAGING/usr/share/voxtype/browser-extension" -type f -exec chmod 644 {} \;
+    find "$STAGING/usr/share/voxtype/browser-extension" -type d -exec chmod 755 {} \;
+fi
 
 # Shell completions (must be world-readable for non-root users)
 cp packaging/completions/voxtype.bash "$STAGING/usr/share/bash-completion/completions/voxtype"
@@ -686,6 +755,16 @@ install -Dm755 packaging/scripts/voxtype-configure-launcher \
     "$STAGING/usr/bin/voxtype-configure-launcher"
 install -Dm644 packaging/voxtype-configure.desktop \
     "$STAGING/usr/share/applications/voxtype-configure.desktop"
+
+# Voxtype Meetings launcher entry (`voxtype meeting view`), and voxtype's own
+# icon: named by both desktop entries' Icon=voxtype and passed to notify-send
+# as --icon=voxtype, so neither depends on an icon theme.
+install -Dm644 packaging/voxtype-meetings.desktop \
+    "$STAGING/usr/share/applications/voxtype-meetings.desktop"
+install -Dm644 assets/icon.svg \
+    "$STAGING/usr/share/icons/hicolor/scalable/apps/voxtype.svg"
+install -Dm644 assets/icon.png \
+    "$STAGING/usr/share/icons/hicolor/128x128/apps/voxtype.png"
 
 # Man pages. Rendered from src/cli by `cargo xtask man`, which compiles
 # only clap and clap_mangen, not voxtype. This used to copy them out of
@@ -716,9 +795,10 @@ if [[ "$TARGET_ARCH" == "x86_64" ]]; then
 # Voxtype post-installation script
 #
 # Binary variants (x86_64):
-#   voxtype-avx2:   CPU - Works on most CPUs from 2013+ (Intel Haswell, AMD Zen)
-#   voxtype-avx512: CPU - Optimized for newer CPUs (AMD Zen 4+, some Intel)
-#   voxtype-vulkan: GPU - Vulkan acceleration (NVIDIA, AMD, Intel)
+#   voxtype-baseline: CPU - x86-64-v2, for CPUs without AVX2 (Ivy Bridge and older)
+#   voxtype-avx2:     CPU - Works on most CPUs from 2013+ (Intel Haswell, AMD Zen)
+#   voxtype-avx512:   CPU - Optimized for newer CPUs (AMD Zen 4+, some Intel)
+#   voxtype-vulkan:   GPU - Vulkan acceleration (NVIDIA, AMD, Intel); needs AVX2
 #
 # The /usr/bin/voxtype wrapper automatically selects the best binary for your CPU.
 
@@ -727,10 +807,15 @@ if command -v restorecon >/dev/null 2>&1; then
     restorecon /usr/bin/voxtype 2>/dev/null || true
 fi
 
-# Detect CPU variant that will be used
-VARIANT="avx2"
-if [ -f /proc/cpuinfo ] && grep -q avx512f /proc/cpuinfo 2>/dev/null; then
+# The CPU variant the wrapper will pick. Keep in step with voxtype-wrapper.sh.
+NO_AVX2=""
+if grep -qw avx512f /proc/cpuinfo 2>/dev/null; then
     VARIANT="avx512"
+elif grep -qw avx2 /proc/cpuinfo 2>/dev/null; then
+    VARIANT="avx2"
+else
+    VARIANT="baseline"
+    NO_AVX2=1
 fi
 
 # Detect GPU for Vulkan acceleration recommendation
@@ -757,7 +842,8 @@ echo "=== Voxtype Post-Installation ==="
 echo ""
 echo "CPU backend: $VARIANT (auto-detected)"
 
-if [ -n "$GPU_DETECTED" ]; then
+# The Vulkan build needs AVX2, and `setup gpu --enable` refuses it without.
+if [ -n "$GPU_DETECTED" ] && [ -z "$NO_AVX2" ]; then
     echo ""
     echo "GPU detected: $GPU_DETECTED"
     echo ""
@@ -770,19 +856,28 @@ fi
 echo ""
 echo "To complete setup:"
 echo ""
-echo "  1. Add your user to the 'input' group:"
-echo "     sudo usermod -aG input \$USER"
+echo "  1. Bind push-to-talk in your compositor (no special permissions):"
+echo "       voxtype setup compositor hyprland   (or sway, river)"
+echo "     or bind 'voxtype record toggle' in your desktop's keyboard shortcuts,"
+echo "     then set enabled = false under [hotkey] in ~/.config/voxtype/config.toml"
 echo ""
-echo "  2. Log out and back in for group changes to take effect"
+echo "     If you can't bind keys in your desktop, the built-in hotkey can"
+echo "     read the keyboard instead if you join the 'input' group, but that"
+echo "     lets every program read every keystroke:"
+echo "       sudo usermod -aG input \$USER   (then log out and back in)"
 echo ""
-echo "  3. Download a model (Whisper or Parakeet):"
+echo "  2. Download a model (Whisper or Parakeet):"
 echo "     voxtype setup model"
 echo ""
-echo "  4. Start voxtype:"
+echo "  3. Start voxtype:"
 echo "     systemctl --user enable --now voxtype"
 echo ""
 echo "  Optional: Switch to Parakeet engine (faster, lower memory):"
 echo "     voxtype setup parakeet --enable"
+echo ""
+echo "Using a coding agent (Claude Code, Codex, Gemini CLI, ...)? Run"
+echo "  voxtype setup skill"
+echo "to teach it to configure voxtype for this machine."
 echo ""
 POSTINST
 else
@@ -801,16 +896,25 @@ echo "=== Voxtype Post-Installation ==="
 echo ""
 echo "To complete setup:"
 echo ""
-echo "  1. Add your user to the 'input' group:"
-echo "     sudo usermod -aG input \$USER"
+echo "  1. Bind push-to-talk in your compositor (no special permissions):"
+echo "       voxtype setup compositor hyprland   (or sway, river)"
+echo "     or bind 'voxtype record toggle' in your desktop's keyboard shortcuts,"
+echo "     then set enabled = false under [hotkey] in ~/.config/voxtype/config.toml"
 echo ""
-echo "  2. Log out and back in for group changes to take effect"
+echo "     If you can't bind keys in your desktop, the built-in hotkey can"
+echo "     read the keyboard instead if you join the 'input' group, but that"
+echo "     lets every program read every keystroke:"
+echo "       sudo usermod -aG input \$USER   (then log out and back in)"
 echo ""
-echo "  3. Download a whisper model:"
-echo "     voxtype setup --download"
-echo ""
-echo "  4. Start voxtype:"
+echo "  2. Start voxtype:"
 echo "     systemctl --user enable --now voxtype"
+echo ""
+echo "     With no model yet, voxtype offers to download one for this machine or to use the cloud."
+echo "     To download the recommended model now: voxtype setup first-run --download"
+echo ""
+echo "Using a coding agent (Claude Code, Codex, Gemini CLI, ...)? Run"
+echo "  voxtype setup skill"
+echo "to teach it to configure voxtype for this machine."
 echo ""
 POSTINST
 fi
@@ -853,6 +957,12 @@ if [[ "$TARGET_ARCH" == "x86_64" ]]; then
     RPM_VULKAN_DEPENDS=(--depends vulkan-loader)
 fi
 
+# voxtype-osd-gtk4 links libgtk-4 and libgtk4-layer-shell; without them the
+# loader exits 127 and the OSD never starts (#857). Recommends on deb keeps
+# headless installs lean; fpm has no weak-dependency flag for rpm.
+# Ubuntu 24.04 does not package libgtk4-layer-shell0 (25.04+ and Debian
+# trixie+ do), so apt skips that Recommends there.
+
 # Build deb
 DEB_FILE="${RELEASE_DIR}/voxtype_${VERSION}-${RELEASE}_${DEB_ARCH}.deb"
 if [[ "$BUILD_DEB" == "true" ]]; then
@@ -868,8 +978,11 @@ if [[ "$BUILD_DEB" == "true" ]]; then
         --deb-recommends pipewire-alsa \
         --deb-recommends wtype \
         --deb-recommends wl-clipboard \
+        --deb-recommends "libgtk-4-1" \
+        --deb-recommends libgtk4-layer-shell0 \
         --deb-suggests ydotool \
         --deb-suggests libnotify-bin \
+        --deb-suggests "libcudnn9-cuda-12 | libcudnn9-cuda-13" \
         --package "$DEB_FILE" \
         usr etc
 
@@ -899,6 +1012,8 @@ if [[ "$BUILD_RPM" == "true" ]]; then
         --depends "glibc" \
         --depends "curl" \
         --depends "pipewire-alsa" \
+        --depends "gtk4" \
+        --depends "gtk4-layer-shell" \
         "${RPM_VULKAN_DEPENDS[@]}" \
         --rpm-summary "$DESCRIPTION" \
         --package "$RPM_FILE" \

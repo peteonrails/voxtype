@@ -93,6 +93,8 @@ use std::time::Duration;
 use tokio::sync::{mpsc, oneshot};
 use tokio::time::{interval, MissedTickBehavior};
 
+mod pause_commit;
+
 /// Whisper silence-hallucination phrases. When Whisper is fed silence or
 /// noise it frequently emits one of these; drop the result entirely.
 const HALLUCINATION_PATTERNS: &[&str] = &[
@@ -118,6 +120,13 @@ const HALLUCINATION_PATTERNS: &[&str] = &[
     "good bye",
     "see you next time",
     "subtitles by the amara.org community",
+    // French: Whisper's subtitle-credit hallucinations on near-silence,
+    // seen as the beam-search retry's output on a quiet first window.
+    "sous-titrage société radio-canada",
+    "sous-titrage st' 501",
+    "sous-titrage st’ 501",
+    "sous-titres réalisés par la communauté d'amara.org",
+    "merci d'avoir regardé",
 ];
 
 /// Minimum RMS energy for the whole buffer to be treated as speech.
@@ -182,6 +191,10 @@ pub struct SlidingWindowConfig {
     /// Maximum buffered audio before the window starts sliding (drops old
     /// samples). Hard-coded to 29.0 s in nova (Whisper context limit).
     pub max_buffer_s: f32,
+    /// Close the sentence after a pause this long (seconds) and start the
+    /// next one from an empty buffer, so settled text is never revised
+    /// again. `0` (default) disables it. See `pause_commit`.
+    pub commit_on_pause_s: f32,
     /// Assumed sample rate (16 kHz mono for whisper).
     pub sample_rate: u32,
     /// Skip transcription while whole-buffer RMS is below this.
@@ -208,6 +221,7 @@ impl Default for SlidingWindowConfig {
         Self {
             interval_s: 0.8,
             max_buffer_s: 29.0,
+            commit_on_pause_s: 0.0,
             sample_rate: 16_000,
             min_speech_rms: MIN_SPEECH_RMS,
             min_audio_s: 1.0,
@@ -232,12 +246,34 @@ impl Default for SlidingWindowConfig {
 pub struct SlidingWindowStreamingTranscriber {
     base: Arc<dyn Transcriber>,
     config: SlidingWindowConfig,
+    measurements: Arc<std::sync::Mutex<StreamMeasurements>>,
+}
+
+#[derive(Default)]
+struct StreamMeasurements {
+    generation: u64,
+    current: Option<super::RuntimeMetadata>,
+    language: Option<String>,
 }
 
 impl SlidingWindowStreamingTranscriber {
     /// Wrap `base` in the sliding-window streaming engine.
     pub fn new(base: Arc<dyn Transcriber>, config: SlidingWindowConfig) -> Self {
-        Self { base, config }
+        Self {
+            base,
+            config,
+            measurements: Arc::default(),
+        }
+    }
+
+    fn clear_stream_measurements(&self) {
+        let mut measured = self
+            .measurements
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        measured.generation = measured.generation.wrapping_add(1);
+        measured.current = None;
+        measured.language = None;
     }
 }
 
@@ -246,8 +282,45 @@ impl Transcriber for SlidingWindowStreamingTranscriber {
         self.base.set_vocabulary(terms);
     }
 
+    fn prepare(&self) {
+        self.base.prepare();
+    }
+
     fn transcribe(&self, samples: &[f32]) -> Result<String, TranscribeError> {
+        self.clear_stream_measurements();
         self.base.transcribe(samples)
+    }
+
+    fn transcribe_timed(
+        &self,
+        samples: &[f32],
+    ) -> Result<Vec<super::TimedSegment>, TranscribeError> {
+        self.clear_stream_measurements();
+        self.base.transcribe_timed(samples)
+    }
+
+    fn short_clips_are_cheap(&self) -> bool {
+        self.base.short_clips_are_cheap()
+    }
+
+    fn last_detected_language(&self) -> Option<String> {
+        let measured = self
+            .measurements
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if measured.current.is_some() {
+            return measured.language.clone();
+        }
+        self.base.last_detected_language()
+    }
+
+    fn runtime_metadata(&self) -> super::RuntimeMetadata {
+        self.measurements
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .current
+            .clone()
+            .unwrap_or_else(|| self.base.runtime_metadata())
     }
 
     fn as_streaming(&self) -> Option<&dyn StreamingTranscriber> {
@@ -265,10 +338,25 @@ impl StreamingTranscriber for SlidingWindowStreamingTranscriber {
 
         let base = Arc::clone(&self.base);
         let config = self.config;
+        let measurements = self.measurements.clone();
+        let generation = {
+            let mut measured = measurements
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            measured.generation = measured.generation.wrapping_add(1);
+            let mut loaded = base.runtime_metadata();
+            // A loaded context may still describe a preceding recording's decode.
+            loaded.backend = None;
+            measured.current = Some(loaded);
+            measured.language = None;
+            measured.generation
+        };
 
         let task = tokio::task::spawn_blocking(move || -> Result<(), TranscribeError> {
             let runtime = tokio::runtime::Handle::current();
-            let mut session = Session::new(base, config);
+            let mut session = Session::new(Arc::clone(&base), config);
+            session.measurements = Some((measurements, generation));
+            let mut join = pause_commit::SentenceJoin::default();
 
             // Skip the interval's immediate first tick so we don't
             // re-transcribe an empty buffer.
@@ -286,17 +374,30 @@ impl StreamingTranscriber for SlidingWindowStreamingTranscriber {
             loop {
                 let outcome = runtime.block_on(async {
                     tokio::select! {
+                        // Audio first: once inference is slower than the
+                        // tick, the ticker is ready on every iteration, and
+                        // an unbiased select would keep re-transcribing a
+                        // stale buffer while the audio backs up and drops.
+                        biased;
                         chunk = samples_rx.recv() => match chunk {
                             Some(c) => Outcome::Chunk(c),
                             None => Outcome::Eof,
                         },
-                        _ = ticker.tick() => Outcome::Tick,
                         _ = &mut cancel_rx => Outcome::Cancelled,
+                        _ = ticker.tick() => Outcome::Tick,
                     }
                 });
 
                 match outcome {
-                    Outcome::Chunk(chunk) => session.feed(&chunk),
+                    Outcome::Chunk(chunk) => {
+                        session.feed(&chunk);
+                        // Take everything that queued up during the last
+                        // inference pass in one go, so the next pass sees
+                        // all of it.
+                        while let Ok(chunk) = samples_rx.try_recv() {
+                            session.feed(&chunk);
+                        }
+                    }
                     Outcome::Cancelled => {
                         // Abort promptly; contract allows ending without flush.
                         let _ = runtime.block_on(events_tx.send(StreamingEvent::Ended));
@@ -304,17 +405,42 @@ impl StreamingTranscriber for SlidingWindowStreamingTranscriber {
                     }
                     Outcome::Eof => {
                         // Graceful end: one last flush so no audio is lost.
-                        if let Some(tail) = session.final_flush() {
-                            let event = delta_to_event(tail, config.type_partials);
-                            let _ = runtime.block_on(events_tx.send(event));
+                        match session.final_flush() {
+                            Ok(Some(tail)) => {
+                                let event = delta_to_event(join.apply(tail), config.type_partials);
+                                let _ = runtime.block_on(events_tx.send(event));
+                            }
+                            Ok(None) => {}
+                            Err(err) => {
+                                let _ =
+                                    runtime.block_on(events_tx.send(StreamingEvent::Error(err)));
+                            }
                         }
                         let _ = runtime.block_on(events_tx.send(StreamingEvent::Ended));
                         return Ok(());
                     }
+                    Outcome::Tick if pause_commit::sentence_end(&session).is_some() => {
+                        // Close the sentence with the same settling pass as
+                        // the end of a recording, then start the next one.
+                        match pause_commit::close_sentence(&mut session, &base) {
+                            Ok(Some(tail)) => {
+                                let event = delta_to_event(join.apply(tail), config.type_partials);
+                                let _ = runtime.block_on(events_tx.send(event));
+                            }
+                            Ok(None) => {}
+                            Err(err) => {
+                                let _ =
+                                    runtime.block_on(events_tx.send(StreamingEvent::Error(err)));
+                                let _ = runtime.block_on(events_tx.send(StreamingEvent::Ended));
+                                return Ok(());
+                            }
+                        }
+                        join.next_sentence();
+                    }
                     Outcome::Tick => match session.on_tick() {
                         Ok(deltas) => {
                             for delta in deltas {
-                                let event = delta_to_event(delta, config.type_partials);
+                                let event = delta_to_event(join.apply(delta), config.type_partials);
                                 let _ = runtime.block_on(events_tx.send(event));
                             }
                         }
@@ -351,6 +477,7 @@ impl StreamingTranscriber for SlidingWindowStreamingTranscriber {
 struct Session {
     base: Arc<dyn Transcriber>,
     config: SlidingWindowConfig,
+    measurements: Option<(Arc<std::sync::Mutex<StreamMeasurements>>, u64)>,
 
     // Audio accumulator.
     buffer: Vec<f32>,
@@ -383,6 +510,7 @@ impl Session {
         Self {
             base,
             config,
+            measurements: None,
             buffer: Vec::new(),
             sliding: false,
             full_text_parts: Vec::new(),
@@ -413,6 +541,9 @@ impl Session {
     /// Transcribe the whole buffer, applying the silence + hallucination
     /// gates. Returns `None` when there is nothing worth committing.
     fn transcribe_buffer(&self) -> Result<Option<String>, TranscribeError> {
+        if self.buffer.is_empty() {
+            return Ok(None);
+        }
         if (self.buffer.len() as f32) < self.config.min_audio_s * self.config.sample_rate as f32 {
             return Ok(None);
         }
@@ -420,7 +551,19 @@ impl Session {
             return Ok(None);
         }
         let infer_start = std::time::Instant::now();
-        let text = self.base.transcribe(&self.buffer)?;
+        let result = self.base.transcribe(&self.buffer);
+        if let Some((measurements, generation)) = &self.measurements {
+            let runtime = self.base.runtime_metadata();
+            let language = self.base.last_detected_language();
+            let mut measured = measurements
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            if measured.generation == *generation {
+                measured.current = Some(runtime);
+                measured.language = language;
+            }
+        }
+        let text = result?;
         let infer_secs = infer_start.elapsed().as_secs_f32();
         let text = text.trim().to_string();
         tracing::trace!(
@@ -680,10 +823,10 @@ impl Session {
 
     /// One last transcription at end-of-recording. Returns the remaining tail
     /// delta (never cumulative text — the daemon already typed the partials).
-    fn final_flush(&mut self) -> Option<Delta> {
-        let final_text = match self.transcribe_buffer() {
-            Ok(Some(t)) => t,
-            _ => return None,
+    fn final_flush(&mut self) -> Result<Option<Delta>, TranscribeError> {
+        let final_text = match self.transcribe_buffer()? {
+            Some(t) => t,
+            None => return Ok(None),
         };
 
         if self.config.revision_mode {
@@ -708,7 +851,7 @@ impl Session {
                     Some(guess.split_whitespace().map(str::to_owned).collect())
                 }
             });
-            return tail.and_then(|t| self.reconcile_revision(t));
+            return Ok(tail.and_then(|t| self.reconcile_revision(t)));
         }
 
         let full_emitted = self.full_text_parts.join(" ");
@@ -716,7 +859,7 @@ impl Session {
         let delta = extract_new_text(&already_emitted, &final_text);
         let delta = delta.trim().to_string();
         let delta = dedupe_against_emitted(&full_emitted, &delta);
-        if delta.is_empty() {
+        Ok(if delta.is_empty() {
             None
         } else {
             // `delta` has no leading space (see `on_tick`); separate it from
@@ -728,7 +871,7 @@ impl Session {
             };
             self.full_text_parts.push(delta);
             Some(Delta::Append(typed))
-        }
+        })
     }
 }
 
@@ -844,6 +987,22 @@ fn format_typed(words: &[String], from_idx: usize, has_prefix: bool) -> String {
 /// across the transition.
 fn dedupe_against_emitted(already_emitted_full: &str, candidate: &str) -> String {
     let tail = last_n_words(already_emitted_full, SLIDING_DIFF_LOOKBACK_WORDS);
+    // Do not strip a legitimate single-word repeat that starts a new sentence
+    // after sentence-terminal punctuation ("...question is." + "Is there...", #1202).
+    let trimmed_prev = already_emitted_full.trim_end();
+    if trimmed_prev.ends_with(['.', '?', '!']) {
+        let prev_words: Vec<&str> = tail.split_whitespace().collect();
+        let cand_words: Vec<&str> = candidate.split_whitespace().collect();
+        if let (Some(last_prev), Some(first_cand)) = (prev_words.last(), cand_words.first()) {
+            if word_eq(last_prev, first_cand)
+                && (prev_words.len() < 2
+                    || cand_words.len() < 2
+                    || !words_match(&prev_words[prev_words.len() - 2..], &cand_words[..2]))
+            {
+                return candidate.to_string();
+            }
+        }
+    }
     extract_new_text_confident(&tail, candidate).unwrap_or_else(|| candidate.to_string())
 }
 
@@ -853,9 +1012,9 @@ fn dedupe_against_emitted(already_emitted_full: &str, candidate: &str) -> String
 /// Strategies, in order:
 /// 1. Longest suffix→prefix word overlap (the common case).
 /// 2. Verbatim string-prefix check.
-/// 3. Greedy forward scan — how far into `curr` the `prev` words reach,
-///    trusting the position when ≥50% matched (handles Whisper punctuation
-///    / casing rewrites).
+/// 3. In-order alignment of the `prev` words within `curr`, skipping words
+///    on either side, trusting the position when ≥50% matched (handles
+///    Whisper punctuation, casing and single-word rewrites).
 ///
 /// Returns `None` when none of these find a confident anchor — the caller
 /// should treat that as "nothing safe to commit this pass", not as "no new
@@ -895,24 +1054,72 @@ fn extract_new_text_confident(prev: &str, curr: &str) -> Option<String> {
         return Some(rest.trim().to_string());
     }
 
-    // 3. Greedy forward scan.
-    let mut pi = 0;
-    let mut best_ci = 0;
-    for (ci, cw) in curr_words.iter().enumerate() {
-        if pi >= prev_words.len() {
-            break;
-        }
-        if word_eq(prev_words[pi], cw) {
-            pi += 1;
-            best_ci = ci + 1;
-        }
-        // else: skip — Whisper rewrote this word, keep scanning.
+    // 3. In-order alignment. Skipping `prev` words matters as much as
+    // skipping `curr` words: when Whisper hears a committed word
+    // differently on later passes, that word must not block the words
+    // after it, or nothing commits again until the recording ends.
+    let (matched, end) = align_end(&prev_words, &curr_words);
+    if matched as f32 >= prev_words.len() as f32 * 0.5 {
+        return Some(curr_words[end..].join(" "));
     }
-    if pi as f32 >= prev_words.len() as f32 * 0.5 {
-        return Some(curr_words[best_ci..].join(" "));
+
+    // 4. Unique committed-suffix anchor for rolled sliding windows (#1202):
+    // when the oldest words of `prev` have scrolled off the left edge of the
+    // rolled audio buffer, `curr` starts mid-way through `prev`. Find the
+    // longest suffix of `prev` (>= 2 words) occurring uniquely anywhere in
+    // `curr` where most preceding words in `curr` also belong to `prev`.
+    let max_suffix = prev_words.len().min(curr_words.len());
+    for len in (2..=max_suffix).rev() {
+        let suffix = &prev_words[prev_words.len() - len..];
+        let mut match_pos: Option<usize> = None;
+        let mut unique = true;
+        for pos in 0..=curr_words.len() - len {
+            if words_match(suffix, &curr_words[pos..pos + len]) {
+                if match_pos.is_some() {
+                    unique = false;
+                    break;
+                }
+                match_pos = Some(pos);
+            }
+        }
+        if let (true, Some(pos)) = (unique, match_pos) {
+            let prefix_in_prev = curr_words[..pos]
+                .iter()
+                .filter(|cw| prev_words.iter().any(|pw| word_eq(pw, cw)))
+                .count();
+            if pos == 0 || prefix_in_prev * 2 >= pos {
+                return Some(curr_words[pos + len..].join(" "));
+            }
+        }
     }
 
     None
+}
+
+/// Longest in-order alignment of `prev` against `curr`: the longest
+/// common subsequence (LCS) of the two, comparing words with `word_eq`.
+/// Returns the match count and the shortest prefix of `curr` that reaches
+/// it, so a repeated word in fresh speech can't pull the anchor forward
+/// past new text.
+fn align_end(prev: &[&str], curr: &[&str]) -> (usize, usize) {
+    // row[j] = LCS length of prev[..i] and curr[..j], built one prev word
+    // at a time.
+    let mut row = vec![0usize; curr.len() + 1];
+    for pw in prev {
+        let mut diag = 0;
+        for j in 1..=curr.len() {
+            let up = row[j];
+            row[j] = if word_eq(pw, curr[j - 1]) {
+                diag + 1
+            } else {
+                up.max(row[j - 1])
+            };
+            diag = up;
+        }
+    }
+    let best = row[curr.len()];
+    let end = row.iter().position(|&n| n == best).unwrap_or(0);
+    (best, end)
 }
 
 /// Return the portion of `curr` that is new compared to `prev`.
@@ -962,10 +1169,12 @@ fn rms(samples: &[f32]) -> f32 {
     (sum / samples.len() as f64).sqrt() as f32
 }
 
-/// Whisper hallucination check: lowercase, strip trailing `.,!?`, membership.
+/// Whisper hallucination check: lowercase, strip trailing `.,!?` (and the
+/// space French puts before `!` and `?`), membership.
 fn is_hallucination(text: &str) -> bool {
     let norm = text.trim().to_lowercase();
-    let norm = norm.trim_end_matches(['.', ',', '!', '?']);
+    let norm =
+        norm.trim_end_matches(|c: char| matches!(c, '.' | ',' | '!' | '?') || c.is_whitespace());
     HALLUCINATION_PATTERNS.contains(&norm)
 }
 
@@ -1023,6 +1232,31 @@ mod tests {
     fn extract_new_text_fuzzy_scan() {
         // Whisper rewrote punctuation: prev matches 2/3 words fuzzily.
         assert_eq!(extract_new_text("hello, world", "hello world foo"), "foo");
+    }
+
+    #[test]
+    fn extract_new_text_confident_skips_a_reworded_committed_word() {
+        // Found live: "although" was typed, then every later window heard
+        // "oh" there. A scan that can't skip a prev word stops at
+        // "although" with 8 of 20 matched, under the 50% bar, and the
+        // session never commits again.
+        let prev = "and... oh, that doesn't really make any sense, although that \
+                    doesn't really make any sense, but it's definitely still going.";
+        let curr = "So maybe I need to get into Claude and oh that doesn't really \
+                    make any sense, but it's definitely still going. I kept talking";
+        assert_eq!(
+            extract_new_text_confident(prev, curr).as_deref(),
+            Some("I kept talking")
+        );
+    }
+
+    #[test]
+    fn align_end_takes_the_shortest_prefix() {
+        // "going" comes up again in the new speech. The anchor stays
+        // after the first one.
+        let prev = ["still", "going"];
+        let curr = ["still", "going", "and", "going"];
+        assert_eq!(align_end(&prev, &curr), (2, 2));
     }
 
     #[test]
@@ -1140,6 +1374,7 @@ mod tests {
 
         let delta = session
             .final_flush()
+            .expect("fixture inference succeeds")
             .expect("must fall back to a guess instead of silently giving up");
 
         assert_eq!(
@@ -1377,6 +1612,14 @@ mod tests {
     }
 
     #[test]
+    fn is_hallucination_matches_french_subtitle_credits() {
+        assert!(is_hallucination("Sous-titrage Société Radio-Canada"));
+        assert!(is_hallucination("Sous-titrage ST' 501"));
+        assert!(is_hallucination("Merci d'avoir regardé !"));
+        assert!(!is_hallucination("Merci d'avoir regardé le dossier."));
+    }
+
+    #[test]
     fn rms_measures_energy() {
         assert_eq!(rms(&[]), 0.0);
         let silence = vec![0.0; 100];
@@ -1416,6 +1659,7 @@ mod tests {
         SlidingWindowConfig {
             interval_s: 0.02,
             max_buffer_s: 29.0,
+            commit_on_pause_s: 0.0,
             sample_rate: 16_000,
             min_speech_rms: 0.004,
             min_audio_s: 1.0,
@@ -1649,5 +1893,105 @@ mod tests {
             "silence should not transcribe"
         );
         handle.task.await.unwrap().unwrap();
+    }
+
+    #[test]
+    fn extract_new_text_confident_anchors_after_sliding_window_wraps() {
+        let prev = "Okay, so if we run this locally, the big question is. Is there a way we can";
+        let curr = "Big question is. Is there a way we can already start transmitting live, or does this have to be done";
+        assert_eq!(
+            extract_new_text_confident(prev, curr).as_deref(),
+            Some("already start transmitting live, or does this have to be done")
+        );
+    }
+
+    #[test]
+    fn dedupe_preserves_single_word_sentence_start_repeat() {
+        assert_eq!(
+            dedupe_against_emitted("The big question is.", "Is there a way we can"),
+            "Is there a way we can"
+        );
+    }
+
+    /// Fake backend for long sessions: every 0.5 s chunk carries its own
+    /// amplitude, and the transcript is one word per amplitude run still
+    /// in the window, so a trimmed buffer transcribes to only the words
+    /// it still holds, as Whisper would.
+    struct WindowWordsTranscriber;
+
+    const WORD_CHUNK_SAMPLES: usize = 8_000;
+
+    fn word_chunk(id: usize) -> Vec<f32> {
+        let amplitude = 0.02 + id as f32 * 0.001;
+        (0..WORD_CHUNK_SAMPLES)
+            .map(|i| if i % 2 == 0 { amplitude } else { -amplitude })
+            .collect()
+    }
+
+    impl Transcriber for WindowWordsTranscriber {
+        fn transcribe(&self, samples: &[f32]) -> Result<String, TranscribeError> {
+            let mut words = Vec::new();
+            let mut run_start = 0;
+            for i in 1..=samples.len() {
+                let boundary = i == samples.len()
+                    || (samples[i].abs() - samples[run_start].abs()).abs() > 0.0004;
+                if boundary {
+                    // A sliver of a word trimmed off the window's head is
+                    // not heard; most of one is.
+                    if i - run_start >= WORD_CHUNK_SAMPLES / 4 {
+                        let id = ((samples[run_start].abs() - 0.02) / 0.001).round() as usize;
+                        words.push(format!("w{id}"));
+                    }
+                    run_start = i;
+                }
+            }
+            Ok(words.join(" "))
+        }
+    }
+
+    async fn run_long_session(type_partials: bool, words: usize) -> Vec<StreamingEvent> {
+        let config = SlidingWindowConfig {
+            max_buffer_s: 3.0,
+            type_partials,
+            ..streaming_config()
+        };
+        let engine =
+            SlidingWindowStreamingTranscriber::new(Arc::new(WindowWordsTranscriber), config);
+        let (tx, rx) = mpsc::channel::<Vec<f32>>(32);
+        let mut handle = engine.start_stream(rx).expect("start stream");
+        for id in 0..words {
+            tx.send(word_chunk(id)).await.unwrap();
+            tokio::time::sleep(Duration::from_millis(60)).await;
+        }
+        drop(tx);
+        let mut events = Vec::new();
+        while let Some(ev) = handle.events.recv().await {
+            events.push(ev);
+            if matches!(events.last(), Some(StreamingEvent::Ended)) {
+                break;
+            }
+        }
+        handle.task.await.unwrap().expect("task ok");
+        events
+    }
+
+    /// #498: a long streaming dictation, stopped at EOF the way the
+    /// `max_duration_secs` cap stops it, was reported to retype everything
+    /// already typed. Runs far past `max_buffer_s` so the window trims many
+    /// times, then checks the screen holds every word exactly once.
+    #[tokio::test]
+    async fn long_session_past_buffer_trims_types_each_word_once() {
+        for type_partials in [true, false] {
+            let words = 24; // 12 s of audio against a 3 s window
+            let events = run_long_session(type_partials, words).await;
+            assert!(matches!(events.last(), Some(StreamingEvent::Ended)));
+            let screen = reconstruct_typed_text(&events);
+            let expected: Vec<String> = (0..words).map(|id| format!("w{id}")).collect();
+            let typed: Vec<&str> = screen.split_whitespace().collect();
+            assert_eq!(
+                typed, expected,
+                "type_partials={type_partials}: every word once, in order; screen: {screen:?}"
+            );
+        }
     }
 }

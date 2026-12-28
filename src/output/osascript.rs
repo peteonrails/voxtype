@@ -18,15 +18,23 @@ pub struct OsascriptOutput {
     auto_submit: bool,
     /// Delay before typing starts (ms)
     pre_type_delay_ms: u32,
+    /// Text to append after transcription
+    append_text: Option<String>,
 }
 
 impl OsascriptOutput {
     /// Create a new osascript output
-    pub fn new(notify: bool, auto_submit: bool, pre_type_delay_ms: u32) -> Self {
+    pub fn new(
+        notify: bool,
+        auto_submit: bool,
+        pre_type_delay_ms: u32,
+        append_text: Option<String>,
+    ) -> Self {
         Self {
             notify,
             auto_submit,
             pre_type_delay_ms,
+            append_text,
         }
     }
 
@@ -87,8 +95,9 @@ impl TextOutput for OsascriptOutput {
             .await;
         }
 
-        // Escape text for AppleScript
-        let escaped_text = Self::escape_for_applescript(text);
+        // Escape text (with optional append_text) for AppleScript
+        let text_to_type = super::apply_append_text(text, self.append_text.as_deref());
+        let escaped_text = Self::escape_for_applescript(&text_to_type);
 
         // Build AppleScript to type text
         // Using "keystroke" which types the text character by character
@@ -166,10 +175,11 @@ mod tests {
 
     #[test]
     fn test_new() {
-        let output = OsascriptOutput::new(true, false, 0);
+        let output = OsascriptOutput::new(true, false, 0, Some(" ".to_string()));
         assert!(output.notify);
         assert!(!output.auto_submit);
         assert_eq!(output.pre_type_delay_ms, 0);
+        assert_eq!(output.append_text.as_deref(), Some(" "));
     }
 
     #[test]

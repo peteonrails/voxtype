@@ -38,6 +38,10 @@ pub struct OsdSession {
     pub engine: String,
     /// Model serving this recording, after any `--model` override.
     pub model: String,
+    /// The configured input device (`[audio] device`, `default` for the
+    /// system default source), so a frontend can show the state of the
+    /// microphone actually recording rather than the default one.
+    pub audio_device: String,
 }
 
 /// How a session ended, as published in `outcome.json`.
@@ -48,6 +52,9 @@ pub enum OutcomeKind {
     Ok,
     /// Voice activity detection found no speech; nothing was transcribed.
     NoSpeech,
+    /// The capture source opened but did not deliver audible input.
+    NoInput,
+
     /// The recording was too short to be deliberate (an accidental tap).
     TooShort,
     /// Transcription ran but produced no text.
@@ -58,6 +65,11 @@ pub enum OutcomeKind {
     Error,
     /// Transcription succeeded but no output method could deliver it.
     OutputFailed,
+    /// The text went to the clipboard because no text field had focus.
+    CopiedNoTextField,
+    /// The text went to the clipboard because the focused field is a
+    /// password field.
+    CopiedPasswordField,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -67,7 +79,7 @@ pub struct OsdOutcome {
     pub session_started_at_ms: u64,
     /// Durable --no-osd policy, including after frontend restart/hotplug.
     pub suppressed: bool,
-    /// Characters delivered; zero unless `outcome` is `ok`.
+    /// Characters delivered; zero unless `outcome` is `ok` or `copied_*`.
     pub chars: usize,
     /// True when the session was ended by `max_duration_secs`, not the user.
     pub limit_reached: bool,
@@ -146,6 +158,7 @@ mod tests {
             max_duration_secs: 60,
             engine: "whisper".to_string(),
             model: "base.en".to_string(),
+            audio_device: "sysdefault:CARD=Yeti".to_string(),
         }
     }
 
@@ -161,6 +174,7 @@ mod tests {
         assert_eq!(json["max_duration_secs"], 60);
         assert_eq!(json["engine"], "whisper");
         assert_eq!(json["model"], "base.en");
+        assert_eq!(json["audio_device"], "sysdefault:CARD=Yeti");
 
         clear_session(dir.path());
         assert!(!dir.path().join(SESSION_FILE).exists());
@@ -194,6 +208,18 @@ mod tests {
         assert_eq!(
             serde_json::to_value(OutcomeKind::OutputFailed).unwrap(),
             "output_failed"
+        );
+        assert_eq!(
+            serde_json::to_value(OutcomeKind::NoInput).unwrap(),
+            "no_input"
+        );
+        assert_eq!(
+            serde_json::to_value(OutcomeKind::CopiedNoTextField).unwrap(),
+            "copied_no_text_field"
+        );
+        assert_eq!(
+            serde_json::to_value(OutcomeKind::CopiedPasswordField).unwrap(),
+            "copied_password_field"
         );
     }
 

@@ -29,9 +29,9 @@ Whistle is not the best choice if you need:
 
 ## Privacy
 
-Whistle is fully local — audio is written to a temporary WAV file and handed to the runner on your machine, and nothing leaves the box.
+Whistle transcribes on your machine: voxtype writes the audio to a temporary WAV file and hands it to the local runner. Voxtype itself sends nothing over the network for this engine.
 
-One caveat: the Cactus `needle` runner ships with **telemetry on by default**. Voxtype always launches it with `NEEDLE_TELEMETRY=0` and `DO_NOT_TRACK=1`, so no usage data is sent. This project is local-only by design; if you invoke `needle` yourself outside voxtype, set those two environment variables yourself. See [Telemetry](#telemetry).
+One caveat: the Cactus `needle` runner ships with **telemetry on by default**. Voxtype always launches it with `NEEDLE_TELEMETRY=0` and `DO_NOT_TRACK=1`, the settings that turn it off, but cannot check what the prebuilt runner does beyond that. If you invoke `needle` yourself outside voxtype, set those two environment variables yourself. See [Telemetry](#telemetry).
 
 ## Requirements
 
@@ -178,7 +178,7 @@ NEEDLE_TELEMETRY=0
 DO_NOT_TRACK=1
 ```
 
-so no usage data is reported. This is deliberate: voxtype is a local, on-device dictation tool and does not phone home. If you run `needle` yourself — for example to try a clip before wiring it into voxtype — export both variables first to keep it local. Voxtype sets these variables on every runner invocation, but cannot inspect or guarantee what the prebuilt runner binary does beyond honoring those flags.
+which are the runner's settings for turning telemetry off. If you run `needle` yourself — for example to try a clip before wiring it into voxtype — export both variables first to keep it local. Voxtype sets these variables on every runner invocation, but cannot inspect or guarantee what the prebuilt runner binary does beyond honoring those flags.
 
 ## Known Limitations
 

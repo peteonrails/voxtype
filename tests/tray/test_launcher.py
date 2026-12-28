@@ -45,6 +45,20 @@ class Launcher(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn('gio launch ' + str(desktop), self.calls())
         self.assertNotIn('ghostty', self.calls())
+    def test_gtk_settings_window_opens_when_quickshell_is_unavailable(self):
+        self.stub('omarchy-shell', 'printf "error: unknown target\\n"')
+        self.stub('voxtype')
+        self.stub('ghostty')
+        r = self.run_launcher()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn('voxtype settings\n', self.calls())
+        self.assertNotIn('ghostty', self.calls())
+    def test_no_settings_window_falls_back_to_terminal(self):
+        self.stub('voxtype', 'exit 1')
+        self.stub('ghostty')
+        r = self.run_launcher()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn('ghostty --class=voxtype --command=voxtype configure', self.calls())
     def test_missing_graphical_frontend_falls_back_to_terminal(self):
         self.stub('omarchy-shell', 'printf "error: unknown target\\n"')
         self.stub('ghostty')

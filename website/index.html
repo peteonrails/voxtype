@@ -92,9 +92,11 @@
 <span class="comment"># User holds ScrollLock and speaks for 4.75s...</span>
 <span class="info">[INFO]</span> Recording started...
 <span class="info">[INFO]</span> Recording stopped (4.75s)
-<span class="info">[INFO]</span> Cohere transcription completed in 0.45s (10.6&times; realtime)
-<span class="success">[INFO]</span> Transcribed: "<span class="output">This is a longer test of voice activity detection with multiple words and phrases.</span>"
-<span class="success">[INFO]</span> Typed 86 characters</code></pre>
+<span class="info">[INFO]</span> Cohere transcription completed in 0.45s (82 chars)
+<span class="success">[INFO]</span> Transcribed 82 chars (cohere engine)
+
+<span class="comment"># The words go to your cursor, not to the log:</span>
+<span class="output">This is a longer test of voice activity detection with multiple words and phrases.</span></code></pre>
                 </div>
             </div>
         </div>
@@ -318,6 +320,46 @@
             <p class="section-subtitle">Recent releases and what they bring</p>
 
             <div class="news-preview-grid">
+                <a href="news/#v140" class="news-preview-card">
+                    <div class="news-preview-meta">
+                        <time datetime="2026-12-23">December 23, 2026</time>
+                        <span class="news-preview-tag">Release</span>
+                    </div>
+                    <h3>v1.4.0: Native Engine, Snapdragon X Acceleration, Voxtype Cloud</h3>
+                    <p>Plain-Rust speech inference (voxasr) runs in-process by default with Vulkan GPU, AVX-512/AVX2, and Snapdragon X NEON i8mm acceleration out of the box. Adds Local and Cloud setups, the Voxtype Cloud free tier (160 min/month), 20ms paste defaults, four new providers, and a local STT API.</p>
+                    <span class="news-preview-link">Read more &rarr;</span>
+                </a>
+
+                <a href="news/#v132" class="news-preview-card">
+                    <div class="news-preview-meta">
+                        <time datetime="2026-11-27">November 27, 2026</time>
+                        <span class="news-preview-tag">Release</span>
+                    </div>
+                    <h3>v1.3.2: Soniox Handshake Auth, Streaming Recovery, Omarchy's Local Model</h3>
+                    <p>Soniox keys move into the WebSocket handshake ahead of Soniox's January 15 cutoff, and EU, Japan and India projects work. A failed stream recovers through batch transcription, a dead microphone stops the recording, and Omarchy's local model can write meeting summaries.</p>
+                    <span class="news-preview-link">Read more &rarr;</span>
+                </a>
+
+                <a href="news/#v131" class="news-preview-card">
+                    <div class="news-preview-meta">
+                        <time datetime="2026-11-21">November 21, 2026</time>
+                        <span class="news-preview-tag">Release</span>
+                    </div>
+                    <h3>v1.3.1: Dictation History, Paste Last, and Fixes</h3>
+                    <p>Every dictation, including failed and cancelled ones, is kept on your machine, where you can search it, copy it, send it again or correct it. A paste-last key sends the last dictation again, and ten contributor fixes land alongside quieter, easier-to-follow meetings.</p>
+                    <span class="news-preview-link">Read more &rarr;</span>
+                </a>
+
+                <a href="news/#v130" class="news-preview-card">
+                    <div class="news-preview-meta">
+                        <time datetime="2026-11-18">November 18, 2026</time>
+                        <span class="news-preview-tag">Release</span>
+                    </div>
+                    <h3>v1.3.0: Meetings, Failure Notifications and voxtype doctor</h3>
+                    <p>A meeting streams its transcript to a live view as it records, keeps speaker echo out of your lines, and ends with a summary, action items and notes you can share. Failures that only reached the log now show a notification that names the fix, and voxtype doctor checks the whole setup.</p>
+                    <span class="news-preview-link">Read more &rarr;</span>
+                </a>
+
                 <a href="news/#v121" class="news-preview-card">
                     <div class="news-preview-meta">
                         <time datetime="2026-11-10">November 10, 2026</time>
@@ -979,11 +1021,11 @@ sudo pacman -S wtype wl-clipboard libnotify gtk4-layer-shell</code></pre>
                     <div class="code-block">
                         <div class="code-header">
                             <span>Install .deb package</span>
-                            <button class="copy-btn" data-copy="sudo apt install ./voxtype_1.2.1-1_amd64.deb">Copy</button>
+                            <button class="copy-btn" data-copy="sudo apt install ./voxtype_1.4.5-1_amd64.deb">Copy</button>
                         </div>
                         <pre><code><span class="comment"># Download and install</span>
-wget https://github.com/peteonrails/voxtype/releases/download/v1.2.1/voxtype_1.2.1-1_amd64.deb
-sudo apt install ./voxtype_1.2.1-1_amd64.deb
+wget https://github.com/peteonrails/voxtype/releases/download/v1.4.5/voxtype_1.4.5-1_amd64.deb
+sudo apt install ./voxtype_1.4.5-1_amd64.deb
 
 <span class="comment"># Recommended optional dependencies</span>
 sudo apt install wtype wl-clipboard libnotify-bin pipewire-alsa playerctl</code></pre>
@@ -996,11 +1038,11 @@ sudo apt install wtype wl-clipboard libnotify-bin pipewire-alsa playerctl</code>
                     <div class="code-block">
                         <div class="code-header">
                             <span>Install RPM package</span>
-                            <button class="copy-btn" data-copy="sudo dnf install ./voxtype-1.2.1-1.x86_64.rpm">Copy</button>
+                            <button class="copy-btn" data-copy="sudo dnf install ./voxtype-1.4.5-1.x86_64.rpm">Copy</button>
                         </div>
                         <pre><code><span class="comment"># Download and install</span>
-wget https://github.com/peteonrails/voxtype/releases/download/v1.2.1/voxtype-1.2.1-1.x86_64.rpm
-sudo dnf install ./voxtype-1.2.1-1.x86_64.rpm
+wget https://github.com/peteonrails/voxtype/releases/download/v1.4.5/voxtype-1.4.5-1.x86_64.rpm
+sudo dnf install ./voxtype-1.4.5-1.x86_64.rpm
 
 <span class="comment"># Recommended optional dependencies</span>
 sudo dnf install wtype wl-clipboard libnotify pipewire-alsa playerctl</code></pre>
@@ -1009,7 +1051,7 @@ sudo dnf install wtype wl-clipboard libnotify pipewire-alsa playerctl</code></pr
                 </div>
 
                 <div id="macos" class="tab-content">
-                    <p class="install-note">Universal binary: Apple Silicon and Intel. Uses Microsoft ONNX Runtime so all engines are available, including Parakeet on the Neural Engine path.</p>
+                    <p class="install-note">Universal binary: Apple Silicon and Intel. Includes Whisper with Metal acceleration, Parakeet, and the cloud engines. The other local engines are Linux-only for now.</p>
                     <div class="code-block">
                         <div class="code-header">
                             <span>Install via Homebrew</span>
@@ -1021,43 +1063,31 @@ brew install --cask peteonrails/voxtype/voxtype
 <span class="comment"># Pick a model, set the hotkey, grant permissions</span>
 voxtype configure</code></pre>
                     </div>
-                    <p class="install-note" style="margin-top: 1rem;">Or download <code>voxtype-1.2.1-macos-universal.dmg</code> from the <a href="https://github.com/peteonrails/voxtype/releases/latest">latest release</a>.</p>
+                    <p class="install-note" style="margin-top: 1rem;">Or download <code>voxtype-1.4.5-macos-universal.dmg</code> from the <a href="https://github.com/peteonrails/voxtype/releases/tag/v1.4.5">v1.4.5 release</a>.</p>
                 </div>
 
                 <div id="nixos" class="tab-content">
-                    <p class="install-note">NixOS users get a flake with packages for every binary variant. Pulls prebuilt ONNX Runtime; CPU-only variant builds entirely from source.</p>
+                    <p class="install-note">NixOS users get a flake with the native voxasr engine and Vulkan runtime loading built in. CPU-only and Vulkan variants build from source.</p>
                     <div class="code-block">
                         <div class="code-header">
                             <span>Install via flake</span>
-                            <button class="copy-btn" data-copy="nix profile install github:peteonrails/voxtype/v1.2.1#vulkan">Copy</button>
+                            <button class="copy-btn" data-copy="nix profile install github:peteonrails/voxtype/v1.4.5#vulkan">Copy</button>
                         </div>
                         <pre><code><span class="comment"># Imperative install</span>
-nix profile install github:peteonrails/voxtype/v1.2.1#vulkan
+nix profile install github:peteonrails/voxtype/v1.4.5#vulkan
 
-<span class="comment"># Available outputs: default, vulkan, cuda, rocm, osdGtk4, osdNative</span>
-nix build github:peteonrails/voxtype/v1.2.1#osdGtk4
+<span class="comment"># Available outputs: default, vulkan, rocm, onnx, onnx-cuda, onnx-migraphx, osd-gtk4, meetings-gtk4</span>
+nix build github:peteonrails/voxtype/v1.4.5#meetings-gtk4
 
 <span class="comment"># Or pin in your flake inputs</span>
-inputs.voxtype.url = "github:peteonrails/voxtype/v1.2.1";</code></pre>
+inputs.voxtype.url = "github:peteonrails/voxtype/v1.4.5";</code></pre>
                     </div>
                     <p class="install-note" style="margin-top: 1rem;"><strong>Next:</strong> <a href="#quick-start">First-run setup</a> below.</p>
                 </div>
 
                 <div id="appimage" class="tab-content">
-                    <p class="install-note">Self-contained binary for distros that don't have a packaged voxtype. Three variants: CPU, Vulkan GPU, and ONNX engines.</p>
-                    <div class="code-block">
-                        <div class="code-header">
-                            <span>Download and run</span>
-                            <button class="copy-btn" data-copy="chmod +x voxtype-0.7.5-x86_64.AppImage && ./voxtype-0.7.5-x86_64.AppImage">Copy</button>
-                        </div>
-                        <pre><code><span class="comment"># Download a variant from the latest release</span>
-wget https://github.com/peteonrails/voxtype/releases/download/v0.7.5/voxtype-0.7.5-x86_64.AppImage
-chmod +x voxtype-0.7.5-x86_64.AppImage
-
-<span class="comment"># Run directly, or move to ~/.local/bin/ for permanent install</span>
-./voxtype-0.7.5-x86_64.AppImage --help
-mv voxtype-0.7.5-x86_64.AppImage ~/.local/bin/voxtype</code></pre>
-                    </div>
+                    <p class="install-note">Download an AppImage or Linux binary for your architecture and acceleration variant from the <a href="https://github.com/peteonrails/voxtype/releases/tag/v1.4.5">v1.4.5 release assets</a> (including <code>aarch64-cpu</code> for Snapdragon X and ARM64), or use a package above.</p>
+                    <p class="install-note">Local GGUF models run in-process via <code>voxasr</code> by default; no separate GGUF worker is needed unless you opt into <code>VOXTYPE_RUNTIME=legacy</code>.</p>
                     <p class="install-note" style="margin-top: 1rem;"><strong>Next:</strong> <a href="#quick-start">First-run setup</a> below.</p>
                 </div>
 
@@ -1312,6 +1342,8 @@ systemctl --user status voxtype</code></pre>
                     <div class="footer-column">
                         <h4>Legal</h4>
                         <a href="https://github.com/peteonrails/voxtype/blob/main/LICENSE">MIT License</a>
+                        <a href="privacy/">Privacy Policy</a>
+                        <a href="terms/">Terms of Service</a>
                     </div>
                 </div>
             </div>

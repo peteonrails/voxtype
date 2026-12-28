@@ -28,7 +28,9 @@ verification.
 |------|----------------|
 | [CLI Overrides](smoke_tests/cli-overrides.md) | `--model`, `--engine`, `--device`, and other per-invocation flags |
 | [File Output](smoke_tests/file-output.md) | `--file`, append vs overwrite, config-based paths, directory creation |
+| [Dictation History](smoke_tests/history.md) | Private per-day history, every outcome, shared search, recovery/corrections, terminal/app/tray parity and upgrade defaults |
 | [Transcribe Command](smoke_tests/transcribe-command-file-input.md) | `voxtype transcribe <wav>` for offline file transcription |
+| [One-shot Exit Status](smoke_tests/one-shot-exit-status.md) | One-shot commands exit with a code, not a signal (ONNX/CUDA teardown abort, #772) |
 
 ## Recording behaviour
 
@@ -59,6 +61,7 @@ verification.
 | [Remote Transcription](smoke_tests/remote-transcription.md) | OpenAI-compatible HTTP backend |
 | [On-Demand Model Loading](smoke_tests/on-demand-model-loading.md) | Lazy load reduces idle memory; load latency hides behind recording |
 | [Eager Processing](smoke_tests/eager-processing.md) | Eager preload paths warm caches before the first recording |
+| [ElevenLabs Live Cleanup](smoke_tests/elevenlabs-live-cleanup.md) | Manual commit, provider cleanup, partial revision, correction drivers, and failure handling |
 
 ## GPU
 
@@ -93,7 +96,15 @@ verification.
 
 | Test | What it covers |
 |------|----------------|
-| [Meeting Mode](smoke_tests/meeting-mode.md) | Lifecycle, list, show, export, delete, speaker labels, AI summary, error handling, dual audio, diarization backends |
+| [Meeting Mode](smoke_tests/meeting-mode.md) | A 15-minute pass for 1.3.0: the detection prompt on a Meet call, recording into the live view, minimize and move, renaming, moving, editing and deleting lines, notes, Ask, stopping and the summary, past meetings, export, kept audio and playback, the tray offer on a fresh config, and the standalone Quickshell host |
+
+## v1.4.2 release verification
+
+Tests for bug fixes and features introduced in v1.4.2.
+
+| Test | Issues / PRs |
+|------|--------------|
+| [v1.4.2 Release Verification](smoke_tests/v142/release-verification.md) | #635, #825, #668, #655, #1118, #718, #497, #1120, #966, #617, #964, #823, #695, #770, #534, #1081, #847, #1201, #745, #807, #945, #969, #1096 |
 
 ## v0.7.6 release verification
 

@@ -19,11 +19,12 @@
 //     `$XDG_RUNTIME_DIR/voxtype/engine-picker.flag` file. Self-sources
 //     its state from config.toml; doesn't need the daemon state or
 //     audio bridge.
-//   - MeetingControls: meeting status + start/stop/pause/resume,
-//     toggled via the `$XDG_RUNTIME_DIR/voxtype/meeting-controls.flag`
-//     file. Self-sources state from
-//     `$XDG_RUNTIME_DIR/voxtype/meeting_state` and `voxtype meeting
-//     show`; doesn't need the daemon state or audio bridge either.
+//   - MeetingControls: the meeting view (voxtype-meetings/, the same
+//     one the Omarchy plugin shows): live transcript, notes, ask and
+//     summary. Opens when a meeting starts, on `voxtype meeting view`,
+//     and still toggles via the `$XDG_RUNTIME_DIR/voxtype/meeting-controls.flag`
+//     file. Reads meeting.sock itself; doesn't need the daemon state or
+//     audio bridge.
 //
 // State is sourced from the daemon's state file at
 // $XDG_RUNTIME_DIR/voxtype/state. Audio frames are sourced from the
@@ -78,7 +79,11 @@ ShellRoot {
         return null;
     }
 
-    Component.onCompleted: _focusTracker = _createFocusTracker()
+    Component.onCompleted: {
+        // Package upgrades replace QML files in place. Reload only on restart.
+        Quickshell.watchFiles = false;
+        _focusTracker = _createFocusTracker();
+    }
 
     VT.StateReader {
         id: stateReader
@@ -119,30 +124,42 @@ ShellRoot {
         }
     }
 
-    EnginePicker {
-        id: enginePicker
+    // `voxtype osd preview` runs this shell as a second, private instance
+    // fed by a synthetic waveform. It must show only the OSD: the engine
+    // picker and meeting controls watch the live session's flag files, so a
+    // preview instance would open duplicates of them.
+    readonly property bool previewOnly: Quickshell.env("VOXTYPE_OSD_PREVIEW") === "1"
+
+    LazyLoader {
+        id: enginePickerLoader
+        active: !shell.previewOnly
+        EnginePicker {}
     }
 
-    MeetingControls {
-        id: meetingControls
+    LazyLoader {
+        id: meetingControlsLoader
+        active: !shell.previewOnly
+        MeetingControls {}
     }
 
     // Open the keyboard-driven popups on the focused output. Updated only
     // while closed so a popup never jumps monitors under the user, and
     // RestoreNone keeps the last value when the binding pauses.
     Binding {
-        target: enginePicker
+        target: enginePickerLoader.item
         property: "screen"
         value: shell.focusedScreen
-        when: shell.focusedScreen !== null && !enginePicker.open
+        when: enginePickerLoader.item !== null && shell.focusedScreen !== null
+            && !enginePickerLoader.item.open
         restoreMode: Binding.RestoreNone
     }
 
     Binding {
-        target: meetingControls
+        target: meetingControlsLoader.item
         property: "screen"
         value: shell.focusedScreen
-        when: shell.focusedScreen !== null && !meetingControls.open
+        when: meetingControlsLoader.item !== null && shell.focusedScreen !== null
+            && !meetingControlsLoader.item.open
         restoreMode: Binding.RestoreNone
     }
 }

@@ -31,70 +31,82 @@ Item {
     search.selectAll()
   }
 
-  Column {
-    id: column
+  TextField {
+    id: search
     anchors.left: parent.left
     anchors.right: parent.right
     anchors.top: parent.top
-    anchors.bottom: parent.bottom
-    spacing: Style.spacing.lg
+    placeholderText: "Search settings"
+    onTextChanged: root.searchChanged(text)
 
-    TextField {
-      id: search
-      width: parent.width
-      placeholderText: "Search settings"
-      onTextChanged: root.searchChanged(text)
-
-      // The card's key catcher steps aside while this field has focus, so
-      // Escape has to be handled here too.
-      Keys.onEscapePressed: {
-        if (search.text !== "") {
-          search.text = ""
-          return
-        }
-        root.dismissRequested()
+    // The card's key catcher steps aside while this field has focus, so
+    // Escape has to be handled here too.
+    Keys.onEscapePressed: {
+      if (search.text !== "") {
+        search.text = ""
+        return
       }
-
-      // While this field holds the keyboard, j and k are letters. Down (or Tab)
-      // is the way out of it and into the form.
-      Keys.onDownPressed: function(event) {
-        root.traverseRequested()
-        event.accepted = true
-      }
-
-      Keys.onTabPressed: function(event) {
-        root.traverseRequested()
-        event.accepted = true
-      }
+      root.dismissRequested()
     }
+
+    // While this field holds the keyboard, j and k are letters. Down (or Tab)
+    // is the way out of it and into the form.
+    Keys.onDownPressed: function(event) {
+      root.traverseRequested()
+      event.accepted = true
+    }
+
+    Keys.onTabPressed: function(event) {
+      root.traverseRequested()
+      event.accepted = true
+    }
+  }
+
+  Flickable {
+    id: railFlick
+    anchors.left: parent.left
+    anchors.right: parent.right
+    anchors.top: search.bottom
+    anchors.topMargin: Style.spacing.lg
+    anchors.bottom: parent.bottom
+    clip: true
+    contentWidth: width
+    contentHeight: railColumn.implicitHeight
+    boundsBehavior: Flickable.StopAtBounds
 
     Column {
-      width: parent.width
-      spacing: Style.spacing.xxs
-      opacity: root.searching ? 0.45 : 1.0
+      id: railColumn
+      width: railFlick.width
+      spacing: Style.spacing.lg
 
-      Repeater {
-        model: root.sections
+      Column {
+        width: parent.width
+        spacing: Style.spacing.xxs
+        opacity: root.searching ? 0.45 : 1.0
 
-        Button {
-          required property var modelData
-          width: parent.width
-          text: String(modelData)
-          leftAlign: true
-          selected: !root.searching && String(modelData) === root.activeSection
-          onClicked: root.sectionSelected(String(modelData))
+        Repeater {
+          model: root.sections
+
+          Button {
+            required property var modelData
+            width: parent.width
+            text: String(modelData)
+            leftAlign: true
+            selected: !root.searching && String(modelData) === root.activeSection
+            onClicked: root.sectionSelected(String(modelData))
+          }
         }
       }
-    }
 
-    Text {
-      visible: root.searching
-      width: parent.width
-      text: "Showing matches from every section."
-      color: Qt.darker(ShellTheme.Color.foreground, 1.6)
-      font.family: Style.font.family
-      font.pixelSize: Style.font.caption
-      wrapMode: Text.WordWrap
+      Text {
+        visible: root.searching
+        width: parent.width
+        text: "Showing matches from every section."
+        color: Qt.darker(ShellTheme.Color.foreground, 1.6)
+        font.family: Style.font.family
+        font.pixelSize: Style.font.caption
+        wrapMode: Text.WordWrap
+      }
     }
   }
 }

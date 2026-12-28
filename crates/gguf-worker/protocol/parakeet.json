@@ -1,0 +1,17 @@
+{
+  "default": {
+    "gguf_backend": "auto",
+    "threads": null,
+    "max_window_secs": 240.0,
+    "window_overlap_secs": 5.0,
+    "streaming": false
+  },
+  "sample": {
+    "model": "/models/parakeet.gguf",
+    "gguf_backend": "cpu",
+    "threads": 4,
+    "max_window_secs": 120.0,
+    "window_overlap_secs": 3.0,
+    "streaming": false
+  }
+}

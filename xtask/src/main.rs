@@ -18,6 +18,12 @@ use std::process::{Command, ExitCode, Stdio};
 mod cli;
 mod man;
 
+// The CLI help lists the engines from this enum, as `crate::TranscriptionEngine`.
+#[path = "../../src/config/engines/variants.rs"]
+#[allow(dead_code)]
+mod variants;
+use variants::TranscriptionEngine;
+
 fn main() -> ExitCode {
     let args: Vec<String> = env::args().skip(1).collect();
 

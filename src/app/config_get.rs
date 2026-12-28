@@ -33,6 +33,11 @@ pub(crate) fn run_config_get(
         return run_get_all(config, json);
     };
 
+    // `profiles` and `profiles.<name>[.<field>]`: names come from the file.
+    if key == "profiles" || key.starts_with("profiles.") {
+        return run_profile_get(config, &key, json);
+    }
+
     let Some(found) = schema::find_key(&key) else {
         eprintln!(
             "error: unknown config key '{}'.\n  \
@@ -104,6 +109,46 @@ fn run_get_all(config: &Config, json: bool) -> anyhow::Result<()> {
         for (from, to) in entries {
             println!("  {} -> {}", from, to);
         }
+    }
+    Ok(())
+}
+
+/// `config get profiles`, `profiles.<name>` and `profiles.<name>.<field>`:
+/// the profile tables as config.toml holds them. Every profile prints as
+/// JSON whatever `--json` says, since it is a table, not a scalar.
+fn run_profile_get(config: &Config, key: &str, json: bool) -> anyhow::Result<()> {
+    let all = serde_json::to_value(&config.profiles)?;
+    if key == "profiles" {
+        println!("{}", serde_json::to_string_pretty(&all)?);
+        return Ok(());
+    }
+    let profile = match schema::find_profile_key(key) {
+        Ok(Some(profile)) => profile,
+        Ok(None) => unreachable!("a profiles. key"),
+        Err(why) => {
+            eprintln!("error: {why}");
+            std::process::exit(2);
+        }
+    };
+    let table = all
+        .get(&profile.name)
+        .cloned()
+        .unwrap_or(serde_json::Value::Null);
+    let value = match profile.field {
+        Some(spec) => table
+            .get(spec.field)
+            .cloned()
+            .unwrap_or(serde_json::Value::Null),
+        None => {
+            println!("{}", serde_json::to_string_pretty(&table)?);
+            return Ok(());
+        }
+    };
+    if json {
+        let doc = serde_json::json!({ "key": profile.dotted_key(), "value": value });
+        println!("{}", serde_json::to_string_pretty(&doc)?);
+    } else {
+        println!("{}", plain(&value));
     }
     Ok(())
 }

@@ -20,15 +20,24 @@ use std::path::PathBuf;
 mod cli;
 use cli::Cli;
 
+// The CLI help lists the engines from this enum, as `crate::TranscriptionEngine`.
+#[path = "src/config/engines/variants.rs"]
+#[allow(dead_code)]
+mod variants;
+use variants::TranscriptionEngine;
+
 // Shared with `cargo xtask man`, which packaging uses to render the same
 // pages without compiling voxtype.
 #[path = "xtask/src/man.rs"]
 mod man;
 
 fn main() -> Result<(), Error> {
-    // Before the man-page early return: the version must be stamped for
-    // every build, not just release builds.
+    // Before the man-page early return: the version and the CUDA major must
+    // be stamped for every build, not just release builds. parakeet.rs reads
+    // VOXTYPE_BUILD_CUDA_MAJOR with env!, so a dev or clippy build with a
+    // *-cuda feature fails to compile without it.
     expose_build_version();
+    expose_cuda_build_major();
 
     // Only generate man pages for release builds or when explicitly requested
     let profile = env::var("PROFILE").unwrap_or_default();
@@ -44,6 +53,7 @@ fn main() -> Result<(), Error> {
 
     // Tell cargo to rerun if CLI definitions change
     println!("cargo:rerun-if-changed=src/cli");
+    println!("cargo:rerun-if-changed=src/config/engines/variants.rs");
     println!("cargo:rerun-if-changed=xtask/src/man.rs");
 
     // Print location of generated man pages
@@ -51,8 +61,6 @@ fn main() -> Result<(), Error> {
         "cargo:warning=Man pages generated in: {}",
         man_dir.display()
     );
-
-    expose_cuda_build_major();
 
     Ok(())
 }

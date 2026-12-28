@@ -53,16 +53,9 @@ impl X11ClipboardTool {
     }
 }
 
-/// Probe `which $cmd` to see if a binary is on PATH.
+/// Whether `cmd` is on PATH.
 async fn binary_on_path(cmd: &str) -> bool {
-    Command::new("which")
-        .arg(cmd)
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .await
-        .map(|s| s.success())
-        .unwrap_or(false)
+    super::on_path(cmd)
 }
 
 /// Find an installed X11 clipboard tool, preferring xclip.

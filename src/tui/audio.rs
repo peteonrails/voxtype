@@ -3,32 +3,35 @@
 use crossterm::event::{KeyCode, KeyEvent};
 use ratatui::{
     layout::Rect,
-    style::{Color, Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, Borders, Paragraph, Wrap},
     Frame,
 };
-use std::io::Read;
-use std::process::Stdio;
 use std::sync::mpsc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use super::app::{Action, App};
 use super::common::{
     self, FeedbackLevel as CommonFeedback, FormRowSpec, TextInput, TextInputResult,
 };
-use super::config_editor::{ConfigEditor, EditorError};
-use crate::audio::devices::enumerate_input_devices;
+use super::config_editor::{round_to_hundredths, ConfigEditor, EditorError};
+use super::theme;
+use crate::audio::devices::{list_input_device_names, probe_input_devices};
 use crate::config::AudioConfig;
 
 #[derive(Debug)]
 pub struct AudioState {
     pub device: String,
     pub max_duration_secs: u32,
+    pub keep_failed_recordings: bool,
+    pub stop_tail_ms: u32,
     pub pause_media: bool,
     pub duck_media: bool,
     pub duck_media_volume_percent: u8,
     pub duck_media_fade_ms: u32,
+    pub wait_for_device: bool,
+    pub dead_input_enabled: bool,
+    pub dead_input_window_ms: u32,
+    pub dead_input_threshold_dbfs: f32,
     pub feedback_enabled: bool,
     pub feedback_theme: String,
     pub feedback_volume: f32,
@@ -75,10 +78,16 @@ pub enum FeedbackLevel {
 pub enum Field {
     Device,
     MaxDuration,
+    KeepFailedRecordings,
+    StopTail,
     PauseMedia,
     DuckMedia,
     DuckMediaVolume,
     DuckMediaFade,
+    WaitForDevice,
+    DeadInputEnabled,
+    DeadInputWindow,
+    DeadInputThreshold,
     FeedbackEnabled,
     FeedbackTheme,
     FeedbackVolume,
@@ -88,10 +97,16 @@ impl Field {
     const ALL: &'static [Field] = &[
         Field::Device,
         Field::MaxDuration,
+        Field::KeepFailedRecordings,
+        Field::StopTail,
         Field::PauseMedia,
         Field::DuckMedia,
         Field::DuckMediaVolume,
         Field::DuckMediaFade,
+        Field::WaitForDevice,
+        Field::DeadInputEnabled,
+        Field::DeadInputWindow,
+        Field::DeadInputThreshold,
         Field::FeedbackEnabled,
         Field::FeedbackTheme,
         Field::FeedbackVolume,
@@ -103,12 +118,20 @@ const THEME_CHOICES: &[&str] = &["default", "subtle", "mechanical"];
 const DURATION_STEP: u32 = 30;
 const DURATION_MIN: u32 = 30;
 const DURATION_MAX: u32 = 1800;
+const STOP_TAIL_STEP: i32 = 100;
+const STOP_TAIL_MAX: u32 = 2000;
 const VOLUME_STEP: f32 = 0.1;
 const DUCK_VOLUME_STEP: i32 = 5;
 /// Step for the duck-fade cycler. A multiple of the 20 ms ramp interval in
 /// `audio::media`, so every stop lands on a value that produces whole steps.
 const DUCK_FADE_STEP: i32 = 50;
 const DUCK_FADE_MAX: u32 = 2000;
+const DEAD_INPUT_WINDOW_STEP: i32 = 100;
+const DEAD_INPUT_WINDOW_MIN: u32 = 300;
+const DEAD_INPUT_WINDOW_MAX: u32 = 30_000;
+const DEAD_INPUT_THRESHOLD_STEP: f32 = 5.0;
+const DEAD_INPUT_THRESHOLD_MIN: f32 = -120.0;
+const DEAD_INPUT_THRESHOLD_MAX: f32 = 0.0;
 
 impl AudioState {
     pub fn load() -> Result<Self, EditorError> {
@@ -121,6 +144,13 @@ impl AudioState {
                 .get_int("audio", "max_duration_secs")
                 .map(|n| n.clamp(0, u32::MAX as i64) as u32)
                 .unwrap_or(120),
+            keep_failed_recordings: ed
+                .get_bool("audio", "keep_failed_recordings")
+                .unwrap_or(true),
+            stop_tail_ms: ed
+                .get_int("audio", "stop_tail_ms")
+                .map(|n| n.clamp(0, STOP_TAIL_MAX as i64) as u32)
+                .unwrap_or_else(|| AudioConfig::default().stop_tail_ms),
             pause_media: ed.get_bool("audio", "pause_media").unwrap_or(false),
             duck_media: ed.get_bool("audio", "duck_media").unwrap_or(false),
             duck_media_volume_percent: ed
@@ -131,6 +161,23 @@ impl AudioState {
                 .get_int("audio", "duck_media_fade_ms")
                 .map(|n| n.clamp(0, DUCK_FADE_MAX as i64) as u32)
                 .unwrap_or_else(|| AudioConfig::default().duck_media_fade_ms),
+            wait_for_device: ed
+                .get_bool("audio", "wait_for_device")
+                .unwrap_or_else(|| AudioConfig::default().wait_for_device),
+            dead_input_enabled: ed
+                .get_bool("audio.dead_input", "enabled")
+                .unwrap_or_else(|| AudioConfig::default().dead_input.enabled),
+            dead_input_window_ms: ed
+                .get_int("audio.dead_input", "window_ms")
+                .map(|n| n.clamp(DEAD_INPUT_WINDOW_MIN as i64, DEAD_INPUT_WINDOW_MAX as i64) as u32)
+                .unwrap_or_else(|| AudioConfig::default().dead_input.window_ms),
+            dead_input_threshold_dbfs: ed
+                .get_f32_or(
+                    "audio.dead_input",
+                    "threshold_dbfs",
+                    AudioConfig::default().dead_input.threshold_dbfs,
+                )
+                .clamp(DEAD_INPUT_THRESHOLD_MIN, DEAD_INPUT_THRESHOLD_MAX),
             feedback_enabled: ed.get_bool("audio.feedback", "enabled").unwrap_or(false),
             feedback_theme: ed
                 .get_string("audio.feedback", "theme")
@@ -206,13 +253,19 @@ impl AudioState {
             Err(e) => {
                 self.feedback = Some(Feedback {
                     level: FeedbackLevel::Err,
-                    message: format!("load: {}", e),
+                    message: format!("Couldn't read the config: {}", e),
                 });
                 return Action::None;
             }
         };
         ed.set_string("audio", "device", &self.device);
         ed.set_int("audio", "max_duration_secs", self.max_duration_secs as i64);
+        ed.set_bool(
+            "audio",
+            "keep_failed_recordings",
+            self.keep_failed_recordings,
+        );
+        ed.set_int("audio", "stop_tail_ms", self.stop_tail_ms as i64);
         ed.set_bool("audio", "pause_media", self.pause_media);
         ed.set_bool("audio", "duck_media", self.duck_media);
         ed.set_int(
@@ -224,6 +277,18 @@ impl AudioState {
             "audio",
             "duck_media_fade_ms",
             self.duck_media_fade_ms as i64,
+        );
+        ed.set_bool("audio", "wait_for_device", self.wait_for_device);
+        ed.set_bool("audio.dead_input", "enabled", self.dead_input_enabled);
+        ed.set_int(
+            "audio.dead_input",
+            "window_ms",
+            self.dead_input_window_ms as i64,
+        );
+        ed.set_f32(
+            "audio.dead_input",
+            "threshold_dbfs",
+            self.dead_input_threshold_dbfs,
         );
         ed.set_bool("audio.feedback", "enabled", self.feedback_enabled);
         ed.set_string("audio.feedback", "theme", &self.feedback_theme);
@@ -240,7 +305,7 @@ impl AudioState {
             Err(e) => {
                 self.feedback = Some(Feedback {
                     level: FeedbackLevel::Err,
-                    message: format!("save: {}", e),
+                    message: format!("Not saved: {}", e),
                 });
             }
         }
@@ -263,13 +328,13 @@ impl AudioState {
                 self.scan_rx = scan_rx;
                 self.feedback = Some(Feedback {
                     level: FeedbackLevel::Ok,
-                    message: "Reverted unsaved changes".to_string(),
+                    message: "Put back the saved settings".to_string(),
                 });
             }
             Err(e) => {
                 self.feedback = Some(Feedback {
                     level: FeedbackLevel::Err,
-                    message: format!("reload: {}", e),
+                    message: format!("Couldn't read the config: {}", e),
                 });
             }
         }
@@ -304,6 +369,13 @@ impl AudioState {
                 self.max_duration_secs =
                     next.clamp(DURATION_MIN as i32, DURATION_MAX as i32) as u32;
             }
+            Field::KeepFailedRecordings => {
+                self.keep_failed_recordings = !self.keep_failed_recordings;
+            }
+            Field::StopTail => {
+                let next = self.stop_tail_ms as i32 + delta * STOP_TAIL_STEP;
+                self.stop_tail_ms = next.clamp(0, STOP_TAIL_MAX as i32) as u32;
+            }
             Field::PauseMedia => {
                 self.pause_media = !self.pause_media;
             }
@@ -317,6 +389,23 @@ impl AudioState {
             Field::DuckMediaFade => {
                 let next = self.duck_media_fade_ms as i32 + delta * DUCK_FADE_STEP;
                 self.duck_media_fade_ms = next.clamp(0, DUCK_FADE_MAX as i32) as u32;
+            }
+            Field::WaitForDevice => {
+                self.wait_for_device = !self.wait_for_device;
+            }
+            Field::DeadInputEnabled => {
+                self.dead_input_enabled = !self.dead_input_enabled;
+            }
+            Field::DeadInputWindow => {
+                let next = self.dead_input_window_ms as i32 + delta * DEAD_INPUT_WINDOW_STEP;
+                self.dead_input_window_ms =
+                    next.clamp(DEAD_INPUT_WINDOW_MIN as i32, DEAD_INPUT_WINDOW_MAX as i32) as u32;
+            }
+            Field::DeadInputThreshold => {
+                let next =
+                    self.dead_input_threshold_dbfs + delta as f32 * DEAD_INPUT_THRESHOLD_STEP;
+                self.dead_input_threshold_dbfs =
+                    next.clamp(DEAD_INPUT_THRESHOLD_MIN, DEAD_INPUT_THRESHOLD_MAX);
             }
             Field::FeedbackEnabled => {
                 self.feedback_enabled = !self.feedback_enabled;
@@ -332,7 +421,7 @@ impl AudioState {
             }
             Field::FeedbackVolume => {
                 let next = self.feedback_volume + delta as f32 * VOLUME_STEP;
-                self.feedback_volume = next.clamp(0.0, 1.0);
+                self.feedback_volume = round_to_hundredths(next).clamp(0.0, 1.0);
             }
         }
         self.dirty_since_load = true;
@@ -356,157 +445,167 @@ fn initial_device_choices(ed: &ConfigEditor) -> Vec<String> {
 /// Kick off the device probe on a background thread. The probe runs in a
 /// short-lived `voxtype configure --probe-audio-devices` subprocess because
 /// ALSA device probing can misbehave in ways a thread can't contain: dsnoop
-/// opens have been observed to block forever in an ioctl, and libasound can
-/// die on SIGFPE while probing hw params (both seen on PipeWire systems).
-/// In-process, either takes the whole TUI down; in a child, the thread kills
-/// it after a timeout and the TUI just shows "scan failed".
+/// opens have been observed to block forever in an ioctl, a sound server
+/// that never answers blocks in epoll, and libasound can die on SIGFPE while
+/// probing hw params (all seen on PipeWire systems). In-process, either takes
+/// the whole TUI down; in a child, it is killed after a timeout and the TUI
+/// just shows "scan failed".
 fn start_device_scan() -> Option<mpsc::Receiver<Option<Vec<String>>>> {
     let exe = std::env::current_exe().ok()?;
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
-        let _ = tx.send(probe_input_devices_via_subprocess(&exe));
+        let _ = tx.send(probe_input_devices(&exe, PROBE_TIMEOUT).ok());
     });
     Some(rx)
 }
 
 const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
 
-fn probe_input_devices_via_subprocess(exe: &std::path::Path) -> Option<Vec<String>> {
-    let mut child = std::process::Command::new(exe)
-        .args(["configure", "--probe-audio-devices"])
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .ok()?;
-
-    let deadline = Instant::now() + PROBE_TIMEOUT;
-    let success = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break status.success(),
-            Ok(None) => {
-                if Instant::now() >= deadline {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return None;
-                }
-                std::thread::sleep(Duration::from_millis(100));
-            }
-            Err(_) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return None;
-            }
-        }
-    };
-    if !success {
-        return None;
-    }
-
-    // The child has exited, so this read is bounded; the device list is far
-    // smaller than the pipe buffer, so the child never blocked writing it.
-    let mut out = String::new();
-    child.stdout.take()?.read_to_string(&mut out).ok()?;
-    Some(
-        out.lines()
-            .map(str::trim)
-            .filter(|l| !l.is_empty())
-            .map(String::from)
-            .collect(),
-    )
-}
-
 /// Entry point for the hidden `--probe-audio-devices` flag: print one input
 /// device name per line. Runs in the subprocess spawned by
-/// [`start_device_scan`].
+/// [`start_device_scan`] and `voxtype info devices`.
 pub fn print_input_devices() {
-    // Watchdog: probing can hang forever in an ALSA ioctl. The parent kills
-    // us after PROBE_TIMEOUT, but not if it already exited (user quit the
-    // TUI early) — self-terminate so a hung probe can't linger as an orphan.
+    use std::io::Write;
+    // Watchdog: probing can hang forever in ALSA. The parent kills us at its
+    // deadline, but not if it already exited (user quit the TUI early), so
+    // end ourselves. _exit: a normal exit would run libasound's cleanup,
+    // which waits on the very lock the hung call holds.
     std::thread::spawn(|| {
         std::thread::sleep(PROBE_TIMEOUT + Duration::from_secs(5));
-        std::process::exit(2);
+        unsafe { libc::_exit(2) };
     });
-    for name in enumerate_input_devices() {
-        println!("{}", name);
+    let mut out = std::io::stdout().lock();
+    for name in list_input_device_names() {
+        let _ = writeln!(out, "{}", name);
+    }
+    let _ = out.flush();
+}
+
+/// `300` seconds reads as `5 min`.
+fn duration_name(secs: u32) -> String {
+    if secs >= 60 && secs.is_multiple_of(60) {
+        format!("{} min", secs / 60)
+    } else {
+        format!("{} s", secs)
     }
 }
 
-pub fn render(f: &mut Frame, area: Rect, app: &App) {
-    let state = match &app.audio {
-        Some(s) => s,
-        None => {
-            let block = Block::default().borders(Borders::ALL).title("Audio");
-            let inner = block.inner(area);
-            f.render_widget(block, area);
-            f.render_widget(
-                Paragraph::new("Failed to load config; check ~/.config/voxtype/config.toml.")
-                    .wrap(Wrap { trim: true }),
-                inner,
-            );
-            return;
-        }
-    };
+/// `default` reads as `Default`; a custom theme folder stays as written.
+fn theme_name(theme: &str) -> String {
+    match theme {
+        "default" => "Default".to_string(),
+        "subtle" => "Subtle".to_string(),
+        "mechanical" => "Mechanical".to_string(),
+        other => other.to_string(),
+    }
+}
 
-    let rows = vec![
-        FormRowSpec::new(
+/// The page's rows, from its in-memory settings.
+pub fn rows(state: &AudioState) -> Vec<FormRowSpec> {
+    let themes: Vec<String> = THEME_CHOICES.iter().map(|t| theme_name(t)).collect();
+    vec![
+        FormRowSpec::setting(
             state.field == Field::Device,
-            "Input device",
+            "audio.device",
             match state.editing.as_ref() {
                 Some(e) if e.field == Field::Device => e.input.caret_string(),
+                _ if state.device == "default" => "System default".to_string(),
                 _ => state.device.clone(),
             },
         ),
-        FormRowSpec::new(
+        FormRowSpec::setting(
             state.field == Field::MaxDuration,
-            "Max recording (seconds)",
-            state.max_duration_secs.to_string(),
+            "audio.max_duration_secs",
+            duration_name(state.max_duration_secs),
         ),
-        FormRowSpec::new(
+        FormRowSpec::setting(
+            state.field == Field::KeepFailedRecordings,
+            "audio.keep_failed_recordings",
+            yesno(state.keep_failed_recordings),
+        ),
+        FormRowSpec::setting(
+            state.field == Field::StopTail,
+            "audio.stop_tail_ms",
+            if state.stop_tail_ms == 0 {
+                "off".to_string()
+            } else {
+                format!("up to {} ms", state.stop_tail_ms)
+            },
+        ),
+        FormRowSpec::setting(
             state.field == Field::PauseMedia,
-            "Pause MPRIS media on record",
+            "audio.pause_media",
             yesno(state.pause_media),
         ),
-        FormRowSpec::new(
+        FormRowSpec::setting(
             state.field == Field::DuckMedia,
-            "Duck media volume on record",
+            "audio.duck_media",
             yesno(state.duck_media),
         ),
-        FormRowSpec::new(
+        FormRowSpec::setting(
             state.field == Field::DuckMediaVolume,
-            "Ducked media volume",
+            "audio.duck_media_volume_percent",
             format!("{}%", state.duck_media_volume_percent),
         )
         .dimmed(!state.duck_media),
-        FormRowSpec::new(
+        FormRowSpec::setting(
             state.field == Field::DuckMediaFade,
-            "Duck fade",
+            "audio.duck_media_fade_ms",
             if state.duck_media_fade_ms == 0 {
-                "instant".to_string()
+                "Instant".to_string()
             } else {
                 format!("{} ms", state.duck_media_fade_ms)
             },
         )
         .dimmed(!state.duck_media),
-        FormRowSpec::new(
-            state.field == Field::FeedbackEnabled,
-            "Audio feedback sounds",
-            if state.feedback_enabled { "on" } else { "off" },
+        FormRowSpec::setting(
+            state.field == Field::WaitForDevice,
+            "audio.wait_for_device",
+            yesno(state.wait_for_device),
         ),
-        FormRowSpec::new(
-            state.field == Field::FeedbackTheme,
-            "Sound theme",
-            &state.feedback_theme,
+        FormRowSpec::setting(
+            state.field == Field::DeadInputEnabled,
+            "audio.dead_input.enabled",
+            yesno(state.dead_input_enabled),
+        ),
+        FormRowSpec::setting(
+            state.field == Field::DeadInputWindow,
+            "audio.dead_input.window_ms",
+            format!("{} ms", state.dead_input_window_ms),
         )
+        .dimmed(!state.dead_input_enabled),
+        FormRowSpec::setting(
+            state.field == Field::DeadInputThreshold,
+            "audio.dead_input.threshold_dbfs",
+            format!("{:.0} dBFS", state.dead_input_threshold_dbfs),
+        )
+        .dimmed(!state.dead_input_enabled),
+        FormRowSpec::setting(
+            state.field == Field::FeedbackEnabled,
+            "audio.feedback.enabled",
+            yesno(state.feedback_enabled),
+        ),
+        FormRowSpec::setting(
+            state.field == Field::FeedbackTheme,
+            "audio.feedback.theme",
+            theme_name(&state.feedback_theme),
+        )
+        .choices(&themes)
         .dimmed(!state.feedback_enabled),
-        FormRowSpec::new(
+        FormRowSpec::setting(
             state.field == Field::FeedbackVolume,
-            "Volume",
+            "audio.feedback.volume",
             format!("{:.0}%", state.feedback_volume * 100.0),
         )
         .dimmed(!state.feedback_enabled),
-    ];
+    ]
+}
 
+pub fn render(f: &mut Frame, area: Rect, app: &App) {
+    let Some(state) = &app.audio else {
+        common::render_load_error(f, area, app);
+        return;
+    };
     let feedback_pair = state.feedback.as_ref().map(|fb| {
         (
             match fb.level {
@@ -516,204 +615,131 @@ pub fn render(f: &mut Frame, area: Rect, app: &App) {
             fb.message.as_str(),
         )
     });
-
     common::render_form_with_guidance(
         f,
         area,
-        "Audio",
-        state.dirty_since_load,
+        app,
         feedback_pair,
-        &rows,
+        &rows(state),
         guidance_for_field(state),
     );
 }
 
 fn yesno(b: bool) -> &'static str {
     if b {
-        "yes"
+        "On"
     } else {
-        "no"
+        "Off"
     }
 }
 
-fn heading<'a>(text: &'a str) -> Line<'a> {
-    Line::from(Span::styled(
-        text,
-        Style::default()
-            .fg(Color::Cyan)
-            .add_modifier(Modifier::BOLD),
-    ))
-}
-
 fn guidance_for_field(state: &AudioState) -> Vec<Line<'_>> {
+    let text = |s: &'static str| Line::from(s);
+    let dim = |s: &'static str| Line::from(Span::styled(s, theme::muted()));
     match state.field {
         Field::Device => {
             let count = state.device_choices.len().saturating_sub(1);
-            let scan_line = match state.scan_status {
-                ScanStatus::Scanning => Line::from(Span::styled(
-                    "Scanning audio devices…",
-                    Style::default().fg(Color::Gray),
-                )),
+            let scan = match state.scan_status {
+                ScanStatus::Scanning => dim("Looking for microphones…"),
                 ScanStatus::Failed => Line::from(Span::styled(
-                    "Device scan failed or timed out — type a device name \
-                     manually (Enter to edit).",
-                    Style::default().fg(Color::Yellow),
+                    "Couldn't list microphones. Enter types a device name.",
+                    theme::warn(),
                 )),
-                ScanStatus::Done => Line::from(format!(
-                    "Detected {} device{} via cpal.",
-                    count,
-                    if count == 1 { "" } else { "s" }
+                ScanStatus::Done => Line::from(Span::styled(
+                    format!(
+                        "{} microphone{} found. ←→ goes through them; Enter types a name.",
+                        count,
+                        if count == 1 { "" } else { "s" }
+                    ),
+                    theme::muted(),
                 )),
             };
             vec![
-                heading("Input device"),
-                Line::from(""),
-                scan_line,
-                Line::from(""),
-                Line::from(
-                    "\"default\" follows whatever PipeWire/PulseAudio is set \
-                     to as the system default source. If you swap headsets or \
-                     plug in a USB mic, default will follow.",
+                text(
+                    "System default follows whatever your desktop uses, so it moves \
+                     with a headset you plug in. Pick one to stay on that microphone.",
                 ),
-                Line::from(""),
-                Line::from(
-                    "Pick a specific device if you want voxtype to ignore the \
-                     system default and stay locked to one mic — useful when \
-                     you stream and don't want voxtype to grab your stream mic.",
-                ),
+                scan,
             ]
         }
-        Field::MaxDuration => vec![
-            heading("Max recording duration"),
-            Line::from(""),
-            Line::from(
-                "Safety cap. If you accidentally lock the PTT key down (or \
-                 use toggle mode and forget), voxtype stops at this many \
-                 seconds and transcribes what it has.",
+        Field::MaxDuration => vec![text(
+            "A recording left running stops here and is transcribed. A few \
+             minutes suits dictation; raise it for long notes.",
+        )],
+        Field::KeepFailedRecordings => vec![
+            text(
+                "When transcription fails, voxtype keeps the audio so you can \
+                 retry it with voxtype transcribe <file>.",
             ),
-            Line::from(""),
-            Line::from(
-                "120-300 seconds is normal for dictation. Bump to 600+ for \
-                 meeting-mode-style long recordings.",
-            ),
-        ],
-        Field::PauseMedia => vec![
-            heading("Pause MPRIS media on record"),
-            Line::from(""),
-            Line::from(
-                "Pauses Spotify, MPV, browsers, and other MPRIS players \
-                 before recording begins, then resumes them as soon as \
-                 microphone capture stops.",
-            ),
-            Line::from(""),
-            Line::from(Span::styled(
-                "Uses MPRIS over the session D-Bus.",
-                Style::default().fg(Color::Gray),
-            )),
-            Line::from(""),
-            Line::from(
-                "Useful if music in the background ever bleeds into your \
-                 mic, or if you'd rather hear yourself dictate without \
-                 lyrics in the way.",
+            dim(
+                "The 20 most recent stay in ~/.local/state/voxtype/failed-audio/, \
+                 readable only by you. Off writes no audio to disk.",
             ),
         ],
-        Field::DuckMedia => vec![
-            heading("Duck media volume on record"),
-            Line::from(""),
-            Line::from(
-                "Lowers active PulseAudio/PipeWire sink-input volume while \
-                 you record, then restores the original volume as soon as \
-                 recording stops.",
+        Field::StopTail => vec![
+            text(
+                "If you let go of the hotkey a moment before your last word \
+                 ends, voxtype keeps recording until the mic goes quiet, for \
+                 at most this long, so the word isn't cut off.",
             ),
-            Line::from(""),
-            Line::from(
-                "Use this instead of pause media when you want playback to \
-                 continue quietly during push-to-talk.",
-            ),
+            dim("When you'd already stopped speaking, recording stops at \
+                 once, so a clean release costs nothing. 600 ms covers most \
+                 trailing words."),
         ],
-        Field::DuckMediaVolume => vec![
-            heading("Ducked media volume"),
-            Line::from(""),
-            Line::from(
-                "Relative volume for active media streams while recording. \
-                 50% keeps each stream at half its current level; original \
-                 per-channel volumes are restored when the mic closes.",
+        Field::PauseMedia => vec![text(
+            "Pauses music and video players while you record and resumes them \
+             after.",
+        )],
+        Field::DuckMedia => vec![text(
+            "Turns playing media down while you record instead of pausing it, \
+             and back up after.",
+        )],
+        Field::DuckMediaVolume => vec![text(
+            "How loud media plays while you record, relative to its volume now.",
+        )],
+        Field::DuckMediaFade => vec![text(
+            "How long the volume takes to go down and come back. It never \
+             delays the microphone.",
+        )],
+        Field::WaitForDevice => vec![
+            text(
+                "Holds the start sound, notification and OSD until the \
+                 microphone delivers real audio. A microphone waking from \
+                 idle suspend gives about half a second of silence, and \
+                 words spoken into it are lost.",
             ),
-            Line::from(""),
-            Line::from(Span::styled(
-                "0% is silence; 34% is the default; values above 100% amplify.",
-                Style::default().fg(Color::Gray),
-            )),
+            dim("Gives up after 1.5 s. Turn it off if your source emits \
+                 exact silence when the room is quiet and the cue feels late."),
         ],
-        Field::DuckMediaFade => vec![
-            heading("Duck fade"),
-            Line::from(""),
-            Line::from(
-                "How long media takes to slide down when recording starts, \
-                 and back up when it stops. The same duration is used in both \
-                 directions, so music eases out of the way instead of jumping.",
+        Field::DeadInputEnabled => vec![
+            text(
+                "Stops a recording whose microphone sends no sound at all, plays \
+                 the error sound and names the input in a notification.",
             ),
-            Line::from(""),
-            Line::from(Span::styled(
-                "0 restores the old instant behaviour. The fade runs alongside \
-                 capture, so it never delays the microphone.",
-                Style::default().fg(Color::Gray),
-            )),
+            dim("Turn it off only if you must record from a mic that starts silent."),
         ],
-        Field::FeedbackEnabled => vec![
-            heading("Audio feedback sounds"),
-            Line::from(""),
-            Line::from(
-                "Plays short cue sounds when recording starts, stops, and \
-                 (optionally) when transcription completes. Helpful when the \
-                 visual indicator isn't where you're looking.",
+        Field::DeadInputWindow => vec![
+            text(
+                "How long the input may send only exact zeros before voxtype \
+                 stops. Any sound, however quiet, means the microphone works.",
             ),
-            Line::from(""),
-            Line::from(Span::styled(
-                "Sound theme and volume are only used when this is on.",
-                Style::default().fg(Color::Gray),
-            )),
+            dim("5000 ms suits most setups; 300 ms is the shortest."),
         ],
+        Field::DeadInputThreshold => vec![text(
+            "Sound at or above this level ends the check early as live. It can't \
+             stop a recording; only exact silence does.",
+        )],
+        Field::FeedbackEnabled => vec![text(
+            "Short sounds when recording starts and stops, for when you aren't \
+             looking at the screen.",
+        )],
         Field::FeedbackTheme => vec![
-            heading("Sound theme"),
-            Line::from(""),
-            Line::from(Span::styled(
-                "default: ",
-                Style::default().add_modifier(Modifier::BOLD),
-            )),
-            Line::from("Soft chime up / down. Most users keep this."),
-            Line::from(""),
-            Line::from(Span::styled(
-                "subtle: ",
-                Style::default().add_modifier(Modifier::BOLD),
-            )),
-            Line::from("Quieter taps. Good in shared rooms."),
-            Line::from(""),
-            Line::from(Span::styled(
-                "mechanical: ",
-                Style::default().add_modifier(Modifier::BOLD),
-            )),
-            Line::from("Sharp tactile clicks."),
-            Line::from(""),
-            Line::from(Span::styled(
-                "Custom themes can point at a directory of .wav files; \
-                 edit [audio.feedback] theme directly to use one.",
-                Style::default().fg(Color::Gray),
-            )),
+            text("Default is a soft chime, Subtle quiet taps, Mechanical sharp clicks."),
+            dim("A folder of .wav files also works; set it in the config file."),
         ],
-        Field::FeedbackVolume => vec![
-            heading("Feedback volume"),
-            Line::from(""),
-            Line::from(
-                "Volume of the feedback cues, 0-100%. Independent of system \
-                 volume — voxtype attenuates the sample at playback time.",
-            ),
-            Line::from(""),
-            Line::from(
-                "Tuning tip: pick the lowest volume you can still hear over \
-                 your typing. The cue is a confirmation, not an alert.",
-            ),
-        ],
+        Field::FeedbackVolume => vec![text(
+            "The lowest you can still hear over your typing is usually right.",
+        )],
     }
 }
 
@@ -808,10 +834,16 @@ mod tests {
             .map(|f| match f {
                 Field::Device => "audio.device",
                 Field::MaxDuration => "audio.max_duration_secs",
+                Field::KeepFailedRecordings => "audio.keep_failed_recordings",
+                Field::StopTail => "audio.stop_tail_ms",
                 Field::PauseMedia => "audio.pause_media",
                 Field::DuckMedia => "audio.duck_media",
                 Field::DuckMediaVolume => "audio.duck_media_volume_percent",
                 Field::DuckMediaFade => "audio.duck_media_fade_ms",
+                Field::WaitForDevice => "audio.wait_for_device",
+                Field::DeadInputEnabled => "audio.dead_input.enabled",
+                Field::DeadInputWindow => "audio.dead_input.window_ms",
+                Field::DeadInputThreshold => "audio.dead_input.threshold_dbfs",
                 Field::FeedbackEnabled => "audio.feedback.enabled",
                 Field::FeedbackTheme => "audio.feedback.theme",
                 Field::FeedbackVolume => "audio.feedback.volume",

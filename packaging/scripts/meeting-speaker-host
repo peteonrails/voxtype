@@ -1,0 +1,9 @@
+#!/bin/sh
+# Native messaging host for the voxtype meeting speaker browser extension.
+# Chromium starts the program a host manifest names and cannot add
+# arguments of its own, so this adds them. Packages install it at
+# <prefix>/lib/voxtype/meeting-speaker-host, and voxtype is then
+# <prefix>/bin/voxtype; anywhere else, the voxtype on PATH runs.
+voxtype="${0%/*}/../../bin/voxtype"
+[ -x "$voxtype" ] || voxtype=voxtype
+exec "$voxtype" meeting speaker-host "$@"

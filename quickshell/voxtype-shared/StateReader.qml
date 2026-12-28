@@ -46,6 +46,12 @@ QtObject {
     /// `$XDG_RUNTIME_DIR/voxtype/state` with a `/run/user/$UID`
     /// fallback for environments that don't export XDG_RUNTIME_DIR.
     property string statePath: {
+        // `voxtype osd preview` points this at a private file so a sample
+        // never reads or depends on the daemon's real state.
+        const override = Quickshell.env("VOXTYPE_OSD_STATE_FILE");
+        if (override && override.length > 0) {
+            return override;
+        }
         const xdg = Quickshell.env("XDG_RUNTIME_DIR");
         if (xdg && xdg.length > 0) {
             return xdg + "/voxtype/state";
@@ -162,5 +168,20 @@ QtObject {
         onLoaded: root.outcome = root._parse(this)
         onLoadFailed: root.outcome = null
         onFileChanged: reload()
+    }
+
+    // Slow polling safety net so the OSD keeps following daemon state even
+    // when fs.inotify.max_user_watches is exhausted and FileView's inotify
+    // watch silently fails (#1139).
+    property Timer _pollFallback: Timer {
+        interval: 500
+        running: true
+        repeat: true
+        onTriggered: {
+            root._fileView.reload();
+            root._osdSuppressedView.reload();
+            root._sessionView.reload();
+            root._outcomeView.reload();
+        }
     }
 }

@@ -3,7 +3,10 @@
 use clap::builder::PossibleValuesParser;
 use clap::Subcommand;
 
-use super::{ConfigAction, InfoAction, MeetingAction, RecordAction, SetupAction};
+use super::{
+    CloudAction, ConfigAction, HistoryAction, InfoAction, MeetingAction, OsdAction, RecordAction,
+    SetupAction,
+};
 
 #[derive(Subcommand)]
 pub enum Commands {
@@ -28,7 +31,7 @@ pub enum Commands {
         #[arg(
             long,
             value_name = "ENGINE",
-            long_help = format!("Override transcription engine: {}", super::ENGINE_NAMES_CSV),
+            long_help = format!("Override transcription engine: {}", super::engine_names_csv()),
         )]
         engine: Option<String>,
     },
@@ -109,6 +112,45 @@ pub enum Commands {
         progress_format: String,
     },
 
+    /// Check that everything voxtype needs is installed and working
+    ///
+    /// Runs one health check over the whole setup and prints each result with
+    /// its fix: ✓ is fine, ! works but is degraded, ✗ is broken. Checks follow
+    /// your config, so features you have not enabled are not checked.
+    ///
+    /// Covered: CPU compatibility, config and models directories, the config
+    /// file, the installed binary variant against the configured engine, a
+    /// GGUF model's gguf_backend against the build's GGUF worker, GPU
+    /// runtime libraries (Vulkan, CUDA, MIGraphX), the configured engine's
+    /// model (and the Whisper secondary model), the VAD model when VAD is on,
+    /// the audio input device, WAYLAND_DISPLAY/DISPLAY in the systemd user
+    /// environment, the text output method, /dev/input access for the
+    /// built-in hotkey, desktop notifications, the OSD frontend (and
+    /// Quickshell's `qs`) when the OSD is on, pactl/parec when meeting mode is
+    /// on, the systemd user service, and the voxtype-setup skill for coding
+    /// agents it finds.
+    ///
+    /// Nothing is downloaded and nothing is changed. The daemon runs the
+    /// quick subset of these checks at startup and sends one notification
+    /// listing any errors.
+    ///
+    /// Exit status: 0 when no check failed (warnings allowed), 1 when at
+    /// least one did. `voxtype setup check` prints the same report and always
+    /// exits 0, as it always has.
+    #[command(after_help = "\
+EXAMPLES:
+  voxtype doctor                     Check everything, with fixes
+  voxtype doctor --json              Machine-readable results
+  voxtype doctor --json | jq '.checks[] | select(.severity != \"ok\")'
+  voxtype -c ~/alt.toml doctor       Check against another config file")]
+    Doctor {
+        /// Print results as JSON: {ok, errors, warnings, checks: [{id,
+        /// severity, message, fix}]}. Severity is "ok", "warn" or "error";
+        /// ids such as "transcription.model" are stable for scripts.
+        #[arg(long)]
+        json: bool,
+    },
+
     /// Show or modify configuration
     ///
     /// With no subcommand, prints the resolved configuration. Use `voxtype
@@ -125,6 +167,18 @@ pub enum Commands {
         action: InfoAction,
     },
 
+    /// Save, remove or check cloud engines' API keys
+    Keys {
+        #[command(subcommand)]
+        action: super::KeysAction,
+    },
+
+    /// On-screen display utilities
+    Osd {
+        #[command(subcommand)]
+        action: OsdAction,
+    },
+
     /// Open the interactive configuration TUI
     Configure {
         /// Render as if installed from a package (for testing source builds).
@@ -136,6 +190,27 @@ pub enum Commands {
         /// an ALSA hang or crash during probing can't take the TUI with it.
         #[arg(long, hide = true)]
         probe_audio_devices: bool,
+    },
+
+    /// Open the graphical settings
+    ///
+    /// On Omarchy this opens the Settings panel. On other desktops (GNOME,
+    /// KDE, Sway and others) it opens the settings window, which needs the
+    /// GTK4 window package (voxtype-meetings-gtk4). With neither, or with no
+    /// display, it runs `voxtype configure` in this terminal instead.
+    ///
+    /// Examples:
+    ///   voxtype settings
+    ///   voxtype settings --section Audio
+    ///   voxtype settings --setup cloud
+    Settings {
+        /// Open on this section, such as Audio, Output or Profiles
+        #[arg(long, value_name = "NAME")]
+        section: Option<String>,
+
+        /// Open the Engine section on the local or the cloud setup
+        #[arg(long, value_name = "SETUP", value_parser = ["local", "cloud"])]
+        setup: Option<String>,
     },
 
     /// Show daemon status (for Waybar/polybar integration)
@@ -157,6 +232,17 @@ pub enum Commands {
         icon_theme: Option<String>,
     },
 
+    /// Show dictation stats (words, WPM) parsed from the journal
+    Stats {
+        /// How many recent dictations to list
+        #[arg(long, default_value_t = 10)]
+        lines: usize,
+
+        /// Output format: "text" (default) or "json"
+        #[arg(long, default_value = "text")]
+        format: String,
+    },
+
     /// Control recording from external sources (compositor keybindings, scripts)
     Record {
         #[command(subcommand)]
@@ -170,6 +256,89 @@ pub enum Commands {
     Meeting {
         #[command(subcommand)]
         action: MeetingAction,
+    },
+
+    /// Paste your last dictation again, into the focused window
+    ///
+    /// For when the text went to the wrong window, or you need it twice.
+    /// Made for a keybinding:
+    ///
+    ///   bind = CTRL ALT, V, exec, voxtype paste-last
+    ///
+    /// The text comes from history, so history must be on (`voxtype history
+    /// enable`). When it cannot paste, it says why in a desktop notification,
+    /// since a keybinding has no terminal to print to. The same as `voxtype
+    /// history paste last`, plus that notification.
+    PasteLast {
+        /// Wait this long before typing, so the binding's keys are released
+        #[arg(long, value_name = "MS", default_value_t = 150)]
+        delay_ms: u64,
+    },
+
+    /// Voxtype Cloud: start the free tier, check credentials and usage
+    #[command(after_help = super::CLOUD_AFTER_HELP)]
+    Cloud {
+        #[command(subcommand)]
+        action: CloudAction,
+    },
+
+    /// Recover, search and manage dictation history
+    #[command(after_help = super::HISTORY_AFTER_HELP)]
+    History {
+        #[command(subcommand)]
+        action: Option<HistoryAction>,
+
+        /// Machine-readable output (accepted by every subcommand)
+        #[arg(long, global = true)]
+        json: bool,
+
+        /// Number of recent dictations to show
+        #[arg(short = 'n', long, default_value_t = 20)]
+        limit: usize,
+
+        /// Only unsuccessful dictations
+        #[arg(long)]
+        failed: bool,
+    },
+
+    /// Teach [text.replacements] from an edited dictation
+    ///
+    /// Diffs the corrected text against the last transcript and merges
+    /// only word/phrase replacements into the config file. Inserts and
+    /// deletes are ignored. Low-similarity selections are refused so a
+    /// random highlight cannot poison the dictionary.
+    #[command(long_about = "\
+        Teach [text.replacements] from an edited dictation\n\n\
+        Reads the corrected text (Wayland primary selection by default, \
+        falling back to the clipboard), diffs it against the last \
+        transcript, and writes replace-opcode phrases into \
+        [text.replacements], preserving comments.\n\n\
+        The last transcript is the file the daemon writes after each \
+        dictation ($XDG_RUNTIME_DIR/voxtype/last-transcript). If that \
+        file is missing, the last tracing line `Transcribed: \"...\"` \
+        is parsed from `journalctl --user -u voxtype`.\n\n\
+        Exit codes: 0 on success (including identical text or \
+        insert/delete-only diffs), 1 when the selection is empty, no \
+        last transcript exists, or similarity is below 0.35.\n\n\
+        Examples:\n  \
+        voxtype learn\n  \
+        voxtype learn --from-selection\n  \
+        voxtype learn --from-clipboard\n  \
+        echo 'Het Omarchy menu doet het niet.' | voxtype learn --from-stdin\n\n\
+        Hyprland: bind = SUPER SHIFT, F12, exec, voxtype learn --from-selection")]
+    Learn {
+        /// Read corrected text from the Wayland primary selection (default).
+        /// Falls back to the clipboard if the selection is empty.
+        #[arg(long)]
+        from_selection: bool,
+
+        /// Read corrected text from the clipboard
+        #[arg(long, conflicts_with = "from_selection")]
+        from_clipboard: bool,
+
+        /// Read corrected text from stdin
+        #[arg(long, conflicts_with_all = ["from_selection", "from_clipboard"])]
+        from_stdin: bool,
     },
 
     /// Check for updates

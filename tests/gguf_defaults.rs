@@ -1,6 +1,8 @@
 //! Exercise the same CLI/schema boundary used by graphical settings clients.
 #![cfg(all(feature = "cohere-gguf", feature = "parakeet-gguf"))]
 
+mod common;
+
 use std::path::Path;
 use std::process::Command;
 
@@ -18,11 +20,17 @@ const CASES: [(&str, &str, &str); 2] = [
 ];
 
 fn invoke(dir: &Path, args: &[&str]) -> std::process::Output {
-    use std::os::unix::fs::PermissionsExt;
-    let worker = dir.join("worker-fixture");
-    std::fs::write(&worker, "#!/bin/sh\nexit 99\n").unwrap();
-    std::fs::set_permissions(&worker, std::fs::Permissions::from_mode(0o755)).unwrap();
+    invoke_with_worker(dir, "worker-fixture", args)
+}
+
+/// `worker` names the fixture as a packaged worker would be named, so the
+/// worker's backends are read from its name as for an installed one.
+fn invoke_with_worker(dir: &Path, worker: &str, args: &[&str]) -> std::process::Output {
+    let worker = dir.join(worker);
+    common::write_script(&worker, "#!/bin/sh\nexit 99\n");
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_voxtype"));
+    // Never a real display: a build with the GTK windows would open them.
+    cmd.env_remove("DISPLAY").env_remove("WAYLAND_DISPLAY");
     for (key, _) in std::env::vars_os() {
         if key.to_string_lossy().starts_with("VOXTYPE_") {
             cmd.env_remove(key);
@@ -32,6 +40,7 @@ fn invoke(dir: &Path, args: &[&str]) -> std::process::Output {
         .env("XDG_CONFIG_HOME", dir.join("config"))
         .env("XDG_DATA_HOME", dir.join("data"))
         .env("XDG_RUNTIME_DIR", dir.join("runtime"))
+        .env("VOXTYPE_RUNTIME", "legacy")
         .env("VOXTYPE_GGUF_WORKER", worker)
         .arg("--config")
         .arg(dir.join("config.toml"))
@@ -138,6 +147,54 @@ fn validate_selection_rejects_streaming_gguf_even_without_restart_flag() {
     assert_eq!(std::fs::read_to_string(&path).unwrap(), source);
 }
 
+/// voxtype-bin-rc left /usr/bin/voxtype on voxtype-avx512, whose worker has
+/// no Vulkan, and validate-selection called cohere.gguf_backend = "vulkan"
+/// compatible while the daemon could not load the model.
+#[test]
+fn validate_selection_rejects_a_gguf_backend_the_worker_lacks() {
+    let dir = tempfile::tempdir().unwrap();
+    let model = dir.path().join("custom.gguf");
+    std::fs::write(&model, b"GGUFfixture for selection, never inference").unwrap();
+    let config = |backend: &str| {
+        format!(
+            "engine = \"cohere\"\n[cohere]\nmodel = {:?}\ngguf_backend = \"{backend}\"\n",
+            model.to_str().unwrap()
+        )
+    };
+    let path = dir.path().join("config.toml");
+    let args = ["config", "validate-selection"];
+
+    std::fs::write(&path, config("vulkan")).unwrap();
+    let result = invoke_with_worker(dir.path(), "voxtype-gguf-worker-avx512", &args);
+    let stderr = String::from_utf8_lossy(&result.stderr);
+    assert!(!result.status.success(), "accepted: {stderr}");
+    assert!(
+        stderr.contains("cohere.gguf_backend is \"vulkan\", but the GGUF worker of voxtype-avx512"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("voxtype config set cohere.gguf_backend auto"),
+        "{stderr}"
+    );
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), config("vulkan"));
+
+    let result = invoke_with_worker(dir.path(), "voxtype-gguf-worker-vulkan", &args);
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+
+    std::fs::write(&path, config("auto")).unwrap();
+    let result = invoke_with_worker(dir.path(), "voxtype-gguf-worker-avx512", &args);
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert!(String::from_utf8_lossy(&result.stdout).contains("compatible and installed"));
+}
+
 #[test]
 fn legacy_cli_selection_and_schema_do_not_migrate_explicit_models() {
     for (engine, _, model) in CASES {
@@ -191,6 +248,7 @@ model = "base.en"
         .env("XDG_CONFIG_HOME", dir.path().join("config"))
         .env("XDG_DATA_HOME", dir.path().join("data"))
         .env("XDG_RUNTIME_DIR", dir.path().join("runtime"))
+        .env("VOXTYPE_RUNTIME", "legacy")
         .env("VOXTYPE_GGUF_WORKER", dir.path().join("missing-worker"))
         .arg("--config")
         .arg(&path)

@@ -23,6 +23,7 @@ pub struct ParakeetConfig {
     /// For TDT: encoder-model.onnx, decoder_joint-model.onnx, vocab.txt
     /// For CTC: model.onnx, tokenizer.json
     /// A name ending in `.gguf` runs through transcribe.cpp instead.
+    #[serde(default = "default_parakeet_model")]
     pub model: String,
 
     /// transcribe.cpp compute backend for GGUF models (auto, cpu, vulkan, etc.).
@@ -58,7 +59,8 @@ pub struct ParakeetConfig {
     /// margin under that without cutting ordinary dictation into pieces.
     ///
     /// Set to 0 to disable windowing and send the whole buffer, which is the
-    /// pre-#288 behavior.
+    /// pre-#288 behavior. Parakeet Ultra on the native engine ignores it: the
+    /// model cuts long audio at pauses into pieces of at most 30 seconds.
     #[serde(default = "default_parakeet_max_window_secs")]
     pub max_window_secs: f32,
 
@@ -91,6 +93,25 @@ pub struct ParakeetConfig {
     /// `UnifiedStreamingConfig::right_context_secs`.
     #[serde(default = "default_streaming_right_context_secs")]
     pub streaming_right_context_secs: f32,
+
+    /// Hidden: which implementation runs Parakeet GGUF models, "native"
+    /// (voxtype's own engine, in process) or "legacy" (the GGUF worker).
+    /// Unset means legacy. `VOXTYPE_RUNTIME` overrides it.
+    #[serde(
+        default,
+        deserialize_with = "crate::config::inference::lenient_runtime",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub runtime: Option<crate::config::EngineRuntime>,
+
+    /// Longest pause, in seconds, the live stream decodes; the rest of a
+    /// longer pause is left out of the audio it is fed. After a pause as
+    /// long as the left context, the stream has nothing but silence to
+    /// decide the next words from, and drops the first word or two after
+    /// it. Held under the left context. 0 keeps every pause. Default: 0
+    /// (off).
+    #[serde(default = "default_streaming_max_pause_secs")]
+    pub streaming_max_pause_secs: f32,
 }
 
 fn default_gguf_backend() -> String {
@@ -109,15 +130,19 @@ fn default_parakeet_window_overlap_secs() -> f32 {
 }
 
 fn default_streaming_chunk_secs() -> f32 {
-    0.5
+    0.56
 }
 
 fn default_streaming_left_context_secs() -> f32 {
-    1.5
+    5.6
 }
 
 fn default_streaming_right_context_secs() -> f32 {
-    0.5
+    0.56
+}
+
+fn default_streaming_max_pause_secs() -> f32 {
+    0.0
 }
 
 impl Default for ParakeetConfig {
@@ -134,14 +159,32 @@ impl Default for ParakeetConfig {
             streaming_chunk_secs: default_streaming_chunk_secs(),
             streaming_left_context_secs: default_streaming_left_context_secs(),
             streaming_right_context_secs: default_streaming_right_context_secs(),
+            runtime: None,
+            streaming_max_pause_secs: default_streaming_max_pause_secs(),
         }
     }
+}
+
+fn default_parakeet_model() -> String {
+    "parakeet-tdt-0.6b-v3".to_string()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::config::Config;
+
+    #[test]
+    fn test_parse_parakeet_without_model_uses_default() {
+        let toml_str = r#"
+            [parakeet]
+            streaming = false
+        "#;
+        let config: Config = toml::from_str(toml_str).unwrap();
+        let parakeet = config.parakeet.unwrap();
+        assert_eq!(parakeet.model, "parakeet-tdt-0.6b-v3");
+        assert!(!parakeet.streaming);
+    }
 
     #[test]
     fn test_parse_parakeet_model_type_tdt() {

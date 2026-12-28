@@ -1,12 +1,14 @@
 # Voxtype
 
+**[English](README.md)** | **[简体中文](README.zh-CN.md)**
+
 [![Voxtype - Voice to Text for Linux](website/images/og-preview.png)](https://voxtype.io)
 
 **[voxtype.io](https://voxtype.io)**
 
 Voice-to-text for Linux. 9-11× realtime on your CPU. Local by default.
 
-Hold a hotkey (default: ScrollLock) while speaking, release to transcribe and output the text at your cursor position. Voxtype runs Cohere Transcribe (#1 on the Open ASR Leaderboard) faster than realtime on a plain Zen 4 CPU. Parakeet, Whisper, and six more engines if you want them. No cloud, no subscription, no telemetry.
+Hold a hotkey (default: ScrollLock) while speaking, release to transcribe and output the text at your cursor position. Voxtype runs Cohere Transcribe (#1 on the Open ASR Leaderboard) faster than realtime on a plain Zen 4 CPU. Parakeet, Whisper, and six more engines if you want them. No cloud by default, no subscription, no telemetry; Deepgram and Soniox are optional cloud engines.
 
 ## Features
 
@@ -17,7 +19,7 @@ Hold a hotkey (default: ScrollLock) while speaking, release to transcribe and ou
 - **OpenVINO Whisper on Intel NPU, CPU, or GPU.** Run Whisper models through OpenVINO IR with Intel NPU acceleration on Lunar Lake machines, plus CPU/GPU fallback on other Intel systems.
 - **Text processing built in.** Spoken punctuation (`"comma"` → `,`), per-user replacement tables for common mistranscriptions, and an optional post-processing pipe through any LLM or shell script. Fix domain terms, drop filler words, polish grammar — all without leaving voxtype.
 - **Dynamic per-engine model loading.** Configure all 9 engines, pay memory only for the active one. Models load on first use and unload when idle.
-- **Nine transcription engines.** Whisper, Parakeet, Moonshine, SenseVoice, Paraformer, Dolphin, Omnilingual, Cohere, and OpenVINO Whisper. Switch with `voxtype configure` or one config line. CJK and 1600+ languages covered by the multilingual engines.
+- **Local and cloud transcription engines.** Whisper, Parakeet, Moonshine, SenseVoice, Paraformer, Dolphin, Omnilingual, Cohere, and OpenVINO Whisper run locally; Deepgram and Soniox are built-in cloud options with live streaming. Switch with `voxtype configure` or one config line. CJK and 1600+ languages covered by the multilingual engines.
 - **Meeting mode.** Continuous transcription with chunked processing, speaker attribution, and export to Markdown, JSON, SRT, or VTT.
 
 ### Native Linux integration
@@ -27,6 +29,7 @@ Hold a hotkey (default: ScrollLock) while speaking, release to transcribe and ou
 - **Floating waveform OSD.** Matches your swayosd band by default — same vertical position as volume and brightness — so the level meter sits where you already look for system feedback.
 - **Interactive TUI configure.** `voxtype configure` (also surfaces in Walker / fuzzel / rofi) edits every option in `~/.config/voxtype/config.toml` for you — no hand-editing TOML. Auto-downloads missing models, swaps GPU binaries via pkexec, restarts the daemon when needed.
 - **Push-to-talk or toggle.** Hold to record, or press once to start/stop. Optional audio cues when recording starts/stops.
+- **Dictation lands where you started.** Optional `return_to_start_window` hands focus back to the window you pressed record in before the text is typed, so you can wander off to other windows or desktops mid-sentence without losing your place. Hyprland, sway, i3, X11 and macOS. Elsewhere it stays inactive.
 
 ### Trust
 
@@ -109,7 +112,7 @@ Then disable the built-in hotkey in your config:
 enabled = false
 ```
 
-> **X11 / Built-in hotkey fallback:** If you're on X11 or prefer voxtype's built-in hotkey (ScrollLock by default), add yourself to the `input` group: `sudo usermod -aG input $USER` and log out/in. See the [User Manual](docs/USER_MANUAL.md) for details.
+> **X11 / Built-in hotkey fallback:** Where no keybinding tool can run `voxtype record`, voxtype's built-in hotkey (ScrollLock by default) reads the keyboard directly. That needs `input` group membership, which lets every program you run read every keystroke, so treat it as a trade-off rather than a setup step, and don't use it on Hyprland or Omarchy. See [The `input` group trade-off](docs/USER_MANUAL.md#the-input-group-trade-off).
 
 > **Omarchy / Multi-modifier keybindings:** If using keybindings with multiple modifiers (e.g., `SUPER+CTRL+X`), releasing keys slowly can cause typed text to trigger window manager shortcuts instead of inserting text. See [Modifier Key Interference](docs/TROUBLESHOOTING.md#modifier-key-interference-hyprlandsway) in the troubleshooting guide for the solution using output hooks and Hyprland submaps.
 
@@ -161,6 +164,8 @@ Config file location: `~/.config/voxtype/config.toml`
 
 See [`config/default.toml`](config/default.toml) for the full annotated default configuration.
 
+If you use a coding agent such as Claude Code or Codex, run `voxtype setup skill` to install the [`voxtype-setup`](skills/README.md) skill, then ask the agent to set up voxtype for your machine. It inspects your hardware and tunes the engine, model, GPU acceleration, memory and output settings, asking before it changes anything.
+
 ```toml
 # State file for Waybar/polybar integration (enabled by default)
 state_file = "auto"  # Or custom path, or "disabled" to turn off
@@ -192,6 +197,8 @@ translate = false   # Translate non-English speech to English
 mode = "type"       # "type", "clipboard", or "paste"
 fallback_to_clipboard = true
 type_delay_ms = 0   # Increase if characters are dropped
+# return_to_start_window = true  # Focus back the window you recorded in
+# focus_restore_delay_ms = 50    # Settle time after re-focusing (ms)
 # auto_submit = true  # Send Enter after transcription (for chat apps, terminals)
 # Note: "paste" mode copies to clipboard then simulates Ctrl+V
 #       Useful for non-US keyboard layouts where ydotool typing fails
@@ -240,6 +247,8 @@ Voxtype can post-process transcribed text with word replacements and spoken punc
 [text]
 replacements = { "vox type" = "voxtype", "oh marky" = "Omarchy" }
 ```
+
+Or grow the table from a real correction: fix the typed text, select it, and run `voxtype learn --from-selection`.
 
 **Spoken punctuation** (opt-in) converts spoken words to symbols - useful for developers:
 
@@ -362,6 +371,8 @@ With GPU acceleration, `large-v3` achieves sub-second inference while supporting
 
 Voxtype ships separate binaries for Whisper and ONNX engines. Use `voxtype setup onnx --enable` to switch to the ONNX binary, or `--disable` to switch back.
 
+**macOS:** the macOS build includes Whisper, Parakeet, and the cloud engines. The other local engines (ONNX, GGUF worker, OpenVINO) are Linux-only for now, and `voxtype setup onnx` does not apply there. See [INSTALL_MACOS.md](docs/INSTALL_MACOS.md#available-engines).
+
 | Engine | Languages | Architecture | Best For |
 |--------|-----------|-------------|----------|
 | **Whisper** (default) | 99 languages | Encoder-decoder (whisper.cpp) | General use, multilingual |
@@ -373,12 +384,16 @@ Voxtype ships separate binaries for Whisper and ONNX engines. Use `voxtype setup
 | **Omnilingual** | 1600+ languages | wav2vec2 CTC (ONNX) | Low-resource and rare languages |
 | **Cohere Transcribe** | 14 languages | Encoder-decoder (ONNX) | Fast CPU dictation with punctuation |
 | **OpenVINO Whisper** | 99 languages | Encoder-decoder (OpenVINO) | Intel NPU (Lunar Lake), CPU/GPU fallback |
+| **Deepgram** (cloud) | Multilingual | Streaming WebSocket / batch HTTPS API | Low-power computers, formatted dictation |
+| **Soniox** (cloud) | 60+ languages | Streaming/REST API | Live cloud partials |
 
 To set the engine in your config:
 
 ```toml
-engine = "sensevoice"  # or: whisper, parakeet, moonshine, paraformer, dolphin, omnilingual, cohere, openvino
+engine = "sensevoice"  # or: whisper, parakeet, moonshine, paraformer, dolphin, omnilingual, cohere, openvino, deepgram, soniox
 ```
+
+Deepgram ships in every binary. See [Deepgram setup and privacy notes](docs/DEEPGRAM.md).
 
 Or override on the command line:
 
@@ -498,8 +513,8 @@ Results vary by hardware. Example on AMD RX 6800:
 
 ### Permissions
 
-- **Wayland compositors:** No special permissions needed when using compositor keybindings
-- **Built-in hotkey / X11:** User must be in the `input` group (for evdev access)
+- **Compositor keybindings (recommended):** No special permissions. Works on Hyprland, Sway, River, niri, KDE Plasma and GNOME.
+- **Built-in evdev hotkey (fallback):** Needs `input` group membership, which lets any program you run read every keystroke. Use it only where no keybinding can run `voxtype record`. See [The `input` group trade-off](docs/USER_MANUAL.md#the-input-group-trade-off).
 
 ### Installing Dependencies
 
@@ -606,16 +621,9 @@ Waybar config with model display:
 
 ### "Cannot open input device" error
 
-This only affects the built-in evdev hotkey. You have two options:
+This only affects the built-in evdev hotkey. Configure your compositor or desktop to call `voxtype record start/stop` (or `voxtype record toggle`) and disable the built-in hotkey with `[hotkey] enabled = false`. See "Compositor Keybindings" above.
 
-**Option 1: Use compositor keybindings (recommended)**
-Configure your compositor to call `voxtype record start/stop` and disable the built-in hotkey. See "Compositor Keybindings" above.
-
-**Option 2: Add yourself to the input group**
-```bash
-sudo usermod -aG input $USER
-# Log out and back in
-```
+Only where nothing can run `voxtype record` (some X11 window managers, the console) is the `input` group worth considering, and it lets every program you run read every keystroke. See [The `input` group trade-off](docs/USER_MANUAL.md#the-input-group-trade-off) before adding it.
 
 ### Text not appearing / typing not working
 
@@ -700,7 +708,7 @@ flowchart LR
 
 **Why compositor keybindings?** Wayland compositors like Hyprland, Sway, and River support key-release events, enabling push-to-talk without special permissions. Voxtype's `record start/stop` commands integrate directly with your compositor's keybinding system.
 
-**Fallback: evdev hotkey.** For X11 or compositors without key-release support, voxtype includes a built-in hotkey using evdev (the Linux input subsystem). This requires the user to be in the `input` group.
+**Fallback: evdev hotkey.** For desktops where nothing can run `voxtype record`, voxtype includes a built-in hotkey using evdev (the Linux input subsystem). This requires `input` group membership, which lets every program the user runs read all keystrokes, so it is a fallback with a security cost rather than the default.
 
 **Why wtype + dotool + ydotool?** On Wayland, wtype uses the virtual-keyboard protocol for text input, with excellent Unicode/CJK support and no daemon required. When wtype fails (KDE/GNOME), direct dotool fallback provides keyboard layout support via XKB for non-US layouts. As a final fallback, ydotool uses uinput for text injection on X11/TTY. This combination ensures Voxtype works on any Linux desktop with proper keyboard layout support.
 
@@ -735,8 +743,10 @@ We want to hear from you! Voxtype is a young project and your feedback helps mak
 - [Sami Jawhar](https://github.com/sjawhar) - Eager input processing wiring
 - [KaiStarkk](https://github.com/KaiStarkk) - Post-process trim and fallback_on_empty options
 - [graysky](https://github.com/graysky2) - Flash attention config fix
+- [deaiafdeling](https://github.com/deaiafdeling) - `voxtype learn` to teach text replacements from an edited dictation
 - [OldJobobo](https://github.com/OldJobobo) - Quickshell OSD theming, Omarchy theme state path support, configurable media ducking, degenerate Whisper transcript retry; co-owns `quickshell/`
 - [Matthias Breddin](https://github.com/lunetics) - IBus non-ASCII reordering troubleshooting, Rust 1.98 clippy fix, media ducking fade, cubic-scale ducking volume correction
+- [Franklinyung](https://github.com/Franklinyung) - Simplified Chinese README, troubleshooting docs for conda-linked binaries that fail to start audio
 
 ## License
 

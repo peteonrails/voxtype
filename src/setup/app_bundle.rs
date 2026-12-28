@@ -15,9 +15,46 @@ use super::{get_voxtype_path, print_failure, print_info, print_success, print_wa
 const APP_NAME: &str = "Voxtype.app";
 pub const BUNDLE_ID: &str = "io.voxtype.daemon";
 
-/// Get the path to the app bundle
-pub fn app_bundle_path() -> PathBuf {
+fn system_app_bundle_path() -> PathBuf {
     PathBuf::from("/Applications").join(APP_NAME)
+}
+
+fn user_app_bundle_path() -> Option<PathBuf> {
+    dirs::home_dir().map(|home| home.join("Applications").join(APP_NAME))
+}
+
+fn is_dir_writable(dir: &std::path::Path) -> bool {
+    let probe = dir.join(format!(".voxtype-write-test-{}", std::process::id()));
+    match fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&probe)
+    {
+        Ok(_) => {
+            let _ = fs::remove_file(&probe);
+            true
+        }
+        Err(_) => false,
+    }
+}
+
+/// Get the path to the app bundle, preferring `/Applications/Voxtype.app`
+/// and falling back to `~/Applications/Voxtype.app` on non-admin accounts
+/// where `/Applications` is not writable (#670).
+pub fn app_bundle_path() -> PathBuf {
+    let system = system_app_bundle_path();
+    if system.exists() {
+        return system;
+    }
+    if let Some(user) = user_app_bundle_path() {
+        if user.exists() {
+            return user;
+        }
+        if !is_dir_writable(std::path::Path::new("/Applications")) {
+            return user;
+        }
+    }
+    system
 }
 
 /// Get the path to the binary inside the app bundle
@@ -247,7 +284,10 @@ pub async fn install() -> anyhow::Result<()> {
         print_success("Launched Voxtype.app");
     } else {
         print_warning("Could not launch automatically");
-        print_info("Start manually: open /Applications/Voxtype.app");
+        print_info(&format!(
+            "Start manually: open {}",
+            app_bundle_path().display()
+        ));
     }
 
     println!("\n---");
@@ -329,7 +369,7 @@ pub async fn status() -> anyhow::Result<()> {
         }
         _ => {
             print_info("Not currently running");
-            print_info("Start with: open /Applications/Voxtype.app");
+            print_info(&format!("Start with: open {}", app_bundle_path().display()));
         }
     }
 

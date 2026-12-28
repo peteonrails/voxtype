@@ -21,6 +21,9 @@ fn setup_model_set_writes_the_config_file_and_not_the_default_one() {
     std::fs::write(&target, original).unwrap();
 
     let status = Command::new(env!("CARGO_BIN_EXE_voxtype"))
+        // Never a real display: a build with the GTK windows would open them.
+        .env_remove("DISPLAY")
+        .env_remove("WAYLAND_DISPLAY")
         .env("XDG_CONFIG_HOME", &xdg_config)
         .env("XDG_DATA_HOME", &xdg_data)
         .arg("--config")

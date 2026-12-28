@@ -28,15 +28,34 @@ Description=Voxtype push-to-talk voice-to-text daemon
 Documentation=https://voxtype.io
 PartOf=graphical-session.target
 After=graphical-session.target
+# Never give up restarting: the quick first restart would otherwise hit
+# the default start limit while something at login is still not ready.
+StartLimitIntervalSec=0
 
 [Service]
 Type=simple
 ExecStart={voxtype_path} daemon
 Restart=on-failure
-RestartSec=5
+# Restart within a second, so a meeting interrupted by a crash loses
+# little audio, then back off up to 30s. RestartSteps and
+# RestartMaxDelaySec need systemd 254 or later; older versions log
+# "Unknown key name" for them and keep retrying every second.
+RestartSec=1
+RestartSteps=5
+RestartMaxDelaySec=30
+RuntimeDirectory=voxtype
+RuntimeDirectoryMode=0700
+# Keep gpu-inflight across automatic restarts so GPU crash quarantine can
+# detect a driver crash on the next start (#1294).
+RuntimeDirectoryPreserve=restart
+UMask=0077
+LimitRTPRIO=0
 
 # Ensure we have access to the display
 Environment=XDG_RUNTIME_DIR=%t
+# Dictation capture does not need realtime scheduling; avoiding rtkit prevents
+# RLIMIT_RTTIME SIGKILLs under memory pressure (#635).
+Environment=DISABLE_RTKIT=1
 
 [Install]
 WantedBy=graphical-session.target
@@ -99,6 +118,27 @@ pub async fn install() -> anyhow::Result<()> {
     } else {
         print_failure("Failed to start service");
         println!("    Check logs with: journalctl --user -u voxtype");
+    }
+
+    // The unit inherits its display from the user manager. If the compositor
+    // never imported WAYLAND_DISPLAY/DISPLAY there, the daemon can't type.
+    if let Ok(env) = Command::new("systemctl")
+        .args(["--user", "show-environment"])
+        .output()
+        .await
+    {
+        if env.status.success() && manager_env_lacks_display(&String::from_utf8_lossy(&env.stdout))
+        {
+            print_failure("The systemd user manager has no WAYLAND_DISPLAY or DISPLAY");
+            println!("    voxtype will not be able to type or copy text. Fix it now with:");
+            println!(
+                "      systemctl --user import-environment WAYLAND_DISPLAY DISPLAY && systemctl --user restart voxtype"
+            );
+            println!("    and make it permanent by running the import when your compositor starts");
+            println!(
+                "    (Hyprland: exec-once = systemctl --user import-environment WAYLAND_DISPLAY DISPLAY)"
+            );
+        }
     }
 
     // Show status
@@ -185,4 +225,54 @@ pub fn regenerate_service_file() -> anyhow::Result<bool> {
     let content = generate_service_file();
     std::fs::write(&service_path, &content)?;
     Ok(true)
+}
+
+/// `systemctl --user show-environment` output with neither WAYLAND_DISPLAY nor
+/// DISPLAY set, so services started by the user manager have no display.
+fn manager_env_lacks_display(show_env: &str) -> bool {
+    !show_env.lines().any(|line| {
+        line.split_once('=')
+            .is_some_and(|(k, v)| (k == "WAYLAND_DISPLAY" || k == "DISPLAY") && !v.is_empty())
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A crash mid-meeting loses the audio until the daemon is back, so it
+    /// restarts within a second, backs off, and never gives up.
+    #[test]
+    fn the_generated_unit_restarts_quickly_and_never_gives_up() {
+        let unit = generate_service_file();
+        for line in [
+            "Restart=on-failure",
+            "RestartSec=1",
+            "RestartSteps=5",
+            "RestartMaxDelaySec=30",
+            "StartLimitIntervalSec=0",
+            "Environment=DISABLE_RTKIT=1",
+            "LimitRTPRIO=0",
+            "RuntimeDirectoryPreserve=restart",
+        ] {
+            assert!(unit.lines().any(|l| l == line), "missing {line}");
+        }
+        let unit_section = unit.split("[Service]").next().unwrap();
+        assert!(
+            unit_section.contains("StartLimitIntervalSec=0"),
+            "the start limit belongs in [Unit]"
+        );
+    }
+
+    #[test]
+    fn manager_env_lacks_display_reads_show_environment() {
+        assert!(manager_env_lacks_display(
+            "HOME=/home/u\nXDG_RUNTIME_DIR=/run/user/1000\n"
+        ));
+        assert!(manager_env_lacks_display("WAYLAND_DISPLAY=\n"));
+        assert!(!manager_env_lacks_display(
+            "HOME=/home/u\nWAYLAND_DISPLAY=wayland-1\n"
+        ));
+        assert!(!manager_env_lacks_display("DISPLAY=:0\n"));
+    }
 }

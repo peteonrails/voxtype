@@ -4,7 +4,10 @@ use clap::Subcommand;
 
 #[derive(Subcommand)]
 pub enum SetupAction {
-    /// Check system configuration and dependencies
+    /// Check system configuration and dependencies (same report as `voxtype doctor`)
+    ///
+    /// Kept for existing scripts and docs. Always exits 0; use `voxtype
+    /// doctor` for a non-zero exit status on failures, or `--json` output.
     Check,
 
     /// Interactive macOS setup wizard
@@ -113,9 +116,9 @@ pub enum SetupAction {
         qml: bool,
     },
 
-    /// Link the packaged Voxtype Settings panel into Omarchy
+    /// Link the packaged Voxtype panel into Omarchy
     #[command(long_about = "\
-        Link the packaged Voxtype Settings panel into Omarchy\n\n\
+        Link the packaged Voxtype panel into Omarchy\n\n\
         Packages install the panel at \
         /usr/share/voxtype/omarchy-plugin/io.voxtype.settings. This command \
         links it into ~/.config/omarchy/plugins/io.voxtype.settings, asks \
@@ -210,6 +213,45 @@ pub enum SetupAction {
         /// Show current backend status
         #[arg(long)]
         status: bool,
+
+        /// Use the GPU again after voxtype turned it off because it crashed
+        /// there. Voxtype keeps a GPU that crashed it twice in a day off until
+        /// the graphics driver changes; run this after fixing the cause, then
+        /// restart the daemon: systemctl --user restart voxtype
+        #[arg(long)]
+        retry: bool,
+    },
+
+    /// Use a hosted speech-to-text provider with your own API key
+    ///
+    /// Switches Whisper to remote mode with a provider preset, which fills in
+    /// the endpoint, model and API key variable. Nothing is sent anywhere
+    /// until you dictate. Examples:
+    ///   voxtype setup remote --list
+    ///   voxtype setup remote --provider groq
+    ///   voxtype setup remote --status
+    ///   voxtype setup remote --disable
+    #[command(verbatim_doc_comment)]
+    Remote {
+        /// Provider preset to switch to
+        #[arg(
+            long,
+            value_name = "PROVIDER",
+            value_parser = ["groq", "openai", "together", "mistral"]
+        )]
+        provider: Option<String>,
+
+        /// List the provider presets
+        #[arg(long)]
+        list: bool,
+
+        /// Show the remote configuration and where the API key comes from
+        #[arg(long)]
+        status: bool,
+
+        /// Switch Whisper back to local transcription (keeps the preset)
+        #[arg(long)]
+        disable: bool,
     },
 
     /// Manage Intel NPU acceleration through OpenVINO
@@ -269,6 +311,44 @@ pub enum SetupAction {
         compositor_type: CompositorType,
     },
 
+    /// Choose how to transcribe on a machine with no model: download one or use the cloud
+    #[command(long_about = "\
+        Choose how to transcribe on a machine with no model.\n\n\
+        Installing voxtype downloads no model. Until there is a local model or \
+        a cloud engine, the daemon offers the same choice in a notification: \
+        download the recommended model for this machine, or use the cloud.\n\n\
+        With no option, prints that state: whether a choice is needed, and \
+        the recommended model with its size and the reason for it. Parakeet \
+        Ultra when this build runs Parakeet GGUF models and your dictation \
+        language is one of its 25, otherwise a Whisper model sized to this \
+        CPU or GPU.\n\n\
+        --download downloads the recommended model and makes it the local \
+        setup ([dictation] local_engine and its model), with dictation on \
+        Local. The running daemon picks it up for the next dictation.\n\n\
+        Examples:\n  \
+        voxtype setup first-run\n  \
+        voxtype setup first-run --json\n  \
+        voxtype setup first-run --download\n  \
+        voxtype setup first-run --download --progress-format json")]
+    FirstRun {
+        /// Print the state as JSON: needs_choice, local_model_ready,
+        /// cloud_configured, recommended {engine, model, download_bytes, reason}
+        #[arg(long, conflicts_with = "download")]
+        json: bool,
+
+        /// Download the recommended model and make it the local setup
+        #[arg(long)]
+        download: bool,
+
+        /// Download progress: human, or json for NDJSON events on stdout
+        /// (the same events as `voxtype setup --download --progress-format json`)
+        #[arg(
+            long,
+            value_name = "FORMAT",
+            value_parser = clap::builder::PossibleValuesParser::new(super::PROGRESS_FORMATS),
+        )]
+        progress_format: Option<String>,
+    },
     /// Show, accept or decline model upgrade offers (ONNX to GGUF, Parakeet Ultra)
     #[command(long_about = "\
         Show, accept or decline model upgrade offers\n\n\
@@ -342,6 +422,100 @@ pub enum SetupAction {
         progress_format: Option<String>,
     },
 
+    /// Install the voxtype-setup skill for your coding agents
+    #[command(long_about = "\
+        Install the voxtype-setup skill for your coding agents\n\n\
+        The skill teaches a coding agent to configure Voxtype for this \
+        machine: it inspects the hardware, asks what you dictate, and tunes \
+        the engine, model, GPU acceleration, memory use and output settings, \
+        asking before it changes anything.\n\n\
+        With no options, installs the skill for every agent found: Claude Code \
+        (~/.claude/skills) and the agents that read ~/.agents/skills (Codex, \
+        Gemini CLI, OpenCode, Cursor, GitHub Copilot, Goose). An agent counts \
+        as found when its config directory exists or its command is on PATH. \
+        Use --target to install for one that was not found.\n\n\
+        The skill is built into this voxtype binary, so the copy it writes \
+        matches this version. Run the command again after upgrading voxtype: \
+        --status and `voxtype setup check` report a copy that is out of date. \
+        Run it as your own user, not with sudo.\n\n\
+        A SKILL.md you have edited, or a different skill at the same path, \
+        is never replaced or removed without asking. Without a terminal to \
+        ask on, it is left alone; --force replaces it.\n\n\
+        --remove deletes only the SKILL.md voxtype wrote, and keeps any other \
+        files in that directory.\n\n\
+        Examples:\n  \
+        voxtype setup skill\n  \
+        voxtype setup skill --target claude\n  \
+        voxtype setup skill --status\n  \
+        voxtype setup skill --status --json\n  \
+        voxtype setup skill --remove")]
+    Skill {
+        /// Show where the skill is installed and whether it is current
+        #[arg(long, conflicts_with = "remove")]
+        status: bool,
+
+        /// With --status, print the state as JSON
+        #[arg(long, requires = "status")]
+        json: bool,
+
+        /// Remove the skill voxtype installed
+        #[arg(long)]
+        remove: bool,
+
+        /// Replace or remove a copy you edited, or a different skill at the same path, without asking
+        #[arg(long, conflicts_with = "status")]
+        force: bool,
+
+        /// Install for (or remove from) these agents instead of the ones found
+        #[arg(
+            long,
+            value_name = "TARGET",
+            value_parser = clap::builder::PossibleValuesParser::new(["claude", "agents", "all"]),
+        )]
+        target: Option<String>,
+    },
+
+    /// Connect the voxtype browser extension, which names meeting speakers
+    ///
+    /// The extension reports who the Zoom or Google Meet web client shows
+    /// as talking, and a running meeting names its remote speakers from
+    /// that. This writes the native messaging host manifest each
+    /// Chromium-family browser needs to reach voxtype (Chrome, Chromium,
+    /// Brave, Edge, Vivaldi), per user, and says where to get the
+    /// extension. Without --browser it sets up every browser with a profile.
+    #[command(after_help = "Examples:\n  \
+        voxtype setup browser-extension\n  \
+        voxtype setup browser-extension --browser chrome\n  \
+        voxtype setup browser-extension --status\n  \
+        voxtype setup browser-extension --status --json\n  \
+        voxtype setup browser-extension --uninstall")]
+    BrowserExtension {
+        /// Write the host manifests (the default)
+        #[arg(long, conflicts_with_all = ["status", "uninstall"])]
+        install: bool,
+
+        /// Show which browsers are set up and whether events have arrived
+        #[arg(long, conflicts_with = "uninstall")]
+        status: bool,
+
+        /// With --status, print the state as JSON
+        #[arg(long, requires = "status")]
+        json: bool,
+
+        /// Remove the host manifests voxtype wrote
+        #[arg(long)]
+        uninstall: bool,
+
+        /// Only this browser; `all` writes one for every supported browser
+        /// whether or not it has a profile yet
+        #[arg(
+            long,
+            value_name = "BROWSER",
+            value_parser = clap::builder::PossibleValuesParser::new(["chrome", "chromium", "brave", "edge", "vivaldi", "all"]),
+        )]
+        browser: Option<String>,
+    },
+
     /// Download the Silero VAD model for speech detection
     Vad {
         /// Show VAD model status
@@ -349,15 +523,20 @@ pub enum SetupAction {
         status: bool,
     },
 
-    /// Install or inspect the optional English LARD disfluency model
+    /// Download, install or inspect the optional English LARD disfluency model
+    ///
+    /// With no option, downloads the model from the Voxtype model mirror and
+    /// verifies its pinned checksum. The model is CC BY-SA 4.0, separate from
+    /// Voxtype's MIT code. Enable it afterwards with
+    /// `voxtype config set text.lard_disfluency true`.
     Lard {
-        /// Install a local model with the pinned release checksum
+        /// Install from a local file instead of downloading (must be the pinned model)
         #[arg(long, conflicts_with = "url")]
         source: Option<std::path::PathBuf>,
-        /// Explicit HTTPS model URL (publication is a separate release approval)
+        /// Download from this HTTPS URL instead of the Voxtype mirror (must serve the pinned model)
         #[arg(long)]
         url: Option<String>,
-        /// Inspect the local model without downloading
+        /// Show the installed model and whether the stage is running, without downloading
         #[arg(long, conflicts_with_all = ["source", "url"])]
         status: bool,
     },
@@ -369,9 +548,9 @@ pub enum SetupAction {
         status: bool,
     },
 
-    /// Apply or list OSD recipe presets
+    /// Apply or list OSD recipe presets, or show which OSD frontend runs
     #[command(long_about = "\
-        Apply or list OSD recipe presets\n\n\
+        Apply or list OSD recipe presets, or show which OSD frontend runs\n\n\
         A recipe is a complete [osd] preset: layout, frame, and \
         [[osd.visual.layers]]. Applying one writes its keys into config.toml \
         through the same editor as `voxtype config set`: keys the recipe sets \
@@ -383,11 +562,31 @@ pub enum SetupAction {
         ~/.local/share/voxtype/osd-recipes, then \
         /usr/share/voxtype/osd-recipes; a user copy shadows a shipped one. \
         With no --recipe name, lists the available recipes.\n\n\
+        Frontend: [osd] frontend = \"auto\" (the default) runs the Quickshell \
+        OSD when voxtype-osd-quickshell is installed, qs (or quickshell) is \
+        on PATH and a Wayland session is present; otherwise gtk4 when \
+        voxtype-osd-gtk4 is installed, its libraries (gtk4-layer-shell, GTK \
+        4) load and a display is present; otherwise native. An explicit gtk4, native or quickshell is always kept.\n\n\
+        --status shows the configured frontend, the one that runs and why. \
+        --status --json prints {configured, active, reason, \
+        quickshell_available, offer, offer_dismissed}, where configured is \
+        auto, gtk4, native or quickshell, active is quickshell, gtk4, native \
+        or none, and offer is true when an explicit gtk4 or native could \
+        switch to the Quickshell OSD and the offer was not dismissed.\n\n\
+        --use-auto sets osd.frontend = \"auto\" (validated, like `voxtype \
+        config set`) and clears a dismissed offer. --dismiss-offer answers \
+        \"Keep\" to the offer; it is stored in \
+        ~/.local/state/voxtype/osd-offer.json, never in config.toml. Neither \
+        restarts the daemon: restart voxtype to apply a frontend change.\n\n\
         Examples:\n  \
         voxtype setup osd --list\n  \
         voxtype setup osd --recipe showcase-bars --dry-run\n  \
         voxtype setup osd --recipe showcase-bars\n  \
-        voxtype setup osd --recipe ./my-recipe.toml")]
+        voxtype setup osd --recipe ./my-recipe.toml\n  \
+        voxtype setup osd --status\n  \
+        voxtype setup osd --status --json\n  \
+        voxtype setup osd --use-auto && systemctl --user restart voxtype\n  \
+        voxtype setup osd --dismiss-offer")]
     Osd {
         /// Recipe name from --list, or a path to a recipe .toml file
         #[arg(long, value_name = "NAME", num_args = 0..=1, default_missing_value = "")]
@@ -400,6 +599,22 @@ pub enum SetupAction {
         /// Show what would change without writing config.toml
         #[arg(long)]
         dry_run: bool,
+
+        /// Show the configured OSD frontend, the one that runs, and why
+        #[arg(long, conflicts_with_all = ["recipe", "list", "dry_run", "use_auto", "dismiss_offer"])]
+        status: bool,
+
+        /// With --status, print the state as JSON
+        #[arg(long, requires = "status")]
+        json: bool,
+
+        /// Set osd.frontend = "auto" and clear a dismissed Quickshell offer
+        #[arg(long, conflicts_with_all = ["recipe", "list", "dry_run", "dismiss_offer"])]
+        use_auto: bool,
+
+        /// Dismiss the offer to switch to the Quickshell OSD
+        #[arg(long, conflicts_with_all = ["recipe", "list", "dry_run"])]
+        dismiss_offer: bool,
     },
 
     /// Install the Quickshell QML tree for the voxtype-osd-quickshell launcher
@@ -519,6 +734,40 @@ mod tests {
             }) => assert!(status),
             _ => panic!("Expected setup punctuation --status"),
         }
+    }
+
+    #[test]
+    fn browser_extension_setup_parses() {
+        let parse = |args: &[&str]| {
+            let mut argv = vec!["voxtype", "setup", "browser-extension"];
+            argv.extend_from_slice(args);
+            Cli::try_parse_from(argv).map(|cli| match cli.command {
+                Some(Commands::Setup {
+                    action:
+                        Some(SetupAction::BrowserExtension {
+                            status,
+                            json,
+                            uninstall,
+                            browser,
+                            ..
+                        }),
+                    ..
+                }) => (status, json, uninstall, browser),
+                _ => panic!("Expected setup browser-extension"),
+            })
+        };
+        assert_eq!(parse(&[]).unwrap(), (false, false, false, None));
+        assert_eq!(
+            parse(&["--status", "--json"]).unwrap(),
+            (true, true, false, None)
+        );
+        assert_eq!(
+            parse(&["--uninstall", "--browser", "brave"]).unwrap(),
+            (false, false, true, Some("brave".into()))
+        );
+        assert!(parse(&["--browser", "firefox"]).is_err());
+        assert!(parse(&["--json"]).is_err(), "--json needs --status");
+        assert!(parse(&["--status", "--uninstall"]).is_err());
     }
 
     #[test]

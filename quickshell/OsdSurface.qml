@@ -142,7 +142,8 @@ PanelWindow {
         // Outcome/state FileViews may settle in either order. Queue the matching
         // result until idle instead of covering the microphone indicator.
         if (live || o.session_started_at_ms < _chipShownFor) return;
-        const shown = { ok: 1, no_speech: 1, empty: 1, error: 1, output_failed: 1 };
+        const shown = { ok: 1, no_speech: 1, no_input: 1, empty: 1, error: 1, output_failed: 1,
+                        copied_no_text_field: 1, copied_password_field: 1 };
         if (!shown[o.outcome] || _sessionSuppressed || !activeOutput) return;
         _lastOutcomeAt = o.at_ms;
         flash = { kind: o.outcome, chars: o.chars || 0, limit: !!o.limit_reached };
@@ -150,20 +151,24 @@ PanelWindow {
         flashTimer.restart();
     }
 
+    readonly property bool _flashCopied: !!flash && flash.kind.startsWith("copied_")
     readonly property string flashIcon: !flash ? ""
-        : flash.kind === "ok" ? "done"
+        : flash.kind === "ok" || _flashCopied ? "done"
         : flash.kind === "no_speech" || flash.kind === "empty" ? "nospeech"
         : "error"
     readonly property color flashColor: !flash ? stateColor
         : flash.kind === "ok" ? panel._styleColor("success", VT.Theme.meterLowColor)
-        : flash.kind === "no_speech" || flash.kind === "empty" ? panel._styleColor("warning", VT.Theme.meterMidColor)
+        : flash.kind === "no_speech" || flash.kind === "empty" || _flashCopied
+            ? panel._styleColor("warning", VT.Theme.meterMidColor)
         : panel._styleColor("error", VT.Theme.meterHighColor)
     readonly property string flashText: {
         if (!flash) return "";
         let text = flash.kind === "ok" ? (flash.chars === 1 ? "1 character" : flash.chars + " characters")
             : flash.kind === "no_speech" ? "No speech detected"
+            : flash.kind === "no_input" ? "Microphone silent"
             : flash.kind === "empty" ? "Nothing transcribed"
             : flash.kind === "output_failed" ? "Couldn't type the text"
+            : _flashCopied ? "Copied to clipboard"
             : "Transcription failed";
         if (flash.limit) text = "Time limit reached · " + text;
         return text;
@@ -336,7 +341,21 @@ PanelWindow {
         return frame.halo === undefined ? true : !!frame.halo;
     }
 
+    // [osd] card_scale, already clamped by the Rust side.
+    function _cardScale() {
+        const scale = style && style.config ? Number(style.config.card_scale) : 0;
+        return scale > 0 ? scale : 1.0;
+    }
+
     function _cardWidth() {
+        return Math.round(_layoutCardWidth() * _cardScale());
+    }
+
+    function _cardHeight() {
+        return Math.round(_layoutCardHeight() * _cardScale());
+    }
+
+    function _layoutCardWidth() {
         const layout = _styleLayout();
         if (layout === "wide") return Math.max(VT.Theme.defaultWidthPx, 560);
         if (layout === "minimal") return Math.min(VT.Theme.defaultWidthPx, 260);
@@ -347,7 +366,7 @@ PanelWindow {
         return VT.Theme.defaultWidthPx;
     }
 
-    function _cardHeight() {
+    function _layoutCardHeight() {
         const layout = _styleLayout();
         if (layout === "minimal") return 48;
         if (layout === "pill") return 52;
@@ -382,7 +401,14 @@ PanelWindow {
         if ((position === "bottom-left") || (position === "bottom-right")) {
             return Math.max(margin, panel.height - _cardHeight() - margin);
         }
-        const y = panel.height * _styleTopMargin();
+        // Mirrors osd::placement::card_top: top-center mirrors a top_margin
+        // in the lower half (the 0.85 default), so the card keeps the same
+        // distance from the top that bottom-center keeps from the bottom
+        // instead of landing near the bottom of the screen.
+        const fraction = _styleTopMargin();
+        const y = position === "top-center" && fraction > 0.5
+            ? panel.height * (1.0 - fraction) - _cardHeight()
+            : panel.height * fraction;
         return Math.max(margin, Math.min(panel.height - _cardHeight() - margin, y));
     }
 

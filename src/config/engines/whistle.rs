@@ -17,7 +17,8 @@ use serde::{Deserialize, Serialize};
 ///     (`whistle.cact`)
 ///
 /// Whistle telemetry is on by default in the runner; voxtype always launches
-/// it with `NEEDLE_TELEMETRY=0` and `DO_NOT_TRACK=1` so nothing leaves the box.
+/// it with `NEEDLE_TELEMETRY=0` and `DO_NOT_TRACK=1`, but cannot check what the
+/// prebuilt runner does beyond that.
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct WhistleConfig {
     /// Model name or path to the `whistle.cact` weights. A short name is

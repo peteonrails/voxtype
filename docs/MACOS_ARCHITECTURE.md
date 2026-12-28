@@ -30,7 +30,7 @@ This document describes the macOS-specific architecture for Voxtype.
 │  └─────────────────────────────────────────────────────────────┘│
 │                                                                  │
 │  ┌─────────────────────────────────────────────────────────────┐│
-│  │                    /tmp/voxtype/                            ││
+│  │                  $TMPDIR/voxtype/                           ││
 │  │  - state (idle/recording/transcribing)                      ││
 │  │  - pid (daemon process ID)                                  ││
 │  │  - voxtype.lock (prevents multiple instances)               ││
@@ -70,7 +70,7 @@ Swift/SwiftUI app that provides:
 **Key Files:**
 - `macos/VoxtypeMenubar/Sources/VoxtypeMenubarApp.swift` - App entry point
 - `macos/VoxtypeMenubar/Sources/MenuBarView.swift` - Menu dropdown UI
-- `macos/VoxtypeMenubar/Sources/VoxtypeStatusMonitor.swift` - Polls /tmp/voxtype/state
+- `macos/VoxtypeMenubar/Sources/VoxtypeStatusMonitor.swift` - Polls $TMPDIR/voxtype/state
 - `macos/VoxtypeMenubar/Sources/VoxtypeCLI.swift` - Runs voxtype CLI commands
 
 ### 3. VoxtypeSetup.app (Settings Application)
@@ -145,10 +145,13 @@ Build scripts:
 
 ### Building Rust Binary
 
-**All macOS binaries must include Parakeet support:**
+The release workflow (`.github/workflows/build-macos.yml`) builds with
+`--features gpu-metal,native-engine`, so the macOS binary includes Whisper (with
+Metal), Parakeet (native GGUF), and the cloud engines. The ONNX and GGUF worker
+engines are Linux-only for now (#632).
 
 ```bash
-cargo build --release --features parakeet
+cargo build --release --features gpu-metal,native-engine
 cp target/release/voxtype /Applications/Voxtype.app/Contents/MacOS/
 ```
 
@@ -171,8 +174,8 @@ cp target/release/voxtype /Applications/Voxtype.app/Contents/MacOS/
 | Settings app | `/Applications/VoxtypeSetup.app` |
 | Config file | `~/Library/Application Support/voxtype/config.toml` |
 | Models | `~/Library/Application Support/voxtype/models/` |
-| State file | `/tmp/voxtype/state` |
-| PID file | `/tmp/voxtype/pid` |
-| Lock file | `/tmp/voxtype/voxtype.lock` |
+| State file | `$TMPDIR/voxtype/state` |
+| PID file | `$TMPDIR/voxtype/pid` |
+| Lock file | `$TMPDIR/voxtype/voxtype.lock` |
 | LaunchAgent | `~/Library/LaunchAgents/io.voxtype.daemon.plist` |
 | Logs | `~/Library/Logs/voxtype/` (if enabled) |

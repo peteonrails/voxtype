@@ -78,17 +78,68 @@ pub fn validate_gguf_choice(
         ));
     }
     if !checkpoint.languages.contains(&language) {
-        let scope = if checkpoint.name == "moonshine-base-ja-Q8_0.gguf" {
-            "Japanese only".to_string()
-        } else {
-            format!("supports {}", checkpoint.languages.join(", "))
-        };
-        return Err(format!(
-            "Model '{}' is {scope}; language '{language}' is unsupported. Config unchanged.",
-            checkpoint.name
-        ));
+        return Err(unsupported_language_message(checkpoint, language));
     }
     Ok(())
+}
+
+/// Plain-English name for a single-language checkpoint's language.
+fn language_display(code: &str) -> Option<&'static str> {
+    match code {
+        "ja" => Some("Japanese"),
+        "ru" => Some("Russian"),
+        "en" => Some("English"),
+        "zh" => Some("Chinese"),
+        _ => None,
+    }
+}
+
+/// Why a curated GGUF checkpoint refuses `language`, and the two ways out:
+/// a language the checkpoint has, or a runnable curated model that has the
+/// requested one.
+fn unsupported_language_message(
+    checkpoint: &crate::setup::model::PendingGgufModelInfo,
+    language: &str,
+) -> String {
+    let own: Vec<&str> = checkpoint
+        .languages
+        .iter()
+        .copied()
+        .filter(|code| *code != "auto")
+        .collect();
+    let scope = match own.as_slice() {
+        [only] => match language_display(only) {
+            Some(name) => format!("transcribes {name} ('{only}') only"),
+            None => format!("transcribes '{only}' only"),
+        },
+        _ => format!("supports {}", checkpoint.languages.join(", ")),
+    };
+    let first = own.first().copied().unwrap_or("auto");
+    let keep = if checkpoint.languages.contains(&"auto") {
+        format!("Use language '{first}' or 'auto' (`voxtype config set gguf.language {first}`)")
+    } else {
+        format!("Use language '{first}' (`voxtype config set gguf.language {first}`)")
+    };
+    let alternative = crate::setup::model::handy_pending_gguf_models()
+        .iter()
+        .filter(|model| model.runnable && model.name != checkpoint.name)
+        .filter(|model| crate::setup::model::find_gguf_model(model.name).is_some())
+        .find(|model| model.languages.contains(&language));
+    let switch = match alternative {
+        Some(model) => format!(
+            "or choose a model that supports '{language}', such as {} \
+             (`voxtype config set gguf.model {}`)",
+            model.name, model.name
+        ),
+        None => format!(
+            "or choose another engine or model for '{language}' (`voxtype models` lists them)"
+        ),
+    };
+    format!(
+        "Model '{}' {scope}, so language '{language}' is unsupported. {keep}, {switch}. \
+         Config unchanged.",
+        checkpoint.name
+    )
 }
 
 pub fn validate_backend(engine: &str, model: &str) -> Result<(), String> {
@@ -169,12 +220,66 @@ pub fn validate_ready_in(engine: &str, model: &str, models: &Path) -> Result<(),
 
 pub fn validate_ready(engine: &str, model: &str) -> Result<(), String> {
     validate_ready_in(engine, model, &Config::models_dir())?;
+    validate_worker(engine, model)
+}
+
+/// A GGUF checkpoint runs in the companion worker unless the native engine
+/// handles it in-process, so selecting one without the worker installed would
+/// leave the daemon unable to load it.
+pub fn validate_worker(engine: &str, model: &str) -> Result<(), String> {
+    #[cfg(feature = "native-engine")]
+    if matches!(engine, "parakeet" | "cohere" | "gguf")
+        && is_gguf(model)
+        && crate::config::EngineRuntime::effective(None) == crate::config::EngineRuntime::Native
+    {
+        return Ok(());
+    }
     #[cfg(any(feature = "parakeet-gguf", feature = "cohere-gguf", feature = "gguf"))]
     if matches!(engine, "parakeet" | "cohere" | "gguf") && is_gguf(model) {
         let worker = crate::transcribe::gguf_subprocess::worker_path();
         if which::which(&worker).is_err() {
             return Err(format!("Matching GGUF worker '{}' is missing or not executable. Install the worker packaged with this application, or set VOXTYPE_GGUF_WORKER to a compatible executable. Config unchanged.", worker.display()));
         }
+    }
+    #[cfg(not(any(feature = "parakeet-gguf", feature = "cohere-gguf", feature = "gguf")))]
+    let _ = (engine, model);
+    Ok(())
+}
+
+/// A GGUF model asking for a `gguf_backend` the worker of the running build
+/// was not built with (`vulkan` on a CPU-only build) installs and validates
+/// fine, then fails when the worker loads it. Catch that before.
+pub fn validate_gguf_backend(config: &Config) -> Result<(), String> {
+    match crate::setup::variant_check::gguf_backend_mismatch(config) {
+        Some(mismatch) => Err(mismatch.explanation()),
+        None => Ok(()),
+    }
+}
+
+/// The installed-model check `validate_ready_in` leaves to the GGUF-capable
+/// engines, for every other engine an explicit selection can name. Kept out
+/// of `validate_ready_in` because restart validation runs that for whatever
+/// engine is configured, and a Whisper config in remote mode has no local
+/// model to find.
+pub fn validate_installed_in(engine: &str, model: &str, models: &Path) -> Result<(), String> {
+    let path = Path::new(model);
+    let present = if engine == "whisper" && (path.is_absolute() || model.ends_with(".bin")) {
+        // A custom Whisper checkpoint is a file path, as the transcriber
+        // resolves it, not a catalog name under the models directory.
+        let file = model_path_in(models, model);
+        file.is_file()
+            && crate::setup::model::validate_download(
+                &file,
+                None,
+                crate::setup::model::ContentCheck::Ggml,
+            )
+            .is_ok()
+    } else {
+        crate::model_catalog::model_health_in(models, engine, model)
+            == crate::model_catalog::ModelHealth::Present
+    };
+    if !present {
+        return Err(format!("{engine} model '{model}' is missing or incomplete in {}. Config unchanged. Select an installed model, or download it first: {}", models.display(), crate::model_catalog::download_command(engine, model)));
     }
     Ok(())
 }
@@ -354,6 +459,9 @@ mod tests {
                 .unwrap_err()
                 .contains("Japanese")
         );
+        assert!(
+            validate_gguf_choice("moonshine-base-ja-Q8_0.gguf", "moonshine", "ja", false).is_ok()
+        );
         assert!(validate_gguf_choice(
             "moonshine-streaming-small-Q8_0.gguf",
             "moonshine_streaming",
@@ -369,5 +477,34 @@ mod tests {
             false
         )
         .is_ok());
+    }
+
+    #[test]
+    fn japanese_moonshine_says_what_is_missing_and_what_to_do() {
+        let message = validate_gguf_choice("moonshine-base-ja-Q8_0.gguf", "moonshine", "en", false)
+            .unwrap_err();
+        assert_eq!(
+            message,
+            "Model 'moonshine-base-ja-Q8_0.gguf' transcribes Japanese ('ja') only, so \
+             language 'en' is unsupported. Use language 'ja' or 'auto' \
+             (`voxtype config set gguf.language ja`), or choose a model that supports 'en', \
+             such as Qwen3-ASR-0.6B-Q8_0.gguf \
+             (`voxtype config set gguf.model Qwen3-ASR-0.6B-Q8_0.gguf`). Config unchanged."
+        );
+    }
+
+    #[test]
+    fn unsupported_language_without_a_curated_alternative_points_at_the_list() {
+        let message = validate_gguf_choice("gigaam-v3-e2e-rnnt-Q8_0.gguf", "gigaam", "xx", false)
+            .unwrap_err();
+        assert!(
+            message.starts_with(
+                "Model 'gigaam-v3-e2e-rnnt-Q8_0.gguf' transcribes Russian ('ru') only, \
+                 so language 'xx' is unsupported. Use language 'ru' or 'auto'"
+            ),
+            "{message}"
+        );
+        assert!(message.contains("`voxtype models` lists them"), "{message}");
+        assert!(message.ends_with("Config unchanged."), "{message}");
     }
 }

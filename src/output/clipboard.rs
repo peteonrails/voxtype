@@ -101,14 +101,7 @@ impl TextOutput for ClipboardOutput {
             return false;
         }
 
-        Command::new("which")
-            .arg("wl-copy")
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .await
-            .map(|s| s.success())
-            .unwrap_or(false)
+        super::on_path("wl-copy")
     }
 
     fn name(&self) -> &'static str {

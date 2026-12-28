@@ -193,6 +193,58 @@ pub fn detect_cuda_runtime_major() -> Option<i32> {
     Some(version / 1000)
 }
 
+/// How to install cuDNN, which ONNX Runtime's CUDA execution provider links
+/// against (`libcudnn.so.9`) but the CUDA toolkit does not include.
+pub const CUDNN_INSTALL_HINT: &str = "Install cuDNN 9:\n  \
+     Arch: sudo pacman -S cudnn\n  \
+     Debian/Ubuntu/Fedora: install libcudnn9-cuda-12 or libcudnn9-cuda-13 \
+     (matching your voxtype-onnx-cuda variant) from NVIDIA's CUDA repository";
+
+/// Whether `libcudnn.so.9` can be loaded the way ONNX Runtime's CUDA provider
+/// will load it: through the normal library search path, or from the
+/// directory of the running binary, where the provider libraries live.
+pub fn cudnn_available() -> bool {
+    use std::ffi::CString;
+    let beside_binary = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.canonicalize().ok())
+        .and_then(|exe| exe.parent().map(|dir| dir.join("libcudnn.so.9")))
+        .is_some_and(|lib| lib.exists());
+    if beside_binary {
+        return true;
+    }
+    ["libcudnn.so.9", "libcudnn.so"].iter().any(|name| {
+        let Ok(cstr) = CString::new(*name) else {
+            return false;
+        };
+        let handle = unsafe { libc::dlopen(cstr.as_ptr(), libc::RTLD_LAZY) };
+        if handle.is_null() {
+            return false;
+        }
+        unsafe { libc::dlclose(handle) };
+        true
+    })
+}
+
+/// Check for cuDNN before registering the CUDA execution provider. Without
+/// it ONNX Runtime prints a raw "libcudnn.so.9: cannot open shared object
+/// file" and silently runs on CPU; this says so plainly, once per process,
+/// with the fix. Returns whether the CUDA provider can load.
+pub fn cudnn_present_or_warn() -> bool {
+    static WARNED: std::sync::Once = std::sync::Once::new();
+    let present = cudnn_available();
+    if !present {
+        WARNED.call_once(|| {
+            tracing::error!(
+                "CUDA is installed but cuDNN (libcudnn.so.9) is missing, so the CUDA \
+                 execution provider cannot load: falling back to CPU. {}",
+                CUDNN_INSTALL_HINT
+            );
+        });
+    }
+    present
+}
+
 /// Print the binary the running daemon executes, as `setup gpu --status`
 /// does. The package path is only what the next launch would use, and it is
 /// wrong when a wrapper or manual install points somewhere else.
@@ -209,6 +261,21 @@ fn print_binary(next_launch: &Path) {
 
 pub fn show_status() {
     println!("=== Voxtype ONNX Engine Status ===\n");
+
+    if super::install_hint::running_from_nix() {
+        let exe = binary::current_binary_path();
+        let running = super::install_hint::running_nix_package();
+        for line in super::install_hint::nix_status_lines(&exe, running) {
+            println!("{line}");
+        }
+        if !running.starts_with("onnx") {
+            println!(
+                "\nTo use ONNX engines, {}.",
+                super::install_hint::onnx_variant_hint()
+            );
+        }
+        return;
+    }
 
     if is_parakeet_active() {
         if let Some(backend) = detect_current_parakeet_backend() {
@@ -286,6 +353,17 @@ pub fn show_status() {
 }
 
 pub fn enable() -> anyhow::Result<()> {
+    if super::install_hint::running_from_nix() {
+        anyhow::bail!(
+            "{}",
+            super::install_hint::nix_switch_refusal(
+                "setup onnx --enable",
+                super::install_hint::nix_onnx_target(),
+                super::install_hint::running_nix_package()
+            )
+        );
+    }
+
     let available = detect_available_backends();
     if available.is_empty() {
         anyhow::bail!(
@@ -321,6 +399,17 @@ pub fn enable() -> anyhow::Result<()> {
 }
 
 pub fn disable() -> anyhow::Result<()> {
+    if super::install_hint::running_from_nix() {
+        anyhow::bail!(
+            "{}",
+            super::install_hint::nix_switch_refusal(
+                "setup onnx --disable",
+                Variant::WhisperAvx2,
+                super::install_hint::running_nix_package()
+            )
+        );
+    }
+
     if !is_parakeet_active() {
         println!("ONNX engine is not currently enabled (already using Whisper).");
         return Ok(());
@@ -453,7 +542,11 @@ mod tests {
         binary::variant_statuses(
             dir.path(),
             &binary::Cpu { avx2: true, avx512 },
-            &binary::Gpus { nvidia, amd },
+            &binary::Gpus {
+                nvidia,
+                amd,
+                intel: false,
+            },
             Some(Variant::WhisperAvx512),
         )
     }

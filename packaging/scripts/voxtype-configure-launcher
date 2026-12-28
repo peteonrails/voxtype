@@ -31,10 +31,17 @@ if command -v omarchy-shell >/dev/null 2>&1 && command -v timeout >/dev/null 2>&
     if [ "$reply" = ok ]; then exit 0; fi
 fi
 
-# A separately packaged graphical settings frontend (including GTK) advertises
-# itself through a real XDG desktop entry. gio implements desktop Exec quoting
-# and field-code expansion; never eval an Exec line. There is no built-in GTK
-# settings app today, and voxtype-osd-gtk4 must never be launched as one.
+# voxtype's own settings window, in the GTK4 app that hosts the meetings and
+# history windows (voxtype-meetings-gtk4). With no terminal on stdin,
+# `voxtype settings` opens it or exits non-zero; it never starts the TUI.
+if command -v voxtype >/dev/null 2>&1; then
+    if voxtype settings </dev/null >/dev/null 2>&1; then exit 0; fi
+fi
+
+# A separately packaged graphical settings frontend advertises itself through
+# a real XDG desktop entry. gio implements desktop Exec quoting and field-code
+# expansion; never eval an Exec line. voxtype-osd-gtk4 is an OSD and must
+# never be launched as settings.
 if command -v gio >/dev/null 2>&1; then
     data_dirs="${XDG_DATA_HOME:-$HOME/.local/share}:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
     old_ifs=$IFS

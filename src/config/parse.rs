@@ -91,6 +91,13 @@ pub fn parse_config_salvaging(contents: &str) -> Result<(Config, Vec<String>), t
 fn merge_toml_values(base: &mut toml::Value, overlay: toml::Value) {
     match (base, overlay) {
         (toml::Value::Table(b), toml::Value::Table(o)) => {
+            // An explicit empty table in the user overlay (e.g.
+            // `language_to_layout = {}`) clears the default table rather than
+            // leaving built-in entries intact (#761).
+            if o.is_empty() {
+                b.clear();
+                return;
+            }
             for (k, v) in o {
                 if let Some(existing) = b.get_mut(&k) {
                     merge_toml_values(existing, v);
@@ -288,6 +295,36 @@ key = "F13"
         assert!(cfg.audio.feedback.enabled);
         assert_eq!(cfg.audio.feedback.volume, 0.7);
         assert_eq!(cfg.audio.feedback.theme, "default");
+    }
+
+    #[test]
+    fn keep_failed_recordings_is_on_unless_turned_off() {
+        assert!(Config::default().audio.keep_failed_recordings);
+
+        // A config written before the key existed behaves as on.
+        let old = "[audio]\ndevice = \"default\"\nmax_duration_secs = 30\n";
+        let cfg = parse_config_with_defaults(old).unwrap();
+        assert!(cfg.audio.keep_failed_recordings);
+        let cfg: Config = toml::from_str(old).unwrap();
+        assert!(cfg.audio.keep_failed_recordings);
+
+        let cfg = parse_config_with_defaults("[audio]\nkeep_failed_recordings = false\n").unwrap();
+        assert!(!cfg.audio.keep_failed_recordings);
+    }
+
+    #[test]
+    fn keep_undelivered_text_is_on_unless_turned_off() {
+        assert!(Config::default().output.keep_undelivered_text);
+
+        // A config written before the key existed behaves as on.
+        let old = "[output]\nmode = \"type\"\nfallback_to_clipboard = true\n";
+        let cfg = parse_config_with_defaults(old).unwrap();
+        assert!(cfg.output.keep_undelivered_text);
+        let cfg: Config = toml::from_str(old).unwrap();
+        assert!(cfg.output.keep_undelivered_text);
+
+        let cfg = parse_config_with_defaults("[output]\nkeep_undelivered_text = false\n").unwrap();
+        assert!(!cfg.output.keep_undelivered_text);
     }
 
     #[test]

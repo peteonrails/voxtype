@@ -4,8 +4,13 @@
 //! This approach works on all Wayland compositors because it
 //! operates at the Linux input subsystem level.
 //!
-//! Requires the user to be in the 'input' group.
+//! Requires read access to /dev/input, which in practice means the `input`
+//! group, and that lets every program the user runs read every keystroke.
+//! Compositor keybindings calling `voxtype record` are the recommended path;
+//! this listener is the fallback (docs/USER_MANUAL.md, "The input group
+//! trade-off").
 
+pub mod access;
 pub mod evdev_listener;
 
 use crate::config::HotkeyConfig;
@@ -24,8 +29,14 @@ pub enum HotkeyEvent {
     },
     /// The hotkey was released
     Released,
+    /// The hotkey was released before min_hold_ms elapsed: discard the
+    /// recording (if any), but do NOT abort an in-flight transcription the
+    /// way the cancel key does.
+    TooShort,
     /// The cancel key was pressed (abort recording/transcription)
     Cancel,
+    /// The paste-last key was pressed (send the last dictation again)
+    PasteLast,
 }
 
 /// Trait for hotkey detection implementations
@@ -36,6 +47,10 @@ pub trait HotkeyListener: Send {
 
     /// Stop listening and clean up
     fn stop(&mut self) -> Result<(), HotkeyError>;
+
+    /// Tell the listener whether a recording is running, however it was
+    /// started or stopped
+    fn set_recording(&self, _recording: bool) {}
 }
 
 /// Factory function to create the appropriate hotkey listener

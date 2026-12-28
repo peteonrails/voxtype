@@ -9,11 +9,17 @@ use voxtype::{config, daemon, setup, transcribe, Cli, Commands, ConfigAction, Se
 
 use super::config_get::run_config_get;
 use super::config_schema::run_config_schema;
-use super::config_set::{run_config_set, run_config_unset, run_setup_osd};
+use super::config_set::{
+    run_config_set, run_config_unset, run_setup_osd, run_setup_osd_dismiss_offer,
+    run_setup_osd_status, run_setup_osd_use_auto,
+};
 use super::config_show::show_config;
 use super::info::run_info_command;
+use super::learn::run_learn;
 use super::meeting::run_meeting_command;
+use super::osd::run_osd_command;
 use super::record::send_record_command;
+use super::stats::run_stats;
 use super::status::run_status;
 use super::transcribe_file::transcribe_file;
 use super::updates::check_for_updates;
@@ -71,6 +77,7 @@ pub(crate) async fn dispatch(
     // Run the appropriate command
     match cli.command.unwrap_or(default_command) {
         Commands::Daemon => {
+            super::sigpipe::ignore_sigpipe();
             let mut daemon = daemon::Daemon::new(config, config_path);
             daemon.run().await?;
         }
@@ -102,8 +109,9 @@ pub(crate) async fn dispatch(
             let _ = std::process::Command::new("pkill")
                 .args(["-9", "-f", "voxtype-bin menubar"])
                 .status();
-            let _ = std::fs::remove_file("/tmp/voxtype/voxtype.lock");
-            let _ = std::fs::remove_file("/tmp/voxtype/menubar.lock");
+            let runtime_dir = config::Config::runtime_dir();
+            let _ = std::fs::remove_file(runtime_dir.join("voxtype.lock"));
+            let _ = std::fs::remove_file(runtime_dir.join("menubar.lock"));
 
             // Start daemon as a child process with logging
             let exe = std::env::current_exe()?;
@@ -130,7 +138,7 @@ pub(crate) async fn dispatch(
                         eprintln!(
                             "Error: Invalid engine '{}'. Valid options: {}",
                             engine_name,
-                            voxtype::cli::ENGINE_NAMES_CSV
+                            voxtype::cli::engine_names_csv()
                         );
                         std::process::exit(1);
                     }
@@ -190,7 +198,7 @@ pub(crate) async fn dispatch(
             match action {
                 Some(SetupAction::Check) => {
                     warn_if_root("check");
-                    setup::run_checks(&config).await?;
+                    setup::run_checks(&config, config_path.as_deref()).await?;
                 }
                 Some(SetupAction::Systemd { uninstall, status }) => {
                     warn_if_root("systemd");
@@ -306,16 +314,41 @@ pub(crate) async fn dispatch(
                     enable,
                     disable,
                     status,
+                    retry,
                 }) => {
-                    if status {
-                        setup::gpu::show_status();
+                    if retry {
+                        setup::gpu::retry()?;
+                    } else if status {
+                        setup::gpu::show_status(&config);
                     } else if enable {
                         setup::gpu::enable()?;
                     } else if disable {
                         setup::gpu::disable()?;
                     } else {
                         // Default: show status
-                        setup::gpu::show_status();
+                        setup::gpu::show_status(&config);
+                    }
+                }
+                Some(SetupAction::Remote {
+                    provider,
+                    list,
+                    status,
+                    disable,
+                }) => {
+                    warn_if_root("remote");
+                    if let Some(provider) = provider {
+                        let path =
+                            super::config_set::resolve_config_path_for_write(cli.config.clone())?;
+                        setup::remote::enable(path, &provider)?;
+                    } else if disable {
+                        let path =
+                            super::config_set::resolve_config_path_for_write(cli.config.clone())?;
+                        setup::remote::disable(path)?;
+                    } else if status {
+                        setup::remote::show_status(&config);
+                    } else {
+                        let _ = list;
+                        setup::remote::list();
                     }
                 }
                 Some(SetupAction::Npu {
@@ -335,8 +368,13 @@ pub(crate) async fn dispatch(
                     }
                 }
                 Some(SetupAction::Variant { to }) => {
-                    let variant =
-                        setup::binary::Variant::from_binary_name(&to).ok_or_else(|| {
+                    // Accept the short name too ("baseline"): the SIGILL
+                    // handler and the startup CPU check advise `--to baseline`.
+                    let variant = setup::binary::Variant::from_binary_name(&to)
+                        .or_else(|| {
+                            setup::binary::Variant::from_binary_name(&format!("voxtype-{to}"))
+                        })
+                        .ok_or_else(|| {
                             anyhow::anyhow!(
                                 "Unknown variant '{}'. Expected one of: {}",
                                 to,
@@ -384,6 +422,26 @@ pub(crate) async fn dispatch(
                         setup::icons::install()?;
                     }
                 }
+                Some(SetupAction::FirstRun {
+                    json,
+                    download,
+                    progress_format: first_run_progress,
+                }) => {
+                    warn_if_root("first-run");
+                    let json_progress =
+                        json_progress || first_run_progress.as_deref() == Some("json");
+                    if json_progress {
+                        setup::progress::set_format(setup::progress::ProgressFormat::Json);
+                    }
+                    super::first_run::run(
+                        &config,
+                        cli.config.clone(),
+                        json,
+                        download,
+                        json_progress,
+                    )
+                    .await?;
+                }
                 Some(SetupAction::Migrate {
                     json,
                     accept,
@@ -411,6 +469,50 @@ pub(crate) async fn dispatch(
                         },
                     )?;
                 }
+                Some(SetupAction::Skill {
+                    status,
+                    json,
+                    remove,
+                    force,
+                    target,
+                }) => {
+                    if !json {
+                        warn_if_root("skill");
+                    }
+                    setup::skill::run(setup::skill::CliArgs {
+                        status,
+                        json,
+                        remove,
+                        force,
+                        target,
+                    })?;
+                }
+                Some(SetupAction::BrowserExtension {
+                    install: _,
+                    status,
+                    json,
+                    uninstall,
+                    browser,
+                }) => {
+                    if !json {
+                        warn_if_root("browser-extension");
+                    }
+                    let action = if status {
+                        setup::browser_extension::Action::Status
+                    } else if uninstall {
+                        setup::browser_extension::Action::Uninstall
+                    } else {
+                        setup::browser_extension::Action::Install
+                    };
+                    setup::browser_extension::run(
+                        action,
+                        browser.as_deref(),
+                        json,
+                        voxtype::meeting::speaker_names::events_path_from(
+                            &config.meeting.speaker_events_path,
+                        ),
+                    )?;
+                }
                 Some(SetupAction::Vad { status }) => {
                     warn_if_root("vad");
                     if status {
@@ -425,7 +527,7 @@ pub(crate) async fn dispatch(
                     status,
                 }) => {
                     warn_if_root("lard");
-                    setup::lard::setup(source.as_deref(), url.as_deref(), status)?;
+                    setup::lard::setup(source.as_deref(), url.as_deref(), status, &config)?;
                 }
                 Some(SetupAction::Punctuation { status }) => {
                     warn_if_root("punctuation");
@@ -439,9 +541,21 @@ pub(crate) async fn dispatch(
                     recipe,
                     list,
                     dry_run,
+                    status,
+                    json,
+                    use_auto,
+                    dismiss_offer,
                 }) => {
                     warn_if_root("osd");
-                    run_setup_osd(cli.config.clone(), recipe, list, dry_run)?;
+                    if status {
+                        run_setup_osd_status(&config, json)?;
+                    } else if use_auto {
+                        run_setup_osd_use_auto(cli.config.clone())?;
+                    } else if dismiss_offer {
+                        run_setup_osd_dismiss_offer()?;
+                    } else {
+                        run_setup_osd(cli.config.clone(), recipe, list, dry_run)?;
+                    }
                 }
                 Some(SetupAction::Quickshell {
                     target,
@@ -486,16 +600,26 @@ pub(crate) async fn dispatch(
             }
         }
 
+        Commands::Keys { action } => {
+            super::keys::run(&config, action)?;
+        }
+
         Commands::Config { action } => match action {
             None => show_config(&config).await?,
             Some(ConfigAction::SelectModel {
                 engine,
                 model,
                 language,
+                keep_source,
             }) => {
                 let path = super::config_set::resolve_config_path_for_write(cli.config.clone())?;
-                match voxtype::config_set::select_model(path, &engine, &model, language.as_deref())
-                {
+                match voxtype::config_set::select_model(
+                    path,
+                    &engine,
+                    &model,
+                    language.as_deref(),
+                    keep_source,
+                ) {
                     Ok(path) => println!(
                         "Selected {engine} / {model} in {}. Restart separately to apply.",
                         path.display()
@@ -511,17 +635,45 @@ pub(crate) async fn dispatch(
                     .map_err(anyhow::Error::msg)?;
                 voxtype::model_selection::validate_ready(config.engine.name(), config.model_name())
                     .map_err(anyhow::Error::msg)?;
+                voxtype::model_selection::validate_gguf_backend(&config)
+                    .map_err(anyhow::Error::msg)?;
                 if require_idle {
                     voxtype::model_selection::validate_idle_for_restart(&config)
                         .map_err(anyhow::Error::msg)?;
                 }
                 println!("Engine/model selection is compatible and installed");
             }
-            Some(ConfigAction::Set { key, value }) => {
-                run_config_set(cli.config.clone(), &key, &value)?;
+            Some(ConfigAction::Set {
+                key,
+                value,
+                stdin,
+                json,
+            }) => {
+                let value = if stdin {
+                    let mut buf = String::new();
+                    std::io::Read::read_to_string(&mut std::io::stdin(), &mut buf)?;
+                    buf.trim_end_matches(&['\r', '\n'][..]).to_string()
+                } else {
+                    value.unwrap_or_default()
+                };
+                run_config_set(cli.config.clone(), &key, &value, json)?;
             }
-            Some(ConfigAction::Unset { key }) => {
-                run_config_unset(cli.config.clone(), &key)?;
+            Some(ConfigAction::Unset { key, json }) => {
+                run_config_unset(cli.config.clone(), &key, json)?;
+            }
+            Some(ConfigAction::RenameProfile { old, new, json }) => {
+                let path = super::config_set::resolve_config_path_for_write(cli.config.clone())?;
+                match voxtype::config_set::rename_profile(path, &old, &new) {
+                    Ok(path) if json => println!(
+                        "{}",
+                        serde_json::json!({ "old": old, "new": new, "path": path.display().to_string() })
+                    ),
+                    Ok(path) => println!("Renamed profile {old} to {new} in {}", path.display()),
+                    Err(error) => {
+                        eprintln!("error: {error}");
+                        std::process::exit(error.exit_code());
+                    }
+                }
             }
             Some(ConfigAction::Get { key, json }) => {
                 run_config_get(cli.config.clone(), &config, key, json)?;
@@ -533,6 +685,10 @@ pub(crate) async fn dispatch(
 
         Commands::Info { action } => {
             run_info_command(action, &config)?;
+        }
+
+        Commands::Osd { action } => {
+            run_osd_command(action, &config).await?;
         }
 
         Commands::Configure {
@@ -549,6 +705,10 @@ pub(crate) async fn dispatch(
             }
         }
 
+        Commands::Settings { section, setup } => {
+            super::settings::run(cli.config.clone(), section, setup).await?;
+        }
+
         Commands::Status {
             follow,
             format,
@@ -558,12 +718,85 @@ pub(crate) async fn dispatch(
             run_status(&config, follow, &format, extended, icon_theme).await?;
         }
 
+        Commands::Stats { lines, format } => {
+            run_stats(&config, lines, &format).await?;
+        }
+
         Commands::Record { action } => {
-            send_record_command(&config, action, top_level_model.as_deref())?;
+            send_record_command(
+                &config,
+                action,
+                top_level_model.as_deref(),
+                cli.language.as_deref(),
+            )?;
+        }
+
+        Commands::Meeting {
+            action: voxtype::MeetingAction::Suggest { dry_run, watch },
+        } => {
+            super::meeting::run_meeting_suggest(&config, cli.config.clone(), dry_run, watch)
+                .await?;
         }
 
         Commands::Meeting { action } => {
             run_meeting_command(&config, action).await?;
+        }
+
+        Commands::PasteLast { delay_ms } => {
+            let result = if config.history.enabled {
+                super::history::run(
+                    &config,
+                    cli.config.clone(),
+                    voxtype::HistoryAction::Paste {
+                        id: "last".to_string(),
+                        delay_ms,
+                    },
+                    false,
+                )
+                .await
+            } else {
+                Err(anyhow::anyhow!(
+                    "Paste last needs history, which is off. Turn it on with: voxtype history enable"
+                ))
+            };
+            if let Err(error) = result {
+                // A keybinding has no terminal, so say it where it will be seen.
+                voxtype::notification::send("Voxtype", &error.to_string()).await;
+                return Err(error);
+            }
+        }
+
+        Commands::History {
+            action,
+            json,
+            limit,
+            failed,
+        } => {
+            super::history::run(
+                &config,
+                cli.config.clone(),
+                action.unwrap_or(voxtype::HistoryAction::List { limit, failed }),
+                json,
+            )
+            .await?;
+        }
+
+        Commands::Cloud { action } => {
+            super::cloud::run(action, &config, cli.config.clone()).await?;
+        }
+
+        Commands::Doctor { json } => {
+            if setup::doctor::run_cli(&config, config_path.as_deref(), json).await {
+                std::process::exit(1);
+            }
+        }
+
+        Commands::Learn {
+            from_selection: _,
+            from_clipboard,
+            from_stdin,
+        } => {
+            run_learn(cli.config.clone(), from_clipboard, from_stdin).await?;
         }
 
         Commands::CheckUpdate => {
@@ -572,4 +805,117 @@ pub(crate) async fn dispatch(
     }
 
     Ok(())
+}
+
+#[cfg(all(test, unix))]
+mod sigpipe_tests {
+    use super::*;
+    use clap::Parser;
+    use std::io::Write;
+    use std::os::unix::process::ExitStatusExt;
+    use std::process::{Child, Command, ExitStatus, Stdio};
+    use std::time::{Duration, Instant};
+
+    const HELPER: &str = "app::dispatch::sigpipe_tests::broken_pipe_helper";
+    const MODE: &str = "VOXTYPE_SIGPIPE_TEST_MODE";
+
+    struct ChildGuard(Child);
+
+    impl Drop for ChildGuard {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    fn wait(child: &mut Child) -> ExitStatus {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            if let Some(status) = child.try_wait().unwrap() {
+                return status;
+            }
+            assert!(Instant::now() < deadline, "SIGPIPE subprocess timed out");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    fn run_helper(mode: &str) -> ExitStatus {
+        let private = tempfile::tempdir().unwrap();
+        let blocked_runtime = private.path().join("not-a-directory");
+        std::fs::write(&blocked_runtime, b"private startup failure fixture").unwrap();
+        let mut child = ChildGuard(
+            Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", HELPER, "--nocapture"])
+                .env(MODE, mode)
+                .env("XDG_RUNTIME_DIR", blocked_runtime)
+                .stdin(Stdio::null())
+                .spawn()
+                .unwrap(),
+        );
+        wait(&mut child.0)
+    }
+
+    #[test]
+    fn daemon_broken_pipe_returns_epipe() {
+        for mode in ["daemon", "implicit-daemon"] {
+            let status = run_helper(mode);
+            assert!(status.success(), "{mode}: {status}");
+        }
+    }
+
+    #[test]
+    fn default_disposition_still_terminates_on_sigpipe() {
+        assert_eq!(run_helper("default").signal(), Some(libc::SIGPIPE));
+    }
+
+    // Reexecuted in a separate process: never change the harness's signals
+    // or environment. Waiting for true makes the missing reader deterministic.
+    #[tokio::test]
+    async fn broken_pipe_helper() {
+        let Ok(mode) = std::env::var(MODE) else {
+            return;
+        };
+        super::super::sigpipe::reset_sigpipe();
+        if mode != "default" {
+            let args = if mode == "daemon" {
+                vec!["voxtype", "daemon"]
+            } else {
+                assert_eq!(mode, "implicit-daemon");
+                vec!["voxtype"]
+            };
+            // Fail at the instance-lock boundary, before any device, model,
+            // output or service is opened, but after real command dispatch.
+            let error = dispatch(Cli::parse_from(args), None, config::Config::default(), None)
+                .await
+                .unwrap_err();
+            assert!(error
+                .to_string()
+                .contains("Failed to create runtime directory"));
+        }
+        if mode != "default" {
+            // Rust must restore SIG_DFL before exec even when the daemon
+            // ignores SIGPIPE. A shell inherits ignored signals across exec.
+            let mut exec_child = ChildGuard(
+                Command::new("sh")
+                    .args(["-c", "kill -PIPE $$; exit 99"])
+                    .spawn()
+                    .unwrap(),
+            );
+            assert_eq!(wait(&mut exec_child.0).signal(), Some(libc::SIGPIPE));
+        }
+        let mut reader = ChildGuard(
+            Command::new("true")
+                .stdin(Stdio::piped())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .unwrap(),
+        );
+        let mut stdin = reader.0.stdin.take().unwrap();
+        assert!(wait(&mut reader.0).success());
+        let error = stdin.write_all(b"dictation").unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::BrokenPipe);
+        assert_eq!(error.raw_os_error(), Some(libc::EPIPE));
+        assert_ne!(mode, "default", "negative control did not raise SIGPIPE");
+    }
 }

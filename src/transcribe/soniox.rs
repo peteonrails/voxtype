@@ -14,8 +14,10 @@
 //! - [`StreamingTranscriber::start_stream`] — live streaming session.
 //!   Exposed only when `[soniox] streaming = true` (the default). The
 //!   daemon's `streaming_active()` gate auto-promotes push-to-talk to
-//!   toggle when this is the active engine, matching the constraint
-//!   documented in the v0.7.2 release notes.
+//!   toggle when this is the active engine and output is typed live,
+//!   matching the constraint documented in the v0.7.2 release notes.
+//!   With `[output] streaming_commit = "on_stop"` nothing is typed until the
+//!   stop, so push-to-talk stays.
 //!
 //! ## Token reconciliation
 //!
@@ -41,13 +43,13 @@
 //! ## Errors
 //!
 //! Connect timeouts, WS errors, and Soniox server `error_message`
-//! responses surface as `StreamingEvent::Error` followed by `Ended`.
-//! The daemon disowns the session on `Error`/`Ended` so post-stop
-//! emissions are dropped (matches the v0.7.2 disown-on-stop fix).
+//! responses surface as `StreamingEvent::Error` followed by `Ended`. The
+//! daemon recovers retained audio with batch transcription if no text arrived.
 
+use super::audio::{encode_wav_s16le, pcm_s16le, SAMPLE_RATE};
 use super::streaming::{SegmentId, StreamHandle, StreamingEvent, StreamingTranscriber};
 use super::Transcriber;
-use crate::config::SonioxConfig;
+use crate::config::{SonioxConfig, SONIOX_REGIONS};
 use crate::error::TranscribeError;
 use futures_util::{SinkExt, StreamExt};
 use serde::Deserialize;
@@ -55,16 +57,72 @@ use std::time::Duration;
 use tokio::sync::{mpsc, oneshot};
 use tokio_tungstenite::tungstenite::Message;
 
-const SAMPLE_RATE: u32 = 16_000;
 const AUDIO_FORMAT: &str = "pcm_s16le";
 
-/// Production WebSocket endpoint. Soniox doesn't offer regional alternates;
-/// the only realistic override would be a local mock during testing, which
-/// the tests construct directly without touching this constant.
-const SONIOX_WS_ENDPOINT: &str = "wss://stt-rt.soniox.com/transcribe-websocket";
+/// The realtime WebSocket URL and async REST base URL for one Soniox
+/// region, per https://docs.soniox.com/data-residency. US keeps the
+/// unprefixed hosts; every other region inserts its code as a subdomain.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct SonioxEndpoints {
+    ws: String,
+    rest: String,
+}
 
-/// Base URL for the Soniox async transcription REST API.
-const SONIOX_ASYNC_BASE: &str = "https://api.soniox.com/v1";
+impl SonioxEndpoints {
+    /// Resolve a region name. A named region rather than a free-form URL
+    /// means a typo can't send audio to an unexpected host.
+    fn for_region(region: &str) -> Result<Self, TranscribeError> {
+        let region = region.trim().to_ascii_lowercase();
+        let prefix = match region.as_str() {
+            "us" | "" => String::new(),
+            r if SONIOX_REGIONS.contains(&r) => format!("{r}."),
+            _ => {
+                return Err(TranscribeError::ConfigError(format!(
+                    "Unknown Soniox region '{}'. Use one of: {}.\n  \
+                     Set [soniox] region to the region of the Soniox project that issued your API key.",
+                    region,
+                    SONIOX_REGIONS.join(", ")
+                )))
+            }
+        };
+        Ok(Self {
+            ws: format!("wss://stt-rt.{prefix}soniox.com/transcribe-websocket"),
+            rest: format!("https://api.{prefix}soniox.com/v1"),
+        })
+    }
+}
+
+/// The host part of a URL, for the startup log line.
+fn url_host(url: &str) -> &str {
+    let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
+    rest.split('/').next().unwrap_or(rest)
+}
+
+/// Build the realtime WebSocket handshake with the API key in an
+/// `Authorization: Bearer` header. Soniox refuses keys sent in the first
+/// (config) message from 2027-01-15; see
+/// https://docs.soniox.com/authentication/websocket-authentication.
+fn ws_request(
+    endpoint: &str,
+    api_key: &str,
+) -> Result<tokio_tungstenite::tungstenite::handshake::client::Request, TranscribeError> {
+    use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+    use tokio_tungstenite::tungstenite::http::HeaderValue;
+
+    let mut request = endpoint.into_client_request().map_err(|e| {
+        TranscribeError::InferenceFailed(format!("Soniox: bad WebSocket URL {}: {}", endpoint, e))
+    })?;
+    let mut auth = HeaderValue::from_str(&format!("Bearer {}", api_key)).map_err(|_| {
+        TranscribeError::ConfigError(
+            "Soniox API key contains characters that can't be sent in an HTTP header. \
+             Check [soniox] api_key or SONIOX_API_KEY for stray quotes or newlines."
+                .into(),
+        )
+    })?;
+    auth.set_sensitive(true);
+    request.headers_mut().insert("Authorization", auth);
+    Ok(request)
+}
 
 /// WS connect / batch-request timeout. Fixed because the only failure
 /// mode it covers (connect or one-shot request stalls) is a flat network
@@ -82,10 +140,12 @@ const ASYNC_POLL_INTERVAL: Duration = Duration::from_millis(500);
 /// any in-flight non-final tokens to final and emits a `<fin>` marker.
 const FINALIZE_FRAME: &str = r#"{"type":"finalize"}"#;
 
-#[derive(Debug)]
 pub struct SonioxTranscriber {
     config: SonioxConfig,
     api_key: String,
+    /// Hosts for `config.region`, resolved once so a bad region fails at
+    /// startup instead of on the first dictation.
+    endpoints: SonioxEndpoints,
     /// Merged vocabulary-boost terms from `config.terms` + `config.terms_file`.
     /// Loaded once at construction so we don't hit disk per session.
     context_terms: Vec<String>,
@@ -95,6 +155,28 @@ pub struct SonioxTranscriber {
     /// via `OnceLock` so we don't pay TLS/DNS-pool init per dictation
     /// and don't allocate one for users who only use the WS realtime path.
     async_client: std::sync::OnceLock<reqwest::Client>,
+}
+
+/// Written out so the key never reaches a log line or a test failure.
+impl std::fmt::Debug for SonioxTranscriber {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let Self {
+            config,
+            api_key: _,
+            endpoints,
+            context_terms,
+            active_vocabulary,
+            async_client,
+        } = self;
+        f.debug_struct("SonioxTranscriber")
+            .field("config", config)
+            .field("api_key", &"<redacted>")
+            .field("endpoints", endpoints)
+            .field("context_terms", context_terms)
+            .field("active_vocabulary", active_vocabulary)
+            .field("async_client", async_client)
+            .finish()
+    }
 }
 
 /// Read `config.terms_file` (a JSON array of strings) and merge with
@@ -143,37 +225,40 @@ fn load_context_terms(config: &SonioxConfig) -> Result<Vec<String>, TranscribeEr
 }
 
 impl SonioxTranscriber {
-    pub fn new(mut config: SonioxConfig) -> Result<Self, TranscribeError> {
+    pub fn new(config: SonioxConfig) -> Result<Self, TranscribeError> {
         let api_key = config
             .api_key
             .clone()
-            .or_else(|| std::env::var("SONIOX_API_KEY").ok())
+            .filter(|k| !k.trim().is_empty())
+            .or_else(|| {
+                crate::config::SONIOX_KEY
+                    .resolve(None)
+                    .ok()
+                    .map(|k| k.expose().to_string())
+            })
             .ok_or_else(|| {
                 TranscribeError::ConfigError(
-                    "Soniox API key required: set [soniox] api_key or SONIOX_API_KEY".into(),
+                    "Soniox API key required: set [soniox] api_key, SONIOX_API_KEY, or run `voxtype keys set soniox`".into(),
                 )
             })?;
 
-        // User left the default realtime model with async_api enabled —
-        // swap to the async-default model.
-        if config.async_api && config.model == "stt-rt-v4" {
-            config.model = "stt-async-v4".to_string();
-        }
-
         let context_terms = load_context_terms(&config)?;
+        let endpoints = SonioxEndpoints::for_region(&config.region)?;
 
         if config.async_api {
             tracing::info!(
-                "Soniox backend configured: mode=async, model={}, language_hints={:?} (strict={}), context_terms={}",
-                config.model,
+                "Soniox backend configured: mode=async, host={}, model={}, language_hints={:?} (strict={}), context_terms={}",
+                url_host(&endpoints.rest),
+                config.resolved_model(),
                 config.language_hints,
                 config.language_hints_strict,
                 context_terms.len(),
             );
         } else {
             tracing::info!(
-                "Soniox backend configured: mode=realtime, model={}, streaming={}, language_hints={:?} (strict={}), context_terms={}",
-                config.model,
+                "Soniox backend configured: mode=realtime, host={}, model={}, streaming={}, language_hints={:?} (strict={}), context_terms={}",
+                url_host(&endpoints.ws),
+                config.resolved_model(),
                 config.streaming,
                 config.language_hints,
                 config.language_hints_strict,
@@ -183,6 +268,7 @@ impl SonioxTranscriber {
         Ok(Self {
             config,
             api_key,
+            endpoints,
             context_terms,
             active_vocabulary: std::sync::Mutex::new(Vec::new()),
             async_client: std::sync::OnceLock::new(),
@@ -227,9 +313,12 @@ impl SonioxTranscriber {
         // is strictly worse — mid-stream segment finals don't fire on
         // natural pauses, so partials churn more. The stop pipeline still
         // works either way because we drive `{"type":"finalize"}` explicitly.
+        //
+        // The API key is deliberately absent: it travels in the handshake's
+        // Authorization header (see `ws_request`), so the frame carries no
+        // secret and can be logged verbatim.
         let mut obj = serde_json::json!({
-            "api_key": self.api_key,
-            "model": self.config.model,
+            "model": self.config.resolved_model(),
             "audio_format": AUDIO_FORMAT,
             "sample_rate": SAMPLE_RATE,
             "num_channels": 1,
@@ -301,45 +390,11 @@ fn default_is_final() -> bool {
     true
 }
 
-/// Convert 16 kHz f32 mono samples in [-1.0, 1.0] to little-endian s16 bytes.
-/// The returned Vec is consumed by `Message::Binary` via zero-copy
-/// `Vec → Bytes` ownership transfer, so this is the per-chunk allocation
-/// for the WS streaming path.
-fn f32_to_i16(s: f32) -> i16 {
-    (s.clamp(-1.0, 1.0) * i16::MAX as f32).round() as i16
-}
-
-fn f32_to_s16le_bytes(samples: &[f32]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(samples.len() * 2);
-    for &s in samples {
-        out.extend_from_slice(&f32_to_i16(s).to_le_bytes());
-    }
-    out
-}
-
 /// Count the number of Unicode scalars shared as a prefix between
 /// `a` and `b`. Used by the reconciler to compute backspace counts
 /// for tail revisions.
 fn common_prefix_char_count(a: &str, b: &str) -> usize {
     a.chars().zip(b.chars()).take_while(|(x, y)| x == y).count()
-}
-
-/// Replace the `api_key` value in a Soniox init-frame JSON string with
-/// `***` so the wire-trace log doesn't leak credentials. Parses + re-emits
-/// via serde_json so the result handles any formatting variation.
-/// Returns the original frame unchanged if it doesn't parse or has no
-/// api_key field (logging shouldn't crash on edge cases).
-fn redact_api_key(frame: &str) -> String {
-    let mut value: serde_json::Value = match serde_json::from_str(frame) {
-        Ok(v) => v,
-        Err(_) => return frame.to_string(),
-    };
-    if let Some(obj) = value.as_object_mut() {
-        if obj.contains_key("api_key") {
-            obj.insert("api_key".into(), serde_json::Value::String("***".into()));
-        }
-    }
-    value.to_string()
 }
 
 /// Soniox emits special control tokens such as `<end>` (endpoint
@@ -563,20 +618,19 @@ impl Transcriber for SonioxTranscriber {
 
 impl SonioxTranscriber {
     async fn batch_transcribe(&self, samples: &[f32]) -> Result<String, TranscribeError> {
-        let (ws_stream, _) = tokio::time::timeout(
-            SONIOX_TIMEOUT,
-            tokio_tungstenite::connect_async(SONIOX_WS_ENDPOINT),
-        )
-        .await
-        .map_err(|_| TranscribeError::InferenceFailed("Soniox: connect timeout".into()))?
-        .map_err(|e| {
-            TranscribeError::InferenceFailed(format!("Soniox: WS connect failed: {}", e))
-        })?;
+        let request = ws_request(&self.endpoints.ws, &self.api_key)?;
+        let (ws_stream, _) =
+            tokio::time::timeout(SONIOX_TIMEOUT, tokio_tungstenite::connect_async(request))
+                .await
+                .map_err(|_| TranscribeError::InferenceFailed("Soniox: connect timeout".into()))?
+                .map_err(|e| {
+                    TranscribeError::InferenceFailed(format!("Soniox: WS connect failed: {}", e))
+                })?;
 
         let (mut write, mut read) = ws_stream.split();
 
         let init = self.init_frame();
-        tracing::debug!(target: "voxtype::soniox::wire", "-> init {}", redact_api_key(&init));
+        tracing::debug!(target: "voxtype::soniox::wire", "-> init {}", init);
         write.send(Message::Text(init)).await.map_err(|e| {
             TranscribeError::InferenceFailed(format!("Soniox: send init failed: {}", e))
         })?;
@@ -584,7 +638,7 @@ impl SonioxTranscriber {
         // Send audio in chunks. 32 KiB = ~1s of pcm_s16le at 16 kHz.
         // Soniox examples use ~120ms frames but larger frames work fine
         // for batch.
-        let bytes = f32_to_s16le_bytes(samples);
+        let bytes = pcm_s16le(samples);
         const FRAME_BYTES: usize = 32 * 1024;
         for chunk in bytes.chunks(FRAME_BYTES) {
             write
@@ -676,30 +730,6 @@ impl SonioxTranscriber {
     }
 }
 
-/// Encode 16 kHz f32 mono samples as a WAV byte buffer (PCM 16-bit LE)
-/// for upload to the Soniox async API. Mirrors the helper in
-/// `transcribe/remote.rs` so both cloud backends share one WAV format.
-fn encode_wav_s16le(samples: &[f32]) -> Result<Vec<u8>, TranscribeError> {
-    let spec = hound::WavSpec {
-        channels: 1,
-        sample_rate: SAMPLE_RATE,
-        bits_per_sample: 16,
-        sample_format: hound::SampleFormat::Int,
-    };
-    let mut buffer = std::io::Cursor::new(Vec::new());
-    let mut writer = hound::WavWriter::new(&mut buffer, spec)
-        .map_err(|e| TranscribeError::AudioFormat(format!("WAV writer init: {}", e)))?;
-    for &s in samples {
-        writer
-            .write_sample(f32_to_i16(s))
-            .map_err(|e| TranscribeError::AudioFormat(format!("WAV sample write: {}", e)))?;
-    }
-    writer
-        .finalize()
-        .map_err(|e| TranscribeError::AudioFormat(format!("WAV finalize: {}", e)))?;
-    Ok(buffer.into_inner())
-}
-
 #[derive(Deserialize, Debug)]
 struct FileUploadResponse {
     id: String,
@@ -744,7 +774,7 @@ impl SonioxTranscriber {
             .map_err(|e| TranscribeError::InferenceFailed(format!("mime build failed: {}", e)))?;
         let form = reqwest::multipart::Form::new().part("file", file_part);
         let resp = client
-            .post(format!("{}/files", SONIOX_ASYNC_BASE))
+            .post(format!("{}/files", self.endpoints.rest))
             .header("Authorization", &auth)
             .multipart(form)
             .send()
@@ -772,7 +802,7 @@ impl SonioxTranscriber {
 
         // 2. Create transcription job.
         let mut body = serde_json::json!({
-            "model": self.config.model,
+            "model": self.config.resolved_model(),
             "file_id": file_id,
         });
         if !self.config.language_hints.is_empty() {
@@ -808,7 +838,7 @@ impl SonioxTranscriber {
             body["context"] = serde_json::Value::Object(ctx_obj);
         }
         let resp = client
-            .post(format!("{}/transcriptions", SONIOX_ASYNC_BASE))
+            .post(format!("{}/transcriptions", self.endpoints.rest))
             .header("Authorization", &auth)
             .header("Content-Type", "application/json")
             .body(body.to_string())
@@ -836,105 +866,123 @@ impl SonioxTranscriber {
         let job_id = job.id;
         tracing::debug!("Soniox async: created job_id={}", job_id);
 
-        // 3. Poll until completed or error.
-        let poll_interval = ASYNC_POLL_INTERVAL;
-        let max_wait = Duration::from_secs(self.config.async_max_wait_secs.max(5));
-        let poll_start = std::time::Instant::now();
-        loop {
-            if poll_start.elapsed() > max_wait {
-                self.async_cleanup(client, &auth, &job_id).await;
-                return Err(TranscribeError::InferenceFailed(format!(
-                    "Soniox async: job {} did not complete within {}s",
-                    job_id,
-                    max_wait.as_secs()
-                )));
+        // 3-4. Poll until completed, then fetch + parse the transcript. Wrapped
+        // in an async block so EVERY exit (including `?` on transport/parse
+        // errors) falls through to the single cleanup below; otherwise a
+        // transient poll/fetch error returns early and leaks both the
+        // transcription and its uploaded file.
+        let result: Result<TranscriptResponse, TranscribeError> = async {
+            let poll_interval = ASYNC_POLL_INTERVAL;
+            let max_wait = Duration::from_secs(self.config.async_max_wait_secs.max(5));
+            let poll_start = std::time::Instant::now();
+            loop {
+                if poll_start.elapsed() > max_wait {
+                    return Err(TranscribeError::InferenceFailed(format!(
+                        "Soniox async: job {} did not complete within {}s",
+                        job_id,
+                        max_wait.as_secs()
+                    )));
+                }
+                tokio::time::sleep(poll_interval).await;
+                let resp = client
+                    .get(format!("{}/transcriptions/{}", self.endpoints.rest, job_id))
+                    .header("Authorization", &auth)
+                    .send()
+                    .await
+                    .map_err(|e| {
+                        TranscribeError::InferenceFailed(format!(
+                            "Soniox async: poll failed: {}",
+                            e
+                        ))
+                    })?;
+                if !resp.status().is_success() {
+                    let status = resp.status();
+                    let text = resp.text().await.unwrap_or_default();
+                    return Err(TranscribeError::InferenceFailed(format!(
+                        "Soniox async: poll returned {}: {}",
+                        status, text
+                    )));
+                }
+                let status_resp: TranscriptionStatusResponse = resp.json().await.map_err(|e| {
+                    TranscribeError::InferenceFailed(format!(
+                        "Soniox async: parse status response: {}",
+                        e
+                    ))
+                })?;
+                match status_resp.status.as_str() {
+                    "completed" => break,
+                    "error" => {
+                        let err = status_resp
+                            .error_message
+                            .unwrap_or_else(|| "unspecified error".to_string());
+                        return Err(TranscribeError::InferenceFailed(format!(
+                            "Soniox async: server error: {}",
+                            err
+                        )));
+                    }
+                    "processing" | "queued" | "running" => {
+                        tracing::trace!(
+                            "Soniox async: job {} status={}",
+                            job_id,
+                            status_resp.status
+                        );
+                    }
+                    other => {
+                        tracing::warn!(
+                            "Soniox async: unknown status '{}', continuing to poll",
+                            other
+                        );
+                    }
+                }
             }
-            tokio::time::sleep(poll_interval).await;
+            tracing::info!(
+                "Soniox async: transcription completed in {:.2}s",
+                poll_start.elapsed().as_secs_f32()
+            );
+
             let resp = client
-                .get(format!("{}/transcriptions/{}", SONIOX_ASYNC_BASE, job_id))
+                .get(format!(
+                    "{}/transcriptions/{}/transcript",
+                    self.endpoints.rest, job_id
+                ))
                 .header("Authorization", &auth)
                 .send()
                 .await
                 .map_err(|e| {
-                    TranscribeError::InferenceFailed(format!("Soniox async: poll failed: {}", e))
+                    TranscribeError::InferenceFailed(format!(
+                        "Soniox async: fetch transcript: {}",
+                        e
+                    ))
                 })?;
             if !resp.status().is_success() {
                 let status = resp.status();
                 let text = resp.text().await.unwrap_or_default();
-                self.async_cleanup(client, &auth, &job_id).await;
                 return Err(TranscribeError::InferenceFailed(format!(
-                    "Soniox async: poll returned {}: {}",
+                    "Soniox async: fetch transcript returned {}: {}",
                     status, text
                 )));
             }
-            let status_resp: TranscriptionStatusResponse = resp.json().await.map_err(|e| {
+            let body = resp.text().await.map_err(|e| {
                 TranscribeError::InferenceFailed(format!(
-                    "Soniox async: parse status response: {}",
+                    "Soniox async: read transcript body: {}",
                     e
                 ))
             })?;
-            match status_resp.status.as_str() {
-                "completed" => break,
-                "error" => {
-                    let err = status_resp
-                        .error_message
-                        .unwrap_or_else(|| "unspecified error".to_string());
-                    self.async_cleanup(client, &auth, &job_id).await;
-                    return Err(TranscribeError::InferenceFailed(format!(
-                        "Soniox async: server error: {}",
-                        err
-                    )));
-                }
-                "processing" | "queued" | "running" => {
-                    tracing::trace!("Soniox async: job {} status={}", job_id, status_resp.status);
-                }
-                other => {
-                    tracing::warn!(
-                        "Soniox async: unknown status '{}', continuing to poll",
-                        other
-                    );
-                }
-            }
+            tracing::debug!(target: "voxtype::soniox::wire", "<- transcript: {}", body);
+            serde_json::from_str::<TranscriptResponse>(&body).map_err(|e| {
+                TranscribeError::InferenceFailed(format!(
+                    "Soniox async: parse transcript: {} (body: {})",
+                    e, body
+                ))
+            })
         }
-        tracing::info!(
-            "Soniox async: transcription completed in {:.2}s",
-            poll_start.elapsed().as_secs_f32()
-        );
+        .await;
 
-        // 4. Fetch transcript.
-        let resp = client
-            .get(format!(
-                "{}/transcriptions/{}/transcript",
-                SONIOX_ASYNC_BASE, job_id
-            ))
-            .header("Authorization", &auth)
-            .send()
-            .await
-            .map_err(|e| {
-                TranscribeError::InferenceFailed(format!("Soniox async: fetch transcript: {}", e))
-            })?;
-        if !resp.status().is_success() {
-            let status = resp.status();
-            let text = resp.text().await.unwrap_or_default();
-            self.async_cleanup(client, &auth, &job_id).await;
-            return Err(TranscribeError::InferenceFailed(format!(
-                "Soniox async: fetch transcript returned {}: {}",
-                status, text
-            )));
-        }
-        let body = resp.text().await.map_err(|e| {
-            TranscribeError::InferenceFailed(format!("Soniox async: read transcript body: {}", e))
-        })?;
-        tracing::debug!(target: "voxtype::soniox::wire", "<- transcript: {}", body);
-        let transcript: TranscriptResponse = serde_json::from_str(&body).map_err(|e| {
-            TranscribeError::InferenceFailed(format!(
-                "Soniox async: parse transcript: {} (body: {})",
-                e, body
-            ))
-        })?;
+        // 5. Cleanup ALWAYS runs (best effort, never fails the user-visible
+        // result), regardless of how the poll/fetch above exited.
+        self.async_cleanup(client, &auth, &job_id, &file_id).await;
 
-        // 5. Cleanup server-side state (best effort, don't fail user-visible).
-        self.async_cleanup(client, &auth, &job_id).await;
+        let transcript = result?;
 
         // 6. Concatenate tokens (skip special markers).
         let mut out = String::new();
@@ -948,21 +996,82 @@ impl SonioxTranscriber {
     }
 
     async fn async_delete_file(&self, client: &reqwest::Client, auth: &str, file_id: &str) {
-        let _ = client
-            .delete(format!("{}/files/{}", SONIOX_ASYNC_BASE, file_id))
-            .header("Authorization", auth)
-            .send()
-            .await;
+        self.async_delete_with_retry(
+            client,
+            auth,
+            format!("{}/files/{}", self.endpoints.rest, file_id),
+        )
+        .await;
     }
 
-    async fn async_cleanup(&self, client: &reqwest::Client, auth: &str, job_id: &str) {
-        // DELETE /v1/transcriptions/{id} cascades to its associated file
-        // per Soniox docs, so we don't issue a separate /files/{id} DELETE.
-        let _ = client
-            .delete(format!("{}/transcriptions/{}", SONIOX_ASYNC_BASE, job_id))
-            .header("Authorization", auth)
-            .send()
-            .await;
+    async fn async_cleanup(
+        &self,
+        client: &reqwest::Client,
+        auth: &str,
+        job_id: &str,
+        file_id: &str,
+    ) {
+        // Delete the transcription first, then its uploaded file. DELETE
+        // /v1/transcriptions/{id} does NOT cascade to the file (confirmed
+        // empirically and by Soniox's own async example, which deletes both):
+        // leaving the file behind leaks it against the org-wide 1000-file cap,
+        // after which every /v1/files upload 429s and transcription silently
+        // stops. Both deletes are capped at 500 req/min, so retry on 429.
+        self.async_delete_with_retry(
+            client,
+            auth,
+            format!("{}/transcriptions/{}", self.endpoints.rest, job_id),
+        )
+        .await;
+        self.async_delete_file(client, auth, file_id).await;
+    }
+
+    /// Best-effort DELETE that retries transient failures (429 rate limits,
+    /// 5xx, and network errors). Never fails the user-visible result; logs at
+    /// error level if it gives up so a persistent leak is visible, not silent.
+    async fn async_delete_with_retry(&self, client: &reqwest::Client, auth: &str, url: String) {
+        const MAX_ATTEMPTS: u32 = 4;
+        for attempt in 0..MAX_ATTEMPTS {
+            let retryable = match client
+                .delete(&url)
+                .header("Authorization", auth)
+                .send()
+                .await
+            {
+                Ok(resp) => {
+                    let status = resp.status();
+                    // Drain the body before branching: reqwest won't return a
+                    // connection to the pool while its response body is unread,
+                    // so dropping it here would force a fresh connection on every
+                    // retry and amplify churn during a 429/5xx storm.
+                    let _ = resp.bytes().await;
+                    if status.is_success() {
+                        return;
+                    }
+                    // 429/5xx are transient; other 4xx (e.g. 404 already-gone)
+                    // won't change on retry, so stop.
+                    if status.as_u16() == 429 || status.is_server_error() {
+                        tracing::debug!("Soniox cleanup DELETE {} got {}, retrying", url, status);
+                        true
+                    } else {
+                        tracing::warn!("Soniox cleanup DELETE {} returned {}", url, status);
+                        return;
+                    }
+                }
+                Err(e) => {
+                    tracing::debug!("Soniox cleanup DELETE {} failed: {}, retrying", url, e);
+                    true
+                }
+            };
+            // No point sleeping after the final attempt.
+            if retryable && attempt + 1 < MAX_ATTEMPTS {
+                tokio::time::sleep(Duration::from_millis(500 * u64::from(attempt + 1))).await;
+            }
+        }
+        tracing::error!(
+            "Soniox cleanup DELETE {} still failing after retries; resource may leak against org quota",
+            url
+        );
     }
 }
 
@@ -974,11 +1083,20 @@ impl StreamingTranscriber for SonioxTranscriber {
         let (events_tx, events_rx) = mpsc::channel::<StreamingEvent>(64);
         let (cancel_tx, cancel_rx) = oneshot::channel::<()>();
 
+        let request = ws_request(&self.endpoints.ws, &self.api_key)?;
         let init = self.init_frame();
         let type_partials = self.config.type_partials;
 
         let task = tokio::spawn(async move {
-            run_streaming_session(init, type_partials, samples_rx, events_tx, cancel_rx).await
+            run_streaming_session(
+                request,
+                init,
+                type_partials,
+                samples_rx,
+                events_tx,
+                cancel_rx,
+            )
+            .await
         });
 
         Ok(StreamHandle {
@@ -1000,6 +1118,7 @@ async fn send_fatal(events_tx: &mpsc::Sender<StreamingEvent>, msg: String) {
 }
 
 async fn run_streaming_session(
+    request: tokio_tungstenite::tungstenite::handshake::client::Request,
     init_frame: String,
     type_partials: bool,
     mut samples_rx: mpsc::Receiver<Vec<f32>>,
@@ -1007,11 +1126,8 @@ async fn run_streaming_session(
     mut cancel_rx: oneshot::Receiver<()>,
 ) -> Result<(), TranscribeError> {
     // Connect.
-    let ws_result = tokio::time::timeout(
-        SONIOX_TIMEOUT,
-        tokio_tungstenite::connect_async(SONIOX_WS_ENDPOINT),
-    )
-    .await;
+    let ws_result =
+        tokio::time::timeout(SONIOX_TIMEOUT, tokio_tungstenite::connect_async(request)).await;
     let ws_stream = match ws_result {
         Ok(Ok((s, _))) => s,
         Ok(Err(e)) => {
@@ -1026,7 +1142,7 @@ async fn run_streaming_session(
     let (mut write, mut read) = ws_stream.split();
 
     // Send init.
-    tracing::debug!(target: "voxtype::soniox::wire", "-> init {}", redact_api_key(&init_frame));
+    tracing::debug!(target: "voxtype::soniox::wire", "-> init {}", init_frame);
     if let Err(e) = write.send(Message::Text(init_frame)).await {
         send_fatal(&events_tx, format!("Soniox: send init failed: {}", e)).await;
         return Ok(());
@@ -1066,11 +1182,12 @@ async fn run_streaming_session(
             // Typical clean closes complete in ~200-300 ms, so a 5 s hit
             // usually indicates a degraded uplink or a server-side hang.
             _ = drain_timer, if drain_deadline.is_some() => {
-                tracing::warn!(
-                    "Soniox drain timeout ({}s) reached after end-of-audio; \
-                     trailing finals may be lost",
-                    DRAIN_TIMEOUT.as_secs(),
-                );
+                let _ = events_tx.send(StreamingEvent::Error(
+                    TranscribeError::InferenceFailed(format!(
+                        "Soniox drain timeout ({}s) after end-of-audio",
+                        DRAIN_TIMEOUT.as_secs()
+                    ))
+                )).await;
                 break;
             }
 
@@ -1078,7 +1195,7 @@ async fn run_streaming_session(
             chunk = samples_rx.recv(), if !samples_closed => {
                 match chunk {
                     Some(c) if !c.is_empty() => {
-                        let bytes = f32_to_s16le_bytes(&c);
+                        let bytes = pcm_s16le(&c);
                         if let Err(e) = write.send(Message::Binary(bytes)).await {
                             let _ = events_tx.send(StreamingEvent::Error(
                                 TranscribeError::InferenceFailed(format!(
@@ -1145,7 +1262,13 @@ async fn run_streaming_session(
                 let parsed: ServerMessage = match serde_json::from_str(&text) {
                     Ok(p) => p,
                     Err(e) => {
-                        tracing::warn!("Soniox: unparseable message ({}): {}", e, text);
+                        // The message itself is on the wire trace above:
+                        // it can carry transcribed words.
+                        tracing::warn!(
+                            "Soniox: unparseable message ({}), {} bytes",
+                            e,
+                            text.len()
+                        );
                         continue;
                     }
                 };
@@ -1195,7 +1318,8 @@ mod tests {
     fn cfg_with_key(key: Option<&str>) -> SonioxConfig {
         SonioxConfig {
             api_key: key.map(|s| s.to_string()),
-            model: "stt-rt-v4".into(),
+            region: "us".into(),
+            model: None,
             language_hints: vec!["hu".into(), "en".into()],
             language_hints_strict: true,
             streaming: true,
@@ -1214,31 +1338,33 @@ mod tests {
         cfg.async_api = true;
         let t = SonioxTranscriber::new(cfg).unwrap();
         assert!(t.as_streaming().is_none());
-        assert_eq!(t.config.model, "stt-async-v4");
+        // Unset model resolves to the async default under async_api.
+        assert_eq!(t.config.resolved_model(), "stt-async-v6");
     }
 
     #[test]
-    fn async_api_keeps_explicit_model_override() {
+    fn unset_model_resolves_to_realtime_default() {
+        let t = SonioxTranscriber::new(cfg_with_key(Some("k"))).unwrap();
+        assert_eq!(t.config.resolved_model(), "stt-rt-v6");
+    }
+
+    #[test]
+    fn explicit_model_is_used_verbatim_under_async_api() {
+        // A pinned model other than a former default is sent as-is.
         let mut cfg = cfg_with_key(Some("k"));
         cfg.async_api = true;
-        cfg.model = "stt-async-experimental".into();
+        cfg.model = Some("stt-async-experimental".into());
         let t = SonioxTranscriber::new(cfg).unwrap();
-        assert_eq!(t.config.model, "stt-async-experimental");
+        assert_eq!(t.config.resolved_model(), "stt-async-experimental");
     }
 
     #[test]
-    fn wav_encoding_has_correct_header() {
-        let samples = vec![0.0_f32; 16000]; // 1s of silence
-        let wav = encode_wav_s16le(&samples).unwrap();
-        assert_eq!(&wav[0..4], b"RIFF");
-        assert_eq!(&wav[8..12], b"WAVE");
-        assert_eq!(&wav[12..16], b"fmt ");
-        assert_eq!(&wav[36..40], b"data");
-        let data_len = u32::from_le_bytes([wav[40], wav[41], wav[42], wav[43]]);
-        assert_eq!(data_len, 32000);
-        let sr = u32::from_le_bytes([wav[24], wav[25], wav[26], wav[27]]);
-        assert_eq!(sr, 16000);
-        assert_eq!(wav.len(), 44 + 32000);
+    fn async_api_swaps_legacy_v4_default() {
+        let mut cfg = cfg_with_key(Some("k"));
+        cfg.async_api = true;
+        cfg.model = Some("stt-rt-v4".into());
+        let t = SonioxTranscriber::new(cfg).unwrap();
+        assert_eq!(t.config.resolved_model(), "stt-async-v6");
     }
 
     #[test]
@@ -1258,8 +1384,10 @@ mod tests {
     fn init_frame_contains_required_fields() {
         let t = SonioxTranscriber::new(cfg_with_key(Some("my-key"))).unwrap();
         let frame: serde_json::Value = serde_json::from_str(&t.init_frame()).unwrap();
-        assert_eq!(frame["api_key"], "my-key");
-        assert_eq!(frame["model"], "stt-rt-v4");
+        // #864: the key rides in the handshake header, never in the frame.
+        assert!(frame.get("api_key").is_none(), "{frame}");
+        assert!(!t.init_frame().contains("my-key"));
+        assert_eq!(frame["model"], "stt-rt-v6");
         assert_eq!(frame["audio_format"], "pcm_s16le");
         assert_eq!(frame["sample_rate"], 16000);
         assert_eq!(frame["num_channels"], 1);
@@ -1382,31 +1510,6 @@ mod tests {
     }
 
     #[test]
-    fn f32_to_s16le_round_trip_endpoints() {
-        let samples = vec![-1.0_f32, 0.0, 1.0];
-        let bytes = f32_to_s16le_bytes(&samples);
-        assert_eq!(bytes.len(), 6);
-        // -1.0 → -32767 (or -32768; clamp + round depends), 0 → 0, 1.0 → 32767
-        let s0 = i16::from_le_bytes([bytes[0], bytes[1]]);
-        let s1 = i16::from_le_bytes([bytes[2], bytes[3]]);
-        let s2 = i16::from_le_bytes([bytes[4], bytes[5]]);
-        assert!(s0 <= -32700, "-1.0 should map near i16::MIN, got {}", s0);
-        assert_eq!(s1, 0);
-        assert!(s2 >= 32700, "1.0 should map near i16::MAX, got {}", s2);
-    }
-
-    #[test]
-    fn f32_to_s16le_clamps_out_of_range() {
-        let samples = vec![-2.0_f32, 2.0];
-        let bytes = f32_to_s16le_bytes(&samples);
-        let s0 = i16::from_le_bytes([bytes[0], bytes[1]]);
-        let s1 = i16::from_le_bytes([bytes[2], bytes[3]]);
-        // Both clamped: -2.0 → -1.0 → near i16::MIN; 2.0 → 1.0 → near i16::MAX
-        assert!(s0 <= -32700);
-        assert!(s1 >= 32700);
-    }
-
-    #[test]
     fn split_tokens_preserves_order_and_separates_finality() {
         let toks = vec![
             Token {
@@ -1486,6 +1589,9 @@ mod tests {
                 StreamingEvent::Replace {
                     backspace, text, ..
                 } => ("Replace", format!("-{}+{}", backspace, text)),
+                StreamingEvent::RevisePartial {
+                    backspace, text, ..
+                } => ("RevisePartial", format!("-{}+{}", backspace, text)),
                 StreamingEvent::Ended => ("Ended", String::new()),
                 StreamingEvent::Error(e) => ("Error", e.to_string()),
             })
@@ -1512,7 +1618,7 @@ mod tests {
         let chain: Vec<Box<dyn TextOutput>> = vec![Box::new(Sink)];
         let tp = crate::text::TextProcessor::new(&crate::config::TextConfig::default());
         let mut reconciler = Reconciler::default();
-        let mut session = StreamingSession::new();
+        let mut session = StreamingSession::new(0);
         for raw in [
             r#"{"tokens":[{"text":"hello","is_final":true}]}"#,
             r#"{"tokens":[{"text":" world","is_final":true}]}"#,
@@ -1751,5 +1857,218 @@ mod tests {
         let out = r.process(&msg(vec![("world", false)], false), true);
         assert_eq!(extract(&out.events), vec![("Partial", "world".to_string())]);
         assert_eq!(r.typed_partial, "world");
+    }
+
+    // === #864 header auth and #871 regions ===
+
+    #[test]
+    fn region_hosts_follow_the_data_residency_table() {
+        let us = SonioxEndpoints::for_region("us").unwrap();
+        assert_eq!(us.ws, "wss://stt-rt.soniox.com/transcribe-websocket");
+        assert_eq!(us.rest, "https://api.soniox.com/v1");
+        for (region, ws_host, rest_host) in [
+            ("eu", "stt-rt.eu.soniox.com", "api.eu.soniox.com"),
+            ("jp", "stt-rt.jp.soniox.com", "api.jp.soniox.com"),
+            ("in", "stt-rt.in.soniox.com", "api.in.soniox.com"),
+        ] {
+            let e = SonioxEndpoints::for_region(region).unwrap();
+            assert_eq!(e.ws, format!("wss://{ws_host}/transcribe-websocket"));
+            assert_eq!(e.rest, format!("https://{rest_host}/v1"));
+            assert_eq!(url_host(&e.ws), ws_host);
+            assert_eq!(url_host(&e.rest), rest_host);
+        }
+    }
+
+    #[test]
+    fn region_is_case_and_whitespace_tolerant() {
+        assert_eq!(
+            SonioxEndpoints::for_region(" EU ").unwrap(),
+            SonioxEndpoints::for_region("eu").unwrap()
+        );
+    }
+
+    #[test]
+    fn default_config_region_keeps_the_us_hosts() {
+        let cfg = SonioxConfig {
+            api_key: Some("k".into()),
+            ..SonioxConfig::default()
+        };
+        assert_eq!(cfg.region, "us");
+        let t = SonioxTranscriber::new(cfg).unwrap();
+        assert_eq!(t.endpoints, SonioxEndpoints::for_region("us").unwrap());
+    }
+
+    #[test]
+    fn old_config_without_region_parses_to_us() {
+        let cfg: SonioxConfig = toml::from_str("api_key = \"k\"").unwrap();
+        assert_eq!(cfg.region, "us");
+    }
+
+    #[test]
+    fn unknown_region_fails_at_construction() {
+        let mut cfg = cfg_with_key(Some("k"));
+        cfg.region = "mars".into();
+        let err = SonioxTranscriber::new(cfg).unwrap_err();
+        match err {
+            TranscribeError::ConfigError(msg) => {
+                assert!(msg.contains("mars"), "{msg}");
+                assert!(msg.contains("us, eu, jp, in"), "{msg}");
+            }
+            other => panic!("expected ConfigError, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn eu_region_routes_both_apis_to_eu_hosts() {
+        let mut cfg = cfg_with_key(Some("k"));
+        cfg.region = "eu".into();
+        let t = SonioxTranscriber::new(cfg).unwrap();
+        assert_eq!(url_host(&t.endpoints.ws), "stt-rt.eu.soniox.com");
+        assert_eq!(url_host(&t.endpoints.rest), "api.eu.soniox.com");
+    }
+
+    #[test]
+    fn ws_request_carries_bearer_header() {
+        let req = ws_request("wss://stt-rt.soniox.com/transcribe-websocket", "abc123").unwrap();
+        let auth = req.headers().get("Authorization").unwrap();
+        assert_eq!(auth.to_str().unwrap(), "Bearer abc123");
+        assert!(auth.is_sensitive());
+        assert_eq!(req.uri().host(), Some("stt-rt.soniox.com"));
+    }
+
+    #[test]
+    fn ws_request_rejects_key_with_newline() {
+        let err = ws_request("wss://stt-rt.soniox.com/transcribe-websocket", "abc\n").unwrap_err();
+        assert!(matches!(err, TranscribeError::ConfigError(_)), "{err:?}");
+    }
+
+    /// What the fake server saw during one session.
+    #[derive(Default, Debug)]
+    struct FakeSession {
+        authorization: Option<String>,
+        init_frame: Option<serde_json::Value>,
+        audio_bytes: usize,
+    }
+
+    /// Start a one-connection fake Soniox realtime server on localhost. It
+    /// records the handshake's Authorization header and the init frame,
+    /// counts audio bytes until the empty end-of-audio frame, then replies
+    /// with one final token and `finished: true`. No network beyond
+    /// loopback, no real key.
+    // tungstenite's handshake callback signature returns its large
+    // `ErrorResponse`; not ours to shrink.
+    #[allow(clippy::result_large_err)]
+    async fn fake_soniox_server() -> (String, tokio::task::JoinHandle<FakeSession>) {
+        use tokio_tungstenite::tungstenite::handshake::server::{Request, Response};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!(
+            "ws://{}/transcribe-websocket",
+            listener.local_addr().unwrap()
+        );
+        let handle = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut seen = FakeSession::default();
+            let auth = std::sync::Arc::new(std::sync::Mutex::new(None));
+            let auth_cb = auth.clone();
+            let mut ws = tokio_tungstenite::accept_hdr_async(
+                stream,
+                move |req: &Request, resp: Response| {
+                    *auth_cb.lock().unwrap() = req
+                        .headers()
+                        .get("Authorization")
+                        .map(|v| v.to_str().unwrap().to_string());
+                    Ok(resp)
+                },
+            )
+            .await
+            .unwrap();
+            seen.authorization = auth.lock().unwrap().take();
+            while let Some(Ok(msg)) = ws.next().await {
+                match msg {
+                    Message::Text(t) if seen.init_frame.is_none() => {
+                        seen.init_frame = Some(serde_json::from_str(&t).unwrap());
+                    }
+                    Message::Binary(b) => seen.audio_bytes += b.len(),
+                    Message::Text(t) if t.is_empty() => {
+                        ws.send(Message::Text(
+                            r#"{"tokens":[{"text":"hello there","is_final":true}],"finished":true}"#
+                                .into(),
+                        ))
+                        .await
+                        .unwrap();
+                        let _ = ws.close(None).await;
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+            seen
+        });
+        (url, handle)
+    }
+
+    fn transcriber_against(url: &str, key: &str) -> SonioxTranscriber {
+        let mut t = SonioxTranscriber::new(cfg_with_key(Some(key))).unwrap();
+        t.endpoints.ws = url.to_string();
+        t
+    }
+
+    #[tokio::test]
+    async fn batch_session_authenticates_in_the_handshake() {
+        let (url, server) = fake_soniox_server().await;
+        let t = transcriber_against(&url, "secret-key-864");
+        let text = t.batch_transcribe(&vec![0.0_f32; 1600]).await.unwrap();
+        assert_eq!(text, "hello there");
+
+        let seen = server.await.unwrap();
+        assert_eq!(seen.authorization.as_deref(), Some("Bearer secret-key-864"));
+        let init = seen.init_frame.expect("init frame");
+        assert!(init.get("api_key").is_none(), "{init}");
+        assert!(!init.to_string().contains("secret-key-864"));
+        assert_eq!(init["model"], "stt-rt-v6");
+        assert_eq!(seen.audio_bytes, 3200);
+    }
+
+    #[tokio::test]
+    async fn streaming_session_authenticates_in_the_handshake() {
+        let (url, server) = fake_soniox_server().await;
+        let t = transcriber_against(&url, "stream-key-864");
+        let (samples_tx, samples_rx) = mpsc::channel(4);
+        let mut handle = t.start_stream(samples_rx).unwrap();
+        samples_tx.send(vec![0.0_f32; 800]).await.unwrap();
+        drop(samples_tx);
+
+        let mut finals = String::new();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            let ev = tokio::time::timeout_at(deadline, handle.events.recv())
+                .await
+                .expect("stream ended in time");
+            match ev {
+                Some(StreamingEvent::Final { text, .. })
+                | Some(StreamingEvent::Replace { text, .. }) => finals.push_str(&text),
+                Some(StreamingEvent::Error(e)) => panic!("stream error: {e}"),
+                Some(StreamingEvent::Ended) | None => break,
+                Some(_) => {}
+            }
+        }
+        assert_eq!(finals.trim(), "hello there");
+
+        let seen = server.await.unwrap();
+        assert_eq!(seen.authorization.as_deref(), Some("Bearer stream-key-864"));
+        let init = seen.init_frame.expect("init frame");
+        assert!(init.get("api_key").is_none(), "{init}");
+        assert_eq!(seen.audio_bytes, 1600);
+    }
+
+    /// Debug never prints the key, the transcriber's own or the one in
+    /// its config.
+    #[test]
+    fn debug_output_never_contains_the_key() {
+        let t = SonioxTranscriber::new(cfg_with_key(Some("soniox-debug-secret"))).unwrap();
+        let debug = format!("{t:?}");
+        assert!(!debug.contains("soniox-debug-secret"), "{debug}");
+        assert!(debug.contains("<redacted>"), "{debug}");
     }
 }

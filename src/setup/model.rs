@@ -1,10 +1,11 @@
 //! Interactive model selection and download
 
-use super::manifest::{ExpectedFile, ModelArtifact};
+use super::manifest::{ExpectedFile, MirroredFile, ModelArtifact};
 use super::progress::{self, FileProgress};
 use super::{print_failure, print_info, print_success, print_warning};
 use crate::config::{Config, OpenVinoConfig, TranscriptionEngine};
-use crate::transcribe::whisper::{get_model_filename, get_model_url};
+use crate::model_catalog::{model_catalog, model_dir_name, model_installed_in, CATALOG_ENGINES};
+use crate::transcribe::whisper::get_model_filename;
 use std::io::{self, Write};
 use std::path::Path;
 use std::process::Command;
@@ -113,6 +114,11 @@ struct ParakeetModelInfo {
     /// handler auto-switches the configured model to one of these when the
     /// user enables streaming on top of an incompatible model. See #423.
     streaming_compatible: bool,
+    /// The checkpoint was trained on English only and cannot write another
+    /// language: NVIDIA's `parakeet-tdt-0.6b-v2` and the English unified
+    /// streaming export. The v3 family covers 25 European languages and
+    /// picks one per utterance.
+    english_only: bool,
 }
 
 const PARAKEET_MODELS: &[ParakeetModelInfo] = &[
@@ -129,6 +135,7 @@ const PARAKEET_MODELS: &[ParakeetModelInfo] = &[
         ],
         huggingface_repo: "istupakov/parakeet-tdt-0.6b-v2-onnx",
         streaming_compatible: false,
+        english_only: true,
     },
     ParakeetModelInfo {
         name: "parakeet-tdt-0.6b-v2-int8",
@@ -142,6 +149,7 @@ const PARAKEET_MODELS: &[ParakeetModelInfo] = &[
         ],
         huggingface_repo: "istupakov/parakeet-tdt-0.6b-v2-onnx",
         streaming_compatible: false,
+        english_only: true,
     },
     ParakeetModelInfo {
         name: "parakeet-tdt-0.6b-v3",
@@ -156,6 +164,7 @@ const PARAKEET_MODELS: &[ParakeetModelInfo] = &[
         ],
         huggingface_repo: "istupakov/parakeet-tdt-0.6b-v3-onnx",
         streaming_compatible: false,
+        english_only: false,
     },
     ParakeetModelInfo {
         name: "parakeet-tdt-0.6b-v3-int8",
@@ -169,6 +178,7 @@ const PARAKEET_MODELS: &[ParakeetModelInfo] = &[
         ],
         huggingface_repo: "istupakov/parakeet-tdt-0.6b-v3-onnx",
         streaming_compatible: false,
+        english_only: false,
     },
     // Streaming-capable Parakeet model. Ships `tokenizer.model` alongside the
     // encoder/decoder, which `parakeet-rs::ParakeetUnified::load` requires for
@@ -189,6 +199,7 @@ const PARAKEET_MODELS: &[ParakeetModelInfo] = &[
         ],
         huggingface_repo: "bobNight/parakeet-unified-en-0.6b-onnx",
         streaming_compatible: true,
+        english_only: true,
     },
 ];
 
@@ -679,6 +690,59 @@ pub(crate) struct GgufModelInfo {
     /// Weights license, shown before the download is confirmed.
     pub license: &'static str,
     pub description: &'static str,
+    /// How the checkpoint decodes, read from its GGUF metadata
+    /// (`stt.<arch>.head_kind`, or its decoder layers). Shown in model lists
+    /// so a GGUF Parakeet reads as TDT the way the ONNX entries do.
+    pub decoder: GgufDecoder,
+}
+
+/// The decoder a curated GGUF checkpoint uses. Informational only: unlike
+/// ONNX Parakeet's `parakeet.model_type`, nothing is configured from it,
+/// because a GGUF file carries its own architecture.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GgufDecoder {
+    /// Token-and-Duration Transducer (Parakeet TDT, Parakeet Ultra).
+    Tdt,
+    /// RNN Transducer (GigaAM, Nemotron streaming).
+    Rnnt,
+    /// Connectionist Temporal Classification (SenseVoice).
+    Ctc,
+    /// Autoregressive transformer decoder (Cohere Transcribe, Moonshine).
+    Transformer,
+    /// Language-model decoder (Qwen3 ASR).
+    Llm,
+}
+
+impl GgufDecoder {
+    pub fn label(self) -> &'static str {
+        match self {
+            GgufDecoder::Tdt => "TDT",
+            GgufDecoder::Rnnt => "RNN-T",
+            GgufDecoder::Ctc => "CTC",
+            GgufDecoder::Transformer => "transformer",
+            GgufDecoder::Llm => "LLM",
+        }
+    }
+
+    /// Lowercase name for JSON.
+    pub fn id(self) -> &'static str {
+        match self {
+            GgufDecoder::Tdt => "tdt",
+            GgufDecoder::Rnnt => "rnnt",
+            GgufDecoder::Ctc => "ctc",
+            GgufDecoder::Transformer => "transformer",
+            GgufDecoder::Llm => "llm",
+        }
+    }
+}
+
+/// The decoder of a curated GGUF model, by file name.
+pub fn gguf_decoder(name: &str) -> Option<GgufDecoder> {
+    let basename = std::path::Path::new(name)
+        .file_name()
+        .and_then(|part| part.to_str())
+        .unwrap_or(name);
+    find_gguf_model(basename).map(|model| model.decoder)
 }
 
 /// Durable origin and readiness inventory for every approved Handy conversion.
@@ -779,6 +843,18 @@ const HANDY_PENDING_GGUF_MODELS: &[PendingGgufModelInfo] = &[
         languages: &["auto", "ru"],
     },
     PendingGgufModelInfo {
+        name: "gigaam-v4-e2e-rnnt-Q8_0.gguf",
+        arch: "gigaam",
+        origin_repo: "handy-computer/gigaam-v4-e2e-rnnt-gguf",
+        origin_revision: "442d9ac7b0e71f6db48ad8021600a51bf48509c8",
+        size: 255_076_352,
+        sha256: "debd6179b9948beba5c60c0944285e577f732610dd50dee1233884e4b46e3e29",
+        r2_dir: Some("gigaam-v4-e2e-rnnt-q8_0-442d9ac7b0e71f6db48ad8021600a51bf48509c8"),
+        runnable: true,
+        license_gated: false,
+        languages: &["auto", "ru", "en"],
+    },
+    PendingGgufModelInfo {
         name: "nemotron-3.5-asr-streaming-0.6b-Q8_0.gguf",
         arch: "parakeet",
         origin_repo: "handy-computer/nemotron-3.5-asr-streaming-0.6b-gguf",
@@ -845,7 +921,7 @@ const COHERE_GGUF_REPO: &str = "handy-computer/cohere-transcribe-03-2026-gguf";
 const COHERE_GGUF_REVISION: &str = "ab667acedcb5d8d56837ef3ed3568c3ad50dde47";
 /// Q4_K_M is the small, Vulkan-tested default; Q8_0 is the larger reference
 /// quantization. The intermediate and 4 GB variants are usable by path.
-const COHERE_GGUF_MODELS: &[GgufModelInfo] = &[
+static COHERE_GGUF_MODELS: &[GgufModelInfo] = &[
     GgufModelInfo {
         engine: "cohere",
         name: "cohere-transcribe-03-2026-Q4_K_M.gguf",
@@ -855,6 +931,7 @@ const COHERE_GGUF_MODELS: &[GgufModelInfo] = &[
         sha256: "0ea56826d8bd5d74b7143a4a04e022dc1bb75452cfae49d98b6acb0c1d16a1fb",
         license: "Apache-2.0",
         description: "Q4_K_M, smaller and tested on Intel Vulkan",
+        decoder: GgufDecoder::Transformer,
     },
     GgufModelInfo {
         engine: "cohere",
@@ -865,6 +942,29 @@ const COHERE_GGUF_MODELS: &[GgufModelInfo] = &[
         sha256: "931916663432fd895423a4291a8400221802b288967ca2d435fc5e3141c9e71e",
         license: "Apache-2.0",
         description: "Q8_0, larger reference quantization",
+        decoder: GgufDecoder::Transformer,
+    },
+    GgufModelInfo {
+        engine: "cohere",
+        name: "cohere-transcribe-2.0-nano-Q8_0.gguf",
+        r2_dir: "cohere-transcribe-2.0-nano-q8_0-gguf",
+        upstream_url: None,
+        size: 527_797_280,
+        sha256: "2afb16bce03e75f2c25aefc3dbc0eaba8734a98a6ddb3bba50147d6b6fcbcd89",
+        license: "Apache-2.0",
+        description: "Transcribe 2.0 Nano Q8_0, compact multilingual model",
+        decoder: GgufDecoder::Transformer,
+    },
+    GgufModelInfo {
+        engine: "cohere",
+        name: "cohere-transcribe-2.0-Q8_0.gguf",
+        r2_dir: "cohere-transcribe-2.0-q8_0-gguf",
+        upstream_url: None,
+        size: 2_352_361_856,
+        sha256: "5541edf296d1c2eac72aa299d653ad750dc1161c8986e1a3df560c3f1507d9ca",
+        license: "Apache-2.0",
+        description: "Transcribe 2.0 Q8_0, full 2B multilingual model",
+        decoder: GgufDecoder::Transformer,
     },
 ];
 
@@ -877,7 +977,7 @@ const PARAKEET_GGUF_REVISION: &str = "d8d8c32cb2017c57e5307767343e97870f8a7f53";
 /// F16 is the reference precision; Q8_0 is the smaller download and matched
 /// its LibriSpeech WER and Vulkan speed in our tests. The F32 and 4-6 bit
 /// variants are usable by path.
-const PARAKEET_GGUF_MODELS: &[GgufModelInfo] = &[
+static PARAKEET_GGUF_MODELS: &[GgufModelInfo] = &[
     GgufModelInfo {
         engine: "parakeet",
         name: "parakeet-tdt-0.6b-v3-F16.gguf",
@@ -887,6 +987,7 @@ const PARAKEET_GGUF_MODELS: &[GgufModelInfo] = &[
         sha256: "d9ec7e2c39da7b4fec3e01e71e82c7f7bbe97741e08c0c054091bf3d520a41d3",
         license: "CC-BY-4.0",
         description: "F16, reference precision for Vulkan GPUs",
+        decoder: GgufDecoder::Tdt,
     },
     GgufModelInfo {
         engine: "parakeet",
@@ -897,6 +998,7 @@ const PARAKEET_GGUF_MODELS: &[GgufModelInfo] = &[
         sha256: "5859f77944efcd8eafa23a6350731960b2b55b2203df51f319665c807d802cc7",
         license: "CC-BY-4.0",
         description: "Q8_0, smaller with the same accuracy in our tests",
+        decoder: GgufDecoder::Tdt,
     },
     GgufModelInfo {
         engine: "parakeet",
@@ -907,6 +1009,7 @@ const PARAKEET_GGUF_MODELS: &[GgufModelInfo] = &[
         sha256: "cd97f94fa50a034a9019a47e2ed7a2de3963eed8316d1df4de9efdccca6fe78d",
         license: "CC-BY-4.0",
         description: "Ultra F16, full precision; 25 European languages, automatic language",
+        decoder: GgufDecoder::Tdt,
     },
     GgufModelInfo {
         engine: "parakeet",
@@ -917,6 +1020,7 @@ const PARAKEET_GGUF_MODELS: &[GgufModelInfo] = &[
         sha256: "007a59761e9258779f189df396b50d12b83bb5b79e66df4b955c230d2f2a0a59",
         license: "CC-BY-4.0",
         description: "Ultra Q8_0, recommended for new GGUF selections; 25 European languages",
+        decoder: GgufDecoder::Tdt,
     },
     GgufModelInfo {
         engine: "parakeet",
@@ -927,10 +1031,11 @@ const PARAKEET_GGUF_MODELS: &[GgufModelInfo] = &[
         sha256: "c69b7a5f9071a7afd8a1818ef7ae542c386c4b01ed0cac380c19a99947646bf9",
         license: "CC-BY-4.0",
         description: "Ultra Q4_K_M, smaller quantization; 25 European languages",
+        decoder: GgufDecoder::Tdt,
     },
 ];
 
-const HANDY_GGUF_MODELS: &[GgufModelInfo] = &[
+static HANDY_GGUF_MODELS: &[GgufModelInfo] = &[
     GgufModelInfo {
         engine: "gguf",
         name: "Qwen3-ASR-0.6B-Q8_0.gguf",
@@ -940,6 +1045,7 @@ const HANDY_GGUF_MODELS: &[GgufModelInfo] = &[
         sha256: "f081b2d5e23bd669d92cc331d722a8a0681943b8e6f34b48996fd5c319b5acd8",
         license: "Apache-2.0",
         description: "Qwen3 ASR 0.6B Q8, multilingual",
+        decoder: GgufDecoder::Llm,
     },
     GgufModelInfo {
         engine: "gguf",
@@ -950,6 +1056,7 @@ const HANDY_GGUF_MODELS: &[GgufModelInfo] = &[
         sha256: "9a0d81792dfea2d5f278b8a63deb3ea6e02139ce42c2301f32ea19c4f77526b7",
         license: "Apache-2.0",
         description: "Qwen3 ASR 1.7B Q8, multilingual",
+        decoder: GgufDecoder::Llm,
     },
     GgufModelInfo {
         engine: "gguf",
@@ -960,6 +1067,7 @@ const HANDY_GGUF_MODELS: &[GgufModelInfo] = &[
         sha256: "d03670f69629b649085d0f44a63d97668b4119117cc9611a4e4ad94341713dfc",
         license: "MIT",
         description: "Moonshine Streaming Small Q8, offline English inference",
+        decoder: GgufDecoder::Transformer,
     },
     GgufModelInfo {
         engine: "gguf",
@@ -970,6 +1078,18 @@ const HANDY_GGUF_MODELS: &[GgufModelInfo] = &[
         sha256: "78d63b47723b7f8d78c6113a6ef983b5a86e2a86f6c273e1f5cb6967b1c4467a",
         license: "MIT",
         description: "GigaAM v3 Q8, Russian only",
+        decoder: GgufDecoder::Rnnt,
+    },
+    GgufModelInfo {
+        engine: "gguf",
+        name: "gigaam-v4-e2e-rnnt-Q8_0.gguf",
+        r2_dir: "gigaam-v4-e2e-rnnt-q8_0-442d9ac7b0e71f6db48ad8021600a51bf48509c8",
+        upstream_url: None,
+        size: 255_076_352,
+        sha256: "debd6179b9948beba5c60c0944285e577f732610dd50dee1233884e4b46e3e29",
+        license: "MIT",
+        description: "GigaAM v4 Q8, Russian and English",
+        decoder: GgufDecoder::Rnnt,
     },
     GgufModelInfo {
         engine: "gguf",
@@ -980,6 +1100,7 @@ const HANDY_GGUF_MODELS: &[GgufModelInfo] = &[
         sha256: "b94545b313b3223fda7b2857a52681da813935c2127643d1e9ff0c23d988089c",
         license: "OpenMDW-1.1",
         description: "Nemotron 3.5 ASR 0.6B Q8, offline multilingual inference",
+        decoder: GgufDecoder::Rnnt,
     },
     GgufModelInfo {
         engine: "gguf",
@@ -990,6 +1111,7 @@ const HANDY_GGUF_MODELS: &[GgufModelInfo] = &[
         sha256: "097c88175904208e0f22311212b9d95dee70cd84882a2a4fc04fa3f5a1165654",
         license: "Moonshine AI Community License",
         description: "Moonshine Base Japanese Q8, Japanese",
+        decoder: GgufDecoder::Transformer,
     },
     GgufModelInfo {
         engine: "gguf",
@@ -1000,6 +1122,7 @@ const HANDY_GGUF_MODELS: &[GgufModelInfo] = &[
         sha256: "6c759ee4c9748c9b3f7a5a60ca74f0f7e685fb9d45d1378fce7cfd62f59adf29",
         license: "FunASR Model Open Source License 1.1",
         description: "SenseVoice Small Q8, Chinese, Cantonese, English, Japanese, Korean",
+        decoder: GgufDecoder::Ctc,
     },
 ];
 
@@ -1582,38 +1705,26 @@ pub fn download_artifact<T: ModelArtifact + ?Sized>(
     artifact: &T,
     models_dir: &Path,
 ) -> anyhow::Result<()> {
-    use super::manifest::{file_url, manifest_url, validate_manifest, Manifest};
-
     let model_dir = models_dir.join(artifact.name());
     std::fs::create_dir_all(&model_dir)?;
 
-    let manifest_url_str = manifest_url(artifact);
-    let manifest_json = curl_fetch_text(&manifest_url_str).map_err(|e| {
-        anyhow::anyhow!(
-            "Failed to fetch manifest from {}: {}.\n  \
-             If this persists, check models.voxtype.io status: \
-             https://www.cloudflarestatus.com/",
-            manifest_url_str,
-            e
-        )
-    })?;
-
-    let manifest: Manifest = serde_json::from_str(&manifest_json).map_err(|e| {
-        anyhow::anyhow!("Manifest at {} is not valid JSON: {}", manifest_url_str, e)
-    })?;
-    validate_manifest(&manifest, artifact)?;
+    let (manifest, manifest_url_str) = fetch_manifest(artifact)?;
+    // A publisher may include provenance files in the remote bundle, but the
+    // runtime installs only paths compiled into this artifact's allowlist.
+    // This prevents an added manifest entry from becoming an arbitrary write.
+    let files = super::manifest::install_entries(&manifest, artifact)?;
 
     let human = !progress::is_json();
     if human {
         println!(
             "\nDownloading {} ({} files via {})...\n",
             artifact.name(),
-            manifest.files.len(),
+            files.len(),
             manifest_url_str,
         );
     }
 
-    for file in &manifest.files {
+    for file in &files {
         let dest = model_dir.join(&file.path);
 
         if dest.exists() {
@@ -1643,35 +1754,17 @@ pub fn download_artifact<T: ModelArtifact + ?Sized>(
             std::fs::create_dir_all(parent)?;
         }
 
-        let url = file_url(artifact, &file.path);
+        let url = super::manifest::file_url(artifact, &file.path);
         if human {
             println!("Downloading {}...", file.path);
         }
-        let part = download_to_part(&url, &dest, artifact.name(), &file.path, Some(file.size))?;
-
-        // Hash the part file, not the destination: a file only reaches its
-        // final name once it has matched the manifest.
-        let observed = sha256_file(&part).map_err(|e| {
-            let _ = std::fs::remove_file(&part);
-            anyhow::anyhow!("Failed to hash {}: {}", file.path, e)
-        })?;
-        let expected = file.sha256.to_lowercase();
-        if observed != expected {
-            let _ = std::fs::remove_file(&part);
-            anyhow::bail!(
-                "sha256 mismatch for {} (downloaded from {}): expected {}, got {}",
-                file.path,
-                url,
-                expected,
-                observed,
-            );
-        }
-        promote_part(&part, &dest)?;
+        fetch_verified(&url, &dest, artifact.name(), &file.path, file)?;
     }
 
     // Leave the manifest behind so later integrity checks have the publisher's
     // sizes and hashes without a network round trip.
-    super::manifest::write_cached_manifest(&model_dir, &manifest);
+    let installed_manifest = super::manifest::Manifest { files, ..manifest };
+    super::manifest::write_cached_manifest(&model_dir, &installed_manifest);
 
     if human {
         print_success(&format!(
@@ -1683,10 +1776,112 @@ pub fn download_artifact<T: ModelArtifact + ?Sized>(
     Ok(())
 }
 
+/// Fetch a model's `manifest.json` from the mirror and check it describes the
+/// artifact asking for it. Returns the manifest and the URL it came from.
+fn fetch_manifest<T: ModelArtifact + ?Sized>(
+    artifact: &T,
+) -> anyhow::Result<(super::manifest::Manifest, String)> {
+    use super::manifest::{manifest_url, validate_manifest, Manifest};
+
+    let url = manifest_url(artifact);
+    let json = curl_fetch_text(&url).map_err(|e| {
+        anyhow::anyhow!(
+            "Failed to fetch manifest from {}: {}.\n  \
+             If this persists, check models.voxtype.io status: \
+             https://www.cloudflarestatus.com/",
+            url,
+            e
+        )
+    })?;
+    let manifest: Manifest = serde_json::from_str(&json)
+        .map_err(|e| anyhow::anyhow!("Manifest at {} is not valid JSON: {}", url, e))?;
+    validate_manifest(&manifest, artifact)?;
+    Ok((manifest, url))
+}
+
+/// Download `url` to `dest`, and give it that name only once its size and
+/// sha256 match the manifest entry. A file that fails the check is deleted,
+/// so nothing unverified ever sits where a loader would find it.
+///
+/// `label` and `file_label` are the model and file names reported in
+/// progress events.
+fn fetch_verified(
+    url: &str,
+    dest: &Path,
+    label: &str,
+    file_label: &str,
+    entry: &super::manifest::ManifestFile,
+) -> anyhow::Result<()> {
+    let part = download_to_part(url, dest, label, file_label, Some(entry.size))?;
+    // Check the part file, not the destination: a file only reaches its
+    // final name once it has matched the manifest.
+    if let Err(e) = super::manifest::verify_file(&part, entry) {
+        let _ = std::fs::remove_file(&part);
+        anyhow::bail!("{} (downloaded from {})", e, url);
+    }
+    promote_part(&part, dest)
+}
+
+/// Install one file of a mirrored model at `dest`, verified against the
+/// mirror's manifest.
+///
+/// For the models that live as single flat files in the models directory
+/// (whisper, Silero VAD, ECAPA-TDNN, GTCRN). `dest` keeps the name the
+/// loaders have always looked for, so an existing install is found where it
+/// was. A file already at `dest` that matches the manifest is left alone.
+///
+/// Like [`download_artifact`], there is no fallback to the upstream host: a
+/// model that is not on the mirror fails with the mirror's error.
+pub(crate) fn download_mirrored_file(
+    artifact: &super::manifest::MirroredFile,
+    dest: &Path,
+    label: &str,
+) -> anyhow::Result<()> {
+    let (manifest, _) = fetch_manifest(artifact)?;
+    let entry = super::manifest::manifest_entry(&manifest, &artifact.file)?;
+    let file_label = dest
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_else(|| artifact.file.clone());
+    let human = !progress::is_json();
+
+    if dest.exists() {
+        if super::manifest::verify_file(dest, entry).is_ok() {
+            if human {
+                println!("  {} already verified, skipping", file_label);
+            }
+            progress::file_already_complete(label, &file_label, entry.size);
+            return Ok(());
+        }
+        if human {
+            println!("  {} present but unverified, re-downloading", file_label);
+        }
+    }
+
+    if let Some(parent) = dest.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let url = artifact.url();
+    if human {
+        println!("URL: {}", url);
+    }
+    // The verified part file replaces any damaged copy in one rename.
+    fetch_verified(&url, dest, label, &file_label, entry)
+}
+
 /// Fetch a small text body via curl. Used for `manifest.json`.
 fn curl_fetch_text(url: &str) -> anyhow::Result<String> {
     let output = Command::new("curl")
-        .args(["-fsSL", "--retry", "2", "--max-time", "30", url])
+        .args([
+            "-fsSL",
+            "--retry",
+            "2",
+            "--max-time",
+            "30",
+            "--max-filesize",
+            "1048576",
+            url,
+        ])
         .output()
         .map_err(|e| anyhow::anyhow!("failed to run curl: {}", e))?;
     if !output.status.success() {
@@ -1695,6 +1890,9 @@ fn curl_fetch_text(url: &str) -> anyhow::Result<String> {
             output.status.code().unwrap_or(-1),
             String::from_utf8_lossy(&output.stderr).trim()
         );
+    }
+    if output.stdout.len() > 1_048_576 {
+        anyhow::bail!("manifest response exceeded 1 MiB");
     }
     Ok(String::from_utf8(output.stdout)?)
 }
@@ -1758,10 +1956,15 @@ const CURL_TRANSFER_ARGS: &[&str] = &[
     "30",
 ];
 
-fn curl_download(url: &str, dest: &Path) -> anyhow::Result<std::path::PathBuf> {
+fn curl_download(url: &str, dest: &Path, total: Option<u64>) -> anyhow::Result<std::path::PathBuf> {
     let part = part_path(dest);
-    let status = Command::new("curl")
-        .args(CURL_TRANSFER_ARGS)
+    prepare_part(&part, total)?;
+    let mut command = Command::new("curl");
+    command.args(CURL_TRANSFER_ARGS);
+    if let Some(total) = total {
+        command.args(["--max-filesize", &total.to_string()]);
+    }
+    let status = command
         .args(["--progress-bar", "-o", part.to_str().unwrap_or("file"), url])
         .status();
 
@@ -1783,7 +1986,13 @@ fn curl_download(url: &str, dest: &Path) -> anyhow::Result<std::path::PathBuf> {
         }
         Err(e) => {
             print_failure(&format!("Failed to run curl: {}", e));
-            print_info("Please ensure curl is installed (e.g., 'sudo pacman -S curl')");
+            print_info(&format!(
+                "Please ensure curl is installed ({})",
+                super::distro::install_command(
+                    super::distro::Distro::current(),
+                    &super::distro::Package::same("curl")
+                )
+            ));
             anyhow::bail!("curl not available: {}", e)
         }
     }
@@ -1815,15 +2024,20 @@ fn download_to_part(
     total: Option<u64>,
 ) -> anyhow::Result<std::path::PathBuf> {
     if !progress::is_json() {
-        return curl_download(url, dest);
+        return curl_download(url, dest, total);
     }
 
     let part = part_path(dest);
+    prepare_part(&part, total)?;
     let total = total.or_else(|| content_length(url));
     let mut reporter = FileProgress::new(model, file, total);
 
-    let mut child = Command::new("curl")
-        .args(CURL_TRANSFER_ARGS)
+    let mut command = Command::new("curl");
+    command.args(CURL_TRANSFER_ARGS);
+    if let Some(total) = total {
+        command.args(["--max-filesize", &total.to_string()]);
+    }
+    let mut child = command
         .args([
             "--silent",
             "--show-error",
@@ -1847,6 +2061,15 @@ fn download_to_part(
             }
             Some(status) => {
                 let _ = std::fs::remove_file(&part);
+                if status.code() == Some(63) {
+                    if let Some(expected) = total {
+                        anyhow::bail!(
+                            "size mismatch for {}: download exceeds manifest size {}",
+                            file,
+                            expected
+                        );
+                    }
+                }
                 anyhow::bail!(
                     "Download failed for {} from {} (curl exited with code {}). \
                      Check the source and network connection.",
@@ -1861,6 +2084,23 @@ fn download_to_part(
             }
         }
     }
+}
+
+/// Discard an impossible resume file before curl sees it. The manifest size
+/// is authoritative, so a larger `.part` can only be stale or attacker-made.
+fn prepare_part(part: &Path, total: Option<u64>) -> anyhow::Result<()> {
+    let Some(total) = total else {
+        return Ok(());
+    };
+    match std::fs::symlink_metadata(part) {
+        Ok(metadata) if metadata.file_type().is_symlink() || metadata.len() > total => {
+            std::fs::remove_file(part)?;
+        }
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error.into()),
+    }
+    Ok(())
 }
 
 /// Bytes on disk so far, or 0 before curl has created the file.
@@ -1926,11 +2166,119 @@ pub fn valid_model_names() -> Vec<&'static str> {
 }
 
 /// The checkpoint's canonical language scope, or None for an unknown/custom model.
+/// Download size of a Whisper registry model, in MB.
+pub fn whisper_model_size_mb(name: &str) -> Option<u32> {
+    MODELS
+        .iter()
+        .find(|model| model.name == name)
+        .map(|model| model.size_mb)
+}
+
 pub fn whisper_model_english_only(name: &str) -> Option<bool> {
     MODELS
         .iter()
         .find(|model| model.name == name)
         .map(|model| model.english_only)
+}
+
+/// The one language `model` of `engine` can write, when the registry says it
+/// has only one: `Some("en")` for an English-only checkpoint, `Some("ja")`
+/// for a Japanese one. `None` for a multilingual model and for anything the
+/// registry does not know by name, so a custom path is never classified.
+///
+/// Text cleanup asks this to decide whether English-only stages may run for
+/// an engine that has no language setting (#696). Each arm reads the
+/// registry's own language field:
+///
+/// - Whisper: `english_only` (the `.en` checkpoints).
+/// - Parakeet: `english_only` (v2 and the English unified export).
+/// - Moonshine: `language`, one per checkpoint.
+/// - SenseVoice, Paraformer, Dolphin, Omnilingual: `languages`, when it
+///   names a single language (only `paraformer-en` does).
+/// - Generic GGUF: `languages`, when every entry but `auto` is one language.
+/// - OpenVINO: its Whisper checkpoint's `english_only`. The registry names
+///   an OpenVINO export `<whisper checkpoint>-<quantization>`, which is the
+///   one place a name is taken apart; distil exports are not Whisper
+///   registry checkpoints and stay unclassified.
+///
+/// Cohere, Whistle, Soniox and the cloud engines have no single-language model.
+pub fn model_only_language(engine: TranscriptionEngine, model: &str) -> Option<&'static str> {
+    let named = |name: &str, dir_name: &str| name == model || dir_name == model;
+    match engine {
+        TranscriptionEngine::Whisper => whisper_model_english_only(model)?.then_some("en"),
+        TranscriptionEngine::Parakeet => PARAKEET_MODELS
+            .iter()
+            .find(|entry| entry.name == model)?
+            .english_only
+            .then_some("en"),
+        TranscriptionEngine::Moonshine => MOONSHINE_MODELS
+            .iter()
+            .find(|entry| named(entry.name, entry.dir_name))
+            .map(|entry| entry.language),
+        TranscriptionEngine::SenseVoice => SENSEVOICE_MODELS
+            .iter()
+            .find(|entry| named(entry.name, entry.dir_name))
+            .and_then(|entry| single_language(entry.languages)),
+        TranscriptionEngine::Paraformer => PARAFORMER_MODELS
+            .iter()
+            .find(|entry| named(entry.name, entry.dir_name))
+            .and_then(|entry| single_language(entry.languages)),
+        TranscriptionEngine::Dolphin => DOLPHIN_MODELS
+            .iter()
+            .find(|entry| named(entry.name, entry.dir_name))
+            .and_then(|entry| single_language(entry.languages)),
+        TranscriptionEngine::Omnilingual => OMNILINGUAL_MODELS
+            .iter()
+            .find(|entry| named(entry.name, entry.dir_name))
+            .and_then(|entry| single_language(entry.languages)),
+        TranscriptionEngine::Gguf => HANDY_PENDING_GGUF_MODELS
+            .iter()
+            .find(|entry| entry.name == model)
+            .and_then(|entry| only_base_language(entry.languages)),
+        TranscriptionEngine::OpenVino => {
+            let checkpoint = OPENVINO_MODELS
+                .iter()
+                .find(|entry| named(entry.name, entry.dir_name))
+                .and_then(|entry| {
+                    entry
+                        .name
+                        .strip_suffix(entry.quantization)?
+                        .strip_suffix('-')
+                })
+                // "base.en" without a quantization is a Whisper name as is.
+                .unwrap_or(model);
+            whisper_model_english_only(checkpoint)?.then_some("en")
+        }
+        TranscriptionEngine::Cohere
+        | TranscriptionEngine::Whistle
+        | TranscriptionEngine::Soniox
+        | TranscriptionEngine::Deepgram
+        | TranscriptionEngine::Xai
+        | TranscriptionEngine::AssemblyAi
+        | TranscriptionEngine::ElevenLabs
+        | TranscriptionEngine::VoxtypeCloud => None,
+    }
+}
+
+/// A registry `languages` display string that names exactly one language
+/// code ("en"), as opposed to a list ("zh/en") or a description
+/// ("1600+ langs").
+fn single_language(languages: &'static str) -> Option<&'static str> {
+    let is_code = (2..=3).contains(&languages.len())
+        && languages.bytes().all(|byte| byte.is_ascii_lowercase());
+    is_code.then_some(languages)
+}
+
+/// The base language shared by every entry of a GGUF `languages` list, not
+/// counting `auto`: `["auto", "en"]` is English, `["en-US", "en-GB"]` is
+/// English, and a list naming two languages is none.
+fn only_base_language(languages: &[&'static str]) -> Option<&'static str> {
+    let mut bases = languages
+        .iter()
+        .filter(|code| **code != "auto")
+        .map(|code| code.split(['-', '_']).next().unwrap_or(code));
+    let first = bases.next()?;
+    bases.all(|base| base == first).then_some(first)
 }
 
 /// Which engines this binary lists in the interactive picker.
@@ -2626,26 +2974,35 @@ fn print_gguf_section(
     for (i, model) in models.iter().enumerate() {
         let path = models_dir.join(model.name);
         let installed = validate_gguf_model(&path, model).is_ok();
-        let star = if current == Some(model.name) {
-            "*"
-        } else {
-            " "
-        };
-        let status = if installed {
-            "\x1b[32m[installed]\x1b[0m"
-        } else {
-            ""
-        };
-        println!(
-            " {}[{:>2}] {:<44} ({:.2} GB) {} {}",
-            star,
+        let row = gguf_picker_row(
+            model,
             offset + i + 1,
-            model.name,
-            model.size as f64 / 1_000_000_000.0,
-            model.description,
-            status
+            current == Some(model.name),
+            installed,
         );
+        println!("{row}");
     }
+}
+
+/// One GGUF row of the interactive picker: number, file, size, description
+/// and the decoder the checkpoint uses.
+fn gguf_picker_row(model: &GgufModelInfo, number: usize, current: bool, installed: bool) -> String {
+    let star = if current { "*" } else { " " };
+    let status = if installed {
+        "\x1b[32m[installed]\x1b[0m"
+    } else {
+        ""
+    };
+    format!(
+        " {}[{:>2}] {:<44} ({:.2} GB) {} ({} decoder) {}",
+        star,
+        number,
+        model.name,
+        model.size as f64 / 1_000_000_000.0,
+        model.description,
+        model.decoder.label(),
+        status
+    )
 }
 
 /// Handle Whisper model selection (download/config)
@@ -2874,25 +3231,23 @@ async fn restart_daemon_if_running() {
 /// (`0x67676d6c`) written little-endian.
 const GGML_MAGIC: [u8; 4] = *b"lmgg";
 
-/// What a finished download has to look like before it may take its final
-/// name. None of these files are on the R2 mirror, so there is no published
-/// sha256 to compare against and this is the whole of their validation.
+/// Cheap format check for a model already on disk, used by listings and
+/// readiness checks that must not hash multi-gigabyte files. Downloads are
+/// verified against their manifest's sha256 instead (see
+/// [`download_mirrored_file`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ContentCheck {
     /// ggml container: whisper models and the Silero VAD model.
     Ggml,
     /// GGUF container used by transcribe.cpp models.
     Gguf,
-    /// No format marker worth checking (ONNX protobufs); completeness only.
-    SizeOnly,
 }
 
-/// Check a freshly downloaded file before it takes the name the loader reads.
+/// Check a model file without hashing it.
 ///
-/// The two signals available without a manifest are the server's
-/// `Content-Length` and the file's own magic, which between them catch the
-/// realistic failures: a truncated transfer, and an HTML error page saved
-/// under a `.bin` name.
+/// The two signals available without a hash are an expected length and the
+/// file's own magic, which between them catch the realistic failures: a
+/// truncated transfer, and an HTML error page saved under a `.bin` name.
 pub(crate) fn validate_download(
     path: &Path,
     expected_len: Option<u64>,
@@ -2912,82 +3267,64 @@ pub(crate) fn validate_download(
         }
     }
 
-    if matches!(check, ContentCheck::Ggml | ContentCheck::Gguf) {
-        let mut magic = [0u8; 4];
-        std::fs::File::open(path)
-            .and_then(|mut f| f.read_exact(&mut magic))
-            .map_err(|e| anyhow::anyhow!("could not read the download: {}", e))?;
-        let expected_magic = if check == ContentCheck::Gguf {
-            *b"GGUF"
+    let mut magic = [0u8; 4];
+    std::fs::File::open(path)
+        .and_then(|mut f| f.read_exact(&mut magic))
+        .map_err(|e| anyhow::anyhow!("could not read the download: {}", e))?;
+    let expected_magic = if check == ContentCheck::Gguf {
+        *b"GGUF"
+    } else {
+        GGML_MAGIC
+    };
+    if magic != expected_magic {
+        let format = if check == ContentCheck::Gguf {
+            "not a GGUF model"
         } else {
-            GGML_MAGIC
+            "not a ggml model"
         };
-        if magic != expected_magic {
-            let format = if check == ContentCheck::Gguf {
-                "not a GGUF model"
-            } else {
-                "not a ggml model"
-            };
-            anyhow::bail!(
-                "{}: expected magic {:02x?}, got {:02x?}. \
-                 The server likely returned an error page instead of the model.",
-                format,
-                expected_magic,
-                magic
-            );
-        }
+        anyhow::bail!(
+            "{}: expected magic {:02x?}, got {:02x?}. \
+             The server likely returned an error page instead of the model.",
+            format,
+            expected_magic,
+            magic
+        );
     }
     Ok(())
 }
 
-/// Download one file to `dest` without ever exposing a partial one there.
-///
-/// Bytes land on a `.part` sibling, get checked for completeness (and format,
-/// per `check`), and only then take the final name via an atomic rename. Used
-/// by every single-file download that has no R2 manifest behind it: whisper
-/// models, the Silero VAD model, and the auxiliary meeting-mode models.
-///
-/// `label` is the name reported in progress events.
-pub(crate) fn download_atomically(
-    url: &str,
-    dest: &Path,
-    label: &str,
-    check: ContentCheck,
-) -> anyhow::Result<()> {
-    let file = dest
-        .file_name()
-        .map(|n| n.to_string_lossy().to_string())
-        .unwrap_or_else(|| label.to_string());
-
-    // Ask the server for the size, since there's no manifest to read it from.
-    // Best effort: a server that refuses HEAD just leaves the size check out.
-    let expected_len = content_length(url);
-
-    let part = download_to_part(url, dest, label, &file, expected_len)?;
-    validate_download(&part, expected_len, check).map_err(|e| {
-        let _ = std::fs::remove_file(&part);
-        anyhow::anyhow!("Downloaded file '{}' is not usable: {}", file, e)
-    })?;
-    promote_part(&part, dest)
+/// Where a Whisper model is mirrored. `None` for anything that is not a
+/// catalogue name, such as a path to a custom `.bin`, which has nowhere to
+/// be downloaded from.
+pub fn whisper_mirror_file(model_name: &str) -> Option<MirroredFile> {
+    let model = MODELS.iter().find(|m| m.name == model_name)?;
+    Some(MirroredFile {
+        engine: "whisper",
+        model: model.name.to_string(),
+        file: get_model_filename(model.name),
+        upstream_repo: "ggerganov/whisper.cpp",
+    })
 }
 
-/// Download a specific Whisper model using curl
+/// Download a Whisper model from the Voxtype model mirror, verified against
+/// its manifest, to `ggml-<model>.bin` in the models directory.
 pub fn download_model(model_name: &str) -> anyhow::Result<()> {
+    let artifact = whisper_mirror_file(model_name).ok_or_else(|| {
+        anyhow::anyhow!(
+            "'{}' is not a downloadable Whisper model. Available: {}",
+            model_name,
+            valid_model_names().join(", ")
+        )
+    })?;
     let models_dir = Config::models_dir();
-    let filename = get_model_filename(model_name);
-    let model_path = models_dir.join(&filename);
-
-    // Ensure directory exists
+    let model_path = models_dir.join(&artifact.file);
     std::fs::create_dir_all(&models_dir)?;
-
-    let url = get_model_url(model_name);
 
     if !progress::is_json() {
         println!("\nDownloading {}...", model_name);
-        println!("URL: {}", url);
     }
 
-    download_atomically(&url, &model_path, model_name, ContentCheck::Ggml)?;
+    download_mirrored_file(&artifact, &model_path, model_name)?;
 
     if !progress::is_json() {
         print_success(&format!("Saved to {:?}", model_path));
@@ -2995,14 +3332,53 @@ pub fn download_model(model_name: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// GTCRN speech enhancement model URL and filename
-const GTCRN_MODEL_URL: &str = "https://github.com/k2-fsa/sherpa-onnx/releases/download/speech-enhancement-models/gtcrn_simple.onnx";
+/// GTCRN speech enhancement model, used by meeting-mode echo cancellation.
 const GTCRN_MODEL_FILENAME: &str = "gtcrn_simple.onnx";
 
-/// ECAPA-TDNN speaker embedding model URL and filename
-const ECAPA_MODEL_URL: &str =
-    "https://huggingface.co/pranjal-pravesh/ecapa_tdnn_onnx/resolve/main/ecapa_tdnn.onnx";
+fn gtcrn_mirror_file() -> MirroredFile {
+    MirroredFile {
+        engine: "enhancement",
+        model: "gtcrn-simple".to_string(),
+        file: GTCRN_MODEL_FILENAME.to_string(),
+        upstream_repo: "k2-fsa/sherpa-onnx",
+    }
+}
+
+/// ECAPA-TDNN speaker embedding model, used by ML diarization.
 const ECAPA_MODEL_FILENAME: &str = "ecapa_tdnn.onnx";
+
+fn ecapa_mirror_file() -> MirroredFile {
+    MirroredFile {
+        engine: "diarization",
+        model: "ecapa-tdnn".to_string(),
+        file: ECAPA_MODEL_FILENAME.to_string(),
+        upstream_repo: "pranjal-pravesh/ecapa_tdnn_onnx",
+    }
+}
+
+/// Shell command that downloads a model file into the models directory.
+#[cfg(any(feature = "onnx-common", feature = "ml-diarization"))]
+fn model_download_command(url: String, filename: &str) -> String {
+    format!(
+        "curl -L --create-dirs -o '{}' {}",
+        Config::models_dir().join(filename).display(),
+        url
+    )
+}
+
+/// Command that installs the GTCRN echo-cancellation model by hand, for
+/// when the automatic download failed.
+#[cfg(feature = "onnx-common")]
+pub fn gtcrn_download_command() -> String {
+    model_download_command(gtcrn_mirror_file().url(), GTCRN_MODEL_FILENAME)
+}
+
+/// Command that installs the ECAPA-TDNN speaker model by hand, for when
+/// the automatic download failed.
+#[cfg(feature = "ml-diarization")]
+pub fn ecapa_download_command() -> String {
+    model_download_command(ecapa_mirror_file().url(), ECAPA_MODEL_FILENAME)
+}
 
 /// Ensure the GTCRN speech enhancement model is downloaded.
 /// Returns the path to the model file if available, or None if download fails.
@@ -3020,17 +3396,12 @@ pub fn ensure_gtcrn_model() -> Option<std::path::PathBuf> {
         return None;
     }
 
-    println!("Downloading GTCRN speech enhancement model (523 KB)...");
+    println!("Downloading GTCRN speech enhancement model (536 KB)...");
 
     // These `ensure_*` helpers treat "the file exists" as "the model is
     // installed" and never re-download, so a partial file here is permanent.
-    // The atomic path is what keeps that from happening.
-    match download_atomically(
-        GTCRN_MODEL_URL,
-        &model_path,
-        "gtcrn",
-        ContentCheck::SizeOnly,
-    ) {
+    // The verified part-file path is what keeps that from happening.
+    match download_mirrored_file(&gtcrn_mirror_file(), &model_path, "gtcrn") {
         Ok(()) => {
             println!("Speech enhancement model downloaded.");
             Some(model_path)
@@ -3059,14 +3430,9 @@ pub fn ensure_ecapa_model() -> Option<std::path::PathBuf> {
         return None;
     }
 
-    println!("Downloading ECAPA-TDNN speaker embedding model (~26 MB)...");
+    println!("Downloading ECAPA-TDNN speaker embedding model (84 MB)...");
 
-    match download_atomically(
-        ECAPA_MODEL_URL,
-        &model_path,
-        "ecapa-tdnn",
-        ContentCheck::SizeOnly,
-    ) {
+    match download_mirrored_file(&ecapa_mirror_file(), &model_path, "ecapa-tdnn") {
         Ok(()) => {
             println!("Speaker embedding model downloaded.");
             Some(model_path)
@@ -3197,10 +3563,134 @@ pub async fn set_model(model_name: &str, restart: bool) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// List installed models
+#[derive(Debug, PartialEq)]
+struct InstalledModelEntry {
+    engine: &'static str,
+    name: String,
+    size_mb: f64,
+    description: &'static str,
+}
+
+fn model_description(engine: &str, name: &str) -> &'static str {
+    if let Some(gguf) = find_gguf_model(name).filter(|model| model.engine == engine) {
+        return gguf.description;
+    }
+    match engine {
+        "whisper" => MODELS
+            .iter()
+            .find(|model| model.name == name)
+            .map(|model| model.description),
+        "parakeet" => PARAKEET_MODELS
+            .iter()
+            .find(|model| model.name == name)
+            .map(|model| model.description),
+        "moonshine" => MOONSHINE_MODELS
+            .iter()
+            .find(|model| model.name == name || model.dir_name == name)
+            .map(|model| model.description),
+        "sensevoice" => SENSEVOICE_MODELS
+            .iter()
+            .find(|model| model.name == name || model.dir_name == name)
+            .map(|model| model.description),
+        "paraformer" => PARAFORMER_MODELS
+            .iter()
+            .find(|model| model.name == name || model.dir_name == name)
+            .map(|model| model.description),
+        "dolphin" => DOLPHIN_MODELS
+            .iter()
+            .find(|model| model.name == name || model.dir_name == name)
+            .map(|model| model.description),
+        "omnilingual" => OMNILINGUAL_MODELS
+            .iter()
+            .find(|model| model.name == name || model.dir_name == name)
+            .map(|model| model.description),
+        "cohere" => COHERE_MODELS
+            .iter()
+            .find(|model| model.name == name || model.dir_name == name)
+            .map(|model| model.description),
+        "openvino" => OPENVINO_MODELS
+            .iter()
+            .find(|model| model.name == name || model.dir_name == name)
+            .map(|model| model.description),
+        _ => None,
+    }
+    .unwrap_or("")
+}
+
+fn path_size(path: &Path) -> u64 {
+    if path.is_file() {
+        return std::fs::metadata(path).map(|meta| meta.len()).unwrap_or(0);
+    }
+
+    std::fs::read_dir(path)
+        .map(|entries| {
+            entries
+                .flatten()
+                .map(|entry| {
+                    let path = entry.path();
+                    // Keep file links and a linked model root, but never recurse into directory links.
+                    if entry.file_type().is_ok_and(|kind| kind.is_symlink()) && path.is_dir() {
+                        0
+                    } else {
+                        path_size(&path)
+                    }
+                })
+                .sum()
+        })
+        .unwrap_or(0)
+}
+
+fn installed_model_entries_in(models_dir: &Path) -> Vec<InstalledModelEntry> {
+    CATALOG_ENGINES
+        .iter()
+        .flat_map(|&engine| {
+            model_catalog(engine)
+                .into_iter()
+                .filter(move |model| model_installed_in(models_dir, engine, model))
+                .map(move |model| {
+                    let name = model_dir_name(engine, model);
+                    let path = if engine == "gguf" {
+                        crate::model_selection::model_path_in(models_dir, model)
+                    } else if engine == "whisper" {
+                        models_dir.join(get_model_filename(model))
+                    } else {
+                        models_dir.join(&name)
+                    };
+                    InstalledModelEntry {
+                        engine,
+                        name: if engine == "openvino" {
+                            model.to_string()
+                        } else {
+                            name
+                        },
+                        size_mb: path_size(&path) as f64 / 1024.0 / 1024.0,
+                        description: model_description(engine, model),
+                    }
+                })
+        })
+        .collect()
+}
+
+fn engine_display_name(engine: &str) -> &str {
+    match engine {
+        "whisper" => "Whisper",
+        "parakeet" => "Parakeet",
+        "moonshine" => "Moonshine",
+        "sensevoice" => "SenseVoice",
+        "paraformer" => "Paraformer",
+        "dolphin" => "Dolphin",
+        "omnilingual" => "Omnilingual",
+        "cohere" => "Cohere Transcribe",
+        "gguf" => "GGUF",
+        "openvino" => "OpenVINO Whisper",
+        _ => engine,
+    }
+}
+
+/// List installed models across every local ASR engine.
 pub fn list_installed() {
-    println!("Installed Whisper Models\n");
-    println!("========================\n");
+    println!("Installed Models\n");
+    println!("================\n");
 
     let models_dir = Config::models_dir();
 
@@ -3209,57 +3699,30 @@ pub fn list_installed() {
         return;
     }
 
-    let mut found = false;
-
-    for model in MODELS {
-        let filename = get_model_filename(model.name);
-        let model_path = models_dir.join(&filename);
-
-        if model_path.exists() {
-            let size = std::fs::metadata(&model_path)
-                .map(|m| m.len() as f64 / 1024.0 / 1024.0)
-                .unwrap_or(0.0);
-
-            println!("  {} ({:.0} MB) - {}", model.name, size, model.description);
-            found = true;
-        }
-    }
-
-    if !found {
-        println!("  No Whisper models installed.");
-    }
-
-    // List installed OpenVINO models
-    println!("\nInstalled OpenVINO Whisper Models\n");
-    println!("=================================\n");
-
-    let mut openvino_found = false;
-
-    for model in OPENVINO_MODELS {
-        let model_path = models_dir.join(model.dir_name);
-
-        if model_path.exists() && validate_openvino_model(&model_path).is_ok() {
-            let size = std::fs::read_dir(&model_path)
-                .map(|entries| {
-                    entries
-                        .flatten()
-                        .filter_map(|e| e.metadata().ok())
-                        .map(|m| m.len() as f64 / 1024.0 / 1024.0)
-                        .sum::<f64>()
-                })
-                .unwrap_or(0.0);
-
-            println!("  {} ({:.0} MB) - {}", model.name, size, model.description);
-            openvino_found = true;
-        }
-    }
-
-    if !openvino_found {
-        println!("  No OpenVINO models installed.");
-    }
-
-    if !found && !openvino_found {
+    let entries = installed_model_entries_in(&models_dir);
+    if entries.is_empty() {
+        println!("  No models installed.");
         println!("\n  Run 'voxtype setup model' to download a model.");
+        return;
+    }
+
+    for &engine in CATALOG_ENGINES {
+        let models: Vec<&InstalledModelEntry> = entries
+            .iter()
+            .filter(|entry| entry.engine == engine)
+            .collect();
+        if models.is_empty() {
+            continue;
+        }
+
+        println!("{}:", engine_display_name(engine));
+        for model in models {
+            println!(
+                "  {} ({:.0} MB) - {}",
+                model.name, model.size_mb, model.description
+            );
+        }
+        println!();
     }
 }
 
@@ -3303,6 +3766,7 @@ fn update_model_in_config(config: &str, model_name: &str) -> anyhow::Result<Stri
         if doc.contains_key("engine") {
             set_str(&mut doc["engine"], "whisper");
         }
+        sync_dictation_in_doc(doc, "whisper");
         set_str(&mut section(doc, "whisper")["model"], model_name);
     })
 }
@@ -4251,6 +4715,7 @@ pub(crate) fn set_engine_model_config(engine: &str, model_name: &str) -> anyhow:
     )
     .map_err(anyhow::Error::msg)?;
     editor.set_string("", "engine", engine);
+    crate::config_set::sync_dictation_to_engine(&mut editor, engine);
     editor.set_string(engine, "model", model_name);
     editor.save()?;
     Ok(())
@@ -4434,8 +4899,24 @@ fn update_engine_in_config(
 ) -> anyhow::Result<String> {
     edit_config(config, |doc| {
         set_str(&mut doc["engine"], engine_name);
+        sync_dictation_in_doc(doc, engine_name);
         set_str(&mut section(doc, engine_name)["model"], model_name);
     })
+}
+
+/// [`crate::config_set::sync_dictation_to_engine`] for a document edited
+/// in place: selecting a model's engine also makes it the local setup's
+/// engine and the active source, when the file has a `[dictation]` table.
+/// Every model these paths select runs locally.
+fn sync_dictation_in_doc(doc: &mut toml_edit::DocumentMut, engine_name: &str) {
+    let Some(table) = doc
+        .get_mut("dictation")
+        .and_then(|item| item.as_table_like_mut())
+    else {
+        return;
+    };
+    table.insert("local_engine", toml_edit::value(engine_name));
+    table.insert("source", toml_edit::value("local"));
 }
 
 // --- OpenVINO Whisper Models ---
@@ -4939,6 +5420,38 @@ mod tests {
     use super::*;
 
     #[test]
+    fn language_helpers_only_accept_a_single_language() {
+        assert_eq!(single_language("en"), Some("en"));
+        assert_eq!(single_language("yue"), Some("yue"));
+        for several in ["zh/en", "zh/en/ja/ko/yue", "1600+ langs", "", "e", "EN"] {
+            assert_eq!(single_language(several), None, "{several:?}");
+        }
+        assert_eq!(only_base_language(&["auto", "en"]), Some("en"));
+        assert_eq!(only_base_language(&["en-US", "en-GB"]), Some("en"));
+        assert_eq!(only_base_language(&["auto", "ja"]), Some("ja"));
+        assert_eq!(only_base_language(&["auto", "en", "fr"]), None);
+        assert_eq!(only_base_language(&["auto", "en-US", "es-US"]), None);
+        assert_eq!(only_base_language(&["auto"]), None);
+        assert_eq!(only_base_language(&[]), None);
+    }
+
+    /// The Parakeet flag is the registry's own statement, checked here
+    /// against the one place the same fact is written for people.
+    #[test]
+    fn parakeet_english_only_flag_matches_the_model_descriptions() {
+        for model in PARAKEET_MODELS {
+            assert_eq!(
+                model.english_only,
+                model.description.contains("English-only"),
+                "{}",
+                model.name
+            );
+        }
+        assert!(PARAKEET_MODELS.iter().any(|model| model.english_only));
+        assert!(PARAKEET_MODELS.iter().any(|model| !model.english_only));
+    }
+
+    #[test]
     fn only_npu_downloads_require_eager_openvino_compilation() {
         assert!(openvino_download_needs_precompile("NPU"));
         assert!(openvino_download_needs_precompile(" npu "));
@@ -5019,7 +5532,7 @@ mod tests {
                 .map(|f| ManifestFile {
                     path: (*f).to_string(),
                     size: 1,
-                    sha256: "aa".to_string(),
+                    sha256: "a".repeat(64),
                 })
                 .collect(),
         };
@@ -5983,6 +6496,65 @@ mode = "type"
         }
     }
 
+    /// #1047: a GGUF model's list row says which decoder it uses, the way
+    /// the ONNX Parakeet descriptions say TDT.
+    #[test]
+    fn gguf_picker_row_shows_the_decoder_type() {
+        let ultra = PARAKEET_GGUF_MODELS
+            .iter()
+            .find(|model| model.name == "parakeet-ultra-Q8_0.gguf")
+            .unwrap();
+        let row = gguf_picker_row(ultra, 17, true, false);
+        assert_eq!(
+            row,
+            format!(
+                " *[17] {:<44} (0.74 GB) {} (TDT decoder) ",
+                "parakeet-ultra-Q8_0.gguf", ultra.description
+            )
+        );
+
+        let qwen = HANDY_GGUF_MODELS
+            .iter()
+            .find(|model| model.name == "Qwen3-ASR-0.6B-Q8_0.gguf")
+            .unwrap();
+        let row = gguf_picker_row(qwen, 3, false, true);
+        assert!(row.contains("(LLM decoder)"), "{row}");
+        assert!(row.ends_with("\x1b[32m[installed]\x1b[0m"), "{row}");
+    }
+
+    /// The decoder each curated GGUF declares in its own metadata
+    /// (`stt.<arch>.head_kind`, or decoder layers for the attention models).
+    #[test]
+    fn every_curated_gguf_has_its_decoder() {
+        let expect = |name: &str| match name {
+            n if n.starts_with("parakeet-tdt-") || n.starts_with("parakeet-ultra-") => {
+                GgufDecoder::Tdt
+            }
+            n if n.starts_with("gigaam-") || n.starts_with("nemotron-") => GgufDecoder::Rnnt,
+            n if n.starts_with("SenseVoice") => GgufDecoder::Ctc,
+            n if n.starts_with("Qwen3-ASR-") => GgufDecoder::Llm,
+            n if n.starts_with("cohere-") || n.starts_with("moonshine-") => {
+                GgufDecoder::Transformer
+            }
+            other => panic!("no expected decoder for {other}"),
+        };
+        for model in COHERE_GGUF_MODELS
+            .iter()
+            .chain(PARAKEET_GGUF_MODELS)
+            .chain(HANDY_GGUF_MODELS)
+        {
+            assert_eq!(model.decoder, expect(model.name), "{}", model.name);
+            assert_eq!(gguf_decoder(model.name), Some(model.decoder));
+        }
+        assert_eq!(
+            gguf_decoder("/home/u/.local/share/voxtype/models/parakeet-tdt-0.6b-v3-F16.gguf"),
+            Some(GgufDecoder::Tdt)
+        );
+        assert_eq!(gguf_decoder("custom.gguf"), None);
+        assert_eq!(GgufDecoder::Rnnt.label(), "RNN-T");
+        assert_eq!(GgufDecoder::Rnnt.id(), "rnnt");
+    }
+
     #[test]
     fn cohere_gguf_validation_checks_size_magic_and_publisher_hash() {
         let dir = tempfile::tempdir().unwrap();
@@ -5996,6 +6568,7 @@ mode = "type"
             sha256: "70d5523972d92139e4d1f62ee3d7cd79054f08ac90b5ba3b87df19c08adb3b17",
             license: "test",
             description: "test fixture",
+            decoder: GgufDecoder::Transformer,
         };
 
         std::fs::write(&path, b"GGUFpayload").unwrap();
@@ -6152,6 +6725,22 @@ mode = "type"
         assert_eq!(std::fs::read(&dest).unwrap(), bytes);
     }
 
+    #[test]
+    fn oversized_or_symlinked_resume_files_are_discarded() {
+        let dir = tempfile::tempdir().unwrap();
+        let part = dir.path().join(".model.bin.part");
+        std::fs::write(&part, [0_u8; 17]).unwrap();
+        prepare_part(&part, Some(16)).unwrap();
+        assert!(!part.exists());
+
+        let target = dir.path().join("target");
+        std::fs::write(&target, b"keep").unwrap();
+        std::os::unix::fs::symlink(&target, &part).unwrap();
+        prepare_part(&part, Some(16)).unwrap();
+        assert!(!part.exists());
+        assert_eq!(std::fs::read(&target).unwrap(), b"keep");
+    }
+
     /// A non-zero curl exit is an error, and nothing is left behind: not at
     /// the destination (where an installed-model check would find it) and not
     /// as a stale part file.
@@ -6197,49 +6786,150 @@ mode = "type"
         let url = format!("file://{}", dir.path().join("no-such-source.bin").display());
 
         assert!(
-            curl_download(&url, &dest).is_err(),
+            curl_download(&url, &dest, Some(1024)).is_err(),
             "a missing source must not report success"
         );
         assert!(!dest.exists(), "nothing may appear at the final path");
         assert!(!part_path(&dest).exists(), "part file should be cleaned up");
     }
 
-    /// The whisper path end to end against the real host: the `HEAD` that
-    /// sizes the transfer, the ggml magic check, and the rename. Downloads
-    /// into a temp dir, so it never touches the user's models directory.
-    ///
-    /// ```text
-    /// cargo test --lib whisper_download_is_atomic -- --ignored --nocapture
-    /// ```
+    fn manifest_entry_for(bytes: &[u8]) -> crate::setup::manifest::ManifestFile {
+        use sha2::{Digest, Sha256};
+        crate::setup::manifest::ManifestFile {
+            path: "ggml-test.bin".to_string(),
+            size: bytes.len() as u64,
+            sha256: format!("{:x}", Sha256::digest(bytes)),
+        }
+    }
+
+    /// A download whose bytes match the manifest takes its final name; the
+    /// part file is gone afterwards.
     #[test]
-    #[ignore = "downloads a model from huggingface.co"]
-    fn whisper_download_is_atomic_end_to_end() {
+    fn fetch_verified_promotes_bytes_that_match_the_manifest() {
         if !curl_available() {
             eprintln!("skipping: curl is not on PATH");
             return;
         }
         let _json = progress::json_mode_for_test();
         let dir = tempfile::tempdir().unwrap();
-        let dest = dir.path().join("ggml-tiny.en.bin");
+        let source = dir.path().join("source.bin");
+        std::fs::write(&source, b"lmggweights").unwrap();
+        let dest = dir.path().join("ggml-test.bin");
+        let url = format!("file://{}", source.display());
 
-        download_atomically(
-            &get_model_url("tiny.en"),
+        fetch_verified(
+            &url,
             &dest,
-            "tiny.en",
-            ContentCheck::Ggml,
+            "test",
+            "ggml-test.bin",
+            &manifest_entry_for(b"lmggweights"),
         )
-        .expect("tiny.en should download");
+        .unwrap();
+
+        assert_eq!(std::fs::read(&dest).unwrap(), b"lmggweights");
+        assert!(!part_path(&dest).exists());
+    }
+
+    /// A download that does not match the manifest is deleted and never
+    /// reaches the name a loader reads, and an existing copy is left as is.
+    #[test]
+    fn fetch_verified_rejects_bytes_that_do_not_match_the_manifest() {
+        if !curl_available() {
+            eprintln!("skipping: curl is not on PATH");
+            return;
+        }
+        let _json = progress::json_mode_for_test();
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("source.bin");
+        std::fs::write(&source, b"<html>error</html>").unwrap();
+        let dest = dir.path().join("ggml-test.bin");
+        let url = format!("file://{}", source.display());
+
+        // Same length as the source, different bytes: only the hash catches it.
+        let mut entry = manifest_entry_for(b"lmggweights-goodbytes");
+        entry.size = b"<html>error</html>".len() as u64;
+        let err = fetch_verified(&url, &dest, "test", "ggml-test.bin", &entry).unwrap_err();
+        assert!(err.to_string().contains("sha256 mismatch"), "{err}");
+        assert!(!dest.exists(), "an unverified file must not be promoted");
+        assert!(!part_path(&dest).exists(), "the part file must be removed");
+
+        let err = fetch_verified(
+            &url,
+            &dest,
+            "test",
+            "ggml-test.bin",
+            &manifest_entry_for(b"lmggweights"),
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("size mismatch"), "{err}");
+        assert!(!dest.exists());
+    }
+
+    /// Every flat-file model downloads from the Voxtype mirror, under the
+    /// layout the mirror script published, and keeps its historical local
+    /// file name.
+    #[test]
+    fn flat_file_models_download_from_the_mirror() {
+        for name in valid_model_names() {
+            let artifact = whisper_mirror_file(name).unwrap();
+            assert_eq!(
+                artifact.url(),
+                format!("https://models.voxtype.io/whisper/{name}/ggml-{name}.bin")
+            );
+            assert_eq!(artifact.file, get_model_filename(name));
+            assert_eq!(
+                crate::setup::manifest::manifest_url(&artifact),
+                format!("https://models.voxtype.io/whisper/{name}/manifest.json")
+            );
+        }
+        assert!(whisper_mirror_file("/models/custom.bin").is_none());
+        assert!(whisper_mirror_file("parakeet-tdt-0.6b-v3").is_none());
+
+        assert_eq!(
+            gtcrn_mirror_file().url(),
+            "https://models.voxtype.io/enhancement/gtcrn-simple/gtcrn_simple.onnx"
+        );
+        assert_eq!(
+            ecapa_mirror_file().url(),
+            "https://models.voxtype.io/diarization/ecapa-tdnn/ecapa_tdnn.onnx"
+        );
+    }
+
+    #[test]
+    fn download_model_refuses_names_with_no_mirror_entry() {
+        let err = download_model("/models/custom.bin").unwrap_err();
+        assert!(err.to_string().contains("not a downloadable Whisper model"));
+    }
+
+    /// The whisper path end to end against the real mirror: manifest fetch,
+    /// size and sha256 verification, and the rename. Downloads into a temp
+    /// dir, so it never touches the user's models directory.
+    ///
+    /// ```text
+    /// cargo test --lib whisper_download_from_mirror -- --ignored --nocapture
+    /// ```
+    #[test]
+    #[ignore = "downloads a model from models.voxtype.io"]
+    fn whisper_download_from_mirror_end_to_end() {
+        if !curl_available() {
+            eprintln!("skipping: curl is not on PATH");
+            return;
+        }
+        let _json = progress::json_mode_for_test();
+        let dir = tempfile::tempdir().unwrap();
+        let artifact = whisper_mirror_file("tiny.en").unwrap();
+        let dest = dir.path().join(&artifact.file);
+
+        download_mirrored_file(&artifact, &dest, "tiny.en").expect("tiny.en should download");
 
         assert!(dest.exists(), "the model should be in place");
         assert!(!part_path(&dest).exists(), "no part file should survive");
-        // Whatever landed passed the magic check, so re-reading it is a
-        // check that the promote moved the validated bytes.
-        validate_download(
-            &dest,
-            content_length(&get_model_url("tiny.en")),
-            ContentCheck::Ggml,
-        )
-        .unwrap();
+        assert_eq!(
+            sha256_file(&dest).unwrap(),
+            "921e4cf8686fdd993dcd081a5da5b6c365bfde1162e72b08d75ac75289920b1f"
+        );
+        // A second call finds the verified file and downloads nothing.
+        download_mirrored_file(&artifact, &dest, "tiny.en").unwrap();
     }
 
     /// Multi-file models must report progress per file, and the `file` field
@@ -6356,7 +7046,7 @@ on_demand_loading = false
     #[test]
     fn handy_conversions_keep_publication_and_license_readiness_explicit() {
         let models = handy_pending_gguf_models();
-        assert_eq!(models.len(), 7);
+        assert_eq!(models.len(), 8);
         assert_eq!(
             models.iter().map(|model| model.arch).collect::<Vec<_>>(),
             [
@@ -6366,10 +7056,11 @@ on_demand_loading = false
                 "sensevoice",
                 "moonshine_streaming",
                 "gigaam",
+                "gigaam",
                 "parakeet",
             ]
         );
-        assert_eq!(models.iter().filter(|model| model.runnable).count(), 7);
+        assert_eq!(models.iter().filter(|model| model.runnable).count(), 8);
         assert!(models
             .iter()
             .filter(|model| model.runnable)
@@ -6378,12 +7069,13 @@ on_demand_loading = false
             .iter()
             .filter(|model| model.license_gated)
             .all(|model| !model.runnable && model.r2_dir.is_none()));
-        assert_eq!(handy_gguf_models().len(), 7);
+        assert_eq!(handy_gguf_models().len(), 8);
         let expected_urls = [
             "https://models.voxtype.io/gguf/qwen3-asr-0.6b-q8_0-7e7c69a577fa2725dfedbe34b5e999336e30a19b/Qwen3-ASR-0.6B-Q8_0.gguf",
             "https://models.voxtype.io/gguf/qwen3-asr-1.7b-q8_0-0e0a596e3959c3f3f2ab7d443a5b6f0f4a4bba6f/Qwen3-ASR-1.7B-Q8_0.gguf",
             "https://models.voxtype.io/gguf/moonshine-streaming-small-q8_0-e53f28b0cb90308390c852068b950a1aadd238b0/moonshine-streaming-small-Q8_0.gguf",
             "https://models.voxtype.io/gguf/gigaam-v3-e2e-rnnt-q8_0-3efd5b39882ceadca5570a8fb9fa1a2c801d6d6d/gigaam-v3-e2e-rnnt-Q8_0.gguf",
+            "https://models.voxtype.io/gguf/gigaam-v4-e2e-rnnt-q8_0-442d9ac7b0e71f6db48ad8021600a51bf48509c8/gigaam-v4-e2e-rnnt-Q8_0.gguf",
             "https://models.voxtype.io/gguf/nemotron-3.5-asr-streaming-0.6b-q8_0-53ce288f69326b415aeef030cfcb02a08a8096dd/nemotron-3.5-asr-streaming-0.6b-Q8_0.gguf",
             "https://models.voxtype.io/gguf/moonshine-base-ja-q8_0-1674f5f93b7655000951d25d496dcfac947b3968/moonshine-base-ja-Q8_0.gguf",
             "https://models.voxtype.io/gguf/sensevoicesmall-q8_0-ff8f085a8fa2e5ccae0e849ef19ebc6dc18e608b/SenseVoiceSmall-Q8_0.gguf",
@@ -6485,11 +7177,11 @@ on_demand_loading = false
 --- Parakeet (NVIDIA FastConformer, English) ---
 
   This binary runs Parakeet as GGUF. Pick one of these, also listed under Parakeet GGUF below:
-    [13] parakeet-tdt-0.6b-v3-F16.gguf
-    [14] parakeet-tdt-0.6b-v3-Q8_0.gguf
-    [15] parakeet-ultra-F16.gguf
-    [16] parakeet-ultra-Q8_0.gguf
-    [17] parakeet-ultra-Q4_K_M.gguf
+    [15] parakeet-tdt-0.6b-v3-F16.gguf
+    [16] parakeet-tdt-0.6b-v3-Q8_0.gguf
+    [17] parakeet-ultra-F16.gguf
+    [18] parakeet-ultra-Q8_0.gguf
+    [19] parakeet-ultra-Q4_K_M.gguf
   (ONNX Parakeet models: {fix})
 
 --- Moonshine (Moonshine AI, encoder-decoder ASR) ---
@@ -6560,5 +7252,91 @@ on_demand_loading = false
              (or `VOXTYPE_VARIANTS=onnx-avx512 makepkg -si` in a clone of the AUR repo)",
         );
         assert_eq!(outline, expected, "\n{outline}");
+    }
+
+    #[test]
+    fn installed_openvino_models_keep_their_display_metadata() {
+        assert_eq!(engine_display_name("openvino"), "OpenVINO Whisper");
+        for model in OPENVINO_MODELS {
+            assert_eq!(model_description("openvino", model.name), model.description);
+            assert_eq!(
+                model_description("openvino", model.dir_name),
+                model.description
+            );
+        }
+    }
+
+    #[test]
+    fn installed_openvino_models_keep_selectable_names() {
+        let tmp = tempfile::tempdir().unwrap();
+        let model = &OPENVINO_MODELS[0];
+        let model_dir = tmp.path().join(model.dir_name);
+        std::fs::create_dir(&model_dir).unwrap();
+        for name in OPENVINO_REQUIRED_MODEL_FILES {
+            std::fs::write(model_dir.join(name), b"fixture").unwrap();
+        }
+        let entries = installed_model_entries_in(tmp.path());
+        let entry = entries
+            .iter()
+            .find(|entry| entry.engine == "openvino")
+            .unwrap();
+        assert_eq!(entry.name, model.name);
+        assert!(is_openvino_model(&entry.name));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn installed_model_size_does_not_follow_nested_directory_links() {
+        let tmp = tempfile::tempdir().unwrap();
+        let model_dir = tmp.path().join("model");
+        let nested = model_dir.join("nested");
+        std::fs::create_dir_all(&nested).unwrap();
+        std::fs::write(model_dir.join("weights"), b"weights").unwrap();
+        std::fs::write(nested.join("vocab"), b"vocab").unwrap();
+        std::os::unix::fs::symlink(&model_dir, nested.join("parent")).unwrap();
+        assert_eq!(path_size(&model_dir), 12);
+
+        let alias = tmp.path().join("alias");
+        std::os::unix::fs::symlink(&model_dir, &alias).unwrap();
+        assert_eq!(path_size(&alias), 12);
+
+        std::os::unix::fs::symlink(model_dir.join("weights"), model_dir.join("linked-weights"))
+            .unwrap();
+        assert_eq!(path_size(&model_dir), 19);
+    }
+
+    #[test]
+    fn installed_model_entries_include_non_whisper_and_gguf_engines() {
+        let tmp = tempfile::tempdir().unwrap();
+
+        let mut whisper = GGML_MAGIC.to_vec();
+        whisper.extend_from_slice(&[0u8; 60]);
+        std::fs::write(tmp.path().join("ggml-base.bin"), whisper).unwrap();
+
+        let sensevoice = tmp.path().join("sensevoice-small");
+        std::fs::create_dir_all(&sensevoice).unwrap();
+        std::fs::write(sensevoice.join("model.int8.onnx"), b"onnx").unwrap();
+        std::fs::write(sensevoice.join("tokens.txt"), b"token").unwrap();
+
+        let gguf = &HANDY_GGUF_MODELS[0];
+        let gguf_path = crate::model_selection::model_path_in(tmp.path(), gguf.name);
+        let mut gguf_file = std::fs::File::create(&gguf_path).unwrap();
+        gguf_file.write_all(b"GGUF").unwrap();
+        gguf_file.set_len(gguf.size).unwrap();
+
+        let entries = installed_model_entries_in(tmp.path());
+
+        assert!(entries
+            .iter()
+            .any(|entry| entry.engine == "whisper" && entry.name == "base"));
+        assert!(entries
+            .iter()
+            .any(|entry| { entry.engine == "sensevoice" && entry.name == "sensevoice-small" }));
+        let gguf_entry = entries
+            .iter()
+            .find(|entry| entry.engine == "gguf" && entry.name == gguf.name)
+            .expect("GGUF catalog entry should be listed");
+        assert_eq!(gguf_entry.description, gguf.description);
+        assert!(gguf_entry.size_mb > 0.0);
     }
 }

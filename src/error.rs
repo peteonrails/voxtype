@@ -33,13 +33,19 @@ pub enum VoxtypeError {
 /// Errors related to hotkey detection
 #[derive(Error, Debug)]
 pub enum HotkeyError {
-    #[error("Cannot open input device '{0}'. Is the user in the 'input' group?\n  Run: sudo usermod -aG input $USER\n  Then log out and back in.")]
+    #[error("Cannot open input device '{0}': the built-in hotkey needs to read the keyboard directly.\n  Recommended: bind 'voxtype record start'/'record stop' (or 'record toggle') in your compositor and set [hotkey] enabled = false.\n  Joining the 'input' group also works, but lets every program you run read every keystroke. See docs/USER_MANUAL.md, \"The input group trade-off\".")]
     DeviceAccess(String),
+
+    #[error("Cannot open input device '{0}': you are in the 'input' group, but this session started before you were added.\n  Recommended: bind 'voxtype record start'/'record stop' (or 'record toggle') in your compositor and set [hotkey] enabled = false, which needs no group.\n  To keep the built-in hotkey, log out completely and back in (or reboot), then restart voxtype.")]
+    InputGroupInactive(String),
+
+    #[error("Permission denied opening input device '{0}', although this process is in the 'input' group.\n  Recommended: bind 'voxtype record start'/'record stop' (or 'record toggle') in your compositor and set [hotkey] enabled = false.\n  To keep the built-in hotkey, check the device permissions with: ls -l /dev/input/event*")]
+    DeviceDenied(String),
 
     #[error("Unknown key name: '{0}'. Use evtest or wev to find valid key names.")]
     UnknownKey(String),
 
-    #[error("No keyboard device found in /dev/input/")]
+    #[error("No keyboard device found in /dev/input/. Plug in a keyboard and restart voxtype, or bind 'voxtype record toggle' in your compositor and set [hotkey] enabled = false.")]
     NoKeyboard,
 
     #[error("evdev error: {0}")]
@@ -69,6 +75,12 @@ pub enum AudioError {
 
     #[error("Audio stream error: {0}")]
     StreamError(String),
+
+    #[error(
+        "No sound server answered within {0} s. Is PipeWire or PulseAudio running?\n  \
+         Check: systemctl --user status pipewire pipewire-pulse"
+    )]
+    NoSoundServer(u64),
 }
 
 /// Errors related to speech-to-text transcription
@@ -79,6 +91,9 @@ pub enum TranscribeError {
 
     #[error("Transcriber initialization failed: {0}")]
     InitFailed(String),
+
+    #[error("{0}\n  [whisper] gpu_required is set, so Voxtype will not transcribe on the CPU. Check that the GPU driver works with vulkaninfo --summary or nvidia-smi.")]
+    GpuUnavailable(String),
 
     #[error("Transcription failed: {0}")]
     InferenceFailed(String),
@@ -115,6 +130,10 @@ pub enum VadError {
 /// Errors related to text output
 #[derive(Error, Debug)]
 pub enum OutputError {
+    #[error(
+        "Keyboard output stopped: {0}. No fallback was attempted; native output did not access the clipboard."
+    )]
+    KeyboardStopped(String),
     #[error("ydotool daemon not running.\n  Start with: systemctl --user start ydotool\n  Enable at boot: systemctl --user enable ydotool")]
     YdotoolNotRunning,
 
@@ -123,6 +142,12 @@ pub enum OutputError {
 
     #[error("dotool not found in PATH. Install from https://sr.ht/~geb/dotool/")]
     DotoolNotFound,
+
+    #[error("xdotool not found in PATH. Install via your package manager (e.g. sudo pacman -S xdotool).")]
+    XdotoolNotFound,
+
+    #[error("kwtype not found in PATH. Install it from https://github.com/Sporif/KWtype (Arch: kwtype-git from the AUR)")]
+    KwtypeNotFound,
 
     #[error("wtype not found in PATH. Install via your package manager.")]
     WtypeNotFound,
@@ -151,8 +176,23 @@ pub enum OutputError {
     #[error("Text injection failed: {0}")]
     InjectionFailed(String),
 
+    #[cfg(feature = "portal")]
+    #[error("Portal typing failed: {0}")]
+    PortalFailed(String),
+
     #[error("Ctrl+V simulation failed: {0}")]
     CtrlVFailed(String),
+
+    /// The input method reported that no text field has focus, so there is
+    /// nowhere to type. The chain falls through (normally to the clipboard)
+    /// and the session reports that distinct outcome.
+    #[error("No text field has focus")]
+    NoTextField,
+
+    /// The focused field is a password or other sensitive field, which
+    /// dictation never types into.
+    #[error("The focused field in {0} is a password field")]
+    PasswordField(String),
 
     #[error(
         "All output methods failed. Ensure wtype, dotool, ydotool, wl-copy, or xclip is available."

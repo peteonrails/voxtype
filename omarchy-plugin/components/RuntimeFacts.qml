@@ -19,6 +19,12 @@ Item {
 
   property string engine: ""
   property string model: ""
+  // "Dictating: Cloud (ElevenLabs)", from the running daemon's status; ""
+  // hides it. Leads the line and is not dimmed: it is the one reading that
+  // says what the next dictation does.
+  property string dictating: ""
+  // The line is "Not ready (...)": urgent rather than bold.
+  property bool dictatingProblem: false
 
   property string daemonState: ""
   property bool statusKnown: false
@@ -40,6 +46,9 @@ Item {
   // dangling dot.
   readonly property var facts: {
     var out = []
+
+    if (root.dictating !== "")
+      out.push({ text: root.dictating, urgent: root.dictatingProblem, strong: !root.dictatingProblem })
 
     if (root.engine !== "") {
       out.push({
@@ -94,6 +103,8 @@ Item {
       var body = root.escaped(fact.text)
       if (fact.urgent === true)
         body = "<b><font color=\"" + root.hex(ShellTheme.Color.urgent) + "\">" + body + "</font></b>"
+      else if (fact.strong === true)
+        body = "<b><font color=\"" + root.hex(ShellTheme.Color.foreground) + "\">" + body + "</font></b>"
       parts.push(body)
     }
     return parts.join(separator)

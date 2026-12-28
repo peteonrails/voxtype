@@ -5,8 +5,20 @@ use serde::{Deserialize, Serialize};
 use super::{default_on_demand_loading, LanguageConfig};
 
 /// Whisper execution mode (how whisper runs)
-#[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq, Default)]
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    Deserialize,
+    Serialize,
+    PartialEq,
+    Eq,
+    Default,
+    strum::EnumString,
+    strum::VariantNames,
+)]
 #[serde(rename_all = "lowercase")]
+#[strum(serialize_all = "lowercase", ascii_case_insensitive)]
 pub enum WhisperMode {
     /// Local transcription using whisper.cpp FFI
     #[default]
@@ -18,8 +30,19 @@ pub enum WhisperMode {
     Cli,
 }
 
+/// Audio format uploaded to a remote transcription endpoint.
+#[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum RemoteAudioFormat {
+    /// Uncompressed 16 kHz mono 16-bit PCM WAV (default, broadest compatibility).
+    #[default]
+    Wav,
+    /// Compressed Ogg Opus, much smaller over slow links when the server decodes it.
+    Opus,
+}
+
 /// Whisper speech-to-text configuration
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 pub struct WhisperConfig {
     /// Execution mode: "local" or "remote" (preferred field name)
     #[serde(default)]
@@ -82,6 +105,21 @@ pub struct WhisperConfig {
     /// whose GPU is already up pays nothing. Set to 0 to disable.
     #[serde(default = "default_gpu_wait_secs")]
     pub gpu_wait_secs: u64,
+
+    /// Refuse to load the model when a GPU build finds no GPU (default: false).
+    ///
+    /// whisper.cpp falls back to the CPU without an error when its GPU
+    /// backend enumerates no device, for example after a driver failed to
+    /// initialize or an external GPU dropped off the bus. A large model that
+    /// transcribes in under a second on the GPU then takes minutes per
+    /// dictation. With this set, loading the model fails instead, and the
+    /// daemon says why.
+    ///
+    /// Only applies to local Whisper in a build with a GPU feature
+    /// (gpu-vulkan, gpu-cuda, gpu-hipblas, gpu-metal). A CPU-only build can
+    /// never meet it, so it always fails the check.
+    #[serde(default)]
+    pub gpu_required: bool,
 
     /// Enable flash attention for GPU inference (default: false)
     /// Reduces memory bandwidth pressure in the attention layers.
@@ -220,6 +258,14 @@ pub struct WhisperConfig {
     #[serde(default)]
     pub remote_api_key: Option<String>,
 
+    /// Format uploaded to a remote endpoint (default: "wav")
+    #[serde(default)]
+    pub remote_audio_format: RemoteAudioFormat,
+
+    /// Ogg Opus bitrate in kbps when remote_audio_format = "opus" (default: 32)
+    #[serde(default = "default_remote_opus_bitrate_kbps")]
+    pub remote_opus_bitrate_kbps: u32,
+
     /// Timeout for remote requests in seconds (default: 30)
     #[serde(default)]
     pub remote_timeout_secs: Option<u64>,
@@ -233,39 +279,178 @@ pub struct WhisperConfig {
     #[serde(default)]
     pub remote_send_auto_language: bool,
 
+    /// Request path appended to `remote_endpoint` (default: the OpenAI paths
+    /// `/v1/audio/transcriptions`, or `/v1/audio/translations` when translating)
+    /// Set this for servers that expose a different path, such as a stock
+    /// whisper.cpp server, which only serves `/inference`. When set, the same
+    /// path is used for transcription and translation, since servers with a
+    /// custom path generally do not split the two.
+    #[serde(default)]
+    pub remote_path: Option<String>,
+
+    /// Hosted provider preset: "groq", "openai", "together" or "mistral".
+    /// Fills in remote_endpoint, remote_model, the API key lookup and the
+    /// provider's request quirks; remote_endpoint and remote_model win when
+    /// set. Unset (the default) means no preset, which is how remote mode
+    /// always worked. Only used when mode = "remote".
+    #[serde(default)]
+    pub remote_provider: Option<String>,
+
+    /// File holding the API key for the remote server, so the key stays out
+    /// of config.toml. A leading `~/` is expanded. remote_api_key,
+    /// VOXTYPE_WHISPER_API_KEY and, with a preset, the provider's
+    /// environment variables take precedence when set.
+    #[serde(default)]
+    pub remote_api_key_file: Option<String>,
+
+    /// When the remote server is unreachable, transcribe the recording with
+    /// the local model (`model`) instead of failing (default: false).
+    /// Unreachable means connection, DNS, TLS and timeout failures, 5xx,
+    /// 408 and 429 answers. Other errors, such as a rejected API key, still
+    /// fail so the mistake is not hidden. The local model is loaded on the
+    /// first fallback, and a desktop notification says so once per outage.
+    #[serde(default)]
+    pub remote_fallback: bool,
+
     // --- CLI backend settings ---
     /// Path to whisper-cli binary (optional, searches PATH if not set)
     /// Used when mode = "cli"
     #[serde(default)]
     pub whisper_cli_path: Option<String>,
+
+    /// Hidden: which implementation runs local Whisper models, "native"
+    /// (voxtype's own engine, in process) or "legacy" (whisper.cpp through
+    /// whisper-rs). Unset means legacy. `VOXTYPE_RUNTIME` overrides it.
+    #[serde(
+        default,
+        deserialize_with = "crate::config::inference::lenient_runtime",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub runtime: Option<crate::config::EngineRuntime>,
+}
+
+/// Written out so the key never reaches a log line or a test failure.
+impl std::fmt::Debug for WhisperConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let Self {
+            mode,
+            backend,
+            model,
+            language,
+            translate,
+            threads,
+            on_demand_loading,
+            gpu_isolation,
+            gpu_device,
+            gpu_wait_secs,
+            gpu_required,
+            flash_attention,
+            context_window_optimization,
+            eager_processing,
+            eager_chunk_secs,
+            eager_overlap_secs,
+            streaming,
+            streaming_interval_secs,
+            streaming_max_buffer_secs,
+            streaming_min_speech_rms,
+            streaming_min_audio_secs,
+            streaming_partial_min_words,
+            streaming_type_partials,
+            streaming_revision_mode,
+            initial_prompt,
+            secondary_model,
+            available_models,
+            max_loaded_models,
+            cold_model_timeout_secs,
+            remote_endpoint,
+            remote_model,
+            remote_api_key: _,
+            remote_api_key_file,
+            remote_path,
+            remote_provider,
+            remote_fallback,
+            remote_audio_format,
+            remote_opus_bitrate_kbps,
+            remote_timeout_secs,
+            remote_send_auto_language,
+            whisper_cli_path,
+            runtime,
+        } = self;
+        f.debug_struct("WhisperConfig")
+            .field("mode", mode)
+            .field("backend", backend)
+            .field("model", model)
+            .field("language", language)
+            .field("translate", translate)
+            .field("threads", threads)
+            .field("on_demand_loading", on_demand_loading)
+            .field("gpu_isolation", gpu_isolation)
+            .field("gpu_device", gpu_device)
+            .field("gpu_wait_secs", gpu_wait_secs)
+            .field("gpu_required", gpu_required)
+            .field("flash_attention", flash_attention)
+            .field("context_window_optimization", context_window_optimization)
+            .field("eager_processing", eager_processing)
+            .field("eager_chunk_secs", eager_chunk_secs)
+            .field("eager_overlap_secs", eager_overlap_secs)
+            .field("streaming", streaming)
+            .field("streaming_interval_secs", streaming_interval_secs)
+            .field("streaming_max_buffer_secs", streaming_max_buffer_secs)
+            .field("streaming_min_speech_rms", streaming_min_speech_rms)
+            .field("streaming_min_audio_secs", streaming_min_audio_secs)
+            .field("streaming_partial_min_words", streaming_partial_min_words)
+            .field("streaming_type_partials", streaming_type_partials)
+            .field("streaming_revision_mode", streaming_revision_mode)
+            .field("initial_prompt", initial_prompt)
+            .field("secondary_model", secondary_model)
+            .field("available_models", available_models)
+            .field("max_loaded_models", max_loaded_models)
+            .field("cold_model_timeout_secs", cold_model_timeout_secs)
+            .field("remote_endpoint", remote_endpoint)
+            .field("remote_model", remote_model)
+            .field(
+                "remote_api_key",
+                &self.remote_api_key.as_ref().map(|_| "<redacted>"),
+            )
+            .field("remote_api_key_file", remote_api_key_file)
+            .field("remote_path", remote_path)
+            .field("remote_provider", remote_provider)
+            .field("remote_fallback", remote_fallback)
+            .field("remote_audio_format", remote_audio_format)
+            .field("remote_opus_bitrate_kbps", remote_opus_bitrate_kbps)
+            .field("remote_timeout_secs", remote_timeout_secs)
+            .field("remote_send_auto_language", remote_send_auto_language)
+            .field("whisper_cli_path", whisper_cli_path)
+            .field("runtime", runtime)
+            .finish()
+    }
 }
 
 impl WhisperConfig {
-    /// Get the effective execution mode, preferring `mode` over deprecated `backend`
+    /// The execution mode, preferring `mode` over the deprecated `backend`,
+    /// without the deprecation warning [`Self::effective_mode`] logs. For
+    /// code that asks repeatedly, such as a TUI frame.
+    pub(crate) fn configured_mode(&self) -> WhisperMode {
+        self.mode.or(self.backend).unwrap_or_default()
+    }
+
+    /// Get the effective execution mode, preferring `mode` over deprecated
+    /// `backend`, and warn when only the deprecated `backend` is set.
     pub fn effective_mode(&self) -> WhisperMode {
-        // Prefer `mode` if set
-        if let Some(mode) = self.mode {
-            return mode;
-        }
-        // Fall back to deprecated `backend` with warning
-        if let Some(backend) = self.backend {
+        if let (None, Some(backend)) = (self.mode, self.backend) {
+            let name = match backend {
+                WhisperMode::Local => "local",
+                WhisperMode::Remote => "remote",
+                WhisperMode::Cli => "cli",
+            };
             tracing::warn!("DEPRECATED: [whisper] backend is deprecated, use 'mode' instead");
             tracing::warn!(
                 "  Change 'backend = \"{}\"' to 'mode = \"{}\"' in config.toml",
-                match backend {
-                    WhisperMode::Local => "local",
-                    WhisperMode::Remote => "remote",
-                    WhisperMode::Cli => "cli",
-                },
-                match backend {
-                    WhisperMode::Local => "local",
-                    WhisperMode::Remote => "remote",
-                    WhisperMode::Cli => "cli",
-                }
+                name,
+                name
             );
-            return backend;
         }
-        WhisperMode::default()
+        self.configured_mode()
     }
 }
 
@@ -282,6 +467,7 @@ impl Default for WhisperConfig {
             gpu_isolation: false,
             gpu_device: None,
             gpu_wait_secs: default_gpu_wait_secs(),
+            gpu_required: false,
             flash_attention: false,
             context_window_optimization: default_context_window_optimization(),
             eager_processing: false,
@@ -303,9 +489,16 @@ impl Default for WhisperConfig {
             remote_endpoint: None,
             remote_model: None,
             remote_api_key: None,
+            remote_audio_format: RemoteAudioFormat::Wav,
+            remote_opus_bitrate_kbps: default_remote_opus_bitrate_kbps(),
             remote_timeout_secs: None,
             remote_send_auto_language: false,
+            remote_path: None,
+            remote_provider: None,
+            remote_api_key_file: None,
+            remote_fallback: false,
             whisper_cli_path: None,
+            runtime: None,
         }
     }
 }
@@ -323,6 +516,10 @@ fn default_context_window_optimization() -> bool {
 
 fn default_max_loaded_models() -> usize {
     2 // Primary model + one secondary
+}
+
+fn default_remote_opus_bitrate_kbps() -> u32 {
+    32
 }
 
 fn default_cold_model_timeout() -> u64 {
@@ -365,10 +562,118 @@ fn default_whisper_model() -> String {
     "base.en".to_string()
 }
 
+impl WhisperConfig {
+    /// Apply `VOXTYPE_*` environment overrides to this section.
+    pub(crate) fn apply_env(&mut self, env: &crate::config::load::Env) {
+        if let Some(model) = env.var("VOXTYPE_MODEL") {
+            self.model = model;
+        }
+        if let Some(val) = env.var("VOXTYPE_TRANSLATE") {
+            self.translate = crate::config::load::parse_bool_env(&val);
+        }
+        if let Some(val) = env.var("VOXTYPE_THREADS") {
+            if let Ok(n) = val.parse::<usize>() {
+                self.threads = Some(n);
+            }
+        }
+        if let Some(val) = env.var("VOXTYPE_GPU_ISOLATION") {
+            self.gpu_isolation = crate::config::load::parse_bool_env(&val);
+        }
+        if let Some(val) = env.var("VOXTYPE_GPU_REQUIRED") {
+            self.gpu_required = crate::config::load::parse_bool_env(&val);
+        }
+        if let Some(val) = env.var("VOXTYPE_GPU_DEVICE") {
+            if let Ok(n) = val.parse::<i32>() {
+                self.gpu_device = Some(n);
+            }
+        }
+        if let Some(val) = env.var("VOXTYPE_FLASH_ATTENTION") {
+            self.flash_attention = crate::config::load::parse_bool_env(&val);
+        }
+        if let Some(val) = env.var("VOXTYPE_ON_DEMAND_LOADING") {
+            self.on_demand_loading = crate::config::load::parse_bool_env(&val);
+        }
+
+        // Remote whisper
+        if let Some(endpoint) = env.var("VOXTYPE_REMOTE_ENDPOINT") {
+            self.remote_endpoint = Some(endpoint);
+        }
+        if let Some(path) = env.var("VOXTYPE_REMOTE_PATH") {
+            self.remote_path = Some(path);
+        }
+        if let Some(provider) = env.var("VOXTYPE_REMOTE_PROVIDER") {
+            self.remote_provider = Some(provider);
+        }
+        if let Some(file) = env.var("VOXTYPE_REMOTE_API_KEY_FILE") {
+            self.remote_api_key_file = Some(file);
+        }
+        if let Some(model) = env.var("VOXTYPE_REMOTE_MODEL") {
+            self.remote_model = Some(model);
+        }
+        if let Some(val) = env.var("VOXTYPE_REMOTE_TIMEOUT_SECS") {
+            match val.trim().parse::<u64>() {
+                Ok(secs) => self.remote_timeout_secs = Some(secs),
+                Err(_) => tracing::warn!(
+                    "VOXTYPE_REMOTE_TIMEOUT_SECS is ignored: {:?} is not a whole number of seconds",
+                    val
+                ),
+            }
+        }
+        if let Some(val) = env.var("VOXTYPE_REMOTE_FALLBACK") {
+            self.remote_fallback = crate::config::load::parse_bool_env(&val);
+        }
+        if let Some(val) = env.var("VOXTYPE_REMOTE_SEND_AUTO_LANGUAGE") {
+            self.remote_send_auto_language = crate::config::load::parse_bool_env(&val);
+        }
+        if let Some(key) = env.var("VOXTYPE_WHISPER_API_KEY") {
+            self.remote_api_key = Some(key);
+        }
+        if let Some(format) = env.var("VOXTYPE_REMOTE_AUDIO_FORMAT") {
+            match crate::config::load::parse_remote_audio_format_env(&format) {
+                Some(format) => self.remote_audio_format = format,
+                None => tracing::warn!(
+                    "VOXTYPE_REMOTE_AUDIO_FORMAT must be wav or opus, ignoring {:?}",
+                    format
+                ),
+            }
+        }
+        if let Some(bitrate) = env.var("VOXTYPE_REMOTE_OPUS_BITRATE_KBPS") {
+            match crate::config::load::parse_remote_opus_bitrate_env(&bitrate) {
+                Some(kbps) => self.remote_opus_bitrate_kbps = kbps,
+                None => tracing::warn!(
+                    "VOXTYPE_REMOTE_OPUS_BITRATE_KBPS must be a whole number from 6 to 300, ignoring {:?}",
+                    bitrate
+                ),
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::config::{Config, TranscriptionEngine};
+
+    /// `--whisper-mode` parses through `FromStr` and lists `VARIANTS` in its
+    /// error, so this pins both the accepted spellings and the message text.
+    #[test]
+    fn whisper_mode_parses_case_insensitively_and_lists_its_variants() {
+        use strum::VariantNames;
+        assert_eq!("local".parse::<WhisperMode>(), Ok(WhisperMode::Local));
+        assert_eq!("REMOTE".parse::<WhisperMode>(), Ok(WhisperMode::Remote));
+        assert_eq!("Cli".parse::<WhisperMode>(), Ok(WhisperMode::Cli));
+        assert!("bogus".parse::<WhisperMode>().is_err());
+        assert_eq!(WhisperMode::VARIANTS.join(", "), "local, remote, cli");
+    }
+
+    #[test]
+    fn gpu_required_is_off_unless_set() {
+        assert!(!Config::default().whisper.gpu_required);
+        let config: Config = toml::from_str("[whisper]\nmodel = \"base.en\"\n").unwrap();
+        assert!(!config.whisper.gpu_required);
+        let config: Config = toml::from_str("[whisper]\ngpu_required = true\n").unwrap();
+        assert!(config.whisper.gpu_required);
+    }
 
     #[test]
     fn test_context_window_optimization_default_false() {
@@ -626,5 +931,68 @@ mod tests {
     fn test_config_model_name_whisper() {
         let config = Config::default();
         assert_eq!(config.model_name(), "base.en");
+    }
+
+    #[test]
+    fn remote_audio_format_defaults_to_wav_and_32_kbps() {
+        let config = Config::default();
+        assert_eq!(config.whisper.remote_audio_format, RemoteAudioFormat::Wav);
+        assert_eq!(config.whisper.remote_opus_bitrate_kbps, 32);
+
+        let toml_str = r#"
+            [hotkey]
+            key = "SCROLLLOCK"
+
+            [audio]
+            device = "default"
+            sample_rate = 16000
+            max_duration_secs = 60
+
+            [whisper]
+            mode = "remote"
+            remote_endpoint = "http://localhost:8080"
+
+            [output]
+            mode = "type"
+        "#;
+        let config: Config = toml::from_str(toml_str).unwrap();
+        assert_eq!(config.whisper.remote_audio_format, RemoteAudioFormat::Wav);
+        assert_eq!(config.whisper.remote_opus_bitrate_kbps, 32);
+    }
+
+    #[test]
+    fn remote_audio_format_accepts_opus_and_bitrate() {
+        let toml_str = r#"
+            [hotkey]
+            key = "SCROLLLOCK"
+
+            [audio]
+            device = "default"
+            sample_rate = 16000
+            max_duration_secs = 60
+
+            [whisper]
+            mode = "remote"
+            remote_endpoint = "http://localhost:8080"
+            remote_audio_format = "opus"
+            remote_opus_bitrate_kbps = 24
+
+            [output]
+            mode = "type"
+        "#;
+        let config: Config = toml::from_str(toml_str).unwrap();
+        assert_eq!(config.whisper.remote_audio_format, RemoteAudioFormat::Opus);
+        assert_eq!(config.whisper.remote_opus_bitrate_kbps, 24);
+    }
+
+    #[test]
+    fn remote_audio_format_rejects_unknown_values() {
+        let result: Result<Config, _> = toml::from_str(
+            r#"
+            [whisper]
+            remote_audio_format = "mp3"
+            "#,
+        );
+        assert!(result.is_err());
     }
 }

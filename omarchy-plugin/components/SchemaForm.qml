@@ -50,6 +50,10 @@ Item {
   signal upgradeAcceptRequested(string offerId)
   signal upgradeDeclineRequested()
   signal upgradeCleanupRequested()
+  signal osdSwitchRequested()
+  signal osdNotNowRequested()
+  signal secretSetRequested(var spec, string value)
+  signal secretClearRequested(var spec)
 
   // A row's field gave the keyboard back (Escape); the panel puts focus on the
   // card's key catcher so j/k drive the cursor again.
@@ -67,10 +71,44 @@ Item {
   readonly property string query: String(searchText).trim().toLowerCase()
   readonly property bool searching: query !== ""
 
+  // ------------------------------------------------ the local and cloud setups
+  //
+  // With a CLI that knows `[dictation]`, the Engine section edits one of the
+  // two setups at a time (the panel's DictationSourceCard picks which), and
+  // its engine rows are that setup's engine rather than the one in effect.
+  // Without it, `setupMode` stays false and nothing below changes.
+  property bool setupMode: false
+  property string setupView: "local"
+  // The local setup's engine.
+  property string localEngine: engine
+  // The engine whose rows the cloud setup shows: the cloud engine, "whisper"
+  // for remote, or "" when nothing is set up.
+  property string cloudKeyEngine: ""
+  // The cloud setup's provider card, shown above its engine's rows.
+  property Component cloudCard: null
+  // Keys the panel draws itself (the flipper's) and the form must not repeat.
+  property var hiddenKeys: []
+
+  readonly property bool editingCloud: setupMode && showEngineCard && setupView === "cloud"
+  readonly property bool editingLocal: setupMode && showEngineCard && setupView !== "cloud"
+
+  // The engine whose per-engine keys render: the edited setup's on the Engine
+  // section, the one in effect everywhere else.
+  readonly property string keyEngine: root.editingCloud ? root.cloudKeyEngine
+    : root.editingLocal ? root.localEngine : root.engine
+
   function appliesToEngine(spec) {
     if (!spec) return false
     if (spec.engine === undefined || spec.engine === null || spec.engine === "") return true
-    return String(spec.engine) === root.engine
+    if (String(spec.engine) !== root.keyEngine) return false
+    // Whisper's table holds both setups when the cloud one is remote: the
+    // cloud setup shows the remote_* keys, the local setup the rest.
+    if (String(spec.engine) === "whisper" && root.setupMode && root.showEngineCard) {
+      var remoteKey = String(spec.key).indexOf("whisper.remote_") === 0
+      if (root.editingCloud) return remoteKey
+      return !remoteKey
+    }
+    return true
   }
 
   // `onnx_model_only` keys (Parakeet's decoder type) do nothing for a GGUF
@@ -96,6 +134,9 @@ Item {
   // the card at the top of it, so their form rows would be duplicates. Both are
   // resolved by the panel, which needs them for the runtime facts line too.
   property string modelKey: ""
+  // What the catalog card's Use writes for the engine being browsed; the
+  // panel decides which engines can be switched to from here.
+  property string catalogModelKey: ""
   property string modelValue: ""
 
   // Download state, owned by VoxtypeCli and handed straight through to the
@@ -116,6 +157,52 @@ Item {
   property bool upgradeDeclinedHere: false
   property string upgradeActionError: ""
 
+  // The Quickshell OSD offer (see OsdOfferBanner). Shown at the top of the OSD
+  // section and, like the model upgrade offers, on the Engine section the
+  // panel opens on.
+  property bool osdOfferActive: false
+  property string osdConfigured: ""
+  property bool osdSwitching: false
+  property bool osdRestarting: false
+  property bool osdDismissing: false
+  property string osdOfferError: ""
+
+  // key → extra help line under a row's description, and key → a notice about
+  // what the panel just did with that row. Both are the panel's, not the
+  // schema's: the Style row names the OSD frontend its styles belong to.
+  property var rowNotes: ({})
+  property var rowNotices: ({})
+  // The schema's own notice for a key: `notice`, present only while the key's
+  // current value asks for something that cannot run (LARD cleanup switched on
+  // with no model installed). A voxtype that predates the field sends none.
+  // The panel's notice about what it just did on the row wins.
+  function schemaNotice(spec) {
+    return spec && spec.notice ? String(spec.notice) : ""
+  }
+  // Placeholder text for a text field, by key.
+  property var rowPlaceholders: ({})
+
+  // The schema's `secrets` (see SecretRow): values kept outside config.toml,
+  // today the calendar's private iCal link. Each is one entry of the form's
+  // list, so the keyboard cursor and search reach it like any other row. The
+  // rest is keyed by the secret's key: its status_command answer, the action
+  // running for it, its last error and notice, and a count of saves.
+  property var secrets: []
+  property var secretStatus: ({})
+  property string secretBusyKey: ""
+  property string secretBusyAction: ""
+  property var secretErrors: ({})
+  property var secretNotices: ({})
+  property var secretSaves: ({})
+
+  readonly property string osdSection: {
+    for (var i = 0; i < root.keys.length; i++) {
+      var spec = root.keys[i]
+      if (spec && String(spec.key) === "osd.frontend") return String(spec.section || "On-screen display")
+    }
+    return "On-screen display"
+  }
+
   readonly property string engineSection: {
     for (var i = 0; i < root.keys.length; i++) {
       var spec = root.keys[i]
@@ -130,13 +217,16 @@ Item {
 
   readonly property bool showReplacements: !searching && activeSection === replacementsSectionName
   readonly property bool showEngineCard: !searching && activeSection === engineSection
+  readonly property bool showOsdOffer: !searching && osdOfferActive
+    && (activeSection === osdSection || showEngineCard)
 
   readonly property var visibleKeys: {
     // Do not show editors for the configured engine below another catalog.
-    if (root.showEngineCard && root.catalogEngine !== root.engine) return []
+    if (root.showEngineCard && !root.editingCloud && root.catalogEngine !== root.localEngine) return []
     var out = []
-    for (var i = 0; i < root.keys.length; i++) {
-      var spec = root.keys[i]
+    var listed = root.withSecrets(root.keys)
+    for (var i = 0; i < listed.length; i++) {
+      var spec = listed[i]
       if (!spec) continue
       if (!root.appliesToEngine(spec)) continue
       if (!root.appliesToModel(spec)) continue
@@ -146,6 +236,7 @@ Item {
         if (String(spec.section || "") !== root.activeSection) continue
         if (root.showEngineCard && (String(spec.key) === "engine" || String(spec.key) === root.modelKey)) continue
       }
+      if (root.hiddenKeys.indexOf(String(spec.key)) !== -1) continue
       out.push(spec)
     }
     // Stable grouping also works with older schemas: only advertised keys
@@ -156,6 +247,34 @@ Item {
       for (var j = 0; j < out.length; j++)
         if (root.cleanupGroup(String(out[j].key)) === groups[g]) ordered.push(out[j])
     return ordered
+  }
+
+  // `keys` with each secret placed in its section: before the first key that
+  // shares its parent (meeting.calendar.ics_link goes above
+  // meeting.calendar.command), else after the section's last key.
+  function withSecrets(keys) {
+    var out = keys.slice()
+    for (var i = 0; i < (root.secrets ? root.secrets.length : 0); i++) {
+      var secret = root.secrets[i]
+      if (!secret || !secret.key) continue
+      var key = String(secret.key)
+      var section = String(secret.section || "")
+      var parent = key.lastIndexOf(".") > 0 ? key.slice(0, key.lastIndexOf(".") + 1) : ""
+      var entry = {}
+      for (var k in secret) entry[k] = secret[k]
+      entry.type = "secret"
+      entry.section = section
+      var at = -1
+      var last = -1
+      for (var j = 0; j < out.length; j++) {
+        if (!out[j] || String(out[j].section || "") !== section) continue
+        last = j
+        if (at === -1 && parent !== "" && String(out[j].key).indexOf(parent) === 0) at = j
+      }
+      if (at === -1) at = last === -1 ? out.length : last + 1
+      out.splice(at, 0, entry)
+    }
+    return out
   }
 
   // These are independent canonical keys, not a synthetic master switch that
@@ -274,6 +393,31 @@ Item {
     if (row && row.control && typeof row.control.activate === "function") row.control.activate()
   }
 
+  // Drops a row's optimistic value. A schema re-read does not do it when the
+  // key's spec comes back unchanged: the delegate is reused and an equal spec
+  // is no change, so a value the config never took stayed on screen.
+  function revertRow(key) {
+    for (var i = 0; i < rows.count; i++) {
+      var row = rows.itemAt(i)
+      if (row && row.control && row.control.specKey === String(key))
+        row.control.pendingValue = undefined
+    }
+  }
+
+  // Scrolls so `item` (anywhere inside the scroller's content, such as a row
+  // of the cloud card) is on screen: a row that takes keyboard focus, or one
+  // a test is about to click.
+  function reveal(item) {
+    var flick = scroller.contentItem
+    if (!item || !flick) return
+    var top = item.mapToItem(column, 0, 0).y
+    var bottom = top + item.height
+    var pad = Style.spacing.panelGap
+    if (top - pad < flick.contentY) flick.contentY = Math.max(0, top - pad)
+    else if (bottom + pad > flick.contentY + flick.height)
+      flick.contentY = Math.max(0, Math.min(flick.contentHeight - flick.height, bottom + pad - flick.height))
+  }
+
   function rowItem(index) {
     if (root.showGpuPreset && index === 0) return gpuPreset
     return rows.itemAt(index - root.leadingRows)
@@ -306,9 +450,14 @@ Item {
     // section that has to stay on screen while the model list is scrolled.
     EnginePicker {
       Layout.fillWidth: true
-      visible: root.showEngineCard
+      visible: root.showEngineCard && !root.editingCloud
       engine: root.catalogEngine
-      activeEngine: root.engine
+      activeEngine: root.localEngine
+      heading: root.setupMode ? "LOCAL ENGINE" : "TRANSCRIPTION ENGINE"
+      configuredLabel: root.setupMode ? "Local setup: " : "Configured: "
+      description: root.setupMode
+        ? "Browse models without changing your local setup. Download adds weights only. Use makes a model the local setup's model, and never switches dictation to Local. Restart to load a new model."
+        : "Browse models without changing your configuration. Download adds weights only. GGUF Use saves the selected model and engine together; other engines can select models while configured. Restart separately to apply."
       engineChoices: root.engineChoices
       engineAvailability: root.engineAvailability
       errorText: root.engineError
@@ -328,12 +477,21 @@ Item {
         width: scroller.availableWidth
         spacing: Style.spacing.panelGap
 
+        // The cloud setup's provider list, in place of the model catalog.
+        Loader {
+          objectName: "cloudCardSlot"
+          width: parent.width
+          active: root.editingCloud && root.cloudCard !== null
+          visible: active
+          sourceComponent: root.cloudCard
+        }
+
         // First thing in the Engine section, above the catalog it would change.
         UpgradeOfferBanner {
           id: upgradeBanner
           objectName: "upgradeOfferBanner"
           width: parent.width
-          visible: root.showEngineCard && active
+          visible: root.showEngineCard && !root.editingCloud && active
           status: root.upgradeStatus
           busyOfferId: root.upgradeBusyOfferId
           downloadPct: root.downloadPct
@@ -351,13 +509,26 @@ Item {
           onCleanupRequested: root.upgradeCleanupRequested()
         }
 
+        OsdOfferBanner {
+          objectName: "osdOfferBanner"
+          width: parent.width
+          active: root.showOsdOffer
+          configured: root.osdConfigured
+          switching: root.osdSwitching
+          restarting: root.osdRestarting
+          dismissing: root.osdDismissing
+          errorText: root.osdOfferError
+          onSwitchRequested: root.osdSwitchRequested()
+          onNotNowRequested: root.osdNotNowRequested()
+        }
+
         EngineModelCard {
           width: parent.width
-          visible: root.showEngineCard
+          visible: root.showEngineCard && !root.editingCloud
           engine: root.catalogEngine
           engines: root.engines
-          modelKey: root.catalogEngine === "gguf" ? "gguf.model" : (root.catalogEngine === root.engine ? root.modelKey : "")
-          modelValue: root.catalogEngine === root.engine ? root.modelValue : ""
+          modelKey: root.catalogModelKey
+          modelValue: root.catalogEngine === root.localEngine ? root.modelValue : ""
           language: root.catalogLanguage
           downloadingModel: root.downloadingModel
           otherDownloadBusy: root.downloadBusy
@@ -399,7 +570,8 @@ Item {
 
         Text {
           width: parent.width
-          visible: !root.showReplacements && root.visibleKeys.length === 0 && !(root.showEngineCard && root.catalogEngine !== root.engine)
+          visible: !root.showReplacements && root.visibleKeys.length === 0 && !root.editingCloud
+            && !(root.showEngineCard && root.catalogEngine !== root.localEngine)
           text: root.searching
             ? ("Nothing matches \"" + root.searchText.trim() + "\".")
             : "This section has no settings for the current engine."
@@ -418,7 +590,9 @@ Item {
             required property var modelData
             required property int index
 
-            readonly property alias control: setting
+            readonly property bool isSecret: String(entry.modelData.type) === "secret"
+            readonly property string secretKey: entry.isSecret ? String(entry.modelData.key) : ""
+            readonly property var control: entry.isSecret ? secretLoader.item : setting
             readonly property bool highlighted: root.highlightIndex === root.leadingRows + entry.index
 
             width: parent.width
@@ -450,7 +624,7 @@ Item {
               objectName: "lardModelLicense"
               width: parent.width
               visible: root.cleanupHeading(entry.index) === "LARD disfluency cleanup"
-              text: "Optional local English-only model, off by default. Requires an explicit English language setting and separate model setup with voxtype setup lard --source /path/to/model.vxdf. Enabling the switch does not download a model. Missing or invalid models leave deterministic cleanup running. The model has a separate <a href=\"" + root.lardLicenseUrl + "\"><font color=\"" + ShellTheme.Color.foreground + "\">CC BY-SA 4.0 license</font></a>; VoxType source remains MIT."
+              text: "Optional local English-only model, off by default. Runs only on English dictation (an English engine language, an English-only model, or Dictation language set to en) and requires the model, which voxtype setup lard downloads (or installs from a file with --source /path/to/model.vxdf). Enabling the switch does not download it. Missing or invalid models leave deterministic cleanup running. The model has a separate <a href=\"" + root.lardLicenseUrl + "\"><font color=\"" + ShellTheme.Color.foreground + "\">CC BY-SA 4.0 license</font></a>; Voxtype source remains MIT."
               textFormat: Text.RichText
               onLinkActivated: function(link) { Qt.openUrlExternally(link) }
               color: Qt.darker(ShellTheme.Color.foreground, 1.5)
@@ -463,9 +637,31 @@ Item {
             // The cursor paints the whole row, not just its control, because
             // the label is what tells you which setting you are about to
             // change.
-            CursorSurface {
+            Loader {
+              id: secretLoader
               width: parent.width
-              height: setting.implicitHeight + Style.spacing.md * 2
+              active: entry.isSecret
+              visible: active
+              sourceComponent: SecretRow {
+                width: secretLoader.width
+                spec: entry.modelData
+                status: root.secretStatus[entry.secretKey] || null
+                busy: root.secretBusyKey === entry.secretKey ? root.secretBusyAction : ""
+                errorText: root.secretErrors[entry.secretKey] || ""
+                noticeText: root.secretNotices[entry.secretKey] || ""
+                savedCount: root.secretSaves[entry.secretKey] || 0
+                highlighted: entry.highlighted
+                onSetRequested: function(value) { root.secretSetRequested(entry.modelData, value) }
+                onClearRequested: root.secretClearRequested(entry.modelData)
+                onEditorFocusChanged: function(active) { root.noteEditorFocus(active) }
+                onEditorEscaped: root.focusReturned()
+              }
+            }
+
+            CursorSurface {
+              visible: !entry.isSecret
+              width: parent.width
+              height: visible ? setting.implicitHeight + Style.spacing.md * 2 : 0
               hasCursor: entry.highlighted
 
               SettingDelegate {
@@ -475,10 +671,13 @@ Item {
                 anchors.verticalCenter: parent.verticalCenter
                 anchors.leftMargin: Style.spacing.md
                 anchors.rightMargin: Style.spacing.md
-                spec: entry.modelData
+                spec: entry.isSecret ? null : entry.modelData
                 choices: root.choicesFor(String(entry.modelData.key))
                 dynamicOptions: root.optionsForSource(entry.modelData.source)
                 errorText: root.errors[String(entry.modelData.key)] || ""
+                helpNote: root.rowNotes[String(entry.modelData.key)] || ""
+                noticeText: root.rowNotices[String(entry.modelData.key)] || root.schemaNotice(entry.modelData)
+                placeholder: root.rowPlaceholders[String(entry.modelData.key)] || ""
                 highlighted: entry.highlighted
                 onSetRequested: function(key, value) { root.setRequested(key, value) }
                 onUnsetRequested: function(key) { root.unsetRequested(key) }

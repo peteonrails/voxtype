@@ -27,6 +27,9 @@
 pub struct DuckedMediaStream {
     index: u32,
     volumes: Vec<String>,
+    /// Lowercase identities of the app behind the stream (process binary,
+    /// application name): how a stream the app re-creates is recognized.
+    app: Vec<String>,
 }
 
 #[cfg(target_os = "linux")]
@@ -105,11 +108,11 @@ mod imp {
             }
         };
 
-        let mut resumed = 0usize;
+        let mut resumed = Vec::new();
         for bus_name in &players {
             debug!(player = %bus_name, "Resuming media player");
             match call_player(&conn, bus_name, "Play").await {
-                Ok(()) => resumed += 1,
+                Ok(()) => resumed.push(bus_name.as_str()),
                 Err(e) => warn!(
                     player = %bus_name,
                     "Resume failed (player may have exited during dictation): {e}"
@@ -117,7 +120,42 @@ mod imp {
             }
         }
 
-        debug!("Resumed {}/{} media player(s)", resumed, players.len());
+        debug!(
+            "Resumed {}/{} media player(s)",
+            resumed.len(),
+            players.len()
+        );
+
+        // Bluetooth headsets take ~1-2s to switch back from HFP to A2DP after
+        // mic capture closes; an immediate Play can hit a transport error and
+        // bounce the player back to Paused (#1133). Retry once when a bluez
+        // output sink is active.
+        if !resumed.is_empty() && default_sink_is_bluetooth().await {
+            tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+            for bus_name in resumed {
+                if player_status(&conn, bus_name).await.ok().as_deref() == Some("Paused") {
+                    debug!(
+                        player = %bus_name,
+                        "Retrying Play after Bluetooth A2DP profile switch (#1133)"
+                    );
+                    let _ = call_player(&conn, bus_name, "Play").await;
+                }
+            }
+        }
+    }
+
+    async fn default_sink_is_bluetooth() -> bool {
+        tokio::process::Command::new("pactl")
+            .arg("get-default-sink")
+            .output()
+            .await
+            .ok()
+            .filter(|o| o.status.success())
+            .is_some_and(|o| {
+                String::from_utf8_lossy(&o.stdout)
+                    .trim()
+                    .starts_with("bluez_output.")
+            })
     }
 
     /// Interval between ramp steps. Short enough to sound continuous, long
@@ -217,7 +255,13 @@ mod imp {
     pub async fn duck_playing_audio(
         volume_percent: u8,
         fade_ms: u32,
+        paused_apps: &[String],
     ) -> (Vec<DuckedMediaStream>, Option<JoinHandle<()>>) {
+        // A watch from the last restore must not see this duck's levels, nor
+        // fix a stream while its originals are being read here.
+        if let Some(watch) = RESPAWN_WATCH.lock().ok().and_then(|mut w| w.take()) {
+            watch.abort();
+        }
         let streams = match list_active_sink_inputs().await {
             Ok(streams) => streams,
             Err(e) => {
@@ -225,6 +269,14 @@ mod imp {
                 return (Vec::new(), None);
             }
         };
+        // A paused player's stream is about to go quiet (or away) by itself.
+        // Ducking it too is what left music at the ducked level: the player
+        // re-creates its stream on resume and PipeWire's stream-restore hands
+        // the new one the volume we set, under an index restore never sees.
+        let streams: Vec<DuckedMediaStream> = streams
+            .into_iter()
+            .filter(|s| !same_app(&s.app, paused_apps))
+            .collect();
 
         if streams.is_empty() {
             debug!("No active audio streams found for media ducking");
@@ -250,6 +302,7 @@ mod imp {
         if streams.is_empty() {
             return;
         }
+        let streams_snapshot = streams.clone();
 
         ramp_streams(&streams, ducked_percent.min(150), 100, fade_ms).await;
 
@@ -277,11 +330,168 @@ mod imp {
         }
 
         debug!("Restored {restored}/{total} ducked media stream(s)");
+        // Watched in the background: the next take must not wait on it.
+        let pct = ducked_percent.min(150);
+        let watch =
+            tokio::spawn(async move { restore_recreated_streams(&streams_snapshot, pct).await });
+        if let Ok(mut slot) = RESPAWN_WATCH.lock() {
+            if let Some(previous) = slot.replace(watch.abort_handle()) {
+                previous.abort();
+            }
+        }
+    }
+
+    static RESPAWN_WATCH: std::sync::Mutex<Option<tokio::task::AbortHandle>> =
+        std::sync::Mutex::new(None);
+
+    /// Streams an app re-created while ducked come back at the ducked level
+    /// (stream-restore remembered it). Watch briefly for them and put them
+    /// back at the app's original volume.
+    async fn restore_recreated_streams(ducked: &[DuckedMediaStream], ducked_percent: u8) {
+        let known: Vec<u32> = ducked.iter().map(|s| s.index).collect();
+        let mut fixed: Vec<u32> = Vec::new();
+        for _ in 0..RESPAWN_WATCH_STEPS {
+            let Ok(current) = list_sink_inputs(true).await else {
+                return;
+            };
+            let gone: Vec<&DuckedMediaStream> = ducked
+                .iter()
+                .filter(|d| !current.iter().any(|c| c.index == d.index))
+                .collect();
+            // Nothing gone yet: a player re-creates its stream a moment
+            // after Play, so keep watching for the whole window.
+            if gone.is_empty() {
+                tokio::time::sleep(std::time::Duration::from_millis(RESPAWN_WATCH_STEP_MS)).await;
+                continue;
+            }
+            let fresh: Vec<&DuckedMediaStream> = current
+                .iter()
+                .filter(|c| !known.contains(&c.index) && !fixed.contains(&c.index))
+                .collect();
+            for stream in fresh {
+                // Same app and at that stream's ducked level: two streams of
+                // one app can have different volumes.
+                let Some(original) = gone.iter().find(|d| {
+                    same_app(&stream.app, &d.app)
+                        && volumes_near(
+                            &stream.volumes,
+                            &scaled_volumes(&d.volumes, ducked_percent),
+                        )
+                }) else {
+                    continue;
+                };
+                debug!(stream = stream.index, "Restoring a re-created media stream");
+                let ok = Command::new("pactl")
+                    .arg("set-sink-input-volume")
+                    .arg(stream.index.to_string())
+                    .args(&original.volumes)
+                    .status()
+                    .await
+                    .is_ok_and(|s| s.success());
+                if ok {
+                    fixed.push(stream.index);
+                }
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(RESPAWN_WATCH_STEP_MS)).await;
+        }
+    }
+
+    /// How long restore keeps watching for re-created streams (4 s): a
+    /// resumed player opens its new stream a moment after `Play`.
+    const RESPAWN_WATCH_STEPS: u32 = 20;
+    const RESPAWN_WATCH_STEP_MS: u64 = 200;
+
+    fn volumes_near(a: &[String], b: &[String]) -> bool {
+        let num = |v: &String| v.trim().trim_end_matches('%').parse::<f32>().ok();
+        !a.is_empty()
+            && a.len() == b.len()
+            && a.iter().zip(b).all(|(x, y)| match (num(x), num(y)) {
+                (Some(x), Some(y)) => (x - y).abs() <= 2.0,
+                _ => false,
+            })
+    }
+
+    /// Whether two identity lists name the same app ("spotify" vs
+    /// "Spotify", "chromium" vs "Chromium").
+    fn same_app(a: &[String], b: &[String]) -> bool {
+        a.iter().any(|x| b.iter().any(|y| x.len() >= 3 && x == y))
+    }
+
+    /// Identities of the apps behind MPRIS players (process binary and the
+    /// player's Identity / DesktopEntry), for leaving their streams alone.
+    pub async fn player_apps(players: &[String]) -> Vec<String> {
+        if players.is_empty() {
+            return Vec::new();
+        }
+        let Ok(conn) = Connection::session().await else {
+            return Vec::new();
+        };
+        let Ok(dbus) = DBusProxy::new(&conn).await else {
+            return Vec::new();
+        };
+        let mut apps = Vec::new();
+        for name in players {
+            if let Ok(bus) = zbus::names::BusName::try_from(name.as_str()) {
+                if let Ok(pid) = dbus.get_connection_unix_process_id(bus).await {
+                    if let Ok(comm) = std::fs::read_to_string(format!("/proc/{pid}/comm")) {
+                        apps.push(app_key(comm.trim()));
+                    }
+                    if let Ok(exe) = std::fs::read_link(format!("/proc/{pid}/exe")) {
+                        if let Some(base) = exe.file_name().and_then(|b| b.to_str()) {
+                            apps.push(app_key(base));
+                        }
+                    }
+                }
+            }
+            if let Ok(proxy) =
+                Proxy::new(&conn, name.as_str(), MPRIS_PATH, "org.mpris.MediaPlayer2").await
+            {
+                for prop in ["Identity", "DesktopEntry"] {
+                    if let Ok(v) = proxy.get_property::<String>(prop).await {
+                        apps.push(app_key(&v));
+                    }
+                }
+            }
+        }
+        apps.retain(|a| !a.is_empty());
+        apps.sort();
+        apps.dedup();
+        apps
+    }
+
+    fn app_key(s: &str) -> String {
+        s.chars()
+            .filter(|c| c.is_alphanumeric())
+            .flat_map(char::to_lowercase)
+            .collect()
     }
 
     async fn list_active_sink_inputs() -> Result<Vec<DuckedMediaStream>, String> {
+        list_sink_inputs(false).await
+    }
+
+    /// Sink inputs other than voxtype's own, playing ones only unless
+    /// `include_inactive` (the re-created-stream watch also sees paused ones).
+    async fn list_sink_inputs(include_inactive: bool) -> Result<Vec<DuckedMediaStream>, String> {
+        // The client list only helps recognise voxtype's own streams, so it
+        // is fetched alongside the streams, not after them, and recording
+        // start waits no longer than it did for one `pactl` call.
+        let (streams, clients) = tokio::join!(pactl_list("sink-inputs"), pactl_list("clients"));
+        let clients = clients.unwrap_or_else(|e| {
+            debug!("Failed to list audio clients, matching own streams by name only: {e}");
+            Value::Null
+        });
+        Ok(parse_sink_inputs(
+            &streams?,
+            &clients,
+            std::process::id(),
+            include_inactive,
+        ))
+    }
+
+    async fn pactl_list(what: &str) -> Result<Value, String> {
         let output = Command::new("pactl")
-            .args(["-f", "json", "list", "sink-inputs"])
+            .args(["-f", "json", "list", what])
             .output()
             .await
             .map_err(|e| e.to_string())?;
@@ -290,11 +500,18 @@ mod imp {
             return Err(format!("pactl exited with {}", output.status));
         }
 
-        let value: Value = serde_json::from_slice(&output.stdout).map_err(|e| e.to_string())?;
-        Ok(parse_sink_inputs(&value))
+        serde_json::from_slice(&output.stdout).map_err(|e| e.to_string())
     }
 
-    fn parse_sink_inputs(value: &Value) -> Vec<DuckedMediaStream> {
+    /// Sink inputs that ducking may lower: everything except voxtype's own
+    /// streams, playing ones only unless `include_inactive`. `clients` is
+    /// `pactl -f json list clients`, or `Value::Null` when that could not be read.
+    fn parse_sink_inputs(
+        value: &Value,
+        clients: &Value,
+        own_pid: u32,
+        include_inactive: bool,
+    ) -> Vec<DuckedMediaStream> {
         let Some(streams) = value.as_array() else {
             return Vec::new();
         };
@@ -302,22 +519,144 @@ mod imp {
         streams
             .iter()
             .filter(|stream| {
-                !stream.get("mute").and_then(Value::as_bool).unwrap_or(false)
-                    && !stream
-                        .get("corked")
-                        .and_then(Value::as_bool)
-                        .unwrap_or(false)
+                include_inactive
+                    || (!stream.get("mute").and_then(Value::as_bool).unwrap_or(false)
+                        && !stream
+                            .get("corked")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false))
+            })
+            .filter(|stream| {
+                let own = is_voxtype_stream(stream, clients, own_pid);
+                if own {
+                    debug!(
+                        stream = ?stream.get("index"),
+                        "Leaving voxtype's own audio stream out of media ducking"
+                    );
+                }
+                !own
+            })
+            .filter(|stream| {
+                let virtual_or_filter = is_virtual_or_filter_stream(stream);
+                if virtual_or_filter {
+                    debug!(
+                        stream = ?stream.get("index"),
+                        "Leaving virtual/filter-chain audio stream out of media ducking"
+                    );
+                }
+                !virtual_or_filter
             })
             .filter_map(|stream| {
                 let index = value_as_u32(stream.get("index")?)?;
+                let prop = |k: &str| {
+                    stream
+                        .get("properties")
+                        .and_then(|p| p.get(k))
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                };
                 let volumes = stream_volumes(stream);
                 if volumes.is_empty() {
-                    None
-                } else {
-                    Some(DuckedMediaStream { index, volumes })
+                    return None;
                 }
+                let mut app: Vec<String> =
+                    [prop("application.process.binary"), prop("application.name")]
+                        .into_iter()
+                        .map(app_key)
+                        .filter(|a| !a.is_empty())
+                        .collect();
+                app.dedup();
+                Some(DuckedMediaStream {
+                    index,
+                    volumes,
+                    app,
+                })
             })
             .collect()
+    }
+
+    /// Whether a sink input is a PipeWire virtual, monitor, or filter-chain /
+    /// loopback stream rather than a user application's playback (#1125).
+    ///
+    /// Ducking a filter-chain sink (e.g. speaker calibration) lowers every
+    /// stream routed through it and WirePlumber's stream-restore can leave
+    /// that filter stream quiet even after app volumes return to 100%.
+    fn is_virtual_or_filter_stream(stream: &Value) -> bool {
+        let Some(props) = stream.get("properties") else {
+            return false;
+        };
+        let is_truthy = |key: &str| match props.get(key) {
+            Some(Value::Bool(b)) => *b,
+            Some(Value::String(s)) => s.eq_ignore_ascii_case("true") || s == "1",
+            _ => false,
+        };
+        let has_non_empty = |key: &str| {
+            props
+                .get(key)
+                .and_then(Value::as_str)
+                .is_some_and(|s| !s.trim().is_empty())
+        };
+        is_truthy("node.virtual") || is_truthy("stream.monitor") || has_non_empty("node.link-group")
+    }
+
+    /// Whether a sink input is played by voxtype itself.
+    ///
+    /// The daemon's cue sounds go out through a stream it keeps open, so that
+    /// stream is active when recording starts and used to be ducked with the
+    /// media, which left the stop and completion cues playing quietly. Any
+    /// voxtype process counts, not only this one: none of them is the media
+    /// the user asked to have turned down.
+    ///
+    /// The stream alone often cannot say which process owns it. cpal plays
+    /// through PipeWire's ALSA plugin, whose streams carry no
+    /// `application.process.id`, only the binary's name inside
+    /// `application.name` and `node.name`. The process id and binary are on
+    /// the client the stream's `client` field points at, so both are checked.
+    fn is_voxtype_stream(stream: &Value, clients: &Value, own_pid: u32) -> bool {
+        let client = stream
+            .get("client")
+            .and_then(value_as_u32)
+            .and_then(|index| {
+                clients
+                    .as_array()?
+                    .iter()
+                    .find(|client| client.get("index").and_then(value_as_u32) == Some(index))
+            });
+
+        [Some(stream), client]
+            .into_iter()
+            .flatten()
+            .filter_map(|object| object.get("properties"))
+            .any(|properties| owned_by_voxtype(properties, own_pid))
+    }
+
+    /// Whether a stream's or client's properties name this process or a
+    /// voxtype binary.
+    fn owned_by_voxtype(properties: &Value, own_pid: u32) -> bool {
+        let text = |key: &str| properties.get(key).and_then(Value::as_str);
+
+        let is_this_process = ["application.process.id", "pipewire.sec.pid"]
+            .into_iter()
+            .any(|key| properties.get(key).and_then(value_as_u32) == Some(own_pid));
+
+        // PipeWire's ALSA plugin names its streams after the program:
+        // "PipeWire ALSA [voxtype]" and "alsa_playback.voxtype".
+        let alsa_program = text("application.name")
+            .and_then(|name| name.strip_prefix("PipeWire ALSA [")?.strip_suffix(']'))
+            .or_else(|| text("node.name")?.strip_prefix("alsa_playback."));
+
+        is_this_process
+            || [text("application.process.binary"), alsa_program]
+                .into_iter()
+                .flatten()
+                .any(is_voxtype_binary)
+    }
+
+    /// Whether a program name is one of voxtype's binaries: `voxtype`, a
+    /// variant such as `voxtype-onnx-cuda-13`, or a Nix wrapper's
+    /// `.voxtype-wrapped`.
+    fn is_voxtype_binary(name: &str) -> bool {
+        name.trim_start_matches('.').starts_with("voxtype")
     }
 
     fn value_as_u32(value: &Value) -> Option<u32> {
@@ -509,10 +848,190 @@ mod imp {
                 }
             ]);
 
-            let streams = parse_sink_inputs(&value);
+            let streams = parse_sink_inputs(&value, &Value::Null, 1, false);
             assert_eq!(streams.len(), 1);
             assert_eq!(streams[0].index, 42);
             assert_eq!(streams[0].volumes, vec!["75%", "80%"]);
+        }
+
+        /// A playing sink input with the given `client` and properties.
+        fn sink_input(index: u32, client: &str, properties: Value) -> Value {
+            serde_json::json!({
+                "index": index,
+                "client": client,
+                "mute": false,
+                "corked": false,
+                "volume": { "mono": { "value_percent": "100%" } },
+                "properties": properties
+            })
+        }
+
+        fn ducked_indexes(streams: &Value, clients: &Value, own_pid: u32) -> Vec<u32> {
+            parse_sink_inputs(streams, clients, own_pid, false)
+                .iter()
+                .map(|stream| stream.index)
+                .collect()
+        }
+
+        /// The stream the daemon plays its cues through, as `pactl` reported
+        /// it on a PipeWire desktop: no process id anywhere on the stream,
+        /// only the binary's name. It was ducked along with the media, so the
+        /// stop and completion cues played quietly.
+        #[test]
+        fn own_cue_stream_is_not_ducked_when_only_its_name_identifies_it() {
+            let streams = serde_json::json!([
+                sink_input(
+                    281,
+                    "280",
+                    serde_json::json!({
+                        "application.name": "PipeWire ALSA [voxtype-onnx-migraphx]",
+                        "node.name": "alsa_playback.voxtype-onnx-migraphx",
+                        "media.name": "ALSA Playback"
+                    })
+                ),
+                sink_input(
+                    90,
+                    "89",
+                    serde_json::json!({
+                        "application.name": "Firefox",
+                        "application.process.binary": "firefox",
+                        "application.process.id": "4000"
+                    })
+                ),
+            ]);
+
+            assert_eq!(ducked_indexes(&streams, &Value::Null, 1), vec![90]);
+        }
+
+        #[test]
+        fn own_stream_is_recognised_by_the_process_id_of_its_client() {
+            // Nothing on the stream names voxtype; only its client does.
+            let streams = serde_json::json!([
+                sink_input(7, "6", serde_json::json!({ "media.name": "Playback" })),
+                sink_input(9, "8", serde_json::json!({ "media.name": "Playback" })),
+            ]);
+            let clients = serde_json::json!([
+                { "index": 6, "properties": { "application.process.id": "4242" } },
+                { "index": 8, "properties": { "application.process.id": "4243" } },
+            ]);
+
+            assert_eq!(ducked_indexes(&streams, &clients, 4242), vec![9]);
+            assert_eq!(ducked_indexes(&streams, &clients, 4243), vec![7]);
+            assert_eq!(ducked_indexes(&streams, &clients, 1), vec![7, 9]);
+        }
+
+        #[test]
+        fn another_voxtype_process_is_recognised_by_its_client_binary() {
+            let streams = serde_json::json!([sink_input(
+                7,
+                "6",
+                serde_json::json!({ "media.name": "Playback" })
+            )]);
+            let clients = serde_json::json!([{
+                "index": 6,
+                "properties": {
+                    "application.process.id": "777",
+                    "application.process.binary": ".voxtype-wrapped"
+                }
+            }]);
+
+            assert!(ducked_indexes(&streams, &clients, 1).is_empty());
+        }
+
+        #[test]
+        fn other_programs_playing_through_alsa_are_still_ducked() {
+            let streams = serde_json::json!([sink_input(
+                12,
+                "11",
+                serde_json::json!({
+                    "application.name": "PipeWire ALSA [mpv]",
+                    "node.name": "alsa_playback.mpv"
+                })
+            )]);
+            let clients = serde_json::json!([{
+                "index": 11,
+                "properties": {
+                    "application.process.id": "500",
+                    "application.process.binary": "mpv"
+                }
+            }]);
+
+            assert_eq!(ducked_indexes(&streams, &clients, 1), vec![12]);
+        }
+
+        #[test]
+        fn a_stream_with_no_client_or_properties_is_ducked() {
+            let streams = serde_json::json!([{
+                "index": 3,
+                "client": "n/a",
+                "mute": false,
+                "corked": false,
+                "volume": { "mono": { "value_percent": "100%" } }
+            }]);
+
+            assert_eq!(ducked_indexes(&streams, &Value::Null, 1), vec![3]);
+        }
+
+        #[test]
+        fn virtual_monitor_and_filter_chain_streams_are_not_ducked() {
+            let streams = serde_json::json!([
+                {
+                    "index": 10, "mute": false, "corked": false,
+                    "properties": {
+                        "node.virtual": "true",
+                        "node.link-group": "filter-chain-1234-5"
+                    },
+                    "volume": { "front-left": { "value_percent": "100%" } }
+                },
+                {
+                    "index": 11, "mute": false, "corked": false,
+                    "properties": { "stream.monitor": "true" },
+                    "volume": { "mono": { "value_percent": "100%" } }
+                },
+                {
+                    "index": 12, "mute": false, "corked": false,
+                    "properties": { "node.link-group": "loopback-42" },
+                    "volume": { "mono": { "value_percent": "100%" } }
+                },
+                {
+                    "index": 13, "mute": false, "corked": false,
+                    "properties": { "application.process.binary": "spotify" },
+                    "volume": { "mono": { "value_percent": "100%" } }
+                }
+            ]);
+
+            assert_eq!(ducked_indexes(&streams, &Value::Null, 1), vec![13]);
+        }
+
+        #[test]
+        fn own_streams_are_never_media_and_apps_are_named() {
+            let value: Value = serde_json::json!([
+                {
+                    "index": 7, "mute": false, "corked": false,
+                    "properties": { "application.process.id": "99", "application.process.binary": "voxtype" },
+                    "volume": { "mono": { "value_percent": "100%" } }
+                },
+                {
+                    "index": 8, "mute": false, "corked": true,
+                    "properties": { "application.process.binary": "spotify", "application.name": "Spotify" },
+                    "volume": { "mono": { "value_percent": "90%" } }
+                }
+            ]);
+            assert!(parse_sink_inputs(&value, &Value::Null, 99, false).is_empty());
+            let all = parse_sink_inputs(&value, &Value::Null, 99, true);
+            assert_eq!(all.len(), 1);
+            assert_eq!(all[0].app, vec!["spotify".to_string()]);
+            assert!(same_app(&all[0].app, &["spotify".into()]));
+            assert!(!same_app(&all[0].app, &["mpv".into()]));
+            // Too short to name an app on its own.
+            assert!(!same_app(&["vl".into()], &["vl".into()]));
+        }
+
+        #[test]
+        fn a_recreated_stream_is_recognized_by_its_ducked_volume() {
+            let ducked = scaled_volumes(&["90%".into()], 20);
+            assert!(volumes_near(&ducked, &scaled_volumes(&["90%".into()], 20)));
+            assert!(!volumes_near(&["90%".into()], &ducked));
         }
 
         #[test]
@@ -553,7 +1072,9 @@ mod imp {
 }
 
 #[cfg(target_os = "linux")]
-pub use imp::{duck_playing_audio, pause_playing_players, restore_ducked_audio, resume_players};
+pub use imp::{
+    duck_playing_audio, pause_playing_players, player_apps, restore_ducked_audio, resume_players,
+};
 
 // On non-Linux targets MPRIS doesn't apply. Keep the public API stable
 // so the daemon doesn't need to cfg-gate every call site.
@@ -569,8 +1090,14 @@ pub async fn resume_players(_players: Vec<String>) {}
 pub async fn duck_playing_audio(
     _volume_percent: u8,
     _fade_ms: u32,
+    _paused_apps: &[String],
 ) -> (Vec<DuckedMediaStream>, Option<tokio::task::JoinHandle<()>>) {
     (Vec::new(), None)
+}
+
+#[cfg(not(target_os = "linux"))]
+pub async fn player_apps(_players: &[String]) -> Vec<String> {
+    Vec::new()
 }
 
 #[cfg(not(target_os = "linux"))]

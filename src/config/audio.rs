@@ -1,5 +1,6 @@
 //! Audio capture and feedback configuration.
 
+use super::default_true;
 use serde::{Deserialize, Serialize};
 
 /// Audio capture configuration
@@ -16,6 +17,19 @@ pub struct AudioConfig {
     /// Maximum recording duration in seconds (safety limit)
     #[serde(default = "default_audio_max_duration_secs")]
     pub max_duration_secs: u32,
+
+    /// Keep the audio of a recording whose transcription failed, so it can
+    /// be retried with `voxtype transcribe <file>`. The most recent 20 are
+    /// kept under the state directory, readable only by the user. Off means
+    /// nothing is written and a failed dictation is gone.
+    #[serde(default = "default_keep_failed_recordings")]
+    pub keep_failed_recordings: bool,
+
+    /// After the recording stops, keep capturing until the microphone goes
+    /// quiet, for at most this many milliseconds, so a word still being
+    /// spoken isn't cut off. 0 (default) stops at once
+    #[serde(default)]
+    pub stop_tail_ms: u32,
 
     /// Pause MPRIS media players during recording and resume on stop
     #[serde(default)]
@@ -42,6 +56,16 @@ pub struct AudioConfig {
     /// Fade duration in milliseconds for the ducking ramp (0 = instant)
     #[serde(default = "default_duck_media_fade_ms")]
     pub duck_media_fade_ms: u32,
+    /// Guard settings for captures that deliver no audible input.
+    #[serde(default)]
+    pub dead_input: DeadInputConfig,
+
+    /// Wait for the input device to deliver real audio before playing the
+    /// recording-start cue and showing the OSD. Devices resuming from idle
+    /// suspend produce ~0.5s of digital silence; without this gate, users
+    /// who speak as soon as they see/hear the cue lose their first word.
+    #[serde(default = "default_true")]
+    pub wait_for_device: bool,
 
     /// Audio feedback settings
     #[serde(default)]
@@ -93,16 +117,20 @@ impl Default for AudioConfig {
             device: default_audio_device(),
             sample_rate: default_audio_sample_rate(),
             max_duration_secs: default_audio_max_duration_secs(),
+            keep_failed_recordings: default_keep_failed_recordings(),
+            stop_tail_ms: 0,
             pause_media: false,
             pause_media_ignored_players: Vec::new(),
             duck_media: false,
             duck_media_volume_percent: default_duck_media_volume_percent(),
             duck_media_fade_ms: default_duck_media_fade_ms(),
+            wait_for_device: true,
             feedback: AudioFeedbackConfig::default(),
             external_trigger_silence_timeout_secs: None,
             external_trigger_speech_threshold_dbfs: default_external_trigger_speech_threshold_dbfs(
             ),
             external_trigger_stop_command: None,
+            dead_input: DeadInputConfig::default(),
         }
     }
 }
@@ -117,6 +145,10 @@ fn default_audio_sample_rate() -> u32 {
 
 fn default_audio_max_duration_secs() -> u32 {
     60
+}
+
+fn default_keep_failed_recordings() -> bool {
+    true
 }
 
 /// 34 rather than 70 because the value now means amplitude directly. Before
@@ -135,6 +167,40 @@ fn default_duck_media_fade_ms() -> u32 {
 
 fn default_external_trigger_speech_threshold_dbfs() -> f32 {
     -20.0
+}
+
+/// Dead-input guard configuration.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct DeadInputConfig {
+    /// Stop a recording that delivers no audible input.
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+
+    /// How long to observe the capture after settling, in milliseconds.
+    #[serde(default = "default_dead_input_window_ms")]
+    pub window_ms: u32,
+
+    /// Frame level required for the capture to count as live, in dBFS.
+    #[serde(default = "default_dead_input_threshold_dbfs")]
+    pub threshold_dbfs: f32,
+}
+
+fn default_dead_input_window_ms() -> u32 {
+    5_000
+}
+
+fn default_dead_input_threshold_dbfs() -> f32 {
+    -100.0
+}
+
+impl Default for DeadInputConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            window_ms: default_dead_input_window_ms(),
+            threshold_dbfs: default_dead_input_threshold_dbfs(),
+        }
+    }
 }
 
 /// Audio feedback configuration for sound cues
@@ -168,5 +234,76 @@ impl Default for AudioFeedbackConfig {
             theme: default_sound_theme(),
             volume: default_volume(),
         }
+    }
+}
+
+impl AudioConfig {
+    /// Apply `VOXTYPE_*` environment overrides to this section.
+    pub(crate) fn apply_env(&mut self, env: &crate::config::load::Env) {
+        if let Some(device) = env.var("VOXTYPE_AUDIO_DEVICE") {
+            self.device = device;
+        }
+        if let Some(val) = env.var("VOXTYPE_MAX_DURATION_SECS") {
+            if let Ok(n) = val.parse::<u32>() {
+                self.max_duration_secs = n;
+            }
+        }
+        if let Some(val) = env.var("VOXTYPE_AUDIO_FEEDBACK") {
+            self.feedback.enabled = crate::config::load::parse_bool_env(&val);
+        }
+        if let Some(val) = env.var("VOXTYPE_KEEP_FAILED_RECORDINGS") {
+            self.keep_failed_recordings = crate::config::load::parse_bool_env(&val);
+        }
+        if let Some(val) = env.var("VOXTYPE_WAIT_FOR_DEVICE") {
+            self.wait_for_device = crate::config::load::parse_bool_env(&val);
+        }
+        if let Some(val) = env.var("VOXTYPE_PAUSE_MEDIA") {
+            self.pause_media = crate::config::load::parse_bool_env(&val);
+        }
+        if let Some(val) = env.var("VOXTYPE_DUCK_MEDIA") {
+            self.duck_media = crate::config::load::parse_bool_env(&val);
+        }
+        if let Some(val) = env.var("VOXTYPE_DUCK_MEDIA_VOLUME_PERCENT") {
+            if let Ok(n) = val.parse::<u8>() {
+                self.duck_media_volume_percent = n.min(150);
+            }
+        }
+        if let Some(val) = env.var("VOXTYPE_DUCK_MEDIA_FADE_MS") {
+            if let Ok(n) = val.parse::<u32>() {
+                self.duck_media_fade_ms = n;
+            }
+        }
+        if let Some(val) = env.var("VOXTYPE_DEAD_INPUT_DETECTION") {
+            self.dead_input.enabled = crate::config::load::parse_bool_env(&val);
+        }
+        if let Some(val) = env.var("VOXTYPE_DEAD_INPUT_WINDOW_MS") {
+            if let Ok(window_ms) = val.parse::<u32>() {
+                self.dead_input.window_ms = window_ms;
+            }
+        }
+        if let Some(val) = env.var("VOXTYPE_DEAD_INPUT_THRESHOLD_DBFS") {
+            if let Ok(threshold) = val.parse::<f32>() {
+                self.dead_input.threshold_dbfs = threshold;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wait_for_device_defaults_to_true() {
+        assert!(AudioConfig::default().wait_for_device);
+        // Old configs without the field must keep the default
+        let cfg: AudioConfig = toml::from_str("").unwrap();
+        assert!(cfg.wait_for_device);
+    }
+
+    #[test]
+    fn wait_for_device_can_be_disabled() {
+        let cfg: AudioConfig = toml::from_str("wait_for_device = false").unwrap();
+        assert!(!cfg.wait_for_device);
     }
 }

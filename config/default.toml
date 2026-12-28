@@ -17,6 +17,14 @@
 # Required for `voxtype record toggle` and `voxtype status` commands.
 state_file = "auto"
 
+# Streaming recovery retains the full capture while a streaming backend runs.
+# If the backend errors or misses its stop deadline, Voxtype uses the configured
+# batch backend to deliver undelivered dictation.
+# [streaming_recovery]
+# enabled = true
+# stop_timeout_secs = 30
+
+
 [hotkey]
 # Built-in hotkey using evdev (Linux input subsystem)
 #
@@ -44,15 +52,36 @@ modifiers = []
 # - toggle: Press hotkey once to start recording, press again to stop
 # mode = "push_to_talk"
 
+# Double-tap the hotkey to keep recording hands-free until the next press
+# (push_to_talk only). A single short tap is then discarded.
+# double_tap_latch = false
+# A press shorter than this (ms) counts as a tap
+# double_tap_max_tap_ms = 250
+# A second press within this (ms) of a tap latches the recording
+# double_tap_window_ms = 300
+
 # Modifier key for secondary model selection (evdev only)
 # Hold this key while pressing the hotkey to use secondary_model
 # model_modifier = "LEFTSHIFT"
+
+# Cancel the recording when another key goes down within 500 ms of the
+# hotkey, so a shortcut that uses the hotkey (Right Ctrl+C with
+# key = "RIGHTCTRL") doesn't also dictate. Modifier keys and mouse buttons
+# don't trigger it.
+# cancel_on_other_key = false
 
 # Profile modifiers for context-aware post-processing (evdev only)
 # Maps modifier keys to named profiles defined in [profiles.*] sections
 # [hotkey.profile_modifiers]
 # LEFTSHIFT = "translate"   # Shift+hotkey activates [profiles.translate]
 # RIGHTALT = "formal"       # RightAlt+hotkey activates [profiles.formal]
+
+# Language modifiers (evdev only, Whisper engine)
+# Maps modifier keys to Whisper language codes. Hold one when the hotkey goes
+# down, or press it any time during the recording, to transcribe that
+# recording in that language instead of the configured one.
+# [hotkey.language_modifiers]
+# RIGHTSHIFT = "pt"
 
 [audio]
 # Audio input device ("default" uses system default)
@@ -67,6 +96,17 @@ sample_rate = 16000
 # Maximum recording duration in seconds (safety limit)
 max_duration_secs = 60
 
+# Keep the audio of a recording whose transcription failed, so it can be
+# retried with `voxtype transcribe <file>`. The 20 most recent are kept in
+# ~/.local/state/voxtype/failed-audio/, readable only by you. Set to false to
+# write nothing; a dictation whose transcription fails is then lost.
+# keep_failed_recordings = true
+
+# Keep recording after the hotkey is released until the microphone goes quiet,
+# for at most this many milliseconds, so a word still being spoken isn't cut
+# off. Stops at once when it's already quiet. 0 disables it.
+# stop_tail_ms = 0
+
 # Pause MPRIS media players (Spotify, Firefox, etc.) when recording starts and
 # resume them when it stops. Talks D-Bus directly, so no playerctl binary is
 # required. Distros that ship playerctl-free (Omarchy Quattro, for example) can
@@ -78,6 +118,14 @@ max_duration_secs = 60
 # the other depending on whether you want media paused or only quieter.
 # duck_media = false
 # duck_media_volume_percent = 34
+
+# [audio.dead_input]
+# Stop a recording whose input delivers only exact digital silence (every
+# sample zero) for the first 5 seconds.
+# enabled = true
+# window_ms = 5000
+# threshold_dbfs = -100.0
+
 
 # [audio.feedback]
 # Enable audio feedback sounds (beeps when recording starts/stops)
@@ -156,6 +204,29 @@ mode = "type"
 # Fall back to clipboard if typing fails
 fallback_to_clipboard = true
 
+# Keep the text of a transcription no output method could deliver, so it can
+# be recovered. The 200 most recent are kept in
+# ~/.local/state/voxtype/undelivered/, readable only by you, and the failure
+# notification names the file. Set to false to save no file and keep the text
+# out of the notification; an undelivered dictation is then lost.
+# keep_undelivered_text = true
+
+# Streaming engines only: when streamed text is output. "live" types each
+# segment as you speak (no post-processing). "on_stop" transcribes while you
+# speak but types nothing until you stop, then processes the whole transcript
+# once, like a batch dictation (text cleanup, the post-process command, the
+# output mode).
+# streaming_commit = "live"
+
+# Streaming engines: a file that shows the words heard so far, for an OSD or
+# status bar ("auto" = $XDG_RUNTIME_DIR/voxtype/live_text). Emptied when the
+# dictation is over.
+# streaming_preview_file = "auto"
+# With streaming_commit = "on_stop": on stop, transcribe the whole recording
+# again with the engine's batch mode and output that instead of the streamed
+# text (kept if the pass fails). More accurate, and slower to arrive.
+# streaming_final_pass = false
+
 # Per-language XKB layout variants for multilingual dictation.
 # Use this with language arrays such as `language = ["en", "ru"]` when a
 # language needs a variant that should not apply to other languages.
@@ -172,26 +243,50 @@ fallback_to_clipboard = true
 # long dictations from being silently truncated by KWin.
 type_delay_ms = 0
 
-# Delay before typing starts (ms)
-# Allows virtual keyboard to initialize. Some users report this helps prevent
-# the first character from being dropped on text insertion. Try 100-200ms.
+# Delay before typing/pasting starts (ms)
+# In type mode: allows virtual keyboard to initialize (default: 0; try 100-200ms
+# if the first character is dropped).
+# In paste mode: wait after setting the clipboard before sending the paste
+# keystroke (default: 20ms when omitted; set 0 for zero delay on native Wayland).
 # Note: When using compositor integration (via `voxtype setup compositor`),
 # best results come from not binding Escape in the submap. Some users have
 # had success with Escape bound by increasing this delay, but the most
 # consistent fix is to use F12 or another key instead.
-pre_type_delay_ms = 0
+# pre_type_delay_ms = 0
 
 # Keystroke for paste mode (when mode = "paste")
-# Shipped default is "shift+insert": it works in terminal emulators as well
-# as GUI apps, unlike ctrl+v, which many terminals reserve for their own
-# bindings (readline's literal-insert, tmux/screen prefixes, etc.) instead
-# of treating as paste. If this key is removed from the file entirely, the
-# built-in fallback is "ctrl+v".
+# Default is "auto": sends ctrl+v to GUI apps and paste_keys_terminal
+# (default: ctrl+shift+v) to terminals on Hyprland, Sway, and niri.
 # Examples:
-#   paste_keys = "shift+insert"  # Shipped default; universal paste shortcut
+#   paste_keys = "auto"          # ctrl+v in GUI apps, paste_keys_terminal in
+#                                # terminals (Hyprland, Sway and niri)
+#   paste_keys = "shift+insert"  # Universal paste shortcut
 #   paste_keys = "ctrl+v"        # Standard GUI shortcut
 #   paste_keys = "ctrl+shift+v"  # Some terminal emulators
-paste_keys = "shift+insert"
+paste_keys = "auto"
+
+# Keystroke paste mode sends when the focused window is a terminal, used by
+# paste_keys = "auto" (default: "ctrl+shift+v"). Setting it next to an
+# explicit paste_keys makes that keystroke terminal-aware too.
+# paste_keys_terminal = "ctrl+shift+v"
+
+# Restore clipboard content after paste mode (default: false)
+# Saves clipboard before pasting and restores it asynchronously afterward.
+# restore_clipboard = true
+
+# Return keyboard focus to the window you started dictating in, right before
+# the transcription is delivered. Handy when you walk away to other windows
+# or desktops while talking: the text lands in the window you started in
+# instead of wherever focus happens to be when it finishes.
+# Supported: Hyprland, sway, i3, X11 (xdotool), macOS. Other Wayland
+# compositors (GNOME, KDE) cannot be queried; the feature stays inactive
+# there and output follows focus exactly as before.
+# return_to_start_window = true
+
+# Delay between re-focusing the start window and typing (ms). Gives the
+# window manager and target application time to process the focus change.
+# Only applied when a start window was actually re-focused.
+# focus_restore_delay_ms = 50
 
 # Compositor integration hooks
 # Use `voxtype setup compositor hyprland|sway|river` for automatic setup.
@@ -234,10 +329,22 @@ show_edits = true
 # timeout_ms = 30000  # 30 second timeout (generous for LLM)
 
 [text]
-# Optional English-only trained cleanup. Install the separately licensed model
-# explicitly with: voxtype setup lard --source /path/to/lard-disfluency-v1.vxdf
+# Optional English-only trained cleanup. Download its model first with:
+#   voxtype setup lard
+# The model is licensed CC BY-SA 4.0, separately from Voxtype's MIT code:
+#   https://models.voxtype.io/text/lard-disfluency-v1.MODEL_CARD.md
+# Turning this on does not download anything. Without the model the stage is
+# skipped and voxtype doctor says so.
 # lard_disfluency = false
 # lard_model_path = "/path/to/lard-disfluency-v1.vxdf"
+#
+# The language you dictate in, for cleanup that depends on it (the stage above
+# is English-only). Leave it on "auto" unless your model handles several
+# languages and detects them automatically: an engine language that is set,
+# or an English-only model, already answers the question and wins over this.
+# It is not sent to the transcription engine.
+# language = "auto"
+#
 # Text processing options (word replacements, spoken punctuation)
 #
 # Enable spoken punctuation conversion (e.g., say "period" to get ".")
@@ -258,10 +365,12 @@ format_numbers = true
 
 [osd]
 # On-screen display frontend.
-# - gtk4: Default toolkit frontend
+# - auto: Quickshell when qs and a Wayland session are available, else gtk4,
+#   else native (default)
+# - gtk4: GTK4 + layer-shell frontend
 # - native: SCTK + wgpu + egui frontend
 # - quickshell: QML frontend with recipe/style customization
-frontend = "gtk4"
+frontend = "auto"
 
 # Quickshell style customization. These fields are ignored by gtk4/native.
 # style can be "default", an installed package name, or a package path.
@@ -270,7 +379,7 @@ style = "default"
 # Palette source for Quickshell recipes. Leave unset to let a selected
 # package manifest choose its palette, falling back to Omarchy.
 # - omarchy: inherit colors from ~/.config/omarchy/current/theme/colors.toml
-# - fallback: use VoxType's built-in palette
+# - fallback: use Voxtype's built-in palette
 # - package: use package colors when a style package provides them
 # - custom: use literal recipe colors
 # palette = "omarchy"
@@ -329,7 +438,7 @@ icon_theme = "emoji"
 # [tray]
 # enabled = true
 #
-# On Omarchy, the daemon links the packaged Voxtype Settings panel into
+# On Omarchy, the daemon links the packaged Voxtype panel into
 # ~/.config/omarchy/plugins on first start. Set false to opt out; run
 # `voxtype setup omarchy` to link it by hand.
 # [omarchy]
@@ -341,3 +450,25 @@ icon_theme = "emoji"
 # recording = "🎤"
 # transcribing = "⏳"
 # stopped = ""
+
+# Dictation history: a record of every dictation, including failed and
+# cancelled ones, as one plain JSON line per dictation in
+# ~/.local/share/voxtype/history/YYYY-MM-DD.jsonl. Off here because this file
+# is also the system-wide fallback; turn it on with
+# `voxtype config set history.enabled true` or the tray's "Enable History".
+# [history]
+# enabled = false
+# retention_days = 30            # 0 keeps history forever
+# exclude_apps = ["KeePassXC", "Bitwarden", "1Password", "Proton Pass"]
+# record_app = true              # which app the text went to
+# record_window_title = false    # titles can hold subjects, names and URLs
+
+# Meeting mode: record and transcribe calls with `voxtype meeting start`.
+# Off here because this file is also the system-wide fallback; turn it on
+# with `voxtype config set meeting.enabled true`. docs/MEETING_MODE.md has
+# every option.
+# [meeting]
+# enabled = false
+# announce_recording = false     # say "This meeting is being recorded..." into the call
+# announcement_voice = "kokoro"  # or "jessica", an ElevenLabs voice downloaded once
+# announcement_volume = 0.5      # call volume, linear gain: 1.0 full, 0.5 about -6 dB, 0.3 about half as loud

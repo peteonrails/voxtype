@@ -14,6 +14,10 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use tokio::sync::{mpsc, oneshot};
 
+/// How long `start()` waits for the capture thread to confirm the stream is
+/// running before returning anyway.
+const STREAM_READY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
+
 /// Commands sent to the audio capture thread
 enum CaptureCommand {
     Stop(oneshot::Sender<Vec<f32>>),
@@ -64,72 +68,69 @@ impl CpalCapture {
 /// - Full cpal device names: "alsa_input.pci-0000_00_1f.3.analog-stereo"
 /// - PipeWire/PulseAudio short names: "vox_buffer"
 /// - Partial device names: "analog-stereo"
+///
+/// Select the best matching audio device index from collected device names.
+///
+/// Matching priority:
+/// 1. Exact match (case-sensitive)
+/// 2. Exact match (case-insensitive)
+/// 3. Substring match (case-insensitive)
+fn select_device_index(
+    names: &[Option<String>],
+    device_name: &str,
+) -> Option<(usize, &'static str)> {
+    let search_lower = device_name.to_lowercase();
+
+    if let Some(idx) = names.iter().position(|n| n.as_deref() == Some(device_name)) {
+        return Some((idx, "exact"));
+    }
+
+    if let Some(idx) = names.iter().position(|n| {
+        n.as_deref()
+            .is_some_and(|s| s.to_lowercase() == search_lower)
+    }) {
+        return Some((idx, "case-insensitive"));
+    }
+
+    if let Some(idx) = names.iter().position(|n| {
+        n.as_deref()
+            .is_some_and(|s| s.to_lowercase().contains(&search_lower))
+    }) {
+        return Some((idx, "substring"));
+    }
+
+    None
+}
+
 fn find_audio_device(host: &cpal::Host, device_name: &str) -> Result<cpal::Device, AudioError> {
     use cpal::traits::{DeviceTrait, HostTrait};
 
-    let devices: Vec<cpal::Device> = host
+    let mut devices: Vec<(cpal::Device, Option<String>)> = host
         .input_devices()
         .map_err(|e| AudioError::Connection(e.to_string()))?
+        .map(|d| {
+            let name = d.name().ok();
+            (d, name)
+        })
         .collect();
 
-    // Collect device names for error message
-    let device_names: Vec<String> = devices.iter().filter_map(|d| d.name().ok()).collect();
+    let names: Vec<Option<String>> = devices.iter().map(|(_, n)| n.clone()).collect();
 
-    let search_lower = device_name.to_lowercase();
-
-    // 1. Try exact match (case-sensitive)
-    for device in &devices {
-        if let Ok(name) = device.name() {
-            if name == device_name {
-                tracing::debug!("Found audio device by exact match: {}", name);
-                return host
-                    .input_devices()
-                    .map_err(|e| AudioError::Connection(e.to_string()))?
-                    .find(|d| d.name().map(|n| n == device_name).unwrap_or(false))
-                    .ok_or_else(|| AudioError::DeviceNotFound(device_name.to_string()));
-            }
-        }
-    }
-
-    // 2. Try exact match (case-insensitive)
-    for device in &devices {
-        if let Ok(name) = device.name() {
-            if name.to_lowercase() == search_lower {
-                tracing::debug!(
-                    "Found audio device by case-insensitive match: {} (searched for: {})",
-                    name,
-                    device_name
-                );
-                let matched_name = name.clone();
-                return host
-                    .input_devices()
-                    .map_err(|e| AudioError::Connection(e.to_string()))?
-                    .find(|d| d.name().map(|n| n == matched_name).unwrap_or(false))
-                    .ok_or_else(|| AudioError::DeviceNotFound(device_name.to_string()));
-            }
-        }
-    }
-
-    // 3. Try substring match (case-insensitive)
-    for device in &devices {
-        if let Ok(name) = device.name() {
-            if name.to_lowercase().contains(&search_lower) {
-                tracing::debug!(
-                    "Found audio device by substring match: {} (searched for: {})",
-                    name,
-                    device_name
-                );
-                let matched_name = name.clone();
-                return host
-                    .input_devices()
-                    .map_err(|e| AudioError::Connection(e.to_string()))?
-                    .find(|d| d.name().map(|n| n == matched_name).unwrap_or(false))
-                    .ok_or_else(|| AudioError::DeviceNotFound(device_name.to_string()));
-            }
-        }
+    // Return the matched device directly from the first enumeration rather
+    // than re-enumerating ALSA/PipeWire input_devices() (#1110).
+    if let Some((idx, kind)) = select_device_index(&names, device_name) {
+        let (device, matched_name) = devices.swap_remove(idx);
+        tracing::debug!(
+            "Found audio device by {} match: {} (searched for: {})",
+            kind,
+            matched_name.as_deref().unwrap_or(device_name),
+            device_name
+        );
+        return Ok(device);
     }
 
     // No match found - provide helpful error with available devices
+    let device_names: Vec<&str> = names.iter().filter_map(|n| n.as_deref()).collect();
     let available = if device_names.is_empty() {
         "No audio input devices found.".to_string()
     } else {
@@ -154,23 +155,31 @@ impl AudioCapture for CpalCapture {
     async fn start(&mut self) -> Result<mpsc::Receiver<Vec<f32>>, AudioError> {
         use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 
-        // Get the device info before spawning the thread
-        let host = cpal::default_host();
-
-        let device = if self.config.device == "default" {
-            host.default_input_device()
-                .ok_or_else(|| AudioError::DeviceNotFound("default".to_string()))?
-        } else {
-            find_audio_device(&host, &self.config.device)?
+        // Find the device and its config before spawning the capture
+        // thread. ALSA blocks forever here when a sound server's socket
+        // exists but nothing answers, and this runs on the daemon's event
+        // loop, so it gets a deadline and a thread of its own.
+        let wanted = self.config.device.clone();
+        let lookup = move || -> Result<(cpal::Device, cpal::SupportedStreamConfig), AudioError> {
+            let host = cpal::default_host();
+            let device = if wanted == "default" {
+                host.default_input_device()
+                    .ok_or_else(|| AudioError::DeviceNotFound("default".to_string()))?
+            } else {
+                find_audio_device(&host, &wanted)?
+            };
+            let config = device
+                .default_input_config()
+                .map_err(|e| AudioError::Connection(e.to_string()))?;
+            Ok((device, config))
         };
+        let timeout = super::devices::SOUND_SERVER_TIMEOUT;
+        let (device, supported_config) = super::devices::bounded_async(timeout, lookup)
+            .await
+            .ok_or(AudioError::NoSoundServer(timeout.as_secs()))??;
 
         let device_name = device.name().unwrap_or_else(|_| "unknown".to_string());
         tracing::info!("Using audio device: {}", device_name);
-
-        // Get supported config
-        let supported_config = device
-            .default_input_config()
-            .map_err(|e| AudioError::Connection(e.to_string()))?;
 
         let source_sample_rate = supported_config.sample_rate().0;
         let source_channels = supported_config.channels() as usize;
@@ -187,6 +196,10 @@ impl AudioCapture for CpalCapture {
         // Create channels
         let (chunk_tx, chunk_rx) = mpsc::channel(64);
         let (cmd_tx, cmd_rx) = std::sync::mpsc::channel::<CaptureCommand>();
+        // The stream is built on the capture thread. Its outcome comes back
+        // here so a device that refuses to open fails `start()` instead of
+        // handing back a receiver that never yields a sample.
+        let (ready_tx, ready_rx) = oneshot::channel::<Result<(), String>>();
 
         // Shared state
         let samples = Arc::new(Mutex::new(Vec::<f32>::new()));
@@ -254,7 +267,7 @@ impl AudioCapture for CpalCapture {
                     build_stream::<u16>(&device, &stream_config, make_params(), err_fn)
                 }
                 format => {
-                    tracing::error!("Unsupported sample format: {:?}", format);
+                    let _ = ready_tx.send(Err(format!("unsupported sample format {format:?}")));
                     return;
                 }
             };
@@ -262,15 +275,16 @@ impl AudioCapture for CpalCapture {
             let stream = match stream_result {
                 Ok(s) => s,
                 Err(e) => {
-                    tracing::error!("Failed to build audio stream: {}", e);
+                    let _ = ready_tx.send(Err(format!("could not open the input stream: {e}")));
                     return;
                 }
             };
 
             if let Err(e) = stream.play() {
-                tracing::error!("Failed to start audio stream: {}", e);
+                let _ = ready_tx.send(Err(format!("could not start the input stream: {e}")));
                 return;
             }
+            let _ = ready_tx.send(Ok(()));
 
             tracing::debug!("Audio capture thread started");
 
@@ -278,7 +292,13 @@ impl AudioCapture for CpalCapture {
             loop {
                 match cmd_rx.recv() {
                     Ok(CaptureCommand::Stop(response_tx)) => {
-                        // Stop the stream (drop it)
+                        // Pause before dropping. On macOS, cpal 0.15 keeps a
+                        // clone of a non-default device's stream inside its
+                        // own disconnect listener, so dropping it alone never
+                        // stops the AudioUnit: the callback keeps appending to
+                        // `samples` after every recording and the daemon grows
+                        // without bound.
+                        let _ = stream.pause();
                         drop(stream);
 
                         // A stream error is terminal: cpal stops delivering
@@ -309,10 +329,13 @@ impl AudioCapture for CpalCapture {
                             }
                         }
 
-                        // Get collected samples
+                        // Hand over the collected samples. Taken, not cloned:
+                        // the capture is ending, a 30-minute recording is over
+                        // 100 MB, and on macOS a leaked stream closure can
+                        // still hold this buffer, so leave it empty.
                         let collected = {
-                            let guard = samples_clone.lock().unwrap();
-                            guard.clone()
+                            let mut guard = samples_clone.lock().unwrap();
+                            std::mem::take(&mut *guard)
                         };
 
                         // Send samples back
@@ -328,8 +351,10 @@ impl AudioCapture for CpalCapture {
                         let _ = response_tx.send(samples);
                     }
                     Err(_) => {
-                        // Channel closed, exit thread
+                        // Channel closed, exit thread. Pause for the same
+                        // reason as Stop: drop alone may not stop the unit.
                         tracing::debug!("Command channel closed");
+                        let _ = stream.pause();
                         break;
                     }
                 }
@@ -337,6 +362,26 @@ impl AudioCapture for CpalCapture {
 
             tracing::debug!("Audio capture thread stopped");
         });
+
+        match tokio::time::timeout(STREAM_READY_TIMEOUT, ready_rx).await {
+            Ok(Ok(Err(message))) => {
+                let _ = thread_handle.join();
+                return Err(AudioError::StreamError(message));
+            }
+            Ok(Err(_)) => {
+                let _ = thread_handle.join();
+                return Err(AudioError::StreamError(
+                    "the capture thread exited before the stream started".to_string(),
+                ));
+            }
+            // A slow backend keeps the old behaviour: carry on and let the
+            // stream deliver samples when it comes up.
+            Err(_) => tracing::warn!(
+                "Audio stream not confirmed after {:?}; continuing",
+                STREAM_READY_TIMEOUT
+            ),
+            Ok(Ok(Ok(()))) => {}
+        }
 
         self.cmd_tx = Some(cmd_tx);
         self.thread_handle = Some(thread_handle);
@@ -350,13 +395,26 @@ impl AudioCapture for CpalCapture {
             let (response_tx, response_rx) = oneshot::channel();
 
             if cmd_tx.send(CaptureCommand::Stop(response_tx)).is_ok() {
-                // Wait for response (with timeout)
-                match tokio::time::timeout(std::time::Duration::from_secs(2), response_rx).await {
+                // Wait for response (with generous timeout so load-induced
+                // audio-thread teardown delays do not discard recordings, #914)
+                const STOP_TIMEOUT_SECS: u32 = 10;
+                match tokio::time::timeout(
+                    std::time::Duration::from_secs(u64::from(STOP_TIMEOUT_SECS)),
+                    response_rx,
+                )
+                .await
+                {
                     Ok(Ok(samples)) => samples,
                     Ok(Err(_)) => {
                         return Err(AudioError::StreamError("Channel closed".to_string()))
                     }
-                    Err(_) => return Err(AudioError::Timeout(2)),
+                    Err(_) => {
+                        tracing::warn!(
+                            "Timed out after {}s waiting for audio capture thread to stop",
+                            STOP_TIMEOUT_SECS
+                        );
+                        return Err(AudioError::Timeout(STOP_TIMEOUT_SECS));
+                    }
                 }
             } else {
                 Vec::new()
@@ -511,5 +569,29 @@ mod tests {
     fn test_resample_empty() {
         let samples: Vec<f32> = vec![];
         assert!(resample_buffer(&samples, 48000, 16000).is_empty());
+    }
+
+    #[test]
+    fn select_device_index_prefers_exact_then_ci_then_substring() {
+        let names = vec![
+            Some("plughw:CARD=DuoCast,DEV=0".to_string()),
+            Some("hw:CARD=DuoCast,DEV=0".to_string()),
+            None,
+            Some("default".to_string()),
+        ];
+
+        assert_eq!(
+            super::select_device_index(&names, "hw:CARD=DuoCast,DEV=0"),
+            Some((1, "exact"))
+        );
+        assert_eq!(
+            super::select_device_index(&names, "HW:CARD=duocast,dev=0"),
+            Some((1, "case-insensitive"))
+        );
+        assert_eq!(
+            super::select_device_index(&names, "duocast"),
+            Some((0, "substring"))
+        );
+        assert_eq!(super::select_device_index(&names, "nonexistent"), None);
     }
 }

@@ -1,10 +1,27 @@
-# VoxType: an Omarchy shell panel
+# Voxtype: an Omarchy shell panel
 
 A graphical settings panel for [voxtype](https://voxtype.io), running as a
 panel plugin inside `omarchy-shell`. It renders whatever `voxtype config schema
 --json` reports and writes changes back through `voxtype config set`, so the
 panel, the CLI, and `voxtype configure` all agree about defaults and validation
 without keeping a second copy of the schema.
+
+Omarchy lists it as **Voxtype**: the same plugin holds settings, live meetings,
+and dictation history in normal application windows.
+
+### Why the ID is still `io.voxtype.settings`
+
+The plugin's ID predates the meeting view, so it says "settings" while the
+panel does more. It stays `io.voxtype.settings` on purpose: the ID is the
+directory name the packages install to
+(`/usr/share/voxtype/omarchy-plugin/io.voxtype.settings`), the link
+`voxtype setup omarchy` and the daemon create in `~/.config/omarchy/plugins`,
+the IPC target the tray and scripts call, and what omarchy-pkgs packages.
+Renaming it would leave every installed link pointing at a directory that no
+longer exists, and break keybindings and scripts that summon it. Only the
+display name changed. A rename, if it happens, belongs in 2.0 with a migration:
+`voxtype setup omarchy` would link the new ID, remove the old link, and keep an
+IPC alias for the old target for a release.
 
 ## Requirements
 
@@ -42,10 +59,12 @@ omarchy plugin add https://github.com/peteonrails/omarchy-voxtype-settings.git -
 ```
 
 Or by hand, from a checkout of this directory (the one holding
-`manifest.json`):
+`manifest.json`). `-L` matters: `components/meetings` is a link to the meeting
+view in `../quickshell/voxtype-meetings`, shared with the standalone
+Quickshell shell, and has to be copied as files:
 
 ```bash
-cp -r . ~/.config/omarchy/plugins/io.voxtype.settings
+cp -rL . ~/.config/omarchy/plugins/io.voxtype.settings
 omarchy-shell shell rescanPlugins
 omarchy plugin enable io.voxtype.settings
 ```
@@ -85,6 +104,10 @@ keybind or a script because it takes no JSON:
 | `omarchy-shell io.voxtype.settings close` | close it |
 | `omarchy-shell io.voxtype.settings toggle` | open or close |
 | `omarchy-shell io.voxtype.settings section Hotkey` | open on a section, or jump to it if already open (re-reading everything, as opening does) |
+| `omarchy-shell io.voxtype.settings setup cloud` | open on the Engine section's cloud setup (or `setup local`), or jump to it if already open, past the first-run page |
+| `omarchy-shell io.voxtype.settings meetings` | open the live meeting view (no-op if already open) |
+| `omarchy-shell io.voxtype.settings history` | open dictation history with the default configuration |
+| `omarchy-shell io.voxtype.settings historyConfig /absolute/path/config.toml` | open history with an explicit configuration |
 | `omarchy-shell io.voxtype.settings restart` | restart the voxtype daemon without opening anything |
 | `omarchy-shell io.voxtype.settings download <model>` | start the same download the model row's button starts |
 | `omarchy-shell io.voxtype.settings cancelDownload` | stop the download in progress |
@@ -102,6 +125,248 @@ sets `keepLoaded: true` — the panel is instantiated with the shell so its IPC
 target exists from the start. Adding or removing that flag needs a full
 `omarchy-restart-shell`; `rescanPlugins` alone will not re-instantiate it.
 
+## Local and cloud dictation
+
+With a voxtype that has the `[dictation]` table (1.4.0 and later), the
+Engine section starts with the Local/Cloud flipper. Voxtype keeps two setups
+side by side: a local one (an engine and model on this computer) and a cloud
+one (a provider and its API key). The flipper writes `dictation.source` and
+decides which setup plain dictation uses. It takes effect on the next
+dictation, with no restart.
+
+While the daemon runs, the panel says which setup plain dictation is using
+right now: "Dictating: Cloud (ElevenLabs)" or "Dictating: Local (Whisper
+small)", next to the flipper and first on the status line under the title. It
+comes from the `dictation` object of `voxtype status --format json
+--extended`, which is the running daemon's own report (`live: true`), so an
+environment variable that pins the setup shows too. When Cloud is picked but
+dictation runs locally (`fell_back`), the line says Local. With the daemon
+stopped (`live: false`), or a voxtype whose status has no `dictation`, the
+line is hidden rather than guessed. It never describes a profile's recording.
+When the daemon reports that dictation cannot run (`ready: false`), the line
+says why in the tray's words, in red: "Not ready (ElevenLabs Cloud: no API
+key)", or "Not ready (model not downloaded)" for Local.
+
+Under the flipper, one tile per setup says what it holds, and clicking a tile
+picks which setup the section edits. Editing a setup never switches to it:
+
+- **Local setup** is the engine picker and model catalog the section always
+  had, limited to local engines. Use on a model sets the local setup's
+  model. While Cloud is in use, the panel puts the source back on Cloud after
+  `config select-model`, which would otherwise move dictation to Local.
+- **Cloud setup** lists every cloud provider this voxtype reports: each
+  `voxtype info engines --json` entry whose location is cloud (a build
+  without an engine does not list it), then the Whisper remote presets when
+  the schema has `whisper.remote_provider`, then any other OpenAI-compatible
+  server. Each row shows the provider's name, its model, whether it streams
+  (text appears while you speak) or works in batch (text arrives when you
+  stop), and where its API key comes from. With #1178's `remote_presets`
+  in the schema, each preset row takes its name, model, key status and key
+  file from it. Model and streaming come from
+  `info engines` when it reports them, else from the engine's own `model`,
+  `streaming` or `mode` setting, and are left out otherwise.
+- One click (or Enter on a focused row) makes a provider the cloud setup:
+  `config set dictation.cloud_engine <engine>`, plus `whisper.remote_provider`
+  for a preset. It never flips dictation to Cloud. The current provider's own
+  settings open under its row; any other provider's open with its Settings
+  button. Each provider keeps its own config table, so switching away and back
+  loses nothing.
+- A provider without a usable key shows **Add key**, which says where the key
+  goes (`~/.config/voxtype/keys/<id>`, mode 0600, or the
+  `VOXTYPE_<ID>_API_KEY` variable). With a voxtype whose `cli_features` has
+  `keys-set`, and a provider `voxtype keys status --json` lists, it is a
+  masked paste field: Save sends the key to `voxtype keys set <id>` on stdin
+  (never in argv), the field lets go of it at once, and the row turns ready.
+  When an environment variable still wins over the saved file, the CLI's
+  warning shows under the field. Otherwise it offers a command to save the
+  key from a terminal, with a Copy button. The panel never reads a key.
+- A switcher beside the flipper picks the cloud provider without opening the
+  cloud setup.
+
+Choosing Cloud on the flipper with no cloud provider set up writes nothing.
+It opens the cloud setup, and the provider picked next is also made the
+source.
+
+A voxtype without `[dictation]` shows the Engine section as before, and a
+config without the table works as it always did: the first write to any
+`dictation.*` key fills both setups from the legacy `engine` key.
+
+### Profiles
+
+The Profiles section lists `[profiles.<name>]`. Each profile chooses the
+engine its recordings use (follow the flipper, Local, Cloud, or one engine)
+and can override the model, language and streaming. A profile is started by
+`voxtype record start --profile <name>`, so each card shows the Hyprland
+bindings that already run it, and a push-to-talk binding to copy. The panel
+searches the `.lua` and `.conf` files in `~/.config/hypr` for `--profile`
+(backup copies such as `bindings.lua.bak.*` are skipped). Omarchy configures
+Hyprland in Lua, so when `bindings.lua` or `hyprland.lua` is there the example
+is an `o.bind` pair for `bindings.lua`:
+
+```lua
+o.bind("SUPER + CTRL + V", "Voxtype code (start)", "voxtype record start --profile code")
+o.bind("SUPER + CTRL + V", "Voxtype code (stop)", "voxtype record stop", { release = true })
+```
+
+Otherwise it is the `hyprland.conf` form:
+
+```hyprlang
+bind = SUPER CTRL, V, exec, voxtype record start --profile code
+bindr = SUPER CTRL, V, exec, voxtype record stop
+```
+
+The panel never edits the Hyprland config. A new profile starts on the setup
+that plain dictation is not using, since that is what a second shortcut is
+usually for.
+
+### First run
+
+When `voxtype setup first-run --json` reports `needs_choice` (no usable local
+model and no cloud setup), the panel opens on a choice instead of the
+settings:
+
+- **Download a model** runs `voxtype setup first-run --download`, which
+  downloads the model recommended for this computer with progress and makes
+  it the local setup.
+- **Use the cloud** opens the Engine section's cloud setup.
+- **Choose later** shows the settings. The page comes back on the next
+  summon until dictation is set up.
+
+To open the Engine section on one setup, past the first-run page:
+
+```bash
+omarchy-shell io.voxtype.settings setup cloud      # or: setup local
+omarchy-shell shell summon io.voxtype.settings '{"setup":"cloud"}'
+```
+
+Both open the panel if it is closed and jump to the setup if it is open.
+`shell toggle` with the same payload opens it too, but closes a panel that is
+already up.
+
+## Dictation history
+
+Use `voxtype history view` to open history through the available graphical
+frontend, or `voxtype history view --tui` for the terminal view. On Omarchy,
+the graphical command uses this plugin's history window. For an alternate
+configuration, use `voxtype --config /path/config.toml history view`; the CLI
+resolves relative paths in the caller's directory before forwarding them.
+
+History windows retain their own configuration clients. Reopening one does not
+change another window's collection controls. Enable, disable, pause, and resume
+write through the canonical history CLI. Closing a window does not turn off
+collection. Existing saved dictations remain readable while collection is off.
+See the user manual's history section for storage, retention, and privacy rules.
+
+## Meetings
+
+The meeting view's QML lives in `quickshell/voxtype-meetings/`, shared with
+voxtype's standalone Quickshell shell; `components/meetings` here is a link to
+it, `scripts/stage-omarchy-plugin.sh` copies it into packages, and
+`components/OmarchyMeetingsHost.qml` adapts it to this plugin (the shell's
+theme, `shell.summon`, and "Change in Settings" opening the Meeting section).
+The view uses only QtQuick and Quickshell, never `qs.Commons` or `qs.Ui`, so it
+runs under both hosts.
+
+Tabs: **Transcript**, **Notes** (an autosaving pad over `voxtype meeting notes
+--set-file`, re-read with `notes --json` on `notes_updated`), **Ask** (the
+meeting's saved asks from `show --json`, then new questions streamed from
+`voxtype meeting ask --json`, with quick chips; the answer's `citations` become
+links that jump into the transcript) and, once the meeting stops, **Summary**
+(the MeetingSummary from `show --json`, `summary_ready` or `voxtype meeting
+summarize --format json [--regenerate]`, rendered with chapter links; a
+Summarizing state from the `summarizing` event that names the meeting). Each
+tab keeps its scroll position. Ask and Summary carry an agent chip
+(`backend_name` from `voxtype meeting assistant status --json`) with a menu of
+the agents found, their notes (codex's bwrap jail), Local model only, and
+Change in Settings. `blocked: "consent_required"` opens the consent dialog
+(one button per usable agent when `choice_required`). Transcript lines get
+"Add note" on hover (`voxtype meeting annotate`, note and/or `--highlight`),
+and annotated or highlighted lines a margin marker; Edit (inline, `voxtype
+meeting edit`) and Delete (with a five-second Undo before `voxtype meeting
+delete-line` runs; a deletion arrives as `segment_deleted` or as
+`segment_updated` with `"deleted": true`, and both are handled) sit beside it.
+The header's More menu exports through `voxtype meeting export` into
+`$XDG_DOCUMENTS_DIR/Voxtype` (default `~/Documents/Voxtype`) and opens folders
+with `xdg-open`. A question asked while the
+view is closed (`voxtype meeting view --ask last-5m --no-open`) runs with
+`--notify`; with `[meeting.assistant] open_command = "voxtype meeting view"`,
+the notification's Open writes `$XDG_RUNTIME_DIR/voxtype/meeting-view.request`
+(meeting and answer from `VOXTYPE_MEETING_ID`/`VOXTYPE_ASK_ID`), which every
+host reads, and the view opens on that answer.
+
+The view follows a meeting live: title, elapsed time, state
+(recording, paused, finalizing), Pause/Resume and Stop, a chip per speaker
+(click to rename, which runs `voxtype meeting label <meeting id> <key> <name>`;
+two chips renamed alike merge), and the transcript in start-time order with a
+timestamp per line. It scrolls with new lines unless you have scrolled up. With
+no meeting it offers Start meeting with an optional title.
+
+Clicking the speaker on a line opens a small chooser (a plain item, not a
+Popup) to move just that line: the meeting's speakers as chips, a "New
+speaker…" field, and Restore original for a line already moved. A pick runs
+`voxtype meeting reassign <meeting id> <segment id> <speaker> --json` (or
+`--reset`); the line moves at once, takes the segment the CLI prints, and goes
+back with the CLI's stderr in the error banner if it is refused.
+`segment_updated` events (tagged `event`, or `type` as its contract was first
+written) apply live, so a change made elsewhere shows up too. A line is marked
+"moved from …" when the segment carries `original_speaker_id` or
+`reassigned: true`, or it was moved from this view.
+
+A meeting that ends is kept on screen as **Ended** (title, length, end time)
+with renames and reassignment still working, until a new meeting starts, Back
+returns to the list, or the view is closed. A daemon that goes away
+mid-meeting leaves it Ended the same way.
+
+With no meeting on screen the view lists past meetings from `voxtype meeting
+list --json` (50, then more on request), newest first. That list carries
+metadata only, so each row reads its own folder (`storage_path`) for the
+speaker count (transcript.json) and the Summary badge (metadata.json's
+`summary`, or summary.md), and only for rows actually built. Opening one runs
+`voxtype meeting show <id> --json` and shows it as Ended; edits go to the
+stored meeting.
+
+```bash
+omarchy-shell io.voxtype.settings meetings
+omarchy-shell shell toggle io.voxtype.settings '{"view":"meetings"}'
+```
+
+It is not the modal Settings overlay: it is a card on the right edge, on the Top
+layer, without a scrim, reserving no space, and it takes the keyboard only when
+clicked, so the call keeps focus. Escape (once it has focus) or its close button
+dismisses it. Both views are one plugin, so the shell's open/close bookkeeping
+covers whichever is up, and a `shell toggle` of either closes the other.
+
+**Opening on meeting start.** The plugin is `keepLoaded`, so
+`components/meetings/MeetingFeed.qml` stays connected to
+`$XDG_RUNTIME_DIR/voxtype/meeting.sock` whether or not the view is open. The
+daemon announces every start there, whatever started it (`voxtype meeting
+start`, the detection prompt's Record button, the tray), so nothing has to be
+wired into those paths. On a start the plugin reads `voxtype config get
+meeting.show_view_on_start` (default `true`; a CLI without the key counts as
+`true`) and, if it is on and the plugin is not already open, summons itself with
+`{"view":"meetings"}`. A meeting already running when the shell starts is not a
+start and opens nothing. An open Settings panel is never replaced.
+
+While the daemon is away the feed retries with backoff (1, 2, 4, then every 8
+seconds; each failed attempt logs one socket warning in the shell's log), and
+opening the view retries at once. A drop or a daemon restart re-reads the
+`hello` snapshot, so the transcript is rebuilt rather than duplicated.
+
+Not there yet, because `meeting.sock` does not carry them: per-track level
+meters and a countdown to the next chunk. The view says "Listening…" and how
+long ago the last lines arrived instead. The title is not editable: no CLI
+renames a running meeting.
+
+**Seeing it after an install.** The shell does not reload a `keepLoaded`
+plugin's QML when its files change, and a plugin rescan keeps the old instance.
+After installing a build that adds or changes this view, restart the shell once
+(`omarchy-restart-shell`) in an unlocked session. A packaged upgrade whose
+manifest version changed loads the new versioned path on its own, but a test
+build that kept the old version, or a git copy, keeps serving the old QML until
+the shell restarts. The dictation daemon does not need a restart for a
+panel-only change, and a meeting in progress is not affected: the restarted
+plugin reconnects and reads the transcript so far from the `hello` snapshot.
+
 ## Text Cleanup
 
 Open it with `omarchy-shell io.voxtype.settings section 'Text Cleanup'`.
@@ -117,8 +382,11 @@ switches: spoken punctuation, filler removal, restart collapse, sentence-break
 repair, and number formatting. It preserves each stage's schema value; opening
 the section does not enable anything. **LARD disfluency cleanup** is a separate
 opt-in switch over `text.lard_disfluency`, with its own local-model path and
-CC BY-SA 4.0 license link. It requires explicit English and separate model setup
-(`voxtype setup lard --source /path/to/model.vxdf`). Missing or invalid models
+CC BY-SA 4.0 license link. It requires English dictation (an English engine language, an
+English-only model, or `text.language` set to `en`) and the model, which
+`voxtype setup lard` downloads and verifies (or installs from a file with
+`--source /path/to/model.vxdf`). The panel does not download it: with the switch
+on and no model, the row carries a notice saying so. Missing or invalid models
 leave deterministic cleanup available. A click on the license opens the browser;
 there are no automatic network requests or downloads. Older schemas only show
 the keys they actually support. Learned punctuation/casing restoration and
@@ -200,9 +468,14 @@ Inside the panel:
   next to it removes the override (`voxtype config unset`).
 - Settings for engines that are not compiled into your binary render dimmed, and
   the engine picker marks those engines "not in this build".
-- Keys the schema flags `onnx_model_only` (today Parakeet's **Decoder type**) are
+- Keys the schema flags `onnx_model_only` (today Parakeet's **Model type**) are
   hidden while the engine's model is a `.gguf` file, which carries its own
   architecture. A voxtype that predates the flag shows the key as before.
+- A key the schema gives a `notice` shows it under the row. Today that is
+  **LARD disfluency cleanup** while the switch is on with nothing to run: no
+  model installed, or dictation that is not known to be English. The notice says
+  what is wrong and how to fix it, and goes away once it is fixed. A voxtype
+  that predates the field shows no notice.
 - Enums the schema marks `open` (an evdev key name, a language list, a sound
   theme that may be a path) carry a **Custom value…** row that turns the picker
   into a text field. Escape backs out of it without writing.
@@ -251,9 +524,31 @@ Inside the panel:
   --json`; a voxtype without that command shows no banner. The tray's "Model
   update available..." item opens the panel here.
 - Voxtype reads its config at startup, so a banner appears after the first
-  successful write and stays until a restart succeeds.
+  successful write and stays until a restart succeeds. A restart made outside
+  the panel (`systemctl --user restart voxtype`, `voxtype setup model`) counts:
+  the panel notes the daemon's main pid when the banner goes up and clears the
+  banner once the unit reports a different one, on the next status poll or the
+  next summon.
+- When the OSD is set to GTK4 or native and the Quickshell OSD is available,
+  a banner at the top of the OSD section (and of the Engine section, where model
+  updates are offered) offers to **Switch**. Switch runs `voxtype setup osd
+  --use-auto` and then the panel's own restart, with its usual validation and
+  error banner. **Not now** runs `voxtype setup osd --dismiss-offer`; if that
+  cannot be recorded the banner stays hidden until the shell restarts. Whether
+  to offer is the CLI's answer (`offer` in `voxtype setup osd --status
+  --json`); a voxtype without `--status` shows no banner.
+- The OSD **Style** row says which frontend its styles belong to (the Quickshell
+  OSD) and which OSD is in use. Picking a style on another frontend is never a
+  silent no-op: with Quickshell available the panel also sets `osd.frontend` to
+  `auto` and says so under the row; without it nothing is written, the picker
+  goes back to the configured style, and the row says styles need the Quickshell
+  OSD. A voxtype without `setup osd --status` writes the style as before.
+- A number setting with no value in the config (Parakeet's **Threads**, for
+  one) shows an empty field marked "default" rather than the spin box's
+  minimum; the row's help states what the default is. Nothing is written until
+  you enter a number, and **Reset to default** returns it to that state.
 - If a voxtype command cannot be started at all (voxtype is not installed, or a
-  `dev.json` names a binary that is gone), the panel says so: "Voxtype Settings
+  `dev.json` names a binary that is gone), the panel says so: "The Voxtype panel
   could not run `<binary>`", plus the `dev.json` path when that is where the
   binary came from. It also drops everything it was showing from earlier
   answers (version, configured model, model list, daemon state, upgrade offers)
@@ -286,12 +581,14 @@ Inside the panel:
 |---|---|
 | Read every setting | `voxtype config schema --json` |
 | Write a setting | `voxtype config set <key> <value>` |
+| Set a secret from the schema's `secrets` list (the calendar's iCal link) | its `set_command` (`voxtype meeting calendar set-ics - --json`), with the value on stdin, never in argv |
+| Clear a secret, and read its status | its `clear_command` and `status_command` (`voxtype meeting calendar clear --json`, `status --json`) |
 | Clear an override | `voxtype config unset <key>` |
 | Model list per engine | `voxtype info models --json` |
 | Which engines this build has | `voxtype info engines --json` |
 | Input device list | `voxtype info devices --json` |
 | OSD style list | `voxtype info styles --json` |
-| Daemon liveness | `voxtype status --format json` |
+| Daemon liveness, and which setup it dictates with | `voxtype status --format json --extended` (without `--extended` on a CLI that rejects it) |
 | Unit state and main pid | `systemctl --user show voxtype -p ActiveState -p MainPID --value` |
 | Whether the GPU is actually in use | `voxtype info accel --json` |
 | GPU memory (NVIDIA) | `nvidia-smi --query-compute-apps=pid,used_memory --format=csv,noheader` |
@@ -306,6 +603,17 @@ Inside the panel:
 | Is this the packaged copy of the panel | `voxtype setup omarchy --status --json` |
 | Switch to the packaged copy | `voxtype setup omarchy --replace --yes --restart-shell` (floating terminal) |
 | Not now on that banner | `voxtype setup omarchy --dismiss-copy` |
+| OSD frontend, and whether to offer Quickshell | `voxtype setup osd --status --json` |
+| Switch on the OSD offer | `voxtype setup osd --use-auto`, then the restart above |
+| Not now on the OSD offer | `voxtype setup osd --dismiss-offer` |
+| The flipper, and each setup's engine | `voxtype config set dictation.source <local\|cloud>`, `dictation.local_engine`, `dictation.cloud_engine` |
+| Whether to open on the first-run choice | `voxtype setup first-run --json` |
+| Download the recommended model | `voxtype setup first-run --download --progress-format json` (in panel) |
+| Edit a profile | `voxtype config set profiles.<name>.<engine\|model\|language\|streaming> <value>`, `config unset` to clear one |
+| Delete or rename a profile | `voxtype config unset profiles.<name>`, `voxtype config rename-profile <old> <new>` |
+| Find a profile's Hyprland bindings | `grep -rsHnE --include=*.lua --include=*.conf -- '--profile[ =]' ~/.config/hypr`, and `ls -1A ~/.config/hypr` to tell a Lua setup |
+| Save a pasted API key | `voxtype keys set <id>`, the key on stdin; `voxtype keys status --json` for which providers take one |
+| Copy a command or binding (on a click only) | `wl-copy`, with the text on stdin |
 
 ## Development
 
@@ -322,12 +630,55 @@ but no compositor, daemon, config or network. It refuses to run with
 `WAYLAND_DISPLAY` or `DISPLAY` set; run it in a desktop-isolated sandbox. The
 `link*` scenarios cover the "Switch to the packaged copy" banner.
 
+### OSD offer, style picker, restart banner and unset number tests
+
+```bash
+python3 omarchy-plugin/tests/test-osd-panel.py [--evidence DIR] [--scenario NAME]
+```
+
+Same harness and isolation rules. The fake CLI answers `setup osd --status
+--json`, `--use-auto` and `--dismiss-offer`, and `tests/fake-systemctl.py` is
+put first on `PATH` as `systemctl`, so the unit's main pid and the panel's own
+restart are under the test's control. Covers the offer (shown, hidden without
+Quickshell, hidden once dismissed, hidden for an older CLI, Switch, a failed
+Switch, Not now, a failed Not now), the Style row with and without Quickshell,
+the restart banner clearing when the pid changes (on the poll and on reopen,
+and not before), and an unset Threads row.
+
+### Local/cloud, profiles and first-run tests
+
+```bash
+python3 omarchy-plugin/tests/test-local-cloud.py [--evidence DIR] [--scenario NAME]
+```
+
+Same harness and isolation rules, against `tests/fake-voxtype-dictation.py`,
+which follows the `[dictation]` resolution and write rules (slot filling,
+the legacy `engine` mirror, `select-model` moving the source). A fake
+`wl-copy` records what Copy sends, and a private `XDG_CONFIG_HOME` holds a
+Hyprland config, in Lua for `profileslua` and in `hyprland.conf` syntax for
+`profiles`. Covers the flipper both ways with no restart, the local
+setup keeping Cloud in use, the cloud providers and presets, a config with no
+`[dictation]` table, a voxtype without it, profile create, edit, rename and
+delete, and the first-run page's download, cloud, failure and later paths.
+
+### History error test
+
+```bash
+python3 omarchy-plugin/tests/test-history-error-clear.py
+```
+
+Runs the real History window offscreen against a scripted client whose
+first requests fail like a voxtype without `history`. Checks that the red
+error line clears once the CLI answers, that an action's own error survives a
+background read, and that the next open starts clean.
+
 ### CLI failure and section refresh tests
 
 ```bash
 python3 omarchy-plugin/tests/test-cli-missing.py [--evidence DIR]
 python3 omarchy-plugin/tests/test-section-refresh.py [--evidence DIR]
 python3 omarchy-plugin/tests/test-onnx-model-only.py [--evidence DIR]
+python3 omarchy-plugin/tests/test-lard-notice.py [--evidence DIR]
 ```
 
 Same harness (`tests/panel_harness.py`) and the same isolation rules as the
@@ -336,9 +687,66 @@ does not exist, removes the binary between two summons, empties `PATH`, and
 makes the `info` readers fail; it checks the error names the binary and that
 nothing stale stays on screen. `test-section-refresh.py` changes the fake CLI's
 answers behind an open panel and checks that `section` re-reads all of them.
-`test-onnx-model-only.py` checks Decoder type is hidden for a GGUF model, shown
+`test-onnx-model-only.py` checks Model type (Decoder type in older schemas) is hidden for a GGUF model, shown
 for an ONNX one, and shown by a schema without the flag.
+`test-lard-notice.py` checks the LARD row shows the schema's `notice` while the
+model is missing, shows nothing without one, and clears it when the model is
+installed behind an open panel.
 Terminal launches are logged by a stand-in, never opened.
+
+### Meeting view tests
+
+```bash
+python3 omarchy-plugin/tests/test-meeting-view.py [--evidence DIR] [--scenario NAME]
+```
+
+Same harness and isolation rules as the tests above, plus a private
+`XDG_RUNTIME_DIR`. `tests/fake-meeting-sock.py` binds `meeting.sock` there and
+speaks the daemon's NDJSON contract (a `hello` per connection, `segments`,
+`speaker_renamed`, `status`, `error`), driven through a control file;
+`tests/fake-voxtype-meeting.py` stands in for `voxtype meeting …` and
+`voxtype config get meeting.show_view_on_start`, and tells the fake socket what
+the daemon would do. The plugin's `shell` is a stand-in that records summons.
+Scenarios cover the hello backlog, insertion by start time, speaker renames,
+chip rename and merge, moving one line (to a speaker, to a new one, a refusal
+rolled back, Restore original, `segment_updated` from elsewhere), editing after
+the meeting ends, pause/resume/stop through finalizing, opening on a start
+(on, off, an older CLI, an open Settings panel), reconnecting after a drop, a
+socket that goes away and a daemon restart, the idle state and a refused start,
+no daemon at all, and auto-scroll. `follow` and `follow-live` cover the
+transcript following the audio (a click and a drag on the waveform, playback
+reaching a line that is off screen, a scroll by hand letting go, a recording
+meeting staying on its newest line) and the speaker colours on the waveform,
+the chips and the lines. `--evidence` also saves a screenshot of the view in
+each state.
+
+```bash
+python3 omarchy-plugin/tests/test-meeting-speakers.py [--evidence DIR]
+```
+
+The functions behind the speaker colours (`MeetingSpeakers.js`: a speaker's
+colour slot, which speaker a stretch of the waveform belongs to, and the
+palette made from a theme), loaded into a bare QML engine with PySide6. No
+window, no Quickshell and no Omarchy shell needed. `--evidence` saves
+`palette.png`, the colours on a dozen themes.
+
+### Calendar link test
+
+```bash
+python3 omarchy-plugin/tests/test-calendar-link.py [--evidence DIR] [--scenario NAME]
+REAL_VOXTYPE=target/debug/voxtype python3 omarchy-plugin/tests/test-calendar-link.py --scenario real
+```
+
+Same harness and isolation rules as the tests above. The schema's `secrets`
+entry for the calendar's iCal link, shown as a row on the Meeting section
+above the calendar keys: setting a link (a refused one stays in the field,
+a good one empties it and the status line takes over), a 404 from the
+server, a saved link whose last fetch failed, Clear, the keyboard cursor and
+search, and a schema without `secrets`, which shows no row. Every scenario checks that the
+link reached `set-ics -` on stdin and never appeared in argv or in the shell's
+log. `real` (run only when `REAL_VOXTYPE` is set) hands `config schema` and
+`meeting calendar` to that binary, which fetches a feed from a local HTTP
+server.
 
 ### Schema boundary regression test
 
@@ -371,8 +779,9 @@ it:
   outside its own bounds — a hover panel below a header, say — needs a `z` on the
   component itself where it is used, not just on the overflowing child.
 
-`components/VoxtypeCli.qml` owns every subprocess; the rest of the QML never
-spawns anything. Three rules there are load-bearing:
+`components/VoxtypeCli.qml` owns every subprocess of the Settings view, and
+`components/meetings/MeetingCli.qml` every one of the Meetings view; the rest
+of the QML never spawns anything. Three rules there are load-bearing:
 
 - Every subprocess is a `CliProcess`, started with `launch()`. Quickshell's
   `Process` emits neither `started` nor `exited` for a command that cannot
@@ -439,8 +848,14 @@ Layout of the QML:
 | `components/RestartBanner.qml` | "changes take effect after restart" |
 | `components/CliErrorBanner.qml` | an `info` reader that ran and failed |
 | `components/PluginCopyBanner.qml` | "switch to the packaged copy" |
+| `components/OsdOfferBanner.qml` | "switch to the Quickshell OSD" |
 | `components/VoxtypeCli.qml` | every subprocess |
 | `components/CliProcess.qml` | a `Process` that also reports a command that never started |
+| `components/meetings/Meetings.qml` | the Meetings view: feed, commands, window, opening on a start |
+| `components/meetings/MeetingFeed.qml` | the `meeting.sock` connection and the live meeting model |
+| `components/meetings/MeetingCli.qml` | `voxtype meeting …` and the `show_view_on_start` read |
+| `components/meetings/MeetingWindow.qml` | the non-modal layer-shell card the view lives in |
+| `components/meetings/MeetingView.qml` | header, speaker chips, transcript, idle state |
 
 ## Uninstall
 

@@ -6,18 +6,72 @@
 //! Uses inotify to detect device changes (hotplug, screenlock, suspend/resume)
 //! and automatically re-enumerates devices when needed.
 //!
-//! The user must be in the 'input' group to access /dev/input/* devices.
+//! Reading /dev/input/* needs the `input` group, a grant with a real security
+//! cost (any program can then read every keystroke), so this listener is the
+//! fallback to compositor keybindings, not the default recommendation.
 
 use super::{HotkeyEvent, HotkeyListener};
-use crate::config::HotkeyConfig;
+use crate::config::{ActivationMode, HotkeyConfig};
 use crate::error::HotkeyError;
 use evdev::{Device, EventType, KeyCode as Key};
 use inotify::{Inotify, WatchMask};
 use std::collections::{HashMap, HashSet};
+use std::os::fd::{FromRawFd, OwnedFd};
 use std::os::unix::io::{AsRawFd, RawFd};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::mpsc;
+
+/// How often the listener checks that its devices are still there (#445).
+const VALIDATION_INTERVAL: Duration = Duration::from_secs(30);
+
+/// Wakes the listener thread to stop it: an eventfd that `wait_for_input`
+/// polls along with the devices, so the thread can sleep until there is
+/// input instead of waking every 100 ms to check for a stop.
+struct StopSignal(OwnedFd);
+
+impl StopSignal {
+    fn new() -> std::io::Result<Self> {
+        // SAFETY: eventfd takes no pointers.
+        let fd = unsafe { libc::eventfd(0, libc::EFD_CLOEXEC | libc::EFD_NONBLOCK) };
+        if fd < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        // SAFETY: fd is a new descriptor that nothing else owns.
+        Ok(Self(unsafe { OwnedFd::from_raw_fd(fd) }))
+    }
+
+    fn raise(&self) {
+        let one: u64 = 1;
+        // SAFETY: writes the 8 bytes of a live u64 to an eventfd we own. It
+        // can only fail if the counter is full, which still reads as raised.
+        unsafe {
+            libc::write(
+                self.0.as_raw_fd(),
+                (&one as *const u64).cast(),
+                std::mem::size_of::<u64>(),
+            )
+        };
+    }
+
+    /// Whether `raise` was called. Never blocks, and leaves the signal raised.
+    fn is_raised(&self) -> bool {
+        let mut fd = libc::pollfd {
+            fd: self.0.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        // SAFETY: one valid pollfd and a zero timeout.
+        let rc = unsafe { libc::poll(&mut fd, 1, 0) };
+        rc > 0 && fd.revents & libc::POLLIN != 0
+    }
+
+    fn as_raw_fd(&self) -> RawFd {
+        self.0.as_raw_fd()
+    }
+}
 
 /// evdev-based hotkey listener
 pub struct EvdevListener {
@@ -27,14 +81,33 @@ pub struct EvdevListener {
     modifier_keys: HashSet<Key>,
     /// Optional cancel key
     cancel_key: Option<Key>,
+    paste_last: Option<KeyCombo>,
     /// Optional model modifier key (when held, use secondary model)
     model_modifier: Option<Key>,
     /// Secondary model to use when model_modifier is held
     secondary_model: Option<String>,
     /// Modifier keys that activate named profiles for post-processing
     profile_modifiers: HashMap<Key, String>,
+    /// Modifier keys that pick the Whisper language for one recording
+    language_modifiers: HashMap<Key, String>,
+    /// Minimum hold time before a release counts as dictation (push-to-talk
+    /// only); earlier releases send TooShort (discard) instead. Zero disables.
+    min_hold: Duration,
+    /// Double-tap latch (push_to_talk only), with its tap length and window
+    double_tap_latch: Option<(Duration, Duration)>,
+    /// Whether the daemon is recording, set through `set_recording`
+    recording: Arc<AtomicBool>,
+    /// Cancel when another key is pressed with the hotkey held
+    cancel_on_other_key: bool,
     /// Signal to stop the listener task
-    stop_signal: Option<oneshot::Sender<()>>,
+    stop_signal: Option<Arc<StopSignal>>,
+}
+
+impl Drop for EvdevListener {
+    /// Stops the listener thread, as dropping its stop channel used to.
+    fn drop(&mut self) {
+        let _ = self.stop();
+    }
 }
 
 impl EvdevListener {
@@ -55,6 +128,13 @@ impl EvdevListener {
             .map(|k| parse_key_name(k))
             .transpose()?;
 
+        let paste_last = config
+            .paste_last_key
+            .as_deref()
+            .filter(|k| !k.trim().is_empty())
+            .map(parse_key_combo)
+            .transpose()?;
+
         // Parse optional model modifier key
         let model_modifier = config
             .model_modifier
@@ -65,6 +145,12 @@ impl EvdevListener {
         // Parse profile modifier keys
         let profile_modifiers = config
             .profile_modifiers
+            .iter()
+            .map(|(k, v)| Ok((parse_key_name(k)?, v.clone())))
+            .collect::<Result<HashMap<Key, String>, HotkeyError>>()?;
+
+        let language_modifiers = config
+            .language_modifiers
             .iter()
             .map(|(k, v)| Ok((parse_key_name(k)?, v.clone())))
             .collect::<Result<HashMap<Key, String>, HotkeyError>>()?;
@@ -93,13 +179,44 @@ impl EvdevListener {
         std::fs::read_dir("/dev/input")
             .map_err(|e| HotkeyError::DeviceAccess(format!("/dev/input: {}", e)))?;
 
+        // min_hold only makes sense in push-to-talk mode: in toggle mode a
+        // short press IS the intended action (start recording).
+        let min_hold = if config.mode == ActivationMode::PushToTalk {
+            Duration::from_millis(config.min_hold_ms)
+        } else {
+            if config.min_hold_ms > 0 {
+                tracing::warn!("hotkey.min_hold_ms is ignored in toggle mode");
+            }
+            Duration::ZERO
+        };
+        if !min_hold.is_zero() {
+            tracing::info!(
+                "Hotkey releases before {:?} will cancel the recording (min_hold_ms = {})",
+                min_hold,
+                config.min_hold_ms
+            );
+        }
+
         Ok(Self {
             target_key,
             modifier_keys,
             cancel_key,
+            paste_last,
             model_modifier,
             secondary_model: None, // Set later via set_secondary_model
             profile_modifiers,
+            language_modifiers,
+            min_hold,
+            double_tap_latch: (config.double_tap_latch
+                && config.mode == ActivationMode::PushToTalk)
+                .then(|| {
+                    (
+                        Duration::from_millis(config.double_tap_max_tap_ms.into()),
+                        Duration::from_millis(config.double_tap_window_ms.into()),
+                    )
+                }),
+            recording: Arc::new(AtomicBool::new(false)),
+            cancel_on_other_key: config.cancel_on_other_key,
             stop_signal: None,
         })
     }
@@ -113,27 +230,67 @@ impl EvdevListener {
 impl HotkeyListener for EvdevListener {
     fn start(&mut self) -> Result<mpsc::Receiver<HotkeyEvent>, HotkeyError> {
         let (tx, rx) = mpsc::channel(32);
-        let (stop_tx, stop_rx) = oneshot::channel();
-        self.stop_signal = Some(stop_tx);
+        let stop = Arc::new(StopSignal::new().map_err(|e| {
+            HotkeyError::DeviceAccess(format!("Failed to create the stop eventfd: {}", e))
+        })?);
+        // A second start replaces the first listener, which stops.
+        if let Some(previous) = self.stop_signal.replace(Arc::clone(&stop)) {
+            previous.raise();
+        }
 
         let target_key = self.target_key;
         let modifier_keys = self.modifier_keys.clone();
         let cancel_key = self.cancel_key;
+        let paste_last = self.paste_last.clone();
         let model_modifier = self.model_modifier;
         let secondary_model = self.secondary_model.clone();
         let profile_modifiers = self.profile_modifiers.clone();
+        let language_modifiers = self.language_modifiers.clone();
+        let min_hold = self.min_hold;
+        let tap_latch = self
+            .double_tap_latch
+            .map(|(tap_max, window)| TapLatch::new(tap_max, window));
+        let recording = Arc::clone(&self.recording);
+        let cancel_on_other_key = self.cancel_on_other_key;
+
+        // Open the keyboards here rather than in the task, so a daemon with
+        // no usable keyboard (most often a missing 'input' group) gets the
+        // error back instead of a listener thread that quietly exits.
+        //
+        // Every key the loop reacts to, so a non-keyboard device carrying one
+        // of them (a mouse with the hotkey on a side button) gets opened too.
+        let mut watched_keys: HashSet<Key> = HashSet::new();
+        watched_keys.insert(target_key);
+        watched_keys.extend(modifier_keys.iter().copied());
+        watched_keys.extend(cancel_key);
+        if let Some(combo) = &paste_last {
+            watched_keys.insert(combo.key);
+            watched_keys.extend(combo.modifiers.iter().flatten().copied());
+            tracing::info!("Paste-last key: {:?}", combo);
+        }
+        watched_keys.extend(model_modifier);
+        watched_keys.extend(profile_modifiers.keys().copied());
+        watched_keys.extend(language_modifiers.keys().copied());
+        let manager = DeviceManager::new(watched_keys)?;
 
         // Spawn the listener task
         tokio::task::spawn_blocking(move || {
             if let Err(e) = evdev_listener_loop(
+                manager,
                 target_key,
                 modifier_keys,
                 cancel_key,
+                paste_last,
                 model_modifier,
                 secondary_model,
                 profile_modifiers,
+                language_modifiers,
+                min_hold,
+                tap_latch,
+                recording,
+                cancel_on_other_key,
                 tx,
-                stop_rx,
+                stop,
             ) {
                 tracing::error!("Hotkey listener error: {}", e);
             }
@@ -144,9 +301,13 @@ impl HotkeyListener for EvdevListener {
 
     fn stop(&mut self) -> Result<(), HotkeyError> {
         if let Some(stop) = self.stop_signal.take() {
-            let _ = stop.send(());
+            stop.raise();
         }
         Ok(())
+    }
+
+    fn set_recording(&self, recording: bool) {
+        self.recording.store(recording, Ordering::Relaxed);
     }
 }
 
@@ -167,6 +328,8 @@ struct DeviceManager {
     inotify_buffer: [u8; 1024],
     /// Last time we did a full validation
     last_validation: Instant,
+    /// First event device that could not be opened for lack of permission
+    denied_device: Option<PathBuf>,
 }
 
 impl DeviceManager {
@@ -176,10 +339,14 @@ impl DeviceManager {
             HotkeyError::DeviceAccess(format!("Failed to initialize inotify: {}", e))
         })?;
 
-        // Watch /dev/input for device creation and deletion
+        // Watch /dev/input for device creation, deletion, and permission
+        // updates (udev applies root:input 0660 via IN_ATTRIB, #842).
         inotify
             .watches()
-            .add("/dev/input", WatchMask::CREATE | WatchMask::DELETE)
+            .add(
+                "/dev/input",
+                WatchMask::CREATE | WatchMask::DELETE | WatchMask::ATTRIB,
+            )
             .map_err(|e| HotkeyError::DeviceAccess(format!("Failed to watch /dev/input: {}", e)))?;
 
         let mut manager = Self {
@@ -188,13 +355,19 @@ impl DeviceManager {
             inotify_buffer: [0u8; 1024],
             watched_keys,
             last_validation: Instant::now(),
+            denied_device: None,
         };
 
         // Initial device enumeration
         manager.enumerate_devices()?;
 
         if manager.devices.is_empty() {
-            return Err(HotkeyError::NoKeyboard);
+            let denied = manager
+                .denied_device
+                .as_ref()
+                .map(|p| p.to_string_lossy().into_owned());
+            let status = super::access::input_group_status();
+            return Err(super::access::no_keyboard_error(denied.as_deref(), status));
         }
 
         Ok(manager)
@@ -287,7 +460,11 @@ impl DeviceManager {
                 }
             }
             Err(e) => {
-                if e.kind() != std::io::ErrorKind::PermissionDenied {
+                if e.kind() == std::io::ErrorKind::PermissionDenied {
+                    if self.denied_device.is_none() {
+                        self.denied_device = Some(path.clone());
+                    }
+                } else {
                     tracing::trace!("Skipping {:?}: {}", path, e);
                 }
             }
@@ -331,6 +508,11 @@ impl DeviceManager {
                         tracing::debug!("Device removed: {:?}", path);
                         self.devices.remove(&path);
                         changed = true;
+                    } else if event.mask.contains(inotify::EventMask::ATTRIB)
+                        && !self.devices.contains_key(&path)
+                    {
+                        tracing::debug!("Device attributes changed (retrying open): {:?}", path);
+                        changed = true;
                     }
                 }
             }
@@ -339,12 +521,26 @@ impl DeviceManager {
         changed
     }
 
-    /// Handle device changes - wait for settle and re-enumerate
+    /// Handle device changes - wait for settle, then close and reopen ALL
+    /// keyboards (not just new ones).
+    ///
+    /// Re-enumeration alone (skip-already-open) leaves the SAME file
+    /// descriptors in place. When an input device appears or disappears in
+    /// rapid succession (uinput create/destroy, USB replug), the kernel-side
+    /// state of an existing fd can become stale: the fd is technically open
+    /// and poll() reports it readable, but fetch_events() silently stops
+    /// delivering key events.
     fn handle_device_changes(&mut self) {
         // Wait for devices to settle (USB enumeration can be slow)
         std::thread::sleep(Duration::from_millis(150));
 
-        // Re-enumerate to pick up new devices
+        let count = self.devices.len();
+        self.devices.clear();
+        tracing::debug!(
+            "Device change: closed {} keyboard(s), re-opening all",
+            count
+        );
+
         if let Err(e) = self.enumerate_devices() {
             tracing::warn!("Device enumeration failed: {}", e);
         }
@@ -424,6 +620,32 @@ impl DeviceManager {
         events
     }
 
+    /// Block until a device or the inotify watch has something to read, `stop`
+    /// is raised, or `timeout` passes. A hung-up fd also wakes it, so
+    /// `poll_events` can drop it.
+    fn wait_for_input(&self, stop: &StopSignal, timeout: Duration) {
+        let mut fds: Vec<libc::pollfd> = std::iter::once(self.inotify.as_raw_fd())
+            .chain(std::iter::once(stop.as_raw_fd()))
+            .chain(self.devices.values().map(|d| d.as_raw_fd()))
+            .map(|fd| libc::pollfd {
+                fd,
+                events: libc::POLLIN,
+                revents: 0,
+            })
+            .collect();
+        // Rounded up: a wait cut to 0 ms would spin until the deadline.
+        let timeout_ms = timeout.as_nanos().div_ceil(1_000_000).min(i32::MAX as u128) as i32;
+        // SAFETY: fds is a valid pollfd slice for the duration of the call,
+        // and every descriptor in it is owned by self.
+        let rc = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, timeout_ms) };
+        // EINTR just ends the wait early; the loop rechecks everything anyway.
+        // Any other error returns at once on every call, so sleep instead of
+        // letting the loop spin at full speed.
+        if rc < 0 && std::io::Error::last_os_error().kind() != std::io::ErrorKind::Interrupted {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
     /// Check if we have any devices
     fn has_devices(&self) -> bool {
         !self.devices.is_empty()
@@ -474,36 +696,212 @@ enum TargetKeyAction {
 /// `modifiers = ["RIGHTCTRL"]`, letting go of Ctrl before Alt would otherwise
 /// drop the Alt release and leave the recording running to
 /// `max_duration_secs`.
+///
+/// When a wireless keyboard (such as Logitech Bolt/Unifying receivers) wakes
+/// from RF sleep after an idle period, the initial key-down event (`value = 1`)
+/// can be lost during the RF link handshake while the user holds the push-to-talk key.
+/// Treating `value = 2` (repeat) as a press when `!is_pressed` ensures recording
+/// starts immediately without requiring a second press.
 fn target_key_action(value: i32, is_pressed: bool, modifiers_satisfied: bool) -> TargetKeyAction {
     match value {
-        1 if !is_pressed && modifiers_satisfied => TargetKeyAction::Press,
+        1 | 2 if !is_pressed && modifiers_satisfied => TargetKeyAction::Press,
         0 if is_pressed => TargetKeyAction::Release,
         _ => TargetKeyAction::Ignore,
     }
 }
 
+/// What the double-tap latch does with a hotkey press or release.
+#[derive(Debug, PartialEq, Eq)]
+enum TapAction {
+    /// Handle the event as usual.
+    Pass,
+    /// Drop the event; the recording keeps running.
+    Swallow,
+    /// Drop the event and stop the latched recording.
+    Stop,
+}
+
+/// Double-tap latch for push-to-talk (`hotkey.double_tap_latch`).
+///
+/// A short tap doesn't stop the recording straight away: it leaves it running
+/// for `window`. A second press within the window latches the recording on
+/// until the next press. No second press means it was a single tap, and the
+/// recording is cancelled.
+///
+/// A latched recording can also end without the hotkey: the cancel key,
+/// `voxtype record cancel` or `stop`, `max_duration_secs`. So the press after
+/// a latch stops the recording only if the daemon is still recording, and
+/// otherwise starts a new one like any press.
+#[derive(Debug)]
+struct TapLatch {
+    /// Longest press that still counts as a tap.
+    tap_max: Duration,
+    /// How long after a tap a second press latches.
+    window: Duration,
+    pressed_at: Option<Instant>,
+    tap_deadline: Option<Instant>,
+    latched: bool,
+    swallow_release: bool,
+}
+
+impl TapLatch {
+    fn new(tap_max: Duration, window: Duration) -> Self {
+        Self {
+            tap_max,
+            window,
+            pressed_at: None,
+            tap_deadline: None,
+            latched: false,
+            swallow_release: false,
+        }
+    }
+
+    fn press(&mut self, now: Instant, recording: bool) -> TapAction {
+        if self.tap_deadline.take().is_some() {
+            self.latched = true;
+            self.swallow_release = true;
+            return TapAction::Swallow;
+        }
+        if std::mem::take(&mut self.latched) && recording {
+            self.swallow_release = true;
+            return TapAction::Stop;
+        }
+        self.pressed_at = Some(now);
+        TapAction::Pass
+    }
+
+    /// Something other than the hotkey cancelled the recording. Forgets the
+    /// press in progress too, since its release may never get here.
+    fn cancel(&mut self) {
+        *self = Self::new(self.tap_max, self.window);
+    }
+
+    fn release(&mut self, now: Instant) -> TapAction {
+        if std::mem::take(&mut self.swallow_release) {
+            return TapAction::Swallow;
+        }
+        if self
+            .pressed_at
+            .take()
+            .is_some_and(|t| now.duration_since(t) < self.tap_max)
+        {
+            self.tap_deadline = Some(now + self.window);
+            return TapAction::Swallow;
+        }
+        TapAction::Pass
+    }
+
+    /// How long until a tap's window closes, while one is open.
+    fn time_left(&self, now: Instant) -> Option<Duration> {
+        self.tap_deadline.map(|d| d.saturating_duration_since(now))
+    }
+
+    /// True once, when a tap's window passes without a second press.
+    fn single_tap_expired(&mut self, now: Instant) -> bool {
+        if self.tap_deadline.is_some_and(|d| now >= d) {
+            self.tap_deadline = None;
+            return true;
+        }
+        false
+    }
+}
+
+/// How soon after the hotkey another key must go down to count as a
+/// shortcut. A chord like Right Ctrl+C lands well within it; a key pressed
+/// later, mid-dictation, leaves the recording alone.
+const SHORTCUT_WINDOW: Duration = Duration::from_millis(500);
+
+/// Whether pressing `key` while the hotkey is held turns the hotkey into
+/// part of a shortcut. Modifiers, mouse and other buttons (BTN_*), and the
+/// keys voxtype itself reads with the hotkey don't.
+fn is_shortcut_key(
+    key: Key,
+    target_key: Key,
+    model_modifier: Option<Key>,
+    profile_modifiers: &HashMap<Key, String>,
+    language_modifiers: &HashMap<Key, String>,
+) -> bool {
+    !(key == target_key
+        || (0x100..0x160).contains(&key.code())
+        || model_modifier == Some(key)
+        || profile_modifiers.contains_key(&key)
+        || language_modifiers.contains_key(&key)
+        || matches!(
+            key,
+            Key::KEY_LEFTCTRL
+                | Key::KEY_RIGHTCTRL
+                | Key::KEY_LEFTSHIFT
+                | Key::KEY_RIGHTSHIFT
+                | Key::KEY_LEFTALT
+                | Key::KEY_RIGHTALT
+                | Key::KEY_LEFTMETA
+                | Key::KEY_RIGHTMETA
+        ))
+}
+
+/// Decide what a hotkey release means given how long it was held.
+///
+/// Held for at least `min_hold` (or `min_hold` disabled): a normal release,
+/// transcribe. Shorter: the press was not dictation intent, so the daemon
+/// should discard the recording (if any) without aborting an in-flight
+/// transcription of a previous dictation (hence TooShort, not Cancel).
+/// Exactly `min_hold` counts as long enough: the doc promises cancellation
+/// only for releases *before* the duration.
+fn release_event_for(held_for: Duration, min_hold: Duration) -> HotkeyEvent {
+    if held_for < min_hold {
+        HotkeyEvent::TooShort
+    } else {
+        HotkeyEvent::Released
+    }
+}
+
+/// Event emitted when a single short tap's double-tap window expires without
+/// a second tap. When `min_hold` is enabled, emit `TooShort` so it never
+/// aborts an in-flight transcription of a previous dictation.
+fn single_tap_expired_event(min_hold: Duration) -> HotkeyEvent {
+    if min_hold.is_zero() {
+        HotkeyEvent::Cancel
+    } else {
+        HotkeyEvent::TooShort
+    }
+}
+
+/// Process a target-key release through `TapLatch` first, then `min_hold`.
+/// Returns `None` if `TapLatch` swallowed the release (first tap waiting for
+/// a possible second tap, or releasing the second/stop tap of a latch).
+fn handle_target_release(
+    tap_latch: Option<&mut TapLatch>,
+    now: Instant,
+    held_for: Duration,
+    min_hold: Duration,
+) -> Option<HotkeyEvent> {
+    if tap_latch.map(|l| l.release(now)) == Some(TapAction::Swallow) {
+        return None;
+    }
+    Some(release_event_for(held_for, min_hold))
+}
+
 /// Main listener loop running in a blocking task
 #[allow(clippy::too_many_arguments)]
 fn evdev_listener_loop(
+    mut manager: DeviceManager,
     target_key: Key,
     modifier_keys: HashSet<Key>,
     cancel_key: Option<Key>,
+    paste_last: Option<KeyCombo>,
     model_modifier: Option<Key>,
     secondary_model: Option<String>,
     profile_modifiers: HashMap<Key, String>,
+    language_modifiers: HashMap<Key, String>,
+    min_hold: Duration,
+    mut tap_latch: Option<TapLatch>,
+    recording: Arc<AtomicBool>,
+    cancel_on_other_key: bool,
     tx: mpsc::Sender<HotkeyEvent>,
-    mut stop_rx: oneshot::Receiver<()>,
+    stop: Arc<StopSignal>,
 ) -> Result<(), HotkeyError> {
-    // Every key this loop reacts to, so a non-keyboard device carrying one
-    // of them (a mouse with the hotkey on a side button) gets opened too.
-    let mut watched_keys: HashSet<Key> = HashSet::new();
-    watched_keys.insert(target_key);
-    watched_keys.extend(modifier_keys.iter().copied());
-    watched_keys.extend(cancel_key);
-    watched_keys.extend(model_modifier);
-    watched_keys.extend(profile_modifiers.keys().copied());
-
-    let mut manager = DeviceManager::new(watched_keys)?;
+    // Modifiers of the paste-last combination that are down right now.
+    let mut paste_last_held: HashSet<Key> = HashSet::new();
 
     // Track currently held modifier keys
     let mut active_modifiers: HashSet<Key> = HashSet::new();
@@ -517,6 +915,16 @@ fn evdev_listener_loop(
 
     // Track if we're currently "pressed" (to handle repeat events)
     let mut is_pressed = false;
+    let mut pressed_at = Instant::now();
+
+    // Language picked by a held language modifier; applied when the hotkey
+    // goes down, or straight away if it goes down during a recording.
+    let mut held_language: Option<String> = None;
+    let set_language = |lang: Option<String>| {
+        if let Ok(mut guard) = crate::transcribe::whisper::LANGUAGE_OVERRIDE.lock() {
+            *guard = lang;
+        }
+    };
 
     if let Some(cancel) = cancel_key {
         tracing::info!(
@@ -547,16 +955,14 @@ fn evdev_listener_loop(
 
     loop {
         // Check for stop signal (non-blocking)
-        match stop_rx.try_recv() {
-            Ok(_) | Err(oneshot::error::TryRecvError::Closed) => {
-                tracing::debug!("Hotkey listener stopping");
-                return Ok(());
-            }
-            Err(oneshot::error::TryRecvError::Empty) => {}
+        if stop.is_raised() {
+            tracing::debug!("Hotkey listener stopping");
+            return Ok(());
         }
 
         // Check inotify for device changes
         if manager.check_for_device_changes() {
+            held_language = None;
             if let Some(event) = reset_for_device_change(
                 &mut is_pressed,
                 &mut active_modifiers,
@@ -576,13 +982,14 @@ fn evdev_listener_loop(
         }
 
         // Periodic validation (every 30 seconds)
-        if manager.last_validation.elapsed() > Duration::from_secs(30) {
+        if manager.last_validation.elapsed() > VALIDATION_INTERVAL {
             if manager.validate_devices() {
                 // Devices were removed, clear state
                 active_modifiers.clear();
                 model_modifier_held = false;
                 held_profile_modifiers.clear();
                 last_pressed_profile = None;
+                held_language = None;
                 is_pressed = false;
                 tracing::debug!("Stale devices removed during validation");
             }
@@ -599,12 +1006,22 @@ fn evdev_listener_loop(
             continue;
         }
 
+        if let Some(latch) = tap_latch.as_mut() {
+            if latch.single_tap_expired(Instant::now()) {
+                let event = single_tap_expired_event(min_hold);
+                tracing::debug!("Single tap expired, discarding the recording ({:?})", event);
+                if tx.blocking_send(event).is_err() {
+                    return Ok(()); // Channel closed
+                }
+            }
+        }
+
         // Poll all devices for events
         for (key, value) in manager.poll_events() {
             // Track modifier state
             if modifier_keys.contains(&key) {
                 match value {
-                    1 => {
+                    1 | 2 => {
                         active_modifiers.insert(key);
                     }
                     0 => {
@@ -618,7 +1035,7 @@ fn evdev_listener_loop(
             if let Some(mm) = model_modifier {
                 if key == mm {
                     match value {
-                        1 => model_modifier_held = true,
+                        1 | 2 => model_modifier_held = true,
                         0 => model_modifier_held = false,
                         _ => {}
                     }
@@ -628,7 +1045,7 @@ fn evdev_listener_loop(
             // Track profile modifier state
             if let Some(profile_name) = profile_modifiers.get(&key) {
                 match value {
-                    1 => {
+                    1 | 2 => {
                         held_profile_modifiers.insert(key);
                         last_pressed_profile = Some(profile_name.clone());
                     }
@@ -642,11 +1059,72 @@ fn evdev_listener_loop(
                 }
             }
 
+            if let Some(lang) = language_modifiers.get(&key) {
+                match value {
+                    1 => {
+                        held_language = Some(lang.clone());
+                        if is_pressed || recording.load(Ordering::Relaxed) {
+                            tracing::debug!("Language {} picked during recording", lang);
+                            set_language(Some(lang.clone()));
+                        }
+                    }
+                    0 => held_language = None,
+                    _ => {}
+                }
+            }
+
+            if let Some(combo) = &paste_last {
+                if combo.modifiers.iter().flatten().any(|m| *m == key) {
+                    match value {
+                        1 => {
+                            paste_last_held.insert(key);
+                        }
+                        0 => {
+                            paste_last_held.remove(&key);
+                        }
+                        _ => {}
+                    }
+                }
+                if key == combo.key && value == 1 && combo.satisfied_by(&paste_last_held) {
+                    tracing::debug!("Paste-last key pressed");
+                    if tx.blocking_send(HotkeyEvent::PasteLast).is_err() {
+                        return Ok(()); // Channel closed
+                    }
+                    continue;
+                }
+            }
+
+            if cancel_on_other_key
+                && is_pressed
+                && value == 1
+                && pressed_at.elapsed() < SHORTCUT_WINDOW
+                && is_shortcut_key(
+                    key,
+                    target_key,
+                    model_modifier,
+                    &profile_modifiers,
+                    &language_modifiers,
+                )
+            {
+                tracing::debug!(
+                    "{:?} pressed with the hotkey; cancelling the recording",
+                    key
+                );
+                is_pressed = false;
+                if tx.blocking_send(HotkeyEvent::Cancel).is_err() {
+                    return Ok(()); // Channel closed
+                }
+                continue;
+            }
+
             // Check cancel key first (if configured)
             if let Some(cancel) = cancel_key {
                 if key == cancel && value == 1 {
                     // Cancel key pressed (ignore repeats and releases)
                     tracing::debug!("Cancel key pressed");
+                    if let Some(latch) = tap_latch.as_mut() {
+                        latch.cancel();
+                    }
                     if tx.blocking_send(HotkeyEvent::Cancel).is_err() {
                         return Ok(()); // Channel closed
                     }
@@ -662,6 +1140,28 @@ fn evdev_listener_loop(
                 match target_key_action(value, is_pressed, modifiers_satisfied) {
                     TargetKeyAction::Press => {
                         is_pressed = true;
+                        pressed_at = Instant::now();
+
+                        let daemon_recording = recording.load(Ordering::Relaxed);
+                        match tap_latch
+                            .as_mut()
+                            .map(|l| l.press(Instant::now(), daemon_recording))
+                        {
+                            Some(TapAction::Swallow) => {
+                                tracing::debug!("Double tap, recording latched");
+                                continue;
+                            }
+                            Some(TapAction::Stop) => {
+                                tracing::debug!("Hotkey pressed while latched, stopping");
+                                if tx.blocking_send(HotkeyEvent::Released).is_err() {
+                                    return Ok(()); // Channel closed
+                                }
+                                continue;
+                            }
+                            Some(TapAction::Pass) | None => {}
+                        }
+
+                        set_language(held_language.clone());
 
                         // Determine model override based on model_modifier state
                         let model_override = if model_modifier_held {
@@ -696,8 +1196,15 @@ fn evdev_listener_loop(
                     }
                     TargetKeyAction::Release => {
                         is_pressed = false;
-                        tracing::debug!("Hotkey released");
-                        if tx.blocking_send(HotkeyEvent::Released).is_err() {
+                        let now = Instant::now();
+                        let held_for = now.saturating_duration_since(pressed_at);
+                        let Some(event) =
+                            handle_target_release(tap_latch.as_mut(), now, held_for, min_hold)
+                        else {
+                            continue;
+                        };
+                        tracing::debug!("Hotkey released after {:?}: {:?}", held_for, event);
+                        if tx.blocking_send(event).is_err() {
                             return Ok(()); // Channel closed
                         }
                     }
@@ -706,12 +1213,122 @@ fn evdev_listener_loop(
             }
         }
 
-        // Small sleep to avoid busy-waiting
-        std::thread::sleep(Duration::from_millis(5));
+        // Sleep until a key event, a device change or a stop; at the latest,
+        // until the next periodic validation is due (or a single tap's
+        // double-tap window closes).
+        let mut timeout = VALIDATION_INTERVAL.saturating_sub(manager.last_validation.elapsed());
+        if let Some(left) = tap_latch.as_ref().and_then(|l| l.time_left(Instant::now())) {
+            // Rounded up: poll() takes whole milliseconds.
+            timeout = timeout.min(left + Duration::from_micros(999));
+        }
+        manager.wait_for_input(&stop, timeout);
     }
 }
 
 /// Parse a key name string to evdev Key
+/// A key with the modifiers that must be held for it, such as Ctrl+Alt+V.
+/// Each modifier is a set of keys, any one of which counts: "CTRL" is either
+/// control key, "LEFTCTRL" only the left one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct KeyCombo {
+    pub key: Key,
+    pub modifiers: Vec<Vec<Key>>,
+}
+
+impl KeyCombo {
+    fn satisfied_by(&self, held: &HashSet<Key>) -> bool {
+        self.modifiers
+            .iter()
+            .all(|any_of| any_of.iter().any(|k| held.contains(k)))
+    }
+}
+
+/// Parse "CTRL+ALT+V", "LEFTSHIFT+F9" or a bare "F9". The last part is the
+/// key; everything before it is a modifier.
+pub(crate) fn parse_key_combo(text: &str) -> Result<KeyCombo, HotkeyError> {
+    let parts: Vec<&str> = text.split('+').map(str::trim).collect();
+    if parts.iter().any(|p| p.is_empty()) {
+        return Err(HotkeyError::UnknownKey(text.to_string()));
+    }
+    let (key, modifiers) = parts.split_last().expect("split always yields a part");
+    let modifiers = modifiers
+        .iter()
+        .map(|name| match name.to_ascii_uppercase().as_str() {
+            "CTRL" | "CONTROL" => Ok(vec![Key::KEY_LEFTCTRL, Key::KEY_RIGHTCTRL]),
+            "ALT" => Ok(vec![Key::KEY_LEFTALT, Key::KEY_RIGHTALT]),
+            "SHIFT" => Ok(vec![Key::KEY_LEFTSHIFT, Key::KEY_RIGHTSHIFT]),
+            "SUPER" | "META" | "WIN" => Ok(vec![Key::KEY_LEFTMETA, Key::KEY_RIGHTMETA]),
+            _ => parse_key_name(name).map(|k| vec![k]),
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let key = match letter_or_digit(key) {
+        // A letter or digit on its own would fire while typing.
+        Some(_) if modifiers.is_empty() => {
+            return Err(HotkeyError::UnknownKey(format!(
+                "{text}. A letter or digit needs a modifier, such as CTRL+ALT+{}",
+                key.to_ascii_uppercase()
+            )))
+        }
+        Some(key) => key,
+        None => parse_key_name(key)?,
+    };
+    Ok(KeyCombo { key, modifiers })
+}
+
+/// Letters and digits are usable inside a combination. They are not in
+/// `parse_key_name`, which names keys that work as a hotkey on their own.
+fn letter_or_digit(name: &str) -> Option<Key> {
+    const LETTERS: [Key; 26] = [
+        Key::KEY_A,
+        Key::KEY_B,
+        Key::KEY_C,
+        Key::KEY_D,
+        Key::KEY_E,
+        Key::KEY_F,
+        Key::KEY_G,
+        Key::KEY_H,
+        Key::KEY_I,
+        Key::KEY_J,
+        Key::KEY_K,
+        Key::KEY_L,
+        Key::KEY_M,
+        Key::KEY_N,
+        Key::KEY_O,
+        Key::KEY_P,
+        Key::KEY_Q,
+        Key::KEY_R,
+        Key::KEY_S,
+        Key::KEY_T,
+        Key::KEY_U,
+        Key::KEY_V,
+        Key::KEY_W,
+        Key::KEY_X,
+        Key::KEY_Y,
+        Key::KEY_Z,
+    ];
+    const DIGITS: [Key; 10] = [
+        Key::KEY_0,
+        Key::KEY_1,
+        Key::KEY_2,
+        Key::KEY_3,
+        Key::KEY_4,
+        Key::KEY_5,
+        Key::KEY_6,
+        Key::KEY_7,
+        Key::KEY_8,
+        Key::KEY_9,
+    ];
+    let mut chars = name.chars();
+    let (c, None) = (chars.next()?.to_ascii_uppercase(), chars.next()) else {
+        return None;
+    };
+    match c {
+        'A'..='Z' => Some(LETTERS[(c as u8 - b'A') as usize]),
+        '0'..='9' => Some(DIGITS[(c as u8 - b'0') as usize]),
+        _ => None,
+    }
+}
+
 fn parse_key_name(name: &str) -> Result<Key, HotkeyError> {
     let trimmed = name.trim();
 
@@ -814,6 +1431,45 @@ fn parse_key_name(name: &str) -> Result<Key, HotkeyError> {
         "KEY_BACKSPACE" => Key::KEY_BACKSPACE,
         "KEY_ESC" | "KEY_ESCAPE" => Key::KEY_ESC,
         "KEY_GRAVE" | "KEY_BACKTICK" => Key::KEY_GRAVE,
+
+        // Alphanumeric keys (from evdev scancodes: letters follow keyboard
+        // layout order, digits are KEY_1..KEY_9 then KEY_0)
+        "KEY_1" => Key::KEY_1,
+        "KEY_2" => Key::KEY_2,
+        "KEY_3" => Key::KEY_3,
+        "KEY_4" => Key::KEY_4,
+        "KEY_5" => Key::KEY_5,
+        "KEY_6" => Key::KEY_6,
+        "KEY_7" => Key::KEY_7,
+        "KEY_8" => Key::KEY_8,
+        "KEY_9" => Key::KEY_9,
+        "KEY_0" => Key::KEY_0,
+        "KEY_Q" => Key::KEY_Q,
+        "KEY_W" => Key::KEY_W,
+        "KEY_E" => Key::KEY_E,
+        "KEY_R" => Key::KEY_R,
+        "KEY_T" => Key::KEY_T,
+        "KEY_Y" => Key::KEY_Y,
+        "KEY_U" => Key::KEY_U,
+        "KEY_I" => Key::KEY_I,
+        "KEY_O" => Key::KEY_O,
+        "KEY_P" => Key::KEY_P,
+        "KEY_A" => Key::KEY_A,
+        "KEY_S" => Key::KEY_S,
+        "KEY_D" => Key::KEY_D,
+        "KEY_F" => Key::KEY_F,
+        "KEY_G" => Key::KEY_G,
+        "KEY_H" => Key::KEY_H,
+        "KEY_J" => Key::KEY_J,
+        "KEY_K" => Key::KEY_K,
+        "KEY_L" => Key::KEY_L,
+        "KEY_Z" => Key::KEY_Z,
+        "KEY_X" => Key::KEY_X,
+        "KEY_C" => Key::KEY_C,
+        "KEY_V" => Key::KEY_V,
+        "KEY_B" => Key::KEY_B,
+        "KEY_N" => Key::KEY_N,
+        "KEY_M" => Key::KEY_M,
 
         // Media keys
         "KEY_MUTE" => Key::KEY_MUTE,
@@ -934,7 +1590,10 @@ fn parse_prefixed_keycode(s: &str) -> Result<Option<Key>, HotkeyError> {
 /// CPU. See issue #445.
 fn is_injection_keyboard(name: &str) -> bool {
     let n = name.to_ascii_lowercase();
-    n.contains("dotool") || n.contains("wtype") || n.contains("xdotool")
+    n.contains("dotool")
+        || n.contains("wtype")
+        || n.contains("xdotool")
+        || name == "Voxtype virtual keyboard"
 }
 
 /// Return true if `fd` is hung up, errored, or invalid according to poll().
@@ -956,6 +1615,36 @@ fn fd_is_hung_up(fd: RawFd) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn key_combos_parse_with_either_side_modifiers() {
+        let combo = super::parse_key_combo("ctrl+ALT + V").unwrap();
+        assert_eq!(combo.key, Key::KEY_V);
+        assert_eq!(combo.modifiers.len(), 2);
+        let mut held = HashSet::new();
+        assert!(!combo.satisfied_by(&held));
+        held.insert(Key::KEY_RIGHTCTRL);
+        assert!(!combo.satisfied_by(&held));
+        held.insert(Key::KEY_LEFTALT);
+        assert!(combo.satisfied_by(&held));
+
+        let bare = super::parse_key_combo("F9").unwrap();
+        assert_eq!(bare.key, Key::KEY_F9);
+        assert!(bare.satisfied_by(&HashSet::new()));
+
+        let one_side = super::parse_key_combo("LEFTSHIFT+F9").unwrap();
+        assert_eq!(one_side.modifiers, vec![vec![Key::KEY_LEFTSHIFT]]);
+
+        assert!(
+            super::parse_key_combo("V").is_err(),
+            "a bare letter fires while typing"
+        );
+        assert_eq!(
+            super::parse_key_combo("super+shift+7").unwrap().key,
+            Key::KEY_7
+        );
+        assert!(super::parse_key_combo("CTRL+").is_err());
+        assert!(super::parse_key_combo("CTRL+NOTAKEY").is_err());
+    }
 
     /// #546: a mouse's spare buttons are ordinary evdev keycodes, and the
     /// parser used to force a KEY_ prefix onto every name, so "BTN_SIDE"
@@ -1007,6 +1696,132 @@ mod tests {
         assert_eq!(parse_key_name("leftalt").unwrap(), Key::KEY_LEFTALT);
     }
     use super::*;
+
+    fn test_latch(tap_max_ms: u64, window_ms: u64) -> TapLatch {
+        TapLatch::new(
+            Duration::from_millis(tap_max_ms),
+            Duration::from_millis(window_ms),
+        )
+    }
+
+    #[test]
+    fn test_tap_latch_double_tap_latches_until_next_press() {
+        let t0 = Instant::now();
+        let ms = |n| t0 + Duration::from_millis(n);
+        let mut latch = test_latch(250, 300);
+        assert_eq!(latch.press(t0, true), TapAction::Pass);
+        assert_eq!(latch.release(ms(100)), TapAction::Swallow);
+        assert_eq!(latch.press(ms(250), true), TapAction::Swallow);
+        assert_eq!(latch.release(ms(300)), TapAction::Swallow);
+        assert!(!latch.single_tap_expired(ms(10_000)));
+        assert_eq!(latch.press(ms(10_000), true), TapAction::Stop);
+        assert_eq!(latch.release(ms(10_100)), TapAction::Swallow);
+        // Back to plain push-to-talk.
+        assert_eq!(latch.press(ms(20_000), true), TapAction::Pass);
+        assert_eq!(latch.release(ms(25_000)), TapAction::Pass);
+    }
+
+    #[test]
+    fn test_tap_latch_single_tap_expires() {
+        let t0 = Instant::now();
+        let mut latch = test_latch(250, 300);
+        latch.press(t0, true);
+        assert_eq!(
+            latch.release(t0 + Duration::from_millis(100)),
+            TapAction::Swallow
+        );
+        assert_eq!(
+            latch.time_left(t0 + Duration::from_millis(200)),
+            Some(Duration::from_millis(200))
+        );
+        assert!(!latch.single_tap_expired(t0 + Duration::from_millis(200)));
+        assert!(latch.single_tap_expired(t0 + Duration::from_millis(400)));
+        assert!(!latch.single_tap_expired(t0 + Duration::from_millis(500)));
+        assert_eq!(
+            latch.press(t0 + Duration::from_millis(600), true),
+            TapAction::Pass
+        );
+    }
+
+    #[test]
+    fn test_tap_latch_long_press_is_plain_push_to_talk() {
+        let t0 = Instant::now();
+        let mut latch = test_latch(250, 300);
+        assert_eq!(latch.press(t0, true), TapAction::Pass);
+        assert_eq!(latch.release(t0 + Duration::from_secs(3)), TapAction::Pass);
+        assert!(!latch.single_tap_expired(t0 + Duration::from_secs(10)));
+    }
+
+    #[test]
+    fn test_tap_latch_uses_configured_timings() {
+        let t0 = Instant::now();
+        let ms = |n| t0 + Duration::from_millis(n);
+        let mut latch = test_latch(180, 400);
+        latch.press(t0, true);
+        assert_eq!(latch.release(ms(200)), TapAction::Pass);
+        latch.press(ms(1_000), true);
+        assert_eq!(latch.release(ms(1_100)), TapAction::Swallow);
+        assert_eq!(latch.press(ms(1_450), true), TapAction::Swallow);
+    }
+
+    #[test]
+    fn test_tap_latch_press_after_recording_ended_starts_a_new_one() {
+        let t0 = Instant::now();
+        let ms = |n| t0 + Duration::from_millis(n);
+        let mut latch = test_latch(250, 300);
+        latch.press(t0, true);
+        latch.release(ms(100));
+        assert_eq!(latch.press(ms(250), true), TapAction::Swallow);
+        assert_eq!(latch.release(ms(300)), TapAction::Swallow);
+        // `voxtype record cancel` or max_duration_secs ended it.
+        assert_eq!(latch.press(ms(10_000), false), TapAction::Pass);
+        assert_eq!(latch.release(ms(15_000)), TapAction::Pass);
+        assert_eq!(latch.press(ms(20_000), true), TapAction::Pass);
+    }
+
+    #[test]
+    fn test_tap_latch_cancel_key_ends_the_window() {
+        let t0 = Instant::now();
+        let ms = |n| t0 + Duration::from_millis(n);
+        let mut latch = test_latch(250, 300);
+        latch.press(t0, true);
+        latch.release(ms(100));
+        latch.cancel();
+        assert!(!latch.single_tap_expired(ms(1_000)));
+        assert_eq!(latch.press(ms(1_000), false), TapAction::Pass);
+        assert_eq!(latch.release(ms(4_000)), TapAction::Pass);
+        // Cancelled while the second press of a double tap is held.
+        latch.press(ms(5_000), true);
+        latch.release(ms(5_100));
+        assert_eq!(latch.press(ms(5_200), true), TapAction::Swallow);
+        latch.cancel();
+        assert_eq!(latch.press(ms(6_000), false), TapAction::Pass);
+        assert_eq!(latch.release(ms(9_000)), TapAction::Pass);
+    }
+
+    #[test]
+    fn test_is_shortcut_key() {
+        let profiles = HashMap::from([(Key::KEY_RIGHTALT, "formal".to_string())]);
+        let languages = HashMap::from([(Key::KEY_F14, "pt".to_string())]);
+        let shortcut = |k| {
+            is_shortcut_key(
+                k,
+                Key::KEY_RIGHTCTRL,
+                Some(Key::KEY_F13),
+                &profiles,
+                &languages,
+            )
+        };
+        assert!(shortcut(Key::KEY_C));
+        assert!(shortcut(Key::KEY_ENTER));
+        assert!(!shortcut(Key::KEY_RIGHTCTRL));
+        assert!(!shortcut(Key::KEY_LEFTSHIFT));
+        assert!(!shortcut(Key::KEY_RIGHTALT));
+        assert!(!shortcut(Key::KEY_F13));
+        assert!(!shortcut(Key::KEY_F14));
+        assert!(!shortcut(Key::BTN_LEFT));
+        assert!(!shortcut(Key::BTN_RIGHT));
+    }
 
     /// #556: a device change while the hotkey is held must synthesize a
     /// release. Without it the real key-up is dropped by the `0 if is_pressed`
@@ -1087,6 +1902,15 @@ mod tests {
         assert!(!is_pressed);
     }
 
+    /// When waking from wireless RF sleep, the initial press (value=1) is lost in
+    /// the RF handshake; the first event received while held is repeat (value=2).
+    /// It must trigger the press.
+    #[test]
+    fn repeat_on_idle_triggers_press_for_wireless_wake() {
+        assert_eq!(target_key_action(2, false, true), TargetKeyAction::Press);
+        assert_eq!(target_key_action(2, false, false), TargetKeyAction::Ignore);
+    }
+
     #[test]
     fn injection_keyboards_are_skipped() {
         // "dotool" substring also covers ydotool
@@ -1095,6 +1919,7 @@ mod tests {
         assert!(is_injection_keyboard("ydotool virtual keyboard"));
         assert!(is_injection_keyboard("wtype"));
         assert!(is_injection_keyboard("xdotool"));
+        assert!(is_injection_keyboard("Voxtype virtual keyboard"));
         // case-insensitive
         assert!(is_injection_keyboard("YDOTOOL Virtual Device"));
     }
@@ -1106,6 +1931,41 @@ mod tests {
         assert!(!is_injection_keyboard("Apple Inc. Magic Keyboard"));
         assert!(!is_injection_keyboard("Keychron K2"));
         assert!(!is_injection_keyboard("Power Button"));
+    }
+
+    // --- stop signal --------------------------------------------------------
+
+    #[test]
+    fn stop_signal_stays_raised_once_raised() {
+        let stop = StopSignal::new().unwrap();
+        assert!(!stop.is_raised());
+        stop.raise();
+        assert!(stop.is_raised());
+        assert!(stop.is_raised(), "checking must not clear it");
+        stop.raise();
+        assert!(stop.is_raised());
+    }
+
+    #[test]
+    fn stop_signal_wakes_a_thread_waiting_in_poll() {
+        // The listener sleeps in poll() with the stop fd among its fds and a
+        // timeout of up to 30 s; a stop must end that wait at once.
+        let stop = Arc::new(StopSignal::new().unwrap());
+        let raiser = Arc::clone(&stop);
+        let waited = Instant::now();
+        let thread = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(50));
+            raiser.raise();
+        });
+        let mut fd = libc::pollfd {
+            fd: stop.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        let rc = unsafe { libc::poll(&mut fd, 1, 30_000) };
+        thread.join().unwrap();
+        assert_eq!(rc, 1, "poll must return for the stop");
+        assert!(waited.elapsed() < Duration::from_secs(5));
     }
 
     // --- poll-guard (anti-spin) coverage for issue #445 --------------------
@@ -1128,6 +1988,11 @@ mod tests {
 
     #[test]
     fn poll_guard_drops_real_torn_down_evdev_device() {
+        if !crate::test_support::real_input_devices_allowed(
+            "poll_guard_drops_real_torn_down_evdev_device",
+        ) {
+            return;
+        }
         use evdev::{uinput::VirtualDevice, AttributeSet};
         use std::thread::sleep;
         use std::time::Duration;
@@ -1229,6 +2094,11 @@ mod tests {
 
     #[test]
     fn synced_fetch_recovers_multiple_held_keys_after_overflow() {
+        if !crate::test_support::real_input_devices_allowed(
+            "synced_fetch_recovers_multiple_held_keys_after_overflow",
+        ) {
+            return;
+        }
         use evdev::{uinput::VirtualDevice, AttributeSet, InputEvent};
         use std::thread::sleep;
         use std::time::Duration;
@@ -1393,5 +2263,125 @@ mod tests {
     #[test]
     fn test_parse_key_name_error() {
         assert!(parse_key_name("INVALID_KEY_NAME").is_err());
+    }
+
+    // --- min_hold_ms & TapLatch interaction --------------------------------
+
+    #[test]
+    fn release_before_min_hold_is_too_short() {
+        assert_eq!(
+            release_event_for(Duration::from_millis(400), Duration::from_millis(1500)),
+            HotkeyEvent::TooShort
+        );
+    }
+
+    #[test]
+    fn release_at_exactly_min_hold_transcribes() {
+        assert_eq!(
+            release_event_for(Duration::from_millis(1500), Duration::from_millis(1500)),
+            HotkeyEvent::Released
+        );
+    }
+
+    #[test]
+    fn release_after_min_hold_transcribes() {
+        assert_eq!(
+            release_event_for(Duration::from_secs(4), Duration::from_millis(1500)),
+            HotkeyEvent::Released
+        );
+    }
+
+    #[test]
+    fn min_hold_disabled_keeps_previous_behavior() {
+        assert_eq!(
+            release_event_for(Duration::from_millis(1), Duration::ZERO),
+            HotkeyEvent::Released
+        );
+    }
+
+    #[test]
+    fn tap_latch_double_tap_latches_and_stop_tap_emits_released_with_min_hold() {
+        let min_hold = Duration::from_millis(1000);
+        let mut latch = TapLatch::new(Duration::from_millis(250), Duration::from_millis(300));
+        let t0 = Instant::now();
+
+        // First short tap: press passes, release is swallowed by TapLatch
+        assert_eq!(latch.press(t0, false), TapAction::Pass);
+        let t1 = t0 + Duration::from_millis(80);
+        assert_eq!(
+            handle_target_release(Some(&mut latch), t1, t1 - t0, min_hold),
+            None
+        );
+
+        // Second tap within window: latches recording, release is swallowed
+        let t2 = t1 + Duration::from_millis(100);
+        assert_eq!(latch.press(t2, true), TapAction::Swallow);
+        let t3 = t2 + Duration::from_millis(80);
+        assert_eq!(
+            handle_target_release(Some(&mut latch), t3, t3 - t2, min_hold),
+            None
+        );
+
+        // Stop tap while latched: TapLatch::press returns Stop (which emits Released,
+        // NOT TooShort), and its release is swallowed.
+        let t4 = t3 + Duration::from_secs(3);
+        assert_eq!(latch.press(t4, true), TapAction::Stop);
+        let t5 = t4 + Duration::from_millis(50);
+        assert_eq!(
+            handle_target_release(Some(&mut latch), t5, t5 - t4, min_hold),
+            None
+        );
+    }
+
+    #[test]
+    fn tap_latch_single_tap_expiry_emits_too_short_when_min_hold_enabled() {
+        let min_hold = Duration::from_millis(1000);
+        let mut latch = TapLatch::new(Duration::from_millis(250), Duration::from_millis(300));
+        let t0 = Instant::now();
+
+        assert_eq!(latch.press(t0, false), TapAction::Pass);
+        let t1 = t0 + Duration::from_millis(100);
+        assert_eq!(
+            handle_target_release(Some(&mut latch), t1, t1 - t0, min_hold),
+            None
+        );
+
+        // Window expires without a second tap
+        let t_expire = t1 + Duration::from_millis(300);
+        assert!(latch.single_tap_expired(t_expire));
+        assert_eq!(single_tap_expired_event(min_hold), HotkeyEvent::TooShort);
+        assert_eq!(
+            single_tap_expired_event(Duration::ZERO),
+            HotkeyEvent::Cancel
+        );
+    }
+
+    #[test]
+    fn tap_latch_hold_between_max_tap_and_min_hold_emits_too_short() {
+        let min_hold = Duration::from_millis(1000);
+        let mut latch = TapLatch::new(Duration::from_millis(250), Duration::from_millis(300));
+        let t0 = Instant::now();
+
+        assert_eq!(latch.press(t0, false), TapAction::Pass);
+        // Held 500ms: longer than double_tap_max_tap_ms (250ms), shorter than min_hold (1000ms)
+        let t1 = t0 + Duration::from_millis(500);
+        assert_eq!(
+            handle_target_release(Some(&mut latch), t1, t1 - t0, min_hold),
+            Some(HotkeyEvent::TooShort)
+        );
+    }
+
+    #[test]
+    fn tap_latch_hold_at_least_min_hold_emits_released() {
+        let min_hold = Duration::from_millis(1000);
+        let mut latch = TapLatch::new(Duration::from_millis(250), Duration::from_millis(300));
+        let t0 = Instant::now();
+
+        assert_eq!(latch.press(t0, false), TapAction::Pass);
+        let t1 = t0 + Duration::from_millis(1200);
+        assert_eq!(
+            handle_target_release(Some(&mut latch), t1, t1 - t0, min_hold),
+            Some(HotkeyEvent::Released)
+        );
     }
 }

@@ -61,6 +61,7 @@ RUN for attempt in 1 2 3 4; do apt-get update && apt-get install -y \
     && break; \
     [ "$attempt" = 4 ] && exit 1; \
     echo "apt failed (attempt $attempt), mirror may be syncing; retrying in 90s"; \
+    if [ "$attempt" = 2 ]; then echo "switching apt to azure.archive.ubuntu.com"; sed -i -E 's#https?://(archive|security)\.ubuntu\.com#http://azure.archive.ubuntu.com#g' /etc/apt/sources.list /etc/apt/sources.list.d/*.sources 2>/dev/null || true; fi; \
     rm -rf /var/lib/apt/lists/*; sleep 90; \
     done && rm -rf /var/lib/apt/lists/*
 
@@ -110,9 +111,10 @@ ENV ORT_STRATEGY=download
 # user gets GPU GGUF whichever binary they run. `gguf_backend = "auto"` falls
 # back to the CPU when no Vulkan device exists; the worker only needs the
 # libvulkan.so.1 loader to start.
-RUN cargo build --release --features parakeet,moonshine,sensevoice,paraformer,dolphin,omnilingual,cohere,openvino-whisper,ml-diarization,gguf,cohere-gguf,parakeet-gguf \
+RUN cargo build --release --features parakeet,moonshine,sensevoice,paraformer,dolphin,omnilingual,cohere,openvino-whisper,ml-diarization,native-engine,gguf,cohere-gguf,parakeet-gguf \
     --config 'profile.release.lto=false' \
     --config 'profile.release.codegen-units=8' \
+    --config 'profile.release.strip=false' \
     && cp target/release/voxtype /tmp/voxtype-onnx-avx2 \
     && cargo build --release -p voxtype-gguf-worker --features vulkan \
         --config 'profile.release.lto=false' \
@@ -127,18 +129,21 @@ RUN cargo build --release --features parakeet,moonshine,sensevoice,paraformer,do
 # bridges the daemon's audio.sock to NDJSON for the Quickshell QML modules.
 # All four build with no extra GUI deps beyond what osd-gtk4 already pulls
 # in, so they ride alongside the existing gtk4 build with no overhead.
+# voxtype-meetings-gtk4, the meeting window for desktops without
+# Quickshell, uses the same GTK4 (without layer-shell) and builds here too.
 # Built at x86-64-v2, unlike the daemon: these are UI and IPC binaries with
 # no inference hot path, and pinning them to haswell left pre-AVX2 machines
 # with a working baseline daemon but no OSD at all (#740). One artifact at
 # the lower floor serves every x86_64 machine.
 RUN RUSTFLAGS="-C target-cpu=x86-64-v2 -C target-feature=-avx2,-fma,-bmi2,-avx512f,-avx512bw,-avx512cd,-avx512dq,-avx512vl,-gfni" \
-    cargo build --release --features osd-gtk4 \
-    --bin voxtype-osd --bin voxtype-osd-gtk4 \
+    cargo build --release --features osd-gtk4,meetings-gtk4 \
+    --bin voxtype-osd --bin voxtype-osd-gtk4 --bin voxtype-meetings-gtk4 \
     --bin voxtype-osd-quickshell --bin voxtype-audio-bridge \
     --config 'profile.release.lto=false' \
     --config 'profile.release.codegen-units=8' \
     && cp target/release/voxtype-osd /tmp/voxtype-osd \
     && cp target/release/voxtype-osd-gtk4 /tmp/voxtype-osd-gtk4 \
+    && cp target/release/voxtype-meetings-gtk4 /tmp/voxtype-meetings-gtk4 \
     && cp target/release/voxtype-osd-quickshell /tmp/voxtype-osd-quickshell \
     && cp target/release/voxtype-audio-bridge /tmp/voxtype-audio-bridge
 
@@ -147,13 +152,16 @@ RUN RUSTFLAGS="-C target-cpu=x86-64-v2 -C target-feature=-avx2,-fma,-bmi2,-avx51
 RUN mkdir -p /tmp/release-proof \
     && cp /tmp/voxtype-osd-gtk4 /tmp/release-proof/voxtype-${VERSION}-linux-x86_64-osd-gtk4 \
     && python3 scripts/release-artifacts.py record-runtime \
-        /tmp/release-proof/voxtype-${VERSION}-linux-x86_64-osd-gtk4 "${VERSION}"
+        /tmp/release-proof/voxtype-${VERSION}-linux-x86_64-osd-gtk4 "${VERSION}" \
+    && cp /tmp/voxtype-meetings-gtk4 /tmp/release-proof/voxtype-${VERSION}-linux-x86_64-meetings-gtk4 \
+    && python3 scripts/release-artifacts.py record-runtime \
+        /tmp/release-proof/voxtype-${VERSION}-linux-x86_64-meetings-gtk4 "${VERSION}"
 
 # Verify binary
 RUN echo "=== Verifying ONNX AVX2 binary ===" \
     && /tmp/voxtype-onnx-avx2 --version \
     && echo "=== Checking for AVX-512 instructions ===" \
-    && zmm_count=$(objdump -d /tmp/voxtype-onnx-avx2 | grep -c zmm || echo 0) \
+    && zmm_count=$(objdump -d /tmp/voxtype-onnx-avx2 | awk '/^[0-9a-f]+ <.*>:/{skip = ($0 ~ /voxasr_x86|core_arch.*avx512/)} !skip' | grep -c zmm || echo 0) \
     && echo "  zmm registers: $zmm_count" \
     && if [ "$zmm_count" -gt 0 ]; then \
          echo "WARNING: Binary contains AVX-512 instructions"; \
@@ -163,6 +171,7 @@ RUN echo "=== Verifying ONNX AVX2 binary ===" \
     && echo "=== Verifying GGUF client and Vulkan worker ===" \
     && scripts/verify-gguf-companion.sh --vulkan --haswell-floor --run \
         /tmp/voxtype-onnx-avx2 /tmp/voxtype-gguf-worker \
+    && strip /tmp/voxtype-onnx-avx2 \
     && echo "=== Binary size ===" \
     && ls -lh /tmp/voxtype-onnx-avx2 /tmp/voxtype-gguf-worker
 
@@ -172,7 +181,9 @@ CMD mkdir -p /output \
     && cp /tmp/voxtype-gguf-worker /output/voxtype-${VERSION}-linux-x86_64-onnx-avx2.gguf-worker \
     && cp /tmp/voxtype-osd /output/voxtype-${VERSION}-linux-x86_64-osd \
     && cp /tmp/voxtype-osd-gtk4 /output/voxtype-${VERSION}-linux-x86_64-osd-gtk4 \
+    && cp /tmp/voxtype-meetings-gtk4 /output/voxtype-${VERSION}-linux-x86_64-meetings-gtk4 \
     && cp /tmp/release-proof/voxtype-${VERSION}-linux-x86_64-osd-gtk4.version-proof.json /output/ \
+    && cp /tmp/release-proof/voxtype-${VERSION}-linux-x86_64-meetings-gtk4.version-proof.json /output/ \
     && cp /tmp/voxtype-osd-quickshell /output/voxtype-${VERSION}-linux-x86_64-osd-quickshell \
     && cp /tmp/voxtype-audio-bridge /output/voxtype-${VERSION}-linux-x86_64-audio-bridge \
     && echo "Binaries copied to /output:" \
