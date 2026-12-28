@@ -55,6 +55,9 @@ pub enum TranscriptionEngine {
     /// Use OpenVINO Whisper (Intel NPU/CPU/GPU via OpenVINO Runtime).
     /// Requires: cargo build --features openvino-whisper
     OpenVino,
+    /// Use Whistle (Cactus Compute on-device ASR, driven through the `needle`
+    /// runner as an external process).
+    Whistle,
     /// Use Soniox (cloud streaming WebSocket STT).
     Soniox,
     /// Use Deepgram's cloud speech-to-text API, streaming or pre-recorded.

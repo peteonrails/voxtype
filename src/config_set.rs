@@ -123,6 +123,7 @@ pub const ENGINE_NAMES: &[&str] = &[
     "cohere",
     "gguf",
     "openvino",
+    "whistle",
     "deepgram",
     "xai",
     "assemblyai",

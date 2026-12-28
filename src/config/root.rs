@@ -3,7 +3,8 @@ use super::{
     EngineLanguage, EngineSection, GgufConfig, HotkeyConfig, MeetingConfig, MoonshineConfig,
     OmnilingualConfig, OpenVinoConfig, OutputConfig, ParaformerConfig, ParakeetConfig, Profile,
     SenseVoiceConfig, SonioxConfig, StatusConfig, StreamingConfig, StreamingRecoveryConfig,
-    TextConfig, TranscriptionEngine, VadConfig, VoxtypeCloudConfig, WhisperConfig, XaiConfig,
+    TextConfig, TranscriptionEngine, VadConfig, VoxtypeCloudConfig, WhisperConfig, WhistleConfig,
+    XaiConfig,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -79,6 +80,11 @@ pub struct Config {
     /// OpenVINO Whisper configuration (optional, only used when engine = "openvino")
     #[serde(default)]
     pub openvino: Option<OpenVinoConfig>,
+
+    /// Whistle on-device ASR configuration
+    /// (optional, only used when engine = "whistle")
+    #[serde(default)]
+    pub whistle: Option<WhistleConfig>,
 
     /// Soniox cloud streaming WebSocket STT configuration
     /// (optional, only used when engine = "soniox")
@@ -250,6 +256,7 @@ impl Default for Config {
             cohere: None,
             gguf: None,
             openvino: None,
+            whistle: None,
             soniox: None,
             xai: None,
             assemblyai: None,
@@ -677,6 +684,7 @@ impl Config {
             TranscriptionEngine::Cohere => dyn_ref(&self.cohere),
             TranscriptionEngine::Gguf => dyn_ref(&self.gguf),
             TranscriptionEngine::OpenVino => dyn_ref(&self.openvino),
+            TranscriptionEngine::Whistle => dyn_ref(&self.whistle),
             TranscriptionEngine::Soniox => dyn_ref(&self.soniox),
             // A missing [deepgram] table runs on the defaults.
             TranscriptionEngine::Deepgram => match &self.deepgram {
@@ -740,6 +748,7 @@ impl Config {
             TranscriptionEngine::Cohere => update(&mut self.cohere, change),
             TranscriptionEngine::Gguf => update(&mut self.gguf, change),
             TranscriptionEngine::OpenVino => update(&mut self.openvino, change),
+            TranscriptionEngine::Whistle => update(&mut self.whistle, change),
             TranscriptionEngine::Soniox => update(&mut self.soniox, change),
             TranscriptionEngine::Deepgram => update(&mut self.deepgram, change),
             TranscriptionEngine::Xai => update(&mut self.xai, change),
@@ -1524,7 +1533,7 @@ mod tests {
         language.and_then(|l| l.split(['-', '_']).next()) == Some("en")
     }
 
-    const ENGINES: [TranscriptionEngine; 12] = [
+    const ENGINES: [TranscriptionEngine; 13] = [
         TranscriptionEngine::Whisper,
         TranscriptionEngine::Parakeet,
         TranscriptionEngine::Moonshine,
@@ -1535,6 +1544,7 @@ mod tests {
         TranscriptionEngine::Cohere,
         TranscriptionEngine::Gguf,
         TranscriptionEngine::OpenVino,
+        TranscriptionEngine::Whistle,
         TranscriptionEngine::Soniox,
         TranscriptionEngine::Deepgram,
     ];
@@ -1562,6 +1572,9 @@ mod tests {
             }
             TranscriptionEngine::OpenVino => {
                 config.openvino.as_mut().unwrap().language = language.into()
+            }
+            TranscriptionEngine::Whistle => {
+                config.whistle.as_mut().unwrap().language = language.into()
             }
             TranscriptionEngine::Deepgram => {
                 config
@@ -1627,6 +1640,7 @@ mod tests {
             TranscriptionEngine::Gguf => &["auto", "en", "en-US", "ja", "ru"],
             TranscriptionEngine::SenseVoice => &["auto", "en", "zh", "yue"],
             TranscriptionEngine::OpenVino => &["auto", "en", "fr", "pt"],
+            TranscriptionEngine::Whistle => &["auto", "en", "fr"],
             TranscriptionEngine::Deepgram => &["auto", "multi", "en", "en-US", "fr"],
             _ => &[],
         };
@@ -1869,6 +1883,16 @@ mod tests {
                         let own = config.deepgram.as_ref().unwrap().language.as_str();
                         let expected = match own {
                             "auto" | "multi" => config.model_language(),
+                            code => Some(code),
+                        };
+                        assert_eq!(now, expected, "{context}");
+                        continue;
+                    }
+                    // Whistle is newer than `before` too.
+                    if engine == TranscriptionEngine::Whistle {
+                        let own = config.whistle.as_ref().unwrap().language.as_str();
+                        let expected = match own {
+                            "" | "auto" => config.model_language(),
                             code => Some(code),
                         };
                         assert_eq!(now, expected, "{context}");
@@ -2261,6 +2285,7 @@ mod tests {
                 | TranscriptionEngine::Gguf
                 | TranscriptionEngine::SenseVoice
                 | TranscriptionEngine::OpenVino
+                | TranscriptionEngine::Whistle
                 | TranscriptionEngine::Deepgram => {
                     assert_eq!(
                         result,

@@ -18,6 +18,7 @@ Voxtype includes local engines (which require downloading a model file once) plu
 | **Dolphin** | Local batch | 40+ langs, 22 Chinese dialects | 198 MB download | Fast | No | ONNX |
 | **Omnilingual** | Local batch | 1600+ | 3.9 GB download | Moderate | No | ONNX |
 | **Cohere** | Local batch | 14 | 1.5 - 3.9 GB download | Slow (CPU) | Yes | GGUF / ONNX |
+| **Whistle** | Local batch | en, de, fr, es, it, nl, pl | 16.9 MB, installed by hand with the `needle` runner | Fast | No | Built-in |
 | **Voxtype Cloud** | Hosted batch | ~100 (`whisper-large-v3-turbo`) or en/ru (`gigaam-v4`) | Free tier (`voxtype cloud trial`), no account or key | Cloud-bound | Yes | Built-in |
 | **Deepgram** | Cloud realtime + batch | Multilingual | Own API key (`voxtype keys set deepgram`) | Cloud-bound | Yes | Built-in |
 | **ElevenLabs** | Cloud realtime + batch | Multilingual | Own API key (`voxtype keys set elevenlabs`) | Cloud-bound | Yes | Built-in |
@@ -460,6 +461,47 @@ Unsupported language codes are rejected at startup with a clear error rather tha
 
 ---
 
+### 9. Whistle
+
+Cactus Compute's 16.9 MB on-device ASR model. Unlike the other local engines it runs as an external process — voxtype drives Cactus's `needle` CLI runner and reads the transcript from its JSON output — so it needs no ONNX Runtime and no GPU, but two artifacts are installed by hand.
+
+**Languages:** 7 -- English, German, French, Spanish, Italian, Dutch, Polish. Auto-detected by default.
+
+**Available models:**
+
+| Model | Size | Description |
+|-------|------|-------------|
+| whistle.cact | 16.9 MB | The single Whistle release; Apache-2.0 |
+
+**Config example:**
+
+```toml
+engine = "whistle"
+
+[whistle]
+model = "whistle.cact"        # or an absolute path
+# runner_path = "/usr/local/bin/needle"
+# language = "en"             # omit to auto-detect
+# keywords_file = "/home/me/voxtype-keywords.txt"
+# threads = 4
+```
+
+Install the runner (`needle`) and the weights (`whistle.cact`) yourself; see [WHISTLE.md](WHISTLE.md).
+
+**Pros:**
+- Smallest footprint of any engine (16.9 MB, no GPU)
+- Seven languages with automatic detection
+- Ships in every binary (no `setup onnx` switch)
+- Keyword biasing and optional word timestamps
+
+**Cons:**
+- No live streaming; one pass per recording
+- Accuracy below the larger local engines
+- Two artifacts installed by hand; `voxtype setup model` does not fetch them
+- Not part of the model catalog, so the `--model` override does not select it
+
+---
+
 ## Notes
 
 ### Character-Based CJK Output
@@ -515,7 +557,7 @@ Whisper has additional options (`language`, `gpu_isolation`, `mode`, etc.) docum
 | Whisper large-v3 | 10 GB |
 | Parakeet TDT 0.6B | 4 GB (GPU), works on CPU |
 | Parakeet TDT 0.6B int8 | 2 GB (GPU), works on CPU |
-| Moonshine / SenseVoice / Paraformer / Dolphin | CPU-friendly, no GPU needed |
+| Moonshine / SenseVoice / Paraformer / Dolphin / Whistle | CPU-friendly, no GPU needed |
 | Omnilingual 300M | 4+ GB (GPU), works on CPU |
 
 ### CPU Performance (10 seconds of audio, modern CPU)
@@ -615,5 +657,7 @@ language = "auto"
 - [Paraformer](https://github.com/modelscope/FunASR)
 - [Dolphin (DataoceanAI)](https://huggingface.co/csukuangfj/sherpa-onnx-dolphin-base-ctc-multi-lang-int8-2025-04-02)
 - [Meta MMS / Omnilingual](https://huggingface.co/facebook/mms-1b-all)
+- [Whistle (Cactus Compute)](https://huggingface.co/Cactus-Compute/whistle)
+- [needle runner (Cactus Compute)](https://huggingface.co/Cactus-Compute/needle3)
 - [HuggingFace Open ASR Leaderboard](https://huggingface.co/spaces/hf-audio/open_asr_leaderboard)
 - [Configuration Guide](CONFIGURATION.md)

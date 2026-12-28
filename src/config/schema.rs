@@ -1608,6 +1608,67 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         "Seconds to wait for one request (default 180).",
     )
     .for_engine("voxtype-cloud"),
+    // whistle
+    spec(
+        "whistle.model",
+        "whistle",
+        "model",
+        KeyType::String,
+        "Engine",
+        "Model",
+        "Whistle model file path or name (relative to models dir).",
+    )
+    .for_engine("whistle"),
+    spec(
+        "whistle.runner_path",
+        "whistle",
+        "runner_path",
+        KeyType::String,
+        "Engine",
+        "Needle runner path",
+        "Path to the Cactus `needle` CLI runner. Unset searches PATH.",
+    )
+    .for_engine("whistle"),
+    spec(
+        "whistle.language",
+        "whistle",
+        "language",
+        KeyType::String,
+        "Engine",
+        "Language",
+        "Language code (en, de, fr, es, it, nl, pl) or empty for auto.",
+    )
+    .for_engine("whistle"),
+    spec(
+        "whistle.keywords_file",
+        "whistle",
+        "keywords_file",
+        KeyType::String,
+        "Engine",
+        "Keywords file",
+        "Optional newline-separated keywords to favor during decoding.",
+    )
+    .for_engine("whistle"),
+    spec(
+        "whistle.word_timestamps",
+        "whistle",
+        "word_timestamps",
+        KeyType::Bool,
+        "Engine",
+        "Word timestamps",
+        "Include per-word start/end timestamps in results.",
+    )
+    .for_engine("whistle"),
+    spec(
+        "whistle.threads",
+        "whistle",
+        "threads",
+        KeyType::Int { min: 1, max: 256 },
+        "Engine",
+        "Threads",
+        "Number of threads for the runner (unset = runner default).",
+    )
+    .for_engine("whistle"),
     // -- Hotkey -------------------------------------------------------------
     spec(
         "hotkey.enabled",
@@ -4431,6 +4492,7 @@ pub fn resolve(key: &str, cfg: &Config) -> Option<Json> {
     let co = || cfg.cohere.clone().unwrap_or_default();
     let gg = || cfg.gguf.clone().unwrap_or_default();
     let ov = || cfg.openvino.clone().unwrap_or_default();
+    let wh = || cfg.whistle.clone().unwrap_or_default();
     let so = || cfg.soniox.clone().unwrap_or_default();
     let dg = || cfg.deepgram.clone().unwrap_or_default();
     let xai = || cfg.xai.clone().unwrap_or_default();
@@ -4635,6 +4697,22 @@ pub fn resolve(key: &str, cfg: &Config) -> Option<Json> {
         "assemblyai.llm_instruction" => opt_str(aai().llm_instruction.as_ref()),
         "assemblyai.rewrite_mode" => opt_str(aai().rewrite_mode.as_ref()),
         "assemblyai.endpoint" => json!(aai().endpoint),
+
+        "whistle.model" => json!(wh().model),
+        "whistle.runner_path" => match wh().runner_path.as_ref() {
+            Some(p) => json!(p.to_string_lossy()),
+            None => Json::Null,
+        },
+        "whistle.language" => json!(wh().language),
+        "whistle.keywords_file" => match wh().keywords_file.as_ref() {
+            Some(p) => json!(p.to_string_lossy()),
+            None => Json::Null,
+        },
+        "whistle.word_timestamps" => json!(wh().word_timestamps),
+        "whistle.threads" => match wh().threads {
+            Some(n) => json!(n),
+            None => Json::Null,
+        },
 
         "hotkey.enabled" => json!(cfg.hotkey.enabled),
         "hotkey.key" => json!(cfg.hotkey.key),
@@ -5714,7 +5792,7 @@ mod tests {
         for name in config_set::ENGINE_NAMES {
             if matches!(
                 *name,
-                "whisper" | "deepgram" | "xai" | "assemblyai" | "elevenlabs"
+                "whisper" | "whistle" | "deepgram" | "xai" | "assemblyai" | "elevenlabs"
             ) {
                 continue; // unconditional engines have no Cargo feature entry
             }
@@ -5733,10 +5811,11 @@ mod tests {
     fn onnx_engine_keys_are_feature_gated() {
         for s in CONFIG_KEYS {
             let Some(engine) = s.engine else { continue };
-            // Whisper and the cloud clients are always compiled in.
+            // Whisper, Whistle and the cloud clients are always compiled in.
             if matches!(
                 engine,
                 "whisper"
+                    | "whistle"
                     | "soniox"
                     | "deepgram"
                     | "xai"
@@ -6115,6 +6194,7 @@ mod tests {
             "cohere",
             "gguf",
             "openvino",
+            "whistle",
             "soniox",
             "deepgram",
             "xai",

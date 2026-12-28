@@ -35,6 +35,7 @@ pub mod streaming;
 pub mod subprocess;
 pub mod voxtype_cloud;
 pub mod whisper;
+pub mod whistle;
 /// Long-audio windowing shared by the engines with a bounded input length.
 /// Deliberately not feature-gated: see the module docs.
 pub mod window;
@@ -576,6 +577,11 @@ pub fn create_engine_transcriber(config: &Config) -> Result<Box<dyn Transcriber>
         TranscriptionEngine::AssemblyAi => {
             let cfg = config.assemblyai.clone().unwrap_or_default();
             wrap_cloud_fallback(config, Box::new(assemblyai::AssemblyAiTranscriber::new(&cfg)?))
+        }
+        TranscriptionEngine::Whistle => {
+            // Every setting has a default, so the table is optional.
+            let cfg = config.whistle.clone().unwrap_or_default();
+            Ok(Box::new(whistle::WhistleTranscriber::new(&cfg)?))
         }
         #[cfg(feature = "openvino-whisper")]
         TranscriptionEngine::OpenVino => {

@@ -23,7 +23,7 @@ use super::credentials::KeySpec;
 use super::{
     CohereConfig, DolphinConfig, GgufConfig, MoonshineConfig, OmnilingualConfig, OpenVinoConfig,
     ParaformerConfig, ParakeetConfig, ParakeetModelType, SenseVoiceConfig, SonioxConfig,
-    TranscriptionEngine, VOXTYPE_CLOUD_KEY,
+    TranscriptionEngine, WhistleConfig, VOXTYPE_CLOUD_KEY,
 };
 
 /// What an engine's own settings say about the language it writes.
@@ -207,6 +207,22 @@ impl TranscriptionEngine {
                 local_model: true,
                 language_key: Some("openvino.language"),
                 unconfigured_model: "openvino (not configured)",
+                always_plain_text: false,
+                key: None,
+            },
+            TranscriptionEngine::Whistle => &EngineInfo {
+                display_name: "Whistle",
+                location: Local,
+                // The `needle` runner is a separate program, so every
+                // voxtype binary can launch it.
+                cargo_feature: None,
+                compiled: true,
+                icon: "\u{1F335}", // 🌵 (Cactus Compute)
+                // The runner loads the weights for each transcription, and
+                // the model catalog cannot check or download them.
+                local_model: false,
+                language_key: Some("whistle.language"),
+                unconfigured_model: "whistle (not configured)",
                 always_plain_text: false,
                 key: None,
             },
@@ -464,6 +480,22 @@ impl EngineSection for SenseVoiceConfig {
     // enabled instead of lowercasing and reclassifying it.
     fn needs_punctuation_casing(&self) -> bool {
         !self.use_itn
+    }
+}
+
+impl EngineSection for WhistleConfig {
+    fn model(&self) -> &str {
+        &self.model
+    }
+    fn set_model(&mut self, model: &str) {
+        self.model = model.to_string();
+    }
+    fn language(&self) -> EngineLanguage<'_> {
+        EngineLanguage::of(&self.language)
+    }
+    fn set_language(&mut self, language: &str, key: &str) -> Result<(), String> {
+        self.language = one_code(language, "whistle", key)?;
+        Ok(())
     }
 }
 

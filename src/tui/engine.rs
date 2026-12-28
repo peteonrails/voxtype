@@ -873,6 +873,12 @@ impl EngineState {
             return;
         }
 
+        // Whistle runs as an external process, so no build has to be
+        // switched to and nothing blocks it.
+        if self.engine == "whistle" {
+            return;
+        }
+
         // OpenVINO isn't part of the prebuilt binary distribution: no
         // Whisper or ONNX variant links against openvino-genai (it's an
         // entirely separate Intel runtime, not an ONNX execution provider),
@@ -1768,6 +1774,8 @@ fn installed_engine_choices() -> std::collections::HashSet<&'static str> {
     // into every binary.
     let inv = binary::inventory();
     out.insert("whisper");
+    // Whistle runs an external program, so any binary can use it.
+    out.insert("whistle");
     out.insert("deepgram");
     out.insert("xai");
     out.insert("assemblyai");
@@ -2322,6 +2330,9 @@ pub fn engine_summary(engine: &str) -> &'static str {
         "omnilingual" => "Omnilingual covers more than 1,600 languages.",
         "cohere" => "Cohere Transcribe is very accurate in 14 languages, and large (about 3 GB).",
         "openvino" => "OpenVINO runs Whisper on Intel NPUs, GPUs and CPUs.",
+        "whistle" => {
+            "Whistle is tiny (17 MB) and covers 7 languages. Install its needle runner and model yourself; see docs/WHISTLE.md."
+        }
         "gguf" => "GGUF runs Parakeet and Cohere models from one .gguf file, on the CPU or a GPU.",
         "deepgram" => "Deepgram transcribes in the cloud, with streaming and batch modes.",
         "xai" => "xAI Grok transcribes the finished recording in the cloud.",
@@ -2976,6 +2987,7 @@ pub fn display_engine(engine: &str) -> &'static str {
         "cohere" => "Cohere",
         "gguf" => "GGUF",
         "openvino" => "OpenVINO",
+        "whistle" => "Whistle",
         "deepgram" => "Deepgram",
         "xai" => "xAI",
         "assemblyai" => "AssemblyAI",

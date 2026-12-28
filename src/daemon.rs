@@ -4477,6 +4477,7 @@ impl Daemon {
                 | crate::config::TranscriptionEngine::Cohere
                 | crate::config::TranscriptionEngine::Gguf
                 | crate::config::TranscriptionEngine::OpenVino
+                | crate::config::TranscriptionEngine::Whistle
                 | crate::config::TranscriptionEngine::Soniox
                 | crate::config::TranscriptionEngine::Deepgram
                 | crate::config::TranscriptionEngine::Xai
@@ -4518,6 +4519,7 @@ impl Daemon {
                 | crate::config::TranscriptionEngine::Cohere
                 | crate::config::TranscriptionEngine::Gguf
                 | crate::config::TranscriptionEngine::OpenVino
+                | crate::config::TranscriptionEngine::Whistle
                 | crate::config::TranscriptionEngine::Soniox
                 | crate::config::TranscriptionEngine::Deepgram
                 | crate::config::TranscriptionEngine::Xai
@@ -5093,6 +5095,7 @@ impl Daemon {
                 | crate::config::TranscriptionEngine::Cohere
                 | crate::config::TranscriptionEngine::Gguf
                 | crate::config::TranscriptionEngine::OpenVino
+                | crate::config::TranscriptionEngine::Whistle
                 | crate::config::TranscriptionEngine::Soniox
                 | crate::config::TranscriptionEngine::Deepgram
                 | crate::config::TranscriptionEngine::Xai
@@ -8231,6 +8234,7 @@ impl Daemon {
             | crate::config::TranscriptionEngine::Cohere
             | crate::config::TranscriptionEngine::Gguf
             | crate::config::TranscriptionEngine::OpenVino
+            | crate::config::TranscriptionEngine::Whistle
             | crate::config::TranscriptionEngine::Soniox
             | crate::config::TranscriptionEngine::Deepgram
             | crate::config::TranscriptionEngine::Xai

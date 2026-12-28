@@ -17,6 +17,7 @@ mod sensevoice;
 mod soniox;
 mod variants;
 mod voxtype_cloud;
+mod whistle;
 mod xai;
 
 pub use assemblyai::{
@@ -49,6 +50,7 @@ pub use voxtype_cloud::{
     CloudUploadFormat, VoxtypeCloudConfig, VOXTYPE_CLOUD_ALLOW_CUSTOM_ENDPOINT_ENV,
     VOXTYPE_CLOUD_DEFAULT_ENDPOINT, VOXTYPE_CLOUD_DEFAULT_MODEL, VOXTYPE_CLOUD_KEY,
 };
+pub use whistle::WhistleConfig;
 pub use xai::{XaiConfig, XAI_API_KEY_ENV_VARS, XAI_DEFAULT_ENDPOINT, XAI_KEY, XAI_MODEL_NAME};
 
 #[cfg(test)]

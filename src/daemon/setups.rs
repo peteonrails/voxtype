@@ -659,6 +659,7 @@ fn copy_section(to: &mut Config, from: &Config, engine: crate::config::Transcrip
         E::Cohere => to.cohere = from.cohere.clone(),
         E::Gguf => to.gguf = from.gguf.clone(),
         E::OpenVino => to.openvino = from.openvino.clone(),
+        E::Whistle => to.whistle = from.whistle.clone(),
         E::Soniox => to.soniox = from.soniox.clone(),
         E::Deepgram => to.deepgram = from.deepgram.clone(),
         E::Xai => to.xai = from.xai.clone(),

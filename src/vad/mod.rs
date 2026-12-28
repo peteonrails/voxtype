@@ -83,6 +83,7 @@ pub fn preferred_backend(config: &Config) -> VadBackend {
             | TranscriptionEngine::Omnilingual
             | TranscriptionEngine::Cohere
             | TranscriptionEngine::Gguf
+            | TranscriptionEngine::Whistle
             | TranscriptionEngine::Soniox
             | TranscriptionEngine::Deepgram
             | TranscriptionEngine::Xai

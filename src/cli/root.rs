@@ -134,7 +134,7 @@ pub struct Cli {
         help_heading = "Transcription",
         long_help = "Engine of the local setup, overriding [dictation] local_engine. Any engine\n\
         that runs on this machine: whisper, parakeet, moonshine, sensevoice, paraformer,\n\
-        dolphin, omnilingual, cohere, gguf, openvino. Its settings stay in its own table."
+        dolphin, omnilingual, cohere, gguf, openvino, whistle. Its settings stay in its own table."
     )]
     pub local_engine: Option<String>,
 
@@ -295,6 +295,7 @@ pub struct Cli {
         gguf        gguf.language (--gguf-language is more specific and wins)\n  \
         sensevoice  sensevoice.language: auto, zh, en, ja, ko or yue\n  \
         openvino    openvino.language: a code or auto\n  \
+        whistle     whistle.language: auto, en, de, fr, es, it, nl or pl\n  \
         soniox      soniox.language_hints: a code or a set; auto clears the hints\n\
         \n\
         Parakeet, Moonshine, Paraformer, Dolphin and Omnilingual have no language\n\

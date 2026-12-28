@@ -57,7 +57,7 @@ pub struct UpgradeStatus {
 pub struct CurrentModel {
     pub engine: String,
     pub model: String,
-    /// `onnx`, `gguf`, `ggml` (Whisper), `openvino` or `remote`.
+    /// `onnx`, `gguf`, `ggml` (Whisper), `openvino`, `cact` (Whistle) or `remote`.
     pub format: String,
 }
 
@@ -263,6 +263,7 @@ pub fn model_format(engine: &str, model: &str) -> &'static str {
         | "omnilingual" => "onnx",
         "whisper" => "ggml",
         "openvino" => "openvino",
+        "whistle" => "cact",
         _ => "remote",
     }
 }

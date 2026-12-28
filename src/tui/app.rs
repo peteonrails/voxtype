@@ -1080,6 +1080,9 @@ fn detect_missing_model() -> Option<MissingModel> {
         // OpenVINO models are stored as multi-file IR directories; skip the
         // generic probe here until the TUI grows engine-specific validation.
         config::TranscriptionEngine::OpenVino => return None,
+        // The model catalog has no Whistle entry, so there is no download
+        // to suggest.
+        config::TranscriptionEngine::Whistle => return None,
     };
 
     // A remote Whisper has no local model to download.

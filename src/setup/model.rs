@@ -2201,7 +2201,7 @@ pub fn whisper_model_english_only(name: &str) -> Option<bool> {
 ///   one place a name is taken apart; distil exports are not Whisper
 ///   registry checkpoints and stay unclassified.
 ///
-/// Cohere, Soniox and the cloud engines have no single-language model.
+/// Cohere, Whistle, Soniox and the cloud engines have no single-language model.
 pub fn model_only_language(engine: TranscriptionEngine, model: &str) -> Option<&'static str> {
     let named = |name: &str, dir_name: &str| name == model || dir_name == model;
     match engine {
@@ -2250,6 +2250,7 @@ pub fn model_only_language(engine: TranscriptionEngine, model: &str) -> Option<&
             whisper_model_english_only(checkpoint)?.then_some("en")
         }
         TranscriptionEngine::Cohere
+        | TranscriptionEngine::Whistle
         | TranscriptionEngine::Soniox
         | TranscriptionEngine::Deepgram
         | TranscriptionEngine::Xai
