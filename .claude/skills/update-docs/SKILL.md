@@ -29,7 +29,7 @@ Guide for updating voxtype documentation across all locations.
 | Troubleshooting | `docs/TROUBLESHOOTING.md` | New error conditions, fixes |
 | FAQ | `docs/FAQ.md` | Common questions |
 | README & Changelog | `README.md`, `CHANGELOG.md` | Every release: highlights, install options, contributor credits |
-| Homebrew Tap Docs & Caveats | `packaging/homebrew/voxtype.rb`, `packaging/homebrew/Casks/voxtype.rb`, `peteonrails/homebrew-voxtype` | Every release: version, checksums, caveats, setup commands, tap README |
+| Homebrew Tap Docs & Caveats | `packaging/homebrew/voxtype.rb` (stable), `packaging/homebrew/voxtype-rc.rb` (RC), `packaging/homebrew/Casks/voxtype.rb`, `peteonrails/homebrew-voxtype` | Every release: version, checksums, caveats, setup commands, tap README (never put `-rc` builds in `Formula/voxtype.rb`) |
 | AUR Post-Upgrade Notes | `packaging/arch-bin/voxtype-bin.install`, `packaging/arch-bin-rc/voxtype-bin-rc.install` | Every release / RC: `post_upgrade()` highlights and instructions |
 | User Setup Skill | `skills/voxtype-setup/SKILL.md` | Every release: commands, flags, config keys, engines, models, output drivers |
 | Website Downloads & Home | `website/index.html`, `website/download/index.html`, `website/compare/*.html` | Every release: version badges, verified download links for every shipped artifact |
@@ -53,7 +53,7 @@ Before merging any release to `main` (which deploys `voxtype.io`), check every s
 
 1. **Debian / Ubuntu & Fedora / RHEL:** `.deb` (`amd64`, `arm64`) and `.rpm` (`x86_64`, `aarch64`) filenames and URLs in `docs/INSTALL.md`, `website/index.html`, and `website/download/index.html` match the uploaded release assets.
 2. **Standalone Linux binaries:** `voxtype-<ver>-linux-{x86_64,aarch64}` commands in `docs/INSTALL.md` and `website/download/index.html` match the uploaded assets.
-3. **Homebrew:** `Formula/voxtype.rb` (Linux prebuilt + macOS source) and `Casks/voxtype.rb` (macOS `.dmg`) in `peteonrails/homebrew-voxtype` and `packaging/homebrew/` match the release, and their `caveats` plus `docs/INSTALL.md` / `docs/INSTALL_MACOS.md` / `README.md` / `website/download/index.html` agree on install commands.
+3. **Homebrew:** `Formula/voxtype.rb` and `Casks/voxtype.rb` track stable GA releases ONLY; `Formula/voxtype-rc.rb` tracks `-rc` pre-releases (`brew install peteonrails/voxtype/voxtype-rc`). Both `peteonrails/homebrew-voxtype` and `packaging/homebrew/` stay in sync, and their `caveats` plus `docs/INSTALL.md` / `docs/INSTALL_MACOS.md` / `README.md` / `website/download/index.html` agree on install commands.
 4. **AppImage:**
    - If AppImage IS built and attached to the release: update `docs/INSTALL.md` (`### AppImage` and Quick Install), `website/download/index.html`, `README.md`, `scripts/check-website-versions.sh`, and `scripts/test-install-appimage-guidance.py`.
    - If AppImage is NOT attached to the release: run `python3 scripts/test-install-appimage-guidance.py` to guarantee no fabricated `.AppImage` download links exist.

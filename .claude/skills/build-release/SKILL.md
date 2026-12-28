@@ -18,7 +18,7 @@ Tagging `vX.Y.Z` (stable) or `vX.Y.Z-rc.N` (pre-release) triggers three build wo
 
 | Workflow | Outputs |
 |----------|---------|
-| `.github/workflows/build-linux.yml` | Unified Linux binaries (`voxtype-<ver>-linux-{x86_64,aarch64}`), 5 companion binaries per arch (`-osd`, `-osd-gtk4`, `-osd-quickshell`, `-audio-bridge`, `-meetings-gtk4`), detached `.asc` signatures (CI key `9CCF7915B750CAE8B095ED1AA3FC9F33FD209279`), `SHA256SUMS.txt` + `SHA256SUMS.txt.asc`, `.deb` (`amd64`, `arm64`), `.rpm` (`x86_64`, `aarch64`) |
+| `.github/workflows/build-linux.yml` | Unified Linux binaries (`voxtype-<ver>-linux-{x86_64,aarch64}`), 5 companion binaries per arch (`-osd`, `-osd-gtk4`, `-osd-quickshell`, `-audio-bridge`, `-meetings-gtk4`), `x86_64`/`aarch64` AppImages + `.zsync`, detached `.asc` signatures (CI key `9CCF7915B750CAE8B095ED1AA3FC9F33FD209279`), `SHA256SUMS.txt` + `SHA256SUMS.txt.asc` |
 | `.github/workflows/build-macos.yml` | Universal macOS `.dmg` (`Voxtype-<ver>-macos-universal.dmg`, signed/notarized when Apple secrets are present, ad-hoc signed otherwise) |
 | `.github/workflows/build-nix.yml` | Builds `.#default`, `.#meetings-gtk4`, `.#osd-gtk4` on `x86_64-linux` and `aarch64-linux` and pushes closures to Cachix (`https://voxtype.cachix.org`) |
 
@@ -85,6 +85,6 @@ objdump -p "releases/${VERSION}/voxtype-${VERSION}-linux-x86_64" | awk '/NEEDED/
 ### 5. Handoff — Keep Every Artifact AND Its Docs Up to Date
 
 A release is NOT done when GitHub binaries finish uploading. Run all three follow-up skills in order:
-1. **`/package-release`** — update `.deb`/`.rpm`, AppImage (if shipped), Homebrew (`Formula/voxtype.rb` + `Casks/voxtype.rb` in `peteonrails/homebrew-voxtype` and `packaging/homebrew/`), Nix/Cachix, and macOS artifacts.
+1. **`/package-release`** — update `.deb`/`.rpm`, AppImage, Homebrew (`Formula/voxtype.rb` + `Casks/voxtype.rb` for stable GA ONLY; `Formula/voxtype-rc.rb` for `-rc` pre-releases ONLY — never push RC builds to `Formula/voxtype.rb`), Nix/Cachix, and macOS artifacts.
 2. **`/aur-publish`** — update AUR (`voxtype-bin` + `voxtype` for stable, `voxtype-bin-rc` for RCs, `voxtype-git` on layout changes) from CI-signed `SHA256SUMS.txt`.
 3. **`/update-docs`** — update `docs/INSTALL.md`, `docs/INSTALL_MACOS.md`, `website/news/index.html`, `website/index.html`, `website/download/index.html`, `website/compare/*.html`, `README.md`, `CHANGELOG.md`, `skills/voxtype-setup/SKILL.md`, and run `./scripts/check-website-versions.sh` before merging to `main`.
