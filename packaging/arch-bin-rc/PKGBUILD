@@ -8,7 +8,7 @@
 # Updating for a new RC tag:
 #   1. Set `pkgver` to the upstream tag with the hyphen before "rc" replaced
 #      by a dot. AUR forbids hyphens in pkgver (they delimit pkgrel), so
-#      "v2.0.0-rc.3" becomes pkgver=2.0.0.rc.3. The `_upstream_ver` line below
+#      "v2.0.0-rc.3" becomes pkgver=2.0.0.rc.4. The `_upstream_ver` line below
 #      reverses the substitution for the GitHub download URLs.
 #   2. Reset `pkgrel=1`. New binaries always need a fresh pkgver so AUR helpers
 #      re-download instead of trusting their cache.
@@ -16,7 +16,7 @@
 #   4. Run `makepkg --printsrcinfo > .SRCINFO`.
 
 pkgname=voxtype-bin-rc
-pkgver=2.0.0.rc.3
+pkgver=2.0.0.rc.4
 pkgrel=1
 pkgdesc="Push-to-talk voice-to-text for Linux (pre-built unified 2.0 binary, release candidate channel)"
 arch=('x86_64' 'aarch64')
@@ -57,7 +57,7 @@ validpgpkeys=(
 )
 
 # Reverse the rc-pkgver mangling so GitHub URLs use the real tag name.
-# pkgver=2.0.0.rc.3 -> _upstream_ver=2.0.0-rc.3 -> tag v2.0.0-rc.3.
+# pkgver=2.0.0.rc.4 -> _upstream_ver=2.0.0-rc.3 -> tag v2.0.0-rc.3.
 _upstream_ver="${pkgver/.rc/-rc}"
 _github="https://github.com/peteonrails/voxtype/releases/download/v${_upstream_ver}"
 
@@ -96,36 +96,36 @@ source_aarch64=(
 )
 
 sha256sums=(
-    '8ab7bf74c533ff2f5bf6ae68ffdd019b08f889915e4f2538e86ba2aa83a816fc'
+    '5579908b380185548cf27785436cbd93b8de304f7dc9d188b19e5599d400bbe7'
 )
 
 sha256sums_x86_64=(
-    '4169e5e4d49e627ea7ff78cdde0b26fa68f562dc97ebd9cc9516972e32c06294'
+    'f9b4b04e4b90cac35d06cd8fb2eb6d1a2a73918873f48f306b386ff948500256'
     'SKIP'
-    '45b4d63b60295081a3f042d2fabf7f3540e82edbaaca501041b7e7c927bd883a'
+    '38ddcd01027d7dd887caccd5bdef2646ea708bd6d145ec1e43fc4df7a5eb5d12'
     'SKIP'
-    '6ec3b9b4976977a994fb89c49d05330461baa5e5cc2ed37fa1754c0ffb6dfda9'
+    'b063af3ac2dcfbc40c049764ab0a43f437ad97d3b5e232d1c63b760ccc7086df'
     'SKIP'
-    '4c10bf7fddec795c451a7e06f10d8a0275f5fb8a3f24125a228999a6c7f437d9'
+    '460fb15c1ecfb6338375b56a5d1a5d46577767bd6d97232ccfbe5480db405688'
     'SKIP'
-    '1925ec5ad399ba5da1693971139f5aafc7dc95dcb0e6236d9790724e4c442367'
+    'e8cb5cc89f636f27fcf54c4edab90101a334aae80ef75cd7a4c1fb328757feb2'
     'SKIP'
-    '4d973605691403efe8a909d05543acf799d4862d82d78be84cff59065b5bfd4e'
+    '098df2428da095ad3d16b4c75d92a75cbd52bc14ab4a12269e569800592b821c'
     'SKIP'
 )
 
 sha256sums_aarch64=(
-    '9e7cab8213471a684d5ba717ca79573ed3f716ea9a5d3baf9121581ab2e5f145'
+    '319bac6702fcfea35f78a7b79a0cd81df98fb949e8a00729b07f546cd9dc2230'
     'SKIP'
-    '4d104ab07dde1578354657679a893021a48427b163ad5424f1be7fd50183de9f'
+    '5d7e053634f4c034dc32fe45087e06b7dd4d959ec148cb3536cdb58fda682c25'
     'SKIP'
-    'f3f320b201ee23e5e0987bebfdec6efe6402255d3a17a71bd7c9fc4acbfdc076'
+    '5530e7719ee1dd74b941a9b948d93541cc5a28656b950e9939f8b9b25111d577'
     'SKIP'
-    '72eaf9e7af63d1a5322d225f8b5fa5fcfd258cbcd627faaf2411324528ef9ca6'
+    'c044af0e4f78ac90f42acd104986e739e86e538a67fab1c80d97e10795dbb498'
     'SKIP'
-    '048d7335c416423004582323ad3a95380b0a5b3a45f25f6950dfc83d356c08db'
+    'b0cf124a8b9783ef793789c9e5f974d1278e913c471d507248d0ebb2925b7e69'
     'SKIP'
-    '74ec818f53aa1cd3ba230fba93f4b57e54bbd76caa3eecf6128aac5ed57d9bd4'
+    '09786b5902d26b1f6e17f81aae292a40daf0d82023d15e55839366222b3e7ec9'
     'SKIP'
 )
 

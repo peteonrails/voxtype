@@ -1,27 +1,27 @@
 class Voxtype < Formula
   desc "Push-to-talk voice-to-text for Linux and macOS"
   homepage "https://voxtype.io"
-  version "2.0.0-rc.3"
+  version "2.0.0-rc.4"
   license "MIT"
   head "https://github.com/peteonrails/voxtype.git", branch: "v2/single-binary"
 
   on_linux do
     on_intel do
-      url "https://github.com/peteonrails/voxtype/releases/download/v2.0.0-rc.3/voxtype-2.0.0-rc.3-linux-x86_64"
-      sha256 "4169e5e4d49e627ea7ff78cdde0b26fa68f562dc97ebd9cc9516972e32c06294"
+      url "https://github.com/peteonrails/voxtype/releases/download/v2.0.0-rc.4/voxtype-2.0.0-rc.4-linux-x86_64"
+      sha256 "f9b4b04e4b90cac35d06cd8fb2eb6d1a2a73918873f48f306b386ff948500256"
     end
 
     on_arm do
-      url "https://github.com/peteonrails/voxtype/releases/download/v2.0.0-rc.3/voxtype-2.0.0-rc.3-linux-aarch64"
-      sha256 "9e7cab8213471a684d5ba717ca79573ed3f716ea9a5d3baf9121581ab2e5f145"
+      url "https://github.com/peteonrails/voxtype/releases/download/v2.0.0-rc.4/voxtype-2.0.0-rc.4-linux-aarch64"
+      sha256 "319bac6702fcfea35f78a7b79a0cd81df98fb949e8a00729b07f546cd9dc2230"
     end
 
     depends_on "alsa-lib"
   end
 
   on_macos do
-    url "https://github.com/peteonrails/voxtype/archive/refs/tags/v2.0.0-rc.3.tar.gz"
-    sha256 "8ab7bf74c533ff2f5bf6ae68ffdd019b08f889915e4f2538e86ba2aa83a816fc"
+    url "https://github.com/peteonrails/voxtype/archive/refs/tags/v2.0.0-rc.4.tar.gz"
+    sha256 "5579908b380185548cf27785436cbd93b8de304f7dc9d188b19e5599d400bbe7"
 
     depends_on "pkg-config" => :build
     depends_on "rust" => :build
@@ -29,7 +29,7 @@ class Voxtype < Formula
 
   def install
     if OS.linux?
-      binary = Hardware::CPU.arm? ? "voxtype-2.0.0-rc.3-linux-aarch64" : "voxtype-2.0.0-rc.3-linux-x86_64"
+      binary = Hardware::CPU.arm? ? "voxtype-2.0.0-rc.4-linux-aarch64" : "voxtype-2.0.0-rc.4-linux-x86_64"
       bin.install binary => "voxtype"
     else
       system "cargo", "install", *std_cargo_args
@@ -52,8 +52,9 @@ class Voxtype < Formula
                voxtype setup compositor hyprland   # or sway, river
              Or add yourself to the input group for evdev hotkeys:
                sudo usermod -aG input $USER
-          3. Start the daemon:
+          3. Start the daemon (or use zero-daemon one-shot mode with 0 MB idle RAM):
                voxtype daemon
+               # or: voxtype --oneshot record toggle
              Or install the systemd user service:
                voxtype setup systemd
 
