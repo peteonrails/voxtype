@@ -158,6 +158,12 @@ pub fn combine_chunk_results(mut results: Vec<ChunkResult>) -> String {
         let (before, after) = texts.split_at_mut(i);
         smooth_boundary(&mut before[i - 1], &mut after[0]);
     }
+    // Dropping a stray period can empty a chunk that held only "." or leave
+    // the space that preceded it; either would put a double space in the join.
+    for text in &mut texts {
+        text.truncate(text.trim_end().len());
+    }
+    texts.retain(|t| !t.is_empty());
     texts.join(" ")
 }
 
@@ -245,6 +251,14 @@ mod tests {
             text: text.to_string(),
             chunk_index,
         }
+    }
+
+    #[test]
+    fn a_chunk_emptied_by_smoothing_leaves_no_double_space() {
+        let only_a_period = vec![result("x", 0), result(".", 1), result("y", 2)];
+        assert_eq!(combine_chunk_results(only_a_period), "x y");
+        let spaced_period = vec![result("hello .", 0), result("world", 1)];
+        assert_eq!(combine_chunk_results(spaced_period), "hello world");
     }
 
     #[test]
