@@ -1,27 +1,27 @@
 class Voxtype < Formula
   desc "Push-to-talk voice-to-text for Linux and macOS"
   homepage "https://voxtype.io"
-  version "2.0.0-rc.4"
+  version "2.0.0-rc.5"
   license "MIT"
   head "https://github.com/peteonrails/voxtype.git", branch: "v2/single-binary"
 
   on_linux do
     on_intel do
-      url "https://github.com/peteonrails/voxtype/releases/download/v2.0.0-rc.4/voxtype-2.0.0-rc.4-linux-x86_64"
-      sha256 "f9b4b04e4b90cac35d06cd8fb2eb6d1a2a73918873f48f306b386ff948500256"
+      url "https://github.com/peteonrails/voxtype/releases/download/v2.0.0-rc.5/voxtype-2.0.0-rc.5-linux-x86_64"
+      sha256 "d0205bcba01ef5563ab72e582eb8f272fd1e34bb73dc0b9a7870d40963b5820b"
     end
 
     on_arm do
-      url "https://github.com/peteonrails/voxtype/releases/download/v2.0.0-rc.4/voxtype-2.0.0-rc.4-linux-aarch64"
-      sha256 "319bac6702fcfea35f78a7b79a0cd81df98fb949e8a00729b07f546cd9dc2230"
+      url "https://github.com/peteonrails/voxtype/releases/download/v2.0.0-rc.5/voxtype-2.0.0-rc.5-linux-aarch64"
+      sha256 "36cab867e15ab56a1dbe426cab493f06f2ce1445d5511d090262083f0c6a2388"
     end
 
     depends_on "alsa-lib"
   end
 
   on_macos do
-    url "https://github.com/peteonrails/voxtype/archive/refs/tags/v2.0.0-rc.4.tar.gz"
-    sha256 "5579908b380185548cf27785436cbd93b8de304f7dc9d188b19e5599d400bbe7"
+    url "https://github.com/peteonrails/voxtype/archive/refs/tags/v2.0.0-rc.5.tar.gz"
+    sha256 "2f29d06c3f5f094a5ce207d6db5f292f24d7f59244fa3be2f4cd410df2024e3d"
 
     depends_on "pkg-config" => :build
     depends_on "rust" => :build
@@ -29,7 +29,7 @@ class Voxtype < Formula
 
   def install
     if OS.linux?
-      binary = Hardware::CPU.arm? ? "voxtype-2.0.0-rc.4-linux-aarch64" : "voxtype-2.0.0-rc.4-linux-x86_64"
+      binary = Hardware::CPU.arm? ? "voxtype-2.0.0-rc.5-linux-aarch64" : "voxtype-2.0.0-rc.5-linux-x86_64"
       bin.install binary => "voxtype"
     else
       system "cargo", "install", *std_cargo_args
