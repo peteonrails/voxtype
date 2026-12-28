@@ -57,7 +57,7 @@ source=(
     'voxtype::git+https://github.com/peteonrails/voxtype.git#branch=dev'
     'voxtype-git.install'
 )
-sha256sums=('SKIP' '9a05571b34620819ebdf527504f07234c6a9ad3db95f5b06a70d4bdee42368f9')
+sha256sums=('SKIP' '2b043edf7eb208c59ba357f7e1f2919662e484fd1d75e70bf81f49de4d0bf09e')
 
 # The GTK4 meetings window arrived with 1.3.0. Build and test it when the
 # checked-out tree has it, so the recipe also builds a dev that is still
@@ -150,8 +150,12 @@ check() {
 package() {
     cd voxtype
 
+    # Install unified 2.0 binary at /usr/lib/voxtype/voxtype and link
+    # /usr/bin/voxtype in post_install/post_upgrade so upgrading from 1.x
+    # (where /usr/bin/voxtype was an untracked symlink/wrapper) never hits a
+    # pacman file conflict.
     install -Dm755 target/release/voxtype \
-        "$pkgdir/usr/bin/voxtype"
+        "$pkgdir/usr/lib/voxtype/voxtype"
     install -Dm755 -t "$pkgdir/usr/lib/voxtype" \
         target/release/voxtype-osd \
         target/release/voxtype-osd-gtk4 \

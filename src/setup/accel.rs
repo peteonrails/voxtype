@@ -873,6 +873,10 @@ fn running_variant(pid: i32) -> (Option<Variant>, Option<String>) {
                     path.display(),
                     v.binary_name().trim_start_matches("voxtype-")
                 ),
+                None if name == "voxtype" => format!(
+                    "binary: {} (unified 2.0 binary; runtime CPU SIMD + Vulkan)",
+                    path.display()
+                ),
                 None => format!(
                     "binary: {} (not a packaged variant; GPU support unknown from the name)",
                     path.display()

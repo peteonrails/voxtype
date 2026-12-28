@@ -17,7 +17,7 @@
 
 pkgname=voxtype-bin-rc
 pkgver=2.0.0.rc.5
-pkgrel=1
+pkgrel=2
 pkgdesc="Push-to-talk voice-to-text for Linux (pre-built unified 2.0 binary, release candidate channel)"
 arch=('x86_64' 'aarch64')
 url="https://voxtype.io"
@@ -133,8 +133,12 @@ package() {
     local src="$srcdir/voxtype-${pkgname}-${pkgver}-${CARCH}"
     local tree="$srcdir/voxtype-${_upstream_ver}"
 
-    # Install unified 2.0 binary directly to /usr/bin/voxtype
-    install -Dm755 "${src}" "$pkgdir/usr/bin/voxtype"
+    # Install unified 2.0 binary at /usr/lib/voxtype/voxtype; post_install and
+    # post_upgrade link /usr/bin/voxtype -> /usr/lib/voxtype/voxtype.
+    # Keeping /usr/bin/voxtype out of the package manifest prevents pacman
+    # file-conflict errors when upgrading from 1.x packages where /usr/bin/voxtype
+    # was an untracked symlink or wrapper script created in post_install.
+    install -Dm755 "${src}" "$pkgdir/usr/lib/voxtype/voxtype"
 
     # Companion binaries: OSD launcher + frontends + GTK4 meetings/settings window
     install -Dm755 "${src}-osd" "$pkgdir/usr/lib/voxtype/voxtype-osd"

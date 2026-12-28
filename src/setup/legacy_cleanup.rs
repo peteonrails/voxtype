@@ -824,6 +824,27 @@ impl SeenPaths {
     }
 }
 
+/// True when a symlink target inside `/usr/lib/voxtype` (or `/usr/lib64/voxtype`,
+/// `/usr/local/lib/voxtype`) points directly to the unified 2.0 binary
+/// (`.../voxtype`), as installed by Arch/Omarchy packages so 1.x -> 2.0 pacman
+/// upgrades avoid file-conflict errors on untracked `/usr/bin/voxtype`.
+fn is_unified_lib_binary_target(target: &Path) -> bool {
+    let Some(name) = target.file_name().and_then(|s| s.to_str()) else {
+        return false;
+    };
+    if name != "voxtype" {
+        return false;
+    }
+    matches!(
+        target.parent().and_then(|p| p.to_str()),
+        Some("/usr/lib/voxtype" | "/usr/lib64/voxtype" | "/usr/local/lib/voxtype")
+    )
+}
+
+fn is_legacy_lib_target(target: &Path) -> bool {
+    target.to_string_lossy().contains("/usr/lib/voxtype/") && !is_unified_lib_binary_target(target)
+}
+
 fn is_working_voxtype_binary(paths: &SystemPaths, candidate: &Path) -> bool {
     let Ok(sym_meta) = std::fs::symlink_metadata(candidate) else {
         return false;
@@ -836,9 +857,7 @@ fn is_working_voxtype_binary(paths: &SystemPaths, candidate: &Path) -> bool {
             .file_name()
             .and_then(|s| s.to_str())
             .unwrap_or("");
-        if is_legacy_binary_name(target_name)
-            || raw_target.to_string_lossy().contains("/usr/lib/voxtype/")
-        {
+        if is_legacy_binary_name(target_name) || is_legacy_lib_target(&raw_target) {
             return false;
         }
         let resolved = if raw_target.is_absolute() {
@@ -1134,10 +1153,11 @@ fn inspect_active_bin(
         let target_exists = std::fs::symlink_metadata(&resolved_target).is_ok();
 
         // False-positive guard: valid 2.0 single-binary symlinks (e.g.
-        // ~/.local/bin/voxtype -> /usr/bin/voxtype or /nix/store/.../bin/voxtype)
+        // ~/.local/bin/voxtype -> /usr/bin/voxtype, /nix/store/.../bin/voxtype,
+        // or Arch/Omarchy /usr/bin/voxtype -> /usr/lib/voxtype/voxtype)
         // are NEVER flagged.
-        let points_to_legacy_name = is_legacy_binary_name(target_name)
-            || raw_target.to_string_lossy().contains("/usr/lib/voxtype/");
+        let points_to_legacy_name =
+            is_legacy_binary_name(target_name) || is_legacy_lib_target(&raw_target);
         let points_to_wrapper = target_exists
             && std::fs::symlink_metadata(&resolved_target)
                 .map(|m| m.is_file())
@@ -2691,5 +2711,31 @@ mod tests {
             out_ok.skipped_manual[0].owned_by_package.as_deref(),
             Some("voxtype-bin-rc 1.4.2.rc3-1")
         );
+    }
+
+    #[test]
+    fn arch_unified_lib_voxtype_symlink_is_not_flagged_as_legacy() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = SystemPaths::under_sysroot(dir.path(), Path::new("/home/tester"));
+        let usr_bin = dir.path().join("usr/bin");
+        let usr_lib = dir.path().join("usr/lib/voxtype");
+        std::fs::create_dir_all(&usr_bin).unwrap();
+        std::fs::create_dir_all(&usr_lib).unwrap();
+
+        // Arch/Omarchy unified 2.0 layout: /usr/lib/voxtype/voxtype + /usr/bin/voxtype symlink
+        std::fs::write(usr_lib.join("voxtype"), b"\x7fELF-unified-2.0").unwrap();
+        std::os::unix::fs::symlink(
+            Path::new("/usr/lib/voxtype/voxtype"),
+            usr_bin.join("voxtype"),
+        )
+        .unwrap();
+
+        let report = inspect_with_probe(&paths, &MapOwnerProbe(Default::default()));
+        assert!(
+            report.artifacts.is_empty(),
+            "unified 2.0 /usr/bin/voxtype -> /usr/lib/voxtype/voxtype must not be flagged: {:?}",
+            report.artifacts
+        );
+        assert!(is_working_voxtype_binary(&paths, &usr_bin.join("voxtype")));
     }
 }

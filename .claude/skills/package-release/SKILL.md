@@ -74,9 +74,11 @@ Always update **both** the tap repository (`git@github.com:peteonrails/homebrew-
    - Syntax-check with `ruby -c Casks/voxtype.rb`.
 3. Commit signed (`git commit -S`) and push `peteonrails/homebrew-voxtype`, copy the updated formula/cask back to `packaging/homebrew/`, and verify `docs/INSTALL.md`, `docs/INSTALL_MACOS.md`, `README.md`, and `website/download/index.html` match the tap instructions.
 
-## 4. AUR Packages
+## 4. AUR Packages & Omarchy (`omarchy-pkgs`)
 
 Follow `/aur-publish` for `voxtype-bin` + `voxtype` (stable), `voxtype-bin-rc` (RCs), and `voxtype-git` (when packaging layout/dependencies change). Always mirror `PKGBUILD`/`.SRCINFO`/`.install` changes into `packaging/arch-bin-rc/` (or the corresponding packaging directory) and update `docs/INSTALL.md` if package names, dependencies, or commands changed.
+
+**1.x → 2.0 `pacman` upgrade rule:** All Arch/Omarchy 2.0 PKGBUILDs (`voxtype-bin`, `voxtype-bin-rc`, `voxtype`, `voxtype-git`, `omacom/omarchy-pkgs`) must install the unified binary to `/usr/lib/voxtype/voxtype` and create `/usr/bin/voxtype -> /usr/lib/voxtype/voxtype` in `post_install()`/`post_upgrade()` (removing it in `post_remove()`), because 1.x left an untracked `/usr/bin/voxtype` symlink/wrapper that causes `pacman` to abort before `pre_upgrade()` if `$pkgdir/usr/bin/voxtype` is packaged directly.
 
 ## 5. NixOS Flake & Cachix
 

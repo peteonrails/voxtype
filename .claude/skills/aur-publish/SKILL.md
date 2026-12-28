@@ -33,7 +33,7 @@ Each AUR repo pushes to `ssh://aur.archlinux.org/<name>.git` on `master`.
 ## 2.0 Binary Asset Set per Architecture
 
 For each arch (`x86_64` and `aarch64`), a 2.0 release ships 6 binaries + 6 `.asc` signatures (12 per arch):
-- `voxtype-<ver>-linux-<arch>` (unified binary installed directly to `/usr/bin/voxtype`)
+- `voxtype-<ver>-linux-<arch>` (unified binary installed to `/usr/lib/voxtype/voxtype` with `/usr/bin/voxtype` symlinked in `post_install`/`post_upgrade` to avoid `pacman` file conflicts on 1.x upgrades)
 - `voxtype-<ver>-linux-<arch>-osd`
 - `voxtype-<ver>-linux-<arch>-osd-gtk4`
 - `voxtype-<ver>-linux-<arch>-osd-quickshell`
@@ -99,6 +99,7 @@ git push origin master
 
 ## Important Rules
 
+- **Arch / Omarchy 1.x → 2.0 `pacman` conflict rule (CRITICAL):** In 1.x packages (`voxtype-bin`, `voxtype`, `voxtype-bin-rc`, `voxtype-git`, and `omacom/omarchy-pkgs`), `/usr/bin/voxtype` was created dynamically in `post_install()` as an untracked symlink or wrapper script. Because `pacman` checks file conflicts *before* `pre_upgrade()` runs, owning `/usr/bin/voxtype` in `$pkgdir` breaks every 1.x → 2.0 upgrade with `exists in filesystem`. Always install the unified binary at `$pkgdir/usr/lib/voxtype/voxtype`, create `/usr/bin/voxtype -> /usr/lib/voxtype/voxtype` via `_link_unified_binary()` in `post_install()`/`post_upgrade()`, and remove that symlink in `post_remove()`.
 - **Always bump `pkgver`, never just `pkgrel`, when binaries change.** Download URLs include `pkgver` only; a `pkgrel`-only bump causes AUR helpers to reuse cached files against new checksums.
 - **`pkgrel` bumps are for packaging-only changes** (install script, deps).
 - **Never re-upload different binaries to an existing GitHub release.** Cut a new version instead.

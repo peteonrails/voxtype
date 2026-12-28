@@ -134,7 +134,7 @@ fn run_accel(json: bool, config: &Config) -> anyhow::Result<()> {
         report
             .variant
             .map(|v| v.binary_name().trim_start_matches("voxtype-").to_string())
-            .unwrap_or_else(|| "(unrecognized binary)".to_string())
+            .unwrap_or_else(|| "unified (VoxASR CPU SIMD + Vulkan)".to_string())
     );
     if let Some(pid) = report.pid {
         println!("  Daemon:   pid {}", pid);

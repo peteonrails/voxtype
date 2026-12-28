@@ -35,7 +35,17 @@ _check_cpu_floor() {
     fi
 }
 
+_link_unified_binary() {
+    # Atomically point /usr/bin/voxtype at the unified 2.0 binary, replacing
+    # any 1.x symlink or shell wrapper script cleanly without pacman conflicts.
+    if [ -e /usr/lib/voxtype/voxtype ]; then
+        rm -f /usr/bin/voxtype
+        ln -sf /usr/lib/voxtype/voxtype /usr/bin/voxtype
+    fi
+}
+
 post_install() {
+    _link_unified_binary
     _cleanup_legacy_1x_artifacts
     _check_cpu_floor
 
@@ -75,17 +85,11 @@ post_install() {
 }
 
 pre_upgrade() {
-    # Clean up any leftover 1.x /usr/bin/voxtype symlink or wrapper script so
-    # pacman installs the unified 2.0 /usr/bin/voxtype binary cleanly.
-    if [ -L /usr/bin/voxtype ]; then
-        rm -f /usr/bin/voxtype
-    elif [ -f /usr/bin/voxtype ] && grep -qE 'exec /usr/lib/voxtype/|voxtype-wrapper\.sh|ORT_MIGRAPHX_MODEL_CACHE_PATH' /usr/bin/voxtype 2>/dev/null; then
-        rm -f /usr/bin/voxtype
-    fi
     rm -f /run/voxtype-backend-upgrade
 }
 
 post_upgrade() {
+    _link_unified_binary
     _cleanup_legacy_1x_artifacts
     _check_cpu_floor
 
@@ -111,5 +115,8 @@ post_upgrade() {
 }
 
 post_remove() {
+    if [ -L /usr/bin/voxtype ] && [ "$(readlink /usr/bin/voxtype 2>/dev/null)" = "/usr/lib/voxtype/voxtype" ]; then
+        rm -f /usr/bin/voxtype
+    fi
     rm -f /run/voxtype-backend-upgrade
 }

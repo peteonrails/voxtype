@@ -1,7 +1,7 @@
 pkgbase = voxtype-bin-rc
 	pkgdesc = Push-to-talk voice-to-text for Linux (pre-built unified 2.0 binary, release candidate channel)
 	pkgver = 2.0.0.rc.5
-	pkgrel = 1
+	pkgrel = 2
 	url = https://voxtype.io
 	install = voxtype-bin-rc.install
 	arch = x86_64
