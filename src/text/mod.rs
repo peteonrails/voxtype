@@ -7,6 +7,7 @@
 
 pub mod diff;
 pub mod disfluency;
+pub mod electra_cleanup;
 #[cfg(feature = "itn")]
 pub mod itn;
 pub mod learn;
@@ -18,11 +19,96 @@ pub mod vocabulary;
 use crate::config::TextConfig;
 use regex::Regex;
 use std::collections::HashMap;
+use std::path::Path;
 use vocabulary::Vocabulary;
+
+/// Resident English-only disfluency cleaner loaded into [`TextProcessor`].
+///
+/// Automatically selected from the model file's magic bytes:
+/// - `VXDFL001`: compact hashed linear LARD tagger (`lard-disfluency-v1.vxdf`).
+/// - `DCL1` (`0x314c4344`): int8 ELECTRA keep/delete encoder (`cleanup.bin`).
+#[derive(Debug)]
+pub enum DisfluencyModel {
+    Lard(disfluency::DisfluencyTagger),
+    Electra(electra_cleanup::ElectraCleaner),
+}
+
+/// Errors returned while sniffing, validating, or loading a disfluency model.
+#[derive(Debug, thiserror::Error)]
+pub enum DisfluencyLoadError {
+    #[error("{0}")]
+    Io(#[from] std::io::Error),
+    #[error("{0}")]
+    Lard(#[from] disfluency::TaggerError),
+    #[error("{0}")]
+    Electra(#[from] electra_cleanup::ElectraError),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DisfluencyFormat {
+    Lard,
+    Electra,
+}
+
+fn sniff_disfluency_format(path: &Path) -> Result<DisfluencyFormat, DisfluencyLoadError> {
+    use std::io::Read;
+    let mut file = std::fs::File::open(path)?;
+    let mut magic = [0u8; 8];
+    let mut read = 0usize;
+    while read < magic.len() {
+        let n = file.read(&mut magic[read..])?;
+        if n == 0 {
+            break;
+        }
+        read += n;
+    }
+    if read >= 4 && magic[..4] == electra_cleanup::MAGIC {
+        Ok(DisfluencyFormat::Electra)
+    } else if read == 8 && &magic == b"VXDFL001" {
+        Ok(DisfluencyFormat::Lard)
+    } else if read < 8 {
+        Err(disfluency::TaggerError::Truncated.into())
+    } else {
+        Err(disfluency::TaggerError::Format.into())
+    }
+}
+
+impl DisfluencyModel {
+    /// Load either a `VXDFL001` LARD model or a `DCL1` ELECTRA cleanup model.
+    pub fn from_file(path: &Path) -> Result<Self, DisfluencyLoadError> {
+        match sniff_disfluency_format(path)? {
+            DisfluencyFormat::Electra => Ok(Self::Electra(
+                electra_cleanup::ElectraCleaner::from_file(path)?,
+            )),
+            DisfluencyFormat::Lard => {
+                let bytes = std::fs::read(path)?;
+                Ok(Self::Lard(disfluency::DisfluencyTagger::from_bytes(
+                    &bytes,
+                )?))
+            }
+        }
+    }
+
+    /// Validate the model file on disk without loading large weight tensors
+    /// into RAM (for `voxtype doctor`, `config schema`, and TUI checks).
+    pub fn validate_file(path: &Path) -> Result<(), DisfluencyLoadError> {
+        match sniff_disfluency_format(path)? {
+            DisfluencyFormat::Electra => {
+                electra_cleanup::ElectraCleaner::validate_file(path)?;
+                Ok(())
+            }
+            DisfluencyFormat::Lard => {
+                let bytes = std::fs::read(path)?;
+                disfluency::DisfluencyTagger::from_bytes(&bytes)?;
+                Ok(())
+            }
+        }
+    }
+}
 
 /// Text processor that applies transformations to transcribed text
 pub struct TextProcessor {
-    disfluency_tagger: Option<disfluency::DisfluencyTagger>,
+    disfluency_tagger: Option<DisfluencyModel>,
     /// Resident classifier used only for engines with plain CTC output.
     punctuation_caser: Option<punctuation::PunctuationCaser>,
     /// Whether spoken punctuation is enabled
@@ -419,8 +505,11 @@ impl TextProcessor {
         // Filler removal has already gone, so a filler mid-stutter ("the uh
         // the point") cannot hide the repeat either, and the replacements
         // pass below still gets the last word.
-        if let Some(tagger) = self.disfluency_tagger.as_ref().filter(|_| english) {
-            result = remove_disfluencies(&result, &tagger.tag(&result));
+        if let Some(model) = self.disfluency_tagger.as_ref().filter(|_| english) {
+            result = match model {
+                DisfluencyModel::Lard(tagger) => remove_disfluencies(&result, &tagger.tag(&result)),
+                DisfluencyModel::Electra(cleaner) => clean_with_electra(cleaner, &result),
+            };
         }
 
         if self.collapse_restarts {
@@ -896,6 +985,18 @@ fn remove_disfluencies(text: &str, tokens: &[disfluency::TaggedToken]) -> String
     let leading = &text[..text.len() - text.trim_start().len()];
     let trailing = &text[text.trim_end().len()..];
     format!("{leading}{}{trailing}", remove_filler_runs(&marked).trim())
+}
+
+/// Apply the resident ELECTRA keep/delete cleaner while preserving any
+/// leading/trailing whitespace carried by a streaming segment.
+fn clean_with_electra(cleaner: &electra_cleanup::ElectraCleaner, text: &str) -> String {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return text.to_string();
+    }
+    let leading = &text[..text.len() - text.trim_start().len()];
+    let trailing = &text[text.trim_end().len()..];
+    format!("{leading}{}{trailing}", cleaner.clean(trimmed))
 }
 
 /// Where a converted symbol sits in relation to the words around it.
@@ -1433,6 +1534,59 @@ mod tests {
                 .any(|span| span.start <= token.start && token.end <= span.end);
         }
         super::remove_disfluencies(&text, &tokens)
+    }
+
+    #[test]
+    fn electra_model_auto_detects_and_gates_on_english_only() {
+        let model_bytes = super::electra_cleanup::tests::build_synthetic_dcl1(
+            &[
+                "[PAD]", "[UNK]", "[CLS]", "[SEP]", "um", "uh", "we", "should", "meet", ",", ".",
+                "bonjour", "le", "monde",
+            ],
+            &["um", "uh"],
+            32,
+            0.5,
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("cleanup.bin");
+        std::fs::write(&path, &model_bytes).unwrap();
+
+        // English runs ELECTRA cleanup and preserves streaming spacing.
+        let en = lard_processor("en", &path);
+        assert_eq!(en.process("Um, we should meet."), "We should meet.");
+        assert_eq!(en.process(" Um, we should meet. "), " We should meet. ");
+        // Per-recording non-English override skips ELECTRA cleanly.
+        assert_eq!(
+            en.process_recording("Um, we should meet.", None, false),
+            "Um, we should meet."
+        );
+
+        // Non-English and undeclared/auto languages never run ELECTRA.
+        for lang in ["fr", "de", "pt", "auto"] {
+            let proc = lard_processor(lang, &path);
+            assert_eq!(
+                proc.process("Um, bonjour le monde."),
+                "Um, bonjour le monde.",
+                "ELECTRA must not run for language {lang:?}"
+            );
+        }
+
+        // `problem_for` validates the DCL1 file without error for English,
+        // and reports NotEnglish for non-English.
+        let cfg = crate::config::TextConfig {
+            lard_disfluency: true,
+            lard_model_path: Some(path.clone()),
+            ..Default::default()
+        };
+        assert_eq!(crate::setup::lard::problem_for(&cfg, Some("en")), None);
+        assert!(matches!(
+            crate::setup::lard::problem_for(&cfg, Some("fr")),
+            Some(crate::setup::lard::Problem::NotEnglish(_))
+        ));
+        assert!(matches!(
+            crate::setup::lard::problem_for(&cfg, None),
+            Some(crate::setup::lard::Problem::NotEnglish(_))
+        ));
     }
 
     #[test]

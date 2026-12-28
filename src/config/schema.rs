@@ -2115,7 +2115,7 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         KeyType::String,
         "Text cleanup",
         "LARD model",
-        "Path to the local VXDF model. By default use the model installed by voxtype setup lard in the XDG data directory.",
+        "Path to the local disfluency model (VXDF or ELECTRA DCL1). By default use the model installed by voxtype setup lard in the XDG data directory.",
     ),
     spec(
         "text.language",
