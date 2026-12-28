@@ -30,7 +30,9 @@ env:
 
 jobs:
   build-packages:
-    runs-on: ubuntu-latest
+    # Pin ubuntu-24.04 (GLIBC_2.39) instead of ubuntu-latest (GLIBC_2.43+) so
+    # the test binary runs inside the fedora:41 (GLIBC_2.40) test-appimage container.
+    runs-on: ubuntu-24.04
     steps:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
