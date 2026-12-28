@@ -91,7 +91,7 @@ Pick your distro from the list below. The fastest path on each:
 - **macOS:** `brew install --cask peteonrails/voxtype/voxtype`
 - **NixOS:** `nix profile install github:peteonrails/voxtype/v2.0.0`
 - **Standalone Linux binaries:** `voxtype-2.0.0-linux-x86_64` and `voxtype-2.0.0-linux-aarch64` from [GitHub Releases](https://github.com/peteonrails/voxtype/releases/tag/v2.0.0)
-- **AppImage:** not currently published. See [available alternatives](#appimage).
+- **AppImage (Linux / Silverblue / Bazzite):** `voxtype-2.0.0-x86_64.AppImage` or `voxtype-2.0.0-aarch64.AppImage` from [GitHub Releases](https://github.com/peteonrails/voxtype/releases/tag/v2.0.0); see [AppImage](#appimage)
 
 After install, see [Post-Install Setup](#post-install-setup) for the model download, hotkey, and systemd-service steps.
 
@@ -289,13 +289,100 @@ Once installed, the rest of the setup (models, keybinding) is the same on both a
 
 ### AppImage
 
-AppImage builds are not currently published. The download commands in older
-versions of this guide point to assets that do not exist.
+Official GPG-signed Voxtype 2.0 single-binary AppImages ship for both `x86_64` and `aarch64`:
 
-For now, use one of the packaged installation methods above or
-[build from source](#build-from-source). Check the release's asset list before
-following any AppImage download instructions; do not construct a filename from
-the version number.
+- `voxtype-2.0.0-x86_64.AppImage` (x86-64-v2+ Linux)
+- `voxtype-2.0.0-aarch64.AppImage` (ARM64 / Snapdragon X / Raspberry Pi 4 and 5)
+
+Each AppImage uses the static-FUSE3 `type2-runtime` (works out of the box with `fuse3`—no `libfuse.so.2` or `fuse-libs` package required), detects CPU SIMD, Vulkan GPU, and Hexagon NPU at runtime with no variant suffix selection, and embeds `.zsync` update metadata (`voxtype-2.0.0-x86_64.AppImage.zsync` / `voxtype-2.0.0-aarch64.AppImage.zsync`).
+
+#### Download and verify (GPG + SHA-256)
+
+```bash
+# x86_64:
+curl -LO https://github.com/peteonrails/voxtype/releases/download/v2.0.0/voxtype-2.0.0-x86_64.AppImage
+curl -LO https://github.com/peteonrails/voxtype/releases/download/v2.0.0/voxtype-2.0.0-x86_64.AppImage.asc
+
+# aarch64 (uncomment instead of x86_64 on ARM64):
+# curl -LO https://github.com/peteonrails/voxtype/releases/download/v2.0.0/voxtype-2.0.0-aarch64.AppImage
+# curl -LO https://github.com/peteonrails/voxtype/releases/download/v2.0.0/voxtype-2.0.0-aarch64.AppImage.asc
+
+curl -LO https://github.com/peteonrails/voxtype/releases/download/v2.0.0/SHA256SUMS.txt
+curl -LO https://github.com/peteonrails/voxtype/releases/download/v2.0.0/SHA256SUMS.txt.asc
+
+# Verify the GPG signatures and SHA-256 checksum
+gpg --verify SHA256SUMS.txt.asc SHA256SUMS.txt
+gpg --verify voxtype-2.0.0-x86_64.AppImage.asc voxtype-2.0.0-x86_64.AppImage
+sha256sum -c --ignore-missing SHA256SUMS.txt
+```
+
+#### Install to `~/.local/bin` (or Gear Lever)
+
+```bash
+mkdir -p ~/.local/bin
+chmod +x voxtype-2.0.0-x86_64.AppImage
+mv voxtype-2.0.0-x86_64.AppImage ~/.local/bin/voxtype.AppImage
+ln -sf ~/.local/bin/voxtype.AppImage ~/.local/bin/voxtype
+voxtype --version
+```
+
+Ensure `~/.local/bin` is in your `PATH`. To manage desktop integration and delta updates via the embedded `.zsync` metadata (`voxtype-2.0.0-x86_64.AppImage.zsync` or `voxtype-2.0.0-aarch64.AppImage.zsync`), open the `.AppImage` file in **Gear Lever** instead of moving it manually, or update later with `appimageupdatetool`.
+
+#### Fedora Silverblue / Bluefin / Bazzite / Aurora
+
+Voxtype 2.0 AppImages run on immutable ostree/bootc desktops without `rpm-ostree` layering or `fuse-libs`:
+
+1. **Place the AppImage in `~/.local/bin` and restore its SELinux label** (or integrate with **Gear Lever**):
+
+   ```bash
+   mkdir -p ~/.local/bin
+   chmod +x voxtype-2.0.0-x86_64.AppImage
+   mv voxtype-2.0.0-x86_64.AppImage ~/.local/bin/voxtype.AppImage
+   ln -sf ~/.local/bin/voxtype.AppImage ~/.local/bin/voxtype
+   restorecon -v ~/.local/bin/voxtype.AppImage
+   ```
+
+   SELinux enforces execution labels for `systemd --user` services; keeping the AppImage inside `~/.local/bin` and running `restorecon` prevents `status=203/EXEC` startup failures.
+
+2. **Initialize your config and RemoteDesktop portal output (`[output] driver_order = ["portal"]`):**
+
+   ```bash
+   ~/.local/bin/voxtype setup first-run --download
+   ```
+
+   On GNOME (Silverblue, Bluefin) and KDE Plasma (Kinoite, Bazzite, Aurora) Wayland with no CLI typing tools installed, `voxtype setup` automatically sets `[output] driver_order = ["portal"]` in new configs so Voxtype types via the persistent XDG RemoteDesktop portal with zero host package layering. On an existing `~/.config/voxtype/config.toml`, add or update:
+
+   ```toml
+   [output]
+   driver_order = ["portal"]
+   ```
+
+   (On wlroots atomic spins such as Sway Atomic / Sericea, you can layer `wtype` with `rpm-ostree install wtype`.)
+
+3. **Bind a desktop keyboard shortcut to `voxtype record toggle`:**
+
+   Disable the built-in evdev hotkey in `~/.config/voxtype/config.toml`:
+
+   ```toml
+   [hotkey]
+   enabled = false
+   ```
+
+   Then add a custom shortcut in GNOME Settings → Keyboard → Custom Shortcuts or KDE System Settings → Shortcuts → Custom Shortcuts running `~/.local/bin/voxtype record toggle` (or `voxtype record toggle` if `~/.local/bin` is on your session `PATH`).
+
+4. **Install and start the `systemd --user` service:**
+
+   ```bash
+   ~/.local/bin/voxtype.AppImage setup systemd
+   # Or, with ~/.local/bin on PATH:
+   # voxtype setup systemd
+   ```
+
+   This writes `~/.config/systemd/user/voxtype.service` pointing to `~/.local/bin/voxtype.AppImage` and enables it. On your first dictation with `driver_order = ["portal"]`, approve the desktop's one-time RemoteDesktop permission dialog.
+
+5. **Optional `input` group (`nss-altfiles`) if you want built-in evdev hotkeys:**
+
+   Most users should keep desktop shortcuts (`voxtype record toggle`) and skip the `input` group. If you intentionally enable `[hotkey] enabled = true` on Silverblue, Bluefin, Bazzite, or Aurora, note that base groups live in `/usr/lib/group` via `nss-altfiles` rather than `/etc/group`. See [TROUBLESHOOTING.md](TROUBLESHOOTING.md#nss-altfiles-input-group-missing-on-silverblue-or-atomic-fedora) before running `usermod -aG input "$USER"`.
 
 ### Build from Source
 

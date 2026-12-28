@@ -54,7 +54,10 @@ RUN git clone --depth 1 --branch v1.3.0 https://github.com/wmww/gtk4-layer-shell
         build \
     && meson compile -C build \
     && meson install -C build \
-    && ldconfig
+    && ldconfig \
+    && GTK4_LS="$(find /usr/local -name 'libgtk4-layer-shell.so.0' -print -quit)" \
+    && test -n "${GTK4_LS}" \
+    && cp -L "${GTK4_LS}" /tmp/libgtk4-layer-shell.so.0
 
 RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
 ENV PATH="/root/.cargo/bin:${PATH}"
@@ -90,5 +93,6 @@ CMD mkdir -p /output \
     && cp /tmp/voxtype-osd-quickshell /output/voxtype-${VERSION}-linux-${ARCH}-osd-quickshell \
     && cp /tmp/voxtype-audio-bridge /output/voxtype-${VERSION}-linux-${ARCH}-audio-bridge \
     && cp /tmp/voxtype-meetings-gtk4 /output/voxtype-${VERSION}-linux-${ARCH}-meetings-gtk4 \
+    && cp /tmp/libgtk4-layer-shell.so.0 /output/voxtype-${VERSION}-linux-${ARCH}-libgtk4-layer-shell.so.0 \
     && chmod 755 /output/voxtype-${VERSION}-linux-${ARCH}-* \
     && ls -lh /output/voxtype-${VERSION}-linux-${ARCH}-*

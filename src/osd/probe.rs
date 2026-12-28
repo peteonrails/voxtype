@@ -134,12 +134,14 @@ impl OsdProbe for Environment {
     }
 }
 
-/// Mirrors `resolve_shell_dir` in `voxtype-osd-quickshell`, minus its
-/// run-from-the-repo-root convenience.
-fn find_qml_tree() -> QmlTree {
-    let has_shell = |dir: &Path| dir.join(SHELL_FILE).is_file();
+fn qml_tree_candidates_with(
+    env_path: Option<&str>,
+    xdg_data_home: Option<&str>,
+    home: Option<&Path>,
+    exe: Option<&Path>,
+) -> Vec<PathBuf> {
     let mut candidates = Vec::new();
-    if let Ok(env_path) = std::env::var("VOXTYPE_OSD_QML_PATH") {
+    if let Some(env_path) = env_path.filter(|s| !s.is_empty()) {
         let p = PathBuf::from(env_path);
         if p.file_name().is_some_and(|n| n == SHELL_FILE) {
             candidates.extend(p.parent().map(Path::to_path_buf));
@@ -147,15 +149,36 @@ fn find_qml_tree() -> QmlTree {
             candidates.push(p);
         }
     }
-    if let Ok(xdg) = std::env::var("XDG_DATA_HOME") {
-        if !xdg.is_empty() {
-            candidates.push(PathBuf::from(xdg).join(SHELL_SUBDIR));
-        }
+    if let Some(xdg) = xdg_data_home.filter(|s| !s.is_empty()) {
+        candidates.push(PathBuf::from(xdg).join(SHELL_SUBDIR));
     }
-    if let Some(home) = dirs::home_dir() {
+    if let Some(home) = home {
         candidates.push(home.join(".local/share").join(SHELL_SUBDIR));
     }
+    if let Some(prefix) = exe
+        .and_then(crate::setup::exe_prefix_from)
+        .filter(|p| p != Path::new("/usr"))
+    {
+        candidates.push(prefix.join("share").join(SHELL_SUBDIR));
+    }
     candidates.push(PathBuf::from("/usr/share").join(SHELL_SUBDIR));
+    candidates
+}
+
+/// Mirrors `resolve_shell_dir` in `voxtype-osd-quickshell`, minus its
+/// run-from-the-repo-root convenience.
+fn find_qml_tree() -> QmlTree {
+    let has_shell = |dir: &Path| dir.join(SHELL_FILE).is_file();
+    let env_path = std::env::var("VOXTYPE_OSD_QML_PATH").ok();
+    let xdg_data_home = std::env::var("XDG_DATA_HOME").ok();
+    let home = dirs::home_dir();
+    let exe = std::env::current_exe().ok();
+    let candidates = qml_tree_candidates_with(
+        env_path.as_deref(),
+        xdg_data_home.as_deref(),
+        home.as_deref(),
+        exe.as_deref(),
+    );
     match candidates.into_iter().find(|d| has_shell(d)) {
         None => QmlTree::Missing,
         Some(dir) => classify_qml_tree(dir),
@@ -755,5 +778,54 @@ mod tests {
             probe_layer_shell_at(&socket),
             LayerShell::Unreachable(_)
         ));
+    }
+
+    #[test]
+    fn qml_tree_candidates_include_relocatable_appimage_prefix() {
+        let candidates = qml_tree_candidates_with(
+            None,
+            Some("/xdg/data"),
+            Some(Path::new("/home/u")),
+            Some(Path::new("/tmp/.mount_vox/usr/bin/voxtype")),
+        );
+        assert_eq!(
+            candidates,
+            vec![
+                PathBuf::from("/xdg/data/voxtype/quickshell"),
+                PathBuf::from("/home/u/.local/share/voxtype/quickshell"),
+                PathBuf::from("/tmp/.mount_vox/usr/share/voxtype/quickshell"),
+                PathBuf::from("/usr/share/voxtype/quickshell"),
+            ]
+        );
+
+        let from_lib = qml_tree_candidates_with(
+            Some("/override/shell.qml"),
+            None,
+            Some(Path::new("/home/u")),
+            Some(Path::new("/tmp/.mount_vox/usr/lib/voxtype/voxtype-osd")),
+        );
+        assert_eq!(
+            from_lib,
+            vec![
+                PathBuf::from("/override"),
+                PathBuf::from("/home/u/.local/share/voxtype/quickshell"),
+                PathBuf::from("/tmp/.mount_vox/usr/share/voxtype/quickshell"),
+                PathBuf::from("/usr/share/voxtype/quickshell"),
+            ]
+        );
+
+        let usr_exe = qml_tree_candidates_with(
+            None,
+            None,
+            Some(Path::new("/home/u")),
+            Some(Path::new("/usr/bin/voxtype")),
+        );
+        assert_eq!(
+            usr_exe,
+            vec![
+                PathBuf::from("/home/u/.local/share/voxtype/quickshell"),
+                PathBuf::from("/usr/share/voxtype/quickshell"),
+            ]
+        );
     }
 }

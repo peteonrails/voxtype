@@ -342,12 +342,14 @@ what is wrong instead of showing an empty pane:
 - [Hotkey Detection on KDE Plasma](#hotkey-detection-on-kde-plasma)
 - [Hotkey Detection with Key Remappers (keyd)](#hotkey-detection-with-key-remappers-keyd)
 - [Permission Issues](#permission-issues)
+  - [nss-altfiles input group missing on Silverblue or atomic Fedora](#nss-altfiles-input-group-missing-on-silverblue-or-atomic-fedora)
 - [Audio Problems](#audio-problems)
 - [Transcription Issues](#transcription-issues)
   - [Shared GGUF selection is refused](#shared-gguf-selection-is-refused)
 - [Voice Activity Detection (VAD)](#voice-activity-detection-vad)
 - [Output Problems](#output-problems)
   - [wtype not working on KDE Plasma or GNOME Wayland](#wtype-not-working-on-kde-plasma-or-gnome-wayland)
+  - [RemoteDesktop portal permission re-consent or missing restore token](#remotedesktop-portal-permission-re-consent-or-missing-restore-token)
   - [Text output not working on X11](#text-output-not-working-on-x11)
   - [Wrong characters on non-US keyboard layouts](#wrong-characters-on-non-us-keyboard-layouts-yz-swapped-qwertz-azerty)
   - [Edit-list post-processing keeps the original text](#edit-list-post-processing-keeps-the-original-text)
@@ -371,6 +373,8 @@ what is wrong instead of showing an empty pane:
 - [Meeting Titles: The Calendar Title Was Not Used](#meeting-titles-the-calendar-title-was-not-used)
 - [Local Speech-to-Text API](#local-speech-to-text-api)
 - [Systemd Service Issues](#systemd-service-issues)
+  - [SELinux blocks systemd --user AppImage startup (status=203/EXEC)](#selinux-blocks-systemd---user-appimage-startup-status203exec)
+  - [AppImage FUSE errors (fuse3 vs libfuse.so.2)](#appimage-fuse-errors-fuse3-vs-libfuseso2)
 - [Debug Mode](#debug-mode)
 
 ---
@@ -598,6 +602,19 @@ If you already use a compositor keybinding, your hotkey works and this notificat
 ```bash
 ls -la /dev/input/event*
 # Should show group 'input' with rw permissions
+```
+
+### nss-altfiles input group missing on Silverblue or atomic Fedora
+
+**Symptom:** `sudo usermod -aG input "$USER"` fails with `usermod: group 'input' does not exist` even though `getent group input` lists the group, or evdev hotkey permission checks fail on Fedora Silverblue, Bluefin, Bazzite, or Aurora.
+
+**Cause:** Immutable ostree/bootc systems store base OS groups in `/usr/lib/group` and expose them via `nss-altfiles`, whereas `usermod` only reads and modifies `/etc/group`.
+
+**Solution:** Prefer a desktop or compositor keyboard shortcut (`voxtype record toggle` with `[hotkey] enabled = false`), which does not require `input` group membership. If you intentionally want the built-in evdev hotkey, copy the `input` group entry from `/usr/lib/group` into `/etc/group` before adding your user, then reboot:
+
+```bash
+grep -E '^input:' /etc/group || grep -E '^input:' /usr/lib/group | sudo tee -a /etc/group
+sudo usermod -aG input "$USER"
 ```
 
 ### "Unable to create uinput device" (ydotool)
@@ -1409,6 +1426,24 @@ mode = "paste"      # Copies to clipboard, then simulates Ctrl+V
 | KDE Plasma (Wayland) | ✗ | ✓ | ✓ | dotool, or kwtype (opt-in) |
 | GNOME (Wayland) | ✗ | ✓ | ✓ | dotool |
 | X11 (any desktop) | ✗ | ✓ | ✓ | dotool |
+
+---
+
+### RemoteDesktop portal permission re-consent or missing restore token
+
+**Symptom:** GNOME or KDE Plasma keeps showing the RemoteDesktop permission dialog, or `[output] driver_order = ["portal"]` stops typing after a compositor restart, OS update, or revoked permission.
+
+**Cause:** The `portal` output driver holds a persistent XDG RemoteDesktop session and stores its grant token in `~/.cache/voxtype/portal-restore.token` (or `$XDG_CACHE_HOME/voxtype/portal-restore.token`). If that token is missing, cleared, or revoked in desktop privacy settings—or invalidated by a compositor update—the desktop requires a fresh one-time consent prompt.
+
+**Solution:**
+
+1. Trigger a dictation while your session is unlocked and approve the RemoteDesktop consent dialog when prompted; Voxtype writes the new token to `~/.cache/voxtype/portal-restore.token` (mode `0600`).
+2. If the portal rejects a stale token without prompting, delete the cached token and restart the daemon:
+   ```bash
+   rm -f ~/.cache/voxtype/portal-restore.token
+   systemctl --user restart voxtype
+   ```
+3. Make sure the `systemd --user` service has `WAYLAND_DISPLAY` and `DBUS_SESSION_BUS_ADDRESS` imported from your graphical session (`voxtype doctor` reports if either is missing).
 
 ---
 
@@ -3367,6 +3402,40 @@ journalctl --user -u voxtype -n 50
 # - Model not downloaded
 # - ydotool not running
 ```
+
+### SELinux blocks systemd --user AppImage startup (status=203/EXEC)
+
+**Symptom:** `systemctl --user status voxtype` fails immediately with `status=203/EXEC` (or `Permission denied` in `journalctl --user -u voxtype`) when starting a Voxtype AppImage on Fedora, Silverblue, Bluefin, Bazzite, or Aurora, even though running the AppImage directly from a terminal works.
+
+**Cause:** Enforcing SELinux policy prevents `systemd --user` from executing binaries located in `~/Downloads` or other user directories without an executable bin context under `~/.local/bin`.
+
+**Solution:** Move the AppImage to `~/.local/bin/voxtype.AppImage`, run `restorecon` to apply the proper SELinux context, and re-run `voxtype setup systemd`:
+
+```bash
+mkdir -p ~/.local/bin
+mv ~/Downloads/voxtype-*.AppImage ~/.local/bin/voxtype.AppImage
+chmod +x ~/.local/bin/voxtype.AppImage
+restorecon -v ~/.local/bin/voxtype.AppImage
+~/.local/bin/voxtype.AppImage setup systemd
+```
+
+Run `voxtype doctor` to verify the SELinux service check (`service.selinux`) passes.
+
+### AppImage FUSE errors (fuse3 vs libfuse.so.2)
+
+**Symptom:** Running an AppImage fails with `dlopen(): error loading libfuse.so.2`, `AppImages require FUSE to run`, or FUSE mount errors inside a container.
+
+**Cause:** Older AppImages dynamically linked `libfuse.so.2` (`fuse-libs`), which is absent on Fedora Silverblue, Bluefin, Bazzite, Aurora, and modern Linux distributions that ship `fuse3`. Official **Voxtype 2.0** AppImages use the static-FUSE3 `type2-runtime` and work natively with `fuse3` with no `libfuse.so.2` or `fuse-libs` dependency.
+
+**Solution:**
+
+1. Make sure you are running an official Voxtype 2.0 AppImage (`voxtype-2.0.0-x86_64.AppImage` or `voxtype-2.0.0-aarch64.AppImage`) rather than an older 1.x build.
+2. In environments without `/dev/fuse` (such as containers or minimal chroots), run without FUSE mounting:
+   ```bash
+   ./voxtype-2.0.0-x86_64.AppImage --appimage-extract-and-run --version
+   # Or extract once:
+   ./voxtype-2.0.0-x86_64.AppImage --appimage-extract
+   ```
 
 ### Service starts but doesn't work
 

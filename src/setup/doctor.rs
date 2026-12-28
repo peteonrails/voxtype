@@ -641,10 +641,26 @@ pub fn lard_check(config: &Config, problem: Option<&super::lard::Problem>) -> Op
 
 /// Can the configured output mode deliver text?
 pub fn output_check(status: &OutputChainStatus, config: &Config, distro: Option<Distro>) -> Check {
+    output_check_for_compositor(status, config, distro, true)
+}
+
+/// Can the configured output mode deliver text, taking compositor virtual
+/// keyboard support into account?
+pub fn output_check_for_compositor(
+    status: &OutputChainStatus,
+    config: &Config,
+    distro: Option<Distro>,
+    compositor_supports_wtype: bool,
+) -> Check {
     const ID: &str = "output.method";
     let primary = super::configured_primary_method(status, &config.output);
 
     let install_hint = match status.display_server {
+        DisplayServer::Wayland if !compositor_supports_wtype => {
+            "Enable the RemoteDesktop portal: set [output] driver_order = [\"portal\"] \
+             (run: voxtype config set output.driver_order \"portal\")"
+                .to_string()
+        }
         DisplayServer::Wayland => format!(
             "Install wtype: {} (or eitype: cargo install eitype)",
             install_command(distro, &Package::same("wtype"))
@@ -1269,6 +1285,38 @@ pub fn systemd_unit_check(unit: &UnitState, daemon_running: bool) -> Check {
     }
 }
 
+/// On SELinux-enforcing hosts (e.g., Fedora Silverblue/Atomic), `systemd --user`
+/// blocks executing AppImages outside `~/.local/bin` with `203/EXEC`.
+pub fn selinux_appimage_check(
+    exec_path: Option<&Path>,
+    is_appimage: bool,
+    home: Option<&Path>,
+    xdg_bin_home: Option<&Path>,
+    selinux_enforcing: bool,
+) -> Option<Check> {
+    const ID: &str = "service.selinux";
+    if !selinux_enforcing || !is_appimage {
+        return None;
+    }
+    let path = exec_path?;
+    if !super::systemd::appimage_outside_local_bin(path, is_appimage, home, xdg_bin_home) {
+        return None;
+    }
+    Some(Check::warn(
+        ID,
+        format!(
+            "SELinux is enforcing and AppImage '{}' is outside ~/.local/bin \
+             (systemd --user fails with 203/EXEC)",
+            path.display()
+        ),
+        format!(
+            "mkdir -p ~/.local/bin && mv {} ~/.local/bin/voxtype.AppImage && \
+             restorecon -v ~/.local/bin/voxtype.AppImage && voxtype setup systemd",
+            path.display()
+        ),
+    ))
+}
+
 /// The local API (`[api]`): off, listening, or enabled but not answering,
 /// and whether it requires a key. Never shows the key.
 ///
@@ -1813,11 +1861,29 @@ pub async fn run(config: &Config, config_path: Option<&Path>, scope: Scope) -> R
     }
 
     if config.output.mode != OutputMode::File {
-        let status = match scope {
+        let mut status = match scope {
             Scope::Full => super::detect_output_chain().await,
             Scope::Startup => super::detect_output_chain_quick(),
         };
-        checks.push(output_check(&status, config, distro));
+        #[cfg(all(feature = "portal", not(target_os = "macos")))]
+        if scope == Scope::Startup
+            && status.display_server == DisplayServer::Wayland
+            && config
+                .output
+                .driver_order
+                .as_deref()
+                .is_some_and(|o| o.contains(&crate::config::OutputDriver::Portal))
+        {
+            // Startup skips D-Bus probes; assume the configured portal driver is available
+            // rather than emitting a false-positive error notification.
+            status.portal.available = true;
+        }
+        checks.push(output_check_for_compositor(
+            &status,
+            config,
+            distro,
+            super::compositor_supports_virtual_keyboard(),
+        ));
         if linux {
             if let Some(kwin_check) = kwin_type_check(
                 config,
@@ -1858,6 +1924,35 @@ pub async fn run(config: &Config, config_path: Option<&Path>, scope: Scope) -> R
         checks.push(systemd_unit_check(
             unit,
             crate::daemon_status::is_daemon_running(),
+        ));
+    }
+
+    if linux && scope == Scope::Full {
+        let service_exec = super::systemd::installed_service_exec_start();
+        let persistent_exe = super::persistent_exe_path().ok();
+        let (exec_path, is_appimage) = if let Some(svc) = service_exec.as_deref() {
+            let running_as_same =
+                persistent_exe.as_deref() == Some(svc) && super::is_running_in_own_appimage();
+            (
+                Some(svc),
+                super::systemd::has_appimage_extension(svc) || running_as_same,
+            )
+        } else {
+            let exe = persistent_exe.as_deref();
+            let appimage = super::is_running_in_own_appimage()
+                || exe.is_some_and(super::systemd::has_appimage_extension);
+            (exe, appimage)
+        };
+        let home = directories::BaseDirs::new().map(|d| d.home_dir().to_path_buf());
+        let xdg_bin_home = std::env::var_os("XDG_BIN_HOME")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from);
+        checks.extend(selinux_appimage_check(
+            exec_path,
+            is_appimage,
+            home.as_deref(),
+            xdg_bin_home.as_deref(),
+            super::systemd::is_selinux_enforcing(),
         ));
     }
 
@@ -3793,5 +3888,135 @@ mod tests {
         );
         assert!(rendered.contains("\nOptimization tips:\n"), "{rendered}");
         assert!(rendered.contains("All checks passed!"), "{rendered}");
+    }
+
+    #[test]
+    fn output_check_for_compositor_recommends_portal_on_gnome_kde_without_typers() {
+        let config = Config::default();
+        // Simulates Scope::Startup on GNOME/KDE Wayland: portal.available is false,
+        // no CLI typers installed, no clipboard.
+        let status_none =
+            super::super::build_output_chain(DisplayServer::Wayland, false, |_| None, true);
+        let check_none =
+            output_check_for_compositor(&status_none, &config, Some(Distro::FedoraAtomic), false);
+        assert_eq!(check_none.severity, Severity::Error);
+        let fix_none = check_none.fix.as_deref().unwrap();
+        assert!(
+            fix_none.contains("[output] driver_order = [\"portal\"]"),
+            "{fix_none}"
+        );
+        assert!(
+            fix_none.contains("voxtype config set output.driver_order \"portal\""),
+            "{fix_none}"
+        );
+        assert!(!fix_none.contains("wtype"), "{fix_none}");
+
+        // Clipboard-only (wl-copy) on GNOME/KDE Wayland also recommends portal.
+        let status_clip = super::super::build_output_chain(
+            DisplayServer::Wayland,
+            false,
+            |t| (t == "wl-copy").then(|| "/usr/bin/wl-copy".to_string()),
+            true,
+        );
+        let check_clip =
+            output_check_for_compositor(&status_clip, &config, Some(Distro::FedoraAtomic), false);
+        assert_eq!(check_clip.severity, Severity::Warn);
+        let fix_clip = check_clip.fix.as_deref().unwrap();
+        assert!(
+            fix_clip.contains("[output] driver_order = [\"portal\"]"),
+            "{fix_clip}"
+        );
+
+        // On FedoraAtomic with wlroots compositor (compositor_supports_wtype == true),
+        // emits rpm-ostree install wtype.
+        let check_wlroots =
+            output_check_for_compositor(&status_none, &config, Some(Distro::FedoraAtomic), true);
+        assert_eq!(check_wlroots.severity, Severity::Error);
+        assert!(
+            check_wlroots
+                .fix
+                .as_deref()
+                .unwrap()
+                .contains("rpm-ostree install wtype"),
+            "{:?}",
+            check_wlroots.fix
+        );
+    }
+
+    #[test]
+    fn selinux_appimage_check_flags_outside_local_bin_including_renamed() {
+        let home = Path::new("/home/alice");
+        // Enforcing + .AppImage outside ~/.local/bin -> Warn with 203/EXEC fix.
+        let check = selinux_appimage_check(
+            Some(Path::new(
+                "/home/alice/Downloads/voxtype-2.0.0-x86_64.AppImage",
+            )),
+            true,
+            Some(home),
+            None,
+            true,
+        )
+        .expect("should warn");
+        assert_eq!(check.id, "service.selinux");
+        assert_eq!(heading(check.id), "Service");
+        assert_eq!(check.severity, Severity::Warn);
+        assert!(check.message.contains("203/EXEC"), "{}", check.message);
+        let fix = check.fix.as_deref().unwrap();
+        assert!(fix.contains("mkdir -p ~/.local/bin"), "{fix}");
+        assert!(
+            fix.contains("restorecon -v ~/.local/bin/voxtype.AppImage"),
+            "{fix}"
+        );
+        assert!(fix.contains("voxtype setup systemd"), "{fix}");
+
+        // Renamed AppImage (no .AppImage suffix) still caught via is_appimage = true.
+        let renamed = selinux_appimage_check(
+            Some(Path::new("/home/alice/Downloads/voxtype")),
+            true,
+            Some(home),
+            None,
+            true,
+        );
+        assert!(renamed.is_some());
+
+        // Inside ~/.local/bin -> Ok (None).
+        assert!(selinux_appimage_check(
+            Some(Path::new("/home/alice/.local/bin/voxtype.AppImage")),
+            true,
+            Some(home),
+            None,
+            true,
+        )
+        .is_none());
+
+        // Inside XDG_BIN_HOME -> Ok (None).
+        assert!(selinux_appimage_check(
+            Some(Path::new("/home/alice/bin/voxtype.AppImage")),
+            true,
+            Some(home),
+            Some(Path::new("/home/alice/bin")),
+            true,
+        )
+        .is_none());
+
+        // Not enforcing -> None.
+        assert!(selinux_appimage_check(
+            Some(Path::new("/home/alice/Downloads/voxtype.AppImage")),
+            true,
+            Some(home),
+            None,
+            false,
+        )
+        .is_none());
+
+        // Not an AppImage -> None.
+        assert!(selinux_appimage_check(
+            Some(Path::new("/usr/bin/voxtype")),
+            false,
+            Some(home),
+            None,
+            true,
+        )
+        .is_none());
     }
 }

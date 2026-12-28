@@ -329,14 +329,31 @@ fn package_roots_with_system(system_dir: &Path) -> Vec<PathBuf> {
     user_then_system_roots("osd", system_dir)
 }
 
-/// `voxtype/<subdir>` under user config, then user data, then `system_dir`.
-/// Style packages (`osd`) and OSD recipes (`osd-recipes`) share this order so
-/// a user copy of either always shadows the shipped one.
+/// `voxtype/<subdir>` under user config, then user data, then the running
+/// binary's `<prefix>/share/voxtype/<subdir>` (when relocatable, e.g. inside an
+/// AppImage), then `system_dir`. Style packages (`osd`) and OSD recipes
+/// (`osd-recipes`) share this order so a user copy of either always shadows
+/// the shipped one.
 pub(crate) fn user_then_system_roots(subdir: &str, system_dir: &Path) -> Vec<PathBuf> {
-    user_then_system_roots_in(subdir, system_dir, &UserDirs::from_env())
+    user_then_system_roots_with_prefix(
+        subdir,
+        system_dir,
+        &UserDirs::from_env(),
+        crate::setup::exe_prefix().as_deref(),
+    )
 }
 
+#[cfg(test)]
 fn user_then_system_roots_in(subdir: &str, system_dir: &Path, user: &UserDirs) -> Vec<PathBuf> {
+    user_then_system_roots_with_prefix(subdir, system_dir, user, None)
+}
+
+fn user_then_system_roots_with_prefix(
+    subdir: &str,
+    system_dir: &Path,
+    user: &UserDirs,
+    exe_prefix: Option<&Path>,
+) -> Vec<PathBuf> {
     let rel = Path::new("voxtype").join(subdir);
     let mut roots = Vec::new();
     if let Some(xdg) = user.xdg_config.as_deref().filter(|x| !x.is_empty()) {
@@ -350,6 +367,12 @@ fn user_then_system_roots_in(subdir: &str, system_dir: &Path, user: &UserDirs) -
     }
     if let Some(home) = &user.home {
         roots.push(home.join(".local/share").join(&rel));
+    }
+    if let Some(prefix) = exe_prefix.filter(|p| *p != Path::new("/usr")) {
+        let bundled = prefix.join("share/voxtype").join(subdir);
+        if bundled != system_dir && !roots.contains(&bundled) {
+            roots.push(bundled);
+        }
     }
     roots.push(system_dir.to_path_buf());
     roots
@@ -916,6 +939,65 @@ mod tests {
         assert_eq!(
             candidate_package_dirs("neon").last(),
             Some(&PathBuf::from("/usr/share/voxtype/osd/neon"))
+        );
+    }
+
+    #[test]
+    fn relocatable_prefix_shares_sit_between_user_paths_and_system_dir() {
+        let user = UserDirs {
+            home: Some(PathBuf::from("/fake/home")),
+            xdg_config: None,
+            xdg_data: None,
+        };
+        let appimage_prefix = Path::new("/tmp/.mount_vox/usr");
+        let osd_roots = user_then_system_roots_with_prefix(
+            "osd",
+            Path::new("/usr/share/voxtype/osd"),
+            &user,
+            Some(appimage_prefix),
+        );
+        assert_eq!(
+            osd_roots,
+            [
+                "/fake/home/.config/voxtype/osd",
+                "/fake/home/.local/share/voxtype/osd",
+                "/tmp/.mount_vox/usr/share/voxtype/osd",
+                "/usr/share/voxtype/osd",
+            ]
+            .map(PathBuf::from)
+        );
+
+        let recipe_roots = user_then_system_roots_with_prefix(
+            "osd-recipes",
+            Path::new("/usr/share/voxtype/osd-recipes"),
+            &user,
+            Some(appimage_prefix),
+        );
+        assert_eq!(
+            recipe_roots,
+            [
+                "/fake/home/.config/voxtype/osd-recipes",
+                "/fake/home/.local/share/voxtype/osd-recipes",
+                "/tmp/.mount_vox/usr/share/voxtype/osd-recipes",
+                "/usr/share/voxtype/osd-recipes",
+            ]
+            .map(PathBuf::from)
+        );
+
+        let usr_roots = user_then_system_roots_with_prefix(
+            "osd",
+            Path::new("/usr/share/voxtype/osd"),
+            &user,
+            Some(Path::new("/usr")),
+        );
+        assert_eq!(
+            usr_roots,
+            [
+                "/fake/home/.config/voxtype/osd",
+                "/fake/home/.local/share/voxtype/osd",
+                "/usr/share/voxtype/osd",
+            ]
+            .map(PathBuf::from)
         );
     }
 

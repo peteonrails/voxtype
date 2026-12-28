@@ -128,23 +128,91 @@ pub fn get_voxtype_path() -> String {
 /// Return the `APPIMAGE` path only when the running executable actually lives
 /// inside the same AppImage's `APPDIR`, ignoring an inherited `APPIMAGE` from
 /// a parent AppImage such as an Electron editor's integrated terminal (#927).
+pub fn own_appimage_path_from(
+    appimage: Option<&str>,
+    appdir: Option<&str>,
+    current_exe: Option<&std::path::Path>,
+) -> Option<std::path::PathBuf> {
+    let appimage = appimage.filter(|s| !s.is_empty())?;
+    let appdir = std::path::Path::new(appdir.filter(|s| !s.is_empty())?);
+    let exe = current_exe?;
+    if exe.starts_with(appdir) {
+        return Some(std::path::PathBuf::from(appimage));
+    }
+    if let (Ok(canon_exe), Ok(canon_dir)) = (exe.canonicalize(), appdir.canonicalize()) {
+        if canon_exe.starts_with(&canon_dir) {
+            return Some(std::path::PathBuf::from(appimage));
+        }
+    }
+    None
+}
+
 fn own_appimage_path(
     appimage: Option<&str>,
     appdir: Option<&str>,
     current_exe: Option<&std::path::Path>,
 ) -> Option<String> {
-    let appimage = appimage.filter(|s| !s.is_empty())?;
-    let appdir = std::path::Path::new(appdir.filter(|s| !s.is_empty())?);
-    let exe = current_exe?;
-    if exe.starts_with(appdir) {
-        return Some(appimage.to_string());
+    own_appimage_path_from(appimage, appdir, current_exe).map(|p| p.to_string_lossy().into_owned())
+}
+
+/// Return true when the running executable lives inside Voxtype's own AppImage
+/// mount (`APPIMAGE` and `APPDIR` are set and `current_exe()` is inside `APPDIR`).
+pub fn is_running_in_own_appimage() -> bool {
+    let appimage = std::env::var("APPIMAGE").ok();
+    let appdir = std::env::var("APPDIR").ok();
+    let exe = std::env::current_exe().ok();
+    own_appimage_path_from(appimage.as_deref(), appdir.as_deref(), exe.as_deref()).is_some()
+}
+
+/// Return the persistent executable path for detached spawns and user-stored
+/// references: the owning `.AppImage` file when running inside Voxtype's own
+/// AppImage, otherwise `std::env::current_exe()`.
+///
+/// Inherited foreign `APPIMAGE`/`APPDIR` values (for example from an Electron
+/// editor's integrated terminal) are ignored because `current_exe()` is outside
+/// `APPDIR`.
+pub fn persistent_exe_path() -> std::io::Result<std::path::PathBuf> {
+    let exe = std::env::current_exe()?;
+    let appimage = std::env::var("APPIMAGE").ok();
+    let appdir = std::env::var("APPDIR").ok();
+    if let Some(path) =
+        own_appimage_path_from(appimage.as_deref(), appdir.as_deref(), Some(exe.as_path()))
+    {
+        return Ok(path);
     }
-    if let (Ok(canon_exe), Ok(canon_dir)) = (exe.canonicalize(), appdir.canonicalize()) {
-        if canon_exe.starts_with(&canon_dir) {
-            return Some(appimage.to_string());
+    Ok(exe)
+}
+
+/// Resolve the installation prefix (`<prefix>` such as `/usr` or `<mount>/usr`)
+/// from a binary path under `<prefix>/bin/<name>`, `<prefix>/lib/voxtype/<name>`,
+/// or `<prefix>/lib64/voxtype/<name>`.
+pub fn exe_prefix_from(exe: &std::path::Path) -> Option<std::path::PathBuf> {
+    let parent = exe.parent()?;
+    let parent_name = parent.file_name()?;
+    if parent_name == std::ffi::OsStr::new("bin") {
+        let prefix = parent.parent()?;
+        if !prefix.as_os_str().is_empty() {
+            return Some(prefix.to_path_buf());
+        }
+        return None;
+    }
+    if parent_name == std::ffi::OsStr::new("voxtype") {
+        let grandparent = parent.parent()?;
+        let gp_name = grandparent.file_name()?;
+        if gp_name == std::ffi::OsStr::new("lib") || gp_name == std::ffi::OsStr::new("lib64") {
+            let prefix = grandparent.parent()?;
+            if !prefix.as_os_str().is_empty() {
+                return Some(prefix.to_path_buf());
+            }
         }
     }
     None
+}
+
+/// Resolve the installation prefix for the currently running executable.
+pub fn exe_prefix() -> Option<std::path::PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    exe_prefix_from(&exe)
 }
 
 /// Get the voxtype binary path for service files
@@ -1060,6 +1128,84 @@ fn onnx_setup_route(kind: ModelKind) -> Option<OnnxSetupRoute> {
     }
 }
 
+/// Set `driver_order = ["portal"]` under `[output]` in a newly generated
+/// configuration string, preserving valid TOML.
+pub fn apply_portal_driver_order(config_toml: &str) -> String {
+    const COMMENTED_DEFAULT: &str =
+        "# driver_order = [\"wtype\", \"dotool\", \"ydotool\", \"clipboard\"]";
+    const PORTAL_LINE: &str = "driver_order = [\"portal\"]";
+
+    if config_toml.contains(COMMENTED_DEFAULT) {
+        return config_toml.replacen(COMMENTED_DEFAULT, PORTAL_LINE, 1);
+    }
+
+    let mut out = String::with_capacity(config_toml.len() + PORTAL_LINE.len() + 16);
+    let mut inserted = false;
+    for chunk in config_toml.split_inclusive('\n') {
+        out.push_str(chunk);
+        if !inserted && chunk.trim() == "[output]" {
+            if !chunk.ends_with('\n') {
+                out.push('\n');
+            }
+            out.push_str(PORTAL_LINE);
+            out.push('\n');
+            inserted = true;
+        }
+    }
+    if !inserted {
+        if !out.is_empty() && !out.ends_with('\n') {
+            out.push('\n');
+        }
+        out.push_str("\n[output]\n");
+        out.push_str(PORTAL_LINE);
+        out.push('\n');
+    }
+    out
+}
+
+/// Pure decision helper for [`maybe_apply_portal_driver_order`].
+pub fn should_auto_configure_portal(
+    display_server: DisplayServer,
+    compositor_supports_wtype: bool,
+    has_cli_typer: bool,
+    portal_available: bool,
+) -> bool {
+    display_server == DisplayServer::Wayland
+        && !compositor_supports_wtype
+        && !has_cli_typer
+        && portal_available
+}
+
+/// On GNOME or KDE Wayland with no CLI typers installed and a working
+/// RemoteDesktop portal, enable `driver_order = ["portal"]` in a newly created
+/// config. Returns `(config_toml, applied)`.
+pub async fn maybe_apply_portal_driver_order(config_toml: &str) -> (String, bool) {
+    if detect_display_server() != DisplayServer::Wayland || compositor_supports_virtual_keyboard() {
+        return (config_toml.to_string(), false);
+    }
+    let has_cli_typer = ["wtype", "eitype", "dotool", "ydotool"]
+        .iter()
+        .any(|tool| which::which(tool).is_ok());
+    if has_cli_typer {
+        return (config_toml.to_string(), false);
+    }
+    #[cfg(all(feature = "portal", not(target_os = "macos")))]
+    let portal_available = crate::output::portal::probe_available().await;
+    #[cfg(not(all(feature = "portal", not(target_os = "macos"))))]
+    let portal_available = false;
+
+    if should_auto_configure_portal(
+        DisplayServer::Wayland,
+        false,
+        has_cli_typer,
+        portal_available,
+    ) {
+        (apply_portal_driver_order(config_toml), true)
+    } else {
+        (config_toml.to_string(), false)
+    }
+}
+
 /// Run setup tasks (non-blocking, no red X errors)
 ///
 /// Flags:
@@ -1121,9 +1267,16 @@ pub async fn run_setup(
             if !quiet {
                 println!("\nCreating default config file...");
             }
-            std::fs::write(&config_path, crate::config::new_config_content())?;
+            let (content, portal_configured) =
+                maybe_apply_portal_driver_order(&crate::config::new_config_content()).await;
+            std::fs::write(&config_path, content)?;
             if !quiet {
                 print_success(&format!("Created: {:?}", config_path));
+                if portal_configured {
+                    print_info(
+                        "Configured [output] driver_order = [\"portal\"] (RemoteDesktop portal)",
+                    );
+                }
             }
         } else if !quiet {
             print_success(&format!("Config file: {:?}", config_path));
@@ -2006,5 +2159,195 @@ mod tests {
             .to_string();
         assert!(err.contains("Unknown model 'gargantuan-v9'"), "{}", err);
         assert!(err.contains("large-v3-turbo"), "{}", err);
+    }
+
+    #[test]
+    fn own_appimage_path_matches_when_exe_inside_appdir() {
+        let tmp = tempfile::tempdir().unwrap();
+        let appdir = tmp.path().join("mount");
+        let exe = appdir.join("usr/bin/voxtype");
+        std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
+        std::fs::write(&exe, b"").unwrap();
+
+        let appimage = tmp.path().join("voxtype-2.0.0-x86_64.AppImage");
+        assert_eq!(
+            own_appimage_path_from(
+                Some(appimage.to_str().unwrap()),
+                Some(appdir.to_str().unwrap()),
+                Some(&exe),
+            ),
+            Some(appimage.clone())
+        );
+        assert_eq!(
+            own_appimage_path(
+                Some(appimage.to_str().unwrap()),
+                Some(appdir.to_str().unwrap()),
+                Some(&exe),
+            )
+            .as_deref(),
+            Some(appimage.to_str().unwrap())
+        );
+    }
+
+    #[test]
+    fn own_appimage_path_ignores_missing_or_empty_env_vars() {
+        let exe = std::path::Path::new("/tmp/.mount_vox/usr/bin/voxtype");
+        assert_eq!(
+            own_appimage_path_from(None, Some("/tmp/.mount_vox"), Some(exe)),
+            None
+        );
+        assert_eq!(
+            own_appimage_path_from(Some(""), Some("/tmp/.mount_vox"), Some(exe)),
+            None
+        );
+        assert_eq!(
+            own_appimage_path_from(Some("/a.AppImage"), None, Some(exe)),
+            None
+        );
+        assert_eq!(
+            own_appimage_path_from(Some("/a.AppImage"), Some(""), Some(exe)),
+            None
+        );
+        assert_eq!(
+            own_appimage_path_from(Some("/a.AppImage"), Some("/tmp/.mount_vox"), None),
+            None
+        );
+    }
+
+    #[test]
+    fn own_appimage_path_ignores_inherited_foreign_appimage() {
+        let tmp = tempfile::tempdir().unwrap();
+        let foreign_appdir = tmp.path().join("electron_mount");
+        std::fs::create_dir_all(&foreign_appdir).unwrap();
+        let voxtype_exe = tmp.path().join("usr/bin/voxtype");
+        std::fs::create_dir_all(voxtype_exe.parent().unwrap()).unwrap();
+        std::fs::write(&voxtype_exe, b"").unwrap();
+
+        assert_eq!(
+            own_appimage_path_from(
+                Some("/opt/Cursor.AppImage"),
+                Some(foreign_appdir.to_str().unwrap()),
+                Some(&voxtype_exe),
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn persistent_exe_path_falls_back_to_current_exe_when_foreign_appimage_inherited() {
+        static APPIMAGE_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _guard = APPIMAGE_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let prev_appimage = std::env::var_os("APPIMAGE");
+        let prev_appdir = std::env::var_os("APPDIR");
+
+        let tmp = tempfile::tempdir().unwrap();
+        std::env::set_var("APPIMAGE", "/opt/ForeignEditor.AppImage");
+        std::env::set_var("APPDIR", tmp.path());
+
+        assert!(!is_running_in_own_appimage());
+        assert_eq!(
+            persistent_exe_path().unwrap(),
+            std::env::current_exe().unwrap()
+        );
+
+        match prev_appimage {
+            Some(v) => std::env::set_var("APPIMAGE", v),
+            None => std::env::remove_var("APPIMAGE"),
+        }
+        match prev_appdir {
+            Some(v) => std::env::set_var("APPDIR", v),
+            None => std::env::remove_var("APPDIR"),
+        }
+    }
+
+    #[test]
+    fn exe_prefix_from_handles_bin_and_lib_voxtype() {
+        assert_eq!(
+            exe_prefix_from(std::path::Path::new("/tmp/.mount_vox/usr/bin/voxtype")),
+            Some(std::path::PathBuf::from("/tmp/.mount_vox/usr"))
+        );
+        assert_eq!(
+            exe_prefix_from(std::path::Path::new(
+                "/tmp/.mount_vox/usr/lib/voxtype/voxtype-osd-quickshell"
+            )),
+            Some(std::path::PathBuf::from("/tmp/.mount_vox/usr"))
+        );
+        assert_eq!(
+            exe_prefix_from(std::path::Path::new(
+                "/usr/lib64/voxtype/voxtype-meetings-gtk4"
+            )),
+            Some(std::path::PathBuf::from("/usr"))
+        );
+        assert_eq!(
+            exe_prefix_from(std::path::Path::new("/home/user/src/target/debug/voxtype")),
+            None
+        );
+        assert_eq!(
+            exe_prefix_from(std::path::Path::new("/usr/lib/other/voxtype")),
+            None
+        );
+    }
+
+    #[test]
+    fn apply_portal_driver_order_updates_new_config_templates() {
+        for omarchy in [false, true] {
+            let template = crate::config::generated_config_content(omarchy);
+            let out = apply_portal_driver_order(&template);
+            assert!(
+                out.contains("\ndriver_order = [\"portal\"]\n"),
+                "omarchy={omarchy}"
+            );
+            let parsed: Config = toml::from_str(&out).expect("portal config must be valid TOML");
+            #[cfg(feature = "portal")]
+            assert_eq!(
+                parsed.output.driver_order,
+                Some(vec![crate::config::OutputDriver::Portal])
+            );
+            let _ = parsed;
+        }
+
+        let minimal = "[output]\ntype_delay_ms = 0\n";
+        let out = apply_portal_driver_order(minimal);
+        let parsed: Config = toml::from_str(&out).expect("minimal portal config must parse");
+        #[cfg(feature = "portal")]
+        assert_eq!(
+            parsed.output.driver_order,
+            Some(vec![crate::config::OutputDriver::Portal])
+        );
+        let _ = parsed;
+    }
+
+    #[test]
+    fn should_auto_configure_portal_requires_gnome_kde_wayland_no_typers_and_portal() {
+        assert!(should_auto_configure_portal(
+            DisplayServer::Wayland,
+            false,
+            false,
+            true
+        ));
+        assert!(!should_auto_configure_portal(
+            DisplayServer::Wayland,
+            true,
+            false,
+            true
+        ));
+        assert!(!should_auto_configure_portal(
+            DisplayServer::Wayland,
+            false,
+            true,
+            true
+        ));
+        assert!(!should_auto_configure_portal(
+            DisplayServer::Wayland,
+            false,
+            false,
+            false
+        ));
+        assert!(!should_auto_configure_portal(
+            DisplayServer::X11,
+            false,
+            false,
+            true
+        ));
     }
 }

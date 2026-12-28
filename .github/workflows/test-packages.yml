@@ -6,6 +6,8 @@ on:
     paths:
       - 'packaging/**'
       - 'scripts/package.sh'
+      - 'scripts/build-appimage.sh'
+      - 'Dockerfile.companions'
       - 'testing/**'
       - '.github/workflows/test-packages.yml'
   pull_request:
@@ -13,6 +15,8 @@ on:
     paths:
       - 'packaging/**'
       - 'scripts/package.sh'
+      - 'scripts/build-appimage.sh'
+      - 'Dockerfile.companions'
       - 'testing/**'
   workflow_dispatch:
     inputs:
@@ -195,3 +199,121 @@ jobs:
               chmod +x /test-install.sh
               /test-install.sh rpm
             "
+
+  build-appimage:
+    needs: build-packages
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+
+      - name: Download binary from build-packages
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: packages
+          path: releases/test/
+
+      - name: Install AppImage build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y patchelf zsync desktop-file-utils binutils file
+
+      - name: Build companions and gtk4-layer-shell in Docker
+        run: |
+          set -euo pipefail
+          VERSION="0.0.0"
+          mkdir -p "releases/${VERSION}"
+          cp releases/test/voxtype-test-linux-x86_64 "releases/${VERSION}/voxtype-${VERSION}-linux-x86_64"
+          chmod 755 "releases/${VERSION}/voxtype-${VERSION}-linux-x86_64"
+          docker build \
+            -f Dockerfile.companions \
+            -t voxtype-companions-test \
+            --build-arg BASE_IMAGE=ubuntu:24.04 \
+            --build-arg ARCH=x86_64 \
+            --build-arg "RUSTFLAGS_VAL=-C target-cpu=x86-64-v2" \
+            --build-arg "VERSION=${VERSION}" \
+            .
+          docker run --rm \
+            -e "VERSION=${VERSION}" \
+            -e ARCH=x86_64 \
+            -v "${PWD}/releases/${VERSION}:/output" \
+            voxtype-companions-test
+          sudo chown -R "$(id -u):$(id -g)" "releases/${VERSION}"
+
+      - name: Build AppImage
+        run: |
+          set -euo pipefail
+          bash scripts/build-appimage.sh --arch x86_64 0.0.0
+
+      - name: Upload AppImage
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: appimage
+          path: releases/0.0.0/voxtype-0.0.0-x86_64.AppImage*
+          if-no-files-found: error
+
+  test-appimage:
+    needs: build-appimage
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download AppImage
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: appimage
+          path: releases/0.0.0/
+
+      - name: Test AppImage on Fedora 41 without fuse-libs
+        run: |
+          docker run --rm \
+            -v "${{ github.workspace }}/releases/0.0.0:/appimage:ro" \
+            fedora:41 \
+            bash -exc '
+              dnf install -y alsa-lib gtk4 binutils file
+              ! rpm -q fuse-libs
+
+              APPIMAGE=/tmp/voxtype-0.0.0-x86_64.AppImage
+              cp /appimage/voxtype-0.0.0-x86_64.AppImage "$APPIMAGE"
+              chmod +x "$APPIMAGE"
+
+              if readelf -d "$APPIMAGE" 2>/dev/null | grep -q "libfuse\.so\.2"; then
+                echo "FAIL: AppImage links libfuse.so.2"
+                exit 1
+              fi
+
+              "$APPIMAGE" --appimage-extract-and-run --version
+
+              mkdir -p /tmp/extract
+              cd /tmp/extract
+              "$APPIMAGE" --appimage-extract >/dev/null
+              ROOT=/tmp/extract/squashfs-root
+
+              ! grep -qE "LD_LIBRARY_PATH|VOXTYPE_LIB" "$ROOT/AppRun"
+
+              "$ROOT/usr/bin/voxtype" --help >/dev/null
+              "$ROOT/usr/bin/voxtype" setup --help >/dev/null
+              "$ROOT/usr/bin/voxtype" info styles >/dev/null
+
+              for rel in \
+                usr/bin/voxtype \
+                usr/bin/voxtype-configure-launcher \
+                usr/bin/voxtype-audio-bridge \
+                usr/lib/voxtype/voxtype-osd \
+                usr/lib/voxtype/voxtype-osd-gtk4 \
+                usr/lib/voxtype/voxtype-osd-quickshell \
+                usr/lib/voxtype/voxtype-meetings-gtk4 \
+                usr/lib/voxtype/meeting-speaker-host \
+                usr/lib/voxtype/libs/libgtk4-layer-shell.so.0; do
+                test -e "$ROOT/$rel" || { echo "Missing $rel"; exit 1; }
+              done
+
+              readelf -d "$ROOT/usr/lib/voxtype/voxtype-osd-gtk4" | grep -E "\((RPATH|RUNPATH)\)" | grep -q "\$ORIGIN/libs"
+              if readelf -d "$ROOT/usr/bin/voxtype" | grep -E "\((RPATH|RUNPATH)\)" | grep -q "\$ORIGIN/libs"; then
+                echo "FAIL: usr/bin/voxtype should not have \$ORIGIN/libs RPATH"
+                exit 1
+              fi
+
+              RUST_LOG=off "$ROOT/usr/lib/voxtype/voxtype-osd-gtk4" --version
+            '

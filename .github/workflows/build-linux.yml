@@ -205,6 +205,8 @@ jobs:
             BIN="releases/${VERSION}/voxtype-${VERSION}-linux-${{ matrix.arch }}-${suffix}"
             test -x "${BIN}" || { echo "Missing executable companion binary: ${BIN}"; exit 1; }
           done
+          LIB="releases/${VERSION}/voxtype-${VERSION}-linux-${{ matrix.arch }}-libgtk4-layer-shell.so.0"
+          test -s "${LIB}" && ! test -L "${LIB}" || { echo "Missing or symlinked library: ${LIB}"; exit 1; }
           ls -lh "releases/${VERSION}"/voxtype-${VERSION}-linux-${{ matrix.arch }}-*
 
       - name: Upload ${{ matrix.arch }} companion artifacts
@@ -215,9 +217,127 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
+  build-appimage:
+    name: build-appimage-${{ matrix.arch }}
+    needs: [build, build-companions]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+
+      - name: Install AppImage build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y patchelf zsync desktop-file-utils binutils file
+
+      - name: Determine version
+        id: version
+        run: |
+          set -euo pipefail
+          CARGO_VERSION=$(grep '^version' Cargo.toml | head -1 | cut -d'"' -f2)
+          if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
+            INPUT_VERSION="${{ github.event.inputs.version }}"
+            VERSION="${INPUT_VERSION:-${CARGO_VERSION}}"
+          elif [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            VERSION="${GITHUB_REF_NAME#v}"
+            if [[ "${VERSION}" != "${CARGO_VERSION}" ]]; then
+              echo "::error::Cargo.toml version (${CARGO_VERSION}) does not match tag (${VERSION})."
+              exit 1
+            fi
+          else
+            VERSION="${CARGO_VERSION}"
+          fi
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "Resolved VERSION=${VERSION}"
+
+      - name: Download binary and companion artifacts
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          path: artifacts
+          pattern: voxtype-*-linux-${{ matrix.arch }}*
+
+      - name: Stage release inputs
+        run: |
+          set -euo pipefail
+          VERSION='${{ steps.version.outputs.version }}'
+          mkdir -p "releases/${VERSION}"
+          find artifacts -type f -name 'voxtype-*' -exec mv -n {} "releases/${VERSION}/" \;
+          chmod 755 "releases/${VERSION}"/voxtype-*-linux-*
+          ls -lh "releases/${VERSION}"
+
+      - name: Build ${{ matrix.arch }} AppImage
+        run: |
+          set -euo pipefail
+          VERSION='${{ steps.version.outputs.version }}'
+          bash scripts/build-appimage.sh --arch '${{ matrix.arch }}' "${VERSION}"
+
+      - name: Verify AppImage ELF, FUSE3 runtime, and extraction
+        run: |
+          set -euo pipefail
+          VERSION='${{ steps.version.outputs.version }}'
+          APPIMAGE="${PWD}/releases/${VERSION}/voxtype-${VERSION}-${{ matrix.arch }}.AppImage"
+          ZSYNC="${APPIMAGE}.zsync"
+          test -x "${APPIMAGE}"
+          test -s "${ZSYNC}"
+
+          if readelf -d "${APPIMAGE}" 2>/dev/null | grep -q 'libfuse\.so\.2'; then
+            echo "FAIL: AppImage links libfuse.so.2"
+            exit 1
+          fi
+
+          EXTRACT_DIR=$(mktemp -d)
+          trap 'rm -rf "${EXTRACT_DIR}"' EXIT
+          (cd "${EXTRACT_DIR}" && "${APPIMAGE}" --appimage-extract >/dev/null)
+          ROOT="${EXTRACT_DIR}/squashfs-root"
+
+          ! grep -qE 'LD_LIBRARY_PATH|VOXTYPE_LIB' "${ROOT}/AppRun"
+          OUT=$("${ROOT}/AppRun" --version)
+          echo "Extracted AppRun --version: ${OUT}"
+          test "${OUT}" = "voxtype ${VERSION}"
+
+          for rel in \
+            usr/bin/voxtype \
+            usr/bin/voxtype-configure-launcher \
+            usr/bin/voxtype-audio-bridge \
+            usr/lib/voxtype/voxtype-osd \
+            usr/lib/voxtype/voxtype-osd-gtk4 \
+            usr/lib/voxtype/voxtype-osd-quickshell \
+            usr/lib/voxtype/voxtype-meetings-gtk4 \
+            usr/lib/voxtype/meeting-speaker-host \
+            usr/lib/voxtype/libs/libgtk4-layer-shell.so.0; do
+            test -e "${ROOT}/${rel}" || { echo "FAIL: missing ${rel}"; exit 1; }
+          done
+
+          readelf -d "${ROOT}/usr/lib/voxtype/voxtype-osd-gtk4" | grep -E '\((RPATH|RUNPATH)\)' | grep -q '\$ORIGIN/libs'
+          if readelf -d "${ROOT}/usr/bin/voxtype" | grep -E '\((RPATH|RUNPATH)\)' | grep -q '\$ORIGIN/libs'; then
+            echo "FAIL: usr/bin/voxtype should not have \$ORIGIN/libs RPATH"
+            exit 1
+          fi
+
+      - name: Upload ${{ matrix.arch }} AppImage artifacts
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: voxtype-${{ steps.version.outputs.version }}-linux-${{ matrix.arch }}-appimage
+          path: |
+            releases/${{ steps.version.outputs.version }}/voxtype-${{ steps.version.outputs.version }}-${{ matrix.arch }}.AppImage
+            releases/${{ steps.version.outputs.version }}/voxtype-${{ steps.version.outputs.version }}-${{ matrix.arch }}.AppImage.zsync
+          if-no-files-found: error
+          retention-days: 30
+
   release:
     name: release
-    needs: [build, build-companions]
+    needs: [build, build-companions, build-appimage]
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -261,7 +381,8 @@ jobs:
           VERSION='${{ steps.version.outputs.version }}'
           mkdir -p "releases/${VERSION}"
           find artifacts -type f -name 'voxtype-*' -exec mv -n {} "releases/${VERSION}/" \;
-          chmod 755 "releases/${VERSION}"/voxtype-*-linux-*
+          chmod 755 "releases/${VERSION}"/voxtype-*-linux-* "releases/${VERSION}"/*.AppImage
+          chmod 644 "releases/${VERSION}"/*.AppImage.zsync
           cd "releases/${VERSION}"
           sha256sum voxtype-* > SHA256SUMS.txt
           cat SHA256SUMS.txt

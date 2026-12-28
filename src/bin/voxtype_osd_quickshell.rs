@@ -532,14 +532,29 @@ fn resolve_shell_dir(cli: Option<PathBuf>) -> Option<PathBuf> {
 }
 
 fn candidate_data_dirs() -> Vec<PathBuf> {
+    let xdg_data_home = env::var("XDG_DATA_HOME").ok();
+    let home = dirs::home_dir();
+    let exe = env::current_exe().ok();
+    candidate_data_dirs_with(xdg_data_home.as_deref(), home.as_deref(), exe.as_deref())
+}
+
+fn candidate_data_dirs_with(
+    xdg_data_home: Option<&str>,
+    home: Option<&Path>,
+    exe: Option<&Path>,
+) -> Vec<PathBuf> {
     let mut dirs = Vec::new();
-    if let Ok(xdg) = env::var("XDG_DATA_HOME") {
-        if !xdg.is_empty() {
-            dirs.push(PathBuf::from(xdg));
-        }
+    if let Some(xdg) = xdg_data_home.filter(|s| !s.is_empty()) {
+        dirs.push(PathBuf::from(xdg));
     }
-    if let Some(home) = dirs::home_dir() {
+    if let Some(home) = home {
         dirs.push(home.join(".local/share"));
+    }
+    if let Some(prefix) = exe
+        .and_then(voxtype::setup::exe_prefix_from)
+        .filter(|p| p != Path::new("/usr"))
+    {
+        dirs.push(prefix.join("share"));
     }
     dirs.push(PathBuf::from("/usr/share"));
     dirs
@@ -682,5 +697,38 @@ mod tests {
         let other = tmp.path().join("other.qml");
         fs::write(&other, "").unwrap();
         assert!(dir_with_shell(&other).is_none());
+    }
+
+    #[test]
+    fn candidate_data_dirs_include_appimage_share_dir() {
+        let dirs = candidate_data_dirs_with(
+            Some("/xdg/data"),
+            Some(Path::new("/home/u")),
+            Some(Path::new(
+                "/tmp/.mount_vox/usr/lib/voxtype/voxtype-osd-quickshell",
+            )),
+        );
+        assert_eq!(
+            dirs,
+            vec![
+                PathBuf::from("/xdg/data"),
+                PathBuf::from("/home/u/.local/share"),
+                PathBuf::from("/tmp/.mount_vox/usr/share"),
+                PathBuf::from("/usr/share"),
+            ]
+        );
+
+        let usr_dirs = candidate_data_dirs_with(
+            None,
+            Some(Path::new("/home/u")),
+            Some(Path::new("/usr/lib/voxtype/voxtype-osd-quickshell")),
+        );
+        assert_eq!(
+            usr_dirs,
+            vec![
+                PathBuf::from("/home/u/.local/share"),
+                PathBuf::from("/usr/share"),
+            ]
+        );
     }
 }

@@ -52,7 +52,14 @@ pub(crate) async fn run(
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)?;
         }
-        std::fs::write(&path, voxtype::config::new_config_content())?;
+        let (content, portal_configured) =
+            setup::maybe_apply_portal_driver_order(&voxtype::config::new_config_content()).await;
+        std::fs::write(&path, content)?;
+        if portal_configured && !json_progress {
+            setup::print_info(
+                "Configured [output] driver_order = [\"portal\"] (RemoteDesktop portal)",
+            );
+        }
     }
     if !json_progress {
         println!(

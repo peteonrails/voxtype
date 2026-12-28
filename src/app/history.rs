@@ -153,7 +153,10 @@ async fn open_quickshell(config_path: Option<&std::path::Path>) -> anyhow::Resul
         .arg("-d")
         .arg("-p")
         .arg(&entry)
-        .env("VOXTYPE_HISTORY_BIN", std::env::current_exe()?)
+        .env(
+            "VOXTYPE_HISTORY_BIN",
+            voxtype::setup::persistent_exe_path()?,
+        )
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null());
