@@ -216,6 +216,34 @@ validate_rpm() {
         return 1
     fi
 
+    # Cross-distro RPM guard (#1301): hard Requires must use library sonames
+    # rather than Fedora-specific package names so openSUSE, AlmaLinux/RHEL,
+    # and ALT can install the package without --nodeps.
+    local requires recommends
+    requires=$(rpm -qpR "$rpm_file" 2>/dev/null) || {
+        echo "  ERROR: Failed to query RPM Requires"
+        return 1
+    }
+    if ! echo "$requires" | grep -qFx 'libasound.so.2()(64bit)'; then
+        echo "  ERROR: RPM missing soname requirement libasound.so.2()(64bit)"
+        return 1
+    fi
+    local bad_req
+    bad_req=$(echo "$requires" | grep -E '^(alsa-lib|vulkan-loader|pipewire-alsa|gtk4|gtk4-layer-shell)([[:space:]]|$)' || true)
+    if [[ -n "$bad_req" ]]; then
+        echo "  ERROR: RPM has Fedora-specific hard Requires (#1301):"
+        echo "$bad_req" | sed 's/^/    - /'
+        return 1
+    fi
+
+    recommends=$(rpm -qp --recommends "$rpm_file" 2>/dev/null || true)
+    for rec in 'pipewire-alsa' 'libvulkan.so.1()(64bit)' 'libgtk-4.so.1()(64bit)' 'libgtk4-layer-shell.so.0()(64bit)'; do
+        if ! echo "$recommends" | grep -qFx "$rec"; then
+            echo "  ERROR: RPM missing Recommends entry: $rec"
+            return 1
+        fi
+    done
+
     echo "  Validation passed"
     return 0
 }
@@ -489,6 +517,10 @@ install -Dm755 packaging/scripts/voxtype-configure-launcher \
     "$STAGING/usr/bin/voxtype-configure-launcher"
 install -Dm644 packaging/voxtype-configure.desktop \
     "$STAGING/usr/share/applications/voxtype-configure.desktop"
+# Daemon desktop entry: gives the XDG portal an app-id ("voxtype") to name,
+# so consent dialogs show "Voxtype" instead of "some application".
+install -Dm644 packaging/voxtype.desktop \
+    "$STAGING/usr/share/applications/voxtype.desktop"
 
 # Voxtype Meetings launcher entry (`voxtype meeting view`), and voxtype's own
 # icon: named by both desktop entries' Icon=voxtype and passed to notify-send
@@ -566,7 +598,7 @@ echo ""
 echo "     If you can't bind keys in your desktop, the built-in hotkey can"
 echo "     read the keyboard instead if you join the 'input' group, but that"
 echo "     lets every program read every keystroke:"
-echo "       sudo usermod -aG input $USER   (then log out and back in)"
+echo "       sudo usermod -aG input \$USER   (then log out and back in)"
 echo ""
 echo "  2. Start voxtype:"
 echo "     systemctl --user enable --now voxtype"
@@ -607,12 +639,17 @@ FPM_OPTS=(
 )
 
 # voxtype-osd-gtk4 links libgtk-4 and libgtk4-layer-shell; without them the
-# loader exits 127 and the OSD never starts (#857). Recommends on deb keeps
-# headless installs lean; fpm has no weak-dependency flag for rpm.
+# loader exits 127 and the OSD never starts (#857). Recommends keeps headless
+# installs lean and lets the rpm install where gtk4-layer-shell is not packaged
+# (AlmaLinux/RHEL, openSUSE Leap, ALT; #1301). fpm has no rpm weak-dependency
+# flag, so we pass --rpm-tag "Recommends: ...".
 # Ubuntu 24.04 does not package libgtk4-layer-shell0 (25.04+ and Debian
 # trixie+ do), so apt skips that Recommends there.
 # Vulkan is dlopened at runtime by voxasr-vk when libvulkan.so.1 is present,
-# so libvulkan1 is recommended rather than required.
+# so it is recommended rather than required on both deb and rpm.
+# On rpm, library dependencies use ELF sonames ("()(64bit)" is identical on
+# x86_64 and aarch64) instead of Fedora package names, so dnf, zypper, and
+# apt-rpm each resolve their own distro package (#1301).
 
 # Build deb
 DEB_FILE="${RELEASE_DIR}/voxtype_${VERSION}-${RELEASE}_${DEB_ARCH}.deb"
@@ -659,12 +696,13 @@ if [[ "$BUILD_RPM" == "true" ]]; then
     fpm -s dir -t rpm \
         "${FPM_OPTS[@]}" \
         --architecture "$TARGET_ARCH" \
-        --depends "alsa-lib" \
+        --depends "libasound.so.2()(64bit)" \
         --depends "glibc" \
         --depends "curl" \
-        --depends "pipewire-alsa" \
-        --depends "gtk4" \
-        --depends "gtk4-layer-shell" \
+        --rpm-tag "Recommends: pipewire-alsa" \
+        --rpm-tag "Recommends: libvulkan.so.1()(64bit)" \
+        --rpm-tag "Recommends: libgtk-4.so.1()(64bit)" \
+        --rpm-tag "Recommends: libgtk4-layer-shell.so.0()(64bit)" \
         --rpm-summary "$DESCRIPTION" \
         --package "$RPM_FILE" \
         usr etc

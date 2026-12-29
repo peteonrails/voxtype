@@ -199,6 +199,10 @@ package() {
         "$pkgdir/usr/lib/voxtype/meeting-speaker-host"
     install -Dm644 packaging/voxtype-configure.desktop \
         "$pkgdir/usr/share/applications/voxtype-configure.desktop"
+    if [[ -f packaging/voxtype.desktop ]]; then
+        install -Dm644 packaging/voxtype.desktop \
+            "$pkgdir/usr/share/applications/voxtype.desktop"
+    fi
     if [[ -f packaging/voxtype-meetings.desktop ]]; then
         install -Dm644 packaging/voxtype-meetings.desktop \
             "$pkgdir/usr/share/applications/voxtype-meetings.desktop"

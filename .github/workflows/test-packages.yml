@@ -110,22 +110,27 @@ jobs:
           EOF
           chmod +x "$STAGING/postuninstall.sh"
 
-          # Build deb
+          # Build deb (mirrors scripts/package.sh dependencies)
           fpm -s dir -t deb \
             --name voxtype \
             --version "$VERSION" \
-            --architecture x86_64 \
+            --architecture amd64 \
             --maintainer "test" \
             --description "Test build" \
             --after-install "$STAGING/postinstall.sh" \
             --after-remove "$STAGING/postuninstall.sh" \
             --depends "libasound2 | libasound2t64" \
             --depends libc6 \
+            --depends curl \
+            --deb-recommends pipewire-alsa \
+            --deb-recommends libvulkan1 \
+            --deb-recommends "libgtk-4-1" \
+            --deb-recommends libgtk4-layer-shell0 \
             --package "$RELEASE_DIR/voxtype_${VERSION}_amd64.deb" \
             -C "$STAGING" \
             usr etc
 
-          # Build rpm
+          # Build rpm (mirrors scripts/package.sh cross-distro soname + Recommends, #1301)
           fpm -s dir -t rpm \
             --name voxtype \
             --version "$VERSION" \
@@ -134,8 +139,13 @@ jobs:
             --description "Test build" \
             --after-install "$STAGING/postinstall.sh" \
             --after-remove "$STAGING/postuninstall.sh" \
-            --depends "alsa-lib" \
+            --depends "libasound.so.2()(64bit)" \
             --depends "glibc" \
+            --depends "curl" \
+            --rpm-tag "Recommends: pipewire-alsa" \
+            --rpm-tag "Recommends: libvulkan.so.1()(64bit)" \
+            --rpm-tag "Recommends: libgtk-4.so.1()(64bit)" \
+            --rpm-tag "Recommends: libgtk4-layer-shell.so.0()(64bit)" \
             --package "$RELEASE_DIR/voxtype-${VERSION}.x86_64.rpm" \
             -C "$STAGING" \
             usr etc
@@ -177,9 +187,15 @@ jobs:
               /test-install.sh debian
             "
 
-  test-fedora:
+  test-rpm:
     needs: build-packages
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # Exercise native package-manager dependency resolution across Fedora,
+        # openSUSE, and RHEL-compatible distros (#1301).
+        image: ['fedora:41', 'opensuse/tumbleweed', 'almalinux:10']
     steps:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -190,17 +206,13 @@ jobs:
           name: packages
           path: releases/test/
 
-      - name: Test on Fedora
+      - name: Test on ${{ matrix.image }}
         run: |
           docker run --rm \
             -v ${{ github.workspace }}/releases/test:/packages:ro \
             -v ${{ github.workspace }}/testing/test-install.sh:/test-install.sh:ro \
-            fedora:41 \
-            bash -c "
-              dnf install -y alsa-lib
-              chmod +x /test-install.sh
-              /test-install.sh rpm
-            "
+            ${{ matrix.image }} \
+            bash /test-install.sh rpm
 
   build-appimage:
     needs: build-packages

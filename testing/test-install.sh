@@ -33,7 +33,9 @@ log_info() {
 
 # Detect CPU capabilities
 detect_cpu() {
-    log_info "CPU: $(grep 'model name' /proc/cpuinfo | head -1 | cut -d: -f2 | xargs)"
+    local model
+    model=$(grep 'model name' /proc/cpuinfo | head -1 | cut -d: -f2 | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
+    log_info "CPU: $model"
 
     if grep -q avx512f /proc/cpuinfo; then
         log_info "CPU supports: AVX-512"
@@ -69,17 +71,18 @@ find_package() {
         latest_dir="$pkg_dir"
     fi
 
+    local pattern f
     case "$pkg_type" in
-        debian)
-            find "$latest_dir" -name "*.deb" 2>/dev/null | head -1
-            ;;
-        rpm)
-            find "$latest_dir" -name "*.rpm" 2>/dev/null | head -1
-            ;;
-        arch)
-            find "$latest_dir" -name "*.pkg.tar.*" 2>/dev/null | head -1
-            ;;
+        debian) pattern="*.deb" ;;
+        rpm)    pattern="*.rpm" ;;
+        arch)   pattern="*.pkg.tar.*" ;;
     esac
+    for f in "$latest_dir"/$pattern; do
+        if [[ -f "$f" ]]; then
+            echo "$f"
+            return 0
+        fi
+    done
 }
 
 # Install package based on distro type
@@ -91,10 +94,16 @@ install_package() {
 
     case "$pkg_type" in
         debian)
-            dpkg -i "$pkg_file" 2>&1 || apt-get install -f -y 2>&1
+            dpkg -i "$pkg_file" 2>&1 || DEBIAN_FRONTEND=noninteractive apt-get install -f -y 2>&1
             ;;
         rpm)
-            rpm -i "$pkg_file" 2>&1 || dnf install -y "$pkg_file" 2>&1
+            if command -v dnf >/dev/null 2>&1; then
+                dnf install -y "$pkg_file" 2>&1
+            elif command -v zypper >/dev/null 2>&1; then
+                zypper --non-interactive --no-gpg-checks install "$pkg_file" 2>&1
+            else
+                rpm -i "$pkg_file" 2>&1
+            fi
             ;;
         arch)
             pacman -U --noconfirm "$pkg_file" 2>&1

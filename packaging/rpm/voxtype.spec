@@ -39,10 +39,10 @@ BuildRequires:  gtk4-devel
 BuildRequires:  gtk4-layer-shell-devel
 
 Requires:       curl
-Requires:       pipewire-alsa
+Recommends:     pipewire-alsa
 Recommends:     wtype
 Recommends:     wl-clipboard
-Recommends:     vulkan-loader
+Recommends:     libvulkan.so.1()(64bit)
 Recommends:     %{name}-osd-gtk4 = %{version}-%{release}
 Recommends:     %{name}-meetings-gtk4 = %{version}-%{release}
 Suggests:       ydotool
