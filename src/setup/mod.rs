@@ -854,6 +854,7 @@ pub(crate) enum ModelKind {
     ParakeetGguf,
     Gguf,
     OpenVino,
+    TinyAsr,
 }
 
 /// Resolve a `--model` name to the engine that owns it.
@@ -893,6 +894,8 @@ pub(crate) fn classify_model_override(name: &str) -> anyhow::Result<ModelKind> {
         })
     } else if model::is_openvino_model(name) {
         Ok(ModelKind::OpenVino)
+    } else if model::is_tinyasr_model(name) {
+        Ok(ModelKind::TinyAsr)
     } else if let Some(pending) = model::find_pending_gguf_model(name) {
         anyhow::bail!(
             "GGUF model '{}' is pinned but pending publication{}; it is not downloadable or selectable yet.",
@@ -907,7 +910,7 @@ pub(crate) fn classify_model_override(name: &str) -> anyhow::Result<ModelKind> {
         anyhow::bail!(
             "Unknown model '{}'.\n  Whisper: {}\n  Parakeet: {}\n  SenseVoice: {}\n  \
              Moonshine: {}\n  Paraformer: {}\n  Dolphin: {}\n  Omnilingual: {}\n  \
-             Cohere: {}\n  OpenVINO: {}",
+             Cohere: {}\n  OpenVINO: {}\n  TinyASR: {}",
             name,
             model::valid_model_names().join(", "),
             model::parakeet_setup_model_names().join(", "),
@@ -918,6 +921,7 @@ pub(crate) fn classify_model_override(name: &str) -> anyhow::Result<ModelKind> {
             model::omnilingual_setup_model_names().join(", "),
             model::cohere_setup_model_names().join(", "),
             model::valid_openvino_model_names().join(", "),
+            model::valid_tinyasr_model_names().join(", "),
         )
     }
 }
@@ -1121,8 +1125,56 @@ pub async fn run_setup(
         kind,
         Some(ModelKind::CohereGguf | ModelKind::ParakeetGguf | ModelKind::Gguf)
     );
+    // TinyASR packs can be named explicitly (`--model en-ru-uk`), or come
+    // from the configured model when the daemon is already in tinyasr mode so
+    // `voxtype setup --download` refreshes that pack and its sidecars.
+    let tinyasr_pack: Option<&'static str> = match kind {
+        Some(ModelKind::TinyAsr) => model_override.and_then(model::tinyasr_pack_name),
+        None if config.engine == crate::config::TranscriptionEngine::Whisper
+            && config.whisper.effective_mode() == crate::config::WhisperMode::TinyAsr =>
+        {
+            model::tinyasr_pack_from_config_model(&config.whisper.model)
+        }
+        _ => None,
+    };
 
-    if let Some(route) = kind.and_then(onnx_setup_route) {
+    if let Some(pack) = tinyasr_pack {
+        if !cfg!(feature = "tinyasr") {
+            return Err(report_missing_engine("TinyASR", pack, "tinyasr"));
+        }
+        let model_path = models_dir.join(format!("{pack}.tzf"));
+        let ready = model::tinyasr_installed_in(&models_dir, pack);
+        if !quiet {
+            println!("\nTinyASR model...");
+        }
+        if ready {
+            let bytes = std::fs::metadata(&model_path).map(|m| m.len()).unwrap_or(0);
+            if !quiet {
+                let size = bytes as f64 / 1024.0 / 1024.0;
+                print_success(&format!("Model ready: {} ({:.0} MB)", pack, size));
+            }
+            if activate {
+                model::set_tinyasr_config(pack, false)?;
+                if !quiet {
+                    print_success(&format!("Config updated to use TinyASR '{}'", pack));
+                }
+            }
+        } else if download {
+            if !quiet {
+                println!("  Downloading {}...", pack);
+            }
+            model::download_tinyasr_model(pack)?;
+            if activate {
+                model::set_tinyasr_config(pack, false)?;
+                if !quiet {
+                    print_success(&format!("Config updated to use TinyASR '{}'", pack));
+                }
+            }
+        } else if !quiet {
+            print_info(&format!("Model '{}' not downloaded yet", pack));
+            println!("       Run: voxtype setup --download --model {}", pack);
+        }
+    } else if let Some(route) = kind.and_then(onnx_setup_route) {
         // Engines whose downloads were picker-only until #687: routed
         // through the same registry + R2 + validator path the picker uses.
         let model_name = model_override.unwrap(); // Safe: a route implies Some
