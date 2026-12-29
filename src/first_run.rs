@@ -176,6 +176,20 @@ pub fn local_model_ready_in(config: &Config, models_dir: &std::path::Path) -> bo
         // whisper-cli finds its model itself.
         return true;
     }
+    if engine == TranscriptionEngine::Whisper
+        && local.whisper.effective_mode() == crate::config::WhisperMode::TinyAsr
+    {
+        let model = local.whisper.model.trim();
+        if crate::llm::expand_home(model).is_file() {
+            return true;
+        }
+        let file = if model.ends_with(".tzf") {
+            model.to_string()
+        } else {
+            format!("{model}.tzf")
+        };
+        return models_dir.join(file).is_file();
+    }
     let model = local.model_name();
     if is_model_path(model) {
         return crate::llm::expand_home(model).exists();

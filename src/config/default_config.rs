@@ -136,9 +136,11 @@ max_duration_secs = 60
 # volume = 0.7
 
 [whisper]
-# Transcription backend: "local" or "remote"
+# Transcription backend: "local", "remote", "cli" or "tinyasr"
 # - local: Use whisper.cpp locally (default)
 # - remote: Send audio to a remote whisper.cpp server or OpenAI-compatible API
+# - cli: Run whisper-cli as a subprocess
+# - tinyasr: Native Telegram TinyASR (.tzf model, Silero VAD, tinylid)
 # backend = "local"
 
 # Model to use for transcription (local backend)
@@ -146,7 +148,15 @@ max_duration_secs = 60
 # .en models are English-only but faster and more accurate for English
 # large-v3-turbo is faster than large-v3 with minimal accuracy loss (recommended for GPU)
 # Or provide absolute path to a custom .bin model file
+# For tinyasr: path to a .tzf pack (e.g. "en-ru-uk.tzf" in the models dir, or an absolute path)
 model = "base.en"
+
+# TinyASR sidecars and beam width (only used with mode = "tinyasr").
+# Unset, silero_vad.onnx and tinylid.bin are looked up next to the .tzf model,
+# then in Voxtype's models directory.
+# tinyasr_vad_path = "/path/to/silero_vad.onnx"
+# tinyasr_lid_path = "/path/to/tinylid.bin"
+# tinyasr_beam = 4
 
 # Language for transcription
 # Options:

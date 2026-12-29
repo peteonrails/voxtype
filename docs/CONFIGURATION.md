@@ -1182,6 +1182,18 @@ Selects the transcription backend.
 - `local` - Use whisper.cpp locally via FFI bindings (default, fully offline)
 - `remote` - Send audio to a remote server for transcription
 - `cli` - Use whisper-cli subprocess (fallback for systems where FFI crashes)
+- `tinyasr` - Native in-process Telegram TinyASR (`.tzf` pack + Silero VAD + tinylid; offline, one language per recording, no translation)
+
+**TinyASR (`mode = "tinyasr"`):**
+Downloads a pack with `voxtype setup model` (or `voxtype setup --download --model en-ru-uk`); the `.tzf` plus shared `silero_vad.onnx` and `tinylid.bin` land in Voxtype's models directory and load once when the daemon starts. `[whisper] model` is the `.tzf` path (or pack name), `language` is a single code (`"en"`), `"auto"` (all pack languages), or a candidate list (`["en", "ru"]`) resolved per recording by tinylid with VAD. Silence returns an empty transcript. `translate = true` is ignored (not supported). Optional `tinyasr_vad_path`, `tinyasr_lid_path` and `tinyasr_beam` (default 4) override the sidecars and beam width; `TINYASR_VAD`, `TINYASR_LID` and `TINYASR_BEAM` environment variables take precedence.
+
+```toml
+[whisper]
+mode = "tinyasr"
+model = "/home/user/.local/share/voxtype/models/en-ru-uk.tzf"
+language = ["en", "ru"]
+translate = false
+```
 
 > **Privacy Notice**: When using `remote` backend, audio is transmitted over the network. See [User Manual - Remote Whisper Servers](USER_MANUAL.md#remote-whisper-servers) for privacy considerations.
 

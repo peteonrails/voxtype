@@ -129,6 +129,12 @@ impl ModelManager {
             return self.create_cli_transcriber(&model_name);
         }
 
+        // TinyASR keeps its Models/tinylid resident in the LRU cache, like
+        // local Whisper; one load at daemon start, no per-recording reload.
+        if self.config.effective_mode() == WhisperMode::TinyAsr {
+            return self.get_or_load_cached(&model_name);
+        }
+
         // For GPU isolation, always create fresh subprocess
         if self.config.gpu_isolation {
             return self.create_subprocess_transcriber(&model_name);
@@ -217,9 +223,17 @@ impl ModelManager {
         config.model = model.to_string();
 
         let inference = self.inference.clone();
-        let engine = transcribe::local_whisper(&config, Some(&inference))?;
+        let engine = if config.effective_mode() == WhisperMode::TinyAsr {
+            transcribe::create_tinyasr_transcriber(&config)?
+        } else {
+            transcribe::local_whisper(&config, Some(&inference))?
+        };
         let transcriber = transcribe::guarded::Guarded::new("Whisper", engine, move || {
-            transcribe::local_whisper(&config, Some(&inference))
+            if config.effective_mode() == WhisperMode::TinyAsr {
+                transcribe::create_tinyasr_transcriber(&config)
+            } else {
+                transcribe::local_whisper(&config, Some(&inference))
+            }
         });
         let is_primary = model == self.config.model;
 

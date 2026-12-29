@@ -116,6 +116,9 @@ mod cohere_chunking;
 #[cfg(feature = "cohere")]
 pub mod cohere_fbank;
 
+#[cfg(feature = "tinyasr")]
+pub mod tinyasr;
+
 #[cfg(feature = "openvino-whisper")]
 pub mod openvino_whisper;
 
@@ -863,6 +866,26 @@ fn create_transcriber_with_inference(
             tracing::info!("Using whisper-cli subprocess backend");
             Ok(Box::new(cli::CliTranscriber::new(config)?))
         }
+        WhisperMode::TinyAsr => create_tinyasr_transcriber(config),
+    }
+}
+
+/// Build the native TinyASR transcriber, or explain which feature is missing.
+pub(crate) fn create_tinyasr_transcriber(
+    config: &WhisperConfig,
+) -> Result<Box<dyn Transcriber>, TranscribeError> {
+    #[cfg(feature = "tinyasr")]
+    {
+        tracing::info!("Using native TinyASR backend");
+        Ok(Box::new(tinyasr::TinyAsrTranscriber::new(config)?))
+    }
+    #[cfg(not(feature = "tinyasr"))]
+    {
+        let _ = config;
+        Err(TranscribeError::InitFailed(
+            "TinyASR mode requested but voxtype was not compiled with --features tinyasr"
+                .to_string(),
+        ))
     }
 }
 

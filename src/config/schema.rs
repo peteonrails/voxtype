@@ -250,7 +250,7 @@ pub fn feature_compiled(feature: &str) -> bool {
 /// offers today. `Xai` is in ENGINE_NAMES (cloud, but settable).
 const ENGINE_CHOICES: &[&str] = crate::config_set::ENGINE_NAMES;
 
-const WHISPER_MODE_CHOICES: &[&str] = &["local", "remote", "cli"];
+const WHISPER_MODE_CHOICES: &[&str] = &["local", "remote", "cli", "tinyasr"];
 const REMOTE_PROVIDER_CHOICES: &[&str] = super::REMOTE_PROVIDER_IDS;
 const REMOTE_AUDIO_FORMAT_CHOICES: &[&str] = &["wav", "opus"];
 const WHISPER_LANG_CHOICES: &[&str] = &[
@@ -472,7 +472,7 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         closed(WHISPER_MODE_CHOICES),
         "Engine",
         "Runs",
-        "How whisper runs: in-process (local), against an OpenAI-compatible API (remote), or via the whisper-cli subprocess (cli).",
+        "How whisper runs: in-process Whisper (local), against an OpenAI-compatible API (remote), via the whisper-cli subprocess (cli), or with the native TinyASR backend (tinyasr).",
     )
     .for_engine("whisper"),
     spec(
@@ -2997,6 +2997,36 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
     )
     .for_engine("whisper"),
     spec(
+        "whisper.tinyasr_vad_path",
+        "whisper",
+        "tinyasr_vad_path",
+        KeyType::String,
+        "Advanced",
+        "TinyASR VAD model",
+        "Path to silero_vad.onnx for the tinyasr backend. Unset looks next to the .tzf model, then in the models directory.",
+    )
+    .for_engine("whisper"),
+    spec(
+        "whisper.tinyasr_lid_path",
+        "whisper",
+        "tinyasr_lid_path",
+        KeyType::String,
+        "Advanced",
+        "TinyASR language model",
+        "Path to tinylid.bin for the tinyasr backend's language detection. Unset looks next to the .tzf model, then in the models directory.",
+    )
+    .for_engine("whisper"),
+    spec(
+        "whisper.tinyasr_beam",
+        "whisper",
+        "tinyasr_beam",
+        KeyType::Int { min: 1, max: 64 },
+        "Advanced",
+        "TinyASR beam width",
+        "Beam width for TinyASR's full-context pass (default 4; 1 is greedy and fastest).",
+    )
+    .for_engine("whisper"),
+    spec(
         "whisper.max_loaded_models",
         "whisper",
         "max_loaded_models",
@@ -4818,6 +4848,12 @@ pub fn resolve(key: &str, cfg: &Config) -> Option<Json> {
         "whisper.remote_timeout_secs" => json!(cfg.whisper.remote_timeout_secs),
         "whisper.remote_send_auto_language" => json!(cfg.whisper.remote_send_auto_language),
         "whisper.whisper_cli_path" => opt_str(cfg.whisper.whisper_cli_path.as_ref()),
+        "whisper.tinyasr_vad_path" => opt_str(cfg.whisper.tinyasr_vad_path.as_ref()),
+        "whisper.tinyasr_lid_path" => opt_str(cfg.whisper.tinyasr_lid_path.as_ref()),
+        "whisper.tinyasr_beam" => match cfg.whisper.tinyasr_beam {
+            Some(beam) => json!(beam),
+            None => Json::Null,
+        },
         "whisper.max_loaded_models" => json!(cfg.whisper.max_loaded_models),
         "whisper.cold_model_timeout_secs" => json!(cfg.whisper.cold_model_timeout_secs),
         "whisper.context_window_optimization" => json!(cfg.whisper.context_window_optimization),
@@ -5012,9 +5048,9 @@ fn key_json(spec: &KeySpec, cfg: &Config, editor: &ConfigEditor) -> Json {
         KeyType::Enum { choices, open } => {
             if spec.key == "whisper.mode" {
                 // Remote Whisper is configured from the Cloud page; Local offers
-                // only local and cli while config files and `config set` still
-                // accept `remote`.
-                o.insert("choices".into(), json!(["local", "cli"]));
+                // only local, cli and tinyasr while config files and `config set`
+                // still accept `remote`.
+                o.insert("choices".into(), json!(["local", "cli", "tinyasr"]));
             } else {
                 o.insert("choices".into(), json!(choices));
             }
@@ -5286,7 +5322,10 @@ mod tests {
         let keys = doc["keys"].as_array().unwrap();
         let find = |k: &str| keys.iter().find(|entry| entry["key"] == k).unwrap();
         assert_eq!(find("whisper.model")["section"], json!("Local"));
-        assert_eq!(find("whisper.mode")["choices"], json!(["local", "cli"]));
+        assert_eq!(
+            find("whisper.mode")["choices"],
+            json!(["local", "cli", "tinyasr"])
+        );
         assert_eq!(find("whisper.remote_endpoint")["section"], json!("Cloud"));
         assert_eq!(find("dictation.cloud_engine")["section"], json!("Cloud"));
         assert_eq!(find("soniox.region")["section"], json!("Cloud"));

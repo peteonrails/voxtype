@@ -5716,6 +5716,11 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7694e1cfe791f8d31026952abf09c69ca6f6fa4e1a1229e18988f06a04a12dca"
 
 [[package]]
+name = "tinyasr"
+version = "0.1.0"
+source = "git+https://github.com/dkaraush/tinyasr?rev=ded454fb883c967cbb970a866170ada4b7f85fc9#ded454fb883c967cbb970a866170ada4b7f85fc9"
+
+[[package]]
 name = "tinystr"
 version = "0.8.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6539,6 +6544,7 @@ dependencies = [
  "tempfile",
  "text-processing-rs",
  "thiserror 1.0.69",
+ "tinyasr",
  "tokenizers 0.20.4",
  "tokio",
  "tokio-tungstenite",

@@ -28,6 +28,8 @@ pub enum WhisperMode {
     /// CLI transcription using whisper-cli subprocess
     /// Fallback for systems where whisper-rs FFI doesn't work (e.g., glibc 2.42+)
     Cli,
+    /// Native in-process Telegram TinyASR (`.tzf` model, Silero VAD, tinylid)
+    TinyAsr,
 }
 
 /// Audio format uploaded to a remote transcription endpoint.
@@ -327,6 +329,25 @@ pub struct WhisperConfig {
         skip_serializing_if = "Option::is_none"
     )]
     pub runtime: Option<crate::config::EngineRuntime>,
+
+    // --- TinyASR backend settings (mode = "tinyasr") ---
+    /// Path to `silero_vad.onnx`. Unset looks next to the `.tzf` model, then
+    /// in Voxtype's models directory. `TINYASR_VAD` / `VOXTYPE_TINYASR_VAD`
+    /// override it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tinyasr_vad_path: Option<String>,
+
+    /// Path to `tinylid.bin` used to choose the language for a language list
+    /// or `language = "auto"`. Unset looks next to the `.tzf` model, then in
+    /// Voxtype's models directory. `TINYASR_LID` / `VOXTYPE_TINYASR_LID`
+    /// override it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tinyasr_lid_path: Option<String>,
+
+    /// Beam width for TinyASR's full-context pass (default 4; 1 is greedy).
+    /// `TINYASR_BEAM` / `VOXTYPE_TINYASR_BEAM` override it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tinyasr_beam: Option<usize>,
 }
 
 /// Written out so the key never reaches a log line or a test failure.
@@ -375,6 +396,9 @@ impl std::fmt::Debug for WhisperConfig {
             remote_send_auto_language,
             whisper_cli_path,
             runtime,
+            tinyasr_vad_path,
+            tinyasr_lid_path,
+            tinyasr_beam,
         } = self;
         f.debug_struct("WhisperConfig")
             .field("mode", mode)
@@ -422,6 +446,9 @@ impl std::fmt::Debug for WhisperConfig {
             .field("remote_send_auto_language", remote_send_auto_language)
             .field("whisper_cli_path", whisper_cli_path)
             .field("runtime", runtime)
+            .field("tinyasr_vad_path", tinyasr_vad_path)
+            .field("tinyasr_lid_path", tinyasr_lid_path)
+            .field("tinyasr_beam", tinyasr_beam)
             .finish()
     }
 }
@@ -442,6 +469,7 @@ impl WhisperConfig {
                 WhisperMode::Local => "local",
                 WhisperMode::Remote => "remote",
                 WhisperMode::Cli => "cli",
+                WhisperMode::TinyAsr => "tinyasr",
             };
             tracing::warn!("DEPRECATED: [whisper] backend is deprecated, use 'mode' instead");
             tracing::warn!(
@@ -499,6 +527,9 @@ impl Default for WhisperConfig {
             remote_fallback: false,
             whisper_cli_path: None,
             runtime: None,
+            tinyasr_vad_path: None,
+            tinyasr_lid_path: None,
+            tinyasr_beam: None,
         }
     }
 }
@@ -646,6 +677,23 @@ impl WhisperConfig {
                 ),
             }
         }
+
+        // TinyASR backend
+        if let Some(path) = env.var("VOXTYPE_TINYASR_VAD_PATH") {
+            self.tinyasr_vad_path = Some(path);
+        }
+        if let Some(path) = env.var("VOXTYPE_TINYASR_LID_PATH") {
+            self.tinyasr_lid_path = Some(path);
+        }
+        if let Some(val) = env.var("VOXTYPE_TINYASR_BEAM") {
+            match val.trim().parse::<usize>() {
+                Ok(beam) if beam >= 1 => self.tinyasr_beam = Some(beam),
+                _ => tracing::warn!(
+                    "VOXTYPE_TINYASR_BEAM is ignored: {:?} is not a positive whole number",
+                    val
+                ),
+            }
+        }
     }
 }
 
@@ -662,8 +710,38 @@ mod tests {
         assert_eq!("local".parse::<WhisperMode>(), Ok(WhisperMode::Local));
         assert_eq!("REMOTE".parse::<WhisperMode>(), Ok(WhisperMode::Remote));
         assert_eq!("Cli".parse::<WhisperMode>(), Ok(WhisperMode::Cli));
+        assert_eq!("tinyasr".parse::<WhisperMode>(), Ok(WhisperMode::TinyAsr));
         assert!("bogus".parse::<WhisperMode>().is_err());
-        assert_eq!(WhisperMode::VARIANTS.join(", "), "local, remote, cli");
+        assert_eq!(
+            WhisperMode::VARIANTS.join(", "),
+            "local, remote, cli, tinyasr"
+        );
+    }
+
+    #[test]
+    fn test_parse_whisper_mode_tinyasr() {
+        let toml_str = r#"
+            [whisper]
+            mode = "tinyasr"
+            model = "/opt/models/en-ru-uk.tzf"
+            language = ["en", "ru"]
+            translate = false
+            tinyasr_beam = 2
+            tinyasr_vad_path = "/opt/models/silero_vad.onnx"
+            tinyasr_lid_path = "/opt/models/tinylid.bin"
+        "#;
+        let config: Config = toml::from_str(toml_str).unwrap();
+        assert_eq!(config.whisper.mode, Some(WhisperMode::TinyAsr));
+        assert_eq!(config.whisper.effective_mode(), WhisperMode::TinyAsr);
+        assert_eq!(config.whisper.tinyasr_beam, Some(2));
+        assert_eq!(
+            config.whisper.tinyasr_vad_path.as_deref(),
+            Some("/opt/models/silero_vad.onnx")
+        );
+        assert_eq!(
+            config.whisper.tinyasr_lid_path.as_deref(),
+            Some("/opt/models/tinylid.bin")
+        );
     }
 
     #[test]

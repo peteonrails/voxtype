@@ -402,6 +402,15 @@ mod tests {
             }),
             Flag("VOXTYPE_TRANSLATE", |c| c.whisper.translate),
             Value("VOXTYPE_THREADS", "5", |c| c.whisper.threads == Some(5)),
+            Value("VOXTYPE_TINYASR_VAD_PATH", "/tmp/vad.onnx", |c| {
+                c.whisper.tinyasr_vad_path.as_deref() == Some("/tmp/vad.onnx")
+            }),
+            Value("VOXTYPE_TINYASR_LID_PATH", "/tmp/tinylid.bin", |c| {
+                c.whisper.tinyasr_lid_path.as_deref() == Some("/tmp/tinylid.bin")
+            }),
+            Value("VOXTYPE_TINYASR_BEAM", "2", |c| {
+                c.whisper.tinyasr_beam == Some(2)
+            }),
             Flag("VOXTYPE_GPU_ISOLATION", |c| c.whisper.gpu_isolation),
             Value("VOXTYPE_GPU_DEVICE", "1", |c| {
                 c.whisper.gpu_device == Some(1)
