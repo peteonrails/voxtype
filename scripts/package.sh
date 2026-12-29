@@ -950,16 +950,21 @@ FPM_OPTS=(
 # x86_64 ships Vulkan-capable GGUF workers beside the vulkan binary and every
 # ONNX binary. They link the Vulkan loader even when gguf_backend = "auto"
 # falls back to the CPU, so the loader is a hard dependency there.
+#
+# The rpm names libraries by soname, not by package: package names differ
+# between Fedora, openSUSE and ALT, sonames do not. "()(64bit)" is the same on
+# x86_64 and aarch64.
 DEB_VULKAN_DEPENDS=()
 RPM_VULKAN_DEPENDS=()
 if [[ "$TARGET_ARCH" == "x86_64" ]]; then
     DEB_VULKAN_DEPENDS=(--depends libvulkan1)
-    RPM_VULKAN_DEPENDS=(--depends vulkan-loader)
+    RPM_VULKAN_DEPENDS=(--depends "libvulkan.so.1()(64bit)")
 fi
 
 # voxtype-osd-gtk4 links libgtk-4 and libgtk4-layer-shell; without them the
-# loader exits 127 and the OSD never starts (#857). Recommends on deb keeps
-# headless installs lean; fpm has no weak-dependency flag for rpm.
+# loader exits 127 and the OSD never starts (#857). Recommends keeps headless
+# installs lean, and lets the rpm install where gtk4-layer-shell is not
+# packaged (RHEL and its rebuilds). fpm has no rpm flag for it, only --rpm-tag.
 # Ubuntu 24.04 does not package libgtk4-layer-shell0 (25.04+ and Debian
 # trixie+ do), so apt skips that Recommends there.
 
@@ -1008,13 +1013,13 @@ if [[ "$BUILD_RPM" == "true" ]]; then
     rm -f "$RPM_FILE"
     fpm -s dir -t rpm \
         "${FPM_OPTS[@]}" \
-        --depends "alsa-lib" \
+        --depends "libasound.so.2()(64bit)" \
         --depends "glibc" \
         --depends "curl" \
-        --depends "pipewire-alsa" \
-        --depends "gtk4" \
-        --depends "gtk4-layer-shell" \
         "${RPM_VULKAN_DEPENDS[@]}" \
+        --rpm-tag "Recommends: pipewire-alsa" \
+        --rpm-tag "Recommends: libgtk-4.so.1()(64bit)" \
+        --rpm-tag "Recommends: libgtk4-layer-shell.so.0()(64bit)" \
         --rpm-summary "$DESCRIPTION" \
         --package "$RPM_FILE" \
         usr etc
