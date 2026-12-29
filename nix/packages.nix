@@ -26,7 +26,7 @@ let
     sqlite
   ];
 
-  # Cargo.lock contains pinned Git dependencies (openvino-rs and voxasr).
+  # Cargo.lock contains pinned Git dependencies (openvino-rs, voxasr and tinyasr).
   # Nix requires an explicit fixed-output hash for every Git dependency
   # before it can vendor the lockfile.
   commonCargoLock = {
@@ -36,6 +36,7 @@ let
       "openvino-genai-0.11.0" = "sha256-nQWeHNdLlRk+owh3B6VpArAG2dr66HeBI2RHfDhyvvU=";
       "openvino-genai-sys-0.11.0" = "sha256-nQWeHNdLlRk+owh3B6VpArAG2dr66HeBI2RHfDhyvvU=";
       "openvino-sys-0.11.0" = "sha256-nQWeHNdLlRk+owh3B6VpArAG2dr66HeBI2RHfDhyvvU=";
+      "tinyasr-0.1.0" = "sha256-7Yi6/8uGBclAi7WV6+di0VDoOT1EwbHkxD5mf/XzDkk=";
       "voxasr-0.1.0" = "sha256-JwS9pJEi6fq9zchgEQ14mfOSyQ/+pc/VRLH4Za8xXRQ=";
       "voxasr-arm-0.1.0" = "sha256-JwS9pJEi6fq9zchgEQ14mfOSyQ/+pc/VRLH4Za8xXRQ=";
       "voxasr-core-0.1.0" = "sha256-JwS9pJEi6fq9zchgEQ14mfOSyQ/+pc/VRLH4Za8xXRQ=";
