@@ -2,12 +2,15 @@
 
 All notable changes to Voxtype are documented in this file.
 
-## [2.0.0] - 2026-12-26
+## [2.0.0] - 2026-12-29
 
 ### Architecture and packaging
 
 - Ship one unified Linux binary per architecture (`voxtype-2.0.0-linux-x86_64`, `voxtype-2.0.0-linux-aarch64`) backed by `voxasr`, plus single-binary AppImage packages for Fedora Silverblue, Bazzite, and other atomic Linux desktops (`#178`).
-- Ship per-architecture `.deb` (`voxtype_2.0.0-1_amd64.deb`, `voxtype_2.0.0-1_arm64.deb`) and `.rpm` (`voxtype-2.0.0-1.x86_64.rpm`, `voxtype-2.0.0-1.aarch64.rpm`) packages installing directly to `/usr/bin/voxtype`.
+- Ship per-architecture `.deb` (`voxtype_2.0.0-1_amd64.deb`, `voxtype_2.0.0-1_arm64.deb`) and cross-distro `.rpm` (`voxtype-2.0.0-1.x86_64.rpm`, `voxtype-2.0.0-1.aarch64.rpm`) packages using ELF soname dependencies (`libasound.so.2()(64bit)`) and weak `Recommends` so the RPM installs cleanly on Fedora, openSUSE, AlmaLinux/RHEL, and ALT Linux (`#1301`).
+- Cap the unified Linux binary at `GLIBC_2.34` (Ubuntu 22.04+, Debian 12+, AlmaLinux/RHEL 9+, openSUSE, Fedora) with runtime `dlopen` Vulkan (`#1019`, `#928`).
+- Publish NixOS binary cache closures at `https://voxtype.cachix.org` (`#753`) and Homebrew Linux/macOS CLI formulas via `peteonrails/homebrew-voxtype` (`#177`).
+- Install Arch/Omarchy AUR packages to `/usr/lib/voxtype/voxtype` with an atomic `/usr/bin/voxtype` symlink in `post_upgrade` so 1.x upgrades never hit a `pacman` file conflict.
 - Drop the 1.x multi-variant binary matrix (`baseline`, `avx2`, `avx512`, `vulkan`, `onnx-avx2`, `onnx-avx512`, `onnx-cuda-12`, `onnx-cuda-13`, `onnx-migraphx`), the CPUID wrapper script, ONNX Runtime companion libraries, and the separate `voxtype-gguf-worker` helper process.
 - Auto-detect hardware acceleration at startup: runtime-dispatched CPU SIMD (AVX-512, AVX2, ARM64 NEON / `FEAT_DotProd` / `FEAT_I8MM`), `dlopen` Vulkan GPU across AMD, NVIDIA, and Intel on both `x86_64` and `aarch64`, and Hexagon NPU detection on Snapdragon X.
 - Detect and guide cleanup of leftover 1.x multi-binary/shim/systemd overrides (`voxtype doctor`, `voxtype setup migrate --cleanup-binaries`) without touching companion binaries (`voxtype-osd*`, `voxtype-audio-bridge`, `voxtype-meetings-gtk4`).
@@ -50,4 +53,6 @@ All notable changes to Voxtype are documented in this file.
 - Add `whisper.gpu_required` to refuse silent CPU fallback when requested.
 - Draw the macOS menu bar icon with SF Symbols instead of emoji.
 - Apply meeting energy gate to raw mic chunks before GTCRN and check soundcheck levels across events.
+- Pass `[inference]` settings through `ModelManager` and `RemoteFallbackTranscriber` so `device = "cpu"` is honored across daemon cached, on-demand, and fallback paths (`#1297`).
+- Use embedded PNG `icon_data` for Linux tray menu icons so hosts without a Qt platform theme render crisp icons instead of checkerboards (`#1281`).
 - Add Nix consumer overlay to build against downstream nixpkgs and list installed models across all local ASR engines.

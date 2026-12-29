@@ -1,15 +1,17 @@
 voxtype (2.0.0-1) unstable; urgency=medium
 
   * Unified single-binary 2.0 release backed by voxasr (native GGUF engines,
-    runtime CPU SIMD dispatch, and dlopen Vulkan GPU acceleration).
+    runtime CPU SIMD dispatch, dlopen Vulkan GPU acceleration, and GLIBC 2.34
+    core compatibility).
   * Remove 1.x multi-variant binaries, ONNX Runtime companion libraries, and
     the separate voxtype-gguf-worker process.
-  * Add 1.x-to-2.0 migration and cleanup (`voxtype setup migrate`),
-    Configuration Advisor (`voxtype advise`), Guided Voice Calibration
-    (`voxtype setup calibrate`), Cohere Clean Verbatim, `kwin-type` output
-    support, and unified `[vocabulary]`.
+  * Add zero-daemon --oneshot dictation and stdin piping, pure-Rust ELECTRA
+    disfluency cleanup (DCL1/DCL2), 8-speaker Nemotron-3 meeting diarization,
+    native 1.x Whisper quantizations, 1.x-to-2.0 migration and cleanup,
+    Configuration Advisor, Guided Voice Calibration, Cohere Clean Verbatim,
+    kwin-type output support, and unified [vocabulary].
 
- -- Peter Jackson <pete@peteonrails.com>  Sun, 27 Dec 2026 12:00:00 -0500
+ -- Peter Jackson <pete@peteonrails.com>  Tue, 29 Dec 2026 18:45:00 -0500
 
 voxtype (1.4.1-1) unstable; urgency=medium
 

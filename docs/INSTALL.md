@@ -39,16 +39,20 @@ Voxtype 2.0 ships one unified Linux binary per architecture backed by `voxasr`:
 
 CPU SIMD kernels (AVX-512, AVX2, ARM64 NEON / `FEAT_DotProd` / `FEAT_I8MM`) and Vulkan GPU (`libvulkan` via `dlopen`) are detected at runtime. Hexagon NPU is detected automatically on Snapdragon X laptops. No separate `avx2`, `avx512`, `vulkan`, `onnx-cuda`, or `onnx-migraphx` binary variants are needed. Below x86-64-v2, [build from source](#build-from-source) with `-C target-cpu=native`. Voxtype installs a SIGILL handler at startup that prints which case you hit instead of a raw "Illegal instruction" crash.
 
-### glibc (Linux .deb and .rpm)
+### glibc (Linux prebuilt binaries, .deb, and .rpm)
 
-| Distro | Minimum version | glibc |
-|--------|----------------|-------|
-| Ubuntu | 24.04 (Noble) | 2.39 |
-| Debian | Trixie (13) | 2.41 |
-| Fedora | 40 | 2.39 |
+The unified `voxtype` binary (including runtime CPU SIMD and `dlopen` Vulkan GPU acceleration) requires **glibc 2.34+**:
+
+| Distro | Minimum version (core `voxtype`) | glibc |
+|--------|----------------------------------|-------|
+| Ubuntu | 22.04 (Jammy) | 2.35 |
+| Debian | Bookworm (12) | 2.36 |
+| Fedora | 39 | 2.38 |
+| AlmaLinux / RHEL | 9 | 2.34 |
+| openSUSE | Leap 16.0 / Tumbleweed | 2.38+ |
 | Arch Linux | Rolling | 2.40+ |
 
-Older distros (Ubuntu 22.04, Debian Bookworm, Fedora 39) can [build from source](#build-from-source) instead.
+Optional GTK4 companion binaries (`voxtype-osd-gtk4`, `voxtype-meetings-gtk4`) require glibc 2.39+ and GTK 4.14+ (Ubuntu 24.04+, Debian 13+, Fedora 40+, openSUSE Tumbleweed). On older distros you can run core `voxtype` natively or [build from source](#build-from-source).
 
 ### Runtime dependencies
 
@@ -87,8 +91,9 @@ Pick your distro from the list below. The fastest path on each:
 
 - **Arch:** `paru -S voxtype-bin`
 - **Debian/Ubuntu:** `sudo apt install ./voxtype_2.0.0-1_amd64.deb` (or `voxtype_2.0.0-1_arm64.deb` on ARM64)
-- **Fedora:** `sudo dnf install ./voxtype-2.0.0-1.x86_64.rpm` (or `voxtype-2.0.0-1.aarch64.rpm` on ARM64)
-- **macOS:** `brew install --cask peteonrails/voxtype/voxtype`
+- **Fedora / openSUSE / AlmaLinux / RHEL:** `sudo dnf install ./voxtype-2.0.0-1.x86_64.rpm` or `sudo zypper install ./voxtype-2.0.0-1.x86_64.rpm` (or `aarch64.rpm` on ARM64)
+- **Homebrew (Linux & macOS CLI):** `brew install peteonrails/voxtype/voxtype`
+- **macOS (App):** `brew install --cask peteonrails/voxtype/voxtype`
 - **NixOS:** `nix profile install github:peteonrails/voxtype/v2.0.0`
 - **Standalone Linux binaries:** `voxtype-2.0.0-linux-x86_64` and `voxtype-2.0.0-linux-aarch64` from [GitHub Releases](https://github.com/peteonrails/voxtype/releases/tag/v2.0.0)
 - **AppImage (Linux / Silverblue / Bazzite):** `voxtype-2.0.0-x86_64.AppImage` or `voxtype-2.0.0-aarch64.AppImage` from [GitHub Releases](https://github.com/peteonrails/voxtype/releases/tag/v2.0.0); see [AppImage](#appimage)
@@ -104,7 +109,7 @@ After install, see [Post-Install Setup](#post-install-setup) for the model downl
 Three AUR packages, two prebuilt channels plus a from-source option:
 
 - **`voxtype-bin`** - prebuilt unified binary from the latest stable release. **Recommended for most users.**
-- **`voxtype-bin-rc`** - prebuilt unified binary from the latest GitHub *pre-release* (e.g., `v2.0.0-rc.2`). Use this if you want to help test upcoming features before they ship to stable. Otherwise stay on `voxtype-bin`.
+- **`voxtype-bin-rc`** - prebuilt unified binary from the latest GitHub *pre-release* (e.g., `v2.0.0-rc.5`). Use this if you want to help test upcoming features before they ship to stable. Otherwise stay on `voxtype-bin`.
 - **`voxtype`** - builds from source via cargo.
 
 ```bash
@@ -164,7 +169,7 @@ tuning, and rebuild instructions.
 
 ### Debian / Ubuntu
 
-Requires Ubuntu 24.04+ or Debian Trixie+ (glibc 2.39+). Older versions: [build from source](#build-from-source).
+Core `voxtype` runs on Ubuntu 22.04+ and Debian 12+ (glibc 2.34+). Optional GTK4 companions (`voxtype-osd-gtk4`, `voxtype-meetings-gtk4`) need Ubuntu 24.04+ or Debian 13+.
 
 ```bash
 # x86_64
@@ -184,14 +189,17 @@ sudo apt install wtype wl-clipboard libnotify-bin pipewire-alsa libvulkan1
 
 The `.deb` installs the unified `/usr/bin/voxtype` binary directly. CPU SIMD, Vulkan GPU (`libvulkan1`), and Snapdragon X Hexagon NPU are detected automatically at runtime.
 
-### Fedora / RHEL
+### Fedora / openSUSE / AlmaLinux / RHEL
 
-Requires Fedora 40+ (glibc 2.39+).
+The `.rpm` uses ELF soname dependencies and weak `Recommends`, so it installs cleanly on Fedora 39+, openSUSE Tumbleweed / Leap 16.0, AlmaLinux / RHEL 9+, and ALT Linux (glibc 2.34+ for core `voxtype`).
 
 ```bash
-# x86_64
+# x86_64 (Fedora / AlmaLinux / RHEL)
 wget https://github.com/peteonrails/voxtype/releases/download/v2.0.0/voxtype-2.0.0-1.x86_64.rpm
 sudo dnf install ./voxtype-2.0.0-1.x86_64.rpm
+
+# x86_64 (openSUSE Tumbleweed / Leap)
+sudo zypper install --allow-unsigned-rpm ./voxtype-2.0.0-1.x86_64.rpm
 
 # ARM64 / Snapdragon X
 wget https://github.com/peteonrails/voxtype/releases/download/v2.0.0/voxtype-2.0.0-1.aarch64.rpm

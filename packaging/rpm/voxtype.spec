@@ -331,15 +331,18 @@ fi
 %{vt_libdir}/voxtype-meetings-gtk4
 
 %changelog
-* Sun Dec 27 2026 Peter Jackson <pete@peteonrails.com> - 2.0.0-1
+* Tue Dec 29 2026 Peter Jackson <pete@peteonrails.com> - 2.0.0-1
 - Unified single-binary 2.0 release backed by voxasr (native GGUF engines,
-  runtime CPU SIMD dispatch, and dlopen Vulkan GPU acceleration).
+  runtime CPU SIMD dispatch, dlopen Vulkan GPU acceleration, and cross-distro
+  RPM soname/Recommends dependencies).
 - Remove 1.x multi-variant binaries, ONNX Runtime companion libraries, and
   the separate voxtype-gguf-worker process.
-- Add 1.x-to-2.0 migration and cleanup (`voxtype setup migrate`),
-  Configuration Advisor (`voxtype advise`), Guided Voice Calibration
-  (`voxtype setup calibrate`), Cohere Clean Verbatim, `kwin-type` output
-  support, and unified `[vocabulary]`.
+- Add zero-daemon --oneshot dictation and stdin piping, pure-Rust ELECTRA
+  disfluency cleanup (DCL1/DCL2), 8-speaker Nemotron-3 meeting diarization,
+  native 1.x Whisper quantizations, 1.x-to-2.0 migration and cleanup
+  (`voxtype setup migrate`), Configuration Advisor (`voxtype advise`),
+  Guided Voice Calibration (`voxtype setup calibrate`), Cohere Clean Verbatim,
+  `kwin-type` output support, and unified `[vocabulary]`.
 
 * Mon Nov 30 2026 Peter Jackson <pete@peteonrails.com> - 1.4.0-1
 - First-run setup, local and cloud dictation, and graphical settings.

@@ -77,16 +77,16 @@
 
             <article class="news-article" id="v200">
                 <div class="article-meta">
-                    <time datetime="2026-12-26">December 26, 2026</time>
+                    <time datetime="2026-12-29">December 29, 2026</time>
                     <span class="article-tag">Release</span>
                 </div>
-                <h2>v2.0.0: One Unified Binary, Native GGUF Engines, Voxtype Cloud Plans</h2>
+                <h2>v2.0.0: One Unified Binary, Zero-Daemon Mode, Native GGUF Engines</h2>
                 <div class="article-body">
-                    <p>Voxtype 2.0.0 is out. It replaces the 1.x multi-variant binary matrix with one unified binary per architecture backed by <a href="https://github.com/peteonrails/voxasr">voxasr</a>.</p>
-                    <p>Grab <code>voxtype-2.0.0-linux-x86_64</code>, <code>voxtype-2.0.0-linux-aarch64</code>, <code>voxtype_2.0.0-1_amd64.deb</code>, <code>voxtype_2.0.0-1_arm64.deb</code>, <code>voxtype-2.0.0-1.x86_64.rpm</code>, or <code>voxtype-2.0.0-1.aarch64.rpm</code> on <a href="https://github.com/peteonrails/voxtype/releases/tag/v2.0.0">GitHub Releases</a>.</p>
+                    <p>Voxtype 2.0.0 is out. It replaces the 1.x multi-variant binary matrix with one unified binary per architecture backed by <a href="https://github.com/peteonrails/voxasr">voxasr</a>, adds zero-daemon one-shot dictation, pure-Rust ELECTRA disfluency cleanup, 8-speaker Nemotron-3 meeting diarization, FUSE3 AppImages for atomic desktops, cross-distro RPM packages, a NixOS Cachix cache, and a Linux Homebrew tap.</p>
+                    <p>Grab <code>voxtype-2.0.0-linux-x86_64</code>, <code>voxtype-2.0.0-linux-aarch64</code>, <code>voxtype_2.0.0-1_amd64.deb</code>, <code>voxtype_2.0.0-1_arm64.deb</code>, <code>voxtype-2.0.0-1.x86_64.rpm</code>, <code>voxtype-2.0.0-1.aarch64.rpm</code>, or the FUSE3 AppImages on <a href="https://github.com/peteonrails/voxtype/releases/tag/v2.0.0">GitHub Releases</a>.</p>
 
                     <h3>One unified binary</h3>
-                    <p>No more picking between <code>avx2</code>, <code>avx512</code>, <code>vulkan</code>, <code>onnx-cuda</code>, or <code>onnx-migraphx</code>. No more <code>voxtype-gguf-worker</code> helper process. No ONNX Runtime, CUDA, or ROCm companion libraries.</p>
+                    <p>No more picking between <code>avx2</code>, <code>avx512</code>, <code>vulkan</code>, <code>onnx-cuda</code>, or <code>onnx-migraphx</code>. No more <code>voxtype-gguf-worker</code> helper process. No ONNX Runtime, CUDA, or ROCm companion libraries. The core binary links only glibc 2.34+, so it runs on Ubuntu 22.04+, Debian 12+, AlmaLinux 9+, openSUSE, Fedora, Arch, and Omarchy.</p>
                     <ul>
                         <li><strong>Runtime CPU SIMD dispatch</strong> picks AVX-512, AVX2, or ARM64 NEON/DotProd/I8MM automatically at startup.</li>
                         <li><strong><code>dlopen</code> Vulkan GPU acceleration</strong> loads <code>libvulkan</code> when present on AMD, NVIDIA, and Intel GPUs across both <code>x86_64</code> and <code>aarch64</code>.</li>
@@ -94,12 +94,27 @@
                         <li>Run <code>voxtype info accel</code> to see what your machine picked.</li>
                     </ul>
 
+                    <h3>Zero-daemon one-shot dictation and stdin piping</h3>
+                    <p>Run <code>voxtype --oneshot record toggle</code> (or <code>start</code>/<code>stop</code>/<code>cancel</code>/<code>status</code>) to dictate with 0 MB idle RAM. Audio capture starts immediately while <code>voxasr</code> loads the model from a read-only <code>mmap</code> CPU panel cache (~2 ms cold load), keeping turns ordered with <code>flock()</code> lockfiles. You can also pipe WAV or 16 kHz mono PCM straight into <code>voxtype transcribe --raw --plain -</code>.</p>
+
                     <h3>Full native GGUF engine lineup</h3>
                     <p>Every local speech engine now runs in-process on <code>voxasr</code> GGUF weights:</p>
                     <ul>
                         <li><strong>New in 2.0:</strong> NVIDIA Canary-1B-v2 (25 European languages with speech translation), Qwen3-ASR, Voxtral Mini, and Kyutai STT.</li>
-                        <li><strong>Native GGUF ports:</strong> Paraformer, Moonshine, Omnilingual, and Dolphin join Whisper, Parakeet TDT/Ultra/Nemotron streaming, Cohere v1/v2, SenseVoice, and GigaAM v3/v4.</li>
-                        <li><strong>Native audio pipeline:</strong> Sortformer + ECAPA diarization, GTCRN denoising, XLM-R punctuation, and Silero VAD all run natively in-process.</li>
+                        <li><strong>Native GGUF ports:</strong> Paraformer, Moonshine, Omnilingual, and Dolphin join Whisper, Parakeet TDT/Ultra/Nemotron streaming, Cohere v1/v2 (with <code>[cohere] transcript_mode = "clean" | "verbatim"</code>), SenseVoice, and GigaAM v3/v4.</li>
+                        <li><strong>1.x Whisper quantizations kept working:</strong> All standard ggml Whisper weight types (<code>Q4_0</code>, <code>Q4_1</code>, <code>Q5_0</code>, <code>Q5_1</code>, <code>Q2_K</code> through <code>Q6_K</code>, <code>Q8_0</code>, <code>BF16</code>, <code>F16</code>, <code>F32</code>) load natively without re-downloading.</li>
+                        <li><strong>Native audio and cleanup pipeline:</strong> Sortformer and 8-speaker NVIDIA Nemotron-3 diarization, ECAPA speaker embeddings, GTCRN denoising, XLM-R punctuation, Silero VAD, and pure-Rust int8 ELECTRA disfluency cleanup (<code>DCL1</code> English and 14-language <code>DCL2</code>) all run in-process.</li>
+                    </ul>
+
+                    <h3>Guided upgrades, Configuration Advisor, and Voice Calibration</h3>
+                    <p>Upgrading from 1.x? Run <code>voxtype setup migrate</code> to move any retired ONNX models to native GGUF equivalents (existing model files are never auto-deleted) and clean up leftover 1.x shims or systemd overrides. Use <code>voxtype advise</code> to inspect effective settings and apply high-impact tuning rules, <code>voxtype info recommend --language &lt;lang&gt;</code> for hardware-matched model picks, and <code>voxtype setup calibrate</code> to benchmark installed models on your own microphone.</p>
+
+                    <h3>New distribution channels</h3>
+                    <ul>
+                        <li><strong>Fedora Silverblue / Bazzite / atomic desktops:</strong> Official GPG-signed FUSE3 AppImages (<code>x86_64</code> and <code>aarch64</code>) with <code>.zsync</code> updates and automatic XDG RemoteDesktop portal setup.</li>
+                        <li><strong>Cross-distro RPM:</strong> Uses ELF sonames and weak <code>Recommends</code> so the same <code>.rpm</code> installs on Fedora, openSUSE, AlmaLinux/RHEL, and ALT Linux.</li>
+                        <li><strong>NixOS Cachix:</strong> Prebuilt closures for <code>x86_64-linux</code> and <code>aarch64-linux</code> at <code>https://voxtype.cachix.org</code>.</li>
+                        <li><strong>Homebrew (Linux and macOS):</strong> <code>brew install peteonrails/voxtype/voxtype</code> (stable) or <code>voxtype-rc</code> (previews).</li>
                     </ul>
 
                     <h3>Voxtype Cloud plans</h3>
