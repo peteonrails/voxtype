@@ -821,6 +821,15 @@ pub struct Cli {
     #[arg(long, value_name = "KEY", help_heading = "Hotkey")]
     pub hotkey: Option<String>,
 
+    /// Additional hotkey(s) bound to the same action (repeatable or comma-separated, e.g., RIGHTALT,F13)
+    #[arg(
+        long,
+        value_name = "KEY",
+        value_delimiter = ',',
+        help_heading = "Hotkey"
+    )]
+    pub additional_hotkey: Option<Vec<String>>,
+
     /// Use toggle mode (press to start/stop) instead of push-to-talk (hold to record)
     #[arg(long, help_heading = "Hotkey")]
     pub toggle: bool,

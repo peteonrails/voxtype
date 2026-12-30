@@ -75,8 +75,8 @@ impl StopSignal {
 
 /// evdev-based hotkey listener
 pub struct EvdevListener {
-    /// The key to listen for
-    target_key: Key,
+    /// Configured trigger keys (primary key first, deduplicated)
+    target_keys: Vec<Key>,
     /// Modifier keys that must be held
     modifier_keys: HashSet<Key>,
     /// Optional cancel key
@@ -110,10 +110,24 @@ impl Drop for EvdevListener {
     }
 }
 
+/// Parse all configured hotkey trigger names from `HotkeyConfig::all_keys`,
+/// failing if any name is unrecognized and deduplicating resolved `Key`s while
+/// preserving order (e.g. `INSERT` and `KEY_INSERT` collapse to one entry).
+fn parse_target_keys(config: &HotkeyConfig) -> Result<Vec<Key>, HotkeyError> {
+    let mut target_keys = Vec::new();
+    for key_name in config.all_keys() {
+        let key = parse_key_name(&key_name)?;
+        if !target_keys.contains(&key) {
+            target_keys.push(key);
+        }
+    }
+    Ok(target_keys)
+}
+
 impl EvdevListener {
-    /// Create a new evdev listener for the configured hotkey
+    /// Create a new evdev listener for the configured hotkey(s)
     pub fn new(config: &HotkeyConfig) -> Result<Self, HotkeyError> {
-        let target_key = parse_key_name(&config.key)?;
+        let target_keys = parse_target_keys(config)?;
 
         let modifier_keys = config
             .modifiers
@@ -198,7 +212,7 @@ impl EvdevListener {
         }
 
         Ok(Self {
-            target_key,
+            target_keys,
             modifier_keys,
             cancel_key,
             paste_last,
@@ -238,7 +252,7 @@ impl HotkeyListener for EvdevListener {
             previous.raise();
         }
 
-        let target_key = self.target_key;
+        let target_keys = self.target_keys.clone();
         let modifier_keys = self.modifier_keys.clone();
         let cancel_key = self.cancel_key;
         let paste_last = self.paste_last.clone();
@@ -260,7 +274,7 @@ impl HotkeyListener for EvdevListener {
         // Every key the loop reacts to, so a non-keyboard device carrying one
         // of them (a mouse with the hotkey on a side button) gets opened too.
         let mut watched_keys: HashSet<Key> = HashSet::new();
-        watched_keys.insert(target_key);
+        watched_keys.extend(target_keys.iter().copied());
         watched_keys.extend(modifier_keys.iter().copied());
         watched_keys.extend(cancel_key);
         if let Some(combo) = &paste_last {
@@ -273,25 +287,23 @@ impl HotkeyListener for EvdevListener {
         watched_keys.extend(language_modifiers.keys().copied());
         let manager = DeviceManager::new(watched_keys)?;
 
+        let state = EvdevHotkeyState::new(
+            target_keys,
+            modifier_keys,
+            cancel_key,
+            paste_last,
+            model_modifier,
+            secondary_model,
+            profile_modifiers,
+            language_modifiers,
+            min_hold,
+            tap_latch,
+            cancel_on_other_key,
+        );
+
         // Spawn the listener task
         tokio::task::spawn_blocking(move || {
-            if let Err(e) = evdev_listener_loop(
-                manager,
-                target_key,
-                modifier_keys,
-                cancel_key,
-                paste_last,
-                model_modifier,
-                secondary_model,
-                profile_modifiers,
-                language_modifiers,
-                min_hold,
-                tap_latch,
-                recording,
-                cancel_on_other_key,
-                tx,
-                stop,
-            ) {
+            if let Err(e) = evdev_listener_loop(manager, state, recording, tx, stop) {
                 tracing::error!("Hotkey listener error: {}", e);
             }
         });
@@ -655,33 +667,32 @@ impl DeviceManager {
 /// Reset hotkey tracking after an input-device change, returning the event the
 /// caller must send first.
 ///
-/// Returns `Some(Released)` when the hotkey was held as the device list
-/// changed. Dropping that release strands the daemon mid-recording: the real
-/// key-up that follows is discarded by the `0 if is_pressed` guard, so nothing
-/// stops the recording and it runs to `max_duration_secs`.
+/// Returns `Some(Released)` when a hotkey was held as the device list changed.
+/// Dropping that release strands the daemon mid-recording: the real key-up
+/// that follows is discarded by the `0 if active_key == Some(key)` guard, so
+/// nothing stops the recording and it runs to `max_duration_secs`.
 ///
 /// Not a rare race. The recommended ydotool output driver creates a virtual
 /// keyboard on every paste, raising exactly this device-change event, so one
 /// dictation can arm the bug for the next (#556).
 fn reset_for_device_change(
-    is_pressed: &mut bool,
+    active_key: &mut Option<Key>,
     active_modifiers: &mut HashSet<Key>,
     model_modifier_held: &mut bool,
     held_profile_modifiers: &mut HashSet<Key>,
     last_pressed_profile: &mut Option<String>,
 ) -> Option<HotkeyEvent> {
-    let was_pressed = *is_pressed;
+    let was_pressed = active_key.take().is_some();
 
     active_modifiers.clear();
     *model_modifier_held = false;
     held_profile_modifiers.clear();
     *last_pressed_profile = None;
-    *is_pressed = false;
 
     was_pressed.then_some(HotkeyEvent::Released)
 }
 
-/// What an event on the target key means for the recording.
+/// What an event on a configured target key means for the recording.
 #[derive(Debug, PartialEq, Eq)]
 enum TargetKeyAction {
     Press,
@@ -689,7 +700,12 @@ enum TargetKeyAction {
     Ignore,
 }
 
-/// Classify an event on the target key.
+/// Classify an event on a configured target key.
+///
+/// Tracks which specific key started the recording (`active_key`) so that when
+/// multiple hotkeys are configured, pressing or releasing another listed hotkey
+/// while already recording is ignored and only releasing `active_key` stops
+/// the recording.
 ///
 /// Modifiers gate only the press. The release must end the recording no
 /// matter which modifiers are still held: with `key = "RIGHTALT"` and
@@ -700,12 +716,17 @@ enum TargetKeyAction {
 /// When a wireless keyboard (such as Logitech Bolt/Unifying receivers) wakes
 /// from RF sleep after an idle period, the initial key-down event (`value = 1`)
 /// can be lost during the RF link handshake while the user holds the push-to-talk key.
-/// Treating `value = 2` (repeat) as a press when `!is_pressed` ensures recording
-/// starts immediately without requiring a second press.
-fn target_key_action(value: i32, is_pressed: bool, modifiers_satisfied: bool) -> TargetKeyAction {
+/// Treating `value = 2` (repeat) as a press when `active_key.is_none()` ensures
+/// recording starts immediately without requiring a second press.
+fn target_key_action(
+    key: Key,
+    value: i32,
+    active_key: Option<Key>,
+    modifiers_satisfied: bool,
+) -> TargetKeyAction {
     match value {
-        1 | 2 if !is_pressed && modifiers_satisfied => TargetKeyAction::Press,
-        0 if is_pressed => TargetKeyAction::Release,
+        1 | 2 if active_key.is_none() && modifiers_satisfied => TargetKeyAction::Press,
+        0 if active_key == Some(key) => TargetKeyAction::Release,
         _ => TargetKeyAction::Ignore,
     }
 }
@@ -816,12 +837,12 @@ const SHORTCUT_WINDOW: Duration = Duration::from_millis(500);
 /// keys voxtype itself reads with the hotkey don't.
 fn is_shortcut_key(
     key: Key,
-    target_key: Key,
+    target_keys: &[Key],
     model_modifier: Option<Key>,
     profile_modifiers: &HashMap<Key, String>,
     language_modifiers: &HashMap<Key, String>,
 ) -> bool {
-    !(key == target_key
+    !(target_keys.contains(&key)
         || (0x100..0x160).contains(&key.code())
         || model_modifier == Some(key)
         || profile_modifiers.contains_key(&key)
@@ -881,11 +902,30 @@ fn handle_target_release(
     Some(release_event_for(held_for, min_hold))
 }
 
-/// Main listener loop running in a blocking task
-#[allow(clippy::too_many_arguments)]
-fn evdev_listener_loop(
-    mut manager: DeviceManager,
-    target_key: Key,
+/// Result of handling one evdev key event in [`EvdevHotkeyState`].
+#[derive(Debug, PartialEq, Eq)]
+struct KeyEventOutcome {
+    event: Option<HotkeyEvent>,
+    /// `Some(lang)` means the loop should update `LANGUAGE_OVERRIDE` to `lang`.
+    language_update: Option<Option<String>>,
+}
+
+impl KeyEventOutcome {
+    fn none() -> Self {
+        Self {
+            event: None,
+            language_update: None,
+        }
+    }
+}
+
+/// Pure key-event state machine for the evdev listener.
+///
+/// Kept separate from `DeviceManager` and global state so multi-key PTT,
+/// toggle, modifier, cancel, double-tap latch, and shortcut-cancel flows can
+/// be exercised directly in unit tests without `/dev/input`.
+struct EvdevHotkeyState {
+    target_keys: Vec<Key>,
     modifier_keys: HashSet<Key>,
     cancel_key: Option<Key>,
     paste_last: Option<KeyCombo>,
@@ -894,57 +934,337 @@ fn evdev_listener_loop(
     profile_modifiers: HashMap<Key, String>,
     language_modifiers: HashMap<Key, String>,
     min_hold: Duration,
-    mut tap_latch: Option<TapLatch>,
-    recording: Arc<AtomicBool>,
+    tap_latch: Option<TapLatch>,
     cancel_on_other_key: bool,
+    paste_last_held: HashSet<Key>,
+    active_modifiers: HashSet<Key>,
+    model_modifier_held: bool,
+    held_profile_modifiers: HashSet<Key>,
+    last_pressed_profile: Option<String>,
+    active_key: Option<Key>,
+    pressed_at: Instant,
+    held_language: Option<String>,
+}
+
+impl EvdevHotkeyState {
+    #[allow(clippy::too_many_arguments)]
+    fn new(
+        target_keys: Vec<Key>,
+        modifier_keys: HashSet<Key>,
+        cancel_key: Option<Key>,
+        paste_last: Option<KeyCombo>,
+        model_modifier: Option<Key>,
+        secondary_model: Option<String>,
+        profile_modifiers: HashMap<Key, String>,
+        language_modifiers: HashMap<Key, String>,
+        min_hold: Duration,
+        tap_latch: Option<TapLatch>,
+        cancel_on_other_key: bool,
+    ) -> Self {
+        Self {
+            target_keys,
+            modifier_keys,
+            cancel_key,
+            paste_last,
+            model_modifier,
+            secondary_model,
+            profile_modifiers,
+            language_modifiers,
+            min_hold,
+            tap_latch,
+            cancel_on_other_key,
+            paste_last_held: HashSet::new(),
+            active_modifiers: HashSet::new(),
+            model_modifier_held: false,
+            held_profile_modifiers: HashSet::new(),
+            last_pressed_profile: None,
+            active_key: None,
+            pressed_at: Instant::now(),
+            held_language: None,
+        }
+    }
+
+    fn reset_for_device_change(&mut self) -> Option<HotkeyEvent> {
+        self.held_language = None;
+        self.paste_last_held.clear();
+        reset_for_device_change(
+            &mut self.active_key,
+            &mut self.active_modifiers,
+            &mut self.model_modifier_held,
+            &mut self.held_profile_modifiers,
+            &mut self.last_pressed_profile,
+        )
+    }
+
+    fn clear_for_stale_devices(&mut self) {
+        self.active_modifiers.clear();
+        self.model_modifier_held = false;
+        self.held_profile_modifiers.clear();
+        self.last_pressed_profile = None;
+        self.held_language = None;
+        self.paste_last_held.clear();
+        self.active_key = None;
+    }
+
+    fn poll_single_tap_expiry(&mut self, now: Instant) -> Option<HotkeyEvent> {
+        let latch = self.tap_latch.as_mut()?;
+        if latch.single_tap_expired(now) {
+            Some(single_tap_expired_event(self.min_hold))
+        } else {
+            None
+        }
+    }
+
+    fn tap_latch_time_left(&self, now: Instant) -> Option<Duration> {
+        self.tap_latch.as_ref().and_then(|l| l.time_left(now))
+    }
+
+    fn handle_key(
+        &mut self,
+        key: Key,
+        value: i32,
+        now: Instant,
+        daemon_recording: bool,
+    ) -> KeyEventOutcome {
+        let mut outcome = KeyEventOutcome::none();
+
+        // Track modifier state
+        if self.modifier_keys.contains(&key) {
+            match value {
+                1 | 2 => {
+                    self.active_modifiers.insert(key);
+                }
+                0 => {
+                    self.active_modifiers.remove(&key);
+                }
+                _ => {}
+            }
+        }
+
+        // Track model modifier state
+        if let Some(mm) = self.model_modifier {
+            if key == mm {
+                match value {
+                    1 | 2 => self.model_modifier_held = true,
+                    0 => self.model_modifier_held = false,
+                    _ => {}
+                }
+            }
+        }
+
+        // Track profile modifier state
+        if let Some(profile_name) = self.profile_modifiers.get(&key) {
+            match value {
+                1 | 2 => {
+                    self.held_profile_modifiers.insert(key);
+                    self.last_pressed_profile = Some(profile_name.clone());
+                }
+                0 => {
+                    self.held_profile_modifiers.remove(&key);
+                    if self.held_profile_modifiers.is_empty() {
+                        self.last_pressed_profile = None;
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        if let Some(lang) = self.language_modifiers.get(&key) {
+            match value {
+                1 => {
+                    self.held_language = Some(lang.clone());
+                    if self.active_key.is_some() || daemon_recording {
+                        tracing::debug!("Language {} picked during recording", lang);
+                        outcome.language_update = Some(Some(lang.clone()));
+                    }
+                }
+                0 => self.held_language = None,
+                _ => {}
+            }
+        }
+
+        if let Some(combo) = &self.paste_last {
+            if combo.modifiers.iter().flatten().any(|m| *m == key) {
+                match value {
+                    1 => {
+                        self.paste_last_held.insert(key);
+                    }
+                    0 => {
+                        self.paste_last_held.remove(&key);
+                    }
+                    _ => {}
+                }
+            }
+            if key == combo.key && value == 1 && combo.satisfied_by(&self.paste_last_held) {
+                tracing::debug!("Paste-last key pressed");
+                outcome.event = Some(HotkeyEvent::PasteLast);
+                return outcome;
+            }
+        }
+
+        // Check cancel key before shortcut-cancel so pressing the configured
+        // cancel key keeps `active_key` held until released (preventing key
+        // repeat from immediately restarting recording).
+        if let Some(cancel) = self.cancel_key {
+            if key == cancel && value == 1 {
+                // Cancel key pressed (ignore repeats and releases)
+                tracing::debug!("Cancel key pressed");
+                if let Some(latch) = self.tap_latch.as_mut() {
+                    latch.cancel();
+                }
+                outcome.event = Some(HotkeyEvent::Cancel);
+                return outcome;
+            }
+        }
+
+        if self.cancel_on_other_key
+            && self.active_key.is_some()
+            && value == 1
+            && now.saturating_duration_since(self.pressed_at) < SHORTCUT_WINDOW
+            && is_shortcut_key(
+                key,
+                &self.target_keys,
+                self.model_modifier,
+                &self.profile_modifiers,
+                &self.language_modifiers,
+            )
+        {
+            tracing::debug!(
+                "{:?} pressed with the hotkey; cancelling the recording",
+                key
+            );
+            self.active_key = None;
+            if let Some(latch) = self.tap_latch.as_mut() {
+                latch.cancel();
+            }
+            outcome.event = Some(HotkeyEvent::Cancel);
+            return outcome;
+        }
+
+        // Check configured target keys
+        if self.target_keys.contains(&key) {
+            let modifiers_satisfied = self
+                .modifier_keys
+                .iter()
+                .all(|m| self.active_modifiers.contains(m));
+
+            match target_key_action(key, value, self.active_key, modifiers_satisfied) {
+                TargetKeyAction::Press => {
+                    self.active_key = Some(key);
+                    self.pressed_at = now;
+
+                    match self
+                        .tap_latch
+                        .as_mut()
+                        .map(|l| l.press(now, daemon_recording))
+                    {
+                        Some(TapAction::Swallow) => {
+                            tracing::debug!("Double tap, recording latched");
+                            return outcome;
+                        }
+                        Some(TapAction::Stop) => {
+                            tracing::debug!("Hotkey pressed while latched, stopping");
+                            outcome.event = Some(HotkeyEvent::Released);
+                            return outcome;
+                        }
+                        Some(TapAction::Pass) | None => {}
+                    }
+
+                    outcome.language_update = Some(self.held_language.clone());
+
+                    // Determine model override based on model_modifier state
+                    let model_override = if self.model_modifier_held {
+                        self.secondary_model.clone()
+                    } else {
+                        None
+                    };
+
+                    // Determine profile override from held profile modifier keys
+                    // If multiple are held, the most recently pressed wins
+                    let profile_override = self.last_pressed_profile.clone();
+
+                    if model_override.is_some() || profile_override.is_some() {
+                        tracing::debug!(
+                            "Hotkey {:?} pressed with model_override: {:?}, profile_override: {:?}",
+                            key,
+                            model_override,
+                            profile_override
+                        );
+                    } else {
+                        tracing::debug!("Hotkey {:?} pressed", key);
+                    }
+
+                    outcome.event = Some(HotkeyEvent::Pressed {
+                        model_override,
+                        profile_override,
+                    });
+                }
+                TargetKeyAction::Release => {
+                    self.active_key = None;
+                    let held_for = now.saturating_duration_since(self.pressed_at);
+                    let Some(event) = handle_target_release(
+                        self.tap_latch.as_mut(),
+                        now,
+                        held_for,
+                        self.min_hold,
+                    ) else {
+                        return outcome;
+                    };
+                    tracing::debug!(
+                        "Hotkey {:?} released after {:?}: {:?}",
+                        key,
+                        held_for,
+                        event
+                    );
+                    outcome.event = Some(event);
+                }
+                TargetKeyAction::Ignore => {}
+            }
+        }
+
+        outcome
+    }
+}
+
+/// Main listener loop running in a blocking task
+fn evdev_listener_loop(
+    mut manager: DeviceManager,
+    mut state: EvdevHotkeyState,
+    recording: Arc<AtomicBool>,
     tx: mpsc::Sender<HotkeyEvent>,
     stop: Arc<StopSignal>,
 ) -> Result<(), HotkeyError> {
-    // Modifiers of the paste-last combination that are down right now.
-    let mut paste_last_held: HashSet<Key> = HashSet::new();
-
-    // Track currently held modifier keys
-    let mut active_modifiers: HashSet<Key> = HashSet::new();
-
-    // Track if model modifier is currently held
-    let mut model_modifier_held = false;
-
-    // Track which profile modifier keys are currently held and the most recently pressed profile
-    let mut held_profile_modifiers: HashSet<Key> = HashSet::new();
-    let mut last_pressed_profile: Option<String> = None;
-
-    // Track if we're currently "pressed" (to handle repeat events)
-    let mut is_pressed = false;
-    let mut pressed_at = Instant::now();
-
-    // Language picked by a held language modifier; applied when the hotkey
-    // goes down, or straight away if it goes down during a recording.
-    let mut held_language: Option<String> = None;
     let set_language = |lang: Option<String>| {
         if let Ok(mut guard) = crate::transcribe::whisper::LANGUAGE_OVERRIDE.lock() {
             *guard = lang;
         }
     };
 
-    if let Some(cancel) = cancel_key {
+    let keys_desc = if state.target_keys.len() == 1 {
+        format!("{:?}", state.target_keys[0])
+    } else {
+        format!("{:?}", state.target_keys)
+    };
+
+    if let Some(cancel) = state.cancel_key {
         tracing::info!(
-            "Listening for {:?} (with modifiers: {:?}) and cancel key {:?} on {} device(s)",
-            target_key,
-            modifier_keys,
+            "Listening for {} (with modifiers: {:?}) and cancel key {:?} on {} device(s)",
+            keys_desc,
+            state.modifier_keys,
             cancel,
             manager.devices.len()
         );
     } else {
         tracing::info!(
-            "Listening for {:?} (with modifiers: {:?}) on {} device(s)",
-            target_key,
-            modifier_keys,
+            "Listening for {} (with modifiers: {:?}) on {} device(s)",
+            keys_desc,
+            state.modifier_keys,
             manager.devices.len()
         );
     }
 
-    if let Some(mm) = model_modifier {
-        if let Some(ref model) = secondary_model {
+    if let Some(mm) = state.model_modifier {
+        if let Some(ref model) = state.secondary_model {
             tracing::info!(
                 "Model modifier {:?} configured for secondary model '{}'",
                 mm,
@@ -962,14 +1282,7 @@ fn evdev_listener_loop(
 
         // Check inotify for device changes
         if manager.check_for_device_changes() {
-            held_language = None;
-            if let Some(event) = reset_for_device_change(
-                &mut is_pressed,
-                &mut active_modifiers,
-                &mut model_modifier_held,
-                &mut held_profile_modifiers,
-                &mut last_pressed_profile,
-            ) {
+            if let Some(event) = state.reset_for_device_change() {
                 tracing::warn!(
                     "Input devices changed while the hotkey was held; releasing \
                      so the recording does not run to the duration cap"
@@ -985,12 +1298,7 @@ fn evdev_listener_loop(
         if manager.last_validation.elapsed() > VALIDATION_INTERVAL {
             if manager.validate_devices() {
                 // Devices were removed, clear state
-                active_modifiers.clear();
-                model_modifier_held = false;
-                held_profile_modifiers.clear();
-                last_pressed_profile = None;
-                held_language = None;
-                is_pressed = false;
+                state.clear_for_stale_devices();
                 tracing::debug!("Stale devices removed during validation");
             }
             manager.last_validation = Instant::now();
@@ -1006,209 +1314,27 @@ fn evdev_listener_loop(
             continue;
         }
 
-        if let Some(latch) = tap_latch.as_mut() {
-            if latch.single_tap_expired(Instant::now()) {
-                let event = single_tap_expired_event(min_hold);
-                tracing::debug!("Single tap expired, discarding the recording ({:?})", event);
-                if tx.blocking_send(event).is_err() {
-                    return Ok(()); // Channel closed
-                }
+        if let Some(event) = state.poll_single_tap_expiry(Instant::now()) {
+            tracing::debug!("Single tap expired, discarding the recording ({:?})", event);
+            if tx.blocking_send(event).is_err() {
+                return Ok(()); // Channel closed
             }
         }
 
         // Poll all devices for events
         for (key, value) in manager.poll_events() {
-            // Track modifier state
-            if modifier_keys.contains(&key) {
-                match value {
-                    1 | 2 => {
-                        active_modifiers.insert(key);
-                    }
-                    0 => {
-                        active_modifiers.remove(&key);
-                    }
-                    _ => {}
-                }
+            let outcome = state.handle_key(
+                key,
+                value,
+                Instant::now(),
+                recording.load(Ordering::Relaxed),
+            );
+            if let Some(lang) = outcome.language_update {
+                set_language(lang);
             }
-
-            // Track model modifier state
-            if let Some(mm) = model_modifier {
-                if key == mm {
-                    match value {
-                        1 | 2 => model_modifier_held = true,
-                        0 => model_modifier_held = false,
-                        _ => {}
-                    }
-                }
-            }
-
-            // Track profile modifier state
-            if let Some(profile_name) = profile_modifiers.get(&key) {
-                match value {
-                    1 | 2 => {
-                        held_profile_modifiers.insert(key);
-                        last_pressed_profile = Some(profile_name.clone());
-                    }
-                    0 => {
-                        held_profile_modifiers.remove(&key);
-                        if held_profile_modifiers.is_empty() {
-                            last_pressed_profile = None;
-                        }
-                    }
-                    _ => {}
-                }
-            }
-
-            if let Some(lang) = language_modifiers.get(&key) {
-                match value {
-                    1 => {
-                        held_language = Some(lang.clone());
-                        if is_pressed || recording.load(Ordering::Relaxed) {
-                            tracing::debug!("Language {} picked during recording", lang);
-                            set_language(Some(lang.clone()));
-                        }
-                    }
-                    0 => held_language = None,
-                    _ => {}
-                }
-            }
-
-            if let Some(combo) = &paste_last {
-                if combo.modifiers.iter().flatten().any(|m| *m == key) {
-                    match value {
-                        1 => {
-                            paste_last_held.insert(key);
-                        }
-                        0 => {
-                            paste_last_held.remove(&key);
-                        }
-                        _ => {}
-                    }
-                }
-                if key == combo.key && value == 1 && combo.satisfied_by(&paste_last_held) {
-                    tracing::debug!("Paste-last key pressed");
-                    if tx.blocking_send(HotkeyEvent::PasteLast).is_err() {
-                        return Ok(()); // Channel closed
-                    }
-                    continue;
-                }
-            }
-
-            if cancel_on_other_key
-                && is_pressed
-                && value == 1
-                && pressed_at.elapsed() < SHORTCUT_WINDOW
-                && is_shortcut_key(
-                    key,
-                    target_key,
-                    model_modifier,
-                    &profile_modifiers,
-                    &language_modifiers,
-                )
-            {
-                tracing::debug!(
-                    "{:?} pressed with the hotkey; cancelling the recording",
-                    key
-                );
-                is_pressed = false;
-                if tx.blocking_send(HotkeyEvent::Cancel).is_err() {
+            if let Some(event) = outcome.event {
+                if tx.blocking_send(event).is_err() {
                     return Ok(()); // Channel closed
-                }
-                continue;
-            }
-
-            // Check cancel key first (if configured)
-            if let Some(cancel) = cancel_key {
-                if key == cancel && value == 1 {
-                    // Cancel key pressed (ignore repeats and releases)
-                    tracing::debug!("Cancel key pressed");
-                    if let Some(latch) = tap_latch.as_mut() {
-                        latch.cancel();
-                    }
-                    if tx.blocking_send(HotkeyEvent::Cancel).is_err() {
-                        return Ok(()); // Channel closed
-                    }
-                    continue;
-                }
-            }
-
-            // Check target key
-            if key == target_key {
-                let modifiers_satisfied =
-                    modifier_keys.iter().all(|m| active_modifiers.contains(m));
-
-                match target_key_action(value, is_pressed, modifiers_satisfied) {
-                    TargetKeyAction::Press => {
-                        is_pressed = true;
-                        pressed_at = Instant::now();
-
-                        let daemon_recording = recording.load(Ordering::Relaxed);
-                        match tap_latch
-                            .as_mut()
-                            .map(|l| l.press(Instant::now(), daemon_recording))
-                        {
-                            Some(TapAction::Swallow) => {
-                                tracing::debug!("Double tap, recording latched");
-                                continue;
-                            }
-                            Some(TapAction::Stop) => {
-                                tracing::debug!("Hotkey pressed while latched, stopping");
-                                if tx.blocking_send(HotkeyEvent::Released).is_err() {
-                                    return Ok(()); // Channel closed
-                                }
-                                continue;
-                            }
-                            Some(TapAction::Pass) | None => {}
-                        }
-
-                        set_language(held_language.clone());
-
-                        // Determine model override based on model_modifier state
-                        let model_override = if model_modifier_held {
-                            secondary_model.clone()
-                        } else {
-                            None
-                        };
-
-                        // Determine profile override from held profile modifier keys
-                        // If multiple are held, the most recently pressed wins
-                        let profile_override = last_pressed_profile.clone();
-
-                        if model_override.is_some() || profile_override.is_some() {
-                            tracing::debug!(
-                                "Hotkey pressed with model_override: {:?}, profile_override: {:?}",
-                                model_override,
-                                profile_override
-                            );
-                        } else {
-                            tracing::debug!("Hotkey pressed");
-                        }
-
-                        if tx
-                            .blocking_send(HotkeyEvent::Pressed {
-                                model_override,
-                                profile_override,
-                            })
-                            .is_err()
-                        {
-                            return Ok(()); // Channel closed
-                        }
-                    }
-                    TargetKeyAction::Release => {
-                        is_pressed = false;
-                        let now = Instant::now();
-                        let held_for = now.saturating_duration_since(pressed_at);
-                        let Some(event) =
-                            handle_target_release(tap_latch.as_mut(), now, held_for, min_hold)
-                        else {
-                            continue;
-                        };
-                        tracing::debug!("Hotkey released after {:?}: {:?}", held_for, event);
-                        if tx.blocking_send(event).is_err() {
-                            return Ok(()); // Channel closed
-                        }
-                    }
-                    TargetKeyAction::Ignore => {}
                 }
             }
         }
@@ -1217,7 +1343,7 @@ fn evdev_listener_loop(
         // until the next periodic validation is due (or a single tap's
         // double-tap window closes).
         let mut timeout = VALIDATION_INTERVAL.saturating_sub(manager.last_validation.elapsed());
-        if let Some(left) = tap_latch.as_ref().and_then(|l| l.time_left(Instant::now())) {
+        if let Some(left) = state.tap_latch_time_left(Instant::now()) {
             // Rounded up: poll() takes whole milliseconds.
             timeout = timeout.min(left + Duration::from_micros(999));
         }
@@ -1329,7 +1455,7 @@ fn letter_or_digit(name: &str) -> Option<Key> {
     }
 }
 
-fn parse_key_name(name: &str) -> Result<Key, HotkeyError> {
+pub(crate) fn parse_key_name(name: &str) -> Result<Key, HotkeyError> {
     let trimmed = name.trim();
 
     // Try parsing as a prefixed numeric keycode (e.g. "wev_234", "evtest_226")
@@ -1803,18 +1929,12 @@ mod tests {
     fn test_is_shortcut_key() {
         let profiles = HashMap::from([(Key::KEY_RIGHTALT, "formal".to_string())]);
         let languages = HashMap::from([(Key::KEY_F14, "pt".to_string())]);
-        let shortcut = |k| {
-            is_shortcut_key(
-                k,
-                Key::KEY_RIGHTCTRL,
-                Some(Key::KEY_F13),
-                &profiles,
-                &languages,
-            )
-        };
+        let targets = [Key::KEY_RIGHTCTRL, Key::KEY_INSERT];
+        let shortcut = |k| is_shortcut_key(k, &targets, Some(Key::KEY_F13), &profiles, &languages);
         assert!(shortcut(Key::KEY_C));
         assert!(shortcut(Key::KEY_ENTER));
         assert!(!shortcut(Key::KEY_RIGHTCTRL));
+        assert!(!shortcut(Key::KEY_INSERT));
         assert!(!shortcut(Key::KEY_LEFTSHIFT));
         assert!(!shortcut(Key::KEY_RIGHTALT));
         assert!(!shortcut(Key::KEY_F13));
@@ -1824,19 +1944,19 @@ mod tests {
     }
 
     /// #556: a device change while the hotkey is held must synthesize a
-    /// release. Without it the real key-up is dropped by the `0 if is_pressed`
+    /// release. Without it the real key-up is dropped by the `0 if active_key == Some(key)`
     /// guard and the recording runs to max_duration_secs — the reporter
     /// measured 61% of recordings dropped and 9% hitting the cap.
     #[test]
     fn device_change_while_held_emits_release() {
-        let mut is_pressed = true;
+        let mut active_key = Some(Key::KEY_SCROLLLOCK);
         let mut mods: HashSet<Key> = HashSet::from([Key::KEY_LEFTALT]);
         let mut model_held = true;
         let mut profile_mods: HashSet<Key> = HashSet::from([Key::KEY_LEFTSHIFT]);
         let mut last_profile = Some("slack".to_string());
 
         let event = reset_for_device_change(
-            &mut is_pressed,
+            &mut active_key,
             &mut mods,
             &mut model_held,
             &mut profile_mods,
@@ -1848,7 +1968,7 @@ mod tests {
             "a held hotkey must be released when devices change"
         );
         // State is cleared either way.
-        assert!(!is_pressed);
+        assert!(active_key.is_none());
         assert!(mods.is_empty());
         assert!(!model_held);
         assert!(profile_mods.is_empty());
@@ -1860,35 +1980,56 @@ mod tests {
     /// max_duration_secs.
     #[test]
     fn release_ends_recording_after_modifier_released_first() {
-        assert_eq!(target_key_action(0, true, false), TargetKeyAction::Release);
-        assert_eq!(target_key_action(0, true, true), TargetKeyAction::Release);
+        assert_eq!(
+            target_key_action(Key::KEY_RIGHTALT, 0, Some(Key::KEY_RIGHTALT), false),
+            TargetKeyAction::Release
+        );
+        assert_eq!(
+            target_key_action(Key::KEY_RIGHTALT, 0, Some(Key::KEY_RIGHTALT), true),
+            TargetKeyAction::Release
+        );
     }
 
     #[test]
     fn press_requires_modifiers() {
-        assert_eq!(target_key_action(1, false, true), TargetKeyAction::Press);
-        assert_eq!(target_key_action(1, false, false), TargetKeyAction::Ignore);
+        assert_eq!(
+            target_key_action(Key::KEY_SCROLLLOCK, 1, None, true),
+            TargetKeyAction::Press
+        );
+        assert_eq!(
+            target_key_action(Key::KEY_SCROLLLOCK, 1, None, false),
+            TargetKeyAction::Ignore
+        );
     }
 
     #[test]
     fn repeats_and_stray_releases_are_ignored() {
-        assert_eq!(target_key_action(2, true, true), TargetKeyAction::Ignore);
-        assert_eq!(target_key_action(1, true, true), TargetKeyAction::Ignore);
-        assert_eq!(target_key_action(0, false, false), TargetKeyAction::Ignore);
+        assert_eq!(
+            target_key_action(Key::KEY_SCROLLLOCK, 2, Some(Key::KEY_SCROLLLOCK), true),
+            TargetKeyAction::Ignore
+        );
+        assert_eq!(
+            target_key_action(Key::KEY_SCROLLLOCK, 1, Some(Key::KEY_SCROLLLOCK), true),
+            TargetKeyAction::Ignore
+        );
+        assert_eq!(
+            target_key_action(Key::KEY_SCROLLLOCK, 0, None, false),
+            TargetKeyAction::Ignore
+        );
     }
 
     /// The common case: devices change while nothing is held. Emitting a
     /// spurious release here would stop a recording the user never started.
     #[test]
     fn device_change_while_idle_emits_nothing() {
-        let mut is_pressed = false;
+        let mut active_key = None;
         let mut mods: HashSet<Key> = HashSet::new();
         let mut model_held = false;
         let mut profile_mods: HashSet<Key> = HashSet::new();
         let mut last_profile: Option<String> = None;
 
         let event = reset_for_device_change(
-            &mut is_pressed,
+            &mut active_key,
             &mut mods,
             &mut model_held,
             &mut profile_mods,
@@ -1899,7 +2040,7 @@ mod tests {
             event.is_none(),
             "idle device change must not emit a release"
         );
-        assert!(!is_pressed);
+        assert!(active_key.is_none());
     }
 
     /// When waking from wireless RF sleep, the initial press (value=1) is lost in
@@ -1907,8 +2048,305 @@ mod tests {
     /// It must trigger the press.
     #[test]
     fn repeat_on_idle_triggers_press_for_wireless_wake() {
-        assert_eq!(target_key_action(2, false, true), TargetKeyAction::Press);
-        assert_eq!(target_key_action(2, false, false), TargetKeyAction::Ignore);
+        assert_eq!(
+            target_key_action(Key::KEY_SCROLLLOCK, 2, None, true),
+            TargetKeyAction::Press
+        );
+        assert_eq!(
+            target_key_action(Key::KEY_SCROLLLOCK, 2, None, false),
+            TargetKeyAction::Ignore
+        );
+    }
+
+    // --- Multi-hotkey state machine tests (#1093) ---------------------------
+
+    fn multi_key_state() -> EvdevHotkeyState {
+        EvdevHotkeyState::new(
+            vec![Key::KEY_INSERT, Key::KEY_RIGHTALT],
+            HashSet::new(),
+            None,
+            None,
+            None,
+            None,
+            HashMap::new(),
+            HashMap::new(),
+            Duration::ZERO,
+            None,
+            false,
+        )
+    }
+
+    #[test]
+    fn parse_target_keys_deduplicates_aliases_and_rejects_bad_additional_key() {
+        let cfg = HotkeyConfig {
+            key: "INSERT".to_string(),
+            additional_keys: vec!["KEY_INSERT".to_string(), "RIGHTALT".to_string()],
+            ..Default::default()
+        };
+        assert_eq!(
+            parse_target_keys(&cfg).unwrap(),
+            vec![Key::KEY_INSERT, Key::KEY_RIGHTALT]
+        );
+
+        let bad = HotkeyConfig {
+            key: "INSERT".to_string(),
+            additional_keys: vec!["NOT_A_REAL_KEY".to_string()],
+            ..Default::default()
+        };
+        assert!(parse_target_keys(&bad).is_err());
+    }
+
+    #[test]
+    fn multi_key_ptt_stops_only_when_active_key_is_released() {
+        let mut state = multi_key_state();
+        let t0 = Instant::now();
+        let ms = |n| t0 + Duration::from_millis(n);
+
+        // Key A starts recording
+        let out = state.handle_key(Key::KEY_INSERT, 1, t0, false);
+        assert_eq!(
+            out.event,
+            Some(HotkeyEvent::Pressed {
+                model_override: None,
+                profile_override: None,
+            })
+        );
+        assert_eq!(state.active_key, Some(Key::KEY_INSERT));
+
+        // Key B pressed while key A is held is ignored
+        assert_eq!(
+            state.handle_key(Key::KEY_RIGHTALT, 1, ms(100), true).event,
+            None
+        );
+        assert_eq!(
+            state.handle_key(Key::KEY_RIGHTALT, 2, ms(150), true).event,
+            None
+        );
+        assert_eq!(state.active_key, Some(Key::KEY_INSERT));
+
+        // Key B released while key A is still held does NOT stop recording
+        assert_eq!(
+            state.handle_key(Key::KEY_RIGHTALT, 0, ms(200), true).event,
+            None
+        );
+        assert_eq!(state.active_key, Some(Key::KEY_INSERT));
+
+        // Key A released stops recording
+        assert_eq!(
+            state.handle_key(Key::KEY_INSERT, 0, ms(400), true).event,
+            Some(HotkeyEvent::Released)
+        );
+        assert_eq!(state.active_key, None);
+    }
+
+    #[test]
+    fn multi_key_ptt_secondary_key_starts_and_stops_independently() {
+        let mut state = multi_key_state();
+        let t0 = Instant::now();
+        let ms = |n| t0 + Duration::from_millis(n);
+
+        // Secondary key (RIGHTALT) starts recording
+        assert_eq!(
+            state.handle_key(Key::KEY_RIGHTALT, 1, t0, false).event,
+            Some(HotkeyEvent::Pressed {
+                model_override: None,
+                profile_override: None,
+            })
+        );
+
+        // Primary key pressed and released while secondary is active: ignored
+        assert_eq!(
+            state.handle_key(Key::KEY_INSERT, 1, ms(100), true).event,
+            None
+        );
+        assert_eq!(
+            state.handle_key(Key::KEY_INSERT, 0, ms(200), true).event,
+            None
+        );
+
+        // Releasing secondary key stops recording
+        assert_eq!(
+            state.handle_key(Key::KEY_RIGHTALT, 0, ms(300), true).event,
+            Some(HotkeyEvent::Released)
+        );
+    }
+
+    #[test]
+    fn multi_key_toggle_mode_allows_switching_keys_between_start_and_stop() {
+        let mut state = multi_key_state();
+        let t0 = Instant::now();
+        let ms = |n| t0 + Duration::from_millis(n);
+
+        // Tap key A (daemon starts recording on Pressed, ignores Released in toggle mode)
+        assert!(matches!(
+            state.handle_key(Key::KEY_INSERT, 1, t0, false).event,
+            Some(HotkeyEvent::Pressed { .. })
+        ));
+        assert_eq!(
+            state.handle_key(Key::KEY_INSERT, 0, ms(50), true).event,
+            Some(HotkeyEvent::Released)
+        );
+
+        // Tap key B to stop recording
+        assert!(matches!(
+            state.handle_key(Key::KEY_RIGHTALT, 1, ms(500), true).event,
+            Some(HotkeyEvent::Pressed { .. })
+        ));
+        assert_eq!(
+            state.handle_key(Key::KEY_RIGHTALT, 0, ms(550), false).event,
+            Some(HotkeyEvent::Released)
+        );
+    }
+
+    #[test]
+    fn multi_key_modifiers_cancel_and_overrides_apply_to_secondary_key() {
+        let mut state = EvdevHotkeyState::new(
+            vec![Key::KEY_INSERT, Key::KEY_RIGHTALT],
+            HashSet::from([Key::KEY_LEFTCTRL]),
+            Some(Key::KEY_ESC),
+            None,
+            Some(Key::KEY_LEFTSHIFT),
+            Some("large-v3-turbo".to_string()),
+            HashMap::from([(Key::KEY_LEFTALT, "formal".to_string())]),
+            HashMap::from([(Key::KEY_RIGHTSHIFT, "pt".to_string())]),
+            Duration::ZERO,
+            None,
+            true,
+        );
+        let t0 = Instant::now();
+        let ms = |n| t0 + Duration::from_millis(n);
+
+        // Secondary key without required modifier is ignored
+        assert_eq!(
+            state.handle_key(Key::KEY_RIGHTALT, 1, t0, false).event,
+            None
+        );
+
+        // Hold required modifier + model + profile + language modifiers, then press secondary key
+        state.handle_key(Key::KEY_LEFTCTRL, 1, ms(10), false);
+        state.handle_key(Key::KEY_LEFTSHIFT, 1, ms(20), false);
+        state.handle_key(Key::KEY_LEFTALT, 1, ms(30), false);
+        state.handle_key(Key::KEY_RIGHTSHIFT, 1, ms(40), false);
+        let pressed = state.handle_key(Key::KEY_RIGHTALT, 1, ms(50), false);
+        assert_eq!(
+            pressed.event,
+            Some(HotkeyEvent::Pressed {
+                model_override: Some("large-v3-turbo".to_string()),
+                profile_override: Some("formal".to_string()),
+            })
+        );
+        assert_eq!(pressed.language_update, Some(Some("pt".to_string())));
+
+        // Pressing primary hotkey within cancel_on_other_key window does NOT cancel
+        assert_eq!(
+            state.handle_key(Key::KEY_INSERT, 1, ms(100), true).event,
+            None
+        );
+        assert_eq!(state.active_key, Some(Key::KEY_RIGHTALT));
+
+        // Pressing cancel_key cancels recording and keeps active_key so repeat doesn't restart
+        assert_eq!(
+            state.handle_key(Key::KEY_ESC, 1, ms(120), true).event,
+            Some(HotkeyEvent::Cancel)
+        );
+        assert_eq!(
+            state.handle_key(Key::KEY_RIGHTALT, 2, ms(150), false).event,
+            None
+        );
+
+        // Releasing required modifier before active key still releases active key
+        state.handle_key(Key::KEY_LEFTCTRL, 0, ms(200), false);
+        assert_eq!(
+            state.handle_key(Key::KEY_RIGHTALT, 0, ms(220), false).event,
+            Some(HotkeyEvent::Released)
+        );
+        assert_eq!(state.active_key, None);
+
+        // cancel_on_other_key cancels recording started by secondary key on non-hotkey key
+        state.handle_key(Key::KEY_LEFTCTRL, 1, ms(400), false);
+        assert!(matches!(
+            state.handle_key(Key::KEY_RIGHTALT, 1, ms(410), false).event,
+            Some(HotkeyEvent::Pressed { .. })
+        ));
+        assert_eq!(
+            state.handle_key(Key::KEY_C, 1, ms(460), true).event,
+            Some(HotkeyEvent::Cancel)
+        );
+        assert_eq!(state.active_key, None);
+    }
+
+    #[test]
+    fn multi_key_double_tap_latch_and_min_hold_apply_across_keys() {
+        let mut state = EvdevHotkeyState::new(
+            vec![Key::KEY_INSERT, Key::KEY_RIGHTALT],
+            HashSet::new(),
+            None,
+            None,
+            None,
+            None,
+            HashMap::new(),
+            HashMap::new(),
+            Duration::from_millis(500),
+            Some(TapLatch::new(
+                Duration::from_millis(250),
+                Duration::from_millis(300),
+            )),
+            false,
+        );
+        let t0 = Instant::now();
+        let ms = |n| t0 + Duration::from_millis(n);
+
+        // Double-tap primary key to latch
+        assert!(matches!(
+            state.handle_key(Key::KEY_INSERT, 1, t0, false).event,
+            Some(HotkeyEvent::Pressed { .. })
+        ));
+        assert_eq!(
+            state.handle_key(Key::KEY_INSERT, 0, ms(80), true).event,
+            None
+        );
+        assert_eq!(
+            state.handle_key(Key::KEY_INSERT, 1, ms(160), true).event,
+            None
+        );
+        assert_eq!(
+            state.handle_key(Key::KEY_INSERT, 0, ms(220), true).event,
+            None
+        );
+
+        // Stop the latched recording with the secondary key
+        assert_eq!(
+            state.handle_key(Key::KEY_RIGHTALT, 1, ms(2000), true).event,
+            Some(HotkeyEvent::Released)
+        );
+        assert_eq!(
+            state
+                .handle_key(Key::KEY_RIGHTALT, 0, ms(2060), false)
+                .event,
+            None
+        );
+
+        // Hold secondary key for 350ms (> max_tap 250ms, < min_hold 500ms) -> TooShort
+        assert!(matches!(
+            state
+                .handle_key(Key::KEY_RIGHTALT, 1, ms(3000), false)
+                .event,
+            Some(HotkeyEvent::Pressed { .. })
+        ));
+        assert_eq!(
+            state.handle_key(Key::KEY_RIGHTALT, 0, ms(3350), true).event,
+            Some(HotkeyEvent::TooShort)
+        );
+
+        // Device change while secondary key is held emits Released
+        assert!(matches!(
+            state
+                .handle_key(Key::KEY_RIGHTALT, 1, ms(4000), false)
+                .event,
+            Some(HotkeyEvent::Pressed { .. })
+        ));
+        assert_eq!(state.reset_for_device_change(), Some(HotkeyEvent::Released));
+        assert_eq!(state.active_key, None);
     }
 
     #[test]

@@ -90,6 +90,7 @@ pub mod history;
 pub mod hotkey;
 #[cfg(target_os = "macos")]
 pub mod hotkey_macos;
+pub(crate) mod hotkey_matcher;
 pub mod http;
 pub mod language_selection;
 pub mod llm;

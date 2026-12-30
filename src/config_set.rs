@@ -761,6 +761,17 @@ pub fn set_key(path: PathBuf, key: &str, raw: &str) -> Result<SetOutcome, Config
     let mut editor = ConfigEditor::load_from_path(path)?;
     let lard_before = lard_problem(&editor);
     schema::apply(&mut editor, &found, &value);
+    if key == "hotkey.additional_keys" {
+        // Normalize array shorthand `key = ["INSERT", "RIGHTALT"]` to its
+        // primary string key so the written `additional_keys` isn't polluted
+        // by the stale array tail on reload.
+        if let Some(primary) = editor
+            .get_string_list("hotkey", "key")
+            .and_then(|mut list| list.drain(..).next())
+        {
+            editor.set_string("hotkey", "key", &primary);
+        }
+    }
     if key == "gguf.model" {
         if let Some(metadata) =
             crate::setup::model::find_pending_gguf_model(raw).filter(|entry| entry.runnable)
@@ -827,7 +838,15 @@ pub fn unset_key(path: PathBuf, key: &str) -> Result<SetOutcome, ConfigSetError>
 
     let mut editor = ConfigEditor::load_from_path(path)?;
     let lard_before = lard_problem(&editor);
-    let changed = editor.remove_key(table, field);
+    let mut changed = editor.remove_key(table, field);
+    if key == "hotkey.additional_keys" {
+        if let Some(list) = editor.get_string_list("hotkey", "key") {
+            if list.len() > 1 {
+                editor.set_string("hotkey", "key", &list[0]);
+                changed = true;
+            }
+        }
+    }
     if changed {
         editor.save()?;
     }
@@ -2602,5 +2621,33 @@ type_delay_ms = 5
             after.contains("# keep this replacements comment"),
             "comment lost: {after}"
         );
+    }
+
+    #[test]
+    fn hotkey_additional_keys_set_and_unset_normalize_key_array_shorthand() {
+        let (_dir, path) = temp_config("[hotkey]\nkey = [\"INSERT\", \"RIGHTALT\"]\n");
+        let initial = reload(&path);
+        assert_eq!(initial.hotkey.key, "INSERT");
+        assert_eq!(initial.hotkey.additional_keys, vec!["RIGHTALT"]);
+
+        set_key(path.clone(), "hotkey.additional_keys", "F13, F14").unwrap();
+        let updated = reload(&path);
+        assert_eq!(updated.hotkey.key, "INSERT");
+        assert_eq!(updated.hotkey.additional_keys, vec!["F13", "F14"]);
+
+        // Unsetting clears additional_keys
+        let unset = unset_key(path.clone(), "hotkey.additional_keys").unwrap();
+        assert!(unset.changed);
+        let cleared = reload(&path);
+        assert_eq!(cleared.hotkey.key, "INSERT");
+        assert!(cleared.hotkey.additional_keys.is_empty());
+
+        // Unsetting on a config that only used `key = [...]` also collapses it
+        let (_dir2, path2) = temp_config("[hotkey]\nkey = [\"INSERT\", \"RIGHTALT\"]\n");
+        let unset2 = unset_key(path2.clone(), "hotkey.additional_keys").unwrap();
+        assert!(unset2.changed);
+        let collapsed = reload(&path2);
+        assert_eq!(collapsed.hotkey.key, "INSERT");
+        assert!(collapsed.hotkey.additional_keys.is_empty());
     }
 }

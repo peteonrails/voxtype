@@ -365,6 +365,9 @@ mod tests {
                 c.api.max_queued_requests == 12
             }),
             Value("VOXTYPE_HOTKEY", "F13", |c| c.hotkey.key == "F13"),
+            Value("VOXTYPE_HOTKEY_ADDITIONAL_KEYS", "RIGHTALT, F14", |c| {
+                c.hotkey.additional_keys == vec!["RIGHTALT", "F14"]
+            }),
             Flag("VOXTYPE_HOTKEY_ENABLED", |c| c.hotkey.enabled),
             Value("VOXTYPE_CANCEL_KEY", "ESC", |c| {
                 c.hotkey.cancel_key.as_deref() == Some("ESC")

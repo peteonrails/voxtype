@@ -43,6 +43,10 @@ enabled = false
 # Use `evtest` to find key names for your keyboard
 key = "SCROLLLOCK"
 
+# Additional keys that trigger the same action (e.g., one per keyboard)
+# You can also set `key = ["INSERT", "RIGHTALT"]` directly
+# additional_keys = ["RIGHTALT"]
+
 # Optional modifier keys that must also be held
 # Example: modifiers = ["LEFTCTRL", "LEFTALT"]
 modifiers = []

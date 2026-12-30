@@ -338,6 +338,14 @@ fn apply_hotkey_overrides(config: &mut config::Config, cli: &Cli) {
     if let Some(ref hotkey) = cli.hotkey {
         config.hotkey.key = hotkey.clone();
     }
+    if let Some(ref additional_hotkeys) = cli.additional_hotkey {
+        config.hotkey.additional_keys = additional_hotkeys
+            .iter()
+            .map(|k| k.trim())
+            .filter(|k| !k.is_empty())
+            .map(str::to_string)
+            .collect();
+    }
     if cli.toggle {
         config.hotkey.mode = config::ActivationMode::Toggle;
     }
@@ -1392,5 +1400,53 @@ mod dictation_flag_tests {
         let cli = Cli::parse_from(["voxtype", "--language-weights", ""]);
         apply_cli_overrides(&mut config, &cli);
         assert!(config.whisper.language_weights.is_empty());
+    }
+
+    #[test]
+    fn hotkey_flag_overrides_only_primary_key_preserving_additional_keys() {
+        let mut config = config::Config::default();
+        config.hotkey.key = "INSERT".to_string();
+        config.hotkey.additional_keys = vec!["RIGHTALT".to_string()];
+
+        let cli = Cli::parse_from(["voxtype", "--hotkey", "F13"]);
+        apply_cli_overrides(&mut config, &cli);
+
+        assert_eq!(config.hotkey.key, "F13");
+        assert_eq!(config.hotkey.additional_keys, vec!["RIGHTALT"]);
+        assert_eq!(config.hotkey.all_keys(), vec!["F13", "RIGHTALT"]);
+    }
+
+    #[test]
+    fn additional_hotkey_flag_accepts_repeatable_comma_separated_and_empty() {
+        let mut config = config::Config::default();
+        config.hotkey.key = "INSERT".to_string();
+        config.hotkey.additional_keys = vec!["PAUSE".to_string()];
+
+        // Absent flag leaves existing additional_keys intact
+        let cli = Cli::parse_from(["voxtype"]);
+        apply_cli_overrides(&mut config, &cli);
+        assert_eq!(config.hotkey.additional_keys, vec!["PAUSE"]);
+
+        // Repeatable flags
+        let cli = Cli::parse_from([
+            "voxtype",
+            "--additional-hotkey",
+            "RIGHTALT",
+            "--additional-hotkey",
+            "F13",
+        ]);
+        apply_cli_overrides(&mut config, &cli);
+        assert_eq!(config.hotkey.key, "INSERT");
+        assert_eq!(config.hotkey.additional_keys, vec!["RIGHTALT", "F13"]);
+
+        // Comma-separated values
+        let cli = Cli::parse_from(["voxtype", "--additional-hotkey", " RIGHTALT , F14 "]);
+        apply_cli_overrides(&mut config, &cli);
+        assert_eq!(config.hotkey.additional_keys, vec!["RIGHTALT", "F14"]);
+
+        // Empty string clears additional_keys
+        let cli = Cli::parse_from(["voxtype", "--additional-hotkey", ""]);
+        apply_cli_overrides(&mut config, &cli);
+        assert!(config.hotkey.additional_keys.is_empty());
     }
 }

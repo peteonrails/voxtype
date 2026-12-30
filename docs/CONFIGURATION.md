@@ -446,11 +446,18 @@ Controls which key triggers push-to-talk recording.
 
 ### key
 
-**Type:** String
+**Type:** String or non-empty Array of strings
 **Default:** `"SCROLLLOCK"`
 **Required:** No
 
-The main key to hold for recording. Must be a valid Linux evdev key name.
+The main key to hold for recording. Must be a valid Linux evdev key name (or macOS key name on macOS).
+
+To bind multiple keys to the same push-to-talk or toggle action, either set [`additional_keys`](#additional_keys) or pass a non-empty array directly to `key` (the first entry becomes the primary key and the remaining entries are appended to `additional_keys`):
+
+```toml
+[hotkey]
+key = ["INSERT", "RIGHTALT"]
+```
 
 **Common values:**
 - `SCROLLLOCK` - Scroll Lock key (recommended)
@@ -513,6 +520,47 @@ sudo evtest
 # Using wev on Wayland (shows XKB keycodes):
 wev
 # Press the key, note the keycode number — use with WEV_ prefix
+```
+
+### additional_keys
+
+**Type:** Array of strings
+**Default:** `[]`
+**Required:** No
+
+Extra keys that trigger the same push-to-talk or toggle action as [`key`](#key). Useful when switching between keyboards (for example, a split keyboard with `INSERT` and a laptop's built-in keyboard with `RIGHTALT`) or combining a keyboard key with a mouse side button.
+
+**Behavior:**
+- Any configured key (`key` or any entry in `additional_keys`) starts recording.
+- In `push_to_talk` mode, Voxtype tracks which specific key started the recording and stops when **that key** is released. Pressing or releasing another listed hotkey while already recording is ignored.
+- In `toggle` mode, pressing any listed hotkey starts or stops recording.
+- `modifiers`, `model_modifier`, `profile_modifiers`, `language_modifiers`, `cancel_key`, `double_tap_latch`, `min_hold_ms`, and `cancel_on_other_key` apply uniformly to every configured hotkey.
+- Duplicate key names (case-insensitive) are deduplicated, keeping `key` first.
+
+**Examples:**
+```toml
+[hotkey]
+key = "INSERT"
+additional_keys = ["RIGHTALT", "F13"]
+```
+
+Or using the array shorthand on `key` (equivalent):
+```toml
+[hotkey]
+key = ["INSERT", "RIGHTALT", "F13"]
+```
+
+**CLI and environment overrides:**
+```bash
+# Override via CLI (repeatable or comma-separated); --hotkey still overrides only `key`
+voxtype --hotkey INSERT --additional-hotkey RIGHTALT --additional-hotkey F13
+voxtype --additional-hotkey RIGHTALT,F13
+
+# Override via environment variable (comma-separated)
+VOXTYPE_HOTKEY_ADDITIONAL_KEYS=RIGHTALT,F13 voxtype
+
+# Persist in config.toml
+voxtype config set hotkey.additional_keys "RIGHTALT,F13"
 ```
 
 ### modifiers
@@ -6914,6 +6962,7 @@ Most configuration options can be overridden via command line:
 |--------------|----------|
 | Config file | `-c`, `--config` |
 | hotkey.key | `--hotkey` |
+| hotkey.additional_keys | `--additional-hotkey` |
 | whisper.model | `--model` |
 | output.mode = "clipboard" | `--clipboard` |
 | output.mode = "paste" | `--paste` |
@@ -6994,6 +7043,7 @@ Any config file setting can be overridden via environment variable. These are ap
 | Variable | Type | Config equivalent |
 |----------|------|-------------------|
 | `VOXTYPE_HOTKEY` | string | `hotkey.key` |
+| `VOXTYPE_HOTKEY_ADDITIONAL_KEYS` | comma-separated strings | `hotkey.additional_keys` |
 | `VOXTYPE_HOTKEY_ENABLED` | bool | `hotkey.enabled` |
 | `VOXTYPE_CANCEL_KEY` | string | `hotkey.cancel_key` |
 | `VOXTYPE_PASTE_LAST_KEY` | string | `hotkey.paste_last_key` |

@@ -806,6 +806,55 @@ pub fn macos_hotkey_check(hotkey_enabled: bool, key: &str) -> Option<Check> {
     }
 }
 
+/// Validate every configured built-in hotkey name (`key` + `additional_keys`).
+///
+/// Only runs when `[hotkey] enabled = true`; when disabled the daemon uses
+/// compositor keybindings and ignores these key names.
+pub fn hotkey_keys_check_with(
+    hotkey: &crate::config::HotkeyConfig,
+    is_valid: impl Fn(&str) -> bool,
+) -> Option<Check> {
+    const ID: &str = "input.hotkey_keys";
+    if !hotkey.enabled {
+        return None;
+    }
+    let keys = hotkey.all_keys();
+    let invalid: Vec<String> = keys.iter().filter(|k| !is_valid(k)).cloned().collect();
+    if invalid.is_empty() {
+        let message = if keys.len() == 1 {
+            format!("Hotkey: {}", keys[0])
+        } else {
+            format!("Hotkeys: {}", keys.join(", "))
+        };
+        Some(Check::ok(ID, message))
+    } else {
+        Some(Check::error(
+            ID,
+            format!("Unknown hotkey(s): {}", invalid.join(", ")),
+            "Fix [hotkey] key / additional_keys in config.toml (run `evtest` on Linux to find key names)",
+        ))
+    }
+}
+
+/// Platform-aware wrapper around [`hotkey_keys_check_with`].
+pub fn hotkey_keys_check(hotkey: &crate::config::HotkeyConfig) -> Option<Check> {
+    #[cfg(target_os = "linux")]
+    {
+        hotkey_keys_check_with(hotkey, |k| {
+            crate::hotkey::evdev_listener::parse_key_name(k).is_ok()
+        })
+    }
+    #[cfg(target_os = "macos")]
+    {
+        hotkey_keys_check_with(hotkey, |k| crate::hotkey_macos::parse_key_name(k).is_some())
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    {
+        let _ = hotkey;
+        None
+    }
+}
+
 /// evdev hotkey: the daemon needs to read at least one /dev/input/event*.
 ///
 /// With the built-in hotkey off, the same access only powers the
@@ -1964,7 +2013,12 @@ pub async fn run(config: &Config, config_path: Option<&Path>, scope: Scope) -> R
     }
 
     // At startup the evdev listener reports its own failure (and exits), so
-    // only the full report covers input access and notifications.
+    // only the full report covers input access, hotkey names, and notifications.
+    if scope == Scope::Full {
+        if let Some(check) = hotkey_keys_check(&config.hotkey) {
+            checks.push(check);
+        }
+    }
     if scope == Scope::Full && linux {
         let (total, readable) = input_device_access();
         checks.push(input_access_check(config.hotkey.enabled, total, readable));
@@ -3115,6 +3169,37 @@ mod tests {
         let status = chain(DisplayServer::X11, &["wtype"]);
         assert!(status.wtype.installed && !status.wtype.available);
         assert_eq!(status.primary_method, None);
+    }
+
+    #[test]
+    fn hotkey_keys_check_validates_primary_and_additional_keys() {
+        let mut hotkey = crate::config::HotkeyConfig {
+            key: "INSERT".to_string(),
+            additional_keys: Vec::new(),
+            enabled: true,
+            ..Default::default()
+        };
+
+        let single = hotkey_keys_check_with(&hotkey, |k| matches!(k, "INSERT" | "RIGHTALT"))
+            .expect("enabled hotkey runs check");
+        assert_eq!(single.id, "input.hotkey_keys");
+        assert_eq!(single.severity, Severity::Ok);
+        assert_eq!(single.message, "Hotkey: INSERT");
+
+        hotkey.additional_keys = vec!["RIGHTALT".to_string()];
+        let multi = hotkey_keys_check_with(&hotkey, |k| matches!(k, "INSERT" | "RIGHTALT"))
+            .expect("enabled multi-hotkey runs check");
+        assert_eq!(multi.severity, Severity::Ok);
+        assert_eq!(multi.message, "Hotkeys: INSERT, RIGHTALT");
+
+        hotkey.additional_keys = vec!["RIGHTALT".to_string(), "NOT_A_KEY".to_string()];
+        let invalid = hotkey_keys_check_with(&hotkey, |k| matches!(k, "INSERT" | "RIGHTALT"))
+            .expect("invalid additional key errors");
+        assert_eq!(invalid.severity, Severity::Error);
+        assert!(invalid.message.contains("NOT_A_KEY"));
+
+        hotkey.enabled = false;
+        assert!(hotkey_keys_check_with(&hotkey, |_| false).is_none());
     }
 
     #[test]

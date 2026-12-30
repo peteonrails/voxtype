@@ -1659,6 +1659,15 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         "evdev KEY_* name without the prefix, e.g. SCROLLLOCK or F13.",
     ),
     spec(
+        "hotkey.additional_keys",
+        "hotkey",
+        "additional_keys",
+        KeyType::StringList,
+        "Hotkey",
+        "Additional hotkeys",
+        "Extra evdev KEY_* names that trigger the same action as hotkey.key, e.g. RIGHTALT, F13.",
+    ),
+    spec(
         "hotkey.mode",
         "hotkey",
         "mode",
@@ -4409,6 +4418,21 @@ pub fn validate_value(spec: &KeySpec, raw: &str) -> Result<TypedValue, ValueErro
                     ));
                 }
                 Ok(TypedValue::StringList(drivers))
+            } else if spec.key == "hotkey.additional_keys" {
+                let trimmed = raw.trim();
+                let keys: Vec<String> = if trimmed.starts_with('[') {
+                    serde_json::from_str::<Vec<String>>(trimmed)
+                        .map_err(|e| {
+                            ValueError::InvalidSetting(format!("invalid JSON key list: {e}"))
+                        })?
+                        .into_iter()
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty())
+                        .collect()
+                } else {
+                    super::HotkeyConfig::parse_key_list(raw)
+                };
+                Ok(TypedValue::StringList(keys))
             } else if spec.key == "vocabulary.terms" || spec.key == "whisper.remote_keywords" {
                 let trimmed = raw.trim();
                 let terms: Vec<String> = if trimmed.starts_with('[') {
@@ -4768,6 +4792,7 @@ pub fn resolve(key: &str, cfg: &Config) -> Option<Json> {
 
         "hotkey.enabled" => json!(cfg.hotkey.enabled),
         "hotkey.key" => json!(cfg.hotkey.key),
+        "hotkey.additional_keys" => json!(cfg.hotkey.additional_keys),
         "hotkey.mode" => json!(match cfg.hotkey.mode {
             ActivationMode::PushToTalk => "push_to_talk",
             ActivationMode::Toggle => "toggle",
@@ -5399,6 +5424,7 @@ mod tests {
             KeyType::StringList => match spec.key {
                 "output.driver_order" => "wtype, dotool".to_string(),
                 "vocabulary.terms" | "whisper.remote_keywords" => "Voxtype, PipeWire".to_string(),
+                "hotkey.additional_keys" => "RIGHTALT, F13".to_string(),
                 _ => "en, es".to_string(),
             },
             KeyType::MapString => "test-value".to_string(),
@@ -5691,6 +5717,21 @@ mod tests {
         let cfg = load_config(Some(&path)).unwrap();
         assert!(!cfg.whisper.language_weights.contains_key("pl"));
         assert_eq!(cfg.whisper.language_weights.get("en"), Some(&1.0));
+    }
+
+    #[test]
+    fn hotkey_additional_keys_round_trips_via_config_set() {
+        let (_dir, path) = temp_config();
+        let written =
+            config_set::set_key(path.clone(), "hotkey.additional_keys", "RIGHTALT, F13").unwrap();
+        assert_eq!(written.value.to_json(), json!(["RIGHTALT", "F13"]));
+        let cfg = load_config(Some(&path)).unwrap();
+        assert_eq!(cfg.hotkey.additional_keys, vec!["RIGHTALT", "F13"]);
+
+        let cleared = config_set::set_key(path.clone(), "hotkey.additional_keys", "").unwrap();
+        assert_eq!(cleared.value.to_json(), json!([]));
+        let cfg = load_config(Some(&path)).unwrap();
+        assert!(cfg.hotkey.additional_keys.is_empty());
     }
 
     /// Invariant 3: every closed enum choice deserializes.

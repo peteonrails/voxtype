@@ -8913,7 +8913,12 @@ impl Daemon {
         #[cfg(target_os = "linux")]
         let mut hotkey_listener: Option<Box<dyn hotkey::HotkeyListener>> =
             if self.config.hotkey.enabled {
-                tracing::info!("Hotkey: {}", self.config.hotkey.key);
+                let keys = self.config.hotkey.all_keys();
+                if keys.len() == 1 {
+                    tracing::info!("Hotkey: {}", keys[0]);
+                } else {
+                    tracing::info!("Hotkeys: {}", keys.join(", "));
+                }
                 let secondary_model = self.config.whisper.secondary_model.clone();
                 Some(hotkey::create_listener(
                     &self.config.hotkey,
@@ -8929,9 +8934,16 @@ impl Daemon {
         #[cfg(target_os = "macos")]
         let mut hotkey_listener: Option<Box<dyn hotkey::HotkeyListener>> =
             if self.config.hotkey.enabled {
-                tracing::info!("Hotkey: {}", self.config.hotkey.key);
-                if let Some(issue) = crate::config::macos_hotkey_issue(&self.config.hotkey.key) {
-                    tracing::warn!("{} {}", issue, crate::config::MACOS_HOTKEY_RECOMMENDATION);
+                let keys = self.config.hotkey.all_keys();
+                if keys.len() == 1 {
+                    tracing::info!("Hotkey: {}", keys[0]);
+                } else {
+                    tracing::info!("Hotkeys: {}", keys.join(", "));
+                }
+                for key in &keys {
+                    if let Some(issue) = crate::config::macos_hotkey_issue(key) {
+                        tracing::warn!("{} {}", issue, crate::config::MACOS_HOTKEY_RECOMMENDATION);
+                    }
                 }
                 let secondary_model = self.config.whisper.secondary_model.clone();
                 match hotkey::create_listener(&self.config.hotkey, secondary_model) {
@@ -8947,8 +8959,8 @@ impl Daemon {
                 }
             } else {
                 tracing::info!(
-                "Built-in hotkey disabled, use 'voxtype record' commands or compositor keybindings"
-            );
+                    "Built-in hotkey disabled, use 'voxtype record' commands or compositor keybindings"
+                );
                 None
             };
         #[cfg(not(any(target_os = "linux", target_os = "macos")))]
@@ -9074,11 +9086,12 @@ impl Daemon {
                 ActivationMode::PushToTalk => "hold to record, release to transcribe",
                 ActivationMode::Toggle => "press to start/stop recording",
             };
-            tracing::info!(
-                "Listening for hotkey: {} ({})",
-                self.config.hotkey.key,
-                mode_desc
-            );
+            let keys = self.config.hotkey.all_keys();
+            if keys.len() == 1 {
+                tracing::info!("Listening for hotkey: {} ({})", keys[0], mode_desc);
+            } else {
+                tracing::info!("Listening for hotkeys: {} ({})", keys.join(", "), mode_desc);
+            }
         }
 
         // Write initial state

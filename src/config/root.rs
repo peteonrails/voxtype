@@ -298,29 +298,55 @@ impl Config {
         self.output.streaming_commit == super::StreamingCommit::Live && self.streaming_enabled()
     }
 
-    /// Returns true when the configured hotkey involves a modifier key (either
-    /// as a chord modifier or as the trigger key itself), where holding the
+    /// Returns true when any configured hotkey involves a modifier key (either
+    /// as a chord modifier or as any trigger key itself), where holding the
     /// key while streaming types characters would trigger shortcuts.
     fn hotkey_uses_modifier(&self) -> bool {
         if !self.hotkey.modifiers.is_empty() {
             return true;
         }
-        matches!(
-            self.hotkey.key.trim().to_ascii_uppercase().as_str(),
-            "LEFTCTRL"
-                | "RIGHTCTRL"
-                | "LEFTALT"
-                | "RIGHTALT"
-                | "LEFTMETA"
-                | "RIGHTMETA"
-                | "LEFTSHIFT"
-                | "RIGHTSHIFT"
-                | "CTRL"
-                | "ALT"
-                | "META"
-                | "SUPER"
-                | "SHIFT"
-        )
+        self.hotkey.all_keys().iter().any(|key| {
+            let normalized = key.trim().to_ascii_uppercase();
+            let stripped = normalized.strip_prefix("KEY_").unwrap_or(&normalized);
+            matches!(
+                stripped,
+                "LEFTCTRL"
+                    | "LCTRL"
+                    | "RIGHTCTRL"
+                    | "RCTRL"
+                    | "LEFTALT"
+                    | "LALT"
+                    | "RIGHTALT"
+                    | "RALT"
+                    | "LEFTMETA"
+                    | "LMETA"
+                    | "RIGHTMETA"
+                    | "RMETA"
+                    | "LEFTSHIFT"
+                    | "LSHIFT"
+                    | "RIGHTSHIFT"
+                    | "RSHIFT"
+                    | "CTRL"
+                    | "CONTROL"
+                    | "LEFTCONTROL"
+                    | "RIGHTCONTROL"
+                    | "ALT"
+                    | "OPTION"
+                    | "LEFTOPT"
+                    | "RIGHTOPT"
+                    | "LEFTOPTION"
+                    | "RIGHTOPTION"
+                    | "META"
+                    | "SUPER"
+                    | "CMD"
+                    | "COMMAND"
+                    | "LEFTCMD"
+                    | "RIGHTCMD"
+                    | "LEFTCOMMAND"
+                    | "RIGHTCOMMAND"
+                    | "SHIFT"
+            )
+        })
     }
 
     /// Returns true when startup must replace push-to-talk with toggle mode.
@@ -2336,8 +2362,18 @@ mod tests {
         config.hotkey.key = "RIGHTCTRL".to_string();
         assert!(config.streaming_requires_toggle_activation());
 
+        // Modifier as an additional hotkey (e.g. split keyboard INSERT + laptop RIGHTALT)
+        config.hotkey.key = "INSERT".to_string();
+        config.hotkey.additional_keys = vec!["RIGHTALT".to_string()];
+        assert!(config.streaming_requires_toggle_activation());
+
+        // Non-modifier additional keys keep push-to-talk
+        config.hotkey.additional_keys = vec!["F13".to_string()];
+        assert!(!config.streaming_requires_toggle_activation());
+
         // Modifier chord (e.g. Ctrl+Space)
         config.hotkey.key = "SPACE".to_string();
+        config.hotkey.additional_keys.clear();
         config.hotkey.modifiers = vec!["LEFTCTRL".to_string()];
         assert!(config.streaming_requires_toggle_activation());
     }

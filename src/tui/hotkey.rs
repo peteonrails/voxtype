@@ -128,6 +128,10 @@ impl HotkeyState {
         Ok(Self {
             key: ed
                 .get_string("hotkey", "key")
+                .or_else(|| {
+                    ed.get_string_list("hotkey", "key")
+                        .and_then(|mut list| list.drain(..).next())
+                })
                 .unwrap_or_else(|| "HOME".to_string()),
             mode: match ed.get_string("hotkey", "mode").as_deref() {
                 Some("toggle") => Mode::Toggle,
