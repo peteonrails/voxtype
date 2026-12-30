@@ -1296,8 +1296,22 @@ pub async fn run_setup(
     // summary doesn't report success over it.
     let mut left_damaged = false;
 
-    // Which engine `--model` named, rejecting names no engine claims.
-    let kind = match model_override {
+    // Which engine `--model` (or a configured non-Whisper catalog GGUF model
+    // when `--model` is omitted) named, rejecting unknown `--model` overrides.
+    let configured_gguf_model = if model_override.is_none()
+        && matches!(
+            config.engine,
+            crate::config::TranscriptionEngine::Parakeet
+                | crate::config::TranscriptionEngine::Cohere
+                | crate::config::TranscriptionEngine::Gguf
+        ) {
+        let configured = config.model_name();
+        model::find_gguf_model(configured).map(|_| configured)
+    } else {
+        None
+    };
+    let effective_model = model_override.or(configured_gguf_model);
+    let kind = match effective_model {
         Some(name) => Some(classify_model_override(name)?),
         None => None,
     };
@@ -1369,7 +1383,7 @@ pub async fn run_setup(
             );
         }
     } else if is_gguf {
-        let name = model_override.unwrap(); // Safe: classifier matched GGUF
+        let name = effective_model.unwrap(); // Safe: classifier matched GGUF
         let model = model::find_gguf_model(name).unwrap();
         let path = models_dir.join(model.name);
         if !model.compiled() {

@@ -6,6 +6,12 @@ pub const DEFAULT_CONFIG: &str = r#"# Voxtype Configuration
 # Location: ~/.config/voxtype/config.toml
 # All settings can be overridden via CLI flags
 
+# Local speech recognition engine for new installs.
+# Parakeet Ultra (Q4_K_M, 486 MB) runs fast on CPU and Vulkan GPU across 25
+# European languages with automatic language detection. Set engine = "whisper"
+# (or run `voxtype setup model`) at any time to switch to Whisper or another engine.
+engine = "parakeet"
+
 # State file for external integrations (Waybar, polybar, etc.)
 # Use "auto" for default location ($XDG_RUNTIME_DIR/voxtype/state),
 # a custom path, or "disabled" to turn off. The daemon writes state
@@ -134,6 +140,12 @@ max_duration_secs = 60
 #
 # Volume level (0.0 to 1.0)
 # volume = 0.7
+
+[parakeet]
+# Default model for new installs (native GGUF via voxasr)
+# Options: parakeet-ultra-Q4_K_M.gguf (486 MB, default), parakeet-ultra-Q8_0.gguf (740 MB),
+#          parakeet-ultra-F16.gguf (1.26 GB), parakeet-tdt-0.6b-v3-Q8_0.gguf
+model = "parakeet-ultra-Q4_K_M.gguf"
 
 [whisper]
 # Transcription backend: "local" or "remote"
@@ -878,6 +890,9 @@ mod tests {
         let config: Config = toml::from_str(&default_config_content())
             .expect("the generated config template must be valid TOML");
 
+        assert_eq!(config.engine, crate::config::TranscriptionEngine::Parakeet);
+        assert_eq!(config.model_name(), "parakeet-ultra-Q4_K_M.gguf");
+
         assert!(config.text.filter_filler_words);
         assert!(config.text.repair_sentence_breaks);
         assert!(config.text.format_numbers);
@@ -934,6 +949,8 @@ mod tests {
         )
         .expect("an old partial config must still parse");
 
+        assert_eq!(config.engine, crate::config::TranscriptionEngine::Whisper);
+        assert_eq!(config.model_name(), "base.en");
         assert!(!config.text.repair_sentence_breaks);
         assert!(!config.text.format_numbers);
         assert!(!config.text.collapse_restarts);

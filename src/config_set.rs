@@ -1721,6 +1721,7 @@ gguf_backend = "cpu"
     #[test]
     fn enabling_lard_without_a_model_warns_and_still_writes() {
         let (_dir, path) = full_config();
+        set_engine(path.clone(), "whisper").unwrap();
         set_key(path.clone(), "whisper.language", "en").unwrap();
 
         // A path alone asks for nothing while the stage is off.
@@ -1755,6 +1756,7 @@ gguf_backend = "cpu"
         let (_dir, path) = full_config();
         let model = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join(crate::setup::lard::SOURCE_TREE_PATH);
+        set_engine(path.clone(), "whisper").unwrap();
         set_key(path.clone(), "whisper.language", "en").unwrap();
         set_key(
             path.clone(),
@@ -1814,6 +1816,7 @@ gguf_backend = "cpu"
     #[test]
     fn text_language_takes_codes_and_reports_a_declaration_that_is_not_used() {
         let (_dir, path) = full_config();
+        set_engine(path.clone(), "whisper").unwrap();
         set_key(path.clone(), "whisper.model", "large-v3-turbo").unwrap();
 
         for bad in ["english", "e", "en us", ""] {

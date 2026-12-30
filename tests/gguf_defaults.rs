@@ -13,7 +13,7 @@ const CASES: [(&str, &str, &str); 2] = [
     ),
     (
         "parakeet",
-        "parakeet-ultra-Q8_0.gguf",
+        "parakeet-ultra-Q4_K_M.gguf",
         "/models/parakeet-migraphx",
     ),
 ];
@@ -84,7 +84,7 @@ fn fresh_cli_selection_and_schema_agree_on_gguf_defaults() {
         file.set_len(if engine == "cohere" {
             1_558_162_944
         } else {
-            740_363_168
+            486_280_096
         })
         .unwrap();
         use std::io::Write;
