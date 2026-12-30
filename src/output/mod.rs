@@ -436,24 +436,13 @@ fn create_driver_output(
     })
 }
 
-#[cfg(not(target_os = "macos"))]
-fn create_paste_output(config: &OutputConfig, pre_type_delay_ms: u32) -> Box<dyn TextOutput> {
-    Box::new(paste::PasteOutput::new(
-        config.auto_submit,
-        config.append_text.clone(),
-        config.paste_keys.clone(),
-        config.paste_keys_terminal.clone(),
-        config.driver_order.clone(),
-        config.type_delay_ms,
-        pre_type_delay_ms,
-        config.restore_clipboard,
-        config.restore_clipboard_delay_ms,
-    ))
-}
-
 /// The drivers type mode runs. `hyprland` only sends the paste keystroke
-/// and cannot type text, so it is dropped here; an order that named nothing
-/// else falls back to the default chain rather than typing nothing.
+/// and cannot type text, so it is dropped here.
+///
+/// `None` means no order was set, and type mode uses [`DEFAULT_DRIVER_ORDER`].
+/// `Some` means an order was set, including `Some([])` when every entry was
+/// paste-only. An empty vec is not turned back into the default chain: that
+/// would re-enable drivers the user left out (#1308).
 #[cfg(not(target_os = "macos"))]
 fn type_mode_driver_order(configured: Option<&[OutputDriver]>) -> Option<Vec<OutputDriver>> {
     let configured = configured?;
@@ -467,7 +456,7 @@ fn type_mode_driver_order(configured: Option<&[OutputDriver]>) -> Option<Vec<Out
             "driver_order: hyprland only applies to mode = \"paste\"; skipped for typing"
         );
     }
-    (!typing.is_empty()).then_some(typing)
+    Some(typing)
 }
 
 /// Factory function that returns a fallback chain of output methods
@@ -521,11 +510,15 @@ pub fn create_output_chain_with_override(
 
             #[cfg(not(target_os = "macos"))]
             {
-                // Determine driver order: CLI override > config > default
-                let custom =
-                    type_mode_driver_order(driver_override.or(config.driver_order.as_deref()));
-                let driver_order: &[OutputDriver] =
-                    custom.as_deref().unwrap_or(DEFAULT_DRIVER_ORDER);
+                // Determine driver order: CLI override > config > default.
+                // An explicit order that filters to nothing stays empty.
+                // Only an unset order uses the default chain.
+                let explicit_order = driver_override.or(config.driver_order.as_deref());
+                let custom = type_mode_driver_order(explicit_order);
+                let driver_order: &[OutputDriver] = match custom.as_deref() {
+                    Some(order) => order,
+                    None => DEFAULT_DRIVER_ORDER,
+                };
 
                 // Native output is deliberately exclusive: a failed or partial
                 // delivery must never retry through a clipboard or another keyboard.
@@ -541,7 +534,7 @@ pub fn create_output_chain_with_override(
                     return Vec::new();
                 }
 
-                if let Some(custom_order) = custom.as_deref() {
+                if let Some(custom_order) = custom.as_deref().filter(|order| !order.is_empty()) {
                     tracing::info!(
                         "Using custom driver order: {}",
                         custom_order
@@ -552,27 +545,25 @@ pub fn create_output_chain_with_override(
                     );
                 }
 
-                let allow_paste_fallback =
-                    config.fallback_to_clipboard && !driver_order.contains(&OutputDriver::Fcitx5);
-                let mut paste_added = false;
                 for driver in driver_order.iter() {
-                    if allow_paste_fallback
-                        && !paste_added
-                        && matches!(driver, OutputDriver::Clipboard | OutputDriver::Xclip)
-                    {
-                        chain.push(create_paste_output(config, pre_type_delay_ms));
-                        paste_added = true;
-                    }
                     chain.extend(create_driver_output(*driver, config, pre_type_delay_ms));
                 }
 
-                // If fallback_to_clipboard is true but clipboard wasn't in the custom order, add it
-                if config.fallback_to_clipboard
-                    && config.driver_order.is_some()
-                    && !driver_order.contains(&OutputDriver::Clipboard)
+                // `fallback_to_clipboard` copies the transcript. It must not
+                // synthesize Ctrl+V into whichever window is focused (#1308).
+                // An explicit order with no typing driver left also copies,
+                // instead of widening to DEFAULT_DRIVER_ORDER.
+                let no_typing_driver_left = custom.as_ref().is_some_and(|order| order.is_empty());
+                let clipboard_already_in_chain = driver_order.contains(&OutputDriver::Clipboard);
+                if !clipboard_already_in_chain
+                    && (no_typing_driver_left
+                        || (config.fallback_to_clipboard && explicit_order.is_some()))
                 {
-                    if allow_paste_fallback && !paste_added {
-                        chain.push(create_paste_output(config, pre_type_delay_ms));
+                    if no_typing_driver_left {
+                        tracing::debug!(
+                            "driver_order left no typing driver; copying to the clipboard \
+                             instead of the default chain"
+                        );
                     }
                     chain.push(Box::new(clipboard::ClipboardOutput::new(
                         config.append_text.clone(),
@@ -1064,8 +1055,8 @@ pub async fn output_with_fallback_report(
 mod tests {
     use super::*;
 
-    /// #938: hyprland can't type text, so type mode drops it, and an order
-    /// that named only hyprland types with the default chain.
+    /// #938: hyprland can't type text, so type mode drops it. #1308: an
+    /// order that named only hyprland is not widened to the default chain.
     #[test]
     #[cfg(not(target_os = "macos"))]
     fn type_mode_skips_the_paste_only_hyprland_driver() {
@@ -1075,21 +1066,100 @@ mod tests {
         );
         assert_eq!(
             type_mode_driver_order(Some(&[OutputDriver::Hyprland])),
-            None
+            Some(vec![])
         );
+        assert_eq!(type_mode_driver_order(Some(&[])), Some(vec![]));
         assert_eq!(type_mode_driver_order(None), None);
 
+        // An explicit paste-only order must not be widened to the default
+        // typing drivers. The transcript is copied instead.
         let config = OutputConfig {
             driver_order: Some(vec![OutputDriver::Hyprland]),
             fallback_to_clipboard: false,
             ..Default::default()
         };
-        let names: Vec<_> = create_output_chain(&config)
+        let names = chain_names(&config);
+        assert_eq!(names, vec!["clipboard (wl-copy)"]);
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn chain_names(config: &OutputConfig) -> Vec<&'static str> {
+        create_output_chain(config)
             .iter()
-            .map(|o| o.name())
-            .collect();
-        assert!(!names.is_empty(), "typing must not be left with no driver");
-        assert!(names.iter().all(|n| !n.contains("hyprland")), "{names:?}");
+            .map(|output| output.name())
+            .collect()
+    }
+
+    /// #1308: `fallback_to_clipboard` copies. It must not synthesize Ctrl+V.
+    #[test]
+    #[cfg(not(target_os = "macos"))]
+    fn type_mode_clipboard_fallback_copies_without_pasting() {
+        let config = OutputConfig {
+            mode: crate::config::OutputMode::Type,
+            fallback_to_clipboard: true,
+            driver_order: Some(vec![OutputDriver::Wtype, OutputDriver::Clipboard]),
+            ..Default::default()
+        };
+        let names = chain_names(&config);
+        assert!(
+            !names.iter().any(|name| name.starts_with("paste")),
+            "fallback_to_clipboard inserted PasteOutput: {names:?}"
+        );
+        assert_eq!(names, vec!["wtype", "clipboard (wl-copy)"]);
+    }
+
+    /// #1308: an explicit order that filters down to no typing driver stays
+    /// narrowed. The default chain (eitype, dotool, ydotool) must not return.
+    #[test]
+    #[cfg(not(target_os = "macos"))]
+    fn type_mode_explicit_empty_order_uses_clipboard_not_default_drivers() {
+        for order in [vec![OutputDriver::Hyprland], vec![]] {
+            let config = OutputConfig {
+                mode: crate::config::OutputMode::Type,
+                fallback_to_clipboard: true,
+                driver_order: Some(order),
+                ..Default::default()
+            };
+            let names = chain_names(&config);
+            assert_eq!(names, vec!["clipboard (wl-copy)"]);
+        }
+
+        // A CLI override is an explicit order too, even when config has none.
+        let overridden = create_output_chain_with_override(
+            &OutputConfig {
+                mode: crate::config::OutputMode::Type,
+                fallback_to_clipboard: true,
+                driver_order: None,
+                ..Default::default()
+            },
+            Some(&[OutputDriver::Hyprland]),
+        );
+        let names: Vec<_> = overridden.iter().map(|output| output.name()).collect();
+        assert_eq!(names, vec!["clipboard (wl-copy)"]);
+    }
+
+    /// An unset `driver_order` still uses the default typing chain, and the
+    /// clipboard fallback still does not insert a paste.
+    #[test]
+    #[cfg(not(target_os = "macos"))]
+    fn type_mode_unset_order_keeps_default_drivers() {
+        let config = OutputConfig {
+            mode: crate::config::OutputMode::Type,
+            fallback_to_clipboard: true,
+            driver_order: None,
+            ..Default::default()
+        };
+        assert_eq!(
+            chain_names(&config),
+            vec![
+                "wtype",
+                "eitype",
+                "dotool",
+                "ydotool",
+                "clipboard (wl-copy)",
+                "clipboard (xclip/xsel)",
+            ]
+        );
     }
 
     #[tokio::test]

@@ -721,6 +721,11 @@ pub fn configured_primary_method(
             });
         }
     }
+    // Paste-only entries cannot type. An explicit order that filters down
+    // to nothing is copied, not reported as the default typing chain (#1308).
+    if order.iter().all(|driver| !driver.types_text()) {
+        return clipboard.then(|| "clipboard".to_string());
+    }
     // The daemon appends clipboard to a custom order when this is on.
     (output.fallback_to_clipboard && clipboard).then(|| "clipboard".to_string())
 }
@@ -1944,6 +1949,25 @@ mod tests {
         assert_eq!(method(OutputMode::File).as_deref(), Some("file"));
         assert_eq!(method(OutputMode::Clipboard).as_deref(), Some("clipboard"));
         assert_eq!(method(OutputMode::Paste).as_deref(), Some("paste"));
+    }
+
+    #[test]
+    fn paste_only_driver_order_reports_clipboard_not_the_default_chain() {
+        let mut cfg = output(OutputMode::Type, Some(vec![OutputDriver::Hyprland]));
+        assert_eq!(
+            configured_primary_method(&wayland_status(true), &cfg).as_deref(),
+            Some("clipboard")
+        );
+        cfg.fallback_to_clipboard = false;
+        assert_eq!(
+            configured_primary_method(&wayland_status(true), &cfg).as_deref(),
+            Some("clipboard")
+        );
+        let empty = output(OutputMode::Type, Some(vec![]));
+        assert_eq!(
+            configured_primary_method(&wayland_status(false), &empty).as_deref(),
+            Some("clipboard")
+        );
     }
 
     #[test]
