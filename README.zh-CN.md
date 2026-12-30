@@ -12,6 +12,8 @@ Linux 上的语音转文字工具。在你的 CPU 上就有 9–11 倍实时的�
 
 > 本文件是 [README.md](README.md) 的简体中文版。英文原版是最新、最权威的版本;两者如有出入,以英文原版为准。
 
+> 已安装 **Voxtype 2.x** 的用户可以先看[中文录音转写示例](#中文用户推荐配置)。SenseVoice 和 Paraformer 现在使用统一的 GGUF 运行时。下文的 ONNX 引擎、独立二进制和构建选项适用于 1.x。
+
 ## 功能特性
 
 ### 速度与引擎
@@ -218,7 +220,25 @@ on_transcription = true     # 显示转写文本
 
 ### 中文用户推荐配置
 
-中文语音输入建议使用 **SenseVoice** 引擎(针对中/日/韩/粤优化,小模型、速度快),并把热键设为按住说话:
+先运行 `voxtype --version` 确认版本。
+
+#### 在 2.x 中转写中文录音
+
+用本地 WAV 文件试一下 SenseVoice。把 `recording.wav` 换成你的文件路径。首次下载模型需要联网，此后可以离线转写。
+
+```bash
+model=SenseVoiceSmall-Q8_0.gguf
+voxtype setup --download --model "$model"
+voxtype --model "$model" --gguf-backend cpu transcribe --plain recording.wav
+```
+
+- SenseVoice 支持普通话、粤语、英语、日语和韩语。要试用中英双语的 Paraformer，把第一行改成 `model=paraformer-zh-Q8_0.gguf`，再运行后两行。
+- 下载命令保留默认模型。`--model` 只为本次转写选择模型，`--plain` 把文本输出到终端。已有的 `[inference] device` 配置优先于 `--gguf-backend`。
+- 从 1.x 升级后，若看到 `SenseVoice ONNX models were removed in 2.0`，可以先用上面的命令转写。需要迁移原有配置时，运行 `voxtype setup migrate`。
+
+#### 在 1.x 中配置 SenseVoice 热键
+
+以下 ONNX 配置仅适用于 1.x。按住右 Alt 说话，松开后转写。
 
 ```toml
 engine = "sensevoice"
@@ -381,6 +401,8 @@ translate = false
 在 GPU 加速下,`large-v3` 可以在支持所有语言的同时做到亚秒级推理。
 
 ## 支持的引擎
+
+2.x 用户请参阅[中文用户推荐配置](#中文用户推荐配置)中的 GGUF 示例。下表和切换命令适用于 1.x。
 
 Voxtype 为 Whisper 与 ONNX 引擎提供各自的二进制。用 `voxtype setup onnx --enable` 切到 ONNX 二进制,`--disable` 切回。
 
