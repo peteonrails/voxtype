@@ -138,6 +138,10 @@ Item {
           else if (s === "view-request") tc.driveViewRequest()
           else if (s === "list") tc.driveList()
           else if (s === "list-old") tc.driveListOld()
+          else if (s === "list-delete") tc.driveListDelete()
+          else if (s === "list-rename") tc.driveListRename()
+          else if (s === "open-delete") tc.driveOpenDelete()
+          else if (s === "open-delete-fail") tc.driveOpenDeleteFail()
           else if (s === "past-view") tc.drivePastView()
           else if (s === "past-summary") tc.drivePastSummary()
           else if (s === "past-summarize") tc.drivePastSummarize()
@@ -265,6 +269,13 @@ Item {
       check(shown(item), what + " not visible")
       check(item.enabled, what + " disabled")
       mouseClick(item, item.width / 2, item.height / 2)
+    }
+
+    function rightClick(item, what) {
+      check(item !== null, what + " missing")
+      wait(80)
+      check(shown(item), what + " not visible")
+      mouseClick(item, item.width / 3, item.height / 2, Qt.RightButton)
     }
 
     function sh(args) {
@@ -1342,6 +1353,192 @@ Item {
       check(rowText(1, "meetingRowDetails").indexOf("25 min · 2 speakers") !== -1, "second row: " + rowText(1, "meetingRowDetails"))
       waitFor(function() { return find(row(0), "meetingRowSummary").visible }, "badge from metadata.json or summary.md")
       check(!find(row(1), "meetingRowSummary").visible, "no badge without a summary")
+    }
+
+    function driveListDelete() {
+      openList()
+      waitFor(function() { return pastList().count === 3 }, "interrupted + two ended rows: " + pastList().count)
+      var pane = find(view(), "meetingListPane")
+      check(pane.deleteArmMs === 4000, "4s auto-disarm default: " + pane.deleteArmMs)
+
+      // Row 0 is the unfinished/interrupted recording: no delete pill and no context menu.
+      check(rowText(0, "meetingRowTitle") === "Planning", "unfinished row first: " + rowText(0, "meetingRowTitle"))
+      check(!shown(find(row(0), "meetingRowDelete")), "unfinished row has no delete pill")
+      rightClick(row(0), "unfinished row")
+      wait(120)
+      check(!shown(find(view(), "meetingRowMenu")), "unfinished row opens no context menu")
+
+      // Rows 1 and 2 are ended meetings: both have a Delete pill.
+      var pill1 = find(row(1), "meetingRowDelete")
+      var pill2 = find(row(2), "meetingRowDelete")
+      check(shown(pill1) && String(pill1.text) === "Delete", "ended row 1 delete pill: " + (pill1 ? pill1.text : "none"))
+      check(shown(pill2) && String(pill2.text) === "Delete", "ended row 2 delete pill: " + (pill2 ? pill2.text : "none"))
+
+      // First click arms row 1 without opening the meeting; arming row 2 disarms row 1.
+      pane.deleteArmMs = 250
+      click(pill1, "arm row 1 delete")
+      check(!feed().hasMeeting, "arming delete pill does not open the meeting")
+      check(String(pill1.text) === "Confirm delete", "row 1 armed: " + pill1.text)
+      click(pill2, "arm row 2 delete")
+      check(String(pill1.text) === "Delete", "arming row 2 disarms row 1: " + pill1.text)
+      check(String(pill2.text) === "Confirm delete", "row 2 armed: " + pill2.text)
+
+      // Timer auto-disarms back to "Delete" with no CLI call.
+      waitFor(function() { return String(pill2.text) === "Delete" && pane.armedDeleteId === "" }, "auto-disarm after timer")
+
+      // Two clicks within the arm window delete row 2 ("1:1 with Sam") and reload the list.
+      pane.deleteArmMs = 4000
+      click(pill2, "arm row 2 again")
+      check(String(pill2.text) === "Confirm delete", "row 2 armed for delete")
+      click(pill2, "confirm row 2 delete")
+      waitFor(function() { return pastList().count === 2 }, "row 2 deleted and list reloaded: " + pastList().count, 6000)
+      check(rowText(1, "meetingRowTitle") === "Design review", "Design review remains: " + rowText(1, "meetingRowTitle"))
+
+      // Right-click menu Delete uses the same two-click confirm flow; Escape closes and disarms.
+      rightClick(row(1), "Design review row")
+      var menu = find(view(), "meetingRowMenu")
+      waitFor(function() { return shown(menu) }, "context menu opened")
+      var menuDel = find(menu, "rowMenuDelete")
+      check(shown(find(menu, "rowMenuOpen")) && shown(find(menu, "rowMenuRename")) && shown(menuDel), "Open, Rename, Delete")
+      check(String(menuDel.text) === "Delete" && !menuDel.danger, "menu delete starts unarmed")
+      click(menuDel, "arm menu delete")
+      check(shown(menu), "menu stays open while armed")
+      check(String(menuDel.text) === "Confirm delete" && menuDel.danger, "menu delete armed: " + menuDel.text)
+      keyClick(Qt.Key_Escape)
+      waitFor(function() { return !shown(menu) }, "Escape closes menu")
+      check(host.viewOpen(), "Escape in menu does not close the view")
+      check(pane.armedDeleteId === "", "closing menu disarms delete")
+
+      // Confirm via right-click menu deletes Design review and reloads.
+      rightClick(row(1), "Design review row again")
+      waitFor(function() { return shown(menu) }, "context menu reopened")
+      click(menuDel, "arm menu delete again")
+      check(String(menuDel.text) === "Confirm delete", "armed in menu")
+      click(menuDel, "confirm menu delete")
+      waitFor(function() { return !shown(menu) && pastList().count === 1 }, "Design review deleted via menu", 6000)
+      check(rowText(0, "meetingRowTitle") === "Planning", "only unfinished row remains")
+    }
+
+    function driveListRename() {
+      openList()
+      waitFor(function() { return pastList().count === 2 }, "two ended rows")
+      var menu = find(view(), "meetingRowMenu")
+
+      // Right-click -> Open opens the meeting; Back returns to the list.
+      rightClick(row(0), "Design review row")
+      waitFor(function() { return shown(menu) }, "context menu for Open")
+      click(find(menu, "rowMenuOpen"), "Open from menu")
+      waitFor(function() { return feed().ended && txt("meetingTitle") === "Design review" }, "opened from menu")
+      click(find(view(), "backButton"), "Back")
+      waitFor(function() { return shown(find(view(), "idleState")) && pastList().count === 2 }, "back to list")
+
+      // Right-click -> Rename turns the row title into a focused, prefilled field; Escape cancels.
+      rightClick(row(1), "1:1 with Sam row")
+      waitFor(function() { return shown(menu) }, "context menu for Rename")
+      click(find(menu, "rowMenuRename"), "Rename from menu")
+      var field = find(row(1), "meetingRowRenameField")
+      waitFor(function() { return shown(field) && field.activeFocus }, "inline rename field focused")
+      check(String(field.text) === "1:1 with Sam", "prefilled with current title: " + field.text)
+      check(!shown(find(row(1), "meetingRowTitle")), "title text hidden while renaming")
+      check(!shown(find(row(1), "meetingRowDelete")), "delete pill hidden while renaming")
+      check(host.ctrl().window.keyboardPolicy === "on-demand", "keyboard on-demand while renaming")
+      field.text = "Cancelled by Escape"
+      keyClick(Qt.Key_Escape)
+      waitFor(function() { return !shown(field) && shown(find(row(1), "meetingRowTitle")) }, "Escape cancelled rename")
+      check(rowText(1, "meetingRowTitle") === "1:1 with Sam", "title unchanged after Escape: " + rowText(1, "meetingRowTitle"))
+      check(host.viewOpen(), "Escape in row rename does not close view")
+      check(host.ctrl().window.keyboardPolicy === "none", "keyboard focus released")
+
+      // Losing focus cancels cleanly without modifying the title or stealing focus.
+      rightClick(row(1), "1:1 with Sam row for focus loss")
+      waitFor(function() { return shown(menu) }, "context menu reopened")
+      click(find(menu, "rowMenuRename"), "Rename for focus loss")
+      waitFor(function() { return shown(field) && field.activeFocus }, "rename field focused again")
+      field.text = "Cancelled by blur"
+      var search = find(view(), "meetingSearchField")
+      click(search, "focus search field")
+      waitFor(function() { return !shown(field) && search.activeFocus }, "blur cancelled rename and kept focus on search")
+      check(rowText(1, "meetingRowTitle") === "1:1 with Sam", "title unchanged after focus loss")
+
+      // Whitespace-only submit cancels cleanly without calling the CLI.
+      rightClick(row(1), "1:1 with Sam row for empty")
+      waitFor(function() { return shown(menu) }, "context menu for empty")
+      click(find(menu, "rowMenuRename"), "Rename for empty")
+      waitFor(function() { return shown(field) && field.activeFocus }, "rename field focused for empty")
+      field.text = "   "
+      keyClick(Qt.Key_Return)
+      waitFor(function() { return !shown(field) }, "empty submit exited rename")
+      check(rowText(1, "meetingRowTitle") === "1:1 with Sam", "empty submit left title unchanged")
+
+      // Enter/Return submits safely as argv (shell metacharacters preserved verbatim) and reloads.
+      var tricky = '1:1 $(echo nope) "Sam" & `Dana`'
+      rightClick(row(1), "1:1 with Sam row for submit")
+      waitFor(function() { return shown(menu) }, "context menu for submit")
+      click(find(menu, "rowMenuRename"), "Rename for submit")
+      waitFor(function() { return shown(field) && field.activeFocus }, "rename field focused for submit")
+      field.text = tricky
+      keyClick(Qt.Key_Return)
+      waitFor(function() { return !shown(field) }, "Return exited rename")
+      waitFor(function() { return rowText(1, "meetingRowTitle") === tricky }, "row title updated from reloaded list: " + rowText(1, "meetingRowTitle"), 6000)
+      waitFor(idleCli, "rename cli idle")
+    }
+
+    function driveOpenDelete() {
+      ctl({ cmd: "autosummary", summary: { summary: "Done.", key_points: [], decisions: [], action_items: [],
+                                           chapters: [], generated_at: "2026-11-11T16:00:00Z", model: "claude" } })
+      openView()
+      waitFor(function() { return lines().length === 4 }, "live meeting loaded")
+      var del = find(view(), "deleteMeetingButton")
+      check(!shown(del), "no Delete button during active recording")
+
+      // Stop -> finalizing -> summarizing -> Ended.
+      click(find(view(), "stopButton"), "Stop")
+      waitFor(function() { return feed().status === "finalizing" }, "finalizing")
+      check(!shown(del), "no Delete button while finalizing")
+      waitFor(function() { return shown(find(view(), "summarizing")) }, "summarizing", 6000)
+      check(!shown(del), "no Delete button while summarizing")
+      waitFor(function() { return feed().ended && shown(del) }, "Delete button appears once summary finishes", 6000)
+      check(String(del.text) === "Delete" && !del.danger, "header delete starts unarmed")
+      check(view().deleteArmMs === 4000, "header 4s auto-disarm default: " + view().deleteArmMs)
+
+      // Auto-disarm after timer without deleting.
+      view().deleteArmMs = 250
+      click(del, "arm header delete")
+      check(String(del.text) === "Confirm delete" && del.danger, "header delete armed: " + del.text)
+      waitFor(function() { return String(del.text) === "Delete" && !del.danger }, "header delete auto-disarmed")
+      check(feed().ended, "still on meeting after disarm")
+
+      // Two clicks confirm: deletes the just-ended meeting, returns to list, reloads without it.
+      view().deleteArmMs = 4000
+      click(del, "arm header delete again")
+      check(String(del.text) === "Confirm delete", "armed again")
+      click(del, "confirm header delete")
+      waitFor(function() { return shown(find(view(), "idleState")) && !feed().hasMeeting }, "returned to list", 6000)
+      waitFor(function() { return pastList().count === 2 && rowText(0, "meetingRowTitle") === "Design review" },
+              "just-ended meeting gone from reloaded list: " + pastList().count, 6000)
+
+      // Open a past meeting and delete it from its header too.
+      openPast(0, "Design review")
+      waitFor(function() { return shown(del) && String(del.text) === "Delete" }, "past meeting header Delete")
+      click(del, "arm past header delete")
+      check(String(del.text) === "Confirm delete", "past header delete armed")
+      click(del, "confirm past header delete")
+      waitFor(function() { return shown(find(view(), "idleState")) && !feed().hasMeeting }, "returned to list after past delete", 6000)
+      waitFor(function() { return pastList().count === 1 && rowText(0, "meetingRowTitle") === "1:1 with Sam" },
+              "deleted past meeting gone from list: " + pastList().count, 6000)
+      waitFor(idleCli, "delete cli idle")
+    }
+
+    function driveOpenDeleteFail() {
+      openList()
+      openPast(0, "Design review")
+      var del = find(view(), "deleteMeetingButton")
+      waitFor(function() { return shown(del) }, "header Delete button")
+      click(del, "arm delete")
+      click(del, "confirm failing delete")
+      waitFor(function() { return shown(find(view(), "actionError")) }, "error banner shown", 6000)
+      check(view().actionError.indexOf("Permission denied") !== -1, "CLI error shown: " + view().actionError)
+      check(feed().ended && txt("meetingTitle") === "Design review", "stays on meeting when delete fails")
     }
 
     function drivePastView() {
