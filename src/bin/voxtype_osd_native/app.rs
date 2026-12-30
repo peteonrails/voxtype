@@ -810,6 +810,7 @@ impl App {
         match kind {
             "ok" => self.look.success,
             "no_speech" | "empty" => self.look.warning,
+            k if k.starts_with("copied_") => self.look.warning,
             _ => self.look.error,
         }
     }
@@ -820,6 +821,7 @@ impl App {
             Some(f) => {
                 let icon = match f.kind.as_str() {
                     "ok" => Icon::Done,
+                    k if k.starts_with("copied_") => Icon::Done,
                     "no_speech" | "empty" => Icon::NoSpeech,
                     _ => Icon::Error,
                 };

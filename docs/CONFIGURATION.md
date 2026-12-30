@@ -7454,10 +7454,11 @@ voxtype osd preview aegis-hud --frontend quickshell --layout orb
 ```
 
 Two environment variables exist for the preview and for tests. They are not
-settings: `VOXTYPE_OSD_RUNTIME_DIR` moves the resolved-style JSON out of
-`$XDG_RUNTIME_DIR/voxtype/` so a preview cannot overwrite the file a running OSD
-reads, and `VOXTYPE_OSD_STATE_FILE` points the Quickshell state reader at a file
-other than the daemon's `state`.
+settings: `VOXTYPE_OSD_RUNTIME_DIR` moves the resolved-style JSON (and the
+native OSD's watched runtime directory) out of `$XDG_RUNTIME_DIR/voxtype/` so
+a preview cannot interfere with a running OSD, and `VOXTYPE_OSD_STATE_FILE`
+points the Quickshell and native state readers at a file other than the
+daemon's `state`.
 
 The Style field in the `voxtype configure` OSD section and the Omarchy
 Settings panel pick from the same installed list that `voxtype info styles`

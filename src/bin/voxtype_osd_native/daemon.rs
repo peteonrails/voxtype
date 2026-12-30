@@ -440,6 +440,8 @@ impl Ui {
             "empty",
             "error",
             "output_failed",
+            "copied_no_text_field",
+            "copied_password_field",
         ];
         if !shown.contains(&o.kind.as_str()) || self.session_suppressed {
             return;
@@ -463,6 +465,7 @@ impl Ui {
             "no_input" => "Microphone silent".into(),
             "empty" => "Nothing transcribed".into(),
             "output_failed" => "Couldn't type the text".into(),
+            kind if kind.starts_with("copied_") => "Copied to clipboard".into(),
             _ => "Transcription failed".into(),
         };
         if f.limit {
@@ -562,5 +565,18 @@ mod tests {
         assert!(ui.flash.is_none());
         ui.apply(snap("idle", None, Some(outcome(100, "ok", true))), now);
         assert!(ui.flash.is_none());
+    }
+
+    #[test]
+    fn copied_outcomes_show_copied_to_clipboard() {
+        let now = Instant::now();
+        for kind in ["copied_no_text_field", "copied_password_field"] {
+            let mut ui = Ui::new();
+            ui.apply(snap("recording", Some(session(100)), None), now);
+            ui.apply(snap("idle", None, Some(outcome(100, kind, false))), now);
+            let flash = ui.flash.as_ref().expect(kind);
+            assert_eq!(Ui::flash_text(flash), "Copied to clipboard");
+            assert!(ui.shown());
+        }
     }
 }
