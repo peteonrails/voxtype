@@ -148,6 +148,33 @@ fn join_error_poisons_engine(e: &tokio::task::JoinError) -> bool {
     !e.is_cancelled()
 }
 
+/// Decide whether a streaming capture must retain the full PCM buffer in
+/// memory alongside chunk delivery (`CaptureRetention::Retain`) or can stream
+/// chunks without retaining a duplicate full-recording buffer
+/// (`CaptureRetention::ChannelOnly`, #953).
+///
+/// Full PCM retention stays on whenever any post-stop path may read the
+/// captured buffer:
+/// - `[streaming_recovery] enabled` (defaults to `true`): batch fallback on
+///   streaming failure or empty stream with speech (and failed-audio saving if
+///   that fallback also fails).
+/// - `[output] streaming_final_pass`: re-transcribes the full buffered
+///   recording via the batch path at stop. Kept conservative regardless of
+///   `streaming_commit` so enabling `streaming_final_pass` never drops PCM.
+/// - `needs_retained_audio`: caller-supplied flag for any other post-stop
+///   consumer that requires the full PCM buffer.
+pub(crate) fn streaming_capture_retention(
+    config: &Config,
+    needs_retained_audio: bool,
+) -> audio::CaptureRetention {
+    let recovery_enabled = config.streaming_recovery.unwrap_or_default().enabled;
+    if recovery_enabled || config.output.streaming_final_pass || needs_retained_audio {
+        audio::CaptureRetention::Retain
+    } else {
+        audio::CaptureRetention::ChannelOnly
+    }
+}
+
 /// The tray state for a daemon state. "Ready" would be untrue while the
 /// model the startup preload failed on has not loaded since, so idle shows
 /// the tray's error state until a recording loads it.
@@ -3154,7 +3181,7 @@ impl Daemon {
     }
 
     /// Early-stop the streaming capture: cut audio flow to the backend,
-    /// retain the capture's complete sample buffer for recovery, start the
+    /// retain the capture's complete sample buffer when enabled, start the
     /// OSD silence pump, and stop the mic.
     async fn stop_streaming_capture(&mut self, audio_capture: &mut Option<Box<dyn AudioCapture>>) {
         self.disarm_dead_input_guard();
@@ -3163,7 +3190,12 @@ impl Daemon {
         if let Some(mut capture) = audio_capture.take() {
             match capture.stop().await {
                 Ok(samples) => {
-                    self.history_note(|pending| pending.entry.audio_ms = samples.len() as u64 / 16);
+                    let sample_count = if !samples.is_empty() {
+                        samples.len() as u64
+                    } else {
+                        capture.captured_samples().unwrap_or(0)
+                    };
+                    self.history_note(|pending| pending.entry.audio_ms = sample_count / 16);
                     // Kept for `end_streaming`, which recovers the dictation
                     // from it if the backend fails before typing anything.
                     self.streaming_recovery_audio = samples;
@@ -4466,13 +4498,14 @@ impl Daemon {
         track_silence: bool,
     ) -> std::result::Result<(Box<dyn AudioCapture>, tokio::sync::mpsc::Receiver<Vec<f32>>), ()>
     {
+        let retention = streaming_capture_retention(&self.config, false);
         #[cfg(test)]
         let capture = match self.history_test_capture.take() {
             Some(capture) => Ok(capture),
-            None => audio::create_capture(&self.config.audio),
+            None => audio::create_capture_with_retention(&self.config.audio, retention),
         };
         #[cfg(not(test))]
-        let capture = audio::create_capture(&self.config.audio);
+        let capture = audio::create_capture_with_retention(&self.config.audio, retention);
         match capture {
             Ok(mut capture) => match capture.start().await {
                 Ok(mut chunk_rx) => {
@@ -16425,5 +16458,120 @@ mod tests {
                 None => session.commit_segment_silent(text),
             }
         }
+    }
+
+    #[test]
+    fn streaming_capture_retention_selects_channel_only_when_nothing_needs_pcm() {
+        // Default config has streaming_recovery enabled by default -> Retain.
+        let default_cfg = Config::default();
+        assert_eq!(
+            streaming_capture_retention(&default_cfg, false),
+            audio::CaptureRetention::Retain
+        );
+
+        // Explicit streaming_recovery enabled -> Retain.
+        let recovery_on = Config {
+            streaming_recovery: Some(crate::config::StreamingRecoveryConfig {
+                enabled: true,
+                stop_timeout_secs: 30,
+            }),
+            ..Default::default()
+        };
+        assert_eq!(
+            streaming_capture_retention(&recovery_on, false),
+            audio::CaptureRetention::Retain
+        );
+
+        // streaming_recovery disabled, streaming_final_pass enabled -> Retain
+        // (both OnStop and Live stay conservative).
+        let mut final_pass_on = Config {
+            streaming_recovery: Some(crate::config::StreamingRecoveryConfig {
+                enabled: false,
+                stop_timeout_secs: 30,
+            }),
+            ..Default::default()
+        };
+        final_pass_on.output.streaming_final_pass = true;
+        final_pass_on.output.streaming_commit = crate::config::StreamingCommit::OnStop;
+        assert_eq!(
+            streaming_capture_retention(&final_pass_on, false),
+            audio::CaptureRetention::Retain
+        );
+        final_pass_on.output.streaming_commit = crate::config::StreamingCommit::Live;
+        assert_eq!(
+            streaming_capture_retention(&final_pass_on, false),
+            audio::CaptureRetention::Retain
+        );
+
+        // Both off, but an explicit caller-level buffer consumer needs PCM -> Retain.
+        let mut both_off = Config {
+            streaming_recovery: Some(crate::config::StreamingRecoveryConfig {
+                enabled: false,
+                stop_timeout_secs: 30,
+            }),
+            ..Default::default()
+        };
+        both_off.output.streaming_final_pass = false;
+        assert_eq!(
+            streaming_capture_retention(&both_off, true),
+            audio::CaptureRetention::Retain
+        );
+
+        // Neither recovery, nor final pass, nor any caller consumer needs PCM -> ChannelOnly.
+        assert_eq!(
+            streaming_capture_retention(&both_off, false),
+            audio::CaptureRetention::ChannelOnly
+        );
+    }
+
+    #[tokio::test]
+    async fn stop_streaming_capture_uses_captured_sample_count_when_channel_only() {
+        struct ChannelOnlyFakeCapture {
+            delivered_samples: u64,
+        }
+
+        #[async_trait::async_trait]
+        impl AudioCapture for ChannelOnlyFakeCapture {
+            async fn start(
+                &mut self,
+            ) -> std::result::Result<tokio::sync::mpsc::Receiver<Vec<f32>>, crate::error::AudioError>
+            {
+                let (_tx, rx) = tokio::sync::mpsc::channel(1);
+                Ok(rx)
+            }
+
+            async fn stop(&mut self) -> std::result::Result<Vec<f32>, crate::error::AudioError> {
+                Ok(Vec::new())
+            }
+
+            async fn get_samples(&mut self) -> Vec<f32> {
+                Vec::new()
+            }
+
+            fn captured_samples(&self) -> Option<u64> {
+                Some(self.delivered_samples)
+            }
+        }
+
+        let dir = TempDir::new().unwrap();
+        let mut daemon = history_daemon(dir.path());
+        daemon.history_begin(&State::Streaming {
+            started_at: Instant::now(),
+            model_override: None,
+            partial_buffer: String::new(),
+            finalized_text: String::new(),
+            typed_chars: 0,
+            file_output_path: None,
+        });
+
+        let mut capture: Option<Box<dyn AudioCapture>> = Some(Box::new(ChannelOnlyFakeCapture {
+            delivered_samples: 32_000, // 2.0 seconds at 16 kHz
+        }));
+        daemon.stop_streaming_capture(&mut capture).await;
+
+        assert!(capture.is_none());
+        assert!(daemon.streaming_recovery_audio.is_empty());
+        let pending = daemon.history_take().expect("history pending entry");
+        assert_eq!(pending.entry.audio_ms, 2_000);
     }
 }

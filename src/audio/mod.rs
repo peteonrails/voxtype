@@ -20,6 +20,20 @@ use crate::config::AudioConfig;
 use crate::error::AudioError;
 use tokio::sync::mpsc;
 
+/// How an [`AudioCapture`] instance retains captured PCM samples alongside
+/// its streaming chunk channel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CaptureRetention {
+    /// Accumulate all resampled 16 kHz mono samples in memory so `stop()` and
+    /// `get_samples()` return the full recording.
+    #[default]
+    Retain,
+    /// Deliver audio chunks exclusively through the channel returned by
+    /// `start()`, skipping the full in-memory PCM buffer and stop-time copy.
+    /// Only safe when no post-stop consumer reads the full recording buffer.
+    ChannelOnly,
+}
+
 /// Trait for audio capture implementations
 #[async_trait::async_trait]
 #[allow(
@@ -38,11 +52,28 @@ pub trait AudioCapture: Send + Sync {
     /// This drains the internal buffer and returns samples collected since the last call.
     /// Returns an empty Vec if not yet started or already stopped.
     async fn get_samples(&mut self) -> Vec<f32>;
+
+    /// Total number of resampled samples delivered during this capture, when
+    /// tracked by the implementation. Lets callers measure duration even when
+    /// [`CaptureRetention::ChannelOnly`] skipped full-buffer retention.
+    fn captured_samples(&self) -> Option<u64> {
+        None
+    }
 }
 
-/// Factory function to create audio capture
+/// Factory function to create audio capture with default full-buffer retention.
 pub fn create_capture(config: &AudioConfig) -> Result<Box<dyn AudioCapture>, AudioError> {
-    Ok(Box::new(cpal_capture::CpalCapture::new(config)?))
+    create_capture_with_retention(config, CaptureRetention::Retain)
+}
+
+/// Factory function to create audio capture with an explicit retention policy.
+pub fn create_capture_with_retention(
+    config: &AudioConfig,
+    retention: CaptureRetention,
+) -> Result<Box<dyn AudioCapture>, AudioError> {
+    Ok(Box::new(cpal_capture::CpalCapture::with_retention(
+        config, retention,
+    )?))
 }
 
 /// Wait until the capture stream delivers a chunk containing real signal

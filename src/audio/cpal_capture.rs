@@ -6,10 +6,10 @@
 //! Note: cpal::Stream is not Send, so we run the audio capture in a
 //! dedicated thread and communicate via channels.
 
-use super::AudioCapture;
+use super::{AudioCapture, CaptureRetention};
 use crate::config::AudioConfig;
 use crate::error::AudioError;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use tokio::sync::{mpsc, oneshot};
@@ -25,10 +25,95 @@ enum CaptureCommand {
     GetSamples(oneshot::Sender<Vec<f32>>),
 }
 
-/// Parameters for building an audio input stream
-struct StreamBuildParams {
+/// Shared sink receiving resampled 16 kHz mono chunks from the audio callback.
+///
+/// Extracted so both `build_stream` and deterministic unit tests exercise the
+/// exact same retention, chunk-delivery, and stop-flush behaviour (#953).
+#[derive(Clone)]
+struct CaptureSink {
+    retention: CaptureRetention,
     samples: Arc<Mutex<Vec<f32>>>,
     tx: mpsc::Sender<Vec<f32>>,
+    captured_samples: Arc<AtomicU64>,
+}
+
+impl CaptureSink {
+    fn new(
+        retention: CaptureRetention,
+        tx: mpsc::Sender<Vec<f32>>,
+        captured_samples: Arc<AtomicU64>,
+    ) -> Self {
+        Self {
+            retention,
+            samples: Arc::new(Mutex::new(Vec::new())),
+            tx,
+            captured_samples,
+        }
+    }
+
+    fn push(&self, chunk: Vec<f32>) {
+        if chunk.is_empty() {
+            return;
+        }
+        self.captured_samples
+            .fetch_add(chunk.len() as u64, Ordering::Relaxed);
+        if self.retention == CaptureRetention::Retain {
+            if let Ok(mut guard) = self.samples.lock() {
+                guard.extend_from_slice(&chunk);
+            }
+        }
+        // Bounded, non-blocking delivery (ignore full/closed receiver).
+        let _ = self.tx.try_send(chunk);
+    }
+
+    fn take_samples(&self) -> Vec<f32> {
+        match self.retention {
+            CaptureRetention::Retain => {
+                let mut guard = self.samples.lock().unwrap();
+                std::mem::take(&mut *guard)
+            }
+            CaptureRetention::ChannelOnly => Vec::new(),
+        }
+    }
+
+    fn finish_stop(&self, tail: Vec<f32>) -> Vec<f32> {
+        if !tail.is_empty() {
+            self.captured_samples
+                .fetch_add(tail.len() as u64, Ordering::Relaxed);
+        }
+        match self.retention {
+            CaptureRetention::Retain => {
+                let mut guard = self.samples.lock().unwrap();
+                if !tail.is_empty() {
+                    guard.extend_from_slice(&tail);
+                }
+                // Taken, not cloned: a long recording can exceed 100 MB, and
+                // on macOS a leaked stream closure can still hold this buffer.
+                std::mem::take(&mut *guard)
+            }
+            CaptureRetention::ChannelOnly => {
+                if !tail.is_empty() {
+                    let _ = self.tx.try_send(tail);
+                }
+                Vec::new()
+            }
+        }
+    }
+}
+
+fn finalize_stop_samples(
+    retention: CaptureRetention,
+    samples: Vec<f32>,
+) -> Result<Vec<f32>, AudioError> {
+    if retention == CaptureRetention::Retain && samples.is_empty() {
+        return Err(AudioError::EmptyRecording);
+    }
+    Ok(samples)
+}
+
+/// Parameters for building an audio input stream
+struct StreamBuildParams {
+    sink: CaptureSink,
     source_channels: usize,
     /// Shared with the capture thread so the tail can be flushed on stop.
     /// The resampler lags its input by a chunk, so without this the last
@@ -40,6 +125,10 @@ struct StreamBuildParams {
 pub struct CpalCapture {
     /// Audio configuration
     config: AudioConfig,
+    /// Whether this capture retains a full PCM buffer or streams channel-only.
+    retention: CaptureRetention,
+    /// Total resampled samples seen during the active/most-recent capture.
+    captured_samples: Arc<AtomicU64>,
     /// Command sender to the capture thread
     cmd_tx: Option<std::sync::mpsc::Sender<CaptureCommand>>,
     /// Handle to the capture thread
@@ -47,10 +136,20 @@ pub struct CpalCapture {
 }
 
 impl CpalCapture {
-    /// Create a new cpal audio capture instance
+    /// Create a new cpal audio capture instance with full-buffer retention.
     pub fn new(config: &AudioConfig) -> Result<Self, AudioError> {
+        Self::with_retention(config, CaptureRetention::Retain)
+    }
+
+    /// Create a new cpal audio capture instance with an explicit retention policy.
+    pub fn with_retention(
+        config: &AudioConfig,
+        retention: CaptureRetention,
+    ) -> Result<Self, AudioError> {
         Ok(Self {
             config: config.clone(),
+            retention,
+            captured_samples: Arc::new(AtomicU64::new(0)),
             cmd_tx: None,
             thread_handle: None,
         })
@@ -202,8 +301,9 @@ impl AudioCapture for CpalCapture {
         let (ready_tx, ready_rx) = oneshot::channel::<Result<(), String>>();
 
         // Shared state
-        let samples = Arc::new(Mutex::new(Vec::<f32>::new()));
-        let samples_clone = samples.clone();
+        self.captured_samples.store(0, Ordering::Relaxed);
+        let sink = CaptureSink::new(self.retention, chunk_tx, self.captured_samples.clone());
+        let sink_for_thread = sink.clone();
 
         // Spawn audio capture thread
         let thread_handle = thread::spawn(move || {
@@ -250,8 +350,7 @@ impl AudioCapture for CpalCapture {
 
             // Create the input stream based on sample format
             let make_params = || StreamBuildParams {
-                samples: samples_clone.clone(),
-                tx: chunk_tx.clone(),
+                sink: sink_for_thread.clone(),
                 source_channels,
                 resampler: resampler.clone(),
             };
@@ -318,25 +417,15 @@ impl AudioCapture for CpalCapture {
                         // Drain whatever the resampler still holds. Its delay
                         // line is a chunk deep, so skipping this drops the end
                         // of every recording.
-                        if let Ok(mut guard) = resampler_for_stop.lock() {
-                            if let Some(r) = guard.as_mut() {
-                                let tail = r.flush();
-                                if !tail.is_empty() {
-                                    if let Ok(mut s) = samples_clone.lock() {
-                                        s.extend_from_slice(&tail);
-                                    }
-                                }
-                            }
-                        }
+                        let tail = resampler_for_stop
+                            .lock()
+                            .ok()
+                            .and_then(|mut guard| guard.as_mut().map(|r| r.flush()))
+                            .unwrap_or_default();
 
-                        // Hand over the collected samples. Taken, not cloned:
-                        // the capture is ending, a 30-minute recording is over
-                        // 100 MB, and on macOS a leaked stream closure can
-                        // still hold this buffer, so leave it empty.
-                        let collected = {
-                            let mut guard = samples_clone.lock().unwrap();
-                            std::mem::take(&mut *guard)
-                        };
+                        // Hand over the collected samples (empty in ChannelOnly
+                        // mode, without touching or cloning a full PCM buffer).
+                        let collected = sink_for_thread.finish_stop(tail);
 
                         // Send samples back
                         let _ = response_tx.send(collected);
@@ -344,10 +433,7 @@ impl AudioCapture for CpalCapture {
                     }
                     Ok(CaptureCommand::GetSamples(response_tx)) => {
                         // Get and clear current samples (for continuous recording)
-                        let samples = {
-                            let mut guard = samples_clone.lock().unwrap();
-                            std::mem::take(&mut *guard)
-                        };
+                        let samples = sink_for_thread.take_samples();
                         let _ = response_tx.send(samples);
                     }
                     Err(_) => {
@@ -428,18 +514,21 @@ impl AudioCapture for CpalCapture {
             let _ = handle.join();
         }
 
-        let duration_secs = samples.len() as f32 / self.config.sample_rate as f32;
+        let count = if !samples.is_empty() {
+            samples.len() as u64
+        } else {
+            self.captured_samples.load(Ordering::Relaxed)
+        };
+        let duration_secs = count as f32 / self.config.sample_rate as f32;
         tracing::debug!(
-            "Audio capture stopped: {} samples ({:.2}s)",
+            "Audio capture stopped: {} retained samples, {} captured ({:.2}s, retention={:?})",
             samples.len(),
-            duration_secs
+            count,
+            duration_secs,
+            self.retention
         );
 
-        if samples.is_empty() {
-            return Err(AudioError::EmptyRecording);
-        }
-
-        Ok(samples)
+        finalize_stop_samples(self.retention, samples)
     }
 
     async fn get_samples(&mut self) -> Vec<f32> {
@@ -463,6 +552,10 @@ impl AudioCapture for CpalCapture {
         }
         Vec::new()
     }
+
+    fn captured_samples(&self) -> Option<u64> {
+        Some(self.captured_samples.load(Ordering::Relaxed))
+    }
 }
 
 /// Build an input stream for a specific sample type
@@ -479,11 +572,9 @@ where
     use cpal::traits::DeviceTrait;
 
     let StreamBuildParams {
-        samples,
-        tx,
+        sink,
         source_channels,
         resampler,
-        ..
     } = params;
 
     let stream = device
@@ -514,13 +605,7 @@ where
                     Err(_) => mono_f32,
                 };
 
-                // Store samples
-                if let Ok(mut guard) = samples.lock() {
-                    guard.extend_from_slice(&resampled);
-                }
-
-                // Send chunk for streaming (ignore errors - receiver might be gone)
-                let _ = tx.try_send(resampled);
+                sink.push(resampled);
             },
             err_fn,
             None,
@@ -593,5 +678,98 @@ mod tests {
             Some((0, "substring"))
         );
         assert_eq!(super::select_device_index(&names, "nonexistent"), None);
+    }
+
+    #[test]
+    fn channel_only_streams_chunks_without_retaining_samples() {
+        let (tx, mut rx) = tokio::sync::mpsc::channel(8);
+        let counter = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let sink =
+            super::CaptureSink::new(super::CaptureRetention::ChannelOnly, tx, counter.clone());
+
+        sink.push(vec![0.1, 0.2, 0.3]);
+        sink.push(vec![0.4, 0.5]);
+
+        // Retained buffer must never allocate or accumulate samples.
+        {
+            let guard = sink.samples.lock().unwrap();
+            assert!(guard.is_empty());
+            assert_eq!(guard.capacity(), 0);
+        }
+        assert!(sink.take_samples().is_empty());
+
+        let stopped = sink.finish_stop(vec![0.6]);
+        assert!(stopped.is_empty());
+        assert_eq!(counter.load(std::sync::atomic::Ordering::Relaxed), 6);
+
+        assert_eq!(rx.try_recv().unwrap(), vec![0.1, 0.2, 0.3]);
+        assert_eq!(rx.try_recv().unwrap(), vec![0.4, 0.5]);
+        assert_eq!(rx.try_recv().unwrap(), vec![0.6]);
+        assert!(rx.try_recv().is_err());
+
+        assert!(
+            super::finalize_stop_samples(super::CaptureRetention::ChannelOnly, stopped).is_ok()
+        );
+    }
+
+    #[test]
+    fn retain_accumulates_full_buffer_and_flushes_tail() {
+        let (tx, mut rx) = tokio::sync::mpsc::channel(8);
+        let counter = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let sink = super::CaptureSink::new(super::CaptureRetention::Retain, tx, counter.clone());
+
+        sink.push(vec![0.1, 0.2]);
+        sink.push(vec![0.3, 0.4]);
+
+        let stopped = sink.finish_stop(vec![0.5]);
+        assert_eq!(stopped, vec![0.1, 0.2, 0.3, 0.4, 0.5]);
+        assert_eq!(counter.load(std::sync::atomic::Ordering::Relaxed), 5);
+        // Stop takes the buffer instead of cloning, leaving it empty.
+        assert!(sink.samples.lock().unwrap().is_empty());
+
+        assert_eq!(rx.try_recv().unwrap(), vec![0.1, 0.2]);
+        assert_eq!(rx.try_recv().unwrap(), vec![0.3, 0.4]);
+        assert!(rx.try_recv().is_err());
+
+        assert!(matches!(
+            super::finalize_stop_samples(super::CaptureRetention::Retain, Vec::new()),
+            Err(super::AudioError::EmptyRecording)
+        ));
+        assert_eq!(
+            super::finalize_stop_samples(super::CaptureRetention::Retain, stopped).unwrap(),
+            vec![0.1, 0.2, 0.3, 0.4, 0.5]
+        );
+    }
+
+    #[test]
+    fn retain_take_samples_drains_incrementally_for_eager_mode() {
+        let (tx, _rx) = tokio::sync::mpsc::channel(8);
+        let counter = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let sink = super::CaptureSink::new(super::CaptureRetention::Retain, tx, counter.clone());
+
+        sink.push(vec![1.0, 2.0]);
+        assert_eq!(sink.take_samples(), vec![1.0, 2.0]);
+        assert!(sink.take_samples().is_empty());
+
+        sink.push(vec![3.0]);
+        assert_eq!(sink.finish_stop(vec![4.0]), vec![3.0, 4.0]);
+        assert_eq!(counter.load(std::sync::atomic::Ordering::Relaxed), 4);
+    }
+
+    #[test]
+    fn channel_only_is_nonblocking_when_channel_is_full() {
+        let (tx, mut rx) = tokio::sync::mpsc::channel(1);
+        let counter = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let sink =
+            super::CaptureSink::new(super::CaptureRetention::ChannelOnly, tx, counter.clone());
+
+        sink.push(vec![0.1, 0.2]);
+        // Second push must drop cleanly via try_send without blocking or storing.
+        sink.push(vec![0.3, 0.4]);
+
+        assert_eq!(rx.try_recv().unwrap(), vec![0.1, 0.2]);
+        assert!(rx.try_recv().is_err());
+        assert!(sink.samples.lock().unwrap().is_empty());
+        assert_eq!(counter.load(std::sync::atomic::Ordering::Relaxed), 4);
     }
 }
