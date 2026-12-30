@@ -843,7 +843,7 @@ Every release must keep **every supported distribution artifact AND its document
 | Channel | Artifact / Packaging Files | Docs & Metadata to Update Together |
 |---------|---------------------------|------------------------------------|
 | **Linux Unified Binaries & Companions** | `.github/workflows/build-linux.yml`, `Dockerfile.{x86_64,aarch64,companions}`, `SHA256SUMS.txt` | `docs/INSTALL.md` (Standalone), `website/download/index.html`, GitHub Release notes |
-| **Debian & RPM** | `scripts/package.sh`, `packaging/debian/`, `packaging/rpm/voxtype.spec` | `packaging/debian/changelog`, `packaging/rpm/voxtype.spec`, `docs/INSTALL.md`, `website/index.html`, `website/download/index.html` |
+| **Debian, RPM & pacman** | `nfpm.yaml`, `scripts/package.sh`, `packaging/debian/`, `packaging/rpm/voxtype.spec` | `packaging/debian/changelog`, `packaging/rpm/voxtype.spec`, `docs/INSTALL.md`, `website/index.html`, `website/download/index.html` |
 | **AppImage** | `scripts/build-appimage.sh`, `packaging/appimage/` | If shipped: attach signed `.AppImage` + checksums and update `docs/INSTALL.md`, `website/download/index.html`, `README.md`, `scripts/check-website-versions.sh`, and `scripts/test-install-appimage-guidance.py`. If NOT shipped: keep `python3 scripts/test-install-appimage-guidance.py` green so no broken `.AppImage` download links exist. |
 | **Homebrew (Formula + Cask)** | `peteonrails/homebrew-voxtype` (`Formula/voxtype.rb`, `Casks/voxtype.rb`), mirrored in `packaging/homebrew/` | Formula/Cask `caveats`, tap README, `docs/INSTALL.md`, `docs/INSTALL_MACOS.md`, `README.md`, `website/download/index.html` |
 | **AUR** | `voxtype-bin`, `voxtype`, `voxtype-bin-rc` (mirrored in `packaging/arch-bin-rc/`), `voxtype-git` (`packaging/arch-git/`) | `.install` `post_upgrade()` highlights, `docs/INSTALL.md` (`### Arch Linux`), `website/download/index.html` |
@@ -851,7 +851,9 @@ Every release must keep **every supported distribution artifact AND its document
 | **macOS `.dmg`** | `.github/workflows/build-macos.yml`, `scripts/build-macos-dmg.sh`, `macos/` | `docs/INSTALL_MACOS.md`, `docs/INSTALL.md` (`### macOS`), `Casks/voxtype.rb`, `website/download/index.html` |
 | **Omarchy Settings Plugin** | `omarchy-plugin/manifest.json`, `scripts/stage-omarchy-plugin.sh`, `packaging/omarchy/` | `omarchy-plugin/manifest.json` version (must match `Cargo.toml`), `packaging/omarchy/README.md` |
 
-### Packaging Deb and RPM
+### Packaging deb, rpm and pacman
+
+`scripts/package.sh` stages the files and runs [nFPM](https://nfpm.goreleaser.com) once per format. Package metadata (dependencies, conflicts, scripts) lives in `nfpm.yaml`; the install script is `packaging/scripts/postinstall.sh`. On a tag, the `build-packages` job in `build-linux.yml` runs the same script and attaches the packages to the release.
 
 After binaries are built and validated:
 
@@ -867,13 +869,17 @@ After binaries are built and validated:
 
 # RPM only
 ./scripts/package.sh --rpm-only --skip-build 0.4.3
+
+# Chosen formats (default: "deb rpm")
+./scripts/package.sh --formats "deb rpm archlinux" --skip-build 0.4.3
 ```
 
 Packages are output to `releases/${VERSION}/`:
 - `voxtype_${VERSION}-1_amd64.deb`
-- `voxtype-${VERSION}-1.x86_64.rpm`
+- `voxtype-${VERSION}-1.x86_64.rpm` (Fedora, RHEL, openSUSE and ALT)
+- `voxtype-${VERSION}-1-x86_64.pkg.tar.zst`
 
-Requirements: `fpm` (gem install fpm), `rpmbuild` for RPM, and `cargo`: the man pages are rendered with `cargo xtask man`, which compiles only clap and clap_mangen. Packaging fails if they cannot be rendered.
+Requirements: `nfpm`, `rpm` and `zstd` for validation, and `cargo`: the man pages are rendered with `cargo xtask man`, which compiles only clap and clap_mangen. Packaging fails if they cannot be rendered.
 
 ## AUR Packages
 
