@@ -8927,26 +8927,30 @@ impl Daemon {
             };
 
         #[cfg(target_os = "macos")]
-        let mut hotkey_listener: Option<Box<dyn hotkey::HotkeyListener>> = if self
-            .config
-            .hotkey
-            .enabled
-        {
-            tracing::info!("Hotkey: {}", self.config.hotkey.key);
-            let secondary_model = self.config.whisper.secondary_model.clone();
-            match hotkey::create_listener(&self.config.hotkey, secondary_model) {
-                Ok(listener) => Some(listener),
-                Err(e) => {
-                    tracing::warn!("Failed to create hotkey listener: {}. Use 'voxtype record' commands instead.", e);
-                    None
+        let mut hotkey_listener: Option<Box<dyn hotkey::HotkeyListener>> =
+            if self.config.hotkey.enabled {
+                tracing::info!("Hotkey: {}", self.config.hotkey.key);
+                if let Some(issue) = crate::config::macos_hotkey_issue(&self.config.hotkey.key) {
+                    tracing::warn!("{} {}", issue, crate::config::MACOS_HOTKEY_RECOMMENDATION);
                 }
-            }
-        } else {
-            tracing::info!(
+                let secondary_model = self.config.whisper.secondary_model.clone();
+                match hotkey::create_listener(&self.config.hotkey, secondary_model) {
+                    Ok(listener) => Some(listener),
+                    Err(e) => {
+                        tracing::warn!(
+                            "Failed to create hotkey listener: {}. {}",
+                            e,
+                            crate::config::MACOS_HOTKEY_RECOMMENDATION
+                        );
+                        None
+                    }
+                }
+            } else {
+                tracing::info!(
                 "Built-in hotkey disabled, use 'voxtype record' commands or compositor keybindings"
             );
-            None
-        };
+                None
+            };
         #[cfg(not(any(target_os = "linux", target_os = "macos")))]
         let hotkey_listener: Option<()> = {
             if self.config.hotkey.enabled {

@@ -144,6 +144,54 @@ pub(super) fn default_hotkey_key() -> String {
     }
 }
 
+/// Recommendation shown when `[hotkey] key` is unusable or problematic on macOS.
+pub const MACOS_HOTKEY_RECOMMENDATION: &str =
+    "Use F13-F20 (e.g. key = \"F13\"), RIGHTALT/RIGHTOPTION, FN (works on built-in Apple and \
+     Magic Keyboards; third-party keyboards such as Logitech MX Keys handle Fn in firmware), \
+     or bind `voxtype record toggle` with [hotkey] enabled = false.";
+
+/// Return a warning message if `key` is unsupported or unreliable as a built-in
+/// macOS hotkey (`rdev` listener), or `None` if it is a supported macOS key.
+///
+/// Exposed unconditionally (not gated to `target_os = "macos"`) so unit tests
+/// verify macOS hotkey validation on Linux CI as well as macOS (#1317).
+pub fn macos_hotkey_issue(key: &str) -> Option<String> {
+    let upper = key.trim().to_ascii_uppercase();
+    if upper.is_empty() {
+        return Some("Hotkey key is empty.".to_string());
+    }
+
+    match upper.as_str() {
+        "INSERT" | "INS" => Some(
+            "Hotkey 'INSERT' is not supported on macOS (Mac keyboards have no Insert key and \
+             macOS does not emit Key::Insert)."
+                .to_string(),
+        ),
+        "F21" | "F22" | "F23" | "F24" => Some(format!(
+            "Hotkey '{upper}' is not supported on macOS (macOS only defines virtual keycodes \
+             through F20)."
+        )),
+        "SCROLLLOCK" | "PAUSE" | "PRINTSCREEN" | "SYSRQ" => Some(format!(
+            "Hotkey '{upper}' is a Linux/PC key absent on Apple keyboards (it only fires on \
+             external PC keyboards via macOS F13-F15 translation)."
+        )),
+        // Keys emitted by rdev on macOS (matching src/hotkey_macos.rs::parse_key_name)
+        "F1" | "F2" | "F3" | "F4" | "F5" | "F6" | "F7" | "F8" | "F9" | "F10" | "F11" | "F12"
+        | "F13" | "F14" | "F15" | "F16" | "F17" | "F18" | "F19" | "F20" | "FN" | "FUNCTION"
+        | "GLOBE" | "LEFTALT" | "LEFTOPT" | "LEFTOPTION" | "ALT" | "OPTION" | "RIGHTALT"
+        | "RIGHTOPT" | "RIGHTOPTION" | "LEFTCTRL" | "LEFTCONTROL" | "CTRL" | "CONTROL"
+        | "RIGHTCTRL" | "RIGHTCONTROL" | "LEFTSHIFT" | "SHIFT" | "RIGHTSHIFT" | "LEFTMETA"
+        | "LEFTCMD" | "LEFTCOMMAND" | "CMD" | "COMMAND" | "META" | "RIGHTMETA" | "RIGHTCMD"
+        | "RIGHTCOMMAND" | "ESCAPE" | "ESC" | "SPACE" | "TAB" | "CAPSLOCK" | "BACKSPACE"
+        | "ENTER" | "RETURN" | "UP" | "UPARROW" | "DOWN" | "DOWNARROW" | "LEFT" | "LEFTARROW"
+        | "RIGHT" | "RIGHTARROW" | "HOME" | "END" | "PAGEUP" | "PAGEDOWN" | "DELETE" => None,
+        single if single.len() == 1 && single.as_bytes()[0].is_ascii_uppercase() => None,
+        _ => Some(format!(
+            "Hotkey '{upper}' is not supported by macOS global hotkey capture."
+        )),
+    }
+}
+
 impl HotkeyConfig {
     /// Apply `VOXTYPE_*` environment overrides to this section.
     pub(crate) fn apply_env(&mut self, env: &crate::config::load::Env) {
@@ -380,5 +428,52 @@ mod tests {
             Some("pt")
         );
         assert!(HotkeyConfig::default().language_modifiers.is_empty());
+    }
+
+    #[test]
+    fn macos_hotkey_issue_flags_insert_and_linux_only_keys() {
+        for bad in ["INSERT", "insert", " ins "] {
+            let issue = macos_hotkey_issue(bad).expect("INSERT must warn on macOS");
+            assert!(issue.contains("INSERT"), "{bad}: {issue}");
+        }
+        for pc_key in ["SCROLLLOCK", "PAUSE", "PRINTSCREEN", "SYSRQ"] {
+            let issue = macos_hotkey_issue(pc_key).expect("PC key must warn on macOS");
+            assert!(issue.contains(pc_key), "{pc_key}: {issue}");
+        }
+        for high_f in ["F21", "F22", "F23", "F24"] {
+            let issue = macos_hotkey_issue(high_f).expect("F21+ must warn on macOS");
+            assert!(issue.contains("F20"), "{high_f}: {issue}");
+        }
+        for unknown in ["", "MENU", "COMPOSE", "NUMLOCK", "KEY_INSERT", "BTN_SIDE"] {
+            assert!(
+                macos_hotkey_issue(unknown).is_some(),
+                "{unknown} must warn on macOS"
+            );
+        }
+    }
+
+    #[test]
+    fn macos_hotkey_issue_accepts_supported_macos_keys() {
+        for good in [
+            "FN",
+            "fn",
+            "GLOBE",
+            "F1",
+            "F12",
+            "F13",
+            "F16",
+            "F20",
+            "RIGHTALT",
+            "RIGHTOPTION",
+            "RIGHTCTRL",
+            "RIGHTMETA",
+            "CAPSLOCK",
+        ] {
+            assert_eq!(
+                macos_hotkey_issue(good),
+                None,
+                "{good} should be accepted on macOS"
+            );
+        }
     }
 }

@@ -789,6 +789,23 @@ pub fn parse_show_environment(text: &str) -> (bool, bool) {
     (has("WAYLAND_DISPLAY"), has("DISPLAY"))
 }
 
+/// Warn when `[hotkey] key` is unsupported or unreliable on macOS (e.g.
+/// `INSERT`, `SCROLLLOCK`, `PAUSE`, `F21`–`F24`) (#1317).
+pub fn macos_hotkey_check(hotkey_enabled: bool, key: &str) -> Option<Check> {
+    const ID: &str = "input.macos_hotkey";
+    if !hotkey_enabled {
+        return None;
+    }
+    match crate::config::macos_hotkey_issue(key) {
+        Some(issue) => Some(Check::warn(
+            ID,
+            issue,
+            crate::config::MACOS_HOTKEY_RECOMMENDATION,
+        )),
+        None => Some(Check::ok(ID, format!("Hotkey: {key}"))),
+    }
+}
+
 /// evdev hotkey: the daemon needs to read at least one /dev/input/event*.
 ///
 /// With the built-in hotkey off, the same access only powers the
@@ -1929,14 +1946,20 @@ pub async fn run(config: &Config, config_path: Option<&Path>, scope: Scope) -> R
     }
 
     #[cfg(target_os = "macos")]
-    if scope == Scope::Full {
-        let exe = std::env::current_exe().ok();
-        checks.extend(macos_accessibility_check(
-            crate::output::macos_paste::is_accessibility_trusted(),
-            exe.as_deref(),
-            config.output.mode,
+    {
+        checks.extend(macos_hotkey_check(
             config.hotkey.enabled,
+            &config.hotkey.key,
         ));
+        if scope == Scope::Full {
+            let exe = std::env::current_exe().ok();
+            checks.extend(macos_accessibility_check(
+                crate::output::macos_paste::is_accessibility_trusted(),
+                exe.as_deref(),
+                config.output.mode,
+                config.hotkey.enabled,
+            ));
+        }
     }
 
     // At startup the evdev listener reports its own failure (and exits), so
@@ -4108,5 +4131,32 @@ mod tests {
         // Clipboard-only with built-in hotkey disabled needs no Accessibility
         assert!(macos_accessibility_check(false, None, OutputMode::Clipboard, false).is_none());
         assert!(macos_accessibility_check(false, None, OutputMode::File, false).is_none());
+    }
+
+    #[test]
+    fn macos_hotkey_check_warns_on_insert_and_recommends_alternatives() {
+        assert!(macos_hotkey_check(false, "INSERT").is_none());
+
+        let insert = macos_hotkey_check(true, "INSERT").unwrap();
+        assert_eq!(insert.severity, Severity::Warn);
+        assert_eq!(heading(insert.id), "Input");
+        assert!(insert.message.contains("INSERT"), "{}", insert.message);
+        let fix = insert.fix.unwrap();
+        assert!(fix.contains("F13-F20"), "{fix}");
+        assert!(fix.contains("FN"), "{fix}");
+        assert!(fix.contains("Logitech MX Keys"), "{fix}");
+        assert!(fix.contains("voxtype record toggle"), "{fix}");
+
+        let scroll = macos_hotkey_check(true, "SCROLLLOCK").unwrap();
+        assert_eq!(scroll.severity, Severity::Warn);
+
+        let f24 = macos_hotkey_check(true, "F24").unwrap();
+        assert_eq!(f24.severity, Severity::Warn);
+
+        let f13 = macos_hotkey_check(true, "F13").unwrap();
+        assert_eq!(f13.severity, Severity::Ok);
+
+        let fn_key = macos_hotkey_check(true, "FN").unwrap();
+        assert_eq!(fn_key.severity, Severity::Ok);
     }
 }
