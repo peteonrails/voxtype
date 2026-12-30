@@ -112,6 +112,9 @@ pub enum KeyType {
     /// enumerated as individual keys; the schema exposes the whole map
     /// separately.
     MapString,
+    /// A dotted-tail map of finite non-negative floats, e.g.
+    /// `whisper.language_weights.<lang>`.
+    MapFloat,
 }
 
 impl KeyType {
@@ -126,6 +129,7 @@ impl KeyType {
             KeyType::Enum { .. } => "enum",
             KeyType::DynamicEnum { .. } => "dynamic_enum",
             KeyType::MapString => "map_string",
+            KeyType::MapFloat => "map_float",
         }
     }
 }
@@ -349,8 +353,11 @@ const fn open(choices: &'static [&'static str]) -> KeyType {
     }
 }
 
-/// The dotted prefix of the one map-valued key family.
+/// The dotted prefix of the string map key family (`text.replacements.<from>`).
 pub const REPLACEMENTS_TABLE: &str = "text.replacements";
+
+/// The dotted prefix of the language-weight map family (`whisper.language_weights.<lang>`).
+pub const LANGUAGE_WEIGHTS_TABLE: &str = "whisper.language_weights";
 
 // ---------------------------------------------------------------------------
 // The allowlist.
@@ -477,6 +484,16 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         "Engine",
         "Language",
         "Spoken language code, or auto to detect. A comma-separated list constrains auto-detection to those languages.",
+    )
+    .for_engine("whisper"),
+    spec(
+        "whisper.language_weights.<lang>",
+        LANGUAGE_WEIGHTS_TABLE,
+        "<lang>",
+        KeyType::MapFloat,
+        "Engine",
+        "Language weights",
+        "Per-language score multipliers for constrained Whisper language detection (finite non-negative floats; missing languages default to 1.0).",
     )
     .for_engine("whisper"),
     spec(
@@ -4126,7 +4143,7 @@ pub fn find_key(dotted: &str) -> Option<Found> {
     if let Some(s) = CONFIG_KEYS.iter().find(|s| matches(s.key)) {
         // The literal placeholder form ("text.replacements.<from>") is a
         // documentation artifact, not a settable key.
-        if matches!(s.ty, KeyType::MapString) {
+        if matches!(s.ty, KeyType::MapString | KeyType::MapFloat) {
             return None;
         }
         return Some(Found::Key(s));
@@ -4137,11 +4154,19 @@ pub fn find_key(dotted: &str) -> Option<Found> {
     }
     CONFIG_KEYS
         .iter()
-        .filter(|s| s.ty == KeyType::MapString)
+        .filter(|s| matches!(s.ty, KeyType::MapString | KeyType::MapFloat))
         .find(|s| s.table.split('.').eq(table.iter().map(String::as_str)))
-        .map(|s| Found::MapEntry {
-            spec: s,
-            entry: entry.clone(),
+        .and_then(|s| {
+            let entry = if s.ty == KeyType::MapFloat {
+                let normalized = entry.trim().to_ascii_lowercase();
+                if normalized.is_empty() {
+                    return None;
+                }
+                normalized
+            } else {
+                entry.clone()
+            };
+            Some(Found::MapEntry { spec: s, entry })
         })
 }
 
@@ -4211,7 +4236,9 @@ pub fn misplaced_section_home(name: &str) -> Option<String> {
 
 /// Scalar keys only — the ones that appear in the schema's `keys` array.
 pub fn scalar_keys() -> impl Iterator<Item = &'static KeySpec> {
-    CONFIG_KEYS.iter().filter(|s| s.ty != KeyType::MapString)
+    CONFIG_KEYS
+        .iter()
+        .filter(|s| !matches!(s.ty, KeyType::MapString | KeyType::MapFloat))
 }
 
 /// The label every settings surface shows for `key`: `voxtype configure`,
@@ -4404,6 +4431,15 @@ pub fn validate_value(spec: &KeySpec, raw: &str) -> Result<TypedValue, ValueErro
                 Ok(TypedValue::StringList(items))
             }
         }
+        KeyType::MapFloat => {
+            let parsed: f32 = raw.trim().parse().map_err(|_| ValueError::NotFloat {
+                value: raw.to_string(),
+            })?;
+            let valid = super::validate_language_weight_value(spec.key, parsed)
+                .map_err(ValueError::InvalidSetting)?;
+            let shortest = valid.to_string().parse::<f64>().unwrap_or(valid as f64);
+            Ok(TypedValue::Float(shortest))
+        }
         KeyType::String | KeyType::DynamicEnum { .. } | KeyType::MapString => {
             if raw.is_empty() && spec.key != "history.exclude_apps" {
                 return Err(ValueError::Empty { key: spec.key });
@@ -4543,6 +4579,15 @@ pub fn resolve(key: &str, cfg: &Config) -> Option<Json> {
             json!(serde_json::to_value(mode).ok()?)
         }
         "whisper.language" => language_json(&cfg.whisper.language),
+        "whisper.language_weights.<lang>" => {
+            let map: Map<String, Json> = cfg
+                .whisper
+                .language_weights
+                .iter()
+                .map(|(k, v)| (k.clone(), f32_json(*v)))
+                .collect();
+            Json::Object(map)
+        }
         "whisper.translate" => json!(cfg.whisper.translate),
         "whisper.threads" => match cfg.whisper.threads {
             Some(n) => json!(n),
@@ -5165,6 +5210,12 @@ pub fn schema_json(cfg: &Config, path: &Path, editor: &ConfigEditor) -> Json {
         .iter()
         .map(|(k, v)| (k.clone(), json!(v)))
         .collect();
+    let language_weights: Map<String, Json> = cfg
+        .whisper
+        .language_weights
+        .iter()
+        .map(|(k, v)| (k.clone(), f32_json(*v)))
+        .collect();
     let profiles = serde_json::to_value(&cfg.profiles).unwrap_or_else(|_| json!({}));
     // `voxtype_version` is this CLI's build. `daemon_version` is what is
     // actually serving dictation, which is routinely a different thing: an
@@ -5189,6 +5240,7 @@ pub fn schema_json(cfg: &Config, path: &Path, editor: &ConfigEditor) -> Json {
             ),
         )],
         "replacements": Json::Object(replacements),
+        "language_weights": Json::Object(language_weights),
         "profiles": profiles,
         "profile_keys": profile_keys_json(),
         "section_aliases": { "Engine": "Local" },
@@ -5246,6 +5298,16 @@ pub fn get_all_json(cfg: &Config) -> Json {
         .map(|(k, v)| (k.clone(), json!(v)))
         .collect();
     o.insert(REPLACEMENTS_TABLE.to_string(), Json::Object(replacements));
+    let language_weights: Map<String, Json> = cfg
+        .whisper
+        .language_weights
+        .iter()
+        .map(|(k, v)| (k.clone(), f32_json(*v)))
+        .collect();
+    o.insert(
+        LANGUAGE_WEIGHTS_TABLE.to_string(),
+        Json::Object(language_weights),
+    );
     o.insert(
         "profiles".to_string(),
         serde_json::to_value(&cfg.profiles).unwrap_or_else(|_| json!({})),
@@ -5257,6 +5319,12 @@ pub fn get_all_json(cfg: &Config) -> Json {
 pub fn resolve_found(found: &Found, cfg: &Config) -> Json {
     match found {
         Found::Key(s) => resolve(s.key, cfg).unwrap_or(Json::Null),
+        Found::MapEntry { spec, entry } if spec.table == LANGUAGE_WEIGHTS_TABLE => {
+            match cfg.whisper.language_weights.get(entry) {
+                Some(&v) => f32_json(v),
+                None => Json::Null,
+            }
+        }
         Found::MapEntry { entry, .. } => match cfg.text.replacements.get(entry) {
             Some(v) => json!(v),
             None => Json::Null,
@@ -5268,6 +5336,10 @@ pub fn resolve_found(found: &Found, cfg: &Config) -> Json {
 pub fn file_value_found(found: &Found, editor: &ConfigEditor) -> Json {
     match found {
         Found::Key(s) => file_value(editor, s),
+        Found::MapEntry { spec, entry } if spec.ty == KeyType::MapFloat => editor
+            .get_float(spec.table, entry)
+            .map(|f| json!(f))
+            .unwrap_or(Json::Null),
         Found::MapEntry { spec, entry } => editor
             .get_string(spec.table, entry)
             .map(|s| json!(s))
@@ -5330,6 +5402,7 @@ mod tests {
                 _ => "en, es".to_string(),
             },
             KeyType::MapString => "test-value".to_string(),
+            KeyType::MapFloat => "0.5".to_string(),
         }
     }
 
@@ -5573,6 +5646,51 @@ mod tests {
         assert_eq!(entry["type"], "string_list");
         assert_eq!(entry["value"], json!(["Voxtype", "PipeWire"]));
         assert_eq!(entry["file_value"], json!(["Voxtype", "PipeWire"]));
+    }
+
+    #[test]
+    fn whisper_language_weights_round_trip_and_reject_invalid_via_config_set() {
+        let (_dir, path) = temp_config();
+
+        // Placeholder is rejected; concrete entries normalize case and round-trip.
+        assert!(find_key("whisper.language_weights.<lang>").is_none());
+        let written =
+            config_set::set_key(path.clone(), "whisper.language_weights.PL", "0.5").unwrap();
+        assert_eq!(written.key, "whisper.language_weights.pl");
+        assert_eq!(written.value.to_json(), json!(0.5));
+        config_set::set_key(path.clone(), "whisper.language_weights.en", "1.0").unwrap();
+
+        let cfg = load_config(Some(&path)).unwrap();
+        assert_eq!(cfg.whisper.language_weights.get("pl"), Some(&0.5));
+        assert_eq!(cfg.whisper.language_weights.get("en"), Some(&1.0));
+
+        let found_pl = find_key("whisper.language_weights.PL").unwrap();
+        assert_eq!(resolve_found(&found_pl, &cfg), json!(0.5));
+        let editor = ConfigEditor::load_from_path(path.clone()).unwrap();
+        assert_eq!(file_value_found(&found_pl, &editor), json!(0.5));
+
+        let doc = schema_json(&cfg, &path, &editor);
+        assert_eq!(doc["language_weights"]["pl"], json!(0.5));
+        assert!(!doc["keys"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|k| k["key"] == json!("whisper.language_weights.<lang>")));
+
+        // Negative, NaN, inf, and non-numeric weights are rejected without touching the file.
+        let before = fs::read_to_string(&path).unwrap();
+        for bad in ["-0.5", "NaN", "inf", "-inf", "1e40", "nope"] {
+            let err =
+                config_set::set_key(path.clone(), "whisper.language_weights.pl", bad).unwrap_err();
+            assert_eq!(err.exit_code(), 2, "{bad}: {err}");
+            assert_eq!(fs::read_to_string(&path).unwrap(), before, "{bad}");
+        }
+
+        // Unset removes just the targeted language.
+        config_set::unset_key(path.clone(), "whisper.language_weights.pl").unwrap();
+        let cfg = load_config(Some(&path)).unwrap();
+        assert!(!cfg.whisper.language_weights.contains_key("pl"));
+        assert_eq!(cfg.whisper.language_weights.get("en"), Some(&1.0));
     }
 
     /// Invariant 3: every closed enum choice deserializes.

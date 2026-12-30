@@ -8,8 +8,9 @@
 //! - Constrained auto-detect: Detect from a user-specified subset of languages
 
 use super::{RequestHints, TimedSegment};
-use crate::config::{LanguageConfig, WhisperConfig};
+use crate::config::{validate_language_weights, LanguageConfig, WhisperConfig};
 use crate::error::TranscribeError;
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Mutex;
 
@@ -62,6 +63,8 @@ pub(crate) trait WhisperBackend {
 pub(crate) struct WhisperFlow {
     /// Language configuration (single, auto, or array)
     language: LanguageConfig,
+    /// Normalized per-language score multipliers for constrained detection (#1211)
+    language_weights: BTreeMap<String, f32>,
     /// Whether to translate to English
     translate: bool,
     /// Number of threads to use
@@ -81,16 +84,24 @@ pub(crate) struct WhisperFlow {
 }
 
 impl WhisperFlow {
-    pub(crate) fn new(config: &WhisperConfig, threads: usize) -> Self {
-        Self {
+    pub(crate) fn try_new(config: &WhisperConfig, threads: usize) -> Result<Self, TranscribeError> {
+        let language_weights = validate_language_weights(&config.language_weights)
+            .map_err(TranscribeError::ConfigError)?;
+        Ok(Self {
             language: config.language.clone(),
+            language_weights,
             translate: config.translate,
             threads,
             context_window_optimization: config.context_window_optimization,
             initial_prompt: config.initial_prompt.clone(),
             active_vocabulary: Mutex::new(Vec::new()),
             last_language: Mutex::new(None),
-        }
+        })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn new(config: &WhisperConfig, threads: usize) -> Self {
+        Self::try_new(config, threads).expect("valid WhisperConfig in test")
     }
 
     fn spec(
@@ -251,7 +262,9 @@ impl WhisperFlow {
     /// This runs the mel spectrogram computation and language detection head to get
     /// probabilities for all languages, then picks the highest-scoring language
     /// from the user's allowed set. Probability placed on closely related languages
-    /// outside the allowed set is pooled into the allowed family member(s) (#878).
+    /// outside the allowed set is pooled into the allowed family member(s) (#878),
+    /// and the pooled score is then multiplied by any configured per-language weight
+    /// from `[whisper] language_weights` (#1211).
     fn select_language_from_allowed(
         &self,
         backend: &dyn WhisperBackend,
@@ -261,15 +274,27 @@ impl WhisperFlow {
         // Run language detection to get probabilities for all languages
         let (detected_id, probs) = backend.lang_detect(samples, self.threads)?;
 
-        // Find the highest-scoring language from our allowed set, pooling
-        // probability from unallowed close relatives so e.g. Norwegian heard
-        // as Swedish or Danish does not fall back to English (#878).
-        let mut best_lang = None;
-        let mut best_score = -1.0f32;
-        let mut best_raw = 0.0f32;
+        struct Candidate {
+            lang: String,
+            weighted_score: f32,
+            pooled_score: f32,
+            raw_prob: f32,
+            weight: f32,
+        }
+
+        // Find the highest-scoring language from our allowed set:
+        // 1. Pool probability from unallowed close relatives (#878)
+        // 2. Multiply the pooled score by the configured weight (default 1.0, #1211)
+        // Weight 0.0 never wins unless every allowed language has weighted score 0.0
+        // (and on a 0.0 tie, any positive-weight language beats a 0.0-weight language).
+        let mut best: Option<Candidate> = None;
 
         for lang in allowed {
-            let Some(lang_id) = backend.lang_id(lang) else {
+            let normalized = lang.trim().to_ascii_lowercase();
+            let Some(lang_id) = backend
+                .lang_id(lang)
+                .or_else(|| backend.lang_id(&normalized))
+            else {
                 tracing::warn!("Unknown language code '{}' in language array", lang);
                 continue;
             };
@@ -283,31 +308,84 @@ impl WhisperFlow {
                 .filter_map(|rel_id| usize::try_from(rel_id).ok().and_then(|i| probs.get(i)))
                 .copied()
                 .sum();
-            let score = raw_prob + pooled_relatives;
-            if score > best_score {
-                best_score = score;
-                best_raw = raw_prob;
-                best_lang = Some(lang.clone());
+            let pooled_score = raw_prob + pooled_relatives;
+            let weight = self
+                .language_weights
+                .get(&normalized)
+                .copied()
+                .unwrap_or(1.0);
+            let weighted_score = pooled_score * weight;
+
+            let is_better = match &best {
+                None => true,
+                Some(cur) => {
+                    weighted_score > cur.weighted_score
+                        || (weighted_score == cur.weighted_score
+                            && weight > 0.0
+                            && cur.weight == 0.0)
+                }
+            };
+            if is_better {
+                best = Some(Candidate {
+                    lang: lang.clone(),
+                    weighted_score,
+                    pooled_score,
+                    raw_prob,
+                    weight,
+                });
             }
         }
 
-        let selected = best_lang.unwrap_or_else(|| {
-            tracing::warn!(
-                "No valid languages found in allowed set {:?}, using first: {}",
-                allowed,
-                allowed.first().map(|s| s.as_str()).unwrap_or("en")
-            );
-            allowed.first().cloned().unwrap_or_else(|| "en".to_string())
-        });
+        let (selected, best_weighted, best_pooled, best_raw, best_weight) = match best {
+            Some(c) => (
+                c.lang,
+                c.weighted_score,
+                c.pooled_score,
+                c.raw_prob,
+                c.weight,
+            ),
+            None => {
+                let fallback = allowed.first().cloned().unwrap_or_else(|| "en".to_string());
+                tracing::warn!(
+                    "No valid languages found in allowed set {:?}, using first: {}",
+                    allowed,
+                    fallback
+                );
+                (fallback, 0.0, 0.0, 0.0, 1.0)
+            }
+        };
 
         // Log the detection result
         let detected_lang = backend.lang_str(detected_id).unwrap_or("unknown");
-        if best_score > best_raw {
+        if !self.language_weights.is_empty() {
+            if best_pooled > best_raw {
+                tracing::info!(
+                    "Language detection: Whisper detected '{}', selected '{}' (weighted={:.1}%, pooled={:.1}%, raw={:.1}%, weight={}) from allowed {:?}",
+                    detected_lang,
+                    selected,
+                    best_weighted * 100.0,
+                    best_pooled * 100.0,
+                    best_raw * 100.0,
+                    best_weight,
+                    allowed
+                );
+            } else {
+                tracing::info!(
+                    "Language detection: Whisper detected '{}', selected '{}' (weighted={:.1}%, raw={:.1}%, weight={}) from allowed {:?}",
+                    detected_lang,
+                    selected,
+                    best_weighted * 100.0,
+                    best_raw * 100.0,
+                    best_weight,
+                    allowed
+                );
+            }
+        } else if best_pooled > best_raw {
             tracing::info!(
                 "Language detection: Whisper detected '{}', selected '{}' (prob={:.1}%, raw={:.1}%) from allowed {:?}",
                 detected_lang,
                 selected,
-                best_score * 100.0,
+                best_pooled * 100.0,
                 best_raw * 100.0,
                 allowed
             );
@@ -316,7 +394,7 @@ impl WhisperFlow {
                 "Language detection: Whisper detected '{}', selected '{}' (prob={:.1}%) from allowed {:?}",
                 detected_lang,
                 selected,
-                best_score * 100.0,
+                best_pooled * 100.0,
                 allowed
             );
         }
@@ -1475,5 +1553,201 @@ mod tests {
                 );
             }
         }
+    }
+
+    fn flow_with_weights(weights: &[(&str, f32)]) -> WhisperFlow {
+        let config = WhisperConfig {
+            language_weights: weights
+                .iter()
+                .map(|(k, v)| ((*k).to_string(), *v))
+                .collect(),
+            ..Default::default()
+        };
+        WhisperFlow::try_new(&config, 1).unwrap()
+    }
+
+    #[test]
+    fn language_weights_empty_map_matches_unweighted_selection() {
+        let empty = WhisperFlow::try_new(&WhisperConfig::default(), 1).unwrap();
+        let explicit_ones = flow_with_weights(&[("en", 1.0), ("pl", 1.0)]);
+
+        for probs in [
+            vec![("en", 0.45), ("pl", 0.55)],
+            vec![("en", 0.55), ("pl", 0.45)],
+            vec![("en", 0.50), ("pl", 0.50)],
+            vec![("en", 0.00), ("pl", 0.00)],
+        ] {
+            let backend = MockLangBackend::new(&probs);
+            assert_eq!(
+                empty
+                    .select_language_from_allowed(&backend, &[], &allowed(&["en", "pl"]))
+                    .unwrap(),
+                explicit_ones
+                    .select_language_from_allowed(&backend, &[], &allowed(&["en", "pl"]))
+                    .unwrap(),
+                "{probs:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn language_weights_bias_below_and_above_one_with_default_one() {
+        // Weight below 1.0 makes Polish harder to pick: 0.60 * 0.5 = 0.30 < 0.40 * 1.0
+        let penalize_pl = flow_with_weights(&[("pl", 0.5)]);
+        let backend = MockLangBackend::new(&[("en", 0.40), ("pl", 0.60)]);
+        assert_eq!(
+            penalize_pl
+                .select_language_from_allowed(&backend, &[], &allowed(&["en", "pl"]))
+                .unwrap(),
+            "en"
+        );
+        // Strong Polish signal still wins: 0.85 * 0.5 = 0.425 > 0.15 * 1.0
+        let strong_pl = MockLangBackend::new(&[("en", 0.15), ("pl", 0.85)]);
+        assert_eq!(
+            penalize_pl
+                .select_language_from_allowed(&strong_pl, &[], &allowed(&["en", "pl"]))
+                .unwrap(),
+            "pl"
+        );
+
+        // Weight above 1.0 makes Polish easier to pick: 0.35 * 2.0 = 0.70 > 0.65 * 1.0
+        let boost_pl = flow_with_weights(&[("PL", 2.0)]);
+        let backend = MockLangBackend::new(&[("en", 0.65), ("pl", 0.35)]);
+        assert_eq!(
+            boost_pl
+                .select_language_from_allowed(&backend, &[], &allowed(&["en", "pl"]))
+                .unwrap(),
+            "pl"
+        );
+    }
+
+    #[test]
+    fn language_weights_zero_never_wins_unless_every_allowed_scores_zero() {
+        // Zero weight loses to any positive weighted score even when raw prob is dominant.
+        let mute_pl = flow_with_weights(&[("pl", 0.0), ("en", 1.0)]);
+        let backend = MockLangBackend::new(&[("pl", 0.999), ("en", 0.001)]);
+        assert_eq!(
+            mute_pl
+                .select_language_from_allowed(&backend, &[], &allowed(&["pl", "en"]))
+                .unwrap(),
+            "en"
+        );
+
+        // Even when the other positive-weight language has 0.0 probability, a 0.0-weighted
+        // language listed first still yields to the positive-weighted language.
+        let zero_en = MockLangBackend::new(&[("pl", 0.95), ("en", 0.0)]);
+        assert_eq!(
+            mute_pl
+                .select_language_from_allowed(&zero_en, &[], &allowed(&["pl", "en"]))
+                .unwrap(),
+            "en"
+        );
+
+        // When every allowed language has weighted score 0.0 (all weights 0.0), the first
+        // allowed language is returned as deterministic fallback.
+        let all_zero = flow_with_weights(&[("pl", 0.0), ("en", 0.0)]);
+        let backend = MockLangBackend::new(&[("pl", 0.4), ("en", 0.6)]);
+        assert_eq!(
+            all_zero
+                .select_language_from_allowed(&backend, &[], &allowed(&["pl", "en"]))
+                .unwrap(),
+            "pl"
+        );
+    }
+
+    #[test]
+    fn language_weights_apply_after_close_relative_pooling() {
+        // #878 + #1211: Norwegian raw=0.05, unallowed Swedish=0.55 -> pooled=0.60.
+        // English raw=0.30.
+        // Pooling FIRST then multiplying by weight:
+        //   weight(no) = 0.4 => 0.60 * 0.4 = 0.24 < 0.30 => picks "en"
+        //   (If weighting had happened BEFORE pooling: 0.05 * 0.4 + 0.55 = 0.57 > 0.30!)
+        let backend = MockLangBackend::new(&[("en", 0.30), ("no", 0.05), ("sv", 0.55)]);
+        let downweight_no = flow_with_weights(&[("no", 0.4), ("en", 1.0)]);
+        assert_eq!(
+            downweight_no
+                .select_language_from_allowed(&backend, &[], &allowed(&["no", "en"]))
+                .unwrap(),
+            "en"
+        );
+
+        // With weight(no) = 0.6: pooled 0.60 * 0.6 = 0.36 > 0.30 => picks "no"
+        let moderate_no = flow_with_weights(&[("no", 0.6), ("en", 1.0)]);
+        assert_eq!(
+            moderate_no
+                .select_language_from_allowed(&backend, &[], &allowed(&["no", "en"]))
+                .unwrap(),
+            "no"
+        );
+    }
+
+    #[test]
+    fn whisper_flow_try_new_rejects_negative_and_non_finite_weights() {
+        for bad in [-0.5f32, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let mut config = WhisperConfig::default();
+            config.language_weights.insert("pl".into(), bad);
+            let err = WhisperFlow::try_new(&config, 1)
+                .err()
+                .expect("invalid weight must fail");
+            assert!(
+                matches!(err, TranscribeError::ConfigError(_)),
+                "unexpected error variant: {err}"
+            );
+            assert!(err.to_string().contains("pl"), "{err}");
+        }
+    }
+
+    #[test]
+    fn whisper_flow_transcribe_passes_weighted_constrained_language_to_backend() {
+        struct RecordingBackend {
+            inner: MockLangBackend,
+            seen_language: Mutex<Option<String>>,
+        }
+
+        impl WhisperBackend for RecordingBackend {
+            fn full(
+                &self,
+                _samples: &[f32],
+                spec: &DecodeSpec,
+            ) -> Result<Decoded, TranscribeError> {
+                *self.seen_language.lock().unwrap() = spec.language.clone();
+                Ok(Decoded {
+                    segments: vec![raw(0, 100, "hello")],
+                    no_speech: false,
+                })
+            }
+
+            fn lang_detect(
+                &self,
+                samples: &[f32],
+                threads: usize,
+            ) -> Result<(i32, Vec<f32>), TranscribeError> {
+                self.inner.lang_detect(samples, threads)
+            }
+
+            fn lang_id(&self, code: &str) -> Option<i32> {
+                self.inner.lang_id(code)
+            }
+
+            fn lang_str(&self, id: i32) -> Option<&'static str> {
+                self.inner.lang_str(id)
+            }
+        }
+
+        let config = WhisperConfig {
+            language: LanguageConfig::Multiple(vec!["en".into(), "pl".into()]),
+            language_weights: BTreeMap::from([("en".into(), 1.0), ("pl".into(), 0.5)]),
+            ..Default::default()
+        };
+        let flow = WhisperFlow::try_new(&config, 1).unwrap();
+        let backend = RecordingBackend {
+            inner: MockLangBackend::new(&[("en", 0.40), ("pl", 0.60)]),
+            seen_language: Mutex::new(None),
+        };
+
+        let text = flow.transcribe(&backend, &[0.0f32; 1600]).unwrap();
+        assert_eq!(text, "hello");
+        assert_eq!(backend.seen_language.lock().unwrap().as_deref(), Some("en"));
+        assert_eq!(flow.last_detected_language().as_deref(), Some("en"));
     }
 }

@@ -1,6 +1,7 @@
 //! Whisper-specific configuration.
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
+use std::collections::BTreeMap;
 
 use super::{default_on_demand_loading, LanguageConfig};
 
@@ -61,6 +62,15 @@ pub struct WhisperConfig {
     /// Examples: "en", "auto", ["en", "fr"]
     #[serde(default)]
     pub language: LanguageConfig,
+
+    /// Per-language score multipliers for constrained language detection
+    /// (when `language` is an array such as `["en", "pl"]`).
+    ///
+    /// Values below 1.0 make a language harder to select; values above 1.0 make
+    /// it easier; missing languages default to 1.0. Applied after close-relative
+    /// probability pooling (#878, #1211). Must be finite and non-negative.
+    #[serde(default, deserialize_with = "deserialize_language_weights")]
+    pub language_weights: BTreeMap<String, f32>,
 
     /// Translate to English if source language is not English
     #[serde(default)]
@@ -342,6 +352,7 @@ impl std::fmt::Debug for WhisperConfig {
             backend,
             model,
             language,
+            language_weights,
             translate,
             threads,
             on_demand_loading,
@@ -387,6 +398,7 @@ impl std::fmt::Debug for WhisperConfig {
             .field("backend", backend)
             .field("model", model)
             .field("language", language)
+            .field("language_weights", language_weights)
             .field("translate", translate)
             .field("threads", threads)
             .field("on_demand_loading", on_demand_loading)
@@ -468,6 +480,7 @@ impl Default for WhisperConfig {
             backend: None, // Deprecated alias
             model: "base.en".to_string(),
             language: LanguageConfig::default(),
+            language_weights: BTreeMap::new(),
             translate: false,
             threads: None,
             on_demand_loading: default_on_demand_loading(),
@@ -581,6 +594,159 @@ pub fn parse_remote_keywords(value: &str) -> Vec<String> {
         .collect()
 }
 
+/// Normalize a language code used as a key in `[whisper] language_weights`.
+pub fn normalize_language_weight_key(key: &str) -> Result<String, String> {
+    let normalized = key.trim().to_ascii_lowercase();
+    if normalized.is_empty() {
+        return Err("language weight key cannot be empty".to_string());
+    }
+    Ok(normalized)
+}
+
+/// Validate a single language weight, rejecting negative or non-finite values.
+pub fn validate_language_weight_value(lang: &str, weight: f32) -> Result<f32, String> {
+    if !weight.is_finite() || weight < 0.0 {
+        return Err(format!(
+            "invalid language weight for '{lang}': {weight} (must be a finite non-negative number)"
+        ));
+    }
+    // Canonicalize -0.0 to 0.0 so serialization and logs stay clean.
+    Ok(if weight == 0.0 { 0.0 } else { weight })
+}
+
+/// Validate and normalize a map of per-language weights.
+pub fn validate_language_weights(
+    weights: &BTreeMap<String, f32>,
+) -> Result<BTreeMap<String, f32>, String> {
+    let mut normalized = BTreeMap::new();
+    for (raw_key, &raw_weight) in weights {
+        let key = normalize_language_weight_key(raw_key)?;
+        let weight = validate_language_weight_value(&key, raw_weight)?;
+        if normalized.insert(key.clone(), weight).is_some() {
+            return Err(format!("duplicate language weight for '{key}'"));
+        }
+    }
+    Ok(normalized)
+}
+
+/// Parse comma-separated `lang=weight` pairs (for `VOXTYPE_LANGUAGE_WEIGHTS`
+/// and `--language-weights`). Keys are trimmed and lowercased; negative or
+/// non-finite weights are rejected.
+pub fn parse_language_weights(raw: &str) -> Result<BTreeMap<String, f32>, String> {
+    let mut weights = BTreeMap::new();
+    for raw_entry in raw.split(',') {
+        let entry = raw_entry.trim();
+        if entry.is_empty() {
+            continue;
+        }
+        let Some((raw_lang, raw_weight)) = entry.split_once('=') else {
+            return Err(format!(
+                "invalid language weight entry '{entry}': expected 'LANG=WEIGHT' (e.g. en=1.0,pl=0.5)"
+            ));
+        };
+        let lang = normalize_language_weight_key(raw_lang)?;
+        let weight_str = raw_weight.trim();
+        let parsed = weight_str.parse::<f32>().map_err(|_| {
+            format!("invalid language weight for '{lang}': '{weight_str}' is not a number")
+        })?;
+        let weight = validate_language_weight_value(&lang, parsed)?;
+        weights.insert(lang, weight);
+    }
+    Ok(weights)
+}
+
+/// Format a language-weight map as comma-separated `lang=weight` pairs.
+pub fn format_language_weights(weights: &BTreeMap<String, f32>) -> String {
+    weights
+        .iter()
+        .map(|(lang, weight)| format!("{lang}={weight}"))
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+struct WeightNumber(f32);
+
+impl<'de> Deserialize<'de> for WeightNumber {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Visitor;
+
+        impl<'de> serde::de::Visitor<'de> for Visitor {
+            type Value = WeightNumber;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a finite non-negative number")
+            }
+
+            fn visit_f64<E: serde::de::Error>(self, v: f64) -> Result<Self::Value, E> {
+                if !v.is_finite() || v < 0.0 {
+                    return Err(E::custom(format!(
+                        "{v} (must be a finite non-negative number)"
+                    )));
+                }
+                let w = v as f32;
+                if !w.is_finite() || w < 0.0 {
+                    return Err(E::custom(format!(
+                        "{v} (must be a finite non-negative number)"
+                    )));
+                }
+                Ok(WeightNumber(if w == 0.0 { 0.0 } else { w }))
+            }
+
+            fn visit_i64<E: serde::de::Error>(self, v: i64) -> Result<Self::Value, E> {
+                if v < 0 {
+                    return Err(E::custom(format!(
+                        "{v} (must be a finite non-negative number)"
+                    )));
+                }
+                self.visit_f64(v as f64)
+            }
+
+            fn visit_u64<E: serde::de::Error>(self, v: u64) -> Result<Self::Value, E> {
+                self.visit_f64(v as f64)
+            }
+        }
+
+        deserializer.deserialize_any(Visitor)
+    }
+}
+
+fn deserialize_language_weights<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<BTreeMap<String, f32>, D::Error> {
+    struct MapVisitor;
+
+    impl<'de> serde::de::Visitor<'de> for MapVisitor {
+        type Value = BTreeMap<String, f32>;
+
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("a table mapping language codes to finite non-negative weights")
+        }
+
+        fn visit_map<M: serde::de::MapAccess<'de>>(
+            self,
+            mut access: M,
+        ) -> Result<Self::Value, M::Error> {
+            let mut weights = BTreeMap::new();
+            while let Some((raw_key, WeightNumber(raw_weight))) =
+                access.next_entry::<String, WeightNumber>()?
+            {
+                let key =
+                    normalize_language_weight_key(&raw_key).map_err(serde::de::Error::custom)?;
+                let weight = validate_language_weight_value(&key, raw_weight)
+                    .map_err(serde::de::Error::custom)?;
+                if weights.insert(key.clone(), weight).is_some() {
+                    return Err(serde::de::Error::custom(format!(
+                        "duplicate language weight for '{key}'"
+                    )));
+                }
+            }
+            Ok(weights)
+        }
+    }
+
+    deserializer.deserialize_map(MapVisitor)
+}
+
 impl WhisperConfig {
     /// Apply `VOXTYPE_*` environment overrides to this section.
     pub(crate) fn apply_env(&mut self, env: &crate::config::load::Env) {
@@ -589,6 +755,12 @@ impl WhisperConfig {
         }
         if let Some(val) = env.var("VOXTYPE_TRANSLATE") {
             self.translate = crate::config::load::parse_bool_env(&val);
+        }
+        if let Some(raw) = env.var("VOXTYPE_LANGUAGE_WEIGHTS") {
+            match parse_language_weights(&raw) {
+                Ok(weights) => self.language_weights = weights,
+                Err(err) => tracing::warn!("VOXTYPE_LANGUAGE_WEIGHTS is ignored: {}", err),
+            }
         }
         if let Some(val) = env.var("VOXTYPE_THREADS") {
             if let Ok(n) = val.parse::<usize>() {
@@ -1055,5 +1227,102 @@ mod tests {
         );
         assert!(parse_remote_keywords("").is_empty());
         assert!(parse_remote_keywords(" ,  , ").is_empty());
+    }
+
+    #[test]
+    fn language_weights_defaults_empty_and_parses_inline_and_table_toml() {
+        assert!(Config::default().whisper.language_weights.is_empty());
+
+        let inline: Config = toml::from_str(
+            r#"
+            [whisper]
+            language = ["en", "pl"]
+            language_weights = { EN = 1, " pl " = 0.5, de = 0 }
+            "#,
+        )
+        .unwrap();
+        assert_eq!(
+            inline.whisper.language_weights,
+            BTreeMap::from([
+                ("de".to_string(), 0.0),
+                ("en".to_string(), 1.0),
+                ("pl".to_string(), 0.5),
+            ])
+        );
+
+        let table: Config = toml::from_str(
+            r#"
+            [whisper]
+            language = ["en", "pl"]
+
+            [whisper.language_weights]
+            en = 1.25
+            pl = 0.5
+            "#,
+        )
+        .unwrap();
+        assert_eq!(
+            table.whisper.language_weights,
+            BTreeMap::from([("en".to_string(), 1.25), ("pl".to_string(), 0.5)])
+        );
+    }
+
+    #[test]
+    fn language_weights_toml_rejects_negative_non_finite_empty_and_duplicate_keys() {
+        for bad in [
+            "[whisper]\nlanguage_weights = { pl = -0.5 }\n",
+            "[whisper]\nlanguage_weights = { pl = -1 }\n",
+            "[whisper]\nlanguage_weights = { pl = nan }\n",
+            "[whisper]\nlanguage_weights = { pl = inf }\n",
+            "[whisper]\nlanguage_weights = { pl = -inf }\n",
+            "[whisper]\nlanguage_weights = { \" \" = 1.0 }\n",
+            "[whisper]\nlanguage_weights = { en = 1.0, EN = 0.5 }\n",
+        ] {
+            let err = toml::from_str::<Config>(bad)
+                .expect_err(&format!("expected error for TOML:\n{bad}"));
+            let msg = err.to_string();
+            assert!(!msg.is_empty(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn parse_language_weights_validates_and_normalizes() {
+        assert!(parse_language_weights("").unwrap().is_empty());
+        assert!(parse_language_weights(" , ").unwrap().is_empty());
+        assert_eq!(
+            parse_language_weights(" EN = 1.0 , pl = 0.5 , de = 0 ").unwrap(),
+            BTreeMap::from([
+                ("de".to_string(), 0.0),
+                ("en".to_string(), 1.0),
+                ("pl".to_string(), 0.5),
+            ])
+        );
+
+        for invalid in [
+            "pl=-0.1", "pl=NaN", "pl=inf", "pl=-inf", "pl=1e40", "pl=abc", "pl", "=1.0", "  =1.0",
+            "pl=",
+        ] {
+            assert!(
+                parse_language_weights(invalid).is_err(),
+                "expected error for '{invalid}'"
+            );
+        }
+    }
+
+    #[test]
+    fn validate_language_weights_rejects_negative_and_non_finite() {
+        for bad in [-0.01f32, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let map = BTreeMap::from([("pl".to_string(), bad)]);
+            let err = validate_language_weights(&map).unwrap_err();
+            assert!(
+                err.contains("pl") && err.contains("finite non-negative"),
+                "{err}"
+            );
+        }
+        let valid = BTreeMap::from([(" EN ".to_string(), 1.0), ("pl".to_string(), 0.0)]);
+        assert_eq!(
+            validate_language_weights(&valid).unwrap(),
+            BTreeMap::from([("en".to_string(), 1.0), ("pl".to_string(), 0.0)])
+        );
     }
 }

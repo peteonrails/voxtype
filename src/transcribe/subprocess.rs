@@ -97,8 +97,12 @@ impl SubprocessTranscriber {
         config: &WhisperConfig,
         config_path: Option<std::path::PathBuf>,
     ) -> Result<Self, TranscribeError> {
+        let mut config = config.clone();
+        config.language_weights =
+            crate::config::validate_language_weights(&config.language_weights)
+                .map_err(TranscribeError::ConfigError)?;
         Ok(Self {
-            config: config.clone(),
+            config,
             config_path,
             active_vocabulary: Mutex::new(Vec::new()),
             prepared_worker: Mutex::new(None),
@@ -142,6 +146,14 @@ impl SubprocessTranscriber {
         // Single: "en", Auto: "auto", Multiple: "en,fr,de"
         let language_str = self.config.language.as_vec().join(",");
         cmd.arg("--language").arg(&language_str);
+        if !self.config.language_weights.is_empty() {
+            cmd.arg("--language-weights")
+                .arg(crate::config::format_language_weights(
+                    &self.config.language_weights,
+                ));
+        } else if self.config_path.is_some() {
+            cmd.arg("--language-weights").arg("");
+        }
         if self.config.translate {
             cmd.arg("--translate");
         }
@@ -652,5 +664,40 @@ mod tests {
                 "No capability guesses or stale metadata from the previous worker"
             );
         }
+    }
+
+    #[test]
+    fn worker_command_forwards_language_weights_and_rejects_invalid() {
+        let mut bad = WhisperConfig::default();
+        bad.language_weights.insert("pl".into(), -0.5);
+        assert!(matches!(
+            SubprocessTranscriber::new(&bad, None),
+            Err(TranscribeError::ConfigError(_))
+        ));
+
+        let mut weighted = WhisperConfig::default();
+        weighted.language_weights.insert("EN".into(), 1.0);
+        weighted.language_weights.insert("pl".into(), 0.5);
+        let engine = SubprocessTranscriber::new(&weighted, None).unwrap();
+        let cmd = engine.build_worker_command().unwrap();
+        let args: Vec<String> = cmd
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        let idx = args
+            .iter()
+            .position(|a| a == "--language-weights")
+            .expect("missing --language-weights arg");
+        assert_eq!(args.get(idx + 1).map(String::as_str), Some("en=1,pl=0.5"));
+
+        // Empty weights without a config file omits the flag.
+        let plain = SubprocessTranscriber::new(&WhisperConfig::default(), None).unwrap();
+        let plain_args: Vec<String> = plain
+            .build_worker_command()
+            .unwrap()
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert!(!plain_args.iter().any(|a| a == "--language-weights"));
     }
 }

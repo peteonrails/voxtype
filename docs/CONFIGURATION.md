@@ -1292,6 +1292,52 @@ Earlier releases set only `whisper.language` (and `gguf.language` for GGUF), so 
 
 For one recording only, pass the language to `record start` or `record toggle` instead: `voxtype record start --language en`. The next recording uses the configured language again. See the user manual's [Language override](USER_MANUAL.md#voxtype-record) for how the daemon serves it.
 
+### language_weights
+
+**Type:** Map of language code to non-negative float
+**Default:** `{}` (every language defaults to `1.0`)
+**Required:** No
+
+Per-language score multipliers applied during Whisper's constrained language detection (when [`language`](#language) is configured as an array, e.g. `language = ["en", "pl"]`).
+
+Multilingual speakers often find that Whisper favors one language over another on short or accented phrases. Setting a weight below `1.0` makes a language harder to pick; setting a weight above `1.0` makes it easier. Any allowed language omitted from `language_weights` defaults to `1.0`, so an empty table behaves identically to unweighted detection.
+
+- **Close-relative pooling:** Voxtype pools probability mass from unallowed closely related languages first (e.g. Swedish/Danish into Norwegian), then multiplies each allowed language's pooled score by its configured weight.
+- **Weight `0.0`:** A language with weight `0.0` never wins unless every allowed language scores `0.0`.
+- **Validation:** Keys are trimmed and normalized to lowercase. Negative or non-finite (`NaN`, `inf`) weights are rejected.
+
+**Examples:**
+```toml
+[whisper]
+language = ["en", "pl"]
+language_weights = { en = 1.0, pl = 0.5 }
+```
+
+Or as a sub-table:
+```toml
+[whisper]
+language = ["en", "pl"]
+
+[whisper.language_weights]
+en = 1.0
+pl = 0.5
+```
+
+**CLI override:**
+```bash
+voxtype --language-weights en=1.0,pl=0.5 daemon
+# Or repeat the flag:
+voxtype --language-weights en=1.0 --language-weights pl=0.5 daemon
+```
+
+**Environment variable:** `VOXTYPE_LANGUAGE_WEIGHTS` (comma-separated `LANG=WEIGHT` pairs, e.g. `VOXTYPE_LANGUAGE_WEIGHTS="en=1.0,pl=0.5"`)
+
+**Config CLI:**
+```bash
+voxtype config set whisper.language_weights.pl 0.5
+voxtype config unset whisper.language_weights.pl
+```
+
 ### translate
 
 **Type:** Boolean
@@ -6962,6 +7008,7 @@ Any config file setting can be overridden via environment variable. These are ap
 | `VOXTYPE_LOCAL_ENGINE` | string | `dictation.local_engine` |
 | `VOXTYPE_CLOUD_ENGINE` | string | `dictation.cloud_engine` |
 | `VOXTYPE_LANGUAGE` | string | the active engine's language (`whisper.language`, `cohere.language`, `gguf.language`, `sensevoice.language`, `openvino.language` or `soniox.language_hints`) |
+| `VOXTYPE_LANGUAGE_WEIGHTS` | comma-separated `LANG=WEIGHT` pairs | `whisper.language_weights` |
 | `VOXTYPE_TRANSLATE` | bool | `whisper.translate` |
 | `VOXTYPE_THREADS` | integer | `whisper.threads` |
 | `VOXTYPE_GPU_ISOLATION` | bool | `whisper.gpu_isolation` |

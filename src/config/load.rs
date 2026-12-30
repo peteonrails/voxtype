@@ -379,6 +379,13 @@ mod tests {
             Value("VOXTYPE_LANGUAGE", "fr", |c| {
                 c.whisper.language == LanguageConfig::from_comma_separated("fr")
             }),
+            Value("VOXTYPE_LANGUAGE_WEIGHTS", " EN = 1.0 , pl = 0.5 ", |c| {
+                c.whisper.language_weights
+                    == std::collections::BTreeMap::from([
+                        ("en".to_string(), 1.0),
+                        ("pl".to_string(), 0.5),
+                    ])
+            }),
             Value("VOXTYPE_GGUF_MODEL", "custom.gguf", |c| {
                 c.gguf.as_ref().unwrap().model == "custom.gguf"
             }),

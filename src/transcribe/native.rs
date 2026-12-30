@@ -1321,9 +1321,10 @@ impl NativeWhisper {
         inference: &InferenceConfig,
         choice: Choice,
     ) -> Result<Self, TranscribeError> {
+        let threads = Self::threads(config, inference);
+        let flow = WhisperFlow::try_new(config, threads)?;
         let path = super::whisper::resolve_model_path_in(&Config::models_dir(), &config.model)?;
         let path = path.to_string_lossy().into_owned();
-        let threads = Self::threads(config, inference);
         if config.flash_attention {
             tracing::debug!(
                 "flash_attention = true: the native engine's attention is always fused"
@@ -1352,7 +1353,7 @@ impl NativeWhisper {
             stop
         });
         let this = Self {
-            flow: WhisperFlow::new(config, threads),
+            flow,
             inner,
             reaper,
         };
@@ -1869,6 +1870,22 @@ mod tests {
             assert_eq!(voxasr::whisper::lang_str(id), Some(code));
         }
         assert_eq!(voxasr::whisper::lang_id("xx"), None);
+    }
+
+    #[test]
+    fn native_whisper_rejects_invalid_language_weights_before_model_load() {
+        for bad in [-0.25f32, f32::NAN, f32::INFINITY] {
+            let mut config = WhisperConfig::default();
+            config.language_weights.insert("pl".into(), bad);
+            let err = NativeWhisper::new(&config, &InferenceConfig::default(), Choice::Cpu)
+                .err()
+                .expect("invalid language weight must be rejected");
+            assert!(
+                matches!(err, TranscribeError::ConfigError(_)),
+                "expected ConfigError, got {err}"
+            );
+            assert!(err.to_string().contains("pl"), "{err}");
+        }
     }
 
     #[test]

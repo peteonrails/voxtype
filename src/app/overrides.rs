@@ -378,6 +378,19 @@ fn apply_whisper_overrides(
         config.whisper.initial_prompt = Some(prompt.clone());
     }
     apply_language(config, cli, engine_from_env);
+    if let Some(ref raw_weights) = cli.language_weights {
+        let mut merged = std::collections::BTreeMap::new();
+        for entry in raw_weights {
+            match config::parse_language_weights(entry) {
+                Ok(parsed) => merged.extend(parsed),
+                Err(err) => {
+                    eprintln!("Error: Invalid --language-weights: {err}");
+                    std::process::exit(2);
+                }
+            }
+        }
+        config.whisper.language_weights = merged;
+    }
     if cli.translate {
         config.whisper.translate = true;
     }
@@ -1345,5 +1358,39 @@ mod dictation_flag_tests {
         let cli = Cli::parse_from(["voxtype", "--remote-keywords", ""]);
         apply_cli_overrides(&mut config, &cli);
         assert!(config.whisper.remote_keywords.is_empty());
+    }
+
+    #[test]
+    fn language_weights_flag_overrides_config_with_csv_repeatable_and_empty() {
+        let mut config = config::Config::default();
+        config.whisper.language_weights.insert("fr".into(), 0.25);
+
+        // Absent flag preserves existing config.
+        let cli = Cli::parse_from(["voxtype"]);
+        apply_cli_overrides(&mut config, &cli);
+        assert_eq!(config.whisper.language_weights.get("fr"), Some(&0.25));
+
+        // Comma-separated and repeated flags merge and normalize keys.
+        let cli = Cli::parse_from([
+            "voxtype",
+            "--language-weights",
+            "EN=1.0,pl=0.5",
+            "--language-weights",
+            "de=0.0",
+        ]);
+        apply_cli_overrides(&mut config, &cli);
+        assert_eq!(
+            config.whisper.language_weights,
+            std::collections::BTreeMap::from([
+                ("de".to_string(), 0.0),
+                ("en".to_string(), 1.0),
+                ("pl".to_string(), 0.5),
+            ])
+        );
+
+        // Explicit empty flag clears configured weights.
+        let cli = Cli::parse_from(["voxtype", "--language-weights", ""]);
+        apply_cli_overrides(&mut config, &cli);
+        assert!(config.whisper.language_weights.is_empty());
     }
 }

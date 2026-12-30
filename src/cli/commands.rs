@@ -116,6 +116,10 @@ EXAMPLES:
         #[arg(long)]
         language: Option<String>,
 
+        /// Per-language detection weights (passed from parent process)
+        #[arg(long, hide = true)]
+        language_weights: Option<String>,
+
         /// Enable translation to English (passed from parent process)
         #[arg(long)]
         translate: bool,

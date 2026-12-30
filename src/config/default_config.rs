@@ -170,6 +170,12 @@ model = "base.en"
 # See: https://github.com/openai/whisper#available-models-and-languages
 language = "en"
 
+# Per-language score multipliers for constrained language detection
+# (when `language` is an array such as ["en", "pl"]).
+# Values below 1.0 make a language harder to pick; values above 1.0 make it
+# easier; missing languages default to 1.0. Applied after close-relative pooling.
+# language_weights = { en = 1.0, pl = 0.5 }
+
 # Translate non-English speech to English
 translate = false
 

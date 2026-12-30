@@ -21,6 +21,34 @@ fn parse_positive_f32(value: &str) -> Result<f32, String> {
     }
 }
 
+fn parse_language_weights_arg(value: &str) -> Result<String, String> {
+    for raw_entry in value.split(',') {
+        let entry = raw_entry.trim();
+        if entry.is_empty() {
+            continue;
+        }
+        let Some((raw_lang, raw_weight)) = entry.split_once('=') else {
+            return Err(format!(
+                "invalid language weight entry '{entry}': expected 'LANG=WEIGHT' (e.g. en=1.0,pl=0.5)"
+            ));
+        };
+        let lang = raw_lang.trim().to_ascii_lowercase();
+        if lang.is_empty() {
+            return Err("language weight key cannot be empty".to_string());
+        }
+        let weight_str = raw_weight.trim();
+        let weight = weight_str.parse::<f32>().map_err(|_| {
+            format!("invalid language weight for '{lang}': '{weight_str}' is not a number")
+        })?;
+        if !weight.is_finite() || weight < 0.0 {
+            return Err(format!(
+                "invalid language weight for '{lang}': {weight} (must be a finite non-negative number)"
+            ));
+        }
+    }
+    Ok(value.to_string())
+}
+
 #[derive(Parser)]
 #[command(name = "voxtype")]
 #[command(author, version = super::VERSION, about = "Push-to-talk voice-to-text for Linux")]
@@ -371,6 +399,17 @@ pub struct Cli {
     /// Disable context window optimization for short recordings
     #[arg(long, help_heading = "Whisper", hide_short_help = true)]
     pub no_whisper_context_optimization: bool,
+
+    /// Per-language score multipliers for constrained Whisper language detection
+    /// (e.g. en=1.0,pl=0.5; repeatable; or use VOXTYPE_LANGUAGE_WEIGHTS)
+    #[arg(
+        long,
+        value_name = "LANG=WEIGHT[,...]",
+        value_parser = parse_language_weights_arg,
+        help_heading = "Whisper",
+        hide_short_help = true
+    )]
+    pub language_weights: Option<Vec<String>>,
 
     /// Initial prompt to provide context for transcription
     #[arg(
@@ -1753,6 +1792,39 @@ mod tests {
             repeated.remote_keywords,
             Some(vec!["Voxtype".to_string(), "PipeWire".to_string()])
         );
+    }
+
+    #[test]
+    fn language_weights_flag_parses_and_rejects_invalid_weights() {
+        let absent = Cli::parse_from(["voxtype"]);
+        assert!(absent.language_weights.is_none());
+
+        let csv = Cli::parse_from(["voxtype", "--language-weights", "en=1.0,pl=0.5"]);
+        assert_eq!(
+            csv.language_weights,
+            Some(vec!["en=1.0,pl=0.5".to_string()])
+        );
+
+        let repeated = Cli::parse_from([
+            "voxtype",
+            "--language-weights",
+            "en=1.0",
+            "--language-weights",
+            "pl=0.5",
+        ]);
+        assert_eq!(
+            repeated.language_weights,
+            Some(vec!["en=1.0".to_string(), "pl=0.5".to_string()])
+        );
+
+        for bad in [
+            "pl=-0.5", "pl=NaN", "pl=inf", "pl=-inf", "pl", "=1.0", "pl=x",
+        ] {
+            assert!(
+                Cli::try_parse_from(["voxtype", "--language-weights", bad]).is_err(),
+                "expected CLI rejection for '{bad}'"
+            );
+        }
     }
 
     #[test]
