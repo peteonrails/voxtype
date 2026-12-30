@@ -1,8 +1,112 @@
 //! Parakeet engine configuration.
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use super::super::default_on_demand_loading;
+
+/// Allowed values for `[parakeet] streaming` in `voxtype config set` and schema.
+pub const PARAKEET_STREAMING_MODES: &[&str] = &["false", "true", "native", "window"];
+
+/// Streaming mode for `[parakeet] streaming`.
+///
+/// Backwards-compatible with existing `streaming = false` / `streaming = true`
+/// configs while allowing explicit `"native"` (cache-aware transducer
+/// streaming) or `"window"` (shared `[streaming]` sliding-window
+/// re-transcription).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ParakeetStreamingMode {
+    /// Batch transcription after recording stops (`streaming = false`).
+    #[default]
+    Off,
+    /// Auto-select streaming strategy (`streaming = true`): native cache-aware
+    /// streaming for streaming-trained models (e.g. Nemotron / unified), and
+    /// shared `[streaming]` sliding-window streaming for batch-trained
+    /// Parakeet TDT / Ultra models.
+    Auto,
+    /// Explicitly request native cache-aware transducer streaming
+    /// (`streaming = "native"`).
+    Native,
+    /// Always wrap batch inference in `SlidingWindowStreamingTranscriber`
+    /// using the shared `[streaming]` tuning (`streaming = "window"`).
+    Window,
+}
+
+impl ParakeetStreamingMode {
+    /// Whether any streaming mode is enabled.
+    pub const fn is_enabled(self) -> bool {
+        !matches!(self, Self::Off)
+    }
+
+    /// Canonical string representation used by CLI/schema.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Off => "false",
+            Self::Auto => "true",
+            Self::Native => "native",
+            Self::Window => "window",
+        }
+    }
+
+    /// Parse a string value from TOML, CLI, or `VOXTYPE_PARAKEET_STREAMING`.
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "false" | "0" | "off" | "no" | "disabled" => Some(Self::Off),
+            "true" | "1" | "on" | "yes" | "auto" => Some(Self::Auto),
+            "native" => Some(Self::Native),
+            "window" | "sliding" | "sliding_window" => Some(Self::Window),
+            _ => None,
+        }
+    }
+}
+
+impl From<bool> for ParakeetStreamingMode {
+    fn from(enabled: bool) -> Self {
+        if enabled {
+            Self::Auto
+        } else {
+            Self::Off
+        }
+    }
+}
+
+impl Serialize for ParakeetStreamingMode {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Self::Off => serializer.serialize_bool(false),
+            Self::Auto => serializer.serialize_bool(true),
+            Self::Native => serializer.serialize_str("native"),
+            Self::Window => serializer.serialize_str("window"),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for ParakeetStreamingMode {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct ModeVisitor;
+
+        impl<'de> serde::de::Visitor<'de> for ModeVisitor {
+            type Value = ParakeetStreamingMode;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a boolean (false/true) or streaming mode (\"native\", \"window\")")
+            }
+
+            fn visit_bool<E: serde::de::Error>(self, value: bool) -> Result<Self::Value, E> {
+                Ok(ParakeetStreamingMode::from(value))
+            }
+
+            fn visit_str<E: serde::de::Error>(self, value: &str) -> Result<Self::Value, E> {
+                ParakeetStreamingMode::parse(value).ok_or_else(|| {
+                    E::custom(format!(
+                        "invalid [parakeet] streaming value {value:?}: expected false, true, \"native\", or \"window\""
+                    ))
+                })
+            }
+        }
+
+        deserializer.deserialize_any(ModeVisitor)
+    }
+}
 
 /// Parakeet model architecture type
 #[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq, Default)]
@@ -70,14 +174,18 @@ pub struct ParakeetConfig {
     #[serde(default = "default_parakeet_window_overlap_secs")]
     pub window_overlap_secs: f32,
 
-    /// Use the cache-aware streaming pipeline (parakeet-rs `ParakeetUnified`)
-    /// instead of the batch CTC/TDT models. When true, voxtype emits live
-    /// partial transcripts during recording and types the final transcript
-    /// on hotkey release. Requires a streaming-capable model directory
-    /// (TDT v3 family with `tokenizer.model`).
-    /// Default: false (batch pipeline, identical to pre-streaming behavior).
+    /// Enable live streaming transcription for Parakeet.
+    ///
+    /// Accepts:
+    /// - `false` (default): batch transcription after recording stops.
+    /// - `true`: native cache-aware streaming for streaming-trained checkpoints
+    ///   (e.g. Nemotron), and shared `[streaming]` sliding-window streaming for
+    ///   batch-trained Parakeet TDT / Ultra checkpoints (#911).
+    /// - `"native"`: explicitly request native cache-aware transducer streaming.
+    /// - `"window"`: always route through the shared `[streaming]`
+    ///   sliding-window engine.
     #[serde(default)]
-    pub streaming: bool,
+    pub streaming: ParakeetStreamingMode,
 
     /// Streaming chunk length in seconds. Smaller = lower latency, more
     /// inference overhead. Maps to `UnifiedStreamingConfig::chunk_secs`.
@@ -155,7 +263,7 @@ impl Default for ParakeetConfig {
             on_demand_loading: false,
             max_window_secs: default_parakeet_max_window_secs(),
             window_overlap_secs: default_parakeet_window_overlap_secs(),
-            streaming: false,
+            streaming: ParakeetStreamingMode::Off,
             streaming_chunk_secs: default_streaming_chunk_secs(),
             streaming_left_context_secs: default_streaming_left_context_secs(),
             streaming_right_context_secs: default_streaming_right_context_secs(),
@@ -167,6 +275,24 @@ impl Default for ParakeetConfig {
 
 fn default_parakeet_model() -> String {
     "parakeet-tdt-0.6b-v3".to_string()
+}
+
+impl ParakeetConfig {
+    /// Apply `VOXTYPE_*` environment overrides, creating the section only
+    /// when one of its variables is set.
+    pub(crate) fn apply_env(slot: &mut Option<Self>, env: &crate::config::load::Env) {
+        if let Some(value) = env.var("VOXTYPE_PARAKEET_STREAMING") {
+            match ParakeetStreamingMode::parse(&value) {
+                Some(mode) => {
+                    slot.get_or_insert_with(Default::default).streaming = mode;
+                }
+                None => tracing::warn!(
+                    "Ignoring VOXTYPE_PARAKEET_STREAMING={:?}: expected false, true, native, or window",
+                    value
+                ),
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -183,7 +309,49 @@ mod tests {
         let config: Config = toml::from_str(toml_str).unwrap();
         let parakeet = config.parakeet.unwrap();
         assert_eq!(parakeet.model, "parakeet-tdt-0.6b-v3");
-        assert!(!parakeet.streaming);
+        assert_eq!(parakeet.streaming, ParakeetStreamingMode::Off);
+        assert!(!parakeet.streaming.is_enabled());
+    }
+
+    #[test]
+    fn parakeet_streaming_mode_parses_bools_and_strings_and_round_trips() {
+        let cases = [
+            ("streaming = false", ParakeetStreamingMode::Off, false),
+            ("streaming = true", ParakeetStreamingMode::Auto, true),
+            (
+                "streaming = \"native\"",
+                ParakeetStreamingMode::Native,
+                true,
+            ),
+            (
+                "streaming = \"window\"",
+                ParakeetStreamingMode::Window,
+                true,
+            ),
+            (
+                "streaming = \"WINDOW\"",
+                ParakeetStreamingMode::Window,
+                true,
+            ),
+        ];
+        for (line, expected, enabled) in cases {
+            let src = format!(
+                "engine = \"parakeet\"\n[parakeet]\nmodel = \"parakeet-tdt-0.6b-v3-Q8_0.gguf\"\n{line}\n"
+            );
+            let cfg: Config = toml::from_str(&src).unwrap();
+            let mode = cfg.parakeet.as_ref().unwrap().streaming;
+            assert_eq!(mode, expected, "{line}");
+            assert_eq!(mode.is_enabled(), enabled, "{line}");
+            assert_eq!(cfg.streaming_enabled(), enabled, "{line}");
+
+            // Round-trip through TOML serialization.
+            let serialized = toml::to_string(&cfg).unwrap();
+            let reparsed: Config = toml::from_str(&serialized).unwrap();
+            assert_eq!(reparsed.parakeet.unwrap().streaming, expected, "{line}");
+        }
+
+        let bad = "engine = \"parakeet\"\n[parakeet]\nmodel = \"m.gguf\"\nstreaming = \"warp\"\n";
+        assert!(toml::from_str::<Config>(bad).is_err());
     }
 
     #[test]

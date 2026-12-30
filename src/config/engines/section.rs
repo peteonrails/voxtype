@@ -22,8 +22,8 @@ use super::super::{
 use super::credentials::KeySpec;
 use super::{
     CohereConfig, DolphinConfig, GgufConfig, MoonshineConfig, OmnilingualConfig, OpenVinoConfig,
-    ParaformerConfig, ParakeetConfig, ParakeetModelType, SenseVoiceConfig, SonioxConfig,
-    TranscriptionEngine, VOXTYPE_CLOUD_KEY,
+    ParaformerConfig, ParakeetConfig, ParakeetModelType, ParakeetStreamingMode, SenseVoiceConfig,
+    SonioxConfig, TranscriptionEngine, VOXTYPE_CLOUD_KEY,
 };
 
 /// What an engine's own settings say about the language it writes.
@@ -399,7 +399,7 @@ impl EngineSection for WhisperConfig {
 
 impl EngineSection for ParakeetConfig {
     fn set_streaming(&mut self, on: bool) -> Result<(), String> {
-        self.streaming = on;
+        self.streaming = ParakeetStreamingMode::from(on);
         Ok(())
     }
     fn model(&self) -> &str {
@@ -417,10 +417,10 @@ impl EngineSection for ParakeetConfig {
         self.on_demand_loading
     }
     fn streaming_active(&self) -> bool {
-        self.streaming
+        self.streaming.is_enabled()
     }
     fn streaming_enabled(&self) -> bool {
-        self.streaming
+        self.streaming.is_enabled()
     }
     fn needs_punctuation_casing(&self) -> bool {
         self.model_type == Some(ParakeetModelType::Ctc)
@@ -513,6 +513,10 @@ impl EngineSection for OmnilingualConfig {
 }
 
 impl EngineSection for CohereConfig {
+    fn set_streaming(&mut self, on: bool) -> Result<(), String> {
+        self.streaming = on;
+        Ok(())
+    }
     fn model(&self) -> &str {
         &self.model
     }
@@ -521,6 +525,12 @@ impl EngineSection for CohereConfig {
     }
     fn on_demand_loading(&self) -> bool {
         self.on_demand_loading
+    }
+    fn streaming_active(&self) -> bool {
+        self.streaming
+    }
+    fn streaming_enabled(&self) -> bool {
+        self.streaming
     }
     fn language(&self) -> EngineLanguage<'_> {
         EngineLanguage::of(&self.language)

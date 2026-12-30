@@ -1489,9 +1489,16 @@ fn evaluate_streaming_residency(input: &AdvisorInput, out: &mut Vec<Suggestion>)
         && config
             .parakeet
             .as_ref()
-            .is_some_and(|p| p.streaming && p.on_demand_loading)
+            .is_some_and(|p| p.streaming.is_enabled() && p.on_demand_loading)
     {
         Some("parakeet")
+    } else if config.engine == TranscriptionEngine::Cohere
+        && config
+            .cohere
+            .as_ref()
+            .is_some_and(|c| c.streaming && c.on_demand_loading)
+    {
+        Some("cohere")
     } else if is_whisper_local(config)
         && config.whisper.streaming
         && config.whisper.on_demand_loading

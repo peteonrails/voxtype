@@ -161,6 +161,8 @@ max_duration_secs = 60
 # Options: parakeet-ultra-Q4_K_M.gguf (486 MB, default), parakeet-ultra-Q8_0.gguf (740 MB),
 #          parakeet-ultra-F16.gguf (1.26 GB), parakeet-tdt-0.6b-v3-Q8_0.gguf
 model = "parakeet-ultra-Q4_K_M.gguf"
+# Live streaming: false (batch), true (auto), "native", or "window" (uses [streaming])
+# streaming = false
 
 [whisper]
 # Transcription backend: "local" or "remote"

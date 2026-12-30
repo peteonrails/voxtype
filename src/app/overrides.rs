@@ -168,6 +168,19 @@ fn apply_general_overrides(config: &mut config::Config, cli: &Cli) {
     if let Some(enabled) = cli.streaming_final_pass {
         config.output.streaming_final_pass = enabled;
     }
+    if let Some(enabled) = cli.cohere_streaming {
+        config.cohere.get_or_insert_with(Default::default).streaming = enabled;
+    }
+    if let Some(mode) = cli
+        .parakeet_streaming
+        .as_deref()
+        .and_then(config::ParakeetStreamingMode::parse)
+    {
+        config
+            .parakeet
+            .get_or_insert_with(Default::default)
+            .streaming = mode;
+    }
 
     let history = config::HistoryOverrides {
         enabled: cli.history,

@@ -204,15 +204,21 @@ on_demand_loading = false
 
 # [parakeet]
 # Parakeet configuration (only used when engine = "parakeet")
-# Requires: cargo build --features parakeet
 #
-# Model name (from ~/.local/share/voxtype/models/) or absolute path
-# model = "parakeet-tdt-0.6b-v3"
+# Model name (from ~/.local/share/voxtype/models/) or absolute path to a .gguf file
+# model = "parakeet-ultra-Q4_K_M.gguf"
 #
-# Model type: "tdt" (recommended, proper punctuation) or "ctc" (faster, char-level)
-# Auto-detected from model directory if not specified
-# model_type = "tdt"
+# Live streaming: false (batch), true (auto: native for streaming checkpoints,
+# shared [streaming] sliding-window for TDT/Ultra), "native", or "window"
+# streaming = false
 #
+# on_demand_loading = false
+
+# [cohere]
+# Cohere Transcribe configuration (only used when engine = "cohere")
+# model = "cohere-transcribe-03-2026-Q4_K_M.gguf"
+# language = "en"
+# streaming = false  # Live sliding-window streaming via shared [streaming]
 # on_demand_loading = false
 
 [output]

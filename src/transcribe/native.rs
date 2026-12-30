@@ -25,7 +25,8 @@ use super::lines::{lines_from_words, TimedWord};
 use super::whisper::{DecodeSpec, Decoded, RawSegment, WhisperBackend, WhisperFlow};
 use super::{RuntimeMetadata, TimedSegment, Transcriber};
 use crate::config::{
-    CohereConfig, Config, GgufConfig, GpuRelease, InferenceConfig, ParakeetConfig, WhisperConfig,
+    CohereConfig, Config, GgufConfig, GpuRelease, InferenceConfig, ParakeetConfig,
+    ParakeetStreamingMode, WhisperConfig,
 };
 use crate::error::TranscribeError;
 use std::collections::HashMap;
@@ -318,14 +319,66 @@ impl Drop for NativeTranscriber {
     }
 }
 
+/// Effective streaming strategy for a Parakeet GGUF checkpoint.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ParakeetStreamingStrategy {
+    Batch,
+    Native,
+    SlidingWindow,
+}
+
+/// Whether a Parakeet checkpoint was trained for native cache-aware streaming
+/// (Nemotron RNN-T streaming checkpoints or unified streaming exports), rather
+/// than a batch-trained Parakeet TDT / Parakeet Ultra checkpoint that runs
+/// through `SlidingWindowStreamingTranscriber` when `[parakeet] streaming = true`.
+pub(crate) fn is_native_streaming_parakeet_model(model: &str, gguf_head: Option<&str>) -> bool {
+    if gguf_head.is_some_and(|head| head.eq_ignore_ascii_case("rnnt")) {
+        return true;
+    }
+    let lower = Path::new(model)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or(model)
+        .to_ascii_lowercase();
+    lower.contains("nemotron")
+        || lower.contains("streaming")
+        || lower.contains("unified")
+        || crate::setup::model::is_streaming_compatible_parakeet(model)
+}
+
+/// Resolve how a Parakeet configuration streams: batch, native cache-aware
+/// transducer streaming, or shared `[streaming]` sliding-window streaming (#911).
+pub(crate) fn resolve_parakeet_streaming_strategy(
+    mode: ParakeetStreamingMode,
+    model: &str,
+    gguf_head: Option<&str>,
+    on_demand_loading: bool,
+) -> ParakeetStreamingStrategy {
+    if on_demand_loading {
+        return ParakeetStreamingStrategy::Batch;
+    }
+    match mode {
+        ParakeetStreamingMode::Off => ParakeetStreamingStrategy::Batch,
+        ParakeetStreamingMode::Native => ParakeetStreamingStrategy::Native,
+        ParakeetStreamingMode::Window => ParakeetStreamingStrategy::SlidingWindow,
+        ParakeetStreamingMode::Auto => {
+            if is_native_streaming_parakeet_model(model, gguf_head) {
+                ParakeetStreamingStrategy::Native
+            } else {
+                ParakeetStreamingStrategy::SlidingWindow
+            }
+        }
+    }
+}
+
 impl NativeTranscriber {
     /// Parakeet TDT from a `.gguf` file.
     pub fn parakeet(
         config: &ParakeetConfig,
         inference: &InferenceConfig,
     ) -> Result<Self, TranscribeError> {
-        let parakeet_stream = if config.streaming {
-            Some(
+        let validate_native_stream_cfg =
+            || -> Result<voxasr::ParakeetStreamConfig, TranscribeError> {
                 voxasr::ParakeetStreamConfig {
                     chunk_secs: config.streaming_chunk_secs,
                     left_context_secs: config.streaming_left_context_secs,
@@ -334,8 +387,14 @@ impl NativeTranscriber {
                 .validate()
                 .map_err(|e| {
                     TranscribeError::ConfigError(format!("Invalid Parakeet streaming config: {e}"))
-                })?,
-            )
+                })
+            };
+        // Validate explicit native streaming parameters before touching disk,
+        // so bad chunk/context settings surface as a ConfigError right away.
+        let explicit_native =
+            config.streaming == ParakeetStreamingMode::Native && !config.on_demand_loading;
+        let prevalidated_stream = if explicit_native {
+            Some(validate_native_stream_cfg()?)
         } else {
             None
         };
@@ -349,6 +408,19 @@ impl NativeTranscriber {
                 info.architecture
             )));
         }
+        let strategy = resolve_parakeet_streaming_strategy(
+            config.streaming,
+            &config.model,
+            Some(&info.head),
+            config.on_demand_loading,
+        );
+        let parakeet_stream = match strategy {
+            ParakeetStreamingStrategy::Native => Some(match prevalidated_stream {
+                Some(cfg) => cfg,
+                None => validate_native_stream_cfg()?,
+            }),
+            ParakeetStreamingStrategy::Batch | ParakeetStreamingStrategy::SlidingWindow => None,
+        };
         let threads = inference.threads.or(config.threads).unwrap_or(0);
         let inner = Inner {
             name: "Parakeet",
@@ -1910,7 +1982,7 @@ mod tests {
     fn parakeet_streaming_validates_config_and_resolves_model() {
         let valid = ParakeetConfig {
             model: "/nonexistent/x.gguf".into(),
-            streaming: true,
+            streaming: ParakeetStreamingMode::Native,
             ..Default::default()
         };
         let err = NativeTranscriber::parakeet(&valid, &InferenceConfig::default())
@@ -1920,7 +1992,7 @@ mod tests {
 
         let invalid = ParakeetConfig {
             model: "/nonexistent/x.gguf".into(),
-            streaming: true,
+            streaming: ParakeetStreamingMode::Native,
             streaming_chunk_secs: 0.0,
             ..Default::default()
         };
@@ -1928,6 +2000,80 @@ mod tests {
             .err()
             .unwrap();
         assert!(matches!(err, TranscribeError::ConfigError(_)), "{err}");
+
+        // Window mode does not touch native ParakeetStreamConfig.
+        let window = ParakeetConfig {
+            model: "/nonexistent/x.gguf".into(),
+            streaming: ParakeetStreamingMode::Window,
+            streaming_chunk_secs: 0.0,
+            ..Default::default()
+        };
+        let err = NativeTranscriber::parakeet(&window, &InferenceConfig::default())
+            .err()
+            .unwrap();
+        assert!(matches!(err, TranscribeError::ModelNotFound(_)), "{err}");
+    }
+
+    #[test]
+    fn parakeet_streaming_strategy_routes_tdt_ultra_and_native_models() {
+        use ParakeetStreamingMode as Mode;
+        use ParakeetStreamingStrategy as Strategy;
+
+        // Batch-trained Parakeet TDT & Ultra route through sliding window for
+        // both streaming = true (Auto) and streaming = "window", while still
+        // honoring explicit streaming = "native".
+        for model in [
+            "parakeet-tdt-0.6b-v3-Q8_0.gguf",
+            "parakeet-ultra-Q4_K_M.gguf",
+            "parakeet-ultra-Q8_0.gguf",
+        ] {
+            assert_eq!(
+                resolve_parakeet_streaming_strategy(Mode::Off, model, Some("tdt"), false),
+                Strategy::Batch,
+                "{model}"
+            );
+            assert_eq!(
+                resolve_parakeet_streaming_strategy(Mode::Auto, model, Some("tdt"), false),
+                Strategy::SlidingWindow,
+                "{model}"
+            );
+            assert_eq!(
+                resolve_parakeet_streaming_strategy(Mode::Window, model, Some("tdt"), false),
+                Strategy::SlidingWindow,
+                "{model}"
+            );
+            assert_eq!(
+                resolve_parakeet_streaming_strategy(Mode::Native, model, Some("tdt"), false),
+                Strategy::Native,
+                "{model}"
+            );
+            assert_eq!(
+                resolve_parakeet_streaming_strategy(Mode::Window, model, Some("tdt"), true),
+                Strategy::Batch,
+                "on_demand_loading disables streaming for {model}"
+            );
+        }
+
+        // Native streaming checkpoints (Nemotron RNN-T / streaming-trained)
+        // keep native cache-aware streaming under streaming = true (Auto),
+        // while explicit "window" still forces sliding-window.
+        let nemotron = "nemotron-3.5-asr-streaming-0.6b-Q8_0.gguf";
+        assert_eq!(
+            resolve_parakeet_streaming_strategy(Mode::Auto, nemotron, Some("rnnt"), false),
+            Strategy::Native
+        );
+        assert_eq!(
+            resolve_parakeet_streaming_strategy(Mode::Native, nemotron, Some("rnnt"), false),
+            Strategy::Native
+        );
+        assert_eq!(
+            resolve_parakeet_streaming_strategy(Mode::Window, nemotron, Some("rnnt"), false),
+            Strategy::SlidingWindow
+        );
+        assert_eq!(
+            resolve_parakeet_streaming_strategy(Mode::Off, nemotron, Some("rnnt"), false),
+            Strategy::Batch
+        );
     }
 
     #[test]

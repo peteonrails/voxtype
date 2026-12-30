@@ -1,7 +1,8 @@
 use super::parse::parse_config_salvaging;
 use super::{
-    AssemblyAiConfig, Config, DeepgramConfig, ElevenLabsConfig, GgufConfig, OpenVinoConfig,
-    RemoteAudioFormat, SonioxConfig, StreamingRecoveryConfig, VoxtypeCloudConfig, XaiConfig,
+    AssemblyAiConfig, CohereConfig, Config, DeepgramConfig, ElevenLabsConfig, GgufConfig,
+    OpenVinoConfig, ParakeetConfig, RemoteAudioFormat, SonioxConfig, StreamingRecoveryConfig,
+    VoxtypeCloudConfig, XaiConfig,
 };
 use crate::error::VoxtypeError;
 use std::ffi::OsString;
@@ -82,6 +83,8 @@ fn apply_env_overrides(config: &mut Config, env: &Env) {
     config.hotkey.apply_env(env);
     config.whisper.apply_env(env);
     config.apply_engine_env(env);
+    ParakeetConfig::apply_env(&mut config.parakeet, env);
+    CohereConfig::apply_env(&mut config.cohere, env);
     GgufConfig::apply_env(&mut config.gguf, env);
     OpenVinoConfig::apply_env(&mut config.openvino, env);
     config.audio.apply_env(env);
@@ -392,6 +395,13 @@ mod tests {
             }),
             Value("VOXTYPE_GGUF_MODEL", "custom.gguf", |c| {
                 c.gguf.as_ref().unwrap().model == "custom.gguf"
+            }),
+            Value("VOXTYPE_PARAKEET_STREAMING", "window", |c| {
+                c.parakeet.as_ref().unwrap().streaming
+                    == super::super::ParakeetStreamingMode::Window
+            }),
+            Flag("VOXTYPE_COHERE_STREAMING", |c| {
+                c.cohere.as_ref().unwrap().streaming
             }),
             Value("VOXTYPE_GGUF_ARCHITECTURE", "parakeet", |c| {
                 c.gguf.as_ref().unwrap().architecture == "parakeet"
@@ -740,6 +750,8 @@ mod tests {
             include_str!("api.rs"),
             include_str!("hotkey.rs"),
             include_str!("whisper.rs"),
+            include_str!("engines/parakeet.rs"),
+            include_str!("engines/cohere.rs"),
             include_str!("engines/gguf.rs"),
             include_str!("engines/openvino.rs"),
             include_str!("engines/soniox.rs"),
@@ -771,6 +783,8 @@ mod tests {
     fn optional_sections_appear_only_when_their_variables_are_set() {
         let config = env_of(&[]);
         assert!(config.streaming_recovery.is_none());
+        assert!(config.parakeet.is_none());
+        assert!(config.cohere.is_none());
         assert!(config.gguf.is_none());
         assert!(config.openvino.is_none());
         assert!(config.soniox.is_none());

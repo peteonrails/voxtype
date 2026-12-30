@@ -290,6 +290,31 @@ pub struct Cli {
     )]
     pub streaming_final_pass: Option<bool>,
 
+    /// Enable Cohere sliding-window streaming via shared [streaming] tuning
+    /// (or use VOXTYPE_COHERE_STREAMING env var). Use --cohere-streaming=false to disable.
+    #[arg(
+        long,
+        value_name = "BOOL",
+        help_heading = "Streaming",
+        hide_short_help = true,
+        num_args = 0..=1,
+        default_missing_value = "true",
+        require_equals = true
+    )]
+    pub cohere_streaming: Option<bool>,
+
+    /// Parakeet streaming mode: false, true (auto: native for streaming-trained
+    /// checkpoints, sliding-window for TDT/Ultra), native, or window
+    /// (or use VOXTYPE_PARAKEET_STREAMING env var)
+    #[arg(
+        long,
+        value_name = "MODE",
+        value_parser = ["false", "true", "native", "window"],
+        help_heading = "Streaming",
+        hide_short_help = true
+    )]
+    pub parakeet_streaming: Option<String>,
+
     /// GGUF checkpoint path for the shared native engine
     #[arg(
         long,
@@ -2213,6 +2238,20 @@ mod tests {
         let cli = Cli::parse_from(["voxtype", "--streaming-final-pass=false"]);
         assert_eq!(cli.streaming_final_pass, Some(false));
         assert_eq!(Cli::parse_from(["voxtype"]).streaming_final_pass, None);
+    }
+
+    #[test]
+    fn cohere_and_parakeet_streaming_flags_parse() {
+        let cli = Cli::parse_from(["voxtype", "--cohere-streaming"]);
+        assert_eq!(cli.cohere_streaming, Some(true));
+        let cli = Cli::parse_from(["voxtype", "--cohere-streaming=false"]);
+        assert_eq!(cli.cohere_streaming, Some(false));
+
+        for mode in ["false", "true", "native", "window"] {
+            let cli = Cli::parse_from(["voxtype", "--parakeet-streaming", mode]);
+            assert_eq!(cli.parakeet_streaming.as_deref(), Some(mode));
+        }
+        assert!(Cli::try_parse_from(["voxtype", "--parakeet-streaming", "bogus"]).is_err());
     }
 
     #[test]

@@ -329,7 +329,7 @@ pub fn validate_config_backend(config: &Config) -> Result<(), String> {
         .as_ref()
         .filter(|_| config.engine == TranscriptionEngine::Parakeet)
     {
-        validate_mode("parakeet", &parakeet.model, parakeet.streaming)?;
+        validate_mode("parakeet", &parakeet.model, parakeet.streaming.is_enabled())?;
     }
     if matches!(
         config.engine,

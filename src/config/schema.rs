@@ -1040,6 +1040,16 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         "Load the model when recording starts and unload at idle.",
     )
     .for_onnx_engine("cohere"),
+    spec(
+        "cohere.streaming",
+        "cohere",
+        "streaming",
+        KeyType::Bool,
+        "Advanced",
+        "Cohere streaming",
+        "Type text incrementally while you speak using the shared [streaming] sliding-window engine.",
+    )
+    .for_onnx_engine("cohere"),
     // shared VoxASR GGUF
     spec(
         "gguf.model",
@@ -2818,10 +2828,10 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         "parakeet.streaming",
         "parakeet",
         "streaming",
-        KeyType::Bool,
+        closed(super::PARAKEET_STREAMING_MODES),
         "Advanced",
         "Streaming transcription",
-        "Transcribe while you speak. With Live, Voxtype types as you speak. With On stop, Voxtype types the complete transcript after you stop.",
+        "Streaming mode: false (batch), true (auto: native for streaming checkpoints, sliding-window for TDT/Ultra), native, or window (shared [streaming] sliding window).",
     )
     .for_engine("parakeet")
     .gated("parakeet"),
@@ -4577,6 +4587,16 @@ fn ensure_required_siblings(editor: &mut ConfigEditor, spec: &KeySpec) {
 pub fn apply(editor: &mut ConfigEditor, found: &Found, value: &TypedValue) {
     ensure_required_siblings(editor, found.spec());
     let (table, field) = found.target();
+    if found.spec().key == "parakeet.streaming" {
+        if let TypedValue::Str(s) = value {
+            match s.as_str() {
+                "false" => editor.set_bool(table, field, false),
+                "true" => editor.set_bool(table, field, true),
+                other => editor.set_string(table, field, other),
+            }
+            return;
+        }
+    }
     match value {
         TypedValue::Bool(b) => editor.set_bool(table, field, *b),
         TypedValue::Int(n) => editor.set_int(table, field, *n),
@@ -4722,7 +4742,7 @@ pub fn resolve(key: &str, cfg: &Config) -> Option<Json> {
         },
         "parakeet.gguf_backend" => json!(pk().gguf_backend),
         "parakeet.on_demand_loading" => json!(pk().on_demand_loading),
-        "parakeet.streaming" => json!(pk().streaming),
+        "parakeet.streaming" => json!(pk().streaming.as_str()),
 
         "moonshine.model" => json!(mn().model),
         "moonshine.quantized" => json!(mn().quantized),
@@ -4773,6 +4793,7 @@ pub fn resolve(key: &str, cfg: &Config) -> Option<Json> {
         "cohere.max_chunk_secs" => json!(co().max_chunk_secs),
         "cohere.boundary_search_secs" => json!(co().boundary_search_secs),
         "cohere.on_demand_loading" => json!(co().on_demand_loading),
+        "cohere.streaming" => json!(co().streaming),
 
         "gguf.model" => json!(gg().model),
         "gguf.architecture" => json!(gg().architecture),
@@ -5196,15 +5217,19 @@ fn file_value(editor: &ConfigEditor, spec: &KeySpec) -> Json {
             .unwrap_or(Json::Null),
         _ => match v.as_str() {
             Some(s) => json!(s),
-            // `whisper.language` accepts an array form; report it in the
-            // same comma-joined shape `value` uses.
-            None => v
-                .as_array()
-                .map(|a| {
-                    let joined: Vec<&str> = a.iter().filter_map(|i| i.as_str()).collect();
-                    json!(joined.join(","))
-                })
-                .unwrap_or(Json::Null),
+            // Booleans stored for multi-type enum keys such as `parakeet.streaming`
+            // (false/true/"native"/"window") report as their canonical choice string;
+            // `whisper.language` accepts an array form and joins it with commas.
+            None => match v.as_bool() {
+                Some(b) => json!(if b { "true" } else { "false" }),
+                None => v
+                    .as_array()
+                    .map(|a| {
+                        let joined: Vec<&str> = a.iter().filter_map(|i| i.as_str()).collect();
+                        json!(joined.join(","))
+                    })
+                    .unwrap_or(Json::Null),
+            },
         },
     }
 }

@@ -53,6 +53,12 @@ pub struct CohereConfig {
     #[serde(default = "default_on_demand_loading")]
     pub on_demand_loading: bool,
 
+    /// Enable live streaming transcription via the shared sliding-window
+    /// engine (`[streaming]`). When true, text lands incrementally as you
+    /// speak instead of waiting until recording stops.
+    #[serde(default)]
+    pub streaming: bool,
+
     /// Hidden: which implementation runs Cohere GGUF models, "native"
     /// (voxtype's own engine, in process) or "legacy" (the GGUF worker).
     /// Unset means legacy. `VOXTYPE_RUNTIME` overrides it.
@@ -95,7 +101,40 @@ impl Default for CohereConfig {
             transcript_mode: default_cohere_transcript_mode(),
             threads: None,
             on_demand_loading: false,
+            streaming: false,
             runtime: None,
         }
+    }
+}
+
+impl CohereConfig {
+    /// Apply `VOXTYPE_*` environment overrides, creating the section only
+    /// when one of its variables is set.
+    pub(crate) fn apply_env(slot: &mut Option<Self>, env: &crate::config::load::Env) {
+        if let Some(value) = env.var("VOXTYPE_COHERE_STREAMING") {
+            slot.get_or_insert_with(Default::default).streaming =
+                crate::config::load::parse_bool_env(&value);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::config::Config;
+
+    #[test]
+    fn cohere_streaming_defaults_off_and_parses_true() {
+        let off: Config =
+            toml::from_str("[cohere]\nmodel = \"cohere-transcribe-03-2026-Q4_K_M.gguf\"\n")
+                .unwrap();
+        assert!(!off.cohere.unwrap().streaming);
+
+        let on: Config = toml::from_str(
+            "engine = \"cohere\"\n[cohere]\nmodel = \"cohere-transcribe-03-2026-Q4_K_M.gguf\"\nstreaming = true\n",
+        )
+        .unwrap();
+        assert!(on.cohere.as_ref().unwrap().streaming);
+        assert!(on.streaming_enabled());
+        assert!(on.streaming_active());
     }
 }

@@ -225,12 +225,14 @@ fn set_engine_with_models(
         let model =
             crate::model_selection::select_engine_model_in(name, retained.as_deref(), models_dir)
                 .map_err(ConfigSetError::IncompatibleModel)?;
-        crate::model_selection::validate_mode(
-            name,
-            &model,
-            editor.get_bool(name, "streaming").unwrap_or(false),
-        )
-        .map_err(ConfigSetError::IncompatibleModel)?;
+        let streaming = editor.get_bool(name, "streaming").unwrap_or_else(|| {
+            editor
+                .get_string(name, "streaming")
+                .and_then(|s| crate::config::ParakeetStreamingMode::parse(&s))
+                .is_some_and(|m| m.is_enabled())
+        });
+        crate::model_selection::validate_mode(name, &model, streaming)
+            .map_err(ConfigSetError::IncompatibleModel)?;
         crate::model_selection::validate_ready(name, &model)
             .map_err(ConfigSetError::IncompatibleModel)?;
         editor.set_string(name, "model", &model);
@@ -788,12 +790,14 @@ pub fn set_key(path: PathBuf, key: &str, raw: &str) -> Result<SetOutcome, Config
         let model = editor
             .get_string("parakeet", "model")
             .unwrap_or_else(|| crate::model_catalog::default_model("parakeet").into());
-        crate::model_selection::validate_mode(
-            "parakeet",
-            &model,
-            editor.get_bool("parakeet", "streaming").unwrap_or(false),
-        )
-        .map_err(ConfigSetError::IncompatibleModel)?;
+        let streaming = editor.get_bool("parakeet", "streaming").unwrap_or_else(|| {
+            editor
+                .get_string("parakeet", "streaming")
+                .and_then(|s| crate::config::ParakeetStreamingMode::parse(&s))
+                .is_some_and(|m| m.is_enabled())
+        });
+        crate::model_selection::validate_mode("parakeet", &model, streaming)
+            .map_err(ConfigSetError::IncompatibleModel)?;
     }
     if key.starts_with("gguf.") {
         let candidate = editor.candidate_config()?;

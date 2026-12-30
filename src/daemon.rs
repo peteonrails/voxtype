@@ -14262,7 +14262,7 @@ mod tests {
     fn override_config_swaps_the_engine_and_turns_off_streaming() {
         let mut base = Config::default();
         base.set_model_for(TranscriptionEngine::Parakeet, "parakeet-tdt-0.6b-v2");
-        base.parakeet.as_mut().unwrap().streaming = true;
+        base.parakeet.as_mut().unwrap().streaming = crate::config::ParakeetStreamingMode::Auto;
         base.whisper.streaming = true;
 
         let whisper = override_config(&base, TranscriptionEngine::Whisper, "base.en");
@@ -14275,7 +14275,7 @@ mod tests {
             override_config(&base, TranscriptionEngine::Parakeet, "parakeet-tdt-0.6b-v3");
         let section = parakeet.parakeet.unwrap();
         assert_eq!(section.model, "parakeet-tdt-0.6b-v3");
-        assert!(!section.streaming);
+        assert!(!section.streaming.is_enabled());
 
         // The daemon's own config is untouched.
         assert_eq!(base.engine, TranscriptionEngine::Parakeet);
@@ -17290,6 +17290,82 @@ mod tests {
             !daemon.should_use_streaming_vad(),
             "disabled VAD must not start incremental VAD"
         );
+    }
+
+    /// #1203: a short sliding-window streaming utterance (< 2.5s) where no
+    /// 2-tick prefix stabilized before stop still drains `final_flush`'s Final
+    /// event cleanly when stopped via `request_streaming_stop`.
+    #[tokio::test]
+    async fn short_sliding_window_utterance_drains_final_flush_on_stop() {
+        struct ShortReplyTranscriber;
+        impl Transcriber for ShortReplyTranscriber {
+            fn transcribe(
+                &self,
+                _samples: &[f32],
+            ) -> std::result::Result<String, crate::error::TranscribeError> {
+                Ok("okay".to_string())
+            }
+        }
+
+        let dir = TempDir::new().unwrap();
+        let mut sw_cfg = crate::transcribe::SlidingWindowConfig {
+            interval_s: 5.0, // Never ticks before stop; simulates < 2.5s utterance with 0 stabilized partials.
+            min_audio_s: 1.0,
+            type_partials: true,
+            filter_whisper_hallucinations: false,
+            ..Default::default()
+        };
+        sw_cfg.min_speech_rms = 0.004;
+        let engine: Arc<dyn Transcriber> =
+            Arc::new(crate::transcribe::SlidingWindowStreamingTranscriber::new(
+                Arc::new(ShortReplyTranscriber),
+                sw_cfg,
+            ));
+        let mut daemon = recovery_test_daemon(engine.clone(), &dir.path().join("out.txt"));
+        let mut state = non_file_streaming_state();
+        let (samples_tx, samples_rx) = tokio::sync::mpsc::channel::<Vec<f32>>(8);
+        let mut handle = Some(
+            engine
+                .as_streaming()
+                .unwrap()
+                .start_stream(samples_rx)
+                .unwrap(),
+        );
+        let typed = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let mut chain: Option<Vec<Box<dyn TextOutput>>> =
+            Some(vec![Box::new(AppendingOutput(typed.clone()))]);
+        let mut session = Some(StreamingSession::new(0));
+        // 1.5s of loud audio (below 2 ticks) — no partial emitted before stop.
+        let loud: Vec<f32> = (0..24_000)
+            .map(|i| if i % 2 == 0 { 0.05 } else { -0.05 })
+            .collect();
+        samples_tx.send(loud).await.unwrap();
+
+        // Stop (toggle style, chain kept): drop audio sender to trigger EOF.
+        daemon
+            .request_streaming_stop(&mut None, &mut chain, false)
+            .await;
+        drop(samples_tx);
+
+        while let Some(ev) = handle.as_mut().unwrap().events.recv().await {
+            let ended = matches!(ev, StreamingEvent::Ended);
+            daemon
+                .handle_streaming_event(
+                    Some(ev),
+                    &mut state,
+                    &mut None,
+                    &mut handle,
+                    &mut session,
+                    &mut chain,
+                )
+                .await;
+            if ended {
+                break;
+            }
+        }
+
+        assert!(state.is_idle());
+        assert_eq!(typed.lock().unwrap().join(""), "okay");
     }
 
     impl Daemon {

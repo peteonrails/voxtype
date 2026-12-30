@@ -690,7 +690,10 @@ pub fn override_config(
     config.set_model_for(engine, model);
     config.whisper.streaming = false;
     if let Some(parakeet) = config.parakeet.as_mut() {
-        parakeet.streaming = false;
+        parakeet.streaming = crate::config::ParakeetStreamingMode::Off;
+    }
+    if let Some(cohere) = config.cohere.as_mut() {
+        cohere.streaming = false;
     }
     if let Some(openvino) = config.openvino.as_mut() {
         openvino.streaming = false;

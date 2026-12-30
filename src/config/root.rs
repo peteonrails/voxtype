@@ -1269,8 +1269,24 @@ mod tests {
         let parakeet = Config {
             engine: TranscriptionEngine::Parakeet,
             parakeet: Some(ParakeetConfig {
-                streaming: true,
+                streaming: super::super::ParakeetStreamingMode::Auto,
                 ..ParakeetConfig::default()
+            }),
+            ..Config::default()
+        };
+        let parakeet_window = Config {
+            engine: TranscriptionEngine::Parakeet,
+            parakeet: Some(ParakeetConfig {
+                streaming: super::super::ParakeetStreamingMode::Window,
+                ..ParakeetConfig::default()
+            }),
+            ..Config::default()
+        };
+        let cohere = Config {
+            engine: TranscriptionEngine::Cohere,
+            cohere: Some(CohereConfig {
+                streaming: true,
+                ..CohereConfig::default()
             }),
             ..Config::default()
         };
@@ -1291,7 +1307,7 @@ mod tests {
             }),
             ..Config::default()
         };
-        for mut config in [whisper, parakeet, soniox, openvino] {
+        for mut config in [whisper, parakeet, parakeet_window, cohere, soniox, openvino] {
             assert!(config.streaming_active(), "{:?} live", config.engine);
             config.output.streaming_commit = crate::config::StreamingCommit::OnStop;
             assert!(!config.streaming_active(), "{:?} on_stop", config.engine);
@@ -1336,7 +1352,7 @@ mod tests {
         let parakeet = |on_demand_loading: bool| Config {
             engine: TranscriptionEngine::Parakeet,
             parakeet: Some(crate::config::ParakeetConfig {
-                streaming: true,
+                streaming: super::super::ParakeetStreamingMode::Auto,
                 on_demand_loading,
                 ..crate::config::ParakeetConfig::default()
             }),
@@ -1344,6 +1360,18 @@ mod tests {
         };
         assert!(parakeet(false).streaming_enabled());
         assert!(!parakeet(true).streaming_enabled());
+
+        let cohere = |on_demand_loading: bool| Config {
+            engine: TranscriptionEngine::Cohere,
+            cohere: Some(crate::config::CohereConfig {
+                streaming: true,
+                on_demand_loading,
+                ..crate::config::CohereConfig::default()
+            }),
+            ..Config::default()
+        };
+        assert!(cohere(false).streaming_enabled());
+        assert!(!cohere(true).streaming_enabled());
 
         // Soniox streams by default, but the async API is batch: it uploads a
         // finished recording and polls, so the completed-transcript hooks do

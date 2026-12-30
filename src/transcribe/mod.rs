@@ -310,10 +310,15 @@ pub fn create_engine_transcriber(config: &Config) -> Result<Box<dyn Transcriber>
                 )
             })?;
             if is_gguf_model(&parakeet_config.model) {
-                return Ok(Box::new(native::NativeTranscriber::parakeet(
-                    parakeet_config,
-                    &config.inference,
-                )?));
+                let transcriber =
+                    native::NativeTranscriber::parakeet(parakeet_config, &config.inference)?;
+                if config.streaming_enabled() && transcriber.as_streaming().is_none() {
+                    return Ok(Box::new(SlidingWindowStreamingTranscriber::new(
+                        Arc::from(Box::new(transcriber) as Box<dyn Transcriber>),
+                        sliding_window_config_for_engine(config, "parakeet", false),
+                    )));
+                }
+                return Ok(Box::new(transcriber));
             }
             Err(TranscribeError::InitFailed(
                 "Parakeet ONNX models were removed in 2.0; switch to a Parakeet GGUF model (e.g. parakeet-ultra-Q8_0.gguf)"
@@ -442,10 +447,15 @@ pub fn create_engine_transcriber(config: &Config) -> Result<Box<dyn Transcriber>
                 )
             })?;
             if is_gguf_model(&cfg.model) {
-                return Ok(Box::new(native::NativeTranscriber::cohere(
-                    cfg,
-                    &config.inference,
-                )?));
+                let transcriber: Box<dyn Transcriber> =
+                    Box::new(native::NativeTranscriber::cohere(cfg, &config.inference)?);
+                if config.streaming_enabled() {
+                    return Ok(Box::new(SlidingWindowStreamingTranscriber::new(
+                        Arc::from(transcriber),
+                        sliding_window_config_for_engine(config, "cohere", false),
+                    )));
+                }
+                return Ok(transcriber);
             }
             Err(TranscribeError::InitFailed(
                 "Cohere ONNX models were removed in 2.0; switch to a Cohere GGUF model".to_string(),
@@ -564,6 +574,7 @@ fn sliding_window_config(
     config: &Config,
     legacy: StreamingConfig,
     engine: &str,
+    filter_whisper_hallucinations: bool,
 ) -> SlidingWindowConfig {
     let resolved = StreamingConfig::resolve(config.streaming.as_ref(), legacy, engine);
     SlidingWindowConfig {
@@ -577,7 +588,23 @@ fn sliding_window_config(
         partial_min_words: resolved.partial_min_words,
         type_partials: resolved.type_partials,
         revision_mode: resolved.revision_mode,
+        filter_whisper_hallucinations,
     }
+}
+
+/// Build the sliding-window engine config for an engine that has no legacy
+/// per-engine `streaming_*` tuning fields (Cohere, Parakeet).
+fn sliding_window_config_for_engine(
+    config: &Config,
+    engine: &str,
+    filter_whisper_hallucinations: bool,
+) -> SlidingWindowConfig {
+    sliding_window_config(
+        config,
+        StreamingConfig::default(),
+        engine,
+        filter_whisper_hallucinations,
+    )
 }
 
 /// Build the sliding-window engine config from `[whisper]`'s deprecated
@@ -594,7 +621,7 @@ fn sliding_window_config_from_whisper(config: &Config) -> SlidingWindowConfig {
         revision_mode: config.whisper.streaming_revision_mode,
         ..StreamingConfig::default()
     };
-    sliding_window_config(config, legacy, "whisper")
+    sliding_window_config(config, legacy, "whisper", true)
 }
 
 /// Build the sliding-window engine config from `[openvino]`'s deprecated
@@ -615,7 +642,7 @@ fn sliding_window_config_from_openvino(
         revision_mode: openvino.streaming_revision_mode,
         ..StreamingConfig::default()
     };
-    sliding_window_config(config, legacy, "openvino")
+    sliding_window_config(config, legacy, "openvino", true)
 }
 
 /// Factory function to create transcriber with optional config path
@@ -1069,6 +1096,38 @@ mod tests {
         // StreamingConfig::default(), not from [whisper]'s legacy fields.
         assert_eq!(resolved.interval_s, 1.5_f32 as f64);
         assert_eq!(resolved.partial_min_words, 1); // shared default, not legacy
+        assert!(resolved.filter_whisper_hallucinations);
+    }
+
+    #[test]
+    fn cohere_and_parakeet_sliding_window_disable_whisper_hallucination_filter() {
+        let toml_str = r#"
+            engine = "cohere"
+            [cohere]
+            model = "cohere-transcribe-03-2026-Q4_K_M.gguf"
+            streaming = true
+            [streaming]
+            interval_secs = 0.6
+            max_buffer_secs = 24.0
+            commit_on_pause_secs = 0.7
+            partial_min_words = 2
+            type_partials = false
+        "#;
+        let config: Config = toml::from_str(toml_str).unwrap();
+        let cohere = sliding_window_config_for_engine(&config, "cohere", false);
+        assert!(!cohere.filter_whisper_hallucinations);
+        assert_eq!(cohere.interval_s, 0.6_f32 as f64);
+        assert_eq!(cohere.max_buffer_s, 24.0);
+        assert_eq!(cohere.commit_on_pause_s, 0.7);
+        assert_eq!(cohere.partial_min_words, 2);
+        assert!(!cohere.type_partials);
+
+        let parakeet = sliding_window_config_for_engine(&config, "parakeet", false);
+        assert!(!parakeet.filter_whisper_hallucinations);
+        assert_eq!(parakeet.interval_s, 0.6_f32 as f64);
+
+        let whisper = sliding_window_config_from_whisper(&config);
+        assert!(whisper.filter_whisper_hallucinations);
     }
 
     fn factory_error(config: &Config) -> TranscribeError {

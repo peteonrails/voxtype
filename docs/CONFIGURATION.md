@@ -2306,9 +2306,9 @@ sudo cp build/bin/whisper-cli /usr/local/bin/
 
 ## [streaming]
 
-Tuning for the sliding-window streaming engine (`transcribe::sliding_window`): a rolling audio buffer is re-transcribed on an interval and stable-prefix deltas are emitted as you speak. These values apply only to `[whisper] streaming` and `[openvino] streaming`.
+Tuning for the sliding-window streaming engine (`transcribe::sliding_window`): a rolling audio buffer is re-transcribed on an interval and stable-prefix deltas are emitted as you speak. These values apply to `[whisper] streaming`, `[openvino] streaming`, `[cohere] streaming`, and Parakeet sliding-window streaming (`[parakeet] streaming = "window"`, or `[parakeet] streaming = true` on batch-trained Parakeet TDT / Ultra checkpoints).
 
-This section is entirely optional. Omitting it falls back to each engine's own deprecated `streaming_*` tuning fields.
+This section is entirely optional. Omitting it falls back to each engine's own deprecated `streaming_*` tuning fields (for Whisper and OpenVINO) or built-in defaults (for Cohere and Parakeet). Whisper silence-hallucination filtering is applied only for Whisper / OpenVINO Whisper; Cohere and Parakeet keep short replies like `"okay"`, `"thanks"`, and `"you"`.
 
 | Option | Type | Default | Description |
 |--------|------|---------|-------------|
@@ -2465,15 +2465,18 @@ Audio shared between consecutive windows. The stitcher uses the shared region to
 
 ### streaming
 
-**Type:** Boolean
+**Type:** Boolean or String (`false`, `true`, `"native"`, `"window"`)
 **Default:** `false`
 **Required:** No
 
-When `true`, voxtype types text incrementally while you are still speaking
-instead of waiting for hotkey release. Uses the parakeet-rs cache-aware
-streaming pipeline and a TDT v3 family model with `tokenizer.model` — a
-different mechanism from the shared `[streaming]` section used by
-`[whisper] streaming` and `[openvino] streaming`, and not configured by it.
+Controls live streaming transcription for Parakeet:
+
+- `false` (default) — batch transcription after recording stops.
+- `true` — automatically picks the right streaming pipeline for the checkpoint: native cache-aware transducer streaming for streaming-trained checkpoints (such as Nemotron RNN-T), and the shared `[streaming]` sliding-window engine for batch-trained Parakeet TDT / Parakeet Ultra checkpoints.
+- `"window"` — always runs Parakeet through the shared `[streaming]` sliding-window engine (tuned by `[streaming]`, without Whisper hallucination filtering).
+- `"native"` — explicitly requests native cache-aware transducer streaming (`streaming_chunk_secs`, `streaming_left_context_secs`, `streaming_right_context_secs`).
+
+Also configurable via `VOXTYPE_PARAKEET_STREAMING` and `--parakeet-streaming`.
 
 Streaming needs `on_demand_loading = false` for the active engine; with
 on-demand loading every dictation is transcribed after it ends, and the
@@ -2672,6 +2675,28 @@ Same behavior as `[whisper].on_demand_loading`. When `true`, loads the model onl
 on_demand_loading = true
 ```
 
+### streaming
+
+**Type:** Boolean
+**Default:** `false`
+**Required:** No
+
+Enables live streaming transcription for Cohere via the shared `[streaming]` sliding-window engine (without Whisper's silence-hallucination filter, so genuine short replies such as `"okay"` or `"thanks"` are kept). Requires `on_demand_loading = false`.
+
+Also configurable via `VOXTYPE_COHERE_STREAMING`, `--cohere-streaming`, and `voxtype config set cohere.streaming true`.
+
+**Example:**
+```toml
+engine = "cohere"
+
+[cohere]
+model = "cohere-transcribe-03-2026-Q4_K_M.gguf"
+streaming = true
+
+[streaming]
+interval_secs = 0.8
+```
+
 ### Configuration Summary
 
 | Option | CLI Flag | Environment Variable | Default | Description |
@@ -2684,6 +2709,7 @@ on_demand_loading = true
 | `max_chunk_secs` | - | - | `35` | Maximum seconds per Cohere inference |
 | `boundary_search_secs` | - | - | `2.5` | Quiet-boundary search radius in seconds |
 | `on_demand_loading` | - | - | `false` | Load model only when recording starts |
+| `streaming` | `--cohere-streaming` | `VOXTYPE_COHERE_STREAMING` | `false` | Live sliding-window streaming via `[streaming]` |
 
 ### Complete Example
 

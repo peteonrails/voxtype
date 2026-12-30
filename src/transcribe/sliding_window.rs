@@ -214,6 +214,11 @@ pub struct SlidingWindowConfig {
     /// word. See the module doc's "Revision mode" section. Default false
     /// keeps the conservative wait-for-agreement behavior.
     pub revision_mode: bool,
+    /// Drop single-phrase Whisper silence hallucinations (`"okay"`, `"thanks"`,
+    /// `"you"`, subtitle credits, etc.). True for Whisper and OpenVINO Whisper;
+    /// false for non-Whisper engines (Cohere, Parakeet) so genuine short
+    /// replies are never discarded (#1203, #911).
+    pub filter_whisper_hallucinations: bool,
 }
 
 impl Default for SlidingWindowConfig {
@@ -234,6 +239,7 @@ impl Default for SlidingWindowConfig {
             partial_min_words: 1,
             type_partials: true,
             revision_mode: false,
+            filter_whisper_hallucinations: true,
         }
     }
 }
@@ -405,9 +411,12 @@ impl StreamingTranscriber for SlidingWindowStreamingTranscriber {
                     }
                     Outcome::Eof => {
                         // Graceful end: one last flush so no audio is lost.
+                        // Always emit Final (or Replace in revision mode) on EOF
+                        // so a short utterance where no 2-tick prefix stabilized
+                        // before stop is committed and processed cleanly (#1203).
                         match session.final_flush() {
                             Ok(Some(tail)) => {
-                                let event = delta_to_event(join.apply(tail), config.type_partials);
+                                let event = delta_to_event(join.apply(tail), false);
                                 let _ = runtime.block_on(events_tx.send(event));
                             }
                             Ok(None) => {}
@@ -538,13 +547,25 @@ impl Session {
         }
     }
 
-    /// Transcribe the whole buffer, applying the silence + hallucination
-    /// gates. Returns `None` when there is nothing worth committing.
+    /// Transcribe the whole buffer, applying the silence + optional Whisper
+    /// hallucination gates. Returns `None` when there is nothing worth
+    /// committing.
     fn transcribe_buffer(&self) -> Result<Option<String>, TranscribeError> {
+        self.transcribe_buffer_with_min_audio(self.config.min_audio_s)
+    }
+
+    /// Transcribe the whole buffer using an explicit minimum audio duration.
+    /// `on_tick` enforces `config.min_audio_s` so early ticks wait for enough
+    /// context; `final_flush` relaxes it to at most 0.3s so short replies
+    /// stopped before `min_audio_s` still transcribe on EOF.
+    fn transcribe_buffer_with_min_audio(
+        &self,
+        min_audio_s: f32,
+    ) -> Result<Option<String>, TranscribeError> {
         if self.buffer.is_empty() {
             return Ok(None);
         }
-        if (self.buffer.len() as f32) < self.config.min_audio_s * self.config.sample_rate as f32 {
+        if (self.buffer.len() as f32) < min_audio_s * self.config.sample_rate as f32 {
             return Ok(None);
         }
         if rms(&self.buffer) < self.config.min_speech_rms {
@@ -588,7 +609,8 @@ impl Session {
                 self.buffer.len() as f32 / self.config.sample_rate as f32,
             );
         }
-        if text.is_empty() || is_hallucination(&text) {
+        if text.is_empty() || (self.config.filter_whisper_hallucinations && is_hallucination(&text))
+        {
             return Ok(None);
         }
         Ok(Some(text))
@@ -824,10 +846,11 @@ impl Session {
     /// One last transcription at end-of-recording. Returns the remaining tail
     /// delta (never cumulative text — the daemon already typed the partials).
     fn final_flush(&mut self) -> Result<Option<Delta>, TranscribeError> {
-        let final_text = match self.transcribe_buffer()? {
-            Some(t) => t,
-            None => return Ok(None),
-        };
+        let final_text =
+            match self.transcribe_buffer_with_min_audio(self.config.min_audio_s.min(0.3))? {
+                Some(t) => t,
+                None => return Ok(None),
+            };
 
         if self.config.revision_mode {
             // Unlike `on_tick`, there is no next tick to wait for: this is
@@ -1666,6 +1689,7 @@ mod tests {
             partial_min_words: 1,
             type_partials: true,
             revision_mode: false,
+            filter_whisper_hallucinations: true,
         }
     }
 
@@ -1992,6 +2016,78 @@ mod tests {
                 typed, expected,
                 "type_partials={type_partials}: every word once, in order; screen: {screen:?}"
             );
+        }
+    }
+
+    #[test]
+    fn whisper_hallucination_filter_is_configurable_per_engine() {
+        for reply in ["okay", "thanks", "you", "Thank you."] {
+            let whisper_cfg = SlidingWindowConfig {
+                filter_whisper_hallucinations: true,
+                ..streaming_config()
+            };
+            let mut whisper_session =
+                Session::new(Arc::new(RevisingTranscriber::new(vec![reply])), whisper_cfg);
+            whisper_session.feed(&loud_samples(1.2));
+            assert_eq!(
+                whisper_session.final_flush().unwrap(),
+                None,
+                "Whisper mode must filter silence hallucination {reply:?}"
+            );
+
+            let non_whisper_cfg = SlidingWindowConfig {
+                filter_whisper_hallucinations: false,
+                ..streaming_config()
+            };
+            let mut cohere_session = Session::new(
+                Arc::new(RevisingTranscriber::new(vec![reply])),
+                non_whisper_cfg,
+            );
+            cohere_session.feed(&loud_samples(1.2));
+            assert_eq!(
+                cohere_session.final_flush().unwrap(),
+                Some(Delta::Append(reply.to_string())),
+                "Non-Whisper engines (Cohere/Parakeet) must keep short reply {reply:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn short_utterance_without_stabilized_prefix_emits_final_on_eof() {
+        // Utterance shorter than 2 ticks (no 2-tick prefix ever stabilizes before stop),
+        // and even shorter than min_audio_s (0.6s < 1.0s), must still drain cleanly as
+        // StreamingEvent::Final followed by Ended on EOF (#1203).
+        for (duration_s, reply) in [(1.5, "short test utterance"), (0.6, "okay")] {
+            let transcriber: Arc<dyn Transcriber> = Arc::new(RevisingTranscriber::new(vec![reply]));
+            let config = SlidingWindowConfig {
+                interval_s: 5.0, // Never ticks before EOF; simulates stop before 2-tick stabilization.
+                min_audio_s: 1.0,
+                type_partials: true,
+                filter_whisper_hallucinations: false,
+                ..streaming_config()
+            };
+            let engine = SlidingWindowStreamingTranscriber::new(transcriber, config);
+            let (tx, rx) = mpsc::channel::<Vec<f32>>(8);
+            let mut handle = engine.start_stream(rx).expect("start stream");
+            tx.send(loud_samples(duration_s)).await.unwrap();
+            drop(tx);
+
+            let mut events = Vec::new();
+            while let Some(ev) = handle.events.recv().await {
+                let ended = matches!(ev, StreamingEvent::Ended);
+                events.push(ev);
+                if ended {
+                    break;
+                }
+            }
+            handle.task.await.unwrap().expect("task ok");
+
+            assert_eq!(events.len(), 2, "expected [Final, Ended] for {duration_s}s");
+            match &events[0] {
+                StreamingEvent::Final { text, .. } => assert_eq!(text, reply),
+                other => panic!("expected Final on EOF for {duration_s}s, got {other:?}"),
+            }
+            assert!(matches!(events[1], StreamingEvent::Ended));
         }
     }
 }
