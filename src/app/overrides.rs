@@ -422,6 +422,12 @@ fn apply_whisper_overrides(
     if let Some(ref model) = cli.remote_model {
         config.whisper.remote_model = Some(model.clone());
     }
+    if let Some(ref raw_keywords) = cli.remote_keywords {
+        config.whisper.remote_keywords = raw_keywords
+            .iter()
+            .flat_map(|entry| config::parse_remote_keywords(entry))
+            .collect();
+    }
     if let Some(ref provider) = cli.remote_provider {
         config.whisper.remote_provider = Some(provider.clone());
     }
@@ -1309,5 +1315,35 @@ mod dictation_flag_tests {
             config::RemoteAudioFormat::Opus
         );
         assert_eq!(config.whisper.remote_opus_bitrate_kbps, 48);
+    }
+
+    #[test]
+    fn remote_keywords_flag_overrides_config_with_csv_repeatable_and_empty() {
+        let mut config = config::Config::default();
+        config.whisper.remote_keywords = vec!["Old".into()];
+
+        // Absent flag preserves existing config.
+        let cli = Cli::parse_from(["voxtype"]);
+        apply_cli_overrides(&mut config, &cli);
+        assert_eq!(config.whisper.remote_keywords, vec!["Old"]);
+
+        // Comma-separated and repeated flags merge and trim.
+        let cli = Cli::parse_from([
+            "voxtype",
+            "--remote-keywords",
+            " Voxtype , , PipeWire ",
+            "--remote-keywords",
+            "Hyprland",
+        ]);
+        apply_cli_overrides(&mut config, &cli);
+        assert_eq!(
+            config.whisper.remote_keywords,
+            vec!["Voxtype", "PipeWire", "Hyprland"]
+        );
+
+        // Explicit empty flag clears configured keywords.
+        let cli = Cli::parse_from(["voxtype", "--remote-keywords", ""]);
+        apply_cli_overrides(&mut config, &cli);
+        assert!(config.whisper.remote_keywords.is_empty());
     }
 }

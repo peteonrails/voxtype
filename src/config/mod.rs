@@ -90,7 +90,7 @@ pub use status::{ResolvedIcons, StatusConfig, StatusIconOverrides};
 pub use streaming::{StreamingConfig, StreamingRecoveryConfig};
 pub use text::TextConfig;
 pub use vad::{VadBackend, VadConfig};
-pub use whisper::{RemoteAudioFormat, WhisperConfig, WhisperMode};
+pub use whisper::{parse_remote_keywords, RemoteAudioFormat, WhisperConfig, WhisperMode};
 pub use xkb_hint::{default_language_to_layout, AppliedLanguageXkbHint};
 
 pub(super) fn default_true() -> bool {

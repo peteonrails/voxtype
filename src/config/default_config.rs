@@ -248,6 +248,10 @@ translate = false
 # Model name to send to remote server (default: "whisper-1")
 # remote_model = "whisper-1"
 #
+# Keyword hints sent as repeated keywords[] fields for OpenAI gpt-transcribe
+# models (ignored for other models and endpoints)
+# remote_keywords = ["Voxtype", "PipeWire"]
+#
 # API key for remote server (optional, or use VOXTYPE_WHISPER_API_KEY env var)
 # remote_api_key = ""
 #

@@ -254,6 +254,11 @@ pub struct WhisperConfig {
     #[serde(default)]
     pub remote_model: Option<String>,
 
+    /// Keyword hints sent as repeated `keywords[]` multipart fields for OpenAI
+    /// `gpt-transcribe` models (ignored for other models and endpoints).
+    #[serde(default)]
+    pub remote_keywords: Vec<String>,
+
     /// API key for remote server (optional, can also use VOXTYPE_WHISPER_API_KEY env var)
     #[serde(default)]
     pub remote_api_key: Option<String>,
@@ -364,6 +369,7 @@ impl std::fmt::Debug for WhisperConfig {
             cold_model_timeout_secs,
             remote_endpoint,
             remote_model,
+            remote_keywords,
             remote_api_key: _,
             remote_api_key_file,
             remote_path,
@@ -408,6 +414,7 @@ impl std::fmt::Debug for WhisperConfig {
             .field("cold_model_timeout_secs", cold_model_timeout_secs)
             .field("remote_endpoint", remote_endpoint)
             .field("remote_model", remote_model)
+            .field("remote_keywords", remote_keywords)
             .field(
                 "remote_api_key",
                 &self.remote_api_key.as_ref().map(|_| "<redacted>"),
@@ -488,6 +495,7 @@ impl Default for WhisperConfig {
             cold_model_timeout_secs: default_cold_model_timeout(),
             remote_endpoint: None,
             remote_model: None,
+            remote_keywords: Vec::new(),
             remote_api_key: None,
             remote_audio_format: RemoteAudioFormat::Wav,
             remote_opus_bitrate_kbps: default_remote_opus_bitrate_kbps(),
@@ -562,6 +570,17 @@ fn default_whisper_model() -> String {
     "base.en".to_string()
 }
 
+/// Parse a comma-separated list of remote transcription keywords, trimming each
+/// entry and discarding blanks.
+pub fn parse_remote_keywords(value: &str) -> Vec<String> {
+    value
+        .split(',')
+        .map(str::trim)
+        .filter(|kw| !kw.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
 impl WhisperConfig {
     /// Apply `VOXTYPE_*` environment overrides to this section.
     pub(crate) fn apply_env(&mut self, env: &crate::config::load::Env) {
@@ -609,6 +628,9 @@ impl WhisperConfig {
         }
         if let Some(model) = env.var("VOXTYPE_REMOTE_MODEL") {
             self.remote_model = Some(model);
+        }
+        if let Some(keywords) = env.var("VOXTYPE_REMOTE_KEYWORDS") {
+            self.remote_keywords = parse_remote_keywords(&keywords);
         }
         if let Some(val) = env.var("VOXTYPE_REMOTE_TIMEOUT_SECS") {
             match val.trim().parse::<u64>() {
@@ -994,5 +1016,44 @@ mod tests {
             "#,
         );
         assert!(result.is_err());
+    }
+
+    #[test]
+    fn remote_keywords_defaults_empty_and_parses_from_toml() {
+        assert!(Config::default().whisper.remote_keywords.is_empty());
+
+        let omitted: Config = toml::from_str(
+            r#"
+            [whisper]
+            mode = "remote"
+            remote_model = "gpt-transcribe"
+            "#,
+        )
+        .unwrap();
+        assert!(omitted.whisper.remote_keywords.is_empty());
+
+        let set: Config = toml::from_str(
+            r#"
+            [whisper]
+            mode = "remote"
+            remote_model = "gpt-transcribe"
+            remote_keywords = ["Voxtype", "PipeWire", "Hyprland"]
+            "#,
+        )
+        .unwrap();
+        assert_eq!(
+            set.whisper.remote_keywords,
+            vec!["Voxtype", "PipeWire", "Hyprland"]
+        );
+    }
+
+    #[test]
+    fn parse_remote_keywords_trims_and_ignores_empty_entries() {
+        assert_eq!(
+            parse_remote_keywords(" Voxtype , , PipeWire,  ,Hyprland "),
+            vec!["Voxtype", "PipeWire", "Hyprland"]
+        );
+        assert!(parse_remote_keywords("").is_empty());
+        assert!(parse_remote_keywords(" ,  , ").is_empty());
     }
 }

@@ -435,6 +435,16 @@ pub struct Cli {
     )]
     pub remote_model: Option<String>,
 
+    /// Keyword hints for OpenAI gpt-transcribe models (comma-separated or repeatable;
+    /// or use VOXTYPE_REMOTE_KEYWORDS)
+    #[arg(
+        long,
+        value_name = "KEYWORDS",
+        help_heading = "Whisper",
+        hide_short_help = true
+    )]
+    pub remote_keywords: Option<Vec<String>>,
+
     /// API key for remote server (or use VOXTYPE_WHISPER_API_KEY env var)
     #[arg(
         long,
@@ -1719,6 +1729,30 @@ mod tests {
         for value in ["5", "301"] {
             assert!(Cli::try_parse_from(["voxtype", "--remote-opus-bitrate-kbps", value]).is_err());
         }
+    }
+
+    #[test]
+    fn remote_keywords_flag_accepts_csv_and_repeatable_values() {
+        let absent = Cli::parse_from(["voxtype"]);
+        assert!(absent.remote_keywords.is_none());
+
+        let csv = Cli::parse_from(["voxtype", "--remote-keywords", "Voxtype, PipeWire"]);
+        assert_eq!(
+            csv.remote_keywords,
+            Some(vec!["Voxtype, PipeWire".to_string()])
+        );
+
+        let repeated = Cli::parse_from([
+            "voxtype",
+            "--remote-keywords",
+            "Voxtype",
+            "--remote-keywords",
+            "PipeWire",
+        ]);
+        assert_eq!(
+            repeated.remote_keywords,
+            Some(vec!["Voxtype".to_string(), "PipeWire".to_string()])
+        );
     }
 
     #[test]

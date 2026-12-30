@@ -178,6 +178,7 @@ on_demand_loading = false
 # --- Remote mode settings (used when mode = "remote") ---
 # remote_endpoint = "http://192.168.1.100:8080"  # Required
 # remote_model = "whisper-1"                      # Model to request from server
+# remote_keywords = ["Voxtype", "PipeWire"]       # Keyword hints for OpenAI gpt-transcribe models
 # remote_api_key = "sk-..."                       # Or use VOXTYPE_WHISPER_API_KEY env var
 # remote_timeout_secs = 30
 

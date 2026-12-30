@@ -579,6 +579,16 @@ pub const CONFIG_KEYS: &[KeySpec] = &[
         "Model name to request from the remote endpoint (e.g. whisper-1).",
     )
     .for_engine("whisper"),
+    spec(
+        "whisper.remote_keywords",
+        "whisper",
+        "remote_keywords",
+        KeyType::StringList,
+        "Engine",
+        "Remote keywords",
+        "Keyword hints sent as keywords[] to OpenAI gpt-transcribe models. Ignored for other models and endpoints.",
+    )
+    .for_engine("whisper"),
     // deepgram. There is no `api_key`: the key comes from DEEPGRAM_API_KEY,
     // a key file or a systemd credential, never from config.toml. (Soniox's `api_key`
     // predates this and is listed.)
@@ -4372,18 +4382,19 @@ pub fn validate_value(spec: &KeySpec, raw: &str) -> Result<TypedValue, ValueErro
                     ));
                 }
                 Ok(TypedValue::StringList(drivers))
-            } else if spec.key == "vocabulary.terms" {
+            } else if spec.key == "vocabulary.terms" || spec.key == "whisper.remote_keywords" {
                 let trimmed = raw.trim();
                 let terms: Vec<String> = if trimmed.starts_with('[') {
-                    serde_json::from_str(trimmed).map_err(|e| {
+                    let parsed: Vec<String> = serde_json::from_str(trimmed).map_err(|e| {
                         ValueError::InvalidSetting(format!("invalid JSON term list: {e}"))
-                    })?
-                } else {
-                    raw.split(',')
-                        .map(str::trim)
+                    })?;
+                    parsed
+                        .into_iter()
+                        .map(|s| s.trim().to_string())
                         .filter(|s| !s.is_empty())
-                        .map(str::to_string)
                         .collect()
+                } else {
+                    super::parse_remote_keywords(raw)
                 };
                 Ok(TypedValue::StringList(terms))
             } else {
@@ -4545,6 +4556,7 @@ pub fn resolve(key: &str, cfg: &Config) -> Option<Json> {
         "whisper.remote_fallback" => json!(cfg.whisper.remote_fallback),
         "whisper.remote_api_key" => opt_str(cfg.whisper.remote_api_key.as_ref()),
         "whisper.remote_model" => opt_str(cfg.whisper.remote_model.as_ref()),
+        "whisper.remote_keywords" => json!(cfg.whisper.remote_keywords),
         "whisper.remote_audio_format" => json!(cfg.whisper.remote_audio_format),
         "whisper.remote_opus_bitrate_kbps" => json!(cfg.whisper.remote_opus_bitrate_kbps),
         "whisper.gpu_isolation" => json!(cfg.whisper.gpu_isolation),
@@ -5314,7 +5326,7 @@ mod tests {
             KeyType::String => "test-value".to_string(),
             KeyType::StringList => match spec.key {
                 "output.driver_order" => "wtype, dotool".to_string(),
-                "vocabulary.terms" => "Voxtype, PipeWire".to_string(),
+                "vocabulary.terms" | "whisper.remote_keywords" => "Voxtype, PipeWire".to_string(),
                 _ => "en, es".to_string(),
             },
             KeyType::MapString => "test-value".to_string(),
@@ -5534,6 +5546,33 @@ mod tests {
         assert_eq!(written.value.to_json(), json!(["Voxtype", "Omarchy menu"]));
         let cfg = load_config(Some(&path)).unwrap();
         assert_eq!(cfg.vocabulary.terms, vec!["Voxtype", "Omarchy menu"]);
+    }
+
+    #[test]
+    fn whisper_remote_keywords_round_trips_via_config_set() {
+        let (_dir, path) = temp_config();
+        let written = config_set::set_key(
+            path.clone(),
+            "whisper.remote_keywords",
+            " Voxtype , , PipeWire ",
+        )
+        .unwrap();
+        assert_eq!(written.value.to_json(), json!(["Voxtype", "PipeWire"]));
+        let cfg = load_config(Some(&path)).unwrap();
+        assert_eq!(cfg.whisper.remote_keywords, vec!["Voxtype", "PipeWire"]);
+
+        let editor = ConfigEditor::load_from_path(path.clone()).unwrap();
+        let doc = schema_json(&cfg, &path, &editor);
+        let entry = doc["keys"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|entry| entry["key"] == "whisper.remote_keywords")
+            .unwrap();
+        assert_eq!(entry["section"], "Cloud");
+        assert_eq!(entry["type"], "string_list");
+        assert_eq!(entry["value"], json!(["Voxtype", "PipeWire"]));
+        assert_eq!(entry["file_value"], json!(["Voxtype", "PipeWire"]));
     }
 
     /// Invariant 3: every closed enum choice deserializes.

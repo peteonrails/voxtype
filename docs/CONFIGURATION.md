@@ -1266,7 +1266,7 @@ language = ["en", "fr", "de", "es"]
 - Whisper misdetects language for short sentences
 - You want faster detection than full auto-detect
 
-**Note:** Remote backends (OpenAI API) don't support language arrays. When using remote backend with an array, the first language is used.
+**Note:** For remote backends, OpenAI's `gpt-transcribe` family sends every configured language as repeated `languages[]` hints. Other OpenAI-compatible remote endpoints (`whisper-1`, `gpt-4o-transcribe`, Groq, Together, Mistral, whisper.cpp server) only accept a single `language` field and use the first language in the array.
 
 #### Overriding the language for any engine
 
@@ -1788,7 +1788,7 @@ A preset fills in:
 
 A preset also sends each request the way that provider documents it:
 
-- **OpenAI** `gpt-transcribe` takes a `languages[]` list instead of `language`, so a language list in `[whisper] language` is sent whole. It returns no segment timestamps. OpenAI shuts down `whisper-1`, `gpt-4o-transcribe` and its translation endpoint on 2027-02-26, so the preset offers no translation.
+- **OpenAI** `gpt-transcribe` takes a `languages[]` list instead of `language`, so a language list in `[whisper] language` is sent whole, and sends `[whisper] remote_keywords` as repeated `keywords[]` hints. It returns no segment timestamps. OpenAI shuts down `whisper-1`, `gpt-4o-transcribe` and its translation endpoint on 2027-02-26, so the preset offers no translation.
 - **Together** treats a request without `language` as English, so `language = "auto"` is sent as `language=auto`.
 - **Mistral** rejects `language=auto` and doesn't document `prompt` or `response_format`, so voxtype leaves those fields out. Your `initial_prompt` is not sent to Mistral.
 
@@ -1932,6 +1932,36 @@ voxtype --remote-model whisper-large-v3-turbo daemon
 ```
 
 **Environment variable:** `VOXTYPE_REMOTE_MODEL`
+
+### remote_keywords
+
+**Type:** Array of strings
+**Default:** `[]`
+**Required:** No
+
+Keyword hints sent as repeated `keywords[]` multipart form fields when transcribing with OpenAI's `gpt-transcribe` model family (`gpt-transcribe*`, `gpt-live-transcribe*`). Useful for domain terminology, names, and product terms without rewriting your `initial_prompt`.
+
+Ignored for non-`gpt-transcribe` models (`whisper-1`, `gpt-4o-transcribe`) and third-party OpenAI-compatible endpoints (Groq, Together, Mistral, whisper.cpp server), whose request format is left unchanged.
+
+When `language` is configured as one or more language codes (for example `language = ["en", "fr"]`), `gpt-transcribe` models also send each code as a repeated `languages[]` field instead of `language`.
+
+**Example:**
+```toml
+[whisper]
+mode = "remote"
+remote_provider = "openai"
+language = ["en", "fr"]
+remote_keywords = ["Voxtype", "PipeWire", "Hyprland"]
+```
+
+**CLI override:**
+```bash
+voxtype --remote-keywords "Voxtype,PipeWire,Hyprland" daemon
+# Or repeat the flag:
+voxtype --remote-keywords Voxtype --remote-keywords PipeWire daemon
+```
+
+**Environment variable:** `VOXTYPE_REMOTE_KEYWORDS` (comma-separated, whitespace trimmed, empty entries ignored)
 
 ### remote_api_key
 
@@ -6943,6 +6973,7 @@ Any config file setting can be overridden via environment variable. These are ap
 | `VOXTYPE_REMOTE_PROVIDER` | string | `whisper.remote_provider` |
 | `VOXTYPE_REMOTE_API_KEY_FILE` | string | `whisper.remote_api_key_file` |
 | `VOXTYPE_REMOTE_MODEL` | string | `whisper.remote_model` |
+| `VOXTYPE_REMOTE_KEYWORDS` | comma-separated strings | `whisper.remote_keywords` |
 | `VOXTYPE_REMOTE_TIMEOUT_SECS` | integer | `whisper.remote_timeout_secs` |
 | `VOXTYPE_REMOTE_SEND_AUTO_LANGUAGE` | bool | `whisper.remote_send_auto_language` |
 | `VOXTYPE_REMOTE_FALLBACK` | bool | `whisper.remote_fallback` |

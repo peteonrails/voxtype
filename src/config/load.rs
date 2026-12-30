@@ -426,6 +426,9 @@ mod tests {
             Value("VOXTYPE_REMOTE_MODEL", "whisper-large-v3", |c| {
                 c.whisper.remote_model.as_deref() == Some("whisper-large-v3")
             }),
+            Value("VOXTYPE_REMOTE_KEYWORDS", " Voxtype , , PipeWire ", |c| {
+                c.whisper.remote_keywords == vec!["Voxtype", "PipeWire"]
+            }),
             Value("VOXTYPE_REMOTE_TIMEOUT_SECS", "45", |c| {
                 c.whisper.remote_timeout_secs == Some(45)
             }),
